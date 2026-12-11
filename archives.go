@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -49,7 +50,7 @@ func ClientFromEnv() (*Client, error) {
 		missing = append(missing, "DAGGER_SESSION_TOKEN")
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("%v not set: run fab inside a Dagger session, e.g. `dagger api with-session fab serve`", missing)
+		return nil, fmt.Errorf("%s not set: run fab inside a Dagger session, e.g. `dagger api with-session fab serve`", strings.Join(missing, " and "))
 	}
 	return &Client{BaseURL: "http://127.0.0.1:" + port, Token: token}, nil
 }
