@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fab</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 2em; color: #222; }
+  form { margin-bottom: 1em; display: flex; gap: .5em; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .3em .6em; border-bottom: 1px solid #eee; }
+  th { font-weight: 600; }
+  td.when { white-space: nowrap; color: #555; }
+  tr.gone td { color: #999; }
+  .untitled { font-style: italic; color: #999; }
+</style>
+</head>
+<body>
+<h1>fab</h1>
+<form id="filters">
+  <input name="q" type="search" placeholder="title contains…">
+  <select name="state">
+    <option value="">any state</option>
+    <option>active</option>
+    <option>closed</option>
+  </select>
+</form>
+<p id="status">Loading…</p>
+<table>
+  <thead><tr><th>Title</th><th>State</th><th>Started</th><th>Expires</th></tr></thead>
+  <tbody id="sessions"></tbody>
+</table>
+<script>
+const form = document.getElementById("filters");
+const tbody = document.getElementById("sessions");
+const status = document.getElementById("status");
+
+function when(iso) {
+  return iso ? new Date(iso).toLocaleString() : "";
+}
+
+function cell(row, text, cls) {
+  const td = row.insertCell();
+  td.textContent = text;
+  if (cls) td.className = cls;
+  return td;
+}
+
+let latest = 0;
+
+async function load() {
+  const seq = ++latest;
+  const params = new URLSearchParams();
+  for (const [k, v] of new FormData(form)) if (v) params.set(k, v);
+  try {
+    const resp = await fetch("/v1/sessions?" + params);
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    const { sessions } = await resp.json();
+    if (seq !== latest) return; // a newer filter is in flight
+    tbody.replaceChildren();
+    for (const s of sessions) {
+      const row = tbody.insertRow();
+      if (s.goneAt) row.className = "gone";
+      row.title = s.traceID;
+      if (s.title) cell(row, s.title);
+      else cell(row, s.traceID, "untitled");
+      cell(row, s.state);
+      cell(row, when(s.startedAt), "when");
+      cell(row, s.goneAt ? "gone from engine" : when(s.expiresAt), "when");
+    }
+    status.textContent = sessions.length + " sessions";
+  } catch (err) {
+    status.textContent = "Failed to load sessions: " + err.message;
+  }
+}
+
+form.addEventListener("input", load);
+form.addEventListener("submit", (e) => { e.preventDefault(); load(); });
+load();
+</script>
+</body>
+</html>
