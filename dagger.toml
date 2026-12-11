@@ -3,3 +3,6 @@ source = "github.com/vito/agents/staff"
 
 [modules.committer]
 source = "github.com/vito/agents/committer"
+
+[modules.fab-dev]
+source = "fab-dev"
