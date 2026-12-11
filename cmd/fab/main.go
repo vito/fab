@@ -19,7 +19,7 @@ import (
 
 const usage = `usage:
   fab index [--once] [--interval 30s]   sync the engine's sessions into the index
-  fab serve [--listen :7070] [--interval 30s]   sync periodically and serve HTTP
+  fab serve [--listen 127.0.0.1:7070] [--interval 30s]   sync periodically and serve HTTP
 
 fab reads DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN; run it inside a Dagger
 session, e.g. ` + "`dagger api with-session fab serve`" + `. The index lives in
@@ -83,7 +83,7 @@ func index(ctx context.Context, args []string) error {
 
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	listen := fs.String("listen", ":7070", "address to serve HTTP on")
+	listen := fs.String("listen", "127.0.0.1:7070", "address to serve HTTP on (unauthenticated)")
 	interval := fs.Duration("interval", 30*time.Second, "time between syncs")
 	fs.Parse(args)
 
@@ -146,7 +146,7 @@ func sync(ctx context.Context, client *fab.Client, st *fab.Store) (fab.SyncResul
 	if err != nil {
 		return fab.SyncResult{}, err
 	}
-	return st.Sync(ctx, archives, time.Now())
+	return st.Sync(ctx, archives, client.Self, time.Now())
 }
 
 // every runs f now and then every interval until ctx is done.

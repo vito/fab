@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -50,7 +51,10 @@ type Store struct {
 
 // OpenStore opens (creating if needed) the index at path.
 func OpenStore(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	// Immediate transactions take the write lock up front, so concurrent
+	// syncs (serve beside index --once) wait on busy_timeout instead of
+	// failing to upgrade a read.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -81,8 +85,9 @@ func (r SyncResult) String() string {
 // Sync records a complete listing of the engine's archives as of now.
 // Listed sessions are upserted and un-gone; sessions it lacks are marked
 // gone, never deleted. Pass only a complete listing: a partial one would
-// mark the rest gone.
-func (s *Store) Sync(ctx context.Context, archives []Manifest, now time.Time) (SyncResult, error) {
+// mark the rest gone. self is the listing caller's own trace ID, which the
+// engine omits while retaining it, so it is never marked gone.
+func (s *Store) Sync(ctx context.Context, archives []Manifest, self string, now time.Time) (SyncResult, error) {
 	res := SyncResult{Listed: len(archives)}
 	seen := now.UTC().Format(timeFormat)
 
@@ -145,7 +150,7 @@ func (s *Store) Sync(ctx context.Context, archives []Manifest, now time.Time) (S
 		known[a.TraceID] = false
 	}
 
-	r, err := tx.ExecContext(ctx, `UPDATE sessions SET gone_at = ? WHERE gone_at IS NULL AND last_seen <> ?`, seen, seen)
+	r, err := tx.ExecContext(ctx, `UPDATE sessions SET gone_at = ?1 WHERE gone_at IS NULL AND last_seen <> ?1 AND trace_id <> ?2`, seen, self)
 	if err != nil {
 		return res, err
 	}
@@ -174,12 +179,13 @@ func (s *Store) List(ctx context.Context, q Query) ([]Session, error) {
 		SELECT trace_id, title, state, started_at, closed_at, expires_at, size_bytes, first_seen, last_seen, gone_at
 		FROM sessions
 		WHERE (?1 = '' OR state = ?1)
-		  AND (?2 = '' OR instr(lower(title), lower(?2)) > 0)
-		ORDER BY started_at DESC, trace_id DESC`, q.State, q.Q)
+		ORDER BY started_at DESC, trace_id DESC`, q.State)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	// Match titles in Go: SQLite's lower() only folds ASCII.
+	needle := strings.ToLower(q.Q)
 	sessions := []Session{}
 	for rows.Next() {
 		var s Session
@@ -188,6 +194,9 @@ func (s *Store) List(ctx context.Context, q Query) ([]Session, error) {
 		if err := rows.Scan(&s.TraceID, &s.Title, &s.State, &started, &closed, &expires,
 			&s.SizeBytes, &first, &last, &gone); err != nil {
 			return nil, err
+		}
+		if !strings.Contains(strings.ToLower(s.Title), needle) {
+			continue
 		}
 		s.StartedAt, _ = time.Parse(timeFormat, started.String)
 		s.ClosedAt = parseTime(closed)

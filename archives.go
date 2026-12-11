@@ -34,11 +34,14 @@ type Client struct {
 	Token string
 	// HTTP defaults to http.DefaultClient.
 	HTTP *http.Client
+	// Self is the trace ID of the caller's own session, if known. The
+	// engine leaves it out of the listing even though it retains it.
+	Self string
 }
 
 // ClientFromEnv builds a Client from DAGGER_SESSION_PORT and
 // DAGGER_SESSION_TOKEN, which Dagger sets in withExec and
-// `dagger api with-session`.
+// `dagger api with-session`, and takes Self from TRACEPARENT.
 func ClientFromEnv() (*Client, error) {
 	port := os.Getenv("DAGGER_SESSION_PORT")
 	token := os.Getenv("DAGGER_SESSION_TOKEN")
@@ -52,7 +55,21 @@ func ClientFromEnv() (*Client, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s not set: run fab inside a Dagger session, e.g. `dagger api with-session fab serve`", strings.Join(missing, " and "))
 	}
-	return &Client{BaseURL: "http://127.0.0.1:" + port, Token: token}, nil
+	return &Client{
+		BaseURL: "http://127.0.0.1:" + port,
+		Token:   token,
+		Self:    traceID(os.Getenv("TRACEPARENT")),
+	}, nil
+}
+
+// traceID extracts the trace ID from a W3C traceparent,
+// 00-<trace ID>-<span ID>-<flags>.
+func traceID(traceparent string) string {
+	parts := strings.Split(traceparent, "-")
+	if len(parts) != 4 || len(parts[1]) != 32 {
+		return ""
+	}
+	return parts[1]
 }
 
 // pageSize is the most the engine returns per page.

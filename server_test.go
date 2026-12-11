@@ -18,11 +18,11 @@ func testServer(t *testing.T) *httptest.Server {
 	active.State = "active"
 	ms := []Manifest{manifest(1, "Remove icon"), manifest(2, "Run check list"), active}
 	ctx := context.Background()
-	if _, err := st.Sync(ctx, ms, t0); err != nil {
+	if _, err := st.Sync(ctx, ms, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	// "Remove icon" leaves the engine.
-	if _, err := st.Sync(ctx, ms[1:], t0.Add(time.Minute)); err != nil {
+	if _, err := st.Sync(ctx, ms[1:], "", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(Handler(st))

@@ -161,11 +161,12 @@ func TestClientFromEnv(t *testing.T) {
 	}
 	t.Setenv("DAGGER_SESSION_PORT", "1234")
 	t.Setenv("DAGGER_SESSION_TOKEN", "tok")
+	t.Setenv("TRACEPARENT", "00-02ad76fcbfa50ceb8affe1146e7edc82-b282680ddb29c6af-01")
 	c, err := ClientFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.BaseURL != "http://127.0.0.1:1234" || c.Token != "tok" {
+	if c.BaseURL != "http://127.0.0.1:1234" || c.Token != "tok" || c.Self != "02ad76fcbfa50ceb8affe1146e7edc82" {
 		t.Fatalf("got %+v", c)
 	}
 }

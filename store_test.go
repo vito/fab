@@ -25,7 +25,7 @@ func syncFrom(t *testing.T, client *Client, st *Store, now time.Time) SyncResult
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := st.Sync(ctx, archives, now)
+	res, err := st.Sync(ctx, archives, client.Self, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +145,72 @@ func TestSyncUpdates(t *testing.T) {
 	}
 }
 
+func TestSyncKeepsSelf(t *testing.T) {
+	fe, client := newFakeEngine(t)
+	st := openTestStore(t)
+	t0 := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	a, self := manifest(1, "a"), manifest(2, "self")
+
+	fe.set(a, self)
+	syncFrom(t, client, st, t0)
+
+	// The engine omits the caller's own session from its listing.
+	client.Self = self.TraceID
+	fe.set(a)
+	res := syncFrom(t, client, st, t0.Add(time.Minute))
+	if res.Gone != 0 || res.TotalGone != 0 {
+		t.Fatalf("caller's own session marked gone: %+v", res)
+	}
+	if s := byID(t, st)[self.TraceID]; s.GoneAt != nil {
+		t.Fatalf("self gone_at = %v", s.GoneAt)
+	}
+}
+
+func TestListUnicodeQuery(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	if _, err := st.Sync(ctx, []Manifest{manifest(1, "Über Fix"), manifest(2, "ÉCOLE")}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]string{"über": "Über Fix", "école": "ÉCOLE"} {
+		got, err := st.List(ctx, Query{Q: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Title != want {
+			t.Errorf("q=%q: got %+v, want %q", q, got, want)
+		}
+	}
+}
+
+func TestConcurrentSyncs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fab.db")
+	var ms []Manifest
+	for i := range 300 {
+		ms = append(ms, manifest(i, "s"))
+	}
+	ctx := context.Background()
+	errs := make(chan error, 40)
+	for range 2 {
+		st, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		for range 20 {
+			go func() {
+				_, err := st.Sync(ctx, ms, "", time.Now())
+				errs <- err
+			}()
+		}
+	}
+	for range 40 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestSyncPersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fab.db")
 	st, err := OpenStore(path)
@@ -152,7 +218,7 @@ func TestSyncPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := st.Sync(ctx, []Manifest{manifest(1, "kept")}, time.Now()); err != nil {
+	if _, err := st.Sync(ctx, []Manifest{manifest(1, "kept")}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
