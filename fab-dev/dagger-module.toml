@@ -11,3 +11,7 @@ engineVersion = "v1.0.0-0"
 [[dependencies]]
   name = "notes"
   source = "../notes"
+
+[[dependencies]]
+  name = "delivery"
+  source = "../delivery"

@@ -14,6 +14,12 @@ engineVersion = "v1.0.0-0"
   name = "notes"
   source = "../notes"
 
+# fab's delivery tools (planPullRequests, answerFinding, submitReport) and
+# the plan rules they share with the factory's.
+[[dependencies]]
+  name = "delivery"
+  source = "../delivery"
+
 # Builders' GitHub tools (gh, comment, ...), constructed with the factory's
 # own githubToken: the tools workspace's contributor gets no user-level
 # settings (it has no origin remote to match them by). vito/agents v0.0.12.

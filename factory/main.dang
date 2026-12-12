@@ -16,7 +16,7 @@
 # Delivery: the builder decides the shape (one pull request, or a stack of
 # them on fab/<ws>/1-<slug>, fab/<ws>/2-<slug>, ...) and writes each pull
 # request's title and body. It hands fab that plan, and its answers to the
-# gate's findings, with two narrow tools (Delivery: planPullRequests,
+# gate's findings, with two narrow tools (delivery/: planPullRequests,
 # answerFinding); fab reads their arguments back from the builder's
 # messages, never from its prose. fab opens the pull requests itself, with
 # its own token, bottom-up, links a stack, and appends a deterministic
@@ -343,22 +343,6 @@ type Factory {
     JSON.encode({{plan: plannedIn(read.calls), answers: answersIn(read.calls), report: reportIn(read.calls)}})
   }
 
-  """
-  The delivery tools fab gives a builder of `workstream`. Plumbing: public
-  so a spawn can bind them as tools.
-  """
-  deliveryTools(workstream: String!, fab: Service = null): Delivery! {
-    Delivery(workstream: workstream, fab: fab)
-  }
-
-  """
-  The tool fab gives the reporter of `workstream`. Plumbing, as
-  deliveryTools.
-  """
-  reportTools(workstream: String!): Reporting! {
-    Reporting(workstream: workstream)
-  }
-
   # ---------------------------------------------------------------- observe
 
   let observe(s: State!, e: Event!, prov: Provenance!): Observed! {
@@ -523,10 +507,9 @@ type Factory {
     if (f != null) {
       base = notes(fab: f, labels: ["ws:" + s.workstream.wsid, "branch:" + branchOf(s)]).agent(base)
     }
-    # fab's delivery tools, through the engine (a self-call), so the
+    # fab's delivery tools, from their own module (see delivery/): the
     # builder's calls to them are on its record for fab to read back.
-    let dt: Dagger.FactoryDelivery! = factory.deliveryTools(workstream: s.workstream.wsid, fab: fabSvc)
-    base = dt.agent(base: base)
+    base = delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
@@ -676,7 +659,7 @@ type Factory {
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
     let writes = a.action == "open" or a.action == "edit" or a.action == "body"
-    let images = if (writes and p.byBuilder and mine != null) { imagesIn(mine.body).filter { x => imageProblem(x) == "" } } else { [] :: [String!]! }
+    let images = if (writes and p.byBuilder and mine != null) { delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
     let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
       let f = fabSvc
       if (f == null) {
@@ -747,8 +730,7 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let rt: Dagger.FactoryReporting! = factory.reportTools(workstream: s.workstream.wsid)
-    let base = rt.agent(base: builderGithub.readonly(llm.withWorkspace(ws)))
+    let base = delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(llm.withWorkspace(ws)))
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
     handle
@@ -794,206 +776,9 @@ type Factory {
   }
 }
 
-# ------------------------------------------------------------------ tools
+# ---------------------------------------------------------------- handoff
 
-"""
-What became of a gate finding: FIXED (in a commit you name), DECLINED (not
-changed: the finding is wrong, or not worth it; say why), or DEFERRED (left
-for later; say where).
-"""
-enum FindingStatus { FIXED DECLINED DEFERRED }
-
-"""
-fab's delivery tools for a builder: hand fab the pull requests to open, and
-answer the review gate's findings. fab reads these calls back from the
-builder's record; they change nothing else.
-"""
-type Delivery {
-  """
-  The workstream the builder works for.
-  """
-  workstream: String!
-  let fabSvc: Service = null
-
-  new(
-    workstream: String!,
-    """
-    fab's API, where the images a plan references are carried.
-    """
-    fab: Service = null,
-  ) {
-    self.workstream = workstream
-    self.fabSvc = fab
-    self
-  }
-
-  """
-  The delivery tools.
-  """
-  agent(base: LLM!): LLM! {
-    base.withTools(currentNode, except: ["workstream", "agent"]).withSystemPrompt(deliveryGuide)
-  }
-
-  """
-  Hand fab the pull requests to open once the review gate passes, bottom
-  first: one (a single pull request) or several (a stack, each based on the
-  branch below it). Call it again to change the plan: the latest call wins.
-
-  Write each title and body as a good engineer would for the pull request's
-  reviewers: what changes and why, how it was verified, what to look at.
-  Describe the work itself: never quote the owner's brief or instructions,
-  and do not mention fab (fab appends a footer with traces and the review
-  findings).
-
-  A body may show images from your workspace (screenshots from your dev or
-  QA loop): reference each as a Markdown image by its relative path, e.g.
-  ![after](tmp/after.png). fab carries each file (.png, .jpg, .gif or
-  .webp, at most 5 MiB) and attaches it to the pull request in its place.
-  """
-  planPullRequests(
-    ws: Workspace!,
-    """
-    The branches, bottom first: layer N is fab/<workstream>/N-<slug>, pushed.
-    """
-    branches: [String!]!,
-    """
-    One title per branch, in order.
-    """
-    titles: [String!]!,
-    """
-    One Markdown body per branch, in order.
-    """
-    bodies: [String!]!,
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
-    let problems = planProblems(workstream, branches, titles, bodies, true)
-    if (!problems.isEmpty) {
-      raise "planPullRequests: " + problems.join("; ")
-    }
-    let images = bodies.flatMap { b => imagesIn(b) }.uniq
-    let carried = carryImages(ws, images)
-    let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
-    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens them as drafts once the review gate passes; push every branch before you finish."
-  }
-
-  # Upload each image the bodies reference to fab, so delivery can attach
-  # it; what to add to the receipt.
-  let carryImages(ws: Workspace!, images: [String!]!): String! {
-    if (images.isEmpty) {
-      return ""
-    }
-    let f = fabSvc
-    if (f == null) {
-      raise "planPullRequests: this session has no fab to carry images through; describe the change without them (" + images.join(", ") + ")"
-    }
-    let problems: [String!]! = []
-    let files = images.map { p =>
-      let file = ws.file(p)
-      let size = file.size rescue { err: Error => -1 }
-      if (size < 0) {
-        problems += [`image ${p}: no such file in your workspace`]
-      } else if (size == 0 or size > maxImageBytes) {
-        problems += [`image ${p}: ${toString(size)} bytes; at most ${toString(maxImageBytes)}`]
-      }
-      {{path: p, file: file}}
-    }
-    if (!problems.isEmpty) {
-      raise "planPullRequests: " + problems.join("; ")
-    }
-    files.each { x =>
-      let said = uploadImage(f, workstream, x.path, x.file)
-    }
-    let count = if (images.length == 1) { "1 image" } else { `${toString(images.length)} images` }
-    `, with ${count} (` + images.join(", ") + ")"
-  }
-
-  """
-  Answer a finding of fab's review gate: what became of finding #`finding`
-  of gate round `round`. fab shows the answer beside the finding under the
-  pull requests, and the next gate round reads it as the author's.
-  """
-  answerFinding(
-    round: Int!,
-    """
-    The finding's number in that round's report (#N).
-    """
-    finding: Int!,
-    status: FindingStatus!,
-    """
-    FIXED: the commit that fixes it (a SHA you pushed).
-    """
-    commit: String = null,
-    """
-    A sentence: why not (DECLINED), where it went (DEFERRED), or how
-    (FIXED, optional).
-    """
-    note: String! = "",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
-    if (round < 1 or finding < 1) {
-      raise "answerFinding: round and finding are numbered from 1"
-    }
-    let c = (commit ?? "").trimSpace
-    if (status == FindingStatus.FIXED and !c.containsMatch(`^[0-9a-f]{7,40}$`)) {
-      raise "answerFinding: FIXED needs the commit (a SHA of 7 to 40 hex digits)"
-    }
-    if (status != FindingStatus.FIXED and note.trimSpace == "") {
-      raise "answerFinding: say why in note"
-    }
-    `noted: round ${toString(round)} #${toString(finding)} ${toString(status)}` + (if (c == "") { "" } else { " in " + c })
-  }
-}
-
-"""
-The reporter's tool: hand fab the final report.
-"""
-type Reporting {
-  workstream: String!
-
-  """
-  The report tool.
-  """
-  agent(base: LLM!): LLM! {
-    base.withTools(currentNode, except: ["workstream", "agent"])
-  }
-
-  """
-  Hand fab the final report: one complete, self-contained HTML document
-  (inline CSS; no scripts, no external resources). fab keeps the latest
-  call's document as the workstream's report.
-  """
-  submitReport(html: String!): String! @cache(policy: FunctionCachePolicy.Never) {
-    let problems = reportProblems(html)
-    if (!problems.isEmpty) {
-      raise "submitReport: " + problems.join("; ")
-    }
-    `fab keeps this report for ${workstream} (${toString(html.length)} characters).`
-  }
-}
-
-let reportProblems(html: String!): [String!]! {
-  let out: [String!]! = []
-  let lower = html.toLower
-  if (!lower.contains("<html") and !lower.contains("<!doctype")) {
-    out += ["not an HTML document (no <html> or <!doctype>)"]
-  }
-  if (html.length > 400000) {
-    out += ["too long: at most 400000 characters"]
-  }
-  if (lower.contains("<script")) {
-    out += ["no scripts"]
-  }
-  if (lower.containsMatch(`<link[^>]+href=|src="?https?:|@import`)) {
-    out += ["no external resources: inline the styles, and leave out remote images and fonts"]
-  }
-  out
-}
-
-let deliveryGuide: String! = """
-  You have fab's delivery tools. Before your final reply, call
-  planPullRequests with the branches you pushed (bottom first) and a title
-  and body for each pull request. After a review gate's report, answer each
-  finding with answerFinding. These calls are how fab learns the plan:
-  fab does not read it from your reply.
-"""
+# What fab reads back of the delivery tools' calls (delivery/), by name.
 
 # The latest plan the builder handed over (its last good planPullRequests
 # call), else the state's.
@@ -1175,29 +960,6 @@ let fabPort(fab: Service!): String! {
   let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
   endpoint.split(":").takeLast[0] ?? "7070"
 }
-
-# Carry an image to fab: POST /v1/workstreams/<ws>/attachments, JSON with
-# the bytes in base64. fab checks the path, the size and that the bytes are
-# the image the extension says.
-let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String! {
-  let out = container.from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "curl"])
-    .withServiceBinding("fab", fab)
-    .withFile("/image", file)
-    .withEnvVariable("IMG_PATH", path)
-    .withEnvVariable("URL", `http://fab:${fabPort(fab)}/v1/workstreams/${ws}/attachments`)
-    .withEnvVariable("NONCE", Random.string)
-    .withExec(["sh", "-c", uploadScript], expect: ReturnType.ANY)
-  if (out.exitCode != 0) {
-    raise `fab refused image ${path}: ${out.stdout.trimSpace}`
-  }
-  out.stdout.trimSpace
-}
-
-let uploadScript: String! = """
-  { printf '{"path":"%s","data":"' "$IMG_PATH"; base64 -w0 /image; printf '"}'; } > /body.json
-  curl -sS --fail-with-body -X POST -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$URL"
-"""
 
 # An engine error's message without its trace marker.
 let plain(message: String!): String! {

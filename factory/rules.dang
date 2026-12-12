@@ -33,9 +33,6 @@ let maxPollErrors: Int! = 5
 # Finders per gate round.
 let gateFinders: Int! = 2
 
-# Layers a stack may have.
-let maxLayers: Int! = 8
-
 # The reviewer gate's own round cap. The kick-back cap is this module's
 # (maxKickbacks), so the gate must never escalate on its own; but its report
 # prints the cap ("Round 1 of at most N"), so it is the rounds an ordinary
@@ -405,7 +402,9 @@ let building(d: Step!, o: Observed!): Step! {
   # (canned observations, or a builder that planned nothing) the state's
   # plan with `head` as its top layer's head.
   let plan = o.plan ?? planAt(r.state, o.head ?? "")
-  let problems = planProblems(r.state.workstream.wsid, plan.layers.map { l => l.branch }, plan.layers.map { l => l.title }, plan.layers.map { l => l.body }, plan.byBuilder)
+  # The plan rules are the delivery tools' (delivery/), so the tool refuses
+  # what this would.
+  let problems = delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
   if (!problems.isEmpty) {
     return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
   }
@@ -982,71 +981,6 @@ let planAt(s: State!, head: String!): Plan! {
     byBuilder: if (p != null) { p.byBuilder } else { false },
   )
 }
-
-# What is wrong with a plan, if anything: layer i on fab/<ws>/<i>-<slug>,
-# at most maxLayers, distinct branches, and (from the builder) a title for
-# each pull request.
-let planProblems(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!): [String!]! {
-  let out: [String!]! = []
-  if (branches.isEmpty) {
-    out += ["no pull requests"]
-  }
-  if (branches.length > maxLayers) {
-    out += [`${toString(branches.length)} pull requests: at most ${toString(maxLayers)}`]
-  }
-  if (byBuilder and (titles.length != branches.length or bodies.length != branches.length)) {
-    out += [`${toString(branches.length)} branches, ${toString(titles.length)} titles and ${toString(bodies.length)} bodies: give one of each per pull request`]
-  }
-  branches.each { b, i =>
-    let want = `fab/${wsid}/${toString(i + 1)}-`
-    if (!b.hasPrefix(want) or b.length == want.length or !b.containsMatch(`^[A-Za-z0-9._/-]+$`) or b.contains("..") or b.hasSuffix("/") or b.hasSuffix(".lock")) {
-      out += [`branch ${toString(i + 1)} is "${b}": layer ${toString(i + 1)} goes on ${want}<slug> (letters, digits, . _ -)`]
-    }
-    if (byBuilder) {
-      if ((titles[i] ?? "").trimSpace == "") {
-        out += [`pull request ${toString(i + 1)} has no title`]
-      }
-    }
-  }
-  if (branches.uniq.length != branches.length) {
-    out += ["the branches repeat"]
-  }
-  bodies.each { b, i =>
-    let imgs = imagesIn(b)
-    if (imgs.length > maxImages) {
-      out += [`pull request ${toString(i + 1)} references ${toString(imgs.length)} images: at most ${toString(maxImages)}`]
-    }
-    out += imgs.map { p => imageProblem(p) }.filter { x => x != "" }
-  }
-  out
-}
-
-# The images a body references by a workspace path, as Markdown images
-# (`![alt](tmp/after.png)`), in order, each once: what fab carries and gh
-# attaches. URLs and absolute paths are left alone.
-let imagesIn(body: String!): [String!]! {
-  body.matchAll(`!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`).map { m => m.captures[0] ?? "" }.filter { p =>
-    p != "" and !p.containsMatch(`^[a-zA-Z][a-zA-Z0-9+.-]*:`) and !p.hasPrefix("/") and !p.hasPrefix("#")
-  }.uniq
-}
-
-# What is wrong with an image path, if anything ("" when nothing): a plain
-# relative path (letters, digits, . _ - /) to a .png, .jpg, .gif or .webp.
-# fab's runner checks the same, and the bytes.
-let imageProblem(path: String!): String! {
-  if (path.length > 200 or !path.containsMatch(`^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`) or path.contains("..")) {
-    return `image ${path}: give a relative path of letters, digits and . _ - /`
-  }
-  if (!path.toLower.containsMatch(`\.(png|jpe?g|gif|webp)$`)) {
-    return `image ${path}: only .png, .jpg, .gif and .webp images can be attached`
-  }
-  ""
-}
-
-# Images a pull request may carry, and one may weigh (fab's runner caps
-# the same).
-let maxImages: Int! = 20
-let maxImageBytes: Int! = 5242880
 
 # The builder's answers so far, the latest per round and finding.
 let mergeAnswers(old: [Answer!]!, fresh: [Answer!]!): [Answer!]! {

@@ -575,8 +575,8 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
 
 # The tools fab gives its agents check what they are handed, so a bad plan
 # or answer is the agent's tool error, not a failed step later.
-let checkFactoryTools(source: Workspace!, f: Dagger.Factory!): String! {
-  let d = f.deliveryTools(workstream: "typo")
+let checkFactoryTools(source: Workspace!): String! {
+  let d = delivery(workstream: "typo")
   let ok = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["x, with a [link](https://example.com) and ![a remote image](https://example.com/a.png)", "y"])
   assert(message: ok) { ok.contains("a stack of 2 pull requests") and !ok.contains("image") }
   let refused = [
@@ -589,15 +589,19 @@ let checkFactoryTools(source: Workspace!, f: Dagger.Factory!): String! {
     d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](../secret.png)"]) rescue { e: Error! => "refused: " + e.message },
     d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](README.md)"]) rescue { e: Error! => "refused: " + e.message },
     d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](tmp/shot.png)"]) rescue { e: Error! => "refused: " + e.message },
-    d.answerFinding(round: 1, finding: 1, status: FactoryFindingStatus.FIXED) rescue { e: Error! => "refused: " + e.message },
-    d.answerFinding(round: 1, finding: 2, status: FactoryFindingStatus.DECLINED) rescue { e: Error! => "refused: " + e.message },
+    d.answerFinding(round: 1, finding: 1, status: DeliveryFindingStatus.FIXED) rescue { e: Error! => "refused: " + e.message },
+    d.answerFinding(round: 1, finding: 2, status: DeliveryFindingStatus.DECLINED) rescue { e: Error! => "refused: " + e.message },
   ]
   refused.each { r =>
     assert(message: r) { r.hasPrefix("refused: ") }
   }
-  let fixed = d.answerFinding(round: 1, finding: 1, status: FactoryFindingStatus.FIXED, commit: "abc1234")
+  let fixed = d.answerFinding(round: 1, finding: 1, status: DeliveryFindingStatus.FIXED, commit: "abc1234")
   assert(message: fixed) { fixed.contains("round 1 #1 FIXED in abc1234") }
-  let r = f.reportTools(workstream: "typo")
+  # The factory's rules and pull requests use the same plan rules.
+  assert { d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: false).isEmpty }
+  assert { !d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: true).isEmpty }
+  assert { d.attachable(body: "![a](tmp/a.png) ![b](../b.png) ![c](https://x/c.png) ![d](notes.md) ![a](tmp/a.png)") == ["tmp/a.png"] }
+  let r = d.reportTools
   let kept = r.submitReport(html: "<!doctype html><title>t</title><p>ok</p>")
   assert(message: kept) { kept.contains("typo") }
   let script = r.submitReport(html: "<html><script>alert(1)</script></html>") rescue { e: Error! => "refused: " + e.message }
@@ -609,6 +613,7 @@ let checkFactoryTools(source: Workspace!, f: Dagger.Factory!): String! {
   # As tools, by the names fab reads back from an agent's messages.
   let dt = d.agent(base: llm).tools
   assert { dt.contains("## planPullRequests") and dt.contains("## answerFinding") and !dt.contains("## workstream") and !dt.contains("## agent") }
+  assert(message: dt) { !dt.contains("## reportTools") and !dt.contains("## planProblems") and !dt.contains("## attachable") }
   # The workspace is filled from the agent's own, not asked of the model.
   assert(message: dt) { dt.contains("\"branches\"") and !dt.contains("\"ws\"") }
   let rt = r.agent(base: llm).tools
@@ -619,7 +624,7 @@ let checkFactoryTools(source: Workspace!, f: Dagger.Factory!): String! {
 # Images a plan references go to fab: planPullRequests reads each from the
 # agent's workspace and uploads it to a real fab (`fab serve --demo`), which
 # keeps it by path and refuses what is not the image it claims to be.
-let checkFactoryImages(source: Workspace!, f: Dagger.Factory!): String! {
+let checkFactoryImages(source: Workspace!): String! {
   let svc = notesFab(source)
   let curl = container.from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "curl"])
@@ -631,7 +636,7 @@ let checkFactoryImages(source: Workspace!, f: Dagger.Factory!): String! {
     .withExec(["sh", "-c", "mkdir -p /out/tmp && printf '\\211PNG\\r\\n\\032\\n' > /out/tmp/shot.png && head -c 200 /dev/zero >> /out/tmp/shot.png && echo 'not an image' > /out/tmp/fake.png"])
     .directory("/out")
   let ws = directory.withDirectory(".", shots).asWorkspace
-  let d = f.deliveryTools(workstream: "shots", fab: svc)
+  let d = delivery(workstream: "shots", fab: svc)
   let got = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui: the new panel"], bodies: ["The panel, after:\n\n![after](tmp/shot.png)"])
   assert(message: got) { got.contains("with 1 image (tmp/shot.png)") }
   let back = curl.withExec(["sh", "-c", "curl -sS --fail-with-body -H 'Host: localhost' 'http://fab:7070/v1/workstreams/shots/attachments?path=tmp/shot.png' | wc -c"]).stdout.trimSpace
