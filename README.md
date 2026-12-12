@@ -57,7 +57,10 @@ Dagger the way `dagger agent` uses it.
 
    Open http://127.0.0.1:7070 and start a workstream (title, `owner/repo`,
    base, brief). `--listen 100.x.y.z:7070` serves the tailnet instead;
-   the API is unauthenticated, so keep it off public interfaces.
+   the API is unauthenticated, so keep it off public interfaces. fab
+   answers only to localhost, IP addresses and the `--listen` host (a guard
+   against DNS rebinding); add `--host vito-box.tail2c9e.ts.net` for each
+   other name you open it by.
 
 State lives in `$FAB_HOME` (default `~/.local/share/fab`): `fab.db` (ledger,
 notes, session index), `reports/<ws>/`, and `sessions/<ws>.log` (each
