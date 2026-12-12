@@ -110,11 +110,17 @@ let checkAgainstMachine(f: Dagger.Factory!, before: String!, out: String!): Bool
 # their tools. vito/fab's sessions-index branch stands in for a base.
 let checkFactoryPreflight(f: Dagger.Factory!): String! {
   let state = JSON.encode({{workstream: {{id: "preflight", title: "Preflight probe", repo: "vito/fab", base: "sessions-index"}}}})
-  let p: {{repo: String!, branch: String!, baseHead: String!, branchHead: String!, tools: [String!]!}}! = JSON.decode(f.preflight(state))
+  let p: {{repo: String!, branch: String!, baseHead: String!, branchHead: String!, tools: [String!]!, gateMaxRounds: Int!}}! = JSON.decode(f.preflight(state))
   assert { p.repo == "vito/fab" and p.branch == "fab/preflight/1-preflight-probe" }
   assert { p.baseHead.length == 40 }
   assert { p.branchHead == "" }
   assert { p.tools.length == 7 }
+  # The gate's cap is the usual run's (a live report printed "Round 1 of at
+  # most 99"), raised when rounds go past it, so the gate never escalates.
+  assert { p.gateMaxRounds == 3 }
+  let late = JSON.encode({{workstream: {{id: "preflight", title: "Preflight probe", repo: "vito/fab", base: "sessions-index"}}, round: {{build: 5, gate: 4, kickbacks: 0}}}})
+  let pl: {{gateMaxRounds: Int!}}! = JSON.decode(f.preflight(late))
+  assert { pl.gateMaxRounds == 5 }
   `preflight: ${p.repo} base at ${p.baseHead.truncate(7)}, ${toString(p.tools.length)} tools`
 }
 

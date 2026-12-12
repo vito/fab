@@ -30,6 +30,17 @@ let maxKickbacks: Int! = 2
 # Finders per gate round.
 let gateFinders: Int! = 2
 
+# The reviewer gate's own round cap. The kick-back cap is this module's
+# (maxKickbacks), so the gate must never escalate on its own; but its report
+# prints the cap ("Round 1 of at most N"), so it is the rounds an ordinary
+# run takes (one per kick-back, plus the first), raised to the next round
+# when owners' kick-backs or steers go past it.
+let gateMaxRounds(s: State!): Int! {
+  let usual = maxKickbacks + 1
+  let next = s.round.gate + 1
+  if (next > usual) { next } else { usual }
+}
+
 """
 The result of one step: the next state and what the runner should do.
 """

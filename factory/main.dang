@@ -202,9 +202,11 @@ type Factory {
   """
   Resolve what a step on this state would use, without spawning, gating or
   opening anything: the work branch, both heads ("" when absent), and the
-  expertise found for the builder and the gate. JSON:
+  expertise found for the builder and the gate, and the round cap the next
+  gate round would be given. JSON:
 
-      {"repo", "branch", "baseHead", "branchHead", "tools": [<uri>...]}
+      {"repo", "branch", "baseHead", "branchHead", "tools": [<uri>...],
+       "gateMaxRounds": 3}
 
   For the runner's diagnostics and fab-dev's live check.
   """
@@ -219,6 +221,7 @@ type Factory {
       baseHead: baseHead(s),
       branchHead: branchHead(s),
       tools: found,
+      gateMaxRounds: gateMaxRounds(s),
     }})
   }
 
@@ -354,10 +357,8 @@ type Factory {
         previous = g.report
       }
     }
-    # maxRounds: the kick-back cap is this module's (maxKickbacks), so the
-    # reviewer never escalates on its own.
     # The gate finds its sub-agents' roles by address in `source`; they work
-    # in copies of `tip`.
+    # in copies of `tip`. maxRounds: see gateMaxRounds.
     reviewer.gate(
       source: toolsWs,
       head: tip,
@@ -366,7 +367,7 @@ type Factory {
       finders: gateFinders,
       since: since,
       previous: previous,
-      maxRounds: 99,
+      maxRounds: gateMaxRounds(s),
     )
   }
 
