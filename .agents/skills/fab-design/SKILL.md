@@ -1,0 +1,230 @@
+---
+name: fab-design
+description: fab's architecture, contracts and target end state — runner/factory split, workstream sessions, the factory step contract, prompts, provenance, delivery, notes, builder composition, and where the design is headed. Read before changing how fab works, not just what a page shows.
+---
+
+# fab design
+
+fab runs workstreams through a fixed lane of phases, with one engine session
+per workstream, and asks its owner only what it must. This is the as-built
+design (late 2026-12), plus where it is headed. Open questions and decisions
+live in notes: `brief()`.
+
+## 1. The split: rules decide, the runner stores
+
+| | `factory/` (Dang module) | runner (`fab serve`, Go) |
+|---|---|---|
+| Decides | everything: phase transitions, spawning, kick-backs, questions | nothing |
+| Stores | nothing (state comes in, state goes out) | everything: fab.db ledger (events, steps, workstreams, agents, questions, notes, prompts, sessions) |
+| Talks to | the engine (it runs in the workstream's session) | the engine via plain GraphQL over HTTP to session ports (no SDK); the browser via `/v1` + SSE |
+
+Why Dang for the rules: it reads the engine schema at runtime (new engine
+fields need no codegen), and spawning or reading agents is engine work anyway.
+Go is the thin host for what Dang can't do: listen on HTTP, own a database that
+survives an engine wipe, and hold sessions open.
+
+## 2. The step contract
+
+The runner calls, in the workstream's session:
+
+```graphql
+factory(fab: <Host.service tunnel>) {
+  step(state: "<json>", event: "<json>", provenance: "<json>")   # observed: for checks
+}
+```
+
+- **state**: the whole workstream state, owned by the factory's shapes
+  (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
+  base, phase}`, `agents`, `prs`, `questions`, `round {build, gate,
+  kickbacks}`, `plan`, `answers` and `lastBuild`. The runner stores it
+  verbatim.
+- **event**: `created` | `agent-settled{handle}` | `answered{question,
+  answer}` | `steer{text}` | `tick`.
+- **provenance** (optional; an old factory refuses it and the runner falls
+  back): `{cloud: {org, url}|null, fabUrl: null, traces: [...], agents:
+  [{handle, name, role, traceId, url}]}`. `fabUrl` is always null: fab is
+  private.
+- **result**: `{state, transitions, waits, questions, reports, notes, agents?,
+  again?}`.
+  - `waits` is the full set of agent handles to wait on.
+  - `again: true` means "persist, then tick immediately".
+  - `agents` lists agents the step spawned that the runner doesn't wait on
+    (e.g. the gate's finders, named `r<N>/<name>`), for provenance.
+- `machine` publishes `{phases, transitions}`. The runner refuses a step whose
+  transitions aren't listed. Phases: intake → build → gate → deliver → done,
+  plus `failed`. done → build reopens on a steer, and failed → build | gate |
+  deliver is a retry.
+- `preflight(state)` reports what a workstream would need (tools found, the
+  GitHub identity builders get as `builderGithub`, branch heads) without a
+  model.
+
+How a phase reacts to an event:
+
+- **created** spawns a builder on `fab/<ws>/1-<slug>` off the base.
+- **agent-settled** (builder, in build) reads its reply, plan and branches,
+  then goes to gate.
+- **tick in gate** runs the reviewer gate on base..head (later rounds review
+  only the delta).
+  - PASS → deliver.
+  - BLOCK → back to build with the report, at most 2 kick-backs, then a
+    gate-cap question.
+- **tick in deliver** opens or rewrites the PRs, then polls for merge.
+  - Merged → done.
+  - Closed unmerged → a question.
+- **steer** appends to the brief (the gate and the reporter read it), sends
+  it to the builder (or respawns one on the branch head with the brief,
+  steers and last gate report), and reopens build.
+- **Errors** in any effect → failed, with a question: Retry or Abandon.
+- **Ticks**: the runner ticks idle active workstreams (`--tick` 10m), and
+  deliver more often (`--tick-deliver` 2m), using the host's `gh` so open PRs
+  cost no session.
+
+## 3. Sessions, holders, restarts
+
+- **Holder.** `fab hold` is a detached (setsid) process per workstream that
+  runs `dagger session --load-workspace-modules --prompt-queue` in a vito/fab
+  checkout, so the workspace's `factory` module is served. It writes
+  `$FAB_HOME/sessions/<ws>.json` (port, token, pid) and `<ws>.log`, and sets
+  the session title `fab: <ws>`.
+- **Restarts.** `fab serve` reattaches to live holders on start, resumes its
+  waits from the ledger, and drops dead holders (their agents settle LOST).
+  It releases holders of done, idle or unknown workstreams.
+- **Interrupted steps.** A step cut off mid-way ends that session, because it
+  may hold agents it never recorded.
+- **Traces.**
+  - A held session is one Dagger Cloud trace per workstream session. Holders
+    strip `TRACEPARENT`/`TRACESTATE`/`BAGGAGE`, every `OTEL_*`, and the
+    session variables. Inheriting them nests the session in fab serve's trace
+    and duplicates its telemetry.
+  - Short-lived housekeeping sessions (`--housekeeping --traceparent`) join
+    fab serve's trace on purpose.
+  - Resuming from a trace (`dagger agent -r <trace>`) restores every agent in
+    it, so one trace per workstream is enough.
+- **Upgrades.** A held session keeps the factory it loaded. Factory changes
+  reach a workstream after its session is released and reopened (or
+  `--stop-holders`). Open: an "upgrade at the next quiet point" action.
+- **Engine restarts** still end every session. The planned fallback is
+  restoring agents from the archived trace by handle.
+
+## 4. Agents
+
+**Builder** (`spawnBuilder`):
+
+- **Bound to** `git(<repo>).ref(<head or base>).asWorkspace`, a detached
+  engine-side checkout. A push must name its branch.
+- **Expertise** comes from a synthetic tools workspace with its own
+  dagger.toml: editor and committer, both unpinned.
+  - Why synthetic: installing the tools into the checkout would leave a
+    dagger.toml change the builder could commit.
+  - The catch: user-level settings match workspaces by git origin, and the
+    synthetic workspace has none. So tools that need personal settings get
+    them from the factory instead. The GitHub tools are contributor's
+    **read-only** role, built with the factory's `githubToken`.
+- **Also:** notes (labelled with the workstream and branch) and `delivery/`
+  (`planPullRequests`, `answerFinding`).
+- **Built-in engine tools,** for every agent: DangEval/DangCheck,
+  FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
+  checkout), Timeout.
+- **Repo tools:** builders don't get the target repo's own agent tools yet.
+  The direction is repos grouping them into role environments (`dev`,
+  `review`), selected per stage, with fab supplying only the generic tools.
+
+**Gate:** `reviewer/` (fab's copy of vito/agents' reviewer redesign): finders
+plus an editor, converging over rounds; Jev triages. Its sub-agents are
+reported back in the step result for provenance.
+
+**Reporter:** spawned when the PRs open (and after later rounds). It writes one
+self-contained HTML report through `submitReport`, served by fab at
+`/r/<ws>/report.html` (no scripts). This is the bird's-eye view of the
+deliverable: read-this-first caveats, headline numbers, before/after
+sections, how things were measured, what's not proven, and trade-offs for the
+owner.
+
+## 5. Delivery
+
+- The builder decides the PR shape and writes each title and body, handed to
+  fab with `planPullRequests(branches bottom-first, titles, bodies)`. fab reads
+  the tool calls back from the agent's messages, never its prose. With no
+  plan, fab falls back to one PR with the builder's report.
+- **Stack:** `fab/<ws>/N-<slug>`, each layer based on the one below. fab opens
+  the PRs bottom-up and runs `gh stack link`; exit 9 means stacks are off, and
+  fab adds "Depends on #N" instead. Done when every layer is merged.
+- **Footer:** Cloud trace links, then each gate round's findings folded, each
+  with how it was handled (`answerFinding`: fixed in commit X, declined,
+  deferred), then "Built by fab".
+- **Images:** a Markdown image whose path is in the builder's workspace is
+  uploaded to fab through the plan tool (images only, ≤5 MiB) and attached
+  with `gh … --attach`.
+- **Later rounds** rewrite open PRs (passing `--base` only when it changes),
+  close PRs whose branch the plan dropped, and open a new PR for commits
+  after a merge.
+
+## 6. Prompts
+
+- **The engine side** (dagger/dagger#15488): a client opened with
+  `--prompt-queue` gets its prompts queued instead of failing "cannot
+  prompt". `GET /v1/prompts` lists them (SSE with `added`/`removed` events),
+  and `POST /v1/prompts/{id}` answers. The first answer wins. "forever" acts
+  as "session" in the engine; the consumer remembers it.
+- **fab** follows every held session's queue and records prompts in fab.db.
+  It answers from, in order:
+  1. remembered forever grants;
+  2. `[[prompts.rules]]` in `$FAB_HOME/fab.toml`, matching type/kind, subject
+     glob (with `{ws}`) and requester module.
+  Anything else becomes a Needs-you card anchored to the requesting agent.
+  String, secret and choice prompts are never auto-answered. "Always allow
+  this" on a card appends a rule.
+- **Known wrinkle:** ordinary branch pushes ask once per *remote*
+  (`git-push-remote`, the subject is the remote URL). Only default-branch,
+  tag and lease-less force pushes ask per branch.
+
+## 7. Provenance
+
+- Every workstream session's trace is kept (`ws_sessions`), along with each
+  agent's trace and where each event happened. The UI links them all to Dagger
+  Cloud: `<url>/<org>/traces/<trace>[?span=]`, with the org from fab.toml, the
+  Cloud token or the CLI's config.
+- Agents link at trace level only: the engine exposes no span per agent.
+- PRs link to Cloud traces, never to fab.
+
+## 8. Notes
+
+- **Kinds:** QUESTION (options plus a recommendation; the owner's unless
+  marked engineering), DECISION (by USER, or AGENT as a reading), TASK.
+- **Ids:** one id for a note's whole life. A QUESTION is answered by a
+  DECISION revision under the same id, and DONE needs evidence (a commit, PR,
+  check or span).
+- **`brief()`** folds the notes into ~1.5k tokens: what needs the owner,
+  what's decided but not done, what's confirmed, agents' readings, recent
+  sessions.
+- **Answering:** answering a note labelled with a workstream steers that
+  workstream through the factory, so an idle builder never pushes ungated
+  work.
+- **Direction (in progress):**
+  - Ids become scope paths, and a workstream *is* a TASK note at its path
+    (`fab/notes/dogfood`).
+  - Questions carry `blocking`, plus `blockedBy` across scopes, and BLOCKED
+    is derived.
+  - Needs-you ranks questions by **leverage**: what they block, weighted by
+    runtime facts, never by a claimed priority.
+  - `brief(scope)` shows the scope, its ancestors' decisions, and only the
+    questions in or blocking it.
+
+## 9. Where it's headed
+
+- **Intake:** one box for anything. fab decides whether it's a quick answer,
+  a steer to an existing workstream, or new work, with repos and bases
+  discovered rather than typed. Shape and Plan cut big work into child
+  workstreams, which may span repos.
+- **Interrogation:** asking a running workstream a question without
+  disturbing its builder (a side agent replaying its messages with read-only
+  tools).
+- **Self-improvement loop:** something reads transcripts, gate reports,
+  rounds and costs, and proposes tooling changes (new modules, prompt and tool
+  edits, better validation). It must weigh removing and merging tools, not
+  just adding them.
+- **Repo tools:** repos declare their own tools in role environments, and fab
+  brings only the generic baseline.
+- **Engine:** project context (AGENTS.md) and a skill index move from
+  vito/editor into the engine. Agents get trace/span fields. Sessions may
+  become detachable upstream (dagger/dagger#14827).

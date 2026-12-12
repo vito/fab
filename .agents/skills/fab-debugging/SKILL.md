@@ -1,0 +1,84 @@
+---
+name: fab-debugging
+description: Diagnose a misbehaving fab workstream — find its session trace, read gh/git stderr and agent transcripts, pause or stop an agent, inspect $FAB_HOME, and recognise known failure signatures. Use when a step failed, an agent looks stuck, or telemetry looks wrong.
+---
+
+# Debugging fab
+
+## Where things are
+
+- **`$FAB_HOME`** (default `~/.local/share/fab`):
+  - `fab.db`: ledger, notes, prompts, session index.
+  - `fab.toml`: prompt rules and `[cloud]` settings.
+  - `reports/<ws>/report.html`, `attachments/<ws>/`.
+  - `sessions/<ws>.json`: the held session's `port`, `session_token` and
+    holder pid.
+  - `sessions/<ws>.log`: the holder's and `dagger session`'s output.
+- **The workstream page** links its session trace in Dagger Cloud ("View in
+  Dagger Cloud"), and every event-log entry links where it happened. In the
+  Cloud UI, step out of the "Conversation" view to see spans and logs.
+- **`GET /v1/workstreams/<ws>/provenance`** gives every trace a workstream
+  has had.
+
+## Find the error behind a terse message
+
+1. Get the workstream's session trace: the UI link, or from any client on the
+   engine,
+   ```sh
+   curl -su "$DAGGER_SESSION_TOKEN:" http://127.0.0.1:$DAGGER_SESSION_PORT/v1/telemetry/archives
+   ```
+   It's the entry titled `fab: <ws>`, with `state: active` while held.
+2. Load it from Cloud (`LoadTrace <traceID>`), then search its logs for the
+   tool's stderr, e.g. `ReadLogs(span: <root>, grep: "GraphQL|error|fatal")`.
+   An exec's stderr is in its span's logs, even when the engine error says
+   only "exit code: N".
+3. For a failed call, inspect the span. If several fail together, look for
+   the one that isn't flagged `canceled`: the others are siblings cancelled
+   by the real failure.
+
+## Agents
+
+- **What an agent is doing:** `agent(handle: "<H>") { state transcript }` from
+  any session on the engine. `messages` gives structured tool calls; the
+  workstream page shows the transcript too.
+- **Interrupt it** (it parks PAUSED, and fab keeps waiting; a Steer then
+  delivers the message and resumes it):
+  ```sh
+  curl -su "$TOKEN:" -H 'content-type: application/json' http://127.0.0.1:$PORT/query \
+    -d '{"query":"{ agent(handle: \"<H>\") { pause(interrupt: true) { handle } } }"}'
+  ```
+  `stop(kill: true)` ends it instead. fab then fails the workstream with "the
+  builder is stopped": Retry respawns a builder on the branch, or Steer
+  respawns one carrying the steer. `$PORT`/`$TOKEN` can come from
+  `sessions/<ws>.json`, or from any session, since lookup is engine-wide.
+- **Message vs Steer:** a message goes straight to one agent's mailbox, and
+  the factory never sees it. Outside build, work it triggers isn't gated. A
+  steer goes through the factory: it's added to the brief, reopens build, and
+  respawns a gone builder.
+
+## Known failure signatures
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `failed to compute cache key for Query.factory: load workspace arg "ws"` | the factory calls its own `Query.factory` from inside the module | construct types directly, and keep tool types in their own module |
+| `failed to get service ports: service … is not running` | reading a Host.service's `ports` while it isn't running | read the port from `endpoint` |
+| `owning client cannot prompt` | a session opened without `--prompt-queue`, or a CLI without the flag | release and reopen the session; check the Sessions page |
+| `gh could not edit the pull request …` + `Cannot change the base branch because the pull request is part of a stack` | a base edit on a stacked PR | send `--base` only when it changes |
+| "branch not pushed" with a token set | a bad token hidden behind a pipe (fixed: errors now say so) | check the factory's `githubToken` |
+| Agents' spans inside fab serve's trace; duplicated telemetry | the session inherited `TRACEPARENT`/`OTEL_*` | the holder must strip them (`SessionEnv`) |
+| Many tiny Cloud traces titled `fab: <ws>` | a step opened a fresh session for housekeeping | housekeeping joins fab serve's trace, or uses the host's `gh` |
+| A fix doesn't take effect on a running workstream | the held session kept the old factory | release the session, or restart with `--stop-holders` |
+| A builder stuck in one long DangEval (e.g. headless Chromium) | an open connection keeps it from finishing (SSE) | pause it, then steer it to a bounded approach (e.g. the browser tools) |
+| An agent's first turn failed, and the agent is now unknown | the engine seems to forget agents whose first turn fails | respawn |
+
+## The demo
+
+`fab serve --demo` (no engine) runs fake agents through every phase, with one
+prompt of each type, stacks, gate rounds and a report.
+
+To screenshot it from a sandbox:
+1. Build fab from a pinned commit (`git(url).commit(sha)`; branch refs can be
+   cached stale).
+2. Run it as an alpine Service: `fab serve --demo --listen 0.0.0.0:7070 --host
+   fab`.
+3. Open it with the browser tools against `http://fab:7070`.
