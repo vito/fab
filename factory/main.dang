@@ -67,11 +67,11 @@ type Factory {
        "agents": [{"handle", "role": "builder", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "number"?, "url"?}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "gate": 0},
+       "round": {"build": 0, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": {"round", "head", "verdict", "report"}?,
-       "failure": {"phase", "error"}?}
+       "failure": {"phase", "error", "pending"}?}
 
   A new workstream needs only {"workstream": {"id", "title", "brief",
   "repo", "base"}}; the rest defaults. Store the returned state whole:
@@ -93,7 +93,7 @@ type Factory {
        "questions": [{"id", "kind", "text", "options", "recommended", "design"}],
        "reports": [{"name": "gate-r1.html", "html"}],
        "notes": ["..."],                            # history lines
-       "sends": [{"agent", "message", "resume"}],   # messages delivered
+       "sends": [{"agent", "message", "resume"}],   # messages delivered (would be, with observed)
        "again": false}                              # true: persist, then step {"kind": "tick"} at once
 
   Behaviour:
@@ -111,13 +111,18 @@ type Factory {
     one); -> done.
   - tick in build: re-reads the builder (respawning it on the branch if its
     session is gone). Ticks do nothing while a question is open.
-  - steer: sent to the builder; any phase but build moves back to build. With
-    no builder yet, it is added to the brief.
-  - answered: "failed" Retry returns to the failed phase (resuming or
-    respawning the builder); Abandon stays failed. "gate-cap": kick back
-    (free text: kick back with it as guidance), deliver anyway, or stop.
-    "gate-incomplete": rerun or deliver anyway.
-  - Errors in any effect -> failed, with a "failed" question.
+  - steer: added to the brief (the gate and the PR read it) and sent to the
+    builder, if there is one; any phase but build moves back to build, and
+    reopening deliver or done resets the kick-back count.
+  - answered: "failed" Retry returns to the failed phase (resuming the
+    builder, or respawning it if it is gone or stopped); Abandon stays
+    failed. "gate-cap": kick back (free text: kick back with it as
+    guidance), deliver anyway, or stop. "gate-incomplete": rerun or deliver
+    anyway.
+  - Errors in any effect -> failed, with a "failed" question. A message
+    that could not reach the builder fails the step too, and is kept in
+    failure.pending for the retry to deliver.
+  - An event that changes nothing still returns the waits in force.
 
   observed: canned observations (FactoryObserved JSON) for tests: no effect
   runs (no spawn, gate, gh or send) and the step decides from these.
@@ -135,15 +140,21 @@ type Factory {
     }
     let o = observe(s, e) rescue { err: Error => Observed(error: plain(err.message)) }
     let d = decide(s, e, o)
+    let delivered: [Send!]! = []
+    let undelivered: [Send!]! = []
     let failures: [String!]! = []
     d.sends.each { m =>
-      let delivered = deliverSend(m) rescue { err: Error => "FAILED: " + plain(err.message) }
-      if (delivered.hasPrefix("FAILED: ")) {
-        failures += [`${m.agent}: ${delivered.trimPrefix("FAILED: ")}`]
+      let outcome = deliverSend(m) rescue { err: Error => "FAILED: " + plain(err.message) }
+      if (outcome.hasPrefix("FAILED: ")) {
+        failures += [`${m.agent}: ${outcome.trimPrefix("FAILED: ")}`]
+        undelivered += [m]
+      } else {
+        delivered += [m]
       }
     }
+    d.sends = delivered
     if (!failures.isEmpty) {
-      d = sendFailed(d, failures)
+      d = sendFailed(d, failures, undelivered)
     }
     JSON.encode(d)
   }
@@ -176,7 +187,9 @@ type Factory {
   let observe(s: State!, e: Event!): Observed! {
     let w = workFor(s, e)
     if (w == "builder") {
-      return observeBuilder(s, guidanceOf(s, e))
+      # A retry may replace a stopped builder; anything else leaves a
+      # stopped builder stopped (someone stopped it).
+      return observeBuilder(s, retryGuidance(s, e), e.kind == "answered")
     }
     if (w == "gate") {
       let head = branchHead(s)
@@ -191,9 +204,10 @@ type Factory {
     Observed()
   }
 
-  # The builder: spawn one when there is none or its session is gone, else
-  # read its state, and once it has settled, its reply and the branch.
-  let observeBuilder(s: State!, guidance: String!): Observed! {
+  # The builder: spawn one when there is none or its session is gone (or
+  # it was stopped, when `replaceStopped`), else read its state, and once it
+  # has settled, its reply and the branch.
+  let observeBuilder(s: State!, guidance: String!, replaceStopped: Boolean!): Observed! {
     let b = builderOf(s)
     if (b == null) {
       return Observed(spawned: spawnBuilder(s, guidance))
@@ -208,6 +222,12 @@ type Factory {
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(builderState: st)
+    }
+    if (st == "STOPPED" and replaceStopped) {
+      return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
+      )
     }
     let reply = a.snapshot.lastReply rescue { err: Error => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error => "" } } else { "" }

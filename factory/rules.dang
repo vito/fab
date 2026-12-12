@@ -75,6 +75,7 @@ type Step {
     transitions += [Transition(from: from, to: to, reason: reason.truncate(300))]
     state.workstream.phase = to
     state.questions = []
+    waits = []
     if (from == "failed") {
       state.failure = null
     }
@@ -230,7 +231,11 @@ let optionIndex(q: Question!, answer: String!): Int {
 # ------------------------------------------------------------------ decide
 
 let decide(s: State!, e: Event!, o: Observed!): Step! {
-  let d = Step(state: s, notes: o.notes)
+  # `waits` is the whole set: a step that changes nothing keeps waiting on
+  # a builder that is still building.
+  let b = builderOf(s)
+  let waiting = if (s.workstream.phase == "build" and b != null) { [Wait(agent: b.handle)] } else { [] }
+  let d = Step(state: s, notes: o.notes, waits: waiting)
   if (e.kind == "created") {
     return created(d, o)
   }
@@ -346,12 +351,12 @@ let gating(d: Step!, o: Observed!): Step! {
     return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
   }
   if (verdict == "BLOCK") {
-    if (r.state.round.build <= maxKickbacks) {
+    if (r.state.round.kickbacks < maxKickbacks) {
       return kickBack(r, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
     return r.ask(
       "gate-cap",
-      `The gate still blocks ${branchOf(r.state)} after ${toString(r.state.round.build)} build rounds (round ${toString(n)} report: gate-r${toString(n)}.html). Kick it back once more, deliver it as a draft anyway, or stop? Any other answer is sent to the builder as guidance with the findings.`,
+      `The gate still blocks ${branchOf(r.state)} after ${toString(r.state.round.kickbacks)} kick-backs (round ${toString(n)} report: gate-r${toString(n)}.html). Kick it back once more, deliver it as a draft anyway, or stop? Any other answer is sent to the builder as guidance with the findings.`,
       ["Kick back once more", "Deliver anyway as a draft", "Stop"],
       "Deliver anyway as a draft",
       true,
@@ -374,6 +379,7 @@ let kickBack(d: Step!, guidance: String!, reason: String!): Step! {
   }
   let r = d
   r.state.round.build += 1
+  r.state.round.kickbacks += 1
   r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
 }
 
@@ -406,8 +412,9 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   let answer = (e.answer ?? "").trimSpace
   let i = optionIndex(q, answer)
   let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
+  let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed") {
-    return retrying(r, o, i, guidanceOf(d.state, e))
+    return retrying(r, o, i, retryGuidance(d.state, e))
   }
   if (q.kind == "gate-cap") {
     if (i == 1) {
@@ -422,7 +429,8 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (i == 1) {
       return r.move("deliver", "the owner chose to deliver without a gate verdict").andTick
     }
-    return r.andTick
+    let rerun = if (ignored == "") { r } else { r.note(ignored) }
+    return rerun.andTick
   }
   r.note(`${id} has an unknown kind "${q.kind}": nothing to do`)
 }
@@ -434,7 +442,8 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   let f = d.state.failure
   let where = if (f != null) { f.phase } else { "build" }
   if (where == "gate" or where == "deliver") {
-    return d.move(where, "the owner asked to retry").andTick
+    let r = if (guidance == "") { d } else { d.note("guidance has no use when retrying " + where + ": ignored") }
+    return r.move(where, "the owner asked to retry").andTick
   }
   let err = o.error
   if (err != null) {
@@ -455,22 +464,53 @@ let steered(d: Step!, e: Event!): Step! {
   if (text == "") {
     return d.note("an empty steer: ignored")
   }
-  let b = builderOf(d.state)
+  # Into the brief either way: the gate and the pull request read the brief,
+  # and a builder spawned later starts from it.
+  let r = d
+  r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+  let b = builderOf(r.state)
   if (b == null) {
-    let r = d
-    r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
     return r.note("no builder yet: the steer was added to the brief")
   }
-  let r = d.send(b.handle, steerMessage(text))
-  if (r.state.workstream.phase != "build") {
+  r = r.send(b.handle, steerMessage(text))
+  let phase = r.state.workstream.phase
+  if (phase != "build") {
+    if (phase == "deliver" or phase == "done") {
+      # New work after delivery: the kick-back budget starts over.
+      r.state.round.kickbacks = 0
+    }
     r = r.move("build", "steered by the owner")
   }
   r.waitOn(b.handle)
 }
 
-# Every send failed to reach its agent: the step fails instead.
-let sendFailed(d: Step!, failures: [String!]!): Step! {
-  d.fail("build", "could not reach the builder: " + failures.join("; "))
+# Sends failed to reach the builder: the step fails instead, keeping the
+# undelivered messages for the retry to deliver.
+let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
+  let error = "could not reach the builder: " + failures.join("; ")
+  let r = d.fail("build", error)
+  r.state.failure = Failure(phase: "build", error: error, pending: undelivered.map { m => m.message }.join("\n\n---\n\n"))
+  r
+}
+
+# What a retry tells the builder beyond the failure: the owner's free-text
+# answer and the messages that never reached it.
+let retryGuidance(s: State!, e: Event!): String! {
+  if (e.kind != "answered") {
+    return ""
+  }
+  let parts: [String!]! = []
+  let g = guidanceOf(s, e)
+  if (g != "") {
+    parts += ["Guidance from the owner:\n" + quoted(g)]
+  }
+  let f = s.failure
+  if (f != null) {
+    if (f.pending.trimSpace != "") {
+      parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
+    }
+  }
+  parts.join("\n\n")
 }
 
 # ------------------------------------------------------------------ naming
@@ -511,6 +551,7 @@ let verdictOf(report: String!): String! {
 
 # ------------------------------------------------------------------ messages
 
+# guidance: preformatted (see retryGuidance), appended as is.
 let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
   let w = s.workstream
   let branch = branchOf(s)
@@ -535,7 +576,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
   if (guidance != "") {
-    parts += ["", "Guidance from the owner:", quoted(guidance)]
+    parts += ["", guidance]
   }
   parts.join("\n")
 }
@@ -564,7 +605,7 @@ let retryMessage(s: State!, guidance: String!): String! {
     "Continue the work, commit and push to " + branchOf(s) + " with push(branch: \"" + branchOf(s) + "\"), then reply with your report.",
   ]
   if (guidance != "") {
-    parts += ["", "Guidance from the owner:", quoted(guidance)]
+    parts += ["", guidance]
   }
   parts.join("\n")
 }
@@ -595,6 +636,9 @@ let prBody(s: State!): String! {
   let parts = [(if (w.brief.trimSpace == "") { w.title } else { w.brief.trimSpace }), "", "---", "", "Built by fab for workstream `" + w.wsid + "` on `" + branchOf(s) + "`."]
   let g = s.lastGate
   if (g != null) {
+    if (g.round != s.round.gate) {
+      parts += ["", `Review gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway. The last verdict, below, is from round ${toString(g.round)} at ${short(g.head)}.`]
+    }
     parts += [
       "",
       `<details><summary>Review gate, round ${toString(g.round)}: ${g.verdict}</summary>`,
