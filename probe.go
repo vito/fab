@@ -141,6 +141,10 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	return rep, nil
 }
 
+// SpawnIdle spawns an agent in c's session that is never prompted, so it
+// costs nothing, and returns its handle.
+func SpawnIdle(ctx context.Context, c *Client) (string, error) { return spawnIdle(ctx, c) }
+
 // spawnIdle spawns an agent that is never prompted, so it costs nothing, and
 // returns its handle. In GraphQL, LLM.spawn returns the agent's ID, which
 // node(id:) loads.

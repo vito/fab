@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -64,7 +65,14 @@ type Runner struct {
 	// that often instead: they wait on the owner merging a pull request.
 	DeliverTickInterval time.Duration
 
-	ctx      context.Context
+	ctx context.Context
+	// stepCtx outlives ctx until Stop, so a step in flight when fab shuts
+	// down can finish rather than leave half its effects (a spawned agent,
+	// say) unrecorded.
+	stepCtx     context.Context
+	cancelSteps context.CancelFunc
+	stepping    atomic.Int64
+
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
 	watching map[string]*watcher
@@ -76,6 +84,7 @@ type Runner struct {
 // poller.
 func (r *Runner) Start(ctx context.Context) error {
 	r.ctx = ctx
+	r.stepCtx, r.cancelSteps = context.WithCancel(context.WithoutCancel(ctx))
 	if r.Broker == nil {
 		r.Broker = &Broker{}
 	}
@@ -93,6 +102,22 @@ func (r *Runner) Start(ctx context.Context) error {
 	for _, a := range waiting {
 		r.watch(a.WS, a.Handle)
 	}
+	// Sessions an earlier fab left held (see Holder.Reattach): an unknown
+	// workstream's is an orphan; a known one's worker releases it if the
+	// workstream needs no session, as it would have before the restart.
+	if hn, ok := r.Sessions.(heldNamer); ok {
+		for _, name := range hn.HeldNames() {
+			if name == "control" {
+				continue
+			}
+			if _, _, err := r.Store.Workstream(ctx, name); errors.Is(err, ErrNotFound) {
+				log.Printf("%s: session held for no known workstream: releasing it", name)
+				r.Sessions.Release(name)
+				continue
+			}
+			r.Kick(name)
+		}
+	}
 	if r.PollInterval >= 0 {
 		go r.poll()
 	}
@@ -100,6 +125,24 @@ func (r *Runner) Start(ctx context.Context) error {
 		go r.ticker()
 	}
 	return nil
+}
+
+// Stop is for after Start's ctx is done: no step starts then, and Stop
+// waits up to grace for the steps in flight to finish, then cancels those
+// still running. Their events stay pending, stepped again on the next
+// Start. Sessions are left as they are.
+func (r *Runner) Stop(grace time.Duration) {
+	if r.cancelSteps == nil {
+		return
+	}
+	deadline := time.Now().Add(grace)
+	for r.stepping.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := r.stepping.Load(); n > 0 {
+		log.Printf("stop: cancelling %d steps still running after %s", n, grace)
+	}
+	r.cancelSteps()
 }
 
 func (r *Runner) publish() {
@@ -144,7 +187,9 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 		case <-kick:
 		}
 		for {
-			err := r.Drain(r.ctx, ws)
+			r.stepping.Add(1)
+			err := r.drain(r.stepCtx, r.ctx, ws)
+			r.stepping.Add(-1)
 			if err == nil {
 				// Only here, between steps on ws's own worker: a release
 				// from anywhere else could end a session a step is using.
@@ -171,6 +216,11 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 // when a step could not run (and should be retried); steps that fail or are
 // refused are recorded and consume their event.
 func (r *Runner) Drain(ctx context.Context, ws string) error {
+	return r.drain(ctx, ctx, ws)
+}
+
+// drain is Drain, stepping under ctx but starting no step once stop is done.
+func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 	for {
 		evs, err := r.Store.PendingEvents(ctx, ws)
 		if err != nil {
@@ -180,6 +230,9 @@ func (r *Runner) Drain(ctx context.Context, ws string) error {
 			return nil
 		}
 		for _, ev := range evs {
+			if err := stop.Err(); err != nil {
+				return err
+			}
 			if err := r.step(ctx, ev); err != nil {
 				return err
 			}
@@ -330,6 +383,11 @@ func idlePhase(phase string, s State) bool {
 // heldSessions is Sessions that can say whether a session is held.
 type heldSessions interface {
 	Held(name string) bool
+}
+
+// heldNamer is Sessions that can list the sessions it holds.
+type heldNamer interface {
+	HeldNames() []string
 }
 
 // SessionHeld reports whether ws's engine session is held: as its Sessions

@@ -39,6 +39,18 @@ type fakeGQL struct {
 	// says one is being held.
 	holdSteer chan struct{}
 	held      bool
+	// lost are handles whose session ended: looking them up is an error.
+	lost map[string]bool
+}
+
+// lose ends handle as the engine does when its session ends.
+func (e *fakeGQL) lose(handle string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.lost == nil {
+		e.lost = map[string]bool{}
+	}
+	e.lost[handle] = true
 }
 
 type fakeCall struct {
@@ -150,6 +162,8 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 	switch {
 	case strings.Contains(q, "setSessionTitle"):
 		return map[string]any{"setSessionTitle": nil}, nil
+	case strings.Contains(q, "{ version }"):
+		return map[string]any{"version": "fake"}, nil
 	case strings.Contains(q, "host {"):
 		id := fmt.Sprintf("ServiceID:%s:%v:%s", session, vars["port"], str("host"))
 		return map[string]any{"host": map[string]any{"service": map[string]any{"id": id}}}, nil
@@ -213,7 +227,7 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		state, ok := e.agents[h]
-		if !ok && strings.Contains(h, "bogus") {
+		if e.lost[h] || !ok && strings.Contains(h, "bogus") {
 			return nil, fmt.Errorf("no live agent has handle %q", h)
 		}
 		if !ok {

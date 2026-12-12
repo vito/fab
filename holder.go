@@ -5,23 +5,36 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
-// Scaffold: session holder. One engine session per active workstream, plus
-// one control session for the runner itself, each held open by a child
-// process speaking the SDK session protocol: it prints
-// {"port":N,"session_token":"..."} on stdout and lives until its stdin
-// closes. `dagger session` does exactly that; `dagger api with-session fab
-// hold` does too. Upstream, a headless agent host (`dagger agent serve`)
-// would replace this.
+// Session holders. Every active workstream has its own engine session, held
+// open by a detached `fab hold` process: it starts in its own process
+// session (setsid), owns a child speaking the SDK session protocol (it
+// prints {"port":N,"session_token":"..."} on stdout and lives until its
+// stdin closes; `dagger session` does exactly that), and writes
+// $FAB_HOME/sessions/<ws>.json with the port, token, its pid and start time.
+// Holders outlive `fab serve`: a restarted fab reattaches to them (Reattach)
+// and the workstreams' agents, which live and die with their sessions, carry
+// on. fab's own control session (`dagger api with-session fab serve`) still
+// ends with fab; waits are re-established from the ledger.
+//
+// This is scaffolding for detached sessions upstream, dagger/dagger#14827:
+// once the engine keeps a session alive with no client attached and lets a
+// new client reattach to it by ID, holders go away and fab keeps session
+// IDs instead.
 
 // SessionParams is the first line a session child prints.
 type SessionParams struct {
@@ -37,6 +50,7 @@ var DefaultSessionCommand = []string{"dagger", "session", "--load-workspace-modu
 // Held is one live session child.
 type Held struct {
 	Name   string
+	Params SessionParams
 	Client *Client
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -71,7 +85,7 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 	cmd.Dir = dir
 	// A nested DAGGER_SESSION_PORT would make the child join fab's own
 	// session instead of opening a new one.
-	cmd.Env = withoutEnv(os.Environ(), "DAGGER_SESSION_PORT", "DAGGER_SESSION_TOKEN")
+	cmd.Env = append(withoutEnv(os.Environ(), "DAGGER_SESSION_PORT", "DAGGER_SESSION_TOKEN"), "FAB_HOLD_NAME="+name)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -124,6 +138,7 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 			h.Close()
 			return nil, fmt.Errorf("session %s: unexpected first line %q", name, truncate(line, 200))
 		}
+		h.Params = p
 		h.Client = &Client{
 			BaseURL: fmt.Sprintf("http://127.0.0.1:%d", p.Port),
 			Token:   p.SessionToken,
@@ -149,6 +164,143 @@ outer:
 	return out
 }
 
+// HolderInfo is what a holder writes to <state dir>/<name>.json (mode 600:
+// the token opens the session) once its session is up.
+type HolderInfo struct {
+	Name         string    `json:"name"`
+	Port         int       `json:"port"`
+	SessionToken string    `json:"session_token"`
+	PID          int       `json:"pid"` // the holder's, not its session child's
+	Started      time.Time `json:"started"`
+}
+
+// Client addresses the held session.
+func (i HolderInfo) Client() *Client {
+	return &Client{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", i.Port), Token: i.SessionToken}
+}
+
+func holderInfoPath(stateDir, name string) string {
+	return filepath.Join(stateDir, name+".json")
+}
+
+// ReadHolderInfo reads a holder's json.
+func ReadHolderInfo(stateDir, name string) (HolderInfo, error) {
+	var info HolderInfo
+	raw, err := os.ReadFile(holderInfoPath(stateDir, name))
+	if err != nil {
+		return info, err
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return info, fmt.Errorf("%s: %w", holderInfoPath(stateDir, name), err)
+	}
+	return info, nil
+}
+
+// writeHolderInfo writes info atomically, mode 600.
+func writeHolderInfo(stateDir string, info HolderInfo) error {
+	f, err := os.CreateTemp(stateDir, "."+info.Name+".json.*") // mode 600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := json.NewEncoder(f).Encode(info); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), holderInfoPath(stateDir, info.Name))
+}
+
+// removeHolderInfo removes name's json if it is still pid's.
+func removeHolderInfo(stateDir, name string, pid int) {
+	if info, err := ReadHolderInfo(stateDir, name); err == nil && info.PID != pid {
+		return // another holder's now
+	}
+	os.Remove(holderInfoPath(stateDir, name))
+}
+
+// HoldOptions configure one holder process (`fab hold`).
+type HoldOptions struct {
+	Name     string   // the session's name: a workstream ID
+	StateDir string   // where <Name>.json goes
+	Command  []string // the session command, default DefaultSessionCommand
+}
+
+// HoldArgs are the arguments ParseHoldArgs reads back.
+func (o HoldOptions) HoldArgs() []string {
+	return append([]string{"--state-dir", o.StateDir, o.Name, "--"}, o.Command...)
+}
+
+// ParseHoldArgs parses `fab hold --state-dir DIR NAME [-- COMMAND...]`.
+func ParseHoldArgs(args []string) (HoldOptions, error) {
+	fs := flag.NewFlagSet("hold", flag.ContinueOnError)
+	stateDir := fs.String("state-dir", "", "where NAME.json (port, token, pid) goes")
+	if err := fs.Parse(args); err != nil {
+		return HoldOptions{}, err
+	}
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return HoldOptions{}, errors.New("hold: no session name")
+	}
+	o := HoldOptions{Name: rest[0], StateDir: *stateDir}
+	rest = rest[1:]
+	if len(rest) > 0 && rest[0] == "--" {
+		rest = rest[1:]
+	}
+	o.Command = rest
+	if len(o.Command) == 0 {
+		o.Command = DefaultSessionCommand
+	}
+	if o.StateDir == "" {
+		return o, errors.New("hold: --state-dir is required")
+	}
+	if o.Name == "" || strings.ContainsAny(o.Name, `/\`) || strings.HasPrefix(o.Name, ".") {
+		return o, fmt.Errorf("hold: bad session name %q", o.Name)
+	}
+	return o, nil
+}
+
+// RunHold is a holder process: it opens o.Command's session in the current
+// directory, writes its json, and holds the session until ctx is done (fab
+// sent SIGTERM: a release) or the session ends. It removes its json first
+// thing on the way out, so nothing reattaches to a session that is ending.
+// Its stderr is the session's log.
+func RunHold(ctx context.Context, o HoldOptions) error {
+	if err := os.MkdirAll(o.StateDir, 0o755); err != nil {
+		return err
+	}
+	held, err := HoldSession(ctx, o.Name, o.Command, "", "")
+	if err != nil {
+		return err
+	}
+	pid := os.Getpid()
+	log.Printf("hold %s: pid %d holds %v at %s", o.Name, pid, o.Command, held.Client.BaseURL)
+	// Best effort: name the session's archive after the workstream.
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if err := held.Client.Query(tctx, `query($t: String!) { setSessionTitle(title: $t) }`,
+		map[string]any{"t": "fab: " + o.Name}, nil); err != nil {
+		log.Printf("hold %s: setSessionTitle: %v", o.Name, err)
+	}
+	cancel()
+	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, Started: time.Now().UTC()}
+	if err := writeHolderInfo(o.StateDir, info); err != nil {
+		held.Close()
+		return err
+	}
+	select {
+	case <-held.Done():
+		removeHolderInfo(o.StateDir, o.Name, pid)
+		log.Printf("hold %s: session ended: %v", o.Name, held.err)
+		return fmt.Errorf("session ended: %v", held.err)
+	case <-ctx.Done():
+	}
+	removeHolderInfo(o.StateDir, o.Name, pid)
+	log.Printf("hold %s: told to stop; ending the session", o.Name)
+	return held.Close()
+}
+
 // Sessions gives the runner engine sessions by name: one per workstream, and
 // "control" for the runner's own watchers.
 type Sessions interface {
@@ -156,108 +308,300 @@ type Sessions interface {
 	Release(name string)
 }
 
-// Holder is the Sessions of real child processes, started on first use and
-// restarted if they die.
+// Holder is the Sessions of detached holder processes (`fab hold`), started
+// on first use, restarted if they die, and adopted from an earlier fab by
+// Reattach. It never stops a holder but on Release or Close.
 type Holder struct {
-	Command []string // default DefaultSessionCommand
-	Dir     string   // the workspace whose modules the sessions load
-	LogDir  string   // per-session stderr logs, if set
-	// StartTimeout bounds how long a child may take to report its session
+	Command []string // the session command, default DefaultSessionCommand
+	// HoldCommand runs a holder; HoldOptions.HoldArgs follow it. Default:
+	// this executable's `hold`.
+	HoldCommand []string
+	Dir         string // the workspace whose modules the sessions load
+	StateDir    string // holders' <name>.json and <name>.log
+	// StartTimeout bounds how long a holder may take to report its session
 	// (loading workspace modules can be slow the first time).
 	StartTimeout time.Duration
+	// StopTimeout bounds how long a released holder may take to exit before
+	// it is killed. Default 20s.
+	StopTimeout time.Duration
 
 	mu    sync.Mutex
-	held  map[string]*Held
+	held  map[string]*holderProc
 	start map[string]*sync.Mutex
 }
 
-func (h *Holder) Session(ctx context.Context, name string) (*Client, error) {
-	h.mu.Lock()
-	if h.held == nil {
-		h.held = map[string]*Held{}
-		h.start = map[string]*sync.Mutex{}
-	}
-	lock := h.start[name]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		h.start[name] = lock
-	}
-	h.mu.Unlock()
+// holderProc is a holder process: one this fab started (exited is closed
+// when it exits), or one adopted from an earlier fab (exited is nil).
+type holderProc struct {
+	info   HolderInfo
+	client *Client
+	exited chan struct{}
+}
 
-	// One start at a time per name.
-	lock.Lock()
-	defer lock.Unlock()
-	h.mu.Lock()
-	cur := h.held[name]
-	h.mu.Unlock()
-	if cur != nil {
+func (p *holderProc) alive() bool {
+	if p.exited != nil {
 		select {
-		case <-cur.Done():
-			log.Printf("session %s: child exited (%v); restarting", name, cur.err)
+		case <-p.exited:
+			return false
 		default:
-			return cur.Client, nil
+			return true
 		}
 	}
+	return holderAlive(p.info.PID, p.info.Name)
+}
 
-	argv := h.Command
-	if len(argv) == 0 {
-		argv = DefaultSessionCommand
+// lock serializes starts, adoptions and stops of name.
+func (h *Holder) lock(name string) func() {
+	h.mu.Lock()
+	if h.held == nil {
+		h.held = map[string]*holderProc{}
+		h.start = map[string]*sync.Mutex{}
 	}
+	l := h.start[name]
+	if l == nil {
+		l = &sync.Mutex{}
+		h.start[name] = l
+	}
+	h.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func (h *Holder) get(name string) *holderProc {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.held[name]
+}
+
+func (h *Holder) set(name string, p *holderProc) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p == nil {
+		delete(h.held, name)
+	} else {
+		h.held[name] = p
+	}
+}
+
+func (h *Holder) Session(ctx context.Context, name string) (*Client, error) {
+	unlock := h.lock(name)
+	defer unlock()
+	if cur := h.get(name); cur != nil {
+		if cur.alive() {
+			return cur.client, nil
+		}
+		log.Printf("session %s: holder (pid %d) exited; starting another", name, cur.info.PID)
+		removeHolderInfo(h.StateDir, name, cur.info.PID)
+		h.set(name, nil)
+	}
+	// One an earlier fab left running?
+	if p := h.adopt(ctx, name); p != nil {
+		h.set(name, p)
+		return p.client, nil
+	}
+	p, err := h.spawn(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	h.set(name, p)
+	return p.client, nil
+}
+
+// spawn starts a detached holder for name and waits for its json.
+func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
+	argv := h.HoldCommand
+	if len(argv) == 0 {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		argv = []string{exe, "hold"}
+	}
+	session := h.Command
+	if len(session) == 0 {
+		session = DefaultSessionCommand
+	}
+	if err := os.MkdirAll(h.StateDir, 0o755); err != nil {
+		return nil, err
+	}
+	path := holderInfoPath(h.StateDir, name)
+	os.Remove(path) // stale: adopt found no live holder behind it
+	logPath := filepath.Join(h.StateDir, name+".log")
+	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	defer logf.Close() // the holder has its own descriptor
+
+	args := append(slices.Clone(argv[1:]), HoldOptions{Name: name, StateDir: h.StateDir, Command: session}.HoldArgs()...)
+	// Not CommandContext: the holder outlives fab, let alone a request.
+	cmd := exec.Command(argv[0], args...)
+	cmd.Dir = h.Dir
+	cmd.Env = withoutEnv(os.Environ(), "DAGGER_SESSION_PORT", "DAGGER_SESSION_TOKEN")
+	cmd.Stdout, cmd.Stderr = logf, logf
+	// Its own process session: a ^C to fab's terminal doesn't reach it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start holder %v: %w", argv, err)
+	}
+	pid := cmd.Process.Pid
+	p := &holderProc{exited: make(chan struct{})}
+	go func() {
+		cmd.Wait() // reaps it while this fab lives
+		close(p.exited)
+	}()
+
 	timeout := h.StartTimeout
 	if timeout == 0 {
 		timeout = 10 * time.Minute
 	}
-	startCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	logPath := ""
-	if h.LogDir != "" {
-		logPath = filepath.Join(h.LogDir, name+".log")
+	deadline := time.After(timeout)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if info, err := ReadHolderInfo(h.StateDir, name); err == nil && info.PID == pid {
+			p.info, p.client = info, info.Client()
+			log.Printf("session %s: holder pid %d holds it at %s", name, pid, p.client.BaseURL)
+			return p, nil
+		}
+		var why error
+		select {
+		case <-p.exited:
+			return nil, fmt.Errorf("session %s: holder exited before reporting its session (see %s)", name, logPath)
+		case <-ctx.Done():
+			why = ctx.Err()
+		case <-deadline:
+			why = fmt.Errorf("session %s: no session after %s (see %s)", name, timeout, logPath)
+		case <-tick.C:
+			continue
+		}
+		p.info = HolderInfo{Name: name, PID: pid}
+		h.stop(p)
+		return nil, why
 	}
-	held, err := HoldSession(startCtx, name, argv, h.Dir, logPath)
+}
+
+// adopt takes over name's holder from an earlier fab, if its json names a
+// live holder whose session answers. A holder that is gone has its json
+// removed; one that is alive but whose session doesn't answer is stopped.
+func (h *Holder) adopt(ctx context.Context, name string) *holderProc {
+	info, err := ReadHolderInfo(h.StateDir, name)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("session %s: %v; dropping it", name, err)
+			os.Remove(holderInfoPath(h.StateDir, name))
+		}
+		return nil
+	}
+	p := &holderProc{info: info, client: info.Client()}
+	if !holderAlive(info.PID, name) {
+		log.Printf("session %s: holder pid %d is gone; dropping its session", name, info.PID)
+		removeHolderInfo(h.StateDir, name, info.PID)
+		return nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// Any answer will do: an error from the engine is an answer too.
+	var gqlErr GraphQLErrors
+	if err := p.client.Query(qctx, `{ version }`, nil, nil); err != nil && !errors.As(err, &gqlErr) {
+		log.Printf("session %s: holder pid %d is alive but its session doesn't answer (%v); stopping it", name, info.PID, err)
+		h.stop(p)
+		return nil
+	}
+	log.Printf("session %s: reattached to holder pid %d at %s (held since %s)", name, info.PID, p.client.BaseURL, info.Started.Format(time.RFC3339))
+	return p
+}
+
+// Reattach adopts every live holder an earlier fab left in StateDir (see
+// adopt) and returns their names.
+func (h *Holder) Reattach(ctx context.Context) ([]string, error) {
+	entries, err := os.ReadDir(h.StateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("session %s: held at %s", name, held.Client.BaseURL)
-	// Best effort: name the session's archive after the workstream.
-	if err := held.Client.Query(ctx, `query($t: String!) { setSessionTitle(title: $t) }`,
-		map[string]any{"t": "fab: " + name}, nil); err != nil {
-		log.Printf("session %s: setSessionTitle: %v", name, err)
+	var names []string
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || e.IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		unlock := h.lock(name)
+		if h.get(name) == nil {
+			if p := h.adopt(ctx, name); p != nil {
+				h.set(name, p)
+				names = append(names, name)
+			}
+		}
+		unlock()
 	}
-	h.mu.Lock()
-	h.held[name] = held
-	h.mu.Unlock()
-	return held.Client, nil
+	return names, nil
 }
 
-// Release ends a held session. Its agents end with it.
+// stop tells p's holder to end its session (SIGTERM), kills its process
+// group if it lingers, and removes its json.
+func (h *Holder) stop(p *holderProc) {
+	pid := p.info.PID
+	if pid > 0 && p.alive() {
+		syscall.Kill(pid, syscall.SIGTERM)
+		timeout := h.StopTimeout
+		if timeout == 0 {
+			timeout = 20 * time.Second
+		}
+		deadline := time.Now().Add(timeout)
+		for p.alive() && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if p.alive() {
+			log.Printf("session %s: holder pid %d lingers; killing it", p.info.Name, pid)
+			syscall.Kill(-pid, syscall.SIGKILL) // setsid: its group is its pid
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	removeHolderInfo(h.StateDir, p.info.Name, pid)
+}
+
+// Release ends name's session: its holder exits and its agents end with
+// it. A holder this fab never adopted is stopped too.
 func (h *Holder) Release(name string) {
-	h.mu.Lock()
-	held := h.held[name]
-	delete(h.held, name)
-	h.mu.Unlock()
-	if held != nil {
-		held.Close()
+	unlock := h.lock(name)
+	defer unlock()
+	p := h.get(name)
+	h.set(name, nil)
+	if p == nil {
+		info, err := ReadHolderInfo(h.StateDir, name)
+		if err != nil {
+			return
+		}
+		p = &holderProc{info: info}
 	}
+	h.stop(p)
 }
 
-// Held reports whether name's session is held now: started, not released,
-// and its child still running.
+// Held reports whether name's session is held now: started or adopted, not
+// released, and its holder still running.
 func (h *Holder) Held(name string) bool {
-	h.mu.Lock()
-	held := h.held[name]
-	h.mu.Unlock()
-	if held == nil {
-		return false
-	}
-	select {
-	case <-held.Done():
-		return false
-	default:
-		return true
-	}
+	p := h.get(name)
+	return p != nil && p.alive()
 }
 
-// Close releases every session.
+// HeldNames lists the sessions held now, sorted.
+func (h *Holder) HeldNames() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var names []string
+	for n, p := range h.held {
+		if p.alive() {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Close releases every session (`fab serve --stop-holders`).
 func (h *Holder) Close() {
 	h.mu.Lock()
 	names := make([]string, 0, len(h.held))
@@ -268,4 +612,70 @@ func (h *Holder) Close() {
 	for _, n := range names {
 		h.Release(n)
 	}
+}
+
+// holderAlive reports whether pid is alive and, where that can be told (by
+// /proc or ps), is `fab hold ... name`: a pid reused since must not be
+// adopted or signalled.
+func holderAlive(pid int, name string) bool {
+	if pid <= 0 {
+		return false
+	}
+	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	args, ok := processArgs(pid)
+	if !ok {
+		return true // can't tell; the session check decides
+	}
+	return slices.Contains(args, "hold") && slices.Contains(args, name)
+}
+
+// processArgs is pid's command line; ok is false if it can't be read
+// (neither /proc nor ps), and args nil if pid is gone or a zombie.
+func processArgs(pid int) (args []string, ok bool) {
+	if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil {
+		return strings.FieldsFunc(string(raw), func(r rune) bool { return r == 0 }), true
+	} else if _, err := os.Stat("/proc/self"); err == nil {
+		return nil, true // /proc works; pid is gone
+	}
+	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return strings.Fields(string(out)), true
+	case errors.As(err, &exit):
+		return nil, true // no such process
+	default:
+		return nil, false
+	}
+}
+
+// ControlSessions serves the "control" session from Control (the session
+// fab itself runs in, `dagger api with-session fab serve`) and every other
+// from Sessions.
+type ControlSessions struct {
+	Control *Client
+	Sessions
+}
+
+func (s *ControlSessions) Session(ctx context.Context, name string) (*Client, error) {
+	if name == "control" && s.Control != nil {
+		return s.Control, nil
+	}
+	return s.Sessions.Session(ctx, name)
+}
+
+// Held passes through to Sessions, if it can tell.
+func (s *ControlSessions) Held(name string) bool {
+	hs, ok := s.Sessions.(heldSessions)
+	return ok && hs.Held(name)
+}
+
+// HeldNames passes through to Sessions, if it can tell.
+func (s *ControlSessions) HeldNames() []string {
+	if hn, ok := s.Sessions.(heldNamer); ok {
+		return hn.HeldNames()
+	}
+	return nil
 }

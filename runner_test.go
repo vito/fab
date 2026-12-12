@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -641,6 +642,50 @@ func TestLoopRetriesUnreachable(t *testing.T) {
 	}
 	if pending, _ := r.Store.PendingEvents(ctx, w.ID); len(pending) != 1 {
 		t.Errorf("pending = %d, want 1", len(pending))
+	}
+}
+
+// Shutting down lets a step in flight finish within the grace period, and
+// cancels one that outlasts it, leaving its event pending for the next start.
+func TestStopLetsStepsFinish(t *testing.T) {
+	for _, finish := range []bool{true, false} {
+		t.Run(fmt.Sprintf("finish=%v", finish), func(t *testing.T) {
+			e := newFakeGQL(t, scriptFactory{})
+			hold := make(chan struct{})
+			t.Cleanup(func() { close(hold) }) // before the fake engine closes
+			e.holdSteer = hold
+			r, _ := newTestRunner(t, e)
+			ctx, cancel := context.WithCancel(context.Background())
+			if err := r.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			w, _ := r.Create(ctx, Workstream{Title: "x"})
+			eventually(t, "created stepped", func() bool { p, _ := r.Store.PendingEvents(ctx, w.ID); return len(p) == 0 })
+			if _, err := r.Steer(ctx, w.ID, "go"); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "steer held", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.held })
+			cancel()
+			grace := 100 * time.Millisecond
+			if finish {
+				grace = 5 * time.Second
+				go func() {
+					time.Sleep(50 * time.Millisecond)
+					e.mu.Lock()
+					e.holdSteer = nil
+					e.mu.Unlock()
+					hold <- struct{}{}
+				}()
+			}
+			r.Stop(grace)
+			pending, _ := r.Store.PendingEvents(context.Background(), w.ID)
+			if finish && len(pending) != 0 {
+				t.Errorf("steer still pending after a graceful stop")
+			}
+			if !finish && len(pending) != 1 {
+				t.Errorf("%d pending after a cancelled step, want 1", len(pending))
+			}
+		})
 	}
 }
 

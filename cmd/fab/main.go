@@ -15,8 +15,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,16 +31,20 @@ import (
 const usage = `usage:
   fab serve [--listen 127.0.0.1:7070] [--workspace DIR] [--demo]   run the factory and serve HTTP
   fab index [--once] [--interval 30s]   sync the engine's sessions into the index
-  fab probe [--same]                    check agents are addressable across sessions
+  fab probe [--same|--restart]          check agents are addressable across sessions (or outlive fab)
+  fab hold --state-dir DIR WS [-- CMD...]   hold a workstream's session (serve starts these)
   fab hold                              report this session's port and token, then hold it
 
 fab talks to the engine with plain GraphQL over HTTP, no SDK. serve and index
 read DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN: run them inside a Dagger
 session, e.g. ` + "`dagger api with-session fab serve`" + `; that session is the
-runner's control session. Each workstream gets its own session, a child
-` + "`dagger session --load-workspace-modules`" + ` run in --workspace, whose
-dagger.toml must serve the factory module. The ledger and index live in
-$FAB_HOME/fab.db (default ~/.local/share/fab), reports in $FAB_HOME/reports.
+runner's control session. Each workstream gets its own session, a
+` + "`dagger session --load-workspace-modules`" + ` run in --workspace (whose
+dagger.toml must serve the factory module) by a detached ` + "`fab hold`" + `
+process that outlives serve: a restarted serve reattaches to it, and its
+agents carry on. The ledger and index live in $FAB_HOME/fab.db (default
+~/.local/share/fab), reports in $FAB_HOME/reports, and each held session's
+port, token and pid in $FAB_HOME/sessions/<ws>.json, beside its log.
 `
 
 func main() {
@@ -48,6 +54,10 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop() // a second signal ends fab at once, mid-shutdown
+	}()
 
 	var err error
 	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
@@ -58,7 +68,16 @@ func main() {
 	case "probe":
 		err = probe(ctx, args)
 	case "hold":
-		err = hold(ctx)
+		if len(args) == 0 {
+			err = hold(ctx)
+			break
+		}
+		var o fab.HoldOptions
+		if o, err = fab.ParseHoldArgs(args); err == nil {
+			// Detached, no terminal: nothing should hang it up.
+			signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+			err = fab.RunHold(ctx, o)
+		}
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -124,6 +143,8 @@ func serve(ctx context.Context, args []string) error {
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
 	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does without a GitHub token")
+	stopHolders := fs.Bool("stop-holders", false, "on shutdown, end every workstream session (their agents end with them) instead of leaving them for the next serve to reattach to")
+	grace := fs.Duration("grace", time.Minute, "on shutdown, how long steps in flight may take to finish")
 	fs.Parse(args)
 
 	home, err := fabHome()
@@ -151,7 +172,15 @@ func serve(ctx context.Context, args []string) error {
 		})
 	}
 
+	// Listen first: a second serve on the same address fails here, before
+	// it touches the first one's holders.
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+
 	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), TickInterval: *tick, DeliverTickInterval: *tickDeliver}
+	var holder *fab.Holder
 	if *demo {
 		r.Factory = fab.DemoFactory{NoToken: *demoNoToken, MergeAfter: *demoMergeAfter}
 		r.Agents = &fab.DemoAgents{Settle: *demoSettle}
@@ -163,13 +192,21 @@ func serve(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		holder := &fab.Holder{
-			Command: strings.Fields(*sessionCmd),
-			Dir:     dir,
-			LogDir:  filepath.Join(home, "sessions"),
+		holder = &fab.Holder{
+			Command:  strings.Fields(*sessionCmd),
+			Dir:      dir,
+			StateDir: filepath.Join(home, "sessions"),
 		}
-		defer holder.Close()
-		sessions := &withControl{control: control, Sessions: holder}
+		// Sessions an earlier serve left held: their agents are still
+		// live, and the waits on them resume from the ledger in Start.
+		adopted, err := holder.Reattach(ctx)
+		if err != nil {
+			return err
+		}
+		if len(adopted) > 0 {
+			log.Printf("reattached to %d held sessions: %s", len(adopted), strings.Join(adopted, ", "))
+		}
+		sessions := &fab.ControlSessions{Control: control, Sessions: holder}
 		r.Sessions = sessions
 		ef := &fab.EngineFactory{Sessions: sessions, Module: *module}
 		// Builders reach fab's notes API through a Host.service tunnel.
@@ -196,9 +233,19 @@ func serve(ctx context.Context, args []string) error {
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
-	log.Printf("serving on http://%s", *listen)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	log.Printf("serving on http://%s", ln.Addr())
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	log.Printf("shutting down: steps in flight have %s to finish", *grace)
+	r.Stop(*grace)
+	if holder != nil {
+		if *stopHolders {
+			log.Print("--stop-holders: ending every workstream session")
+			holder.Close()
+		} else if held := holder.HeldNames(); len(held) > 0 {
+			log.Printf("leaving %d workstream sessions held for the next serve: %s", len(held), strings.Join(held, ", "))
+		}
 	}
 	return nil
 }
@@ -209,21 +256,6 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-// withControl serves the "control" session from fab's own environment (the
-// session `dagger api with-session` opened for it) and every other from the
-// holder.
-type withControl struct {
-	control *fab.Client
-	fab.Sessions
-}
-
-func (s *withControl) Session(ctx context.Context, name string) (*fab.Client, error) {
-	if name == "control" && s.control != nil {
-		return s.control, nil
-	}
-	return s.Sessions.Session(ctx, name)
-}
-
 // probe opens two sessions (or uses fab's own twice, with --same), spawns an
 // agent in one and addresses it from the other.
 func probe(ctx context.Context, args []string) error {
@@ -232,10 +264,15 @@ func probe(ctx context.Context, args []string) error {
 	sessionCmd := fs.String("session-cmd", "dagger session", "command that opens a session and prints its port and token")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	factory := fs.Bool("factory", false, "instead, open a workstream session as `fab serve` does, in this directory, and call factory { machine } and { preflight } in it")
+	restart := fs.Bool("restart", false, "instead, check a held session survives its fab: a child fab holds a session (`fab hold`, in $FAB_HOME/sessions), spawns an agent there and exits; this one reattaches, addresses the agent from a new session, then releases it")
+	restartStart := fs.Bool("restart-start", false, "the child half of --restart")
 	fs.Parse(args)
 
 	if *factory {
 		return probeFactory(ctx)
+	}
+	if *restart || *restartStart {
+		return probeRestart(ctx, *sessionCmd, *restartStart)
 	}
 
 	var a, b *fab.Client
@@ -335,6 +372,97 @@ func probeFactory(ctx context.Context) error {
 		return fmt.Errorf("factory(fab:): %w", err)
 	}
 	fmt.Println("✔ factory(fab: <host service>) { machine }")
+	return nil
+}
+
+// probeRestart checks the holder's promise: a workstream session, and the
+// agents in it, outlive the fab that started its holder. As child, it holds
+// a session, spawns an idle agent in it, prints the agent's handle and
+// exits, leaving the holder running. As parent, it runs that child, then
+// reattaches as a restarted `fab serve` does and checks the agent is still
+// there from a new session, then releases the session.
+func probeRestart(ctx context.Context, sessionCmd string, child bool) error {
+	const name = "probe-restart"
+	home, err := fabHome()
+	if err != nil {
+		return err
+	}
+	newHolder := func() *fab.Holder {
+		return &fab.Holder{Command: strings.Fields(sessionCmd), StateDir: filepath.Join(home, "sessions")}
+	}
+	if child {
+		c, err := newHolder().Session(ctx, name)
+		if err != nil {
+			return err
+		}
+		h, err := fab.SpawnIdle(ctx, c)
+		if err != nil {
+			return err
+		}
+		fmt.Println(h)
+		return nil // and leave the holder be
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, exe, "probe", "--restart-start", "--session-cmd", sessionCmd)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("first fab: %w", err)
+	}
+	handle := strings.TrimSpace(string(out))
+	info, err := fab.ReadHolderInfo(filepath.Join(home, "sessions"), name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("✔ first fab (pid %d) exited; holder pid %d holds %s at port %d, agent %s spawned there\n", cmd.Process.Pid, info.PID, name, info.Port, handle)
+
+	holder := newHolder()
+	adopted, err := holder.Reattach(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(adopted, name) {
+		return fmt.Errorf("✘ reattached %v, not %s", adopted, name)
+	}
+	fmt.Printf("✔ reattached: %v\n", adopted)
+
+	// A new control session, as the restarted serve's own.
+	control, err := fab.HoldSession(ctx, "probe-control", strings.Fields(sessionCmd), "", "")
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	agents := &fab.EngineAgents{Sessions: single{control.Client}}
+	state, err := agents.State(ctx, handle)
+	if err != nil || state != "IDLE" {
+		holder.Release(name)
+		return fmt.Errorf("✘ agent %s from a new session: %q, %v", handle, state, err)
+	}
+	fmt.Printf("✔ agent %s is %s, seen from a new session\n", handle, state)
+	if err := control.Client.Query(ctx, `query($h: String!) { agent(handle: $h) { wait } }`, map[string]any{"h": handle}, nil); err != nil {
+		holder.Release(name)
+		return fmt.Errorf("✘ wait on %s: %w", handle, err)
+	}
+	fmt.Printf("✔ wait on %s resumed and returned\n", handle)
+
+	holder.Release(name)
+	if _, err := fab.ReadHolderInfo(filepath.Join(home, "sessions"), name); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("✘ %s.json after release: %v", name, err)
+	}
+	if holder.Held(name) {
+		return fmt.Errorf("✘ holder alive after release")
+	}
+	fmt.Printf("✔ released: holder pid %d gone, %s.json removed\n", info.PID, name)
+	// Observed, not asserted: the agent ended with its session.
+	if state, err := agents.State(ctx, handle); err != nil {
+		fmt.Printf("✔ after release, agent lookup fails: %v\n", err)
+	} else {
+		fmt.Printf("· after release, agent is %s\n", state)
+	}
 	return nil
 }
 

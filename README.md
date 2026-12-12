@@ -63,9 +63,22 @@ Dagger the way `dagger agent` uses it.
    other name you open it by.
 
 State lives in `$FAB_HOME` (default `~/.local/share/fab`): `fab.db` (ledger,
-notes, session index), `reports/<ws>/`, and `sessions/<ws>.log` (each
-workstream session's `dagger` output). Restarting fab ends its sessions;
-waited-on agents then settle as LOST and the factory decides what next.
+notes, session index), `reports/<ws>/`, and `sessions/`: for each held
+workstream session, `<ws>.json` (its port, token and holder pid, mode 600)
+and `<ws>.log` (its holder's and `dagger`'s output).
+
+Restarting fab (to upgrade it, say) is a non-event. Each workstream session
+is held by a detached `fab hold` process that outlives `fab serve`, so its
+agents keep working; the next `fab serve` reattaches to the holders and
+resumes waiting on the agents from the ledger. On SIGINT or SIGTERM, `fab
+serve` stops taking work, gives steps in flight `--grace` (1m) to finish,
+and exits, leaving the holders running; `--stop-holders` ends every
+workstream session instead, and their agents with them. A holder exits when
+its workstream no longer needs a session (done, abandoned, waiting on a
+merge), when its session ends, or on SIGTERM. Only if a holder is gone when
+fab comes back do its waited-on agents settle as LOST, for the factory to
+decide what next. On start, fab releases holders of unknown workstreams, and
+of workstreams that need no session.
 
 Without an engine, `fab serve --demo` (add `--demo-no-token` to see
 delivery fail) drives the UI with a built-in demo factory and fake agents.
@@ -73,6 +86,6 @@ delivery fail) drives the UI with a built-in demo factory and fake agents.
 ## Develop
 
 `dagger check fab-dev/test` runs the Go tests; `fab-dev/factory-*` and
-`fab-dev/notes-module` check the modules model-free. `crossSessionProbe` and
-`holderLoadsFactory` build a dev engine from vito/dagger and check the real
-thing in a sandbox.
+`fab-dev/notes-module` check the modules model-free. `crossSessionProbe`,
+`holderLoadsFactory`, `restartProbe` and `restartServe` build a dev engine
+from vito/dagger and check the real thing in a sandbox.
