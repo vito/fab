@@ -124,9 +124,11 @@ export function elapsed(w) {
 export function prChip(pr) {
   const repo = (pr.repo || "").replace(/^github\.com\//, "");
   const merged = pr.merged === true || /merged/i.test(pr.state || "");
+  const closed = !merged && /closed/i.test(pr.state || "");
   if (pr.number && pr.url) {
-    return el("a.chip." + (merged ? "merged" : "open"), { href: pr.url, target: "_blank", title: pr.branch || "" },
-      (repo.split("/")[1] || repo) + "#" + pr.number);
+    const what = merged ? "merged" : closed ? "closed" : pr.draft ? "open, draft" : "open";
+    return el("a.chip." + (merged ? "merged" : closed ? "planned" : "open"), { href: pr.url, target: "_blank", title: `${pr.branch || ""} · ${what}` },
+      (repo.split("/")[1] || repo) + "#" + pr.number, pr.draft && !merged ? el("span.k", " draft") : null);
   }
   return el("span.chip.planned", { title: pr.branch || "" }, pr.branch ? pr.branch.split("/").pop() : "branch");
 }
@@ -194,12 +196,21 @@ export function questionCard(q, { showWS = false, onAnswered } = {}) {
     q.closedAt
       ? el("div.small.k", "closed by the factory, unanswered")
       : answered
-      ? el("div.small", el("span.k", "answered: "), q.answer)
+      ? el("div.small", el("span.k", "answered: "), answerText(q))
       : el("div.opts",
           (q.options || []).map((o) =>
             el("button.btn" + (o === q.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === q.recommended ? "recommended" : null }, o)),
           input),
     status);
+}
+
+// answerText is an answer as the owner meant it: a letter ("A") names an
+// option, as the factory reads it.
+export function answerText(q) {
+  const a = (q.answer || "").trim();
+  const i = /^[a-f]$/i.test(a) ? a.toLowerCase().charCodeAt(0) - 97 : -1;
+  const opts = q.options || [];
+  return i >= 0 && i < opts.length ? `${opts[i]} (${a.toUpperCase()})` : a;
 }
 
 // noteCard renders an open QUESTION note: answering it writes a DECISION by
