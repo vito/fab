@@ -149,6 +149,47 @@ type FabDev {
   }
 
   """
+  Restarting fab keeps its workstream sessions: `fab probe --restart` on a dev
+  engine. A first fab starts a detached `fab hold` for a session, spawns an
+  idle agent in it and exits; a second reattaches to the holder, finds the
+  agent IDLE from a new session and waits on it, then releases the session
+  (the holder exits, its json goes).
+  """
+  restartProbe(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withExec(["fab", "probe", "--restart"])
+      .stdout
+  }
+
+  """
+  Restart `fab serve` under a workstream, on a dev engine, in one container:
+  serve a checkout of this workspace, start a workstream, wait for its
+  session's holder, stop serve with SIGTERM, check the holder lives on,
+  serve again, and check the new serve reattached to the same holder and the
+  workstream and its agents are as they were. No model is configured, so the
+  builder fails before the restart; restartProbe checks a live agent
+  survives.
+  """
+  restartServe(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withNewFile("/usr/local/bin/restart-serve", restartServeScript, permissions: 493)
+      .withExec(["sh", "/usr/local/bin/restart-serve"])
+      .stdout
+  }
+
+  """
   Open a workstream session the way `fab serve` does (`dagger session
   --load-workspace-modules`, in a checkout of this repository, on a dev
   engine) and call `factory { machine }`, `preflight` and a canned `step` in
@@ -268,6 +309,18 @@ type FabDev {
     null
   }
 
+  """Check held sessions and their agents outlive fab (see restartProbe)."""
+  restartProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(restartProbe(source))
+    null
+  }
+
+  """Check `fab serve` restarts under a workstream without losing it (see restartServe)."""
+  restartServeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(restartServe(source))
+    null
+  }
+
   """Check agents are addressable across sessions (see crossSessionProbe)."""
   crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(crossSessionProbe(source))
@@ -316,6 +369,64 @@ let devClient(source: Workspace!, engineRef: String!): Container! {
     .withEnvVariable("_EXPERIMENTAL_DAGGER_RUNNER_HOST", "tcp://dagger-engine:1234")
     .withEnvVariable("FAB_NONCE", Random.string)
 }
+
+# restartServe's script: serve, start a workstream, SIGTERM serve, check the
+# holder lives on, serve again, check it reattached and nothing went LOST.
+let restartServeScript: String! = """
+  #!/bin/sh
+  set -u
+  WS=restart-probe
+  J=$FAB_HOME/sessions/$WS.json
+  API=http://127.0.0.1:7070
+  fail() { echo "✘ $*"; echo "--- serve log"; tail -40 /tmp/serve.log; exit 1; }
+  serve() {
+    dagger api with-session fab serve --workspace /fab --listen 127.0.0.1:7070 --tick 0 --grace 10s >>/tmp/serve.log 2>&1 &
+    for i in $(seq 300); do curl -sf $API/v1/workstreams >/dev/null 2>&1 && return 0; sleep 1; done
+    fail "serve did not come up"
+  }
+  fabpid() { ps -o pid,args | awk '$2 ~ /fab$/ && $3 == "serve" { print $1 }'; }
+  holderpid() { jq -r .pid $J; }
+  show() { curl -sf $API/v1/workstreams/$WS | jq -c '{phase: .workstream.phase, session, agents: [.agents[] | {handle, state, waiting}]}'; }
+
+  serve
+  echo "✔ serve up (fab pid $(fabpid))"
+  BODY='{"title":"restart probe","repo":"vito/fab","base":"runner","brief":"Nothing to do: this checks fab restarts."}'
+  curl -sf -X POST -H 'Content-Type: application/json' -d "$BODY" $API/v1/workstreams >/dev/null || fail "create workstream"
+  for i in $(seq 600); do [ -f $J ] && break; sleep 1; done
+  [ -f $J ] || fail "no holder for $WS"
+  H1=$(holderpid)
+  echo "✔ holder pid $H1 holds $WS"
+  # Let its first steps run: a spawned builder, then its settle.
+  for i in $(seq 120); do
+    [ "$(curl -sf $API/v1/workstreams/$WS | jq '.agents | length')" -gt 0 ] && break
+    sleep 1
+  done
+  sleep 20
+  BEFORE=$(show)
+  echo "  before: $BEFORE"
+
+  P=$(fabpid)
+  kill -TERM $P
+  for i in $(seq 60); do kill -0 $P 2>/dev/null || break; sleep 1; done
+  kill -0 $P 2>/dev/null && fail "serve did not exit on SIGTERM"
+  grep -q "leaving 1 workstream sessions held" /tmp/serve.log || fail "serve did not say it left the session held"
+  kill -0 $H1 2>/dev/null || fail "holder $H1 ended with serve"
+  [ -f $J ] || fail "$J gone with serve"
+  echo "✔ serve (pid $P) exited on SIGTERM; holder $H1 lives on"
+
+  serve
+  grep -q "reattached to 1 held sessions: $WS" /tmp/serve.log || fail "no reattach"
+  [ "$(holderpid)" = "$H1" ] || fail "holder changed: $(holderpid), was $H1"
+  echo "✔ serve again (fab pid $(fabpid)): reattached to holder $H1"
+  sleep 15
+  AFTER=$(show)
+  echo "  after:  $AFTER"
+  [ "$(curl -sf $API/v1/workstreams/$WS | jq -r .session)" = held ] || fail "session not held after restart"
+  [ "$AFTER" = "$BEFORE" ] || fail "the workstream or its agents changed across the restart"
+  echo "✔ session held; workstream and agents as they were"
+  echo "--- serve log (restart)"
+  grep -E "reattach|held|session|LOST" /tmp/serve.log | tail -20
+"""
 
 let fabBinary(source: Workspace!): File! {
   goSource(source)
