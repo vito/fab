@@ -65,6 +65,11 @@ type Pull {
   """
   state: String! = ""
   draft: Boolean! = false
+  """
+  The commit the pull request's head pointed at when last read
+  (headRefOid): a branch that moved past a merged head has unmerged work.
+  """
+  head: String! = ""
 }
 
 """
@@ -180,6 +185,11 @@ type State {
   lastBuild: LastBuild = null
   lastGate: LastGate = null
   failure: Failure = null
+  """
+  Consecutive merge polls that could not read the pull request; deliver
+  fails at maxPollErrors.
+  """
+  pollErrors: Int! = 0
 }
 
 """
@@ -272,9 +282,20 @@ type Observed {
   """
   gate: String = null
   """
-  The pull request the deliver step opened or found.
+  The pull request the deliver step opened, found or read.
   """
   pr: Pull = null
+  """
+  The tracked pull request as just read, when it merged at a head the
+  branch has since moved past: `pr` is then the new one opened for the
+  rest.
+  """
+  mergedEarlier: Pull = null
+  """
+  A merge poll could not read the tracked pull request (gh failed): what
+  went wrong. Unlike `error`, deliver does not fail at once.
+  """
+  pollError: String = null
   """
   An effect failed: what went wrong.
   """

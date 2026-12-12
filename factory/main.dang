@@ -145,10 +145,13 @@ type Factory {
     "gate-cap" question. No verdict -> a "gate-incomplete" question.
   - tick in deliver: opens a draft pull request with gh (or finds the open
     one) and stays in deliver: merging is the owner's. Later ticks read its
-    state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft):
-    merged -> done; closed without merging -> a "pr-closed" question
-    (Reopen reopens it with gh; Abandon -> failed); open -> keep waiting.
-    A new pull request is opened when the branch's last one merged.
+    state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft, head):
+    merged -> done, unless the branch has moved past the merged head (a
+    steer's round finished after the merge): then a new pull request is
+    opened for the rest and deliver goes on. Closed without merging -> a
+    "pr-closed" question. Open -> keep waiting. A poll gh cannot read is
+    noted and retried; 5 in a row fail the delivery. A new pull request is
+    opened when the branch's last one merged, or was closed and settled.
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
   - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
@@ -167,7 +170,9 @@ type Factory {
     builder, or respawning it if it is gone or stopped); Abandon stays
     failed. "gate-cap": kick back (free text: kick back with it as
     guidance), deliver anyway, or stop. "gate-incomplete": rerun or deliver
-    anyway.
+    anyway. "pr-closed": Reopen (also any free text) reopens it with gh;
+    "Open a new PR" opens one for the branch; Abandon -> failed, without a
+    question.
   - Errors in any effect -> failed, with a "failed" question. A message
     that could not reach the builder fails the step too, and is kept in
     failure.pending for the retry to deliver.
@@ -262,12 +267,30 @@ type Factory {
       return liveBuilderFor(s, Observed(), kickBackGuidance(guidanceOf(s, e)))
     }
     if (w == "deliver") {
-      # Once open, read the pull request's state (merged? closed?); open it
-      # first, or a new one when the last one for the branch merged.
-      let known = s.prs.find { p => p.branch == branchOf(s) and p.number != null and p.state != "MERGED" }
-      if (known != null) {
-        return Observed(pr: pullAction(s, "view", known.number ?? 0))
+      # Once open, read the tracked pull request's state (merged? closed?).
+      # Open one first, or a new one when the branch's last one merged or
+      # was closed (and that is settled).
+      let known = trackedPull(s)
+      if (known == null) {
+        return Observed(pr: pullAction(s, "open", 0))
       }
+      let n = known.number ?? 0
+      # A failed read is not a failed delivery: noted, and retried by the
+      # next tick (deliver fails after maxPollErrors in a row).
+      let pr = pullAction(s, "view", n) rescue {
+        err: Error => return Observed(pollError: `gh could not read pull request #${toString(n)}: ${plain(err.message)}`)
+      }
+      if (pr.state == "MERGED") {
+        # Merged at its head then; if the branch has moved past it (a steer
+        # whose round finished after the merge), the rest needs a new PR.
+        let bh = branchHead(s)
+        if (bh != "" and pr.head != "" and bh != pr.head) {
+          return Observed(mergedEarlier: pr, pr: pullAction(s, "open", 0))
+        }
+      }
+      return Observed(pr: pr)
+    }
+    if (w == "newpr") {
       return Observed(pr: pullAction(s, "open", 0))
     }
     if (w == "reopen") {
@@ -459,6 +482,7 @@ type Factory {
       url: fields[1] ?? "",
       state: (fields[2] ?? "").toUpper,
       draft: (fields[3] ?? "") == "true",
+      head: fields[4] ?? "",
     )
   }
 
@@ -558,5 +582,5 @@ let pullScript: String! = """
     gh pr reopen "$num" --repo "$REPO" >&2
     ;;
   esac
-  gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft --jq '[.number, .url, .state, .isDraft] | @tsv'
+  gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid --jq '[.number, .url, .state, .isDraft, .headRefOid] | @tsv'
 """

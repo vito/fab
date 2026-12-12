@@ -27,6 +27,9 @@ let edges: [Edge!]! = [
 # question for the owner.
 let maxKickbacks: Int! = 2
 
+# Merge polls that may fail in a row (gh trouble) before deliver fails.
+let maxPollErrors: Int! = 5
+
 # Finders per gate round.
 let gateFinders: Int! = 2
 
@@ -191,8 +194,9 @@ let workFor(s: State!, e: Event!): String! {
     }
     let q = questionOf(s, e.question ?? "")
     if (q != null) {
-      if (q.kind == "pr-closed" and optionIndex(q, e.answer ?? "") != 1) {
-        return "reopen"
+      if (q.kind == "pr-closed") {
+        let i = optionIndex(q, e.answer ?? "")
+        return if (i == 1) { "newpr" } else if (i == 2) { "" } else { "reopen" }
       }
     }
     return if (retriesBuilder(s, e)) { "builder" } else { "" }
@@ -449,6 +453,19 @@ let delivering(d: Step!, o: Observed!): Step! {
   if (err != null) {
     return d.fail("deliver", err)
   }
+  let pe = o.pollError
+  if (pe != null) {
+    # A merge poll that could not read the pull request: noted, retried by
+    # the next tick; only maxPollErrors in a row fail the delivery.
+    let r = d
+    r.state.pollErrors += 1
+    if (r.state.pollErrors >= maxPollErrors) {
+      let n = r.state.pollErrors
+      r.state.pollErrors = 0
+      return r.fail("deliver", `${pe} (${toString(n)} polls in a row)`)
+    }
+    return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
+  }
   let pr = o.pr
   if (pr == null) {
     return d.fail("deliver", "no pull request was opened")
@@ -456,8 +473,16 @@ let delivering(d: Step!, o: Observed!): Step! {
   # Delivered is not done: the owner marks the pull request ready and merges
   # it (design §2-3). Each tick reads its state: merged -> done; closed
   # without merging -> a "pr-closed" question; open -> keep waiting.
-  let opened = tracked(d.state, pr) == null
-  let r = withPull(d, pr)
+  let r = d
+  r.state.pollErrors = 0
+  let earlier = o.mergedEarlier
+  if (earlier != null) {
+    # The tracked one merged at a head the branch has moved past: the new
+    # commits went into a new pull request, `pr`.
+    r = withPull(r, earlier).note(`pull request ${pullLabel(earlier)} merged at ${short(earlier.head)}, but ${branchOf(r.state)} has moved on: opened ${pullLabel(pr)} for the rest`)
+  }
+  let opened = tracked(r.state, pr) == null
+  r = withPull(r, pr)
   let label = pullLabel(pr)
   let st = pr.state.toUpper
   if (st == "MERGED") {
@@ -466,8 +491,8 @@ let delivering(d: Step!, o: Observed!): Step! {
   if (st == "CLOSED") {
     return r.ask(
       "pr-closed",
-      `Pull request ${label} was closed without merging. Reopen it, or abandon the workstream?`,
-      ["Reopen", "Abandon"],
+      `Pull request ${label} was closed without merging. Reopen it, open a new pull request for ${branchOf(r.state)}, or abandon the workstream?`,
+      ["Reopen", "Open a new PR", "Abandon"],
       "Reopen",
       true,
     )
@@ -480,6 +505,15 @@ let delivering(d: Step!, o: Observed!): Step! {
 
 let pullLabel(pr: Pull!): String! {
   if (pr.number != null) { `#${toString(pr.number)}` } else { pr.url ?? pr.branch }
+}
+
+# The pull request a merge poll reads: the branch's one that is open (or
+# not read since it opened). A merged one is history; a closed one is too
+# once its question is settled (reopening makes it open again), so a retry
+# or a new build round opens a new one instead of asking again.
+let trackedPull(s: State!): Pull {
+  let branch = branchOf(s)
+  s.prs.find { p => p.branch == branch and p.number != null and p.state != "MERGED" and p.state != "CLOSED" }
 }
 
 # The state's entry for this pull request (by number), if it has one.
@@ -527,7 +561,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     return kickBack(r, o, guidanceOf(d.state, e), "the owner kicked it back once more")
   }
   if (q.kind == "pr-closed") {
-    if (i == 1) {
+    if (i == 2) {
       return r.stop("deliver", "abandoned by the owner after its pull request was closed")
     }
     let err = o.error
@@ -536,9 +570,10 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     let pr = o.pr
     if (pr == null) {
-      return r.fail("deliver", "the pull request was not reopened")
+      return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })
     }
-    return withPull(r, pr).note(`pull request ${pullLabel(pr)} reopened: waiting on you to merge`)
+    let how = if (i == 1) { "opened" } else { "reopened" }
+    return withPull(r, pr).note(`pull request ${pullLabel(pr)} ${how}: waiting on you to merge`)
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {

@@ -205,7 +205,7 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let closed = stepOf(f, opened, ev("tick"), prIn(7, "CLOSED"))
   let rc = parsed(closed)
   assert { rc.transitions.isEmpty and rc.questions.length == 1 and rc.questions[0]!.kind == "pr-closed" }
-  assert { rc.questions[0]!.options == ["Reopen", "Abandon"] and rc.questions[0]!.design }
+  assert { rc.questions[0]!.options == ["Reopen", "Open a new PR", "Abandon"] and rc.questions[0]!.design }
   assert { rc.state.prs[0]!.state == "CLOSED" }
   let asked = nextState(closed)
   assert { parsed(stepOf(f, asked, ev("tick"), none)).transitions.isEmpty }
@@ -219,6 +219,37 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   # Abandon: failed, no question.
   let ra = parsed(stepOf(f, asked, answerEv("Q-1", "Abandon"), none))
   assert { ra.transitions.map { t => [t.from, t.to] } == [["deliver", "failed"]] and ra.questions.isEmpty }
+  # Open a new PR: tracked beside the closed one, still delivering.
+  let rn = parsed(stepOf(f, asked, answerEv("Q-1", "Open a new PR"), prIn(9, "OPEN")))
+  assert { rn.transitions.isEmpty and rn.state.questions.isEmpty }
+  assert { rn.state.prs.map { p => [toString(p.number ?? 0), p.state] } == [["7", "CLOSED"], ["9", "OPEN"]] }
+
+  # A poll gh cannot read: noted, still delivering; 5 in a row fail it, and
+  # a good read in between starts the count over.
+  let pollErr = JSON.encode({{pollError: "gh could not read pull request #7: HTTP 502"}})
+  let p1 = stepOf(f, opened, ev("tick"), pollErr)
+  let rp1 = parsed(p1)
+  assert { rp1.transitions.isEmpty and rp1.notes.any { n => n.contains("HTTP 502") and n.contains("1 of 5") } }
+  let s4 = nextState(stepOf(f, nextState(stepOf(f, nextState(stepOf(f, nextState(p1), ev("tick"), pollErr)), ev("tick"), pollErr)), ev("tick"), pollErr))
+  let rp4 = parsed(stepOf(f, s4, ev("tick"), prIn(7, "OPEN")))
+  assert { rp4.transitions.isEmpty and rp4.notes.isEmpty }
+  let rp5 = parsed(stepOf(f, s4, ev("tick"), pollErr))
+  assert { rp5.transitions.map { t => [t.from, t.to] } == [["deliver", "failed"]] and rp5.questions[0]!.kind == "failed" }
+  assert { rp5.state.failure!.error.contains("5 polls in a row") }
+
+  # Steer, then the owner merges the old PR before round 2 delivers: the
+  # merged head is behind the branch, so the rest gets a new PR.
+  let steered = nextState(stepOf(f, opened, steerEv("Also the footer."), none))
+  let round2 = nextState(stepOf(f, steered, settledEv(builderH), idle("footer", "h2")))
+  let atDeliver = nextState(stepOf(f, round2, ev("tick"), gateSaid("h2", passReport)))
+  let late = JSON.encode({{
+    mergedEarlier: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: 7, url: "u7", state: "MERGED", head: "h1"}},
+    pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: 10, url: "u10", state: "OPEN", draft: true, head: "h2"}},
+  }})
+  let rl = parsed(stepOf(f, atDeliver, ev("tick"), late))
+  assert { rl.transitions.isEmpty and rl.state.workstream.phase == "deliver" }
+  assert { rl.state.prs.map { p => [toString(p.number ?? 0), p.state] } == [["7", "MERGED"], ["10", "OPEN"]] }
+  assert { rl.notes.any { n => n.contains("has moved on") } }
 
   # Merged: done, and the state says so (the board's chip turns purple).
   let merged = stepOf(f, opened, ev("tick"), prIn(7, "MERGED"))
@@ -232,7 +263,7 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let redeliver = nextState(stepOf(f, regated, ev("tick"), gateSaid("h2", passReport)))
   let second = parsed(stepOf(f, redeliver, ev("tick"), prIn(8, "OPEN")))
   assert { second.state.prs.map { p => [toString(p.number ?? 0), p.state] } == [["7", "MERGED"], ["8", "OPEN"]] }
-  "delivery: open waits, merged is done, closed asks (reopen, abandon); a new PR after a merge"
+  "delivery: open waits, merged is done, closed asks (reopen, new PR, abandon); poll errors retry, 5 fail; steer-then-merge opens a new PR; a new PR after a merge"
 }
 
 # A gone builder never strands the work: a tick in intake retries the spawn
