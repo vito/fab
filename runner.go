@@ -88,6 +88,34 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.Broker == nil {
 		r.Broker = &Broker{}
 	}
+	// Sessions an earlier fab left held (see Holder.Reattach), before any
+	// step can use one: an unknown workstream's is an orphan, and one
+	// whose step was interrupted may hold agents that step spawned but
+	// never recorded, so it ends (as every session did on restart before
+	// holders) and the step runs again in a new one. The rest carry on.
+	var held []string
+	if hn, ok := r.Sessions.(heldNamer); ok {
+		interrupted, err := r.Store.InterruptedSteps(ctx)
+		if err != nil {
+			return err
+		}
+		for _, name := range hn.HeldNames() {
+			if name == "control" {
+				continue
+			}
+			if _, _, err := r.Store.Workstream(ctx, name); errors.Is(err, ErrNotFound) {
+				log.Printf("%s: session held for no known workstream: releasing it", name)
+				r.Sessions.Release(name)
+				continue
+			}
+			if slices.Contains(interrupted, name) {
+				log.Printf("%s: a step was interrupted mid-way: ending its session, which may hold agents it never recorded", name)
+				r.Sessions.Release(name)
+				continue
+			}
+			held = append(held, name)
+		}
+	}
 	pending, err := r.Store.WorkstreamsWithPending(ctx)
 	if err != nil {
 		return err
@@ -102,21 +130,10 @@ func (r *Runner) Start(ctx context.Context) error {
 	for _, a := range waiting {
 		r.watch(a.WS, a.Handle)
 	}
-	// Sessions an earlier fab left held (see Holder.Reattach): an unknown
-	// workstream's is an orphan; a known one's worker releases it if the
-	// workstream needs no session, as it would have before the restart.
-	if hn, ok := r.Sessions.(heldNamer); ok {
-		for _, name := range hn.HeldNames() {
-			if name == "control" {
-				continue
-			}
-			if _, _, err := r.Store.Workstream(ctx, name); errors.Is(err, ErrNotFound) {
-				log.Printf("%s: session held for no known workstream: releasing it", name)
-				r.Sessions.Release(name)
-				continue
-			}
-			r.Kick(name)
-		}
+	// A held session's worker releases it if its workstream needs no
+	// session, as it would have before the restart.
+	for _, ws := range held {
+		r.Kick(ws)
 	}
 	if r.PollInterval >= 0 {
 		go r.poll()
@@ -156,7 +173,7 @@ func (r *Runner) Stop(grace time.Duration) (cancelled []string) {
 	}
 	r.cancelSteps()
 	// Let them return, so nothing steps once Stop has.
-	for deadline := time.Now().Add(5 * time.Second); len(busy()) > 0 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(time.Second); len(busy()) > 0 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return cancelled
@@ -275,6 +292,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	m, err := r.Factory.Machine(ctx, ev.WS)
 	if err != nil {
 		return fmt.Errorf("machine: %w", err)
+	}
+	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
+		return err
 	}
 	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), ev.Body)
 	if err != nil {

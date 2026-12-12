@@ -224,6 +224,60 @@ func TestRestartKeepsSessions(t *testing.T) {
 	}
 }
 
+// A fab killed mid-step leaves a session that may hold agents the step
+// spawned but never recorded: the next fab ends that session (and only that
+// one), and the step runs again in a new one.
+func TestRestartInterruptedStepEndsSession(t *testing.T) {
+	e := newFakeGQL(t, spawnsB1())
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) }) // before the fake engine closes
+	st := openTestStore(t)
+	stateDir := t.TempDir()
+	h1 := testHolder(t, e, stateDir)
+	r1 := holderRunner(t, e, st, h1, t.TempDir())
+	never := make(chan struct{})
+	r1.Agents = &blockingAgents{Agents: r1.Agents, block: map[string]chan struct{}{"B1": never}}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	if err := r1.Start(ctx1); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r1.Create(ctx1, Workstream{Title: "interrupted"})
+	eventually(t, "waiting on B1", func() bool { a, err := st.Agent(ctx1, "B1"); return err == nil && a.Waiting })
+	before, _ := ReadHolderInfo(stateDir, w.ID)
+	e.mu.Lock()
+	e.holdSteer = hold
+	e.mu.Unlock()
+	if _, err := r1.Steer(ctx1, w.ID, "go"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "steer held", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.held })
+	// Killed: no grace, and nothing released.
+	cancel1()
+	r1.cancelSteps()
+	e.mu.Lock()
+	e.holdSteer = nil
+	e.mu.Unlock()
+
+	h2 := testHolder(t, e, stateDir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if adopted, _ := h2.Reattach(ctx); len(adopted) != 1 {
+		t.Fatalf("reattached %v", adopted)
+	}
+	r2 := holderRunner(t, e, st, h2, t.TempDir())
+	if err := r2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if holderAlive(before.PID, w.ID) {
+		t.Error("the interrupted step's session lives on")
+	}
+	eventually(t, "steer stepped in a new session", func() bool {
+		p, _ := st.PendingEvents(ctx, w.ID)
+		info, err := ReadHolderInfo(stateDir, w.ID)
+		return len(p) == 0 && err == nil && info.PID != before.PID
+	})
+}
+
 // A holder that died while fab was down falls back to the old way: its json
 // is dropped, the wait on its agent settles LOST, and the next step starts a
 // new holder.

@@ -53,11 +53,10 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Signals after the first are ignored, not fatal: under `dagger api
+	// with-session` a ^C reaches fab twice (from the terminal, and as the
+	// CLI's SIGTERM), and the CLI SIGKILLs it after --cleanup-timeout anyway.
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		stop() // a second signal ends fab at once, mid-shutdown
-	}()
 
 	var err error
 	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
@@ -144,13 +143,20 @@ func serve(ctx context.Context, args []string) error {
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
 	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does without a GitHub token")
 	stopHolders := fs.Bool("stop-holders", false, "on shutdown, end every workstream session (their agents end with them) instead of leaving them for the next serve to reattach to")
-	grace := fs.Duration("grace", time.Minute, "on shutdown, how long steps in flight may take to finish")
+	grace := fs.Duration("grace", 8*time.Second, "on shutdown, how long steps in flight may take to finish (under `dagger api with-session`, keep it below its --cleanup-timeout, 10s by default, after which it kills fab)")
 	fs.Parse(args)
 
 	home, err := fabHome()
 	if err != nil {
 		return err
 	}
+	// A serve already running on this address fails us here; one shutting
+	// down has closed its listener, and the lock below waits for it.
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	// One serve per $FAB_HOME: a new one waits for the last to finish
 	// shutting down before it touches the ledger or the holders.
 	lock, err := lockHome(ctx, home)
@@ -177,11 +183,6 @@ func serve(ctx context.Context, args []string) error {
 				log.Print(res)
 			}
 		})
-	}
-
-	ln, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
 	}
 
 	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), TickInterval: *tick, DeliverTickInterval: *tickDeliver}

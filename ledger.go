@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS events (
 	ws   TEXT NOT NULL,
 	kind TEXT NOT NULL,
 	body TEXT NOT NULL,                -- the event JSON passed to step
-	at   TEXT NOT NULL
+	at   TEXT NOT NULL,
+	step_started_at TEXT               -- a step of it began (and, with no step row, never finished)
 );
 CREATE INDEX IF NOT EXISTS events_ws ON events (ws, seq);
 CREATE TABLE IF NOT EXISTS steps (
@@ -94,6 +95,7 @@ CREATE INDEX IF NOT EXISTS feed_ws ON feed (ws, seq);
 var migrations = []string{
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
 	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,
+	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,
 }
 
 // Workstream is one thing asked of the factory.
@@ -319,6 +321,20 @@ func (s *Store) PendingEvents(ctx context.Context, ws string) ([]Event, error) {
 func (s *Store) WorkstreamsWithPending(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
 		WHERE NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+}
+
+// StepStarted marks that a step of event seq is about to run.
+func (s *Store) StepStarted(ctx context.Context, seq int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET step_started_at = ? WHERE seq = ?`, now(), seq)
+	return err
+}
+
+// InterruptedSteps lists workstreams with an event whose step began but
+// recorded nothing: fab went mid-step, and whatever the step did (a spawn,
+// say) went unrecorded.
+func (s *Store) InterruptedSteps(ctx context.Context) ([]string, error) {
+	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
+		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
 }
 
 func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {

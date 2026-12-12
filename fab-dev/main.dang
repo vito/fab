@@ -168,7 +168,8 @@ type FabDev {
   """
   Restart `fab serve` under a workstream, on a dev engine, in one container:
   serve a checkout of this workspace, start a workstream, wait for its
-  session's holder, stop serve with SIGTERM, check the holder lives on,
+  session's holder, stop serve as a ^C would (SIGTERM to its dagger CLI,
+  which passes it on), check the holder lives on,
   serve again, and check the new serve reattached to the same holder and the
   workstream and its agents are as they were. No model is configured, so the
   builder fails before the restart; restartProbe checks a live agent
@@ -380,11 +381,12 @@ let restartServeScript: String! = """
   API=http://127.0.0.1:7070
   fail() { echo "✘ $*"; echo "--- serve log"; tail -40 /tmp/serve.log; exit 1; }
   serve() {
-    dagger api with-session fab serve --workspace /fab --listen 127.0.0.1:7070 --tick 0 --grace 10s >>/tmp/serve.log 2>&1 &
+    dagger api with-session fab serve --workspace /fab --listen 127.0.0.1:7070 --tick 0 >>/tmp/serve.log 2>&1 &
     for i in $(seq 300); do curl -sf $API/v1/workstreams >/dev/null 2>&1 && return 0; sleep 1; done
     fail "serve did not come up"
   }
   fabpid() { ps -o pid,args | awk '$2 ~ /fab$/ && $3 == "serve" { print $1 }'; }
+  daggerpid() { ps -o pid,args | awk '$2 ~ /dagger$/ && $3 == "api" { print $1 }'; }
   holderpid() { jq -r .pid $J; }
   show() { curl -sf $API/v1/workstreams/$WS | jq -c '{phase: .workstream.phase, session, agents: [.agents[] | {handle, state, waiting}]}'; }
 
@@ -405,14 +407,16 @@ let restartServeScript: String! = """
   BEFORE=$(show)
   echo "  before: $BEFORE"
 
+  # As a ^C would: the dagger CLI passes it on to fab as SIGTERM.
   P=$(fabpid)
-  kill -TERM $P
-  for i in $(seq 60); do kill -0 $P 2>/dev/null || break; sleep 1; done
+  D=$(daggerpid)
+  kill -TERM $D
+  for i in $(seq 60); do kill -0 $P 2>/dev/null || kill -0 $D 2>/dev/null || break; sleep 1; done
   kill -0 $P 2>/dev/null && fail "serve did not exit on SIGTERM"
   grep -q "leaving 1 workstream sessions held" /tmp/serve.log || fail "serve did not say it left the session held"
   kill -0 $H1 2>/dev/null || fail "holder $H1 ended with serve"
   [ -f $J ] || fail "$J gone with serve"
-  echo "✔ serve (pid $P) exited on SIGTERM; holder $H1 lives on"
+  echo "✔ serve (pid $P) exited on SIGTERM to its dagger CLI (pid $D); holder $H1 lives on"
 
   serve
   grep -q "reattached to 1 held sessions: $WS" /tmp/serve.log || fail "no reattach"
