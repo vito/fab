@@ -353,7 +353,7 @@ func (r *Runner) autoAnswer(ctx context.Context, ws string, p Prompt) (PromptAns
 	if p.Type == "approval" && p.PersistentKey != "" && p.Approval != nil && slices.Contains(p.Approval.Decisions, "session") {
 		g, ok, err := r.Store.Grant(ctx, p.PersistentKey)
 		if err == nil && ok && g.Decision == "forever" {
-			why := "remembered forever grant"
+			why := "a forever grant fab remembers"
 			if g.WS != "" {
 				why += fmt.Sprintf(" (given in %s, %s)", g.WS, g.GrantedAt.Format("2006-01-02"))
 			}

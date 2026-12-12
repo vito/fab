@@ -22,6 +22,9 @@
   <a class="btn" href="/memory">Memory</a>
 </div>
 <div class="main">
+  <div class="panel"><h5><span>Held workstream sessions · prompt queues</span><span id="queues-count"></span></h5>
+    <div id="queues"></div>
+  </div>
   <form id="filters">
     <input name="q" type="search" placeholder="title contains…">
     <select name="state">
@@ -87,6 +90,47 @@ async function load() {
 form.addEventListener("input", load);
 form.addEventListener("submit", (e) => { e.preventDefault(); load(); });
 load();
+
+// How fab follows each held session's prompt queue: queued (its prompts
+// come to fab), or why not.
+const stateClass = { queued: "done", unavailable: "err", connecting: "q", reconnecting: "work" };
+async function loadQueues() {
+  const box = document.getElementById("queues");
+  let queues;
+  try {
+    const resp = await fetch("/v1/prompt-queues");
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    ({ queues } = await resp.json());
+  } catch (err) {
+    box.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: "Failed to load: " + err.message }));
+    return;
+  }
+  document.getElementById("queues-count").textContent = queues.length;
+  if (!queues.length) {
+    box.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: "No workstream session is held." }));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "t";
+  table.createTHead().insertRow().append(...["Workstream", "Prompts", "Why / detail", "Since"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  const body = table.createTBody();
+  for (const q of queues) {
+    const row = body.insertRow();
+    row.dataset.ws = q.ws;
+    const a = Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(q.ws), textContent: q.ws });
+    row.insertCell().append(a);
+    const tag = Object.assign(document.createElement("span"), {
+      className: "st " + (stateClass[q.state] || "q"),
+      textContent: q.state === "queued" ? "queued for fab" : q.state === "unavailable" ? "prompts not queued" : q.state,
+    });
+    row.insertCell().append(tag);
+    cell(row, q.detail || "", "small");
+    cell(row, when(q.since), "when");
+  }
+  box.replaceChildren(table);
+}
+loadQueues();
+setInterval(loadQueues, 5000);
 </script>
 </body>
 </html>

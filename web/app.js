@@ -158,6 +158,10 @@ export function story(e, roles, questions = {}) {
       const q = questions[d.key];
       return ["you answered ", el("b", d.key), ": “" + (q ? answerText({ answer: d.answer, options: q.options }) : d.answer) + "”"];
     }
+    case "prompt.added":
+      return [d.agent ? who(d.agent) : "the session", " asks ", promptKindEl(d), ": ", clip(d.subject || d.title || d.message, 160)];
+    case "prompt.removed":
+      return [d.agent ? who(d.agent) : "the session", "'s ", promptKindEl(d), " prompt: ", resolutionText(d)];
   }
   return describe(e);
 }
@@ -249,6 +253,179 @@ export function noteCard(n, { onAnswered } = {}) {
     status);
 }
 
+const decisionLabels = {
+  deny: "Deny",
+  once: "Allow once",
+  session: "Allow for this session",
+  forever: "Always allow",
+};
+
+// requesterEl names who asks: the agent (a link to its transcript, via
+// onAgent or the workstream page), its module and function.
+function requesterEl(p, onAgent) {
+  const r = p.requester || {};
+  const parts = [];
+  if (r.agentHandle || r.agentName) {
+    const label = r.agentName ? r.agentName + (r.agentHandle ? " · " + short(r.agentHandle) : "") : short(r.agentHandle);
+    const attrs = { title: r.agentHandle ? "agent " + r.agentHandle + ": its transcript" : "agent", "data-agent": r.agentHandle || "" };
+    parts.push(el("span", "agent "), r.agentHandle
+      ? el("a.mono", { ...attrs, href: "/ws/" + encodeURIComponent(p.ws) + "?agent=" + encodeURIComponent(r.agentHandle),
+          onclick: onAgent ? (e) => { e.preventDefault(); onAgent(r.agentHandle); } : null }, label)
+      : el("b", attrs, label));
+  }
+  if (r.module) parts.push(parts.length ? " · " : "", "module ", el("b", { title: r.moduleRef || r.module }, r.module));
+  if (r.function) parts.push(" · ", el("span.mono", r.function));
+  return parts.length ? el("div.small.k", "asked by ", ...parts) : el("div.small.k", "asked by the session");
+}
+
+// promptKindEl is a prompt's kind as a tag: approvals by what they approve.
+function promptKindEl(p) {
+  const danger = p.approval && p.approval.danger;
+  const what = p.type === "approval" ? (p.kind || "approval") : p.type + (p.kind && p.kind !== "prompt" ? " · " + p.kind : "");
+  return el("span.st.nodot." + (danger ? "err" : p.type === "approval" ? "park" : "you"), what);
+}
+
+// promptCard renders a prompt queued in a workstream's session, answered
+// per its type: yes/no, text, a secret, a choice (or other text, and
+// notes), or an approval's decisions. Answering removes it, as its
+// "removed" event does.
+export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
+  const status = el("div.small.k");
+  const card = el("div.dcard.prompt" + (p.approval && p.approval.danger ? ".danger" : ""), { "data-prompt": p.id, "data-type": p.type });
+  async function answer(body, what) {
+    status.textContent = "sending…";
+    card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      await api(`/v1/prompts/${encodeURIComponent(p.ws)}/${encodeURIComponent(p.id)}`, { body });
+      status.textContent = "answered" + (what ? ": " + what : "");
+      card.classList.add("answered");
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+      card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    }
+  }
+  let controls;
+  switch (p.type) {
+    case "boolean": {
+      const def = p.boolean ? p.boolean.default : null;
+      controls = el("div.opts",
+        el("button.btn" + (def === true ? ".pri" : ""), { onclick: () => answer({ boolean: true }, "yes"), title: def === true ? "the default" : null }, "Yes"),
+        el("button.btn" + (def === false ? ".pri" : ""), { onclick: () => answer({ boolean: false }, "no"), title: def === false ? "the default" : null }, "No"));
+      break;
+    }
+    case "string": {
+      const s = p.string || {};
+      const input = s.multiline
+        ? el("textarea", { rows: 3, "aria-label": "answer" })
+        : el("input", { "aria-label": "answer", placeholder: "Write…" });
+      input.value = s.default || "";
+      const send = () => answer({ string: input.value });
+      if (!s.multiline) input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+      controls = el("div.opts", input, el("button.btn.pri", { onclick: send }, "Send"));
+      break;
+    }
+    case "secret": {
+      const multiline = p.secret && p.secret.multiline;
+      const input = multiline
+        ? el("textarea.secret", { rows: 3, autocomplete: "off", spellcheck: "false", "aria-label": "secret" })
+        : el("input", { type: "password", autocomplete: "new-password", "aria-label": "secret", placeholder: "Secret…" });
+      const send = () => { const v = input.value; input.value = ""; answer({ secret: v }, "sent, not kept"); };
+      if (!multiline) input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+      controls = el("div.col-opts",
+        el("div.opts", input, el("button.btn.pri", { onclick: send }, "Send")),
+        el("div.small.k", "Sent to the session only: fab never stores or logs it."));
+      break;
+    }
+    case "choice": {
+      const c = p.choice || { choices: [] };
+      const notes = c.allowNotes ? el("input", { placeholder: "Notes (optional)", "aria-label": "notes" }) : null;
+      const withNotes = (choice) => (notes && notes.value.trim() ? { ...choice, notes: notes.value.trim() } : choice);
+      const other = c.allowOther ? el("input", { placeholder: "Something else…", "aria-label": "other answer" }) : null;
+      const sendOther = () => other.value.trim() && answer({ choice: withNotes({ other: other.value.trim() }) }, other.value.trim());
+      if (other) other.addEventListener("keydown", (e) => { if (e.key === "Enter") sendOther(); });
+      controls = el("div.col-opts",
+        el("div.choices", (c.choices || []).map((o) => {
+          const rec = o.id === c.recommended;
+          const def = o.id === c.default;
+          return el("button.btn.choice" + (rec ? ".pri" : ""), {
+            onclick: () => answer({ choice: withNotes({ id: o.id }) }, o.label || o.id),
+            title: [rec ? "recommended" : null, def ? "the default" : null].filter(Boolean).join(", ") || null,
+          }, el("span", o.label || o.id, rec ? el("span.k", " · recommended") : null), o.description ? el("span.desc", o.description) : null);
+        })),
+        other ? el("div.opts", other, el("button.btn", { onclick: sendOther }, "Answer")) : null,
+        notes ? el("div.opts", notes) : null);
+      break;
+    }
+    case "approval": {
+      const a = p.approval || { decisions: [] };
+      controls = el("div.opts", (a.decisions || []).map((d) =>
+        el("button.btn" + (d === "deny" ? "" : a.danger ? ".dangerous" : d === "session" ? ".pri" : ""), {
+          onclick: () => answer({ approval: d }, decisionLabels[d] || d),
+          title: d === "forever" ? "fab remembers this, and allows the same request for this module in every session from now on" : null,
+          "data-decision": d,
+        }, decisionLabels[d] || d, d === "forever" ? el("span.k", " · remembered by fab") : null)));
+      break;
+    }
+    default:
+      controls = el("div.small.k", "fab can't answer a " + p.type + " prompt.");
+  }
+  card.append(
+    el("div.row",
+      promptKindEl(p),
+      el("span.small.k", [showWS ? p.ws : null, "prompt"].filter(Boolean).join(" · ")),
+      el("span.grow"),
+      el("span.small.k", { title: p.createdAt }, ago(p.createdAt))),
+    p.title ? el("div.q", p.title) : null,
+    p.type === "approval"
+      ? [
+          el("div.q", (p.approval && p.approval.question) || p.message),
+          p.approval && p.approval.subject ? el("div.subject.mono", p.approval.subject) : null,
+          p.approval && p.approval.danger ? el("div.small.dangertext", "Destructive: fab never offers to remember this.") : null,
+        ]
+      : el("div" + (p.title ? ".msg-text" : ".q.msg-text"), p.message),
+    requesterEl(p, onAgent),
+    controls,
+    p.traceId || p.spanId
+      ? el("div.small.k.mono.ids", { title: `trace ${p.traceId || "?"} · span ${p.spanId || "?"}` },
+          "trace " + (p.traceId || "?").slice(0, 12) + "… · span " + (p.spanId || "?"))
+      : null,
+    status);
+  return card;
+}
+
+// promptCardFor is p's card, the same one on every reload while it is
+// pending, so what you are typing into it survives the page's live
+// updates.
+const promptCards = new Map();
+export function promptCardFor(p, opts) {
+  const key = p.ws + "/" + p.id;
+  let card = promptCards.get(key);
+  if (!card) {
+    card = promptCard(p, opts);
+    promptCards.set(key, card);
+  }
+  return card;
+}
+
+// promptLine is a resolved prompt, for the workstream page's history.
+export function promptLine(p) {
+  const what = p.type === "approval" ? (p.approval && p.approval.subject) || p.message : p.title || p.message;
+  return el("div.small",
+    promptKindEl(p), " ", clip(what, 120), " ",
+    el("span.k", "→ " + resolutionText(p)));
+}
+
+function resolutionText(d) {
+  const reason = d.resolution || d.reason;
+  if (reason === "answered") {
+    const by = d.answeredBy !== undefined ? d.answeredBy : d.by;
+    const who = by === "you" ? "you answered" : by === "fab" ? "auto-answered" : "answered outside fab";
+    return who + (d.answer ? " “" + d.answer + "”" : "") + (by === "fab" && d.why ? " by " + d.why : "");
+  }
+  return (reason || "gone") + (d.why ? ": " + d.why : "");
+}
+
 // live keeps a page current: it reloads on every feed event (debounced) and
 // shows the stream's health in the indicator.
 export function live(indicator, reload, ws) {
@@ -260,7 +437,8 @@ export function live(indicator, reload, ws) {
   src.onmessage = kick;
   for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
-    "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.relay-failed"]) {
+    "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.relay-failed",
+    "prompt.added", "prompt.removed"]) {
     src.addEventListener(t, kick);
   }
   setInterval(reload, 30000); // keep "ago" fresh
@@ -295,6 +473,9 @@ export function describe(e) {
     case "note.recorded": return [el("b", d.kind), " ", el("span.mono", d.id), " " + d.status.toLowerCase() + " by " + d.by.toLowerCase() + ": " + d.text];
     case "note.answered": return ["you decided ", el("span.mono", d.id), ": “" + d.text + "”"];
     case "note.relay-failed": return [el("span.st.err.nodot", "not sent"), " answer to ", el("span.mono", d.note), " → " + short(d.handle) + ": " + d.error];
+    case "prompt.added": return [promptKindEl(d), " ", d.agent ? el("span.mono", short(d.agent)) : "the session", " asks: ",
+      clip(d.subject || d.title || d.message, 160)];
+    case "prompt.removed": return [promptKindEl(d), " prompt ", el("span.mono.k", d.id), ": " + resolutionText(d)];
   }
   return JSON.stringify(d);
 }

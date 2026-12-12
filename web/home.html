@@ -36,7 +36,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCard, noteCard, live, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCard, noteCard, promptCardFor, live, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
@@ -47,6 +47,7 @@ function card(w) {
   const running = w.agents.filter((a) => a.state === "RUNNING").length;
   const tags = [];
   if (w.openQuestions) tags.push(el("span.st.you", w.openQuestions === 1 ? "1 question" : w.openQuestions + " questions"));
+  if (w.prompts) tags.push(el("span.st.you", { title: "waiting in its session's prompt queue" }, w.prompts === 1 ? "1 prompt" : w.prompts + " prompts"));
   const toMerge = w.phase === "deliver" && w.prs.some((p) => (p.state || "").toUpperCase() === "OPEN");
   if (toMerge) {
     tags.push(el("span.st.you", { title: "fab follows the pull request; merging is yours" }, "waiting on you to merge"));
@@ -55,7 +56,7 @@ function card(w) {
   if (w.error) tags.push(el("span.st.err", { title: w.error }, "error"));
   const r = w.round || {};
   const rounds = [r.build ? "build r" + r.build : null, r.gate ? "gate r" + r.gate : null].filter(Boolean).join(" · ");
-  return el("a.kc" + (w.openQuestions || toMerge ? ".needs" : ""), { href: "/ws/" + encodeURIComponent(w.id), "data-ws": w.id },
+  return el("a.kc" + (w.openQuestions || w.prompts || toMerge ? ".needs" : ""), { href: "/ws/" + encodeURIComponent(w.id), "data-ws": w.id },
     el("span.ttl", w.title),
     el("span.small.k", { title: "created " + new Date(w.createdAt).toLocaleString() + ", updated " + ago(w.updatedAt) },
       [w.repo, elapsed(w), rounds].filter(Boolean).join(" · ")),
@@ -64,10 +65,10 @@ function card(w) {
 }
 
 async function load() {
-  let wss, qs, notes;
+  let wss, qs, notes, prompts;
   try {
-    [{ workstreams: wss }, { questions: qs }, { notes }] = await Promise.all([
-      api("/v1/workstreams"), api("/v1/questions?open=1"), api("/v1/notes?open=1")]);
+    [{ workstreams: wss }, { questions: qs }, { notes }, { prompts }] = await Promise.all([
+      api("/v1/workstreams"), api("/v1/questions?open=1"), api("/v1/notes?open=1"), api("/v1/prompts")]);
   } catch (e) {
     $("meta").textContent = "API error: " + e.message;
     return;
@@ -104,11 +105,13 @@ async function load() {
         el("td.small.k", ago(a.updatedAt)))))
     : el("div.empty", "Nothing running."));
 
-  // The factory's questions and agents' QUESTION notes, oldest first.
+  // The factory's questions, agents' QUESTION notes, and the prompts
+  // waiting in workstream sessions, oldest first.
   const needs = [
     ...qs.map((q) => ({ at: q.askedAt, card: () => questionCard(q, { showWS: true, onAnswered: load }) })),
     ...notes.map((n) => ({ at: n.createdAt, card: () => noteCard(n, { onAnswered: load }) })),
-  ].sort((a, b) => a.at.localeCompare(b.at));
+    ...prompts.map((p) => ({ at: p.createdAt, card: () => promptCardFor(p, { showWS: true, onAnswered: load }) })),
+  ].sort((a, b) => new Date(a.at) - new Date(b.at));
   $("needs-title").textContent = "Needs you · " + needs.length;
   $("needs").replaceChildren(...(needs.length
     ? needs.map((x) => x.card())

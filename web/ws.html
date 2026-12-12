@@ -59,7 +59,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, live, describe, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, promptCardFor, promptLine, live, describe, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
@@ -79,6 +79,19 @@ function toggleTranscript(handle) {
   else transcripts.add(handle);
   latestLoad && latestLoad();
 }
+
+// openTranscript shows an agent's transcript, as a prompt card's requester
+// link (or ?agent= from another page) asks.
+async function openTranscript(handle) {
+  if (!transcripts.has(handle)) {
+    transcripts.add(handle);
+    await (latestLoad && latestLoad());
+  }
+  const box = document.querySelector(`[data-transcript-for="${CSS.escape(handle)}"]`);
+  (box || $("agents")).scrollIntoView({ behavior: "smooth", block: "center" });
+}
+const wantAgent = new URLSearchParams(location.search).get("agent");
+if (wantAgent) transcripts.add(wantAgent);
 
 function clipText(s, n) {
   return s.length > n ? s.slice(0, n) + "…" : s;
@@ -148,11 +161,14 @@ async function showAgent(handle) {
 $("agent-detail-close").onclick = () => { selected = null; $("agent-detail").hidden = true; load(); };
 
 async function load() {
-  let d, notes;
+  let d, notes, prompts, resolved, queues;
   try {
-    [d, { notes }] = await Promise.all([
+    [d, { notes }, { prompts }, { prompts: resolved }, { queues }] = await Promise.all([
       api("/v1/workstreams/" + encodeURIComponent(id)),
-      api("/v1/notes?label=" + encodeURIComponent("ws:" + id))]);
+      api("/v1/notes?label=" + encodeURIComponent("ws:" + id)),
+      api("/v1/prompts?ws=" + encodeURIComponent(id)),
+      api("/v1/prompts?resolved=1&limit=20&ws=" + encodeURIComponent(id)),
+      api("/v1/prompt-queues")]);
   } catch (e) {
     $("title").textContent = e.message;
     return;
@@ -212,7 +228,10 @@ async function load() {
   const open = d.questions.filter((q) => q.answer == null && !q.closedAt);
   const answered = d.questions.filter((q) => q.answer != null || q.closedAt);
   const asking = notes.filter((n) => n.kind === "QUESTION" && (n.status === "OPEN" || n.status === "BLOCKED"));
-  const needs = [...open.map((q) => questionCard(q, { onAnswered: load })), ...asking.map((n) => noteCard(n, { onAnswered: load }))];
+  const needs = [
+    ...prompts.map((p) => promptCardFor(p, { onAnswered: load, onAgent: openTranscript })),
+    ...open.map((q) => questionCard(q, { onAnswered: load })),
+    ...asking.map((n) => noteCard(n, { onAnswered: load }))];
   $("needs-title").textContent = "Needs you · " + needs.length;
   $("needs").replaceChildren(...(needs.length ? needs : [el("div.empty", "Nothing needs you.")]));
   const rest = notes.filter((n) => !asking.includes(n));
@@ -223,7 +242,9 @@ async function load() {
           n.kind.toLowerCase() + " · " + (n.status === "DONE" ? "done" : n.by === "USER" ? "by you" : "by agent")),
         " ", el("span.mono.k", n.id.replace(id + "/", "")), " ", n.text))
     : [el("span.k", "None yet.")]));
-  $("answered").replaceChildren(...(answered.length ? answered.map((q) => questionCard(q)) : [el("div.small.k", "None yet.")]));
+  $("answered").replaceChildren(...(answered.length || resolved.length
+    ? [...answered.map((q) => questionCard(q)), ...resolved.map(promptLine)]
+    : [el("div.small.k", "None yet.")]));
 
   $("reports-count").textContent = d.reports.length;
   $("reports").replaceChildren(...(d.reports.length
@@ -235,7 +256,13 @@ async function load() {
     el("span", "base"), el("span.mono", w.base || "—"),
     el("span", "reports"), el("span.mono", "/r/" + w.id + "/"),
     el("span", "session"), el("span", d.session === "held"
-      ? "held by the runner" : "released; the next event opens a fresh one"));
+      ? "held by the runner" : "released; the next event opens a fresh one"),
+    el("span", "prompts"), el("span", ...(() => {
+      const q = queues.find((q) => q.ws === id);
+      if (!q) return [el("span.k", d.session === "held" ? "—" : "none while released")];
+      return [el("span.st." + (q.state === "queued" ? "done" : q.state === "unavailable" ? "err" : "q"), q.state === "queued" ? "queued for you" : q.state),
+        q.detail ? el("div.small.k", q.detail) : null];
+    })()));
   $("state").textContent = JSON.stringify(d.state, null, 2);
   if (selected) showAgent(selected);
 }
