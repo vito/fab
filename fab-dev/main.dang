@@ -209,21 +209,28 @@ type FabDev {
   a cache volume, so a run's history outlives the service. E.g. bind it as
   "fab" for the browser tools, with `--host fab`.
 
-  Agents get their model from the environment of the session that spawns
-  them, which is fab's: without llmKey they fail with "no valid LLM endpoint
-  configuration".
+  Agents get their model from the client of the session that spawns them,
+  which is fab's dagger CLI: without userConfig they fail with "no valid
+  LLM endpoint configuration".
   """
   live(
     source: Workspace!,
     cache: String! = "fab-dev-live",
     """
-    A model provider's API key, set as llmKeyEnv for fab and its sessions.
+    A dagger user config (config.toml) with the model provider settings,
+    e.g. secret("cmd://cat ~/.config/dagger/config.toml"). It is copied to
+    /root/.config/dagger/config.toml (mode 600) when the service starts,
+    since the CLI may write it (an OAuth refresh, say). Its provider keys
+    resolve in the container: env://, op:// or cmd:// references there may
+    not.
     """
-    llmKey: Secret,
-    llmKeyEnv: String! = "ANTHROPIC_API_KEY",
+    userConfig: Secret,
   ): Service! {
     let base = container.from("alpine:3.22")
-    let ctr = if (llmKey != null) { base.withSecretVariable(llmKeyEnv, llmKey!) } else { base }
+      .withEnvVariable("HOME", "/root")
+      .withEnvVariable("XDG_CONFIG_HOME", "/root/.config")
+    let ctr = if (userConfig != null) { base.withMountedSecret("/run/secrets/dagger-config.toml", userConfig!) } else { base }
+    let serve = "if [ -f /run/secrets/dagger-config.toml ]; then mkdir -p /root/.config/dagger && cp /run/secrets/dagger-config.toml /root/.config/dagger/config.toml && chmod 600 /root/.config/dagger/config.toml; fi; exec dagger api with-session fab serve --workspace /fab --listen 0.0.0.0:7070 --host fab"
     ctr
       .withExec(["apk", "add", "--no-cache", "git", "ca-certificates"])
       .withFile("/usr/local/bin/fab", fabBinary(source))
@@ -235,7 +242,7 @@ type FabDev {
       .withEnvVariable("PATH", "/dev/.dagger:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
       .withExposedPort(7070)
       .asService(
-        args: ["dagger", "api", "with-session", "fab", "serve", "--workspace", "/fab", "--listen", "0.0.0.0:7070", "--host", "fab"],
+        args: ["sh", "-c", serve],
         daggerInDaggerNewSession: true,
       )
   }
