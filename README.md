@@ -120,7 +120,9 @@ delivery fail) drives the UI with a built-in demo factory and fake agents.
 ## Develop
 
 `dagger check fab-dev/test` runs the Go tests; `fab-dev/factory-*` and
-`fab-dev/notes-module` check the modules model-free, and
+`fab-dev/notes-module` check the modules model-free
+(`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
+as builders get them), and
 `fab-dev/prompts-api` fab's prompt API over the demo. `crossSessionProbe`,
 `holderLoadsFactory`, `restartProbe` and `restartServe` build a dev engine
 from vito/dagger and check the real thing in a sandbox; `promptQueueProbe`

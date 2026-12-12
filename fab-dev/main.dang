@@ -305,6 +305,15 @@ type FabDev {
   }
 
   """
+  The notes module through a Host.service tunnel to fab, made in one request
+  and used in later ones, as the runner passes it to builders.
+  """
+  notesHostTunnel(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkNotesHostTunnel(source))
+    null
+  }
+
+  """
   fab's prompt API, model-free: `fab serve --demo` seeds a prompt of every
   type; answer each over /v1, check the refusals (400 stays pending, 404,
   409, cross-origin 403), the event log, and that a secret is never kept.

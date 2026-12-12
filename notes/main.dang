@@ -228,9 +228,15 @@ let guide: String! = """
 """
 
 # A request to fab: the response body, or an error with fab's message.
+#
+# The port comes from fab.endpoint, not fab.ports: a Host.service's ports
+# are only known while it runs, and the tunnel fab passes in runs only while
+# something binds it (withServiceBinding below starts it for the request).
+# endpoint reads a Host.service's port from its definition, and a container
+# service's from its exposed ports.
 let call(fab: Service!, method: String!, path: String!, body: String!): String! {
-  let port = fab.ports.{{ port }}.map { p => p.port }[0] ?? 7070
-  let url = `http://fab:${toString(port)}${path}`
+  let port = fab.endpoint.split(":").takeLast[0] ?? "7070"
+  let url = `http://fab:${port}${path}`
   let out = container
     .from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "curl"])
