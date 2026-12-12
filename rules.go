@@ -305,6 +305,15 @@ const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it 
 # writes it afresh (with the rule below) whenever it is missing: to have no
 # rules, empty it rather than delete it.
 
+# [cloud] is where fab's UI links to Dagger Cloud traces. Both default to
+# what the dagger CLI uses: org to $DAGGER_CLOUD_TOKEN's or that of
+# "dagger login" (~/.config/dagger/org), else the org the engine names; url to
+# $DAGGER_CLOUD_EXTERNAL_URL, else https://dagger.cloud.
+#
+# [cloud]
+# org = "my-org"
+# url = "https://dagger.cloud"
+
 # [[prompts.rules]] answer prompts the engine queues in workstream sessions
 # (approvals such as an agent's git push, and yes/no questions) without
 # asking you. fab checks the grants you made with "Allow forever" first,
