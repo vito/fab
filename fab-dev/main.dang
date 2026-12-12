@@ -28,12 +28,89 @@ type FabDev {
     print(liveIndex(source))
     null
   }
+
+  """
+  Run `fab probe --same` in this Dagger session: spawn an agent, then look it
+  up, pause, message, wait on and stop it by handle, and check a bogus handle
+  is an error. Every client in a sandbox joins the same session, so this is
+  the same-session baseline; crossSessionProbe is the real thing.
+  """
+  sessionProbe(source: Workspace!): String! @cache(policy: FunctionCachePolicy.Never) {
+    container.from("alpine:3.22")
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withExec(["fab", "probe", "--same"], experimentalPrivilegedNesting: true)
+      .stdout
+  }
+
+  """
+  fab's core assumption, checked across two engine sessions: an agent spawned
+  in session A is addressable from session B by handle (Query.agent,
+  dagger/dagger#15479). A sandboxed client can only join its own session, so
+  this builds an engine from `engineRef` of vito/dagger, runs it as a
+  service, and runs `fab probe` against it: two `dagger session` children,
+  no SDK. Slow the first time (it builds the engine).
+  """
+  crossSessionProbe(
+    source: Workspace!,
+    engineRef: String! = "agent-cross-session-lookup",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let engineSrc = git("https://github.com/vito/dagger").branch(engineRef).tree
+    let builder = container.from("golang:1.27-alpine")
+      .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
+      .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withDirectory("/src", engineSrc)
+      .withWorkdir("/src")
+      .withExec(["go", "build", "-tags=dfexcludepatterns,dfparents", "-ldflags=-s -w", "-o", "/out/dagger-engine", "./cmd/engine"])
+      .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger-init-session", "./cmd/init-session"])
+      .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger", "./cmd/dagger"])
+    let bins = builder.directory("/out")
+    # The released engine image supplies runc, CNI and the rest; the binaries
+    # a commit changes are swapped in. Its cache entries belong to the
+    # released engine, so they go.
+    let engine = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
+      .withoutDirectory("/usr/local/share/dagger/entries")
+      .withFile("/usr/local/bin/dagger-engine", bins.file("dagger-engine"))
+      .withFile("/usr/local/bin/dagger-init-session", bins.file("dagger-init-session"))
+      .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+      .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
+      .withExposedPort(1234)
+      .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
+    container.from("alpine:3.22")
+      .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withServiceBinding("dagger-engine", engine)
+      .withEnvVariable("_EXPERIMENTAL_DAGGER_RUNNER_HOST", "tcp://dagger-engine:1234")
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withExec(["fab", "probe"])
+      .stdout
+  }
+
+  """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""
+  sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(sessionProbe(source))
+    null
+  }
+
+  """Check agents are addressable across sessions (see crossSessionProbe)."""
+  crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(crossSessionProbe(source))
+    null
+  }
 }
 
 let goSource(source: Workspace!): Container! {
   container.from("golang:1.26-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "**/*.html"]))
+    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/**"]))
     .withWorkdir("/src")
+}
+
+let fabBinary(source: Workspace!): File! {
+  goSource(source)
+    .withEnvVariable("CGO_ENABLED", "0")
+    .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"])
+    .file("/out/fab")
 }
