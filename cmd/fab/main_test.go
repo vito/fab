@@ -27,18 +27,22 @@ func TestMain(m *testing.M) {
 }
 
 func TestVersion(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=^$", "--", "version")
-	cmd.Env = append(os.Environ(), runMainEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("fab version: %v\nstderr: %s", err, stderr.String())
-	}
-	if got, want := stdout.String(), "fab dev\n"; got != want {
-		t.Errorf("fab version printed %q, want %q", got, want)
-	}
-	if stderr.Len() != 0 {
-		t.Errorf("fab version wrote to stderr: %q", stderr.String())
+	for _, arg := range []string{"version", "--version"} {
+		t.Run(arg, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^$", "--", arg)
+			cmd.Env = append(os.Environ(), runMainEnv+"=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("fab %s: %v\nstderr: %s", arg, err, stderr.String())
+			}
+			if got, want := stdout.String(), "fab dev\n"; got != want {
+				t.Errorf("fab %s printed %q, want %q", arg, got, want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("fab %s wrote to stderr: %q", arg, stderr.String())
+			}
+		})
 	}
 }
