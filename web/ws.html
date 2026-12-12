@@ -50,7 +50,7 @@
     <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
     <h6 class="h"><span>Notes</span><span><a id="brief-link" target="_blank">brief</a> · <span id="notes-count"></span></span></h6>
     <div class="small" id="notes" style="display:flex;flex-direction:column;gap:4px"></div>
-    <h6 class="h"><span>Reports</span><span id="reports-count"></span></h6>
+    <h6 class="h"><span>Report</span><span id="reports-count"></span></h6>
     <div class="small" id="reports"></div>
     <h6 class="h"><span>Gate rounds</span><span id="gates-count"></span></h6>
     <div class="small rounds" id="gates"></div>
@@ -287,34 +287,46 @@ async function load() {
     ? [...answered.map((q) => questionCard(q)), ...resolved.map(promptLine)]
     : [el("div.small.k", "None yet.")]));
 
-  // Each report links to the step that rendered it: the last report.added.
+  // The final report only: the reporter's, when the pull requests open (and
+  // again after a later round), linked to the step that kept it. Older
+  // per-stage pages are left out.
   const reportAt = {};
   for (const e of [...d.log].reverse()) if (e.type === "report.added" && e.data) reportAt[e.data.name] = e;
-  $("reports-count").textContent = d.reports.length;
-  $("reports").replaceChildren(...(d.reports.length
-    ? d.reports.flatMap((r, i) => [i ? " · " : "", el("a", { href: r.url, target: "_blank" }, r.name),
-        ...(reportAt[r.name] && entryLink(reportAt[r.name]) ? [" ", entryLink(reportAt[r.name])] : [])])
-    : [el("span.k", "None yet.")]));
+  const final = d.reports.filter((r) => r.name === "report.html").pop();
+  const rep = (d.state && d.state.report) || null;
+  $("reports-count").textContent = rep && rep.status === "writing" ? "being written" : "";
+  $("reports").replaceChildren(final
+    ? el("span", el("a", { href: final.url, target: "_blank" }, "the final report"), el("span.k", " · " + ago(final.at)),
+        ...(reportAt[final.name] && entryLink(reportAt[final.name]) ? [" ", entryLink(reportAt[final.name])] : []))
+    : el("span.k", rep && rep.status === "writing" ? "The reporter is writing it." : rep && rep.status === "failed" ? "The reporter wrote none; see the log." : "None yet: a reporter writes it when the pull requests open."));
 
-  // Gate rounds: each round's report and verdict, where the gate ran, and
-  // its sub-agents (named r<N>/<name>), each where it lived.
-  const gates = d.reports.map((r) => [r, /^gate-r(\d+)\.html$/.exec(r.name)]).filter(([, m]) => m)
-    .map(([r, m]) => ({ n: +m[1], report: r, at: reportAt[r.name] }))
-    .sort((a, b) => b.n - a.n);
-  const verdictOf = (n) => {
-    const t = d.log.find((e) => e.type === "transition" && e.data && e.data.from === "gate" && new RegExp(`gate round ${n}\\b`).test(e.data.reason || ""));
-    return t ? t.data.reason : "";
-  };
-  $("gates-count").textContent = gates.length;
-  $("gates").replaceChildren(...(gates.length
-    ? gates.map((g) => {
-        const agents = d.agents.filter((a) => a.role === "gate" && (a.name || "").startsWith(`r${g.n}/`));
+  // Gate rounds, newest first: the verdict and where the gate ran, its
+  // sub-agents (named r<N>/<name>), each where it lived, and for a round
+  // with a verdict its report, folded, with the builder's answers.
+  const verdicts = Object.fromEntries(((d.state && d.state.gates) || []).map((g) => [g.round, g]));
+  const answers = (d.state && d.state.answers) || [];
+  const rounds = [];
+  for (let n = (d.state && d.state.round && d.state.round.gate) || 0; n > 0; n--) rounds.push(n);
+  const transitionOf = (n) => d.log.find((e) => e.type === "transition" && e.data && e.data.from === "gate" && new RegExp(`gate round ${n}\\b`).test(e.data.reason || ""));
+  $("gates-count").textContent = rounds.length || "";
+  $("gates").replaceChildren(...(rounds.length
+    ? rounds.map((n) => {
+        const g = verdicts[n];
+        const t = transitionOf(n);
+        const agents = d.agents.filter((a) => a.role === "gate" && (a.name || "").startsWith(`r${n}/`));
+        const mine = answers.filter((a) => a.round === n);
         return el("div",
-          el("div", el("b", "round " + g.n), " · ", el("a", { href: g.report.url, target: "_blank" }, "report"),
-            g.at ? [" · ", cloudLink(cloud, g.at.traceId, g.at.spanId, "☁ where it ran", "gate round " + g.n)] : null,
-            verdictOf(g.n) ? el("div.k", verdictOf(g.n)) : null),
-          agents.length ? el("div.agents", agents.map((a) => el("span", el("span.mono", a.name.slice(`r${g.n}/`.length)), " ",
-            cloudLink(cloud, a.traceId, a.spanId, "☁", a.name) || handleEl(a.handle)))) : null);
+          el("div", el("b", "round " + n), " ",
+            g ? el("span.st.nodot." + (g.verdict === "PASS" ? "done" : "err"), g.verdict) : el("span.st.nodot.q", "no verdict"),
+            g ? el("span.k", " " + (g.report || "").split("\n")[0].replace(/^\S+\s·\s/, "") + " · " + (g.head || "").slice(0, 7)) : null,
+            t && t.traceId ? [" · ", cloudLink(cloud, t.traceId, t.spanId, "☁ where it ran", "gate round " + n)] : null,
+            t ? el("div.k", t.data.reason) : null),
+          agents.length ? el("div.agents", agents.map((a) => el("span", el("span.mono", a.name.slice(`r${n}/`.length)), " ",
+            cloudLink(cloud, a.traceId, a.spanId, "☁", a.name) || handleEl(a.handle)))) : null,
+          g ? el("details", el("summary.k", "report" + (mine.length ? ` · ${mine.length} answered` : "")),
+            mine.length ? el("div", ...mine.map((a) => el("div", el("span.mono", "#" + a.finding), " ", a.status.toLowerCase(),
+              a.commit ? el("span.mono", " " + a.commit) : null, a.note ? el("span.k", " — " + a.note) : null))) : null,
+            el("pre.json", { style: "white-space:pre-wrap" }, g.report || "")) : null);
       })
     : [el("span.k", "None yet.")]));
 
@@ -335,7 +347,7 @@ async function load() {
     el("span", "id"), el("span.mono", w.id),
     el("span", "repo"), el("span.mono", w.repo || "—"),
     el("span", "base"), el("span.mono", w.base || "—"),
-    el("span", "reports"), el("span.mono", "/r/" + w.id + "/"),
+    el("span", "report"), el("span.mono", "/r/" + w.id + "/report.html"),
     el("span", "session"), el("span", d.session === "held"
       ? "held by the runner" : "released; the next event opens a fresh one"),
     el("span", "prompts"), el("span", ...(() => {

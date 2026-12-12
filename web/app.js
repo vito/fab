@@ -127,7 +127,9 @@ export function prChip(pr) {
   const closed = !merged && /closed/i.test(pr.state || "");
   if (pr.number && pr.url) {
     const what = merged ? "merged" : closed ? "closed" : pr.draft ? "open, draft" : "open";
-    return el("a.chip." + (merged ? "merged" : closed ? "planned" : "open"), { href: pr.url, target: "_blank", title: `${pr.branch || ""} · ${what}` },
+    const layer = pr.layer ? `layer ${pr.layer} · ` : "";
+    const title = pr.title ? ` · ${pr.title}` : "";
+    return el("a.chip." + (merged ? "merged" : closed ? "planned" : "open"), { href: pr.url, target: "_blank", title: `${layer}${pr.branch || ""} · ${what}${title}` },
       (repo.split("/")[1] || repo) + "#" + pr.number, pr.draft && !merged ? el("span.k", " draft") : null);
   }
   return el("span.chip.planned", { title: pr.branch || "" }, pr.branch ? pr.branch.split("/").pop() : "branch");
