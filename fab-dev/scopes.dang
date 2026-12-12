@@ -1,0 +1,69 @@
+# Model-free check of scopes over fab's API: `fab serve --demo` seeds its
+# scopes (two roots, workstreams at paths, blocking questions, cross-scope
+# blockedBy); check the tree, Needs-you's ranking by leverage, workstreams
+# at paths (one escaped segment in the API, real slashes in pages), the
+# path rules, and that an answer is routed to what waits on it.
+
+let scopesScript: String! = """
+  #!/bin/sh
+  set -u
+  API=http://fab:7070
+  fail() { echo "✘ $*"; exit 1; }
+  esc() { printf %s "$1" | jq -sRr @uri; }
+  post() { curl -s -o /tmp/out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
+  expect() { [ "$1" = "$2" ] || fail "$3: $1, want $2: $(cat /tmp/out)"; echo "✔ $3 ($1)"; }
+  for i in $(seq 60); do curl -sf $API/v1/scopes >/dev/null 2>&1 && break; sleep 1; done
+
+  S=$(curl -sf $API/v1/scopes) || fail "GET /v1/scopes"
+  [ "$(echo "$S" | jq -r '[.scopes[] | select(.depth == 0) | .path] | join(",")')" = "dagger,fab" ] || fail "roots: $S"
+  [ "$(echo "$S" | jq -r '.scopes[] | select(.path == "fab/intake/triage-box") | .phase != null and .blocked')" = true ] || fail "triage-box: a blocked workstream: $S"
+  [ "$(echo "$S" | jq -r '.scopes[] | select(.path == "fab/ui") | .kind // "namespace"')" = namespace ] || fail "fab/ui is a namespace"
+  echo "✔ the scopes tree: roots dagger and fab, triage-box a blocked workstream, fab/ui a namespace"
+
+  N=$(curl -sf $API/v1/needs) || fail "GET /v1/needs"
+  echo "$N" | jq -r '.needs[] | "  " + (.leverage | tostring) + " " + .kind + " " + .id + " blocks " + (.blocks | join(", "))' | head -12
+  [ "$(echo "$N" | jq '[.needs[].leverage] as $l | $l == ($l | sort | reverse)')" = true ] || fail "needs not by leverage"
+  [ "$(echo "$N" | jq -r '[.needs[] | select(.kind == "note")][0].id')" = fab/intake/triage-box/shape ] || fail "the shape question should lead the notes"
+  echo "✔ Needs-you ranked by leverage, the shape question first among notes"
+
+  # Workstreams at paths.
+  expect "$(post -d '{"title":"x","path":"Fab/X"}' $API/v1/workstreams)" 400 "a path that isn't lowercase segments"
+  expect "$(post -d '{"title":"x","path":"fab/notes/1-core"}' $API/v1/workstreams)" 400 "a segment like a branch's"
+  expect "$(post -d '{"title":"Share notes","path":"fab/notes/share","blockedBy":["fab/notes/follow-up"]}' $API/v1/workstreams)" 201 "a workstream at fab/notes/share, blockedBy a question"
+  expect "$(post -d '{"title":"again","path":"fab/notes/share"}' $API/v1/workstreams)" 409 "the same path again"
+  W=$(curl -sf "$API/v1/workstreams/$(esc fab/notes/share)") || fail "GET the workstream by its escaped path"
+  [ "$(echo "$W" | jq -r '.task.kind + " " + (.task.blocked | tostring) + " " + (.task.blockedOn | join(","))')" = "TASK true fab/notes/follow-up" ] || fail "its TASK: $(echo "$W" | jq -c .task)"
+  echo "✔ its TASK note, blocked on fab/notes/follow-up"
+  [ "$(curl -s -o /dev/null -w '%{http_code}' $API/ws/fab/notes/share)" = 200 ] || fail "its page at /ws/fab/notes/share"
+  echo "✔ its page at /ws/fab/notes/share"
+  expect "$(post -d '{"id":"fab/notes/share","kind":"TASK","text":"mine"}' $API/v1/notes)" 400 "an agent writing a workstream's TASK"
+
+  # Answers go to what waits on them: the shape question unblocks the
+  # follow-up (which then can be answered) and steers triage-box.
+  expect "$(post -d '{"answer":"One box"}' $API/v1/notes/$(esc fab/intake/triage-box/shape)/answer)" 200 "the shape question answered"
+  [ "$(jq -r '.steered | join(",")' /tmp/out)" = fab/intake/triage-box ] || fail "steered: $(cat /tmp/out)"
+  [ "$(jq -r '.unblocked | join(",")' /tmp/out)" = fab/notes/follow-up ] || fail "unblocked: $(cat /tmp/out)"
+  echo "✔ routed: steered into fab/intake/triage-box, unblocked fab/notes/follow-up"
+  expect "$(post -d '{"answer":"Only when started"}' $API/v1/notes/$(esc fab/notes/follow-up)/answer)" 200 "the follow-up answered"
+  [ "$(jq -r '.steered | join(",")' /tmp/out)" = fab/notes/share ] || fail "steered: $(cat /tmp/out)"
+  echo "✔ routed: steered into fab/notes/share, which waited on it"
+  W=$(curl -sf "$API/v1/workstreams/$(esc fab/notes/share)")
+  [ "$(echo "$W" | jq -r '.task.blocked // false')" = false ] || fail "still blocked: $(echo "$W" | jq -c .task)"
+  echo "✔ fab/notes/share no longer blocked"
+
+  B=$(curl -sf "$API/v1/brief?scope=$(esc fab/intake/triage-box)") || fail "brief"
+  echo "$B" | grep -q '^CONSTRAINTS' || fail "the brief has no constraints: $B"
+  echo "$B" | grep -q 'fab/engine-only' || fail "the brief lacks an ancestor's decision: $B"
+  echo "$B" | grep -q 'dogfood' && fail "the brief has a sibling's notes: $B"
+  echo "✔ triage-box's brief: its subtree and its ancestors' decisions, no siblings"
+"""
+
+let checkScopes(source: Workspace!): String! {
+  container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl", "jq"])
+    .withServiceBinding("fab", promptsFab(source))
+    .withEnvVariable("FAB_NONCE", Random.string)
+    .withNewFile("/usr/local/bin/check-scopes", scopesScript, permissions: 493)
+    .withExec(["sh", "/usr/local/bin/check-scopes"])
+    .stdout
+}

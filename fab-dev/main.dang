@@ -437,6 +437,17 @@ type FabDev {
   }
 
   """
+  Scopes over fab's API, model-free: `fab serve --demo` seeds two roots,
+  workstreams at paths, blocking questions and cross-scope blockedBy; check
+  the tree, Needs-you by leverage, workstreams at paths and their rules,
+  answer routing, and a scoped brief.
+  """
+  scopesApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkScopes(source))
+    null
+  }
+
+  """
   The prompt queue end to end on a dev engine built from dagger/dagger's
   prompt-queue branch (dagger/dagger#15488): `fab probe --prompts` holds a
   `dagger session --prompt-queue` as `fab hold` does, follows its queue with
