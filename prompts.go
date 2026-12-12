@@ -103,28 +103,37 @@ func (r *Runner) PromptQueues() []PromptQueueStatus {
 	return out
 }
 
-// promptSessions is Sessions whose held sessions' queues can be followed.
-type promptSessions interface {
-	heldNamer
-	heldSessioner
+func (r *Runner) promptSyncInterval() time.Duration {
+	if r.PromptSyncInterval == 0 {
+		return 2 * time.Second
+	}
+	return r.PromptSyncInterval
 }
 
 // followPromptQueues keeps a watcher on every held session's queue until
 // r.ctx ends.
-func (r *Runner) followPromptQueues(ps promptSessions) {
-	interval := r.PromptSyncInterval
-	if interval == 0 {
-		interval = 2 * time.Second
-	}
-	t := time.NewTicker(interval)
+func (r *Runner) followPromptQueues(ps heldSessionLister) {
+	t := time.NewTicker(r.promptSyncInterval())
 	defer t.Stop()
-	rulesGen := 0
 	for {
 		r.syncPromptWatches(ps)
-		// fab.toml changed (or this is the first look): its rules may
-		// answer prompts already waiting.
-		if _, gen, _ := r.Rules.read(); gen != rulesGen {
-			rulesGen = gen
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// watchRules answers the prompts already waiting that fab.toml's rules
+// answer, whenever it changes (and first thing), until r.ctx ends.
+func (r *Runner) watchRules() {
+	t := time.NewTicker(r.promptSyncInterval())
+	defer t.Stop()
+	last := 0
+	for {
+		if _, gen, _ := r.Rules.read(); gen != last {
+			last = gen
 			r.applyAutoAnswers(r.ctx, PromptQuery{})
 		}
 		select {
@@ -139,14 +148,11 @@ func (r *Runner) followPromptQueues(ps promptSessions) {
 // (or whose session changed), stops those of sessions no longer held, and
 // marks their pending prompts gone: a queued prompt does not outlive its
 // session.
-func (r *Runner) syncPromptWatches(ps promptSessions) {
+func (r *Runner) syncPromptWatches(ps heldSessionLister) {
 	held := map[string]bool{}
-	for _, name := range ps.HeldNames() {
+	for _, ref := range ps.HeldSessions() {
+		name, c, info := ref.Name, ref.Client, ref.Info
 		if name == "control" {
-			continue
-		}
-		c, info, ok := ps.HeldSession(name)
-		if !ok {
 			continue
 		}
 		held[name] = true

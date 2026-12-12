@@ -222,6 +222,39 @@ func (s *Store) PutGrant(ctx context.Context, g PromptGrant) error {
 	return err
 }
 
+// Grants lists the forever grants fab remembers, newest first.
+func (s *Store) Grants(ctx context.Context) ([]PromptGrant, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT persistent_key, decision, kind, subject, module, ws, prompt_id, granted_at FROM prompt_grants ORDER BY granted_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PromptGrant{}
+	for rows.Next() {
+		var g PromptGrant
+		var at string
+		if err := rows.Scan(&g.Key, &g.Decision, &g.Kind, &g.Subject, &g.Module, &g.WS, &g.PromptID, &at); err != nil {
+			return nil, err
+		}
+		g.GrantedAt = parseT(at)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// ForgetGrant forgets the forever grant under key: its prompts are asked
+// again. ErrNotFound if there is none.
+func (s *Store) ForgetGrant(ctx context.Context, key string) error {
+	r, err := s.db.ExecContext(ctx, `DELETE FROM prompt_grants WHERE persistent_key = ?`, key)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // Grant is the forever grant remembered under key, if any.
 func (s *Store) Grant(ctx context.Context, key string) (PromptGrant, bool, error) {
 	var g PromptGrant

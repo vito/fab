@@ -301,7 +301,9 @@ func ParsePromptRules(data []byte) ([]PromptRule, error) {
 }
 
 // DefaultFabTOML is the fab.toml fab writes when there is none.
-const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it changes.
+const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it changes, and
+# writes it afresh (with the rule below) whenever it is missing: to have no
+# rules, empty it rather than delete it.
 
 # [[prompts.rules]] answer prompts the engine queues in workstream sessions
 # (approvals such as an agent's git push, and yes/no questions) without

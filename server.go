@@ -45,6 +45,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/prompt-queues", s.needRunner(s.promptQueues))
 	mux.HandleFunc("POST /v1/prompts/{ws}/{id}/rule", s.needRunner(s.alwaysAllow))
 	mux.HandleFunc("GET /v1/prompt-rules", s.needRunner(s.promptRules))
+	mux.HandleFunc("GET /v1/prompt-grants", s.needRunner(s.promptGrants))
+	mux.HandleFunc("POST /v1/prompt-grants/forget", s.needRunner(s.forgetGrant))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
@@ -502,6 +504,33 @@ func (s *server) promptRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// promptGrants lists the forever grants fab remembers ("Allow forever").
+func (s *server) promptGrants(w http.ResponseWriter, r *http.Request) {
+	gs, err := s.st.Grants(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": gs})
+}
+
+// forgetGrant forgets a forever grant, {"persistentKey": "..."}: what it
+// allowed is asked again.
+func (s *server) forgetGrant(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key string `json:"persistentKey"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	if err := s.st.ForgetGrant(r.Context(), in.Key); err != nil {
+		storeError(w, err)
+		return
+	}
+	log.Printf("forgot forever grant %s", in.Key)
+	writeJSON(w, http.StatusOK, map[string]any{"forgotten": in.Key})
 }
 
 // promptQueues says how each held session's prompt queue is followed.

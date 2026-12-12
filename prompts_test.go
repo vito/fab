@@ -29,6 +29,15 @@ func (h heldFake) HeldNames() []string {
 	return names
 }
 
+func (h heldFake) HeldSessions() []HeldRef {
+	var out []HeldRef
+	for _, n := range h.HeldNames() {
+		c, info, _ := h.HeldSession(n)
+		out = append(out, HeldRef{Name: n, Client: c, Info: info})
+	}
+	return out
+}
+
 func (h heldFake) HeldSession(name string) (*Client, HolderInfo, bool) {
 	if !h.Held(name) {
 		return nil, HolderInfo{}, false
@@ -328,8 +337,12 @@ func TestDemoPrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	all, _ := r.Store.Prompts(ctx, PromptQuery{})
+	eventually(t, "one prompt auto-answered", func() bool {
+		auto, _ := r.Store.Prompts(ctx, PromptQuery{Resolved: true})
+		return len(auto) == 1
+	})
 	auto, _ := r.Store.Prompts(ctx, PromptQuery{Resolved: true})
-	if len(auto) != 1 || auto[0].AnsweredBy != "fab" || auto[0].Why != "rule fab-branches" {
+	if auto[0].AnsweredBy != "fab" || auto[0].Why != "rule fab-branches" {
 		t.Errorf("auto-answered by the default rule: %+v", auto)
 	}
 	ps, _ := r.Store.Prompts(ctx, PromptQuery{Pending: true})

@@ -732,6 +732,32 @@ func (h *Holder) HeldSession(name string) (*Client, HolderInfo, bool) {
 	return p.client, p.info, true
 }
 
+// HeldRef is a session held now, as HeldSessions lists it.
+type HeldRef struct {
+	Name   string
+	Client *Client
+	Info   HolderInfo
+}
+
+// HeldSessions lists the sessions held now, sorted, checking each holder
+// is alive once, outside the lock that starts and adopts them.
+func (h *Holder) HeldSessions() []HeldRef {
+	h.mu.Lock()
+	procs := make(map[string]*holderProc, len(h.held))
+	for n, p := range h.held {
+		procs[n] = p
+	}
+	h.mu.Unlock()
+	var out []HeldRef
+	for n, p := range procs {
+		if p.alive() {
+			out = append(out, HeldRef{Name: n, Client: p.client, Info: p.info})
+		}
+	}
+	slices.SortFunc(out, func(a, b HeldRef) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
 // HeldNames lists the sessions held now, sorted.
 func (h *Holder) HeldNames() []string {
 	h.mu.Lock()
@@ -823,6 +849,14 @@ func (s *ControlSessions) HeldSession(name string) (*Client, HolderInfo, bool) {
 		return hs.HeldSession(name)
 	}
 	return nil, HolderInfo{}, false
+}
+
+// HeldSessions passes through to Sessions, if it can tell.
+func (s *ControlSessions) HeldSessions() []HeldRef {
+	if hs, ok := s.Sessions.(heldSessionLister); ok {
+		return hs.HeldSessions()
+	}
+	return nil
 }
 
 // HeldNames passes through to Sessions, if it can tell.

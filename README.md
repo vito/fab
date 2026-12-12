@@ -98,13 +98,17 @@ old one to exit (`$FAB_HOME/serve.lock`).
   a session opens, so a session held since before it stays without one
   until it is reopened. fab answers some itself: approvals you allowed
   "forever" (it remembers those grants in `fab.db`, as the CLI does), then
-  `[[prompts.rules]]` in `$FAB_HOME/fab.toml` (`--config`), which fab
-  writes on first start with one rule, the workstream's own `fab/<ws>/*`
-  branches of its repo pushed by the committer module, and reads again
-  whenever it changes (a new rule answers what is waiting too). It
-  never answers a string, secret or choice prompt: those are agents'
-  questions for you. "Always allow this" on an approval card appends a rule
-  to `fab.toml`, after showing it.
+  `[[prompts.rules]]` in `$FAB_HOME/fab.toml` (`--config`; the demo uses
+  `fab-demo.toml`), which fab writes whenever it is missing with one rule,
+  the workstream's own `fab/<ws>/*` branches of its repo pushed by the
+  committer module (empty the file for no rules), and reads again whenever
+  it changes (a new rule answers what is waiting too). It never answers a
+  string, secret or choice prompt: those are agents' questions for you,
+  asked again in each session (fab doesn't remember their answers, as the
+  CLI does for those with a persistent key). "Always allow this" on an
+  approval card appends a rule to `fab.toml`, after showing it. The
+  Sessions page lists the rules and the grants, each grant with a way to
+  forget it.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and

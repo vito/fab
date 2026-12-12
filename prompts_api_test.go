@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The card-to-rule round trip over the API: preview, save, listed, and
@@ -65,6 +66,36 @@ func TestAPIAlwaysAllow(t *testing.T) {
 	next := e.ask(ws, pushApproval("https://github.com/vito/fab @ refs/tags/v1", ""))
 	if rec := waitResolved(t, st, ws, next, "answered"); rec.Why != "rule "+saved.Rule.Name {
 		t.Errorf("next: %+v", rec)
+	}
+}
+
+// Forever grants can be seen and forgotten; a forgotten one is asked again.
+func TestAPIGrants(t *testing.T) {
+	e := promptEngine(t)
+	st := openTestStore(t)
+	r, ctx, _, ws := startPromptRunner(t, e, st, "api grants")
+	srv := httptest.NewServer(Handler(st, r))
+	t.Cleanup(srv.Close)
+	const key = "approval:v2:k"
+	if err := st.PutGrant(ctx, PromptGrant{Key: key, Decision: "forever", Kind: "git-push", Subject: "r @ x", Module: "committer", WS: ws}); err != nil {
+		t.Fatal(err)
+	}
+	var list struct{ Grants []PromptGrant }
+	call(t, srv, "GET", "/v1/prompt-grants", nil, 200, &list)
+	if len(list.Grants) != 1 || list.Grants[0].Key != key || list.Grants[0].Subject != "r @ x" {
+		t.Errorf("grants: %+v", list.Grants)
+	}
+	call(t, srv, "POST", "/v1/prompt-grants/forget", map[string]string{"persistentKey": key}, 200, nil)
+	call(t, srv, "POST", "/v1/prompt-grants/forget", map[string]string{"persistentKey": key}, 404, nil)
+	call(t, srv, "GET", "/v1/prompt-grants", nil, 200, &list)
+	if len(list.Grants) != 0 {
+		t.Errorf("after forgetting: %+v", list.Grants)
+	}
+	id := e.ask(ws, pushApproval("r @ x", key))
+	waitRecorded(t, st, ws, id)
+	time.Sleep(100 * time.Millisecond)
+	if !recordOf(t, st, ws, id).Pending() {
+		t.Error("a forgotten grant answered")
 	}
 }
 

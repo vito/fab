@@ -28,6 +28,9 @@
   <div class="panel"><h5><span>Prompt rules · <span id="rules-path" class="mono" style="text-transform:none;letter-spacing:0"></span></span><span id="rules-count"></span></h5>
     <div id="rules"></div>
   </div>
+  <div class="panel"><h5><span>Remembered grants · “Allow forever”, answered before any rule</span><span id="grants-count"></span></h5>
+    <div id="grants"></div>
+  </div>
   <form id="filters">
     <input name="q" type="search" placeholder="title contains…">
     <select name="state">
@@ -174,6 +177,49 @@ async function loadRules() {
 }
 loadRules();
 setInterval(loadRules, 10000);
+
+// The forever grants fab remembers, each with a way to forget it.
+async function loadGrants() {
+  const box = document.getElementById("grants");
+  const div = (cls, text) => Object.assign(document.createElement("div"), { className: cls, textContent: text });
+  let grants;
+  try {
+    const resp = await fetch("/v1/prompt-grants");
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    ({ grants } = await resp.json());
+  } catch (err) {
+    box.replaceChildren(div("empty", "Failed to load: " + err.message));
+    return;
+  }
+  document.getElementById("grants-count").textContent = grants.length;
+  if (!grants.length) {
+    box.replaceChildren(div("empty", "None: nothing was allowed forever."));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "t";
+  table.createTHead().insertRow().append(...["Kind", "Subject", "Module", "Granted", ""].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  const body = table.createTBody();
+  for (const g of grants) {
+    const row = body.insertRow();
+    row.title = g.persistentKey;
+    cell(row, g.kind, "mono");
+    cell(row, g.subject, "mono");
+    cell(row, g.module);
+    cell(row, when(g.grantedAt) + (g.ws ? " in " + g.ws : ""), "when");
+    const btn = Object.assign(document.createElement("button"), { className: "btn", textContent: "Forget" });
+    btn.dataset.forget = g.persistentKey;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const resp = await fetch("/v1/prompt-grants/forget", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ persistentKey: g.persistentKey }) });
+      if (!resp.ok) { btn.disabled = false; btn.textContent = "failed: " + resp.status; return; }
+      loadGrants();
+    };
+    row.insertCell().append(btn);
+  }
+  box.replaceChildren(table);
+}
+loadGrants();
 </script>
 </body>
 </html>

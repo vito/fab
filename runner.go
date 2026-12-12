@@ -150,8 +150,11 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.TickInterval > 0 || r.DeliverTickInterval > 0 {
 		go r.ticker()
 	}
-	if ps, ok := r.Sessions.(promptSessions); ok && r.PromptSyncInterval >= 0 {
+	if ps, ok := r.Sessions.(heldSessionLister); ok && r.PromptSyncInterval >= 0 {
 		go r.followPromptQueues(ps)
+	}
+	if r.Rules != nil && r.PromptSyncInterval >= 0 {
+		go r.watchRules()
 	}
 	return nil
 }
@@ -452,6 +455,12 @@ type heldNamer interface {
 // opening one.
 type heldSessioner interface {
 	HeldSession(name string) (*Client, HolderInfo, bool)
+}
+
+// heldSessionLister is Sessions that can list the sessions it holds, with
+// their clients, whose prompt queues the runner follows.
+type heldSessionLister interface {
+	HeldSessions() []HeldRef
 }
 
 // SessionHeld reports whether ws's engine session is held: as its Sessions

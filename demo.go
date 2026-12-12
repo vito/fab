@@ -331,7 +331,9 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 		{
 			Type: "approval", Kind: "git-push", Message: `Allow push to ` + main + ` (requested by agent "builder", module "committer", function "Committer.push")?`,
 			Requester:     by("builder", "committer", "Committer.push"),
-			PersistentKey: `approval:v2:"git-push":"github.com/vito/agents/committer|committer":"` + main + `"`,
+			// Not an engine's key ("approval:v2:..."): allowing this forever
+			// in the demo allows nothing a real session asks.
+			PersistentKey: `demo:"git-push":"github.com/vito/agents/committer|committer":"` + main + `"`,
 			Approval:      &PromptApproval{Question: "Push to " + main + "?", Subject: main, Decisions: []string{"deny", "once", "session", "forever"}},
 		},
 		{
@@ -384,8 +386,8 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 			return err
 		}
 		if a, why, ok := r.autoAnswer(ctx, w.ID, p); ok {
-			if _, err := r.answerPrompt(ctx, w.ID, p.ID, a, "fab", why); err != nil {
-				return err
+			if _, err := r.answerPrompt(ctx, w.ID, p.ID, a, "fab", why); err != nil && !errors.Is(err, ErrPromptResolved) {
+				return err // (resolved: the rules watcher got to it first)
 			}
 		}
 	}
