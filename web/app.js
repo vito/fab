@@ -64,6 +64,66 @@ export function phaseTag(phase) {
   return el("span.st.nodot." + cls, phase);
 }
 
+// wsHref is a workstream's page, at its path: /ws/fab/notes/dogfood.
+export function wsHref(id) {
+  return "/ws/" + String(id || "").split("/").map(encodeURIComponent).join("/");
+}
+
+// scopeHref is a scope's place in the scopes view.
+export function scopeHref(path) {
+  return "/scopes?scope=" + encodeURIComponent(path || "");
+}
+
+// noteHref is where a note's id leads: a workstream's page, or the scopes
+// view at it.
+export function noteHref(id, workstream) {
+  return workstream ? wsHref(id) : scopeHref(id);
+}
+
+// blockedTag is the derived BLOCKED badge: on = what holds it up.
+export function blockedTag(on) {
+  return el("span.st.err", { title: "blocked on " + (on || []).join(", "), "data-blocked": "" }, "blocked");
+}
+
+// pathSlug is a slug of a title, as fab makes ids (Slug in ledger.go).
+export function pathSlug(title) {
+  let s = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (s.length > 40) s = s.slice(0, 40).replace(/-+$/, "");
+  if (/^[0-9]+-/.test(s)) s = "ws-" + s; // not like a branch's <n>-<slug>
+  return s || "ws";
+}
+
+// leverageEl says what a need holds up: what waits on it directly, how
+// much in all (its leverage: GET /v1/needs, NoteIndex.Leverage), and the
+// workstreams with an agent idle and waiting on it.
+export function leverageEl(nd) {
+  if (!nd.blocks || !nd.blocks.length) {
+    return el("div.lev.small.k", { "data-leverage": "0" }, "blocks nothing");
+  }
+  const parts = [el("b", "blocks "), ...nd.blocks.flatMap((b, i) => [i ? ", " : "", el("a.mono", { href: scopeHref(b) }, b)])];
+  if (nd.waiting > nd.blocks.length) parts.push(el("span.k", ` · ${nd.waiting} waiting in all`));
+  parts.push(el("span.k", " · leverage " + nd.leverage));
+  if (nd.idle && nd.idle.length) parts.push(" · ", el("span.st.you.nodot", { title: "an agent sits idle, waiting" }, "agent idle in " + nd.idle.join(", ")));
+  return el("div.lev.small", { "data-leverage": String(nd.leverage) }, ...parts);
+}
+
+// needCardFor is a need's card (a factory question, a QUESTION note, a
+// prompt), the same one on every reload while it waits, with what it
+// holds up as of this reload.
+export function needCardFor(nd, opts = {}) {
+  const card = nd.kind === "question" ? questionCardFor(nd.question, { showWS: true, ...opts })
+    : nd.kind === "note" ? noteCardFor(nd.note, opts)
+    : promptCardFor(nd.prompt, { showWS: true, ...opts });
+  // Under the question itself (or the card's first line, if it has none).
+  const lev = leverageEl(nd);
+  const old = card.querySelector(":scope > .lev");
+  const after = card.querySelector(":scope > .q") || card.firstElementChild;
+  if (old) old.replaceWith(lev);
+  else if (after) after.after(lev);
+  else card.append(lev);
+  return card;
+}
+
 export function short(handle) {
   return handle.length > 14 ? handle.slice(0, 12) + "…" : handle;
 }
@@ -262,10 +322,13 @@ export function noteCard(n, { onAnswered } = {}) {
   }
   const input = el("input", { placeholder: "Write…", "aria-label": "answer " + n.id });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") answer(input.value.trim()); });
-  const where = n.labels.filter((l) => l.startsWith("ws:") || l.startsWith("pr:")).map((l) => l.replace(/^ws:/, ""));
+  const scope = n.scope !== undefined ? n.scope : n.id.split("/").slice(0, -1).join("/");
+  const where = n.labels.filter((l) => l.startsWith("pr:") || l.startsWith("repo:"));
   return el("div.dcard" + (n.design ? ".owner" : ""), { "data-note": n.id },
     el("div.row",
       n.design ? el("span.yours", "yours · design") : el("span.st.idle.nodot", "engineering"),
+      n.blocking ? el("span.st.err.nodot", { title: "its scope's work waits on the answer" }, "blocking") : null,
+      scope ? el("a.small.mono", { href: scopeHref(scope), title: "the scope it lives in" }, scope) : null,
       el("span.small.k", [...where, "note"].join(" · ")),
       el("span.grow"),
       el("span.small.k", ago(n.createdAt))),
@@ -351,7 +414,7 @@ function requesterEl(p, onAgent) {
     const label = r.agentName ? r.agentName + (r.agentHandle ? " · " + short(r.agentHandle) : "") : short(r.agentHandle);
     const attrs = { title: r.agentHandle ? "agent " + r.agentHandle + ": its transcript" : "agent", "data-agent": r.agentHandle || "" };
     parts.push(el("span", "agent "), r.agentHandle
-      ? el("a.mono", { ...attrs, href: "/ws/" + encodeURIComponent(p.ws) + "?agent=" + encodeURIComponent(r.agentHandle),
+      ? el("a.mono", { ...attrs, href: wsHref(p.ws) + "?agent=" + encodeURIComponent(r.agentHandle),
           onclick: onAgent ? (e) => { e.preventDefault(); onAgent(r.agentHandle); } : null }, label)
       : el("b", attrs, label));
   }

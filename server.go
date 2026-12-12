@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /{$}", page("home.html"))
 	// A workstream's page is at its path: /ws/fab/notes/dogfood.
 	mux.HandleFunc("GET /ws/{ws...}", page("ws.html"))
+	mux.HandleFunc("GET /scopes", page("scopes.html"))
 	mux.HandleFunc("GET /sessions", page("sessions.html"))
 	mux.HandleFunc("GET /memory", page("memory.html"))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
@@ -730,9 +732,22 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	// In a scope: what is asked in it (in a workstream at or under it, or a
+	// note under its path), and questions elsewhere that hold its work up.
+	inScope := func(nd Need) bool {
+		switch {
+		case scope == "":
+			return true
+		case nd.Kind != "note":
+			return nd.WS != "" && InScope(nd.WS, scope)
+		case InScope(nd.ID, scope):
+			return true
+		}
+		return slices.ContainsFunc(x.Waiting(nd.ID), func(m string) bool { return InScope(m, scope) })
+	}
 	out := []Need{}
 	for _, nd := range x.Needs(qs, notes, prompts) {
-		if scope == "" || InScope(nd.WS, scope) && nd.WS != "" || nd.Kind == "note" && InScope(nd.ID, scope) {
+		if inScope(nd) {
 			out = append(out, nd)
 		}
 	}

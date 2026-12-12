@@ -9,18 +9,19 @@
 </head>
 <body>
 <div class="top">
-  <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / <span id="crumb"></span></span>
+  <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / <a href="/scopes">Scopes</a> / <span id="crumb"></span></span>
   <span class="sp"></span>
   <span class="live" id="live">connecting</span>
   <a class="btn" id="cloud-link" target="_blank" rel="noopener" hidden>View in Dagger Cloud</a>
   <button class="btn" id="tick" title="POST /v1/workstreams/:ws/tick">Tick</button>
+  <a class="btn" id="scope-link" href="/scopes">Scope</a>
   <a class="btn" id="memory-link" href="/memory">Memory</a>
   <a class="btn" href="/sessions">Sessions</a>
 </div>
 <div class="split">
   <div class="main">
     <div>
-      <div style="font-size:17px;font-weight:700" id="title"></div>
+      <div class="row"><span style="font-size:17px;font-weight:700" id="title"></span><span id="title-tags"></span></div>
       <div class="small k" id="sub"></div>
     </div>
     <div class="row"><div class="phases" id="phases"></div><span class="grow"></span><span class="small k" id="rounds"></span></div>
@@ -47,9 +48,13 @@
     </form>
   </div>
   <div class="side">
-    <h6 class="h"><span id="needs-title">Needs you</span></h6>
+    <h6 class="h"><span id="needs-title">Needs you</span><span>by leverage</span></h6>
     <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
-    <h6 class="h"><span>Notes</span><span><a id="brief-link" target="_blank">brief</a> · <span id="notes-count"></span></span></h6>
+    <h6 class="h"><span>Blocked by</span><span id="blockers-count"></span></h6>
+    <div class="small kids" id="blockers"></div>
+    <h6 class="h"><span>Tasks inside</span><span id="kids-count"></span></h6>
+    <div class="small kids" id="kids"></div>
+    <h6 class="h"><span>Notes in its scope</span><span><a id="brief-link" target="_blank">brief</a> · <span id="notes-count"></span></span></h6>
     <div class="small" id="notes" style="display:flex;flex-direction:column;gap:4px"></div>
     <h6 class="h"><span>Report</span><span id="reports-count"></span></h6>
     <div class="small" id="reports"></div>
@@ -65,15 +70,33 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, questionCardFor, noteCardFor, promptCardFor, keepFocus, promptLine, live, describe, cloudURL, cloudLink, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, needCardFor, keepFocus, promptLine, live, describe, cloudURL, cloudLink, wsHref, scopeHref, noteHref, blockedTag, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 // The workstream's path: /ws/fab/notes/dogfood (or, escaped, /ws/fab%2Fnotes%2Fdogfood).
 const id = decodeURIComponent(location.pathname.replace(/^\/ws\//, "").replace(/\/+$/, ""));
 document.title = id + " · fab";
-$("crumb").textContent = id;
-$("brief-link").href = "/memory?ws=" + encodeURIComponent(id);
-$("memory-link").href = "/memory?ws=" + encodeURIComponent(id);
+// The path, each scope above it a link into the scopes view.
+const segs = id.split("/");
+$("crumb").replaceChildren(...segs.flatMap((s, i) => {
+  const p = segs.slice(0, i + 1).join("/");
+  return [i ? " / " : "", i === segs.length - 1 ? el("span.mono", s) : el("a.mono", { href: scopeHref(p) }, s)];
+}));
+$("brief-link").href = "/v1/brief?scope=" + encodeURIComponent(id);
+$("memory-link").href = "/memory?scope=" + encodeURIComponent(id);
+$("scope-link").href = scopeHref(id);
+
+// noteLine is a note in a list: its kind, status (BLOCKED derived), id
+// relative to this workstream, and text.
+function noteLine(n) {
+  const rel = n.id.startsWith(id + "/") ? n.id.slice(id.length + 1) : n.id;
+  return el("div",
+    el("span.st.nodot." + (n.status === "DONE" ? "done" : n.kind === "TASK" ? "q" : n.by === "USER" ? "you" : "idle"),
+      n.kind.toLowerCase() + " · " + (n.status === "DONE" ? "done" : n.status === "DROPPED" ? "dropped" : n.by === "USER" ? "by you" : "by agent")),
+    n.blocked ? [" ", blockedTag(n.blockedOn)] : null,
+    n.workstream ? [" ", el("span.st.work.nodot", "workstream")] : null,
+    " ", el("a.mono.k", { href: noteHref(n.id, n.workstream) }, rel), " ", n.text.split("\n")[0]);
+}
 let selected = null;
 let rawLog = false;
 let cloudCfg = null; // where Dagger Cloud links go, as the last load said
@@ -171,12 +194,12 @@ async function showAgent(handle) {
 $("agent-detail-close").onclick = () => { selected = null; $("agent-detail").hidden = true; load(); };
 
 async function load() {
-  let d, notes, prompts, resolved, queues;
+  let d, notes, needList, resolved, queues;
   try {
-    [d, { notes }, { prompts }, { prompts: resolved }, { queues }] = await Promise.all([
+    [d, { notes }, { needs: needList }, { prompts: resolved }, { queues }] = await Promise.all([
       api("/v1/workstreams/" + encodeURIComponent(id)),
-      api("/v1/notes?label=" + encodeURIComponent("ws:" + id)),
-      api("/v1/prompts?ws=" + encodeURIComponent(id)),
+      api("/v1/notes?scope=" + encodeURIComponent(id)),
+      api("/v1/needs?scope=" + encodeURIComponent(id)),
       api("/v1/prompts?resolved=1&limit=20&ws=" + encodeURIComponent(id)),
       api("/v1/prompt-queues")]);
   } catch (e) {
@@ -185,6 +208,9 @@ async function load() {
   }
   const w = d.workstream;
   $("title").textContent = w.title;
+  const task = d.task || {};
+  $("title-tags").replaceChildren(...(task.blocked ? [blockedTag(task.blockedOn)] : []),
+    ...(d.parents || []).map((p) => el("a.small.k", { href: wsHref(p), title: "the workstream it is part of" }, " ⊂ " + p)));
   const prs = (d.state && d.state.prs) || [];
   $("sub").replaceChildren(
     [w.repo && w.repo + (w.base ? "@" + w.base : ""), (w.phase === "done" || w.phase === "failed" ? "ran " : "running ") + elapsed(w), "updated " + ago(w.updatedAt)].filter(Boolean).join(" · "),
@@ -268,23 +294,31 @@ async function load() {
         el("td.where", entryLink(e)))))
     : el("div.empty", "Nothing yet."));
 
-  const open = d.questions.filter((q) => q.answer == null && !q.closedAt);
   const answered = d.questions.filter((q) => q.answer != null || q.closedAt);
-  const asking = notes.filter((n) => n.kind === "QUESTION" && (n.status === "OPEN" || n.status === "BLOCKED"));
-  const needs = [
-    ...prompts.map((p) => promptCardFor(p, { onAnswered: load, onAgent: openTranscript })),
-    ...open.map((q) => questionCardFor(q, { onAnswered: load })),
-    ...asking.map((n) => noteCardFor(n, { onAnswered: load }))];
+  // What waits on you in its scope (its questions and prompts, its notes'
+  // questions, and those of workstreams inside it), ranked by leverage.
+  const needs = needList.map((nd) => needCardFor(nd, { onAnswered: load, onAgent: openTranscript }));
   $("needs-title").textContent = "Needs you · " + needs.length;
   keepFocus(() => $("needs").replaceChildren(...(needs.length ? needs : [el("div.empty", "Nothing needs you.")])));
-  const rest = notes.filter((n) => !asking.includes(n));
+
+  // What holds it up (derived): an open blocking question in its scope,
+  // or what its TASK is blockedBy elsewhere.
+  const blockers = await Promise.all((task.blockedOn || []).map((b) =>
+    api("/v1/notes/" + encodeURIComponent(b)).then((r) => r.note).catch(() => ({ id: b, kind: "?", text: "", status: "" }))));
+  $("blockers-count").textContent = blockers.length || "";
+  $("blockers").replaceChildren(...(blockers.length
+    ? blockers.map((n) => el("div", el("span.st.err.nodot", n.kind === "QUESTION" ? "question" : n.kind.toLowerCase()), " ",
+        el("a.mono", { href: noteHref(n.id, n.workstream) }, n.id), " ", (n.text || "").split("\n")[0]))
+    : [el("span.k", "Nothing: it can go.")]));
+
+  // Work split off inside it: the TASKs under its path.
+  const kids = notes.filter((n) => n.kind === "TASK" && n.id !== id);
+  $("kids-count").textContent = kids.length || "";
+  $("kids").replaceChildren(...(kids.length ? kids.map(noteLine) : [el("span.k", "None: it is a leaf.")]));
+
+  const rest = notes.filter((n) => n.id !== id && n.kind !== "TASK" && !(n.kind === "QUESTION" && (n.status === "OPEN" || n.status === "BLOCKED")));
   $("notes-count").textContent = notes.length;
-  $("notes").replaceChildren(...(rest.length
-    ? rest.map((n) => el("div",
-        el("span.st.nodot." + (n.status === "DONE" ? "done" : n.kind === "TASK" ? "q" : n.by === "USER" ? "you" : "idle"),
-          n.kind.toLowerCase() + " · " + (n.status === "DONE" ? "done" : n.by === "USER" ? "by you" : "by agent")),
-        " ", el("span.mono.k", n.id.replace(id + "/", "")), " ", n.text))
-    : [el("span.k", "None yet.")]));
+  $("notes").replaceChildren(...(rest.length ? rest.map(noteLine) : [el("span.k", "None yet.")]));
   $("answered").replaceChildren(...(answered.length || resolved.length
     ? [...answered.map((q) => questionCard(q)), ...resolved.map(promptLine)]
     : [el("div.small.k", "None yet.")]));

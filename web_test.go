@@ -10,7 +10,7 @@ import (
 
 func TestUIPages(t *testing.T) {
 	srv, _ := apiServer(t)
-	for _, p := range []string{"/", "/ws/anything", "/sessions", "/memory", "/static/app.js", "/static/app.css", "/static/theme.js"} {
+	for _, p := range []string{"/", "/ws/anything", "/ws/fab/notes/dogfood", "/scopes", "/sessions", "/memory", "/static/app.js", "/static/app.css", "/static/theme.js"} {
 		resp, err := http.Get(srv.URL + p)
 		if err != nil {
 			t.Fatal(err)
@@ -49,7 +49,7 @@ func TestLogoPixels(t *testing.T) {
 // stylesheet whose variables theme.js reads, so it paints in it.
 func TestUIPagesLoadTheme(t *testing.T) {
 	srv, _ := apiServer(t)
-	for _, p := range []string{"/", "/ws/anything", "/sessions", "/memory"} {
+	for _, p := range []string{"/", "/ws/anything", "/scopes", "/sessions", "/memory"} {
 		resp, err := http.Get(srv.URL + p)
 		if err != nil {
 			t.Fatal(err)
