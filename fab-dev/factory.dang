@@ -145,8 +145,10 @@ let checkFactoryPreflight(source: Workspace!): String! {
   # "@<login>").
   assert(message: p.builderGithub) { p.builderGithub.hasPrefix("none: the factory has no githubToken") }
   let bogus = factory(ws: source, githubToken: setSecret(name: "fab-dev-bogus-github-token", plaintext: "ghp_000000000000000000000000000000000000"))
-  let pb: {{builderGithub: String!}}! = JSON.decode(bogus.preflight(state))
+  let pb: {{builderGithub: String!, baseHead: String!}}! = JSON.decode(bogus.preflight(state))
   assert(message: pb.builderGithub) { pb.builderGithub.hasPrefix("none: gh api user") and pb.builderGithub.contains("Bad credentials") }
+  # git with that token fails, and says why, rather than finding no base.
+  assert(message: pb.baseHead) { pb.baseHead.hasPrefix("error: fatal:") }
   # The gate's cap is the usual run's (a live report printed "Round 1 of at
   # most 99"), raised when rounds go past it, so the gate never escalates.
   assert { p.gateMaxRounds == 3 }
@@ -619,6 +621,71 @@ let checkFactoryTools(source: Workspace!): String! {
   let rt = r.agent(base: llm).tools
   assert { rt.contains("## submitReport") and !rt.contains("## workstream") }
   "tools: planPullRequests, answerFinding and submitReport, exposed by those names, refuse bad input"
+}
+
+# Rewriting an open pull request against a fake gh (pullWith): its base
+# changes only when it differs, a stacked one (GitHub refuses any base
+# update) keeps its base and gets its title and body, and a gh failure is
+# reported with what gh said, not just its exit code.
+let fakeGh(base: String!, stacked: Boolean!, fail: String!): File! {
+  let vars = `CUR='${base}'; STACKED=${if (stacked) { "1" } else { "0" }}; FAIL='${fail}'` + "\n"
+  directory.withNewFile("gh", "#!/bin/sh\n" + vars + fakeGhScript).file("gh")
+}
+
+# PR #3; its base in /tmp/fakegh.base; every call logged, and the log is
+# the URL its final read reports.
+let fakeGhScript: String! = """
+  [ -f /tmp/fakegh.base ] || echo "$CUR" > /tmp/fakegh.base
+  echo "$*" >> /tmp/fakegh.log
+  case "$1 $2" in
+  "pr list") echo 3 ;;
+  "pr view")
+    case "$*" in
+    *headRefOid*) printf '3\t%s\tOPEN\ttrue\th1\t%s\n' "$(tr '\n' ';' < /tmp/fakegh.log)" "$(cat /tmp/fakegh.base)" ;;
+    *baseRefName*) cat /tmp/fakegh.base ;;
+    *state*) echo OPEN ;;
+    esac ;;
+  "pr edit")
+    if [ -n "$FAIL" ]; then echo "$FAIL" >&2; exit 1; fi
+    case "$*" in
+    *--base*)
+      if [ "$STACKED" = 1 ]; then
+        echo 'GraphQL: Cannot change the base branch because the pull request is part of a stack. (updatePullRequest)' >&2
+        exit 1
+      fi
+      prev=""
+      for a in "$@"; do
+        [ "$prev" = --base ] && echo "$a" > /tmp/fakegh.base
+        prev="$a"
+      done ;;
+    esac
+    echo https://github.com/vito/fab/pull/3 ;;
+  esac
+"""
+
+let ghEdited(f: Dagger.Factory!, action: String!, gh: File!): {{base: String!, url: String!}}! {
+  let out = f.pullWith(state: ws0, action: action, gh: gh)
+  assert(message: out) { !out.hasPrefix("ERROR: ") }
+  let p: {{base: String!, url: String!}}! = JSON.decode(out)
+  p
+}
+
+let checkFactoryGhEdits(source: Workspace!): String! {
+  let f = factory(ws: source, githubToken: setSecret(name: "fab-dev-fake-gh-token", plaintext: "ghp_fake"))
+  let edit = JSON.encode({{layer: 1, branch: branch1, base: "runner", action: "edit", number: 3, title: "t", body: "b"}})
+  # Same base, in a stack: no --base at all; title and body rewritten.
+  let same = ghEdited(f, edit, fakeGh("runner", true, ""))
+  assert(message: same.url) { same.base == "runner" and !same.url.contains("--base") and same.url.contains("pr edit 3 --repo vito/fab --title t") }
+  # Another base, not stacked: moved.
+  let moved = ghEdited(f, edit, fakeGh("old", false, ""))
+  assert(message: moved.url) { moved.base == "runner" and moved.url.contains("--base runner") }
+  # Another base, in a stack: the base stays; title and body still go.
+  let kept = ghEdited(f, edit, fakeGh("old", true, ""))
+  assert(message: kept.url) { kept.base == "old" and kept.url.contains("--base runner") and kept.url.contains("pr edit 3 --repo vito/fab --title t") }
+  # gh fails: the error says what gh said.
+  let failed = f.pullWith(state: ws0, action: edit, gh: fakeGh("runner", false, "HTTP 502: the server had a bad day"))
+  assert(message: failed) { failed == "ERROR: HTTP 502: the server had a bad day" }
+  "gh edits: base only when it differs; a stacked pull request keeps its base and gets its text; gh's stderr in the error"
 }
 
 # Images a plan references go to fab: planPullRequests reads each from the

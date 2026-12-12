@@ -128,6 +128,16 @@ type FabDev {
   }
 
   """
+  Rewriting an open pull request, against a fake gh: the base changes
+  only when it differs, a stacked one keeps its base and gets its title
+  and body, and a gh failure says what gh said.
+  """
+  factoryGhEdits(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryGhEdits(source))
+    null
+  }
+
+  """
   Images a pull request plan references: carried to a real fab (`fab serve
   --demo`) by planPullRequests, read back; fakes and missing files refused.
   """

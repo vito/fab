@@ -273,9 +273,9 @@ type Factory {
   """
   Resolve what a step on this state would use, without spawning, gating or
   opening anything: the work branch (the top of the stack), both heads (""
-  when absent), and the expertise found for the builder and the gate, the
-  round cap the next gate round would be given, and who builders' GitHub
-  tools act as (`gh api user` through them: "@<login>", or why not). JSON:
+  when absent, "error: ..." when git could not read them), and the
+  expertise found for the builder and the gate, the round cap the next gate
+  round would be given, and who builders' GitHub tools act as (`gh api user` through them: "@<login>", or why not). JSON:
 
       {"repo", "branch", "baseHead", "branchHead", "tools": [<uri>...],
        "gateMaxRounds": 3, "builderGithub": "@vito"}
@@ -288,11 +288,14 @@ type Factory {
     # Builders' GitHub tools are builderGithub's, reported as builderGithub.
     let uris = ["dag://editor/agent", "dag://committer/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
     let found = uris.filter { u => !expertiseIn(tw, u).isEmpty }
+    # A head git could not read says why (a bad token, say).
+    let baseAt = baseHead(s) rescue { err: Error => "error: " + plain(err.message) }
+    let branchAt = branchHead(s) rescue { err: Error => "error: " + plain(err.message) }
     JSON.encode({{
       repo: repoSlug(s.workstream.repo),
       branch: branchOf(s),
-      baseHead: baseHead(s),
-      branchHead: branchHead(s),
+      baseHead: baseAt,
+      branchHead: branchAt,
       tools: found,
       gateMaxRounds: gateMaxRounds(s),
       builderGithub: builderGithubLogin(s),
@@ -341,6 +344,19 @@ type Factory {
       raise `cannot read ${handle}'s tool calls: ${read.error}`
     }
     JSON.encode({{plan: plannedIn(read.calls), answers: answersIn(read.calls), report: reportIn(read.calls)}})
+  }
+
+  """
+  Run one of deliverPlan's actions (a LayerAction, JSON) as delivery would,
+  with gh replaced by `gh`: the pull request read back (Pull JSON), or
+  "ERROR: " and the error delivery would raise. Plumbing, for fab-dev's
+  checks of pullScript against a fake gh.
+  """
+  pullWith(state: String!, action: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.Never) {
+    let s: State! = JSON.decode(state)
+    let a: LayerAction! = JSON.decode(action)
+    let pr = pullAction(s, a, gh) rescue { err: Error => return "ERROR: " + plain(err.message) }
+    JSON.encode(pr)
   }
 
   # ---------------------------------------------------------------- observe
@@ -563,6 +579,7 @@ type Factory {
   let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!): Observed! {
     let acts = deliverActions(s, prov, reopen).filter { a => a.action != "merged" }
     let pulls: [Pull!]! = []
+    let notes: [String!]! = []
     let pollError = ""
     let opened = false
     acts.each { a =>
@@ -582,6 +599,12 @@ type Factory {
             opened = true
           }
           pulls += [pr]
+          # Rewritten but left on another base: GitHub refuses to change
+          # the base of a pull request in a stack (pullScript goes on with
+          # its title and body).
+          if ((a.action == "open" or a.action == "edit") and pr.state == "OPEN" and pr.base != a.base) {
+            notes += [`${pullLabel(pr)} stays based on ${pr.base}, not ${a.base}: GitHub does not let fab change the base of a pull request in a stack; change it there if it matters`]
+          }
           # Merged, while a later round delivers (a steer's round finished
           # after the merge), at a head the branch has since moved past:
           # the new commits need a new one. The branch as it is now, not
@@ -601,7 +624,6 @@ type Factory {
       return Observed(pollError: pollError)
     }
     let after = withPulls(s, pulls)
-    let notes: [String!]! = []
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
     if (opened and open.length > 1) {
@@ -645,7 +667,7 @@ type Factory {
   # body and base, "body" its body only, "reopen" reopens it, "view" reads
   # it; each returns its number, URL, state, whether it is a draft, its head
   # and base.
-  let pullAction(s: State!, a: LayerAction!): Pull! {
+  let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
     let tok = token
     if (tok == null) {
       raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
@@ -670,7 +692,9 @@ type Factory {
         .withEnvVariable("ATTACH", images.join("\n"))
         .withEnvVariable("ATTACH_URL", `http://fab:${fabPort(f)}/v1/workstreams/${s.workstream.wsid}/attachments`)
     }
-    let out = base
+    let fake = fakeGh
+    let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
+    let ctr = withGh
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
@@ -680,9 +704,7 @@ type Factory {
       .withNewFile("/tmp/body.md", a.body)
       .withEnvVariable("FAB_NONCE", Random.string)
       .withSecretVariable("GH_TOKEN", tok)
-      .withExec(["sh", "-ec", pullScript])
-      .stdout
-      .trimSpace
+    let out = scriptOutput(ctr, pullScript).trimSpace
     let fields = out.split("\t")
     let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
     Pull(
@@ -772,7 +794,7 @@ type Factory {
       .withEnvVariable("FAB_NONCE", Random.string)
     let tok = token
     let c = if (tok != null) { base.withSecretVariable("GH_TOKEN", tok) } else { base }
-    c.withExec(["sh", "-ec", lsRemoteScript]).stdout.trimSpace
+    scriptOutput(c, lsRemoteScript).trimSpace
   }
 }
 
@@ -961,12 +983,34 @@ let fabPort(fab: Service!): String! {
   endpoint.split(":").takeLast[0] ?? "7070"
 }
 
+# Run a shell script (sh -e) in c: its stdout; or, if it fails, an error
+# with the end of its stderr, which an exec's own error leaves out (it says
+# only "exit code: 1"). A failure exits 1: the engine fails an exec that
+# exits 128 or more (git's fatal errors do) even when any code is expected.
+let scriptOutput(c: Container!, script: String!): String! {
+  let ran = c.withExec(["sh", "-c", "sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
+  if (ran.exitCode != 0) {
+    let said = lastLines(ran.stderr, 4)
+    raise if (said == "") { "failed, saying nothing on stderr" } else { said }
+  }
+  ran.stdout
+}
+
+# The last n non-blank lines of text, on one line, each cut to 300
+# characters.
+let lastLines(text: String!, n: Int!): String! {
+  text.split("\n").map { l => l.trimSpace }.filter { l => l != "" }.takeLast(n).map { l => l.truncate(300) }.join(" | ")
+}
+
 # An engine error's message without its trace marker.
 let plain(message: String!): String! {
   message.replaceMatches(` \[traceparent:[0-9a-f-]+\]`, with: "").trimSpace
 }
 
+# pipefail: git's failure (auth, network) is the script's, not an empty
+# head; a ref that does not exist is empty output and exit 0.
 let lsRemoteScript: String! = """
+  set -o pipefail
   if [ -n "$GH_TOKEN" ]; then
     tok=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
     auth=$(printf 'x-access-token:%s' "$tok" | base64 | tr -d '[:space:]')
@@ -989,6 +1033,24 @@ let pullScript: String! = """
     curl -sS --fail-with-body -H 'Host: localhost' -o "$p" "$ATTACH_URL?path=$p" >&2
     set -- "$@" --attach "$p"
   done
+  # Rewrite pull request $1's title and body (the rest: --attach args), and
+  # its base only when that differs: GitHub refuses any base update to a
+  # pull request in a stack, even to the base it has. A stacked one keeps
+  # its base (the factory notes it), and gets its title and body.
+  rewrite() {
+    n=$1
+    shift
+    cur=$(gh pr view "$n" --repo "$REPO" --json baseRefName --jq .baseRefName)
+    if [ "$cur" != "$BASE" ]; then
+      if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
+        cat /tmp/edit.log >&2
+        return 0
+      fi
+      cat /tmp/edit.log >&2
+      grep -q 'part of a stack' /tmp/edit.log || return 1
+    fi
+    gh pr edit "$n" --repo "$REPO" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
+  }
   num="$NUM"
   case "$ACTION" in
   open)
@@ -997,12 +1059,12 @@ let pullScript: String! = """
       url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
-      gh pr edit "$num" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
+      rewrite "$num" "$@"
     fi
     ;;
   edit)
     if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
-      gh pr edit "$num" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
+      rewrite "$num" "$@"
     fi
     ;;
   body)
