@@ -196,7 +196,7 @@ async function load() {
   const roles = Object.fromEntries(d.agents.map((a) => [a.handle, role(a)]));
   const rows = rawLog
     ? d.log.map((e) => [e, el("td.ty", e.type), describe(e)])
-    : d.log.map((e) => [e, null, story(e, roles)]).filter(([, , s]) => s !== null);
+    : d.log.map((e) => [e, null, story(e, roles, Object.fromEntries(d.questions.map((q) => [q.key, q])))]).filter(([, , s]) => s !== null);
   $("log-count").replaceChildren(
     rawLog ? `${d.log.length} entries, newest first · ` : `${rows.length} things, newest first · `,
     el("a", { href: "#", id: "raw-toggle", onclick: (ev) => { ev.preventDefault(); rawLog = !rawLog; load(); } }, rawLog ? "readable" : "raw"));

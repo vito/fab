@@ -136,7 +136,7 @@ export function prChip(pr) {
 // story turns the feed into one readable line per thing that happened:
 // the inputs and step bookkeeping that duplicate them are left out, and
 // agents are named by role. It returns null for an entry to skip.
-export function story(e, roles) {
+export function story(e, roles, questions = {}) {
   const d = e.data || {};
   const who = (h) => roles[h] ? el("b", roles[h]) : el("span.mono", short(h || ""));
   switch (e.type) {
@@ -154,7 +154,10 @@ export function story(e, roles) {
       const from = d.by === "factory" ? "factory" : d.by === "fab" ? "fab" : "you";
       return [from + " → ", who(d.handle), ": “" + clip(d.text, 160) + "”", d.resume ? el("span.k", " (resumed)") : null];
     }
-    case "question.answered": return ["you answered ", el("b", d.key), ": “" + d.answer + "”"];
+    case "question.answered": {
+      const q = questions[d.key];
+      return ["you answered ", el("b", d.key), ": “" + (q ? answerText({ answer: d.answer, options: q.options }) : d.answer) + "”"];
+    }
   }
   return describe(e);
 }

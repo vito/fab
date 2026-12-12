@@ -182,7 +182,8 @@ type FabDev {
     noToken: Boolean! = false,
   ): Service! {
     # Browsers reach it as http://fab:7070 (a service binding named fab).
-    let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--listen", "0.0.0.0:7070", "--host", "fab"]
+    # Its owner merges a delivered PR 20s after it opens, seen within 5s.
+    let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--demo-merge-after", "20s", "--tick-deliver", "5s", "--listen", "0.0.0.0:7070", "--host", "fab"]
     if (noToken) {
       args += ["--demo-no-token"]
     }

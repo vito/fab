@@ -478,6 +478,25 @@ func TestFailedAnswerReopens(t *testing.T) {
 	merge(t, r, w.ID)
 }
 
+// A poll that raced a release can't bring a RELEASED agent back.
+func TestReleasedIsFinal(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	w, ev, _ := st.CreateWorkstream(ctx, Workstream{Title: "x"})
+	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{"id": w.ID, "phase": "intake"},
+		"agents": []map[string]string{{"handle": "H", "role": "builder"}}})
+	if err := st.ApplyStep(ctx, ev, nil, StepResult{State: state}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st.SetAgentState(ctx, "H", "RELEASED", "")
+	if changed, _ := st.SetAgentState(ctx, "H", "IDLE", ""); changed {
+		t.Error("a RELEASED agent went back to IDLE")
+	}
+	if a, _ := st.Agent(ctx, "H"); a.State != "RELEASED" {
+		t.Errorf("state %q", a.State)
+	}
+}
+
 // Workstreams in deliver are ticked on their own, shorter interval, which
 // is how fab notices the owner merged; nothing else is ticked here.
 func TestDeliverTicksOften(t *testing.T) {

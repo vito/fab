@@ -681,6 +681,11 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 	if cur == state && curErr == errMsg {
 		return false, nil
 	}
+	if cur == "RELEASED" && state != "RELEASED" {
+		// Its session ended: nothing observed later (a poll that raced the
+		// release) brings it back.
+		return false, nil
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agents SET state = ?, error = ?, updated_at = ? WHERE handle = ?`, state, errMsg, now(), handle); err != nil {
 		return false, err
 	}
