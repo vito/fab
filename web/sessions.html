@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sessions · fab</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
 <style>
   #filters { display: flex; gap: 8px; }
-  #filters input, #filters select { border: 1px solid var(--l2); border-radius: 6px; padding: 4px 8px; background: #fff; }
+  #filters input, #filters select { border: 1px solid var(--l2); border-radius: 6px; padding: 4px 8px; background: var(--panel); }
   #filters input { flex: 1; }
-  tr.gone td { color: #999; }
-  .untitled { font-style: italic; color: #999; }
-  td.when { white-space: nowrap; color: #555; }
+  tr.gone td { color: color-mix(in srgb, var(--sub) 70%, var(--panel)); }
+  .untitled { font-style: italic; color: var(--sub); }
+  td.when { white-space: nowrap; color: var(--sub); }
 </style>
 </head>
 <body>
