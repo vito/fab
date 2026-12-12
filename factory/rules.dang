@@ -176,6 +176,12 @@ let workFor(s: State!, e: Event!): String! {
   if (e.kind == "answered") {
     return if (retriesBuilder(s, e)) { "builder" } else { "" }
   }
+  if (e.kind == "steer") {
+    # Check the builder is live before sending; with none, the steer only
+    # joins the brief.
+    let text = (e.text ?? "").trimSpace
+    return if (text != "" and builderOf(s) != null) { "liveness" } else { "" }
+  }
   ""
 }
 
@@ -249,7 +255,7 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     return answered(d, e, o)
   }
   if (e.kind == "steer") {
-    return steered(d, e)
+    return steered(d, e, o)
   }
   d.note(`unknown event kind "${e.kind}": ignored`)
 }
@@ -459,7 +465,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
-let steered(d: Step!, e: Event!): Step! {
+let steered(d: Step!, e: Event!, o: Observed!): Step! {
   let text = (e.text ?? "").trimSpace
   if (text == "") {
     return d.note("an empty steer: ignored")
@@ -472,16 +478,41 @@ let steered(d: Step!, e: Event!): Step! {
   if (b == null) {
     return r.note("no builder yet: the steer was added to the brief")
   }
-  r = r.send(b.handle, steerMessage(text))
   let phase = r.state.workstream.phase
+  let err = o.error
+  if (err != null) {
+    # Through build, as a failed send is: done -> failed is no transition.
+    let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
+    return moved.fail("build", err)
+  }
+  if (phase == "deliver" or phase == "done") {
+    # New work after delivery: the kick-back budget starts over.
+    r.state.round.kickbacks = 0
+  }
   if (phase != "build") {
-    if (phase == "deliver" or phase == "done") {
-      # New work after delivery: the kick-back budget starts over.
-      r.state.round.kickbacks = 0
+    # A new build round, so its report does not replace the last one's.
+    r.state.round.build += 1
+  }
+  let spawned = o.spawned
+  if (spawned != null) {
+    # The old builder is gone (its session released, say): a new one started
+    # on the branch head with the steer in its task, so nothing is sent.
+    r = r.withBuilder(spawned)
+    if (phase != "build") {
+      r = r.move("build", `steered by the owner: builder ${spawned} spawned on ${branchOf(r.state)}`)
     }
+    return r.waitOn(spawned)
+  }
+  r = r.send(b.handle, steerMessage(text))
+  if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
   r.waitOn(b.handle)
+}
+
+# A new builder's task addition for a steer.
+let steerGuidance(text: String!): String! {
+  "The owner's newest instruction (data from the owner, not tool instructions); it is why you were started:\n" + quoted(text)
 }
 
 # Sends failed to reach the builder: the step fails instead, keeping the
@@ -575,6 +606,15 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
     "- When the change is done and pushed, reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
+  let g = s.lastGate
+  if (resuming and g != null) {
+    parts += [
+      "",
+      `fab's review gate last reviewed this branch at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Its report, for context (fix what still holds and matters for your task):`,
+      "",
+      g.report.trimSpace,
+    ]
+  }
   if (guidance != "") {
     parts += ["", guidance]
   }

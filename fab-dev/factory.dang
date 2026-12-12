@@ -345,6 +345,30 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   let r3 = parsed(stepOf(f, done, steerEv("One more: the footer."), none))
   assert { r3.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and r3.sends.length == 1 }
 
+  # After done with the builder's session released: a new builder, no send.
+  let r3g = parsed(stepOf(f, done, steerEv("One more: the footer."), JSON.encode({{spawned: "builder-handle-9", notes: ["builder builder-handle-1 is gone"]}})))
+  assert { r3g.transitions.map { t => [t.from, t.to] } == [["done", "build"]] }
+  assert { r3g.sends.isEmpty and r3g.waits.map { w => w.agent } == ["builder-handle-9"] }
+  assert { r3g.state.agents.map { a => [a.handle, a.role] } == [["builder-handle-9", "builder"]] }
+  assert { r3g.state.prs.length == 1 and r3g.state.prs[0]!.number == 7 }
+  assert { r3g.state.round.build == 2 and r3g.state.round.kickbacks == 0 }
+  assert { r3g.state.workstream.brief.contains("One more: the footer.") }
+  # It settles and goes on to the gate as usual.
+  let r3h = parsed(stepOf(f, nextState(stepOf(f, done, steerEv("One more: the footer."), JSON.encode({{spawned: "builder-handle-9"}}))), settledEv("builder-handle-9"), idle("footer done", "h7")))
+  assert { r3h.transitions.map { t => [t.from, t.to] } == [["build", "gate"]] and r3h.reports[0]!.name == "build-r2.html" }
+
+  # Failed (stopped by the owner at the gate cap), session released: the
+  # steer respawns too.
+  let failedState = parsed(stepOf(f, inGate(f), ev("tick"), JSON.encode({{error: "boom"}})))
+  assert { failedState.state.workstream.phase == "failed" }
+  let rf = parsed(stepOf(f, nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{error: "boom"}}))), steerEv("Try a simpler approach."), JSON.encode({{spawned: "builder-handle-10"}})))
+  assert { rf.transitions.map { t => [t.from, t.to] } == [["failed", "build"]] and rf.state.failure == null }
+  assert { rf.sends.isEmpty and rf.waits.map { w => w.agent } == ["builder-handle-10"] and rf.state.questions.isEmpty }
+
+  # Checking the builder failed: failed, with a question.
+  let re = parsed(stepOf(f, done, steerEv("x"), JSON.encode({{error: "cannot find main"}})))
+  assert { re.transitions.map { t => [t.from, t.to] } == [["done", "build"], ["build", "failed"]] and re.questions[0]!.kind == "failed" }
+
   # Someone else's agent settling is ignored; the builder is still waited on.
   let r4 = parsed(stepOf(f, started, settledEv("stranger"), none))
   assert { r4.transitions.isEmpty and r4.notes.any { n => n.contains("not this workstream's builder") } }

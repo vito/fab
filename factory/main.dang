@@ -148,8 +148,12 @@ type Factory {
   - tick in build: re-reads the builder (respawning it on the branch if its
     session is gone). Ticks do nothing while a question is open.
   - steer: added to the brief (the gate and the PR read it) and sent to the
-    builder, if there is one; any phase but build moves back to build, and
-    reopening deliver or done resets the kick-back count.
+    builder, if there is one; any phase but build moves back to build (a new
+    build round), and reopening deliver or done resets the kick-back count.
+    If the builder is gone (its session released) or stopped, a new one
+    starts on the branch head with the brief, the steer and the last gate
+    report, so the runner may release the sessions of done and failed
+    workstreams.
   - answered: "failed" Retry returns to the failed phase (resuming the
     builder, or respawning it if it is gone or stopped); Abandon stays
     failed. "gate-cap": kick back (free text: kick back with it as
@@ -237,7 +241,35 @@ type Factory {
     if (w == "deliver") {
       return Observed(pr: openPull(s))
     }
+    if (w == "liveness") {
+      return observeLiveness(s, e)
+    }
     Observed()
+  }
+
+  # Before a steer: is the builder still live? The runner may have released
+  # the session of a done or failed workstream, taking its builder with it;
+  # then a fresh builder starts on the branch head with the steer.
+  let observeLiveness(s: State!, e: Event!): Observed! {
+    let b = builderOf(s)
+    if (b == null) {
+      return Observed()
+    }
+    let h = b.handle
+    let guidance = steerGuidance(e.text ?? "")
+    let st = toString(Dagger.agent(handle: h).state) rescue {
+      err: Error => return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`],
+      )
+    }
+    if (st == "STOPPED") {
+      return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`],
+      )
+    }
+    Observed(builderState: st)
   }
 
   # The builder: spawn one when there is none or its session is gone (or
