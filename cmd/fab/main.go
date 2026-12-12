@@ -115,6 +115,8 @@ func serve(ctx context.Context, args []string) error {
 	workspace := fs.String("workspace", ".", "directory the workstream sessions start in; its dagger.toml serves the factory module")
 	sessionCmd := fs.String("session-cmd", strings.Join(fab.DefaultSessionCommand, " "), "command that opens a workstream session and prints its port and token")
 	module := fs.String("module", "factory", "the factory module's top-level field")
+	var hosts stringList
+	fs.Var(&hosts, "host", "another hostname fab answers to, e.g. a tailnet name (repeatable); localhost, IP literals and the --listen host always are")
 	notesTunnel := fs.Bool("notes", true, "pass the factory factory(fab:), a tunnel to this server, so builders get notes tools (needs a factory that takes fab)")
 	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0 disables)")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
@@ -179,7 +181,10 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 
-	srv := &http.Server{Addr: *listen, Handler: fab.Handler(st, r)}
+	if host, _, err := net.SplitHostPort(*listen); err == nil && host != "" {
+		hosts = append(hosts, host)
+	}
+	srv := &http.Server{Addr: *listen, Handler: fab.AllowHosts(fab.Handler(st, r), hosts)}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -192,6 +197,12 @@ func serve(ctx context.Context, args []string) error {
 	}
 	return nil
 }
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 // withControl serves the "control" session from fab's own environment (the
 // session `dagger api with-session` opened for it) and every other from the

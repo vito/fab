@@ -51,7 +51,7 @@ export function ago(iso) {
 
 const stateClass = {
   RUNNING: "work", WAITING_INPUT: "you", PAUSED: "park", IDLE: "idle",
-  FAILED: "err", LOST: "err", STOPPED: "q", "": "q",
+  FAILED: "err", LOST: "err", STOPPED: "q", RELEASED: "q", "": "q",
 };
 
 export function stateTag(state) {

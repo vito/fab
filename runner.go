@@ -221,15 +221,53 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
-	// A workstream that is done or failed with nothing to wait on holds no
-	// session: its agents end with it. The next event (a steer, an answer, a
-	// retry) opens a fresh one, and the factory respawns a builder on the
-	// branch head when it needs one.
-	if (phase == "done" || phase == "failed") && len(res.Waits) == 0 && !res.Again && r.Sessions != nil {
-		log.Printf("%s: %s, nothing to wait on: releasing its session", ev.WS, phase)
-		r.Sessions.Release(ev.WS)
+	if len(res.Waits) == 0 && !res.Again {
+		r.releaseIfIdle(ctx, ev.WS)
 	}
 	return nil
+}
+
+// releaseIfIdle releases ws's session if nothing needs it: the workstream
+// is done, or failed with no question open (abandoned, or stopped by the
+// owner), and no agent is waited on. A failed workstream asking to retry
+// keeps its session, so the retry finds its builder with its context. The
+// next event (a steer, say) opens a fresh session, and the factory
+// respawns a builder on the branch head when it needs one.
+func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
+	if r.Sessions == nil {
+		return
+	}
+	w, state, err := r.Store.Workstream(ctx, ws)
+	if err != nil {
+		return
+	}
+	if !(w.Phase == "done" || (w.Phase == "failed" && len(State(state).QuestionIDs()) == 0)) {
+		return
+	}
+	agents, err := r.Store.Agents(ctx, ws)
+	if err != nil {
+		return
+	}
+	for _, a := range agents {
+		if a.Waiting {
+			return
+		}
+	}
+	// The agents end with the session: keep their conversations first.
+	for _, a := range agents {
+		if a.State == "STOPPED" || a.State == "LOST" || a.State == "RELEASED" {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if conv, err := r.Agents.Conversation(cctx, a.Handle); err == nil {
+			r.Store.SaveConversation(ctx, a.Handle, conv)
+		}
+		cancel()
+		r.Store.SetAgentState(ctx, a.Handle, "RELEASED", "")
+	}
+	log.Printf("%s: %s, nothing to wait on: releasing its session", ws, w.Phase)
+	r.Sessions.Release(ws)
+	r.publish()
 }
 
 func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string) error {
@@ -310,6 +348,14 @@ func (r *Runner) watch(ws, handle string) {
 				// The engine answered: the agent is gone (its session
 				// ended) or can't be waited on.
 				state, errMsg = "LOST", err.Error()
+			}
+			// Keep what it said: its session may be released later.
+			if err == nil {
+				cctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+				if conv, cerr := r.Agents.Conversation(cctx, handle); cerr == nil {
+					r.Store.SaveConversation(r.ctx, handle, conv)
+				}
+				cancel()
 			}
 			// Done watching before the step this settle triggers, which may
 			// wait on the agent again.
@@ -399,7 +445,7 @@ func (r *Runner) poll() {
 		}
 		changed := false
 		for _, a := range agents {
-			if a.State == "STOPPED" || a.State == "LOST" {
+			if a.State == "STOPPED" || a.State == "LOST" || a.State == "RELEASED" {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)

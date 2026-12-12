@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -70,6 +71,33 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /sessions", page("sessions.html"))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
 	return sameOrigin(mux)
+}
+
+// AllowHosts refuses every request, reads included, whose Host is not one
+// of fab's own names: localhost, any IP literal, and hosts. It is the guard
+// against DNS rebinding, where a page on attacker.example re-resolves its
+// own name to 127.0.0.1 and then reads or writes fab's API as same-origin
+// (its Origin and Host are both attacker.example, so sameOrigin passes).
+// IP literals are safe to allow: rebinding needs a DNS name, and a page at
+// http://1.2.3.4 talks to 1.2.3.4. Name fab's other hostnames (a tailnet
+// name, say) with `fab serve --host`.
+func AllowHosts(h http.Handler, hosts []string) http.Handler {
+	allowed := map[string]bool{"localhost": true}
+	for _, name := range hosts {
+		allowed[strings.ToLower(strings.Trim(name, "[]"))] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if hh, _, err := net.SplitHostPort(host); err == nil {
+			host = hh
+		}
+		host = strings.ToLower(strings.Trim(host, "[]"))
+		if net.ParseIP(host) == nil && !allowed[host] {
+			httpError(w, http.StatusForbidden, fmt.Errorf("host %q is not one of fab's names (fab serve --host %s allows it)", host, host))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // sameOrigin refuses writes another web page could make: the API listens
@@ -320,6 +348,9 @@ func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, err := pf.Preflight(r.Context(), id, State(state))
+	// Preflight opens the workstream's session if it was released; don't
+	// leave it held for a workstream that needs none.
+	s.r.releaseIfIdle(r.Context(), id)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
@@ -454,8 +485,18 @@ func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	conv, err := s.r.Agents.Conversation(lctx, h)
 	if err != nil {
-		out["messages"] = nil
-		out["messagesError"] = err.Error()
+		// Its session may be gone: serve the copy kept when it settled or
+		// before its session was released.
+		stored, at, serr := s.st.StoredConversation(ctx, h)
+		if serr == nil && stored != nil {
+			out["messages"] = stored.Messages
+			out["lastReply"] = stored.LastReply
+			out["tokenUsage"] = stored.TokenUsage
+			out["storedAt"] = at
+		} else {
+			out["messages"] = nil
+			out["messagesError"] = err.Error()
+		}
 	} else {
 		out["messages"] = conv.Messages
 		out["lastReply"] = conv.LastReply

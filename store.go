@@ -62,6 +62,14 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
+	// Columns added since a table was first created: add them to an
+	// existing fab.db (CREATE TABLE IF NOT EXISTS leaves it as it was).
+	for _, m := range migrations {
+		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("migrate %s: %s: %w", path, m, err)
+		}
+	}
 	return &Store{db: db}, nil
 }
 

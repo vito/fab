@@ -143,9 +143,10 @@ func TestLoopEndToEnd(t *testing.T) {
 
 // The live run's shape, through the demo factory: delivery fails (no token),
 // a steer respawns the builder for round 2, the gate runs again, delivery
-// fails again. A failed workstream with nothing to wait on holds no
-// session; the steer opens a fresh one.
-func TestFailedSteerReleasesAndReopens(t *testing.T) {
+// fails again. A failed workstream asking to retry keeps its session (a
+// retry wants its builder); abandoning it releases the session, keeping
+// the agents' conversations and marking them RELEASED.
+func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{NoToken: true})
 	r, ctx := newTestRunner(t, e)
 	if err := r.Start(ctx); err != nil {
@@ -159,18 +160,12 @@ func TestFailedSteerReleasesAndReopens(t *testing.T) {
 		}
 	}
 	eventually(t, "failed on delivery", failedWith("Q-1"))
-	eventually(t, "released", func() bool { return e.count(&e.released, w.ID) == 1 })
-	if n := e.count(&e.opened, w.ID); n != 1 {
-		t.Fatalf("opened %d times before the steer", n)
-	}
-
 	if _, err := r.Steer(ctx, w.ID, "the token is set now"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "failed again after round 2", failedWith("Q-2"))
-	eventually(t, "released again", func() bool { return e.count(&e.released, w.ID) == 2 })
-	if n := e.count(&e.opened, w.ID); n != 2 {
-		t.Errorf("opened %d times, want 2 (reopened for the steer)", n)
+	if n, m := e.count(&e.released, w.ID), e.count(&e.opened, w.ID); n != 0 || m != 1 {
+		t.Errorf("released %d, opened %d times while failed asking to retry; want 0 and 1", n, m)
 	}
 
 	qs, _ := r.Store.Questions(ctx, w.ID, false)
@@ -215,8 +210,84 @@ func TestFailedSteerReleasesAndReopens(t *testing.T) {
 	}
 	eventually(t, "abandoned and released", func() bool {
 		qs, _ := r.Store.Questions(ctx, w.ID, true)
-		return len(qs) == 0 && e.count(&e.released, w.ID) == 3
+		return len(qs) == 0 && e.count(&e.released, w.ID) == 1
 	})
+	agents, _ = r.Store.Agents(ctx, w.ID)
+	for _, a := range agents {
+		conv, _, err := r.Store.StoredConversation(ctx, a.Handle)
+		if a.State != "RELEASED" || err != nil || conv == nil || len(conv.Messages) == 0 {
+			t.Errorf("agent %s: state %q, stored conversation %v (%v)", a.Handle, a.State, conv, err)
+		}
+	}
+}
+
+// A `created` step that errors leaves the workstream in intake; a tick
+// retries the spawn and gets it going.
+func TestStuckIntakeRecoversOnTick(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.failStep = "factory: cannot load module"
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "the created step refused", func() bool {
+		got, _, _ := r.Store.Workstream(ctx, w.ID)
+		return got.Phase == "intake" && strings.Contains(got.Error, "cannot load module")
+	})
+	e.mu.Lock()
+	e.failStep = ""
+	e.mu.Unlock()
+	if _, err := r.Tick(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "building", func() bool { return phaseOf(t, r, w.ID) != "intake" })
+	if got, _, _ := r.Store.Workstream(ctx, w.ID); got.Error != "" {
+		t.Errorf("error not cleared: %q", got.Error)
+	}
+}
+
+// Done: released, with the agents' conversations kept and served when the
+// live read fails; preflight of a done workstream doesn't leave a session
+// held.
+func TestReleaseKeepsTranscriptsAndPreflightReleases(t *testing.T) {
+	srv, r, e := apiServerWith(t)
+	ctx := t.Context()
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	if _, err := r.Answer(ctx, w.ID+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "done and released", func() bool {
+		return phaseOf(t, r, w.ID) == "done" && e.count(&e.released, w.ID) == 1
+	})
+	agents, _ := r.Store.Agents(ctx, w.ID)
+	if len(agents) == 0 || agents[0].State != "RELEASED" {
+		t.Fatalf("agents %+v", agents)
+	}
+
+	// The engine can no longer read it: the stored copy is served.
+	e.mu.Lock()
+	e.noMessages = true
+	e.mu.Unlock()
+	var got struct {
+		Messages      []AgentMessage
+		LastReply     string
+		StoredAt      *time.Time
+		MessagesError string
+	}
+	call(t, srv, "GET", "/v1/agents/"+agents[0].Handle, nil, 200, &got)
+	if len(got.Messages) != 2 || got.LastReply != "pushed" || got.StoredAt == nil || got.MessagesError != "" {
+		t.Errorf("stored transcript: %+v", got)
+	}
+
+	call(t, srv, "GET", "/v1/workstreams/"+w.ID+"/preflight", nil, 200, nil)
+	e.mu.Lock()
+	open := e.open[w.ID]
+	e.mu.Unlock()
+	if open || e.count(&e.released, w.ID) != 2 {
+		t.Errorf("preflight left the session held (open %v, released %d)", open, e.count(&e.released, w.ID))
+	}
 }
 
 // With FabPort, step gets factory(fab:) a Host.service tunnel to fab, made

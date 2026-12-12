@@ -246,12 +246,14 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
   stdout
 }
 
-# Fails (exit 22) on HTTP errors, printing fab's {"error"} body.
+# Fails (exit 22) on HTTP errors, printing fab's {"error"} body. The Host
+# is localhost: fab answers only to its own names (its DNS-rebinding guard),
+# and the tunnel lands on the host's localhost anyway.
 let curlScript: String! = """
   if [ "$1" = GET ]; then
-    curl -sS --fail-with-body "$2"
+    curl -sS --fail-with-body -H 'Host: localhost' "$2"
   else
-    curl -sS --fail-with-body -X "$1" -H 'Content-Type: application/json' --data-binary @/body.json "$2"
+    curl -sS --fail-with-body -X "$1" -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$2"
   fi
 """
 

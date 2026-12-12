@@ -53,7 +53,9 @@ CREATE TABLE IF NOT EXISTS agents (
 	error      TEXT NOT NULL DEFAULT '',
 	waiting    INTEGER NOT NULL DEFAULT 0, -- a step asked the runner to wait on it
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
+	updated_at TEXT NOT NULL,
+	conversation    TEXT, -- its Conversation JSON, kept when it settles and before a release
+	conversation_at TEXT
 );
 CREATE TABLE IF NOT EXISTS questions (
 	n           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,6 +87,13 @@ CREATE TABLE IF NOT EXISTS feed (
 );
 CREATE INDEX IF NOT EXISTS feed_ws ON feed (ws, seq);
 `
+
+// migrations add columns newer than an existing fab.db's tables; a
+// "duplicate column" error means it is already there.
+var migrations = []string{
+	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
+	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,
+}
 
 // Workstream is one thing asked of the factory.
 type Workstream struct {
@@ -679,6 +688,33 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// SaveConversation keeps an agent's conversation, so it can be read after
+// the agent's session ends.
+func (s *Store) SaveConversation(ctx context.Context, handle string, conv Conversation) error {
+	raw, err := json.Marshal(conv)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, string(raw), now(), handle)
+	return err
+}
+
+// StoredConversation is the last conversation kept for an agent, and when.
+func (s *Store) StoredConversation(ctx context.Context, handle string) (*Conversation, time.Time, error) {
+	var raw, at sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT conversation, conversation_at FROM agents WHERE handle = ?`, handle).Scan(&raw, &at)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !raw.Valid) {
+		return nil, time.Time{}, nil
+	} else if err != nil {
+		return nil, time.Time{}, err
+	}
+	var conv Conversation
+	if err := json.Unmarshal([]byte(raw.String), &conv); err != nil {
+		return nil, time.Time{}, err
+	}
+	return &conv, parseT(at.String), nil
 }
 
 // AgentSettled records that an agent settled. If a step is still waiting on

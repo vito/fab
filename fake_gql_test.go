@@ -153,6 +153,8 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		}
 		raw, _ := json.Marshal(map[string]any{"phases": mach.Phases, "transitions": edges})
 		return map[string]any{"factory": map[string]any{"machine": string(raw)}}, nil
+	case strings.Contains(q, "preflight("):
+		return map[string]any{"factory": map[string]any{"preflight": `{"repo":"o/r"}`}}, nil
 	case strings.Contains(q, "step("):
 		e.mu.Lock()
 		fail := e.failStep

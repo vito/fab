@@ -137,6 +137,9 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		return ""
 	}
 	gateOpts := []string{"Rerun the gate", "Deliver anyway"}
+	if ev.Kind == "tick" && s.Workstream.Phase == "intake" && len(s.Questions) == 0 {
+		ev.Kind = "created" // a tick in intake retries the spawn
+	}
 	switch ev.Kind {
 	case "created":
 		move("build", "trivial lane: the brief names one unit")

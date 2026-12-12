@@ -99,7 +99,8 @@ async function renderTranscript(handle, box) {
     return;
   }
   box.replaceChildren(
-    el("div.small.k", `${d.messages.length} messages`, d.tokenUsage ? " · " + tokens(d.tokenUsage) : ""),
+    el("div.small.k", `${d.messages.length} messages`, d.tokenUsage ? " · " + tokens(d.tokenUsage) : "",
+      d.storedAt ? ` · as kept ${ago(d.storedAt)} (its session has ended)` : ""),
     ...d.messages.map((m) => el("div.msg.r-" + m.role.toLowerCase(),
       el("span.role", m.role.toLowerCase()),
       el("div.body",

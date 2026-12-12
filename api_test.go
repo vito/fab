@@ -69,7 +69,7 @@ type wsDetail struct {
 }
 
 func TestAPIWorkstreamLifecycle(t *testing.T) {
-	srv, _, e := apiServerWith(t)
+	srv, r, e := apiServerWith(t)
 
 	call(t, srv, "POST", "/v1/workstreams", map[string]string{"brief": "no title"}, 400, nil)
 	var created struct{ Workstream Workstream }
@@ -164,10 +164,14 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		t.Errorf("conversation %+v", agent)
 	}
 
-	// On an engine without Agent.messages, the API says "not yet".
+	// On an engine without Agent.messages, and with no copy kept, the API
+	// says "not yet".
 	e.mu.Lock()
 	e.noMessages = true
 	e.mu.Unlock()
+	if _, err := r.Store.db.Exec(`UPDATE agents SET conversation = NULL WHERE handle = ?`, h); err != nil {
+		t.Fatal(err)
+	}
 	agent.Messages, agent.MessagesError = nil, ""
 	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
 	if agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
@@ -204,6 +208,42 @@ func TestAPIRefusesCrossSiteWrites(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != tc.want {
 			t.Errorf("Content-Type %q Origin %q: %s, want %d", tc.ct, tc.origin, resp.Status, tc.want)
+		}
+	}
+}
+
+// DNS rebinding: a page on attacker.example that re-resolves its name to
+// fab's address sends Host and Origin attacker.example, so only a Host
+// allowlist stops it, for reads as well as writes.
+func TestAPIRefusesRebinding(t *testing.T) {
+	_, r := apiServer(t)
+	srv := httptest.NewServer(AllowHosts(Handler(r.Store, r), []string{"fab.tail2c9e.ts.net"}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		method, path, host string
+		want               int
+	}{
+		{"GET", "/v1/workstreams", "attacker.example:7070", 403},
+		{"POST", "/v1/workstreams", "attacker.example:7070", 403},
+		{"GET", "/", "attacker.example", 403},
+		{"GET", "/v1/workstreams", "localhost:7070", 200},
+		{"GET", "/v1/workstreams", "127.0.0.1:7070", 200},
+		{"GET", "/v1/workstreams", "[::1]:7070", 200},
+		{"GET", "/v1/workstreams", "100.64.1.2:7070", 200},
+		{"GET", "/v1/workstreams", "FAB.tail2c9e.ts.net", 200},
+		{"POST", "/v1/workstreams", "localhost:7070", 201},
+	} {
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, strings.NewReader(`{"title":"x"}`))
+		req.Host = tc.host
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://"+tc.host)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s %s Host %s: %s, want %d", tc.method, tc.path, tc.host, resp.Status, tc.want)
 		}
 	}
 }
