@@ -3,6 +3,7 @@ package fab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"strings"
@@ -21,7 +22,20 @@ type DemoFactory struct {
 	// Without it, the first gate round asks "gate-incomplete" and delivery
 	// opens a PR.
 	NoToken bool
+	// MergeAfter is how long after a pull request opens the demo's owner
+	// merges it: the first tick in deliver after that sees it merged.
+	MergeAfter time.Duration
 }
+
+// NoSessions is Sessions without an engine, for the demo: releasing does
+// nothing, and nothing asks for a session.
+type NoSessions struct{}
+
+func (NoSessions) Session(context.Context, string) (*Client, error) {
+	return nil, errors.New("no engine sessions in demo mode")
+}
+
+func (NoSessions) Release(string) {}
 
 // demoMachine is factory.machine's table (contract v0's 14 transitions).
 var demoMachine = Machine{
@@ -157,7 +171,9 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 				break
 			}
 			report(fmt.Sprintf("build-r%d.html", s.Round.Build), fmt.Sprintf("Build round %d", s.Round.Build), "Pushed to "+branch+".")
-			s.PRs = []map[string]any{{"repo": s.Workstream.Repo, "branch": branch, "base": s.Workstream.Base}}
+			if len(s.PRs) == 0 {
+				s.PRs = []map[string]any{{"repo": s.Workstream.Repo, "branch": branch, "base": s.Workstream.Base}}
+			}
 			move("gate", fmt.Sprintf("build round %d pushed", s.Round.Build))
 			res.Again = true // the gate runs in its own tick
 		case "gate":
@@ -194,10 +210,34 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 				fail("deliver", fmt.Sprintf("gh: %q is not a repository (want owner/name)", s.Workstream.Repo))
 				break
 			}
-			s.PRs[0]["number"] = 1000 + len(ws)
-			s.PRs[0]["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, 1000+len(ws))
-			move("done", "draft PR opened")
-			report("deliver.html", "Delivered: "+s.Workstream.Title, "Draft PR opened.")
+			// As factory/ does: open the draft and wait for the owner to
+			// merge it (here, MergeAfter after it opened).
+			pr := s.PRs[len(s.PRs)-1]
+			if pr["state"] == "MERGED" {
+				// New work after a merge: a new pull request beside it.
+				pr = map[string]any{"repo": pr["repo"], "branch": pr["branch"], "base": pr["base"]}
+				s.PRs = append(s.PRs, pr)
+			}
+			n := 1000 + 10*len(ws) + len(s.PRs)
+			if num, ok := pr["number"].(float64); ok {
+				n = int(num) // decoded from the stored state
+			}
+			label := fmt.Sprintf("#%d", n)
+			if pr["number"] == nil {
+				pr["number"] = n
+				pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, n)
+				pr["state"], pr["draft"] = "OPEN", true
+				pr["openedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
+				report("deliver.html", "Delivered: "+s.Workstream.Title, "Draft pull request "+label+" is open.")
+				note("draft pull request " + label + " is open: waiting on you to mark it ready and merge")
+				break
+			}
+			opened, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(pr["openedAt"]))
+			if pr["state"] == "OPEN" && time.Since(opened) >= f.MergeAfter {
+				pr["state"], pr["draft"] = "MERGED", false
+				move("done", "pull request "+label+" merged")
+				report("deliver.html", "Done: "+s.Workstream.Title, "Pull request "+label+" merged.")
+			}
 		}
 	case "answered":
 		switch questionKind(ev.Question) {

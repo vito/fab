@@ -118,16 +118,23 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": ""}, 400, nil)
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Deliver anyway"}, 200, nil)
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "again"}, 409, nil)
+	// Delivered waits on the merge; a tick sees the demo owner merged it.
+	eventually(t, "delivering", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "deliver" && strings.Contains(string(d.State), `"state":"OPEN"`)
+	})
+	call(t, srv, "POST", "/v1/workstreams/"+id+"/tick", nil, 202, nil)
 	eventually(t, "done", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "done"
 	})
 
-	// A steer reopens a done workstream: a fresh builder, round 2, done again.
+	// A steer reopens a done workstream: a fresh builder, round 2, and a
+	// new pull request beside the merged one.
 	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
-	eventually(t, "done again", func() bool {
+	eventually(t, "delivering again", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
-		return d.Workstream.Phase == "done" && len(d.Agents) == 4
+		return d.Workstream.Phase == "deliver" && len(d.Agents) == 4 && strings.Count(string(d.State), `"number"`) == 2
 	})
 	notes := 0
 	for _, e := range d.Log {

@@ -59,6 +59,9 @@ type Runner struct {
 	PollInterval time.Duration
 	// TickInterval, if positive, ticks idle active workstreams that often.
 	TickInterval time.Duration
+	// DeliverTickInterval, if positive, ticks idle workstreams in deliver
+	// that often instead: they wait on the owner merging a pull request.
+	DeliverTickInterval time.Duration
 
 	ctx      context.Context
 	mu       sync.Mutex
@@ -92,8 +95,8 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.PollInterval >= 0 {
 		go r.poll()
 	}
-	if r.TickInterval > 0 {
-		go r.ticker(r.TickInterval)
+	if r.TickInterval > 0 || r.DeliverTickInterval > 0 {
+		go r.ticker()
 	}
 	return nil
 }
@@ -417,12 +420,27 @@ func (r *Runner) unwatch(ws string, keep map[string]bool) {
 	}
 }
 
+// tickEvery is how often an idle workstream in phase gets a tick: deliver
+// waits on the owner's merge, so it is checked more often.
+func (r *Runner) tickEvery(phase string) time.Duration {
+	if phase == "deliver" && r.DeliverTickInterval > 0 {
+		return r.DeliverTickInterval
+	}
+	return r.TickInterval
+}
+
 // ticker steps a tick into every active workstream that is idle (no
-// pending events, no open question) every interval, so the factory can
-// re-check its phase, e.g. respawn a builder whose session is gone.
-func (r *Runner) ticker(interval time.Duration) {
-	t := time.NewTicker(interval)
+// pending events, no open question) every tickEvery(phase), so the factory
+// can re-check its phase: respawn a builder whose session is gone, or see
+// whether a delivered pull request merged.
+func (r *Runner) ticker() {
+	base := r.TickInterval
+	if d := r.DeliverTickInterval; d > 0 && (base <= 0 || d < base) {
+		base = d
+	}
+	t := time.NewTicker(base)
 	defer t.Stop()
+	last := map[string]time.Time{}
 	for {
 		select {
 		case <-r.ctx.Done():
@@ -442,10 +460,18 @@ func (r *Runner) ticker(interval time.Duration) {
 		for _, q := range open {
 			busy[q.WS] = true
 		}
+		now := time.Now()
 		for _, w := range wss {
 			if w.Phase == "done" || w.Phase == "failed" || busy[w.ID] {
 				continue
 			}
+			every := r.tickEvery(w.Phase)
+			// A little slack, so a tick due on this beat isn't put off to
+			// the next one by scheduling jitter.
+			if every <= 0 || now.Sub(last[w.ID]) < every-base/10 {
+				continue
+			}
+			last[w.ID] = now
 			r.Tick(r.ctx, w.ID)
 		}
 	}

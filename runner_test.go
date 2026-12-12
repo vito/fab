@@ -27,6 +27,21 @@ func newTestRunner(t *testing.T, e *fakeGQL) (*Runner, context.Context) {
 	return r, ctx
 }
 
+// merge waits for ws to deliver its pull request, then ticks: the demo's
+// owner (MergeAfter 0) has merged it by then, so it is done.
+func merge(t *testing.T, r *Runner, ws string) {
+	t.Helper()
+	ctx := context.Background()
+	eventually(t, ws+" delivering, its pull request open", func() bool {
+		_, st, _ := r.Store.Workstream(ctx, ws)
+		return phaseOf(t, r, ws) == "deliver" && strings.Contains(string(st), `"state":"OPEN"`)
+	})
+	if _, err := r.Tick(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, ws+" done", func() bool { return phaseOf(t, r, ws) == "done" })
+}
+
 // eventually polls cond until it holds or 5s pass.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -99,7 +114,8 @@ func TestLoopEndToEnd(t *testing.T) {
 	if _, err := r.Answer(ctx, qs[0].ID, "B"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
+	// Delivered is not done: it waits on the owner's merge.
+	merge(t, r, w.ID)
 	if _, err := r.Answer(ctx, qs[0].ID, "again"); !errors.Is(err, ErrAnswered) {
 		t.Errorf("second answer: %v", err)
 	}
@@ -120,7 +136,7 @@ func TestLoopEndToEnd(t *testing.T) {
 		}
 	}
 	e.mu.Unlock()
-	if got := strings.Join(kinds, " "); got != "created agent-settled tick agent-settled answered tick" {
+	if got := strings.Join(kinds, " "); got != "created agent-settled tick agent-settled answered tick tick" {
 		t.Errorf("events stepped: %s", got)
 	}
 	if answered["question"] != "Q-1" || answered["answer"] != "B" {
@@ -258,6 +274,7 @@ func TestReleaseKeepsTranscriptsAndPreflightReleases(t *testing.T) {
 	if _, err := r.Answer(ctx, w.ID+":Q-1", "B"); err != nil {
 		t.Fatal(err)
 	}
+	merge(t, r, w.ID)
 	eventually(t, "done and released", func() bool {
 		return phaseOf(t, r, w.ID) == "done" && e.count(&e.released, w.ID) == 1
 	})
@@ -300,6 +317,7 @@ func TestPreflightDoesNotReleaseUnderAStep(t *testing.T) {
 	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
 	r.Answer(ctx, w.ID+":Q-1", "B")
+	merge(t, r, w.ID)
 	eventually(t, "done and released", func() bool { return e.count(&e.released, w.ID) == 1 })
 
 	gate := make(chan struct{})
@@ -457,7 +475,30 @@ func TestFailedAnswerReopens(t *testing.T) {
 	if _, err := r.Answer(ctx, qs[0].ID, "B"); err != nil {
 		t.Fatalf("answer again: %v", err)
 	}
-	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
+	merge(t, r, w.ID)
+}
+
+// Workstreams in deliver are ticked on their own, shorter interval, which
+// is how fab notices the owner merged; nothing else is ticked here.
+func TestDeliverTicksOften(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	r.DeliverTickInterval = 30 * time.Millisecond
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	if _, err := r.Answer(ctx, w.ID+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "merged and done, by the ticker alone", func() bool { return phaseOf(t, r, w.ID) == "done" })
+	var st struct{ PRs []map[string]any }
+	_, raw, _ := r.Store.Workstream(ctx, w.ID)
+	json.Unmarshal(raw, &st)
+	if len(st.PRs) != 1 || st.PRs[0]["state"] != "MERGED" {
+		t.Errorf("prs %v", st.PRs)
+	}
 }
 
 // When the engine can't be reached, the event stays pending for a retry.
