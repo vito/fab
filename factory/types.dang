@@ -59,6 +59,12 @@ type Pull {
   base: String! = ""
   number: Int = null
   url: String = null
+  """
+  GitHub's state once the pull request exists: "OPEN", "MERGED" or
+  "CLOSED"; "" before.
+  """
+  state: String! = ""
+  draft: Boolean! = false
 }
 
 """
@@ -76,7 +82,8 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "gate-cap" or "gate-incomplete": what answering it does.
+  "failed", "gate-cap", "gate-incomplete" or "pr-closed": what answering it
+  does.
   """
   kind: String!
   text: String!

@@ -144,7 +144,11 @@ type Factory {
     with the report sent to the builder, for at most 2 kick-backs; then a
     "gate-cap" question. No verdict -> a "gate-incomplete" question.
   - tick in deliver: opens a draft pull request with gh (or finds the open
-    one); -> done.
+    one) and stays in deliver: merging is the owner's. Later ticks read its
+    state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft):
+    merged -> done; closed without merging -> a "pr-closed" question
+    (Reopen reopens it with gh; Abandon -> failed); open -> keep waiting.
+    A new pull request is opened when the branch's last one merged.
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
   - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
@@ -258,7 +262,20 @@ type Factory {
       return liveBuilderFor(s, Observed(), kickBackGuidance(guidanceOf(s, e)))
     }
     if (w == "deliver") {
-      return Observed(pr: openPull(s))
+      # Once open, read the pull request's state (merged? closed?); open it
+      # first, or a new one when the last one for the branch merged.
+      let known = s.prs.find { p => p.branch == branchOf(s) and p.number != null and p.state != "MERGED" }
+      if (known != null) {
+        return Observed(pr: pullAction(s, "view", known.number ?? 0))
+      }
+      return Observed(pr: pullAction(s, "open", 0))
+    }
+    if (w == "reopen") {
+      let closed = s.prs.find { p => p.branch == branchOf(s) and p.number != null and p.state == "CLOSED" }
+      if (closed == null) {
+        raise `${branchOf(s)} has no closed pull request to reopen`
+      }
+      return Observed(pr: pullAction(s, "reopen", closed.number ?? 0))
     }
     if (w == "liveness") {
       return observeLiveness(s, e)
@@ -409,15 +426,19 @@ type Factory {
     )
   }
 
-  # Open the draft pull request, or find the open one for the branch.
-  let openPull(s: State!): Pull! {
+  # The branch's pull request, with gh: "open" opens the draft (or finds the
+  # open one), "view" reads pull request `number`, "reopen" reopens it; each
+  # returns its number, URL, state and whether it is a draft.
+  let pullAction(s: State!, action: String!, number: Int!): Pull! {
     let tok = token
     if (tok == null) {
-      raise "fab needs a GitHub token to open pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
+      raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
     }
     let slug = repoSlug(s.workstream.repo)
     let branch = branchOf(s)
     let out = tools
+      .withEnvVariable("ACTION", action)
+      .withEnvVariable("NUM", toString(number))
       .withEnvVariable("REPO", slug)
       .withEnvVariable("BRANCH", branch)
       .withEnvVariable("BASE", s.workstream.base)
@@ -425,12 +446,20 @@ type Factory {
       .withNewFile("/tmp/body.md", prBody(s))
       .withEnvVariable("FAB_NONCE", Random.string)
       .withSecretVariable("GH_TOKEN", tok)
-      .withExec(["sh", "-ec", openPullScript])
+      .withExec(["sh", "-ec", pullScript])
       .stdout
       .trimSpace
     let fields = out.split("\t")
-    let number = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
-    Pull(repo: slug, branch: branch, base: s.workstream.base, number: number, url: fields[1] ?? "")
+    let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
+    Pull(
+      repo: slug,
+      branch: branch,
+      base: s.workstream.base,
+      number: n,
+      url: fields[1] ?? "",
+      state: (fields[2] ?? "").toUpper,
+      draft: (fields[3] ?? "") == "true",
+    )
   }
 
   let branchHead(s: State!): String! {
@@ -513,14 +542,21 @@ let lsRemoteScript: String! = """
   fi
 """
 
-let openPullScript: String! = """
+let pullScript: String! = """
   GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
   export GH_TOKEN
-  found=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number,url --jq '.[0] | select(. != null) | [.number, .url] | @tsv')
-  if [ -z "$found" ]; then
-    url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md)
-    num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
-    found=$(printf '%s\t%s' "$num" "$url")
-  fi
-  printf '%s\n' "$found"
+  num="$NUM"
+  case "$ACTION" in
+  open)
+    num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+    if [ -z "$num" ]; then
+      url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md)
+      num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
+    fi
+    ;;
+  reopen)
+    gh pr reopen "$num" --repo "$REPO" >&2
+    ;;
+  esac
+  gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft --jq '[.number, .url, .state, .isDraft] | @tsv'
 """

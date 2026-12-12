@@ -189,6 +189,12 @@ let workFor(s: State!, e: Event!): String! {
     if (kicksBack(s, e)) {
       return "kickback"
     }
+    let q = questionOf(s, e.question ?? "")
+    if (q != null) {
+      if (q.kind == "pr-closed" and optionIndex(q, e.answer ?? "") != 1) {
+        return "reopen"
+      }
+    }
     return if (retriesBuilder(s, e)) { "builder" } else { "" }
   }
   if (e.kind == "steer") {
@@ -447,15 +453,55 @@ let delivering(d: Step!, o: Observed!): Step! {
   if (pr == null) {
     return d.fail("deliver", "no pull request was opened")
   }
-  let r = d
-  let known = r.state.prs.find { p => p.branch == pr.branch } != null
-  r.state.prs = if (known) {
-    r.state.prs.map { p => if (p.branch == pr.branch) { pr } else { p } }
-  } else {
-    r.state.prs + [pr]
+  # Delivered is not done: the owner marks the pull request ready and merges
+  # it (design §2-3). Each tick reads its state: merged -> done; closed
+  # without merging -> a "pr-closed" question; open -> keep waiting.
+  let opened = tracked(d.state, pr) == null
+  let r = withPull(d, pr)
+  let label = pullLabel(pr)
+  let st = pr.state.toUpper
+  if (st == "MERGED") {
+    return r.report("deliver.html", deliverPage(r.state, pr)).move("done", `pull request ${label} merged`)
   }
-  let label = if (pr.number != null) { `#${toString(pr.number)}` } else { pr.url ?? pr.branch }
-  r.report("deliver.html", deliverPage(r.state, pr)).move("done", `draft pull request ${label} is open`)
+  if (st == "CLOSED") {
+    return r.ask(
+      "pr-closed",
+      `Pull request ${label} was closed without merging. Reopen it, or abandon the workstream?`,
+      ["Reopen", "Abandon"],
+      "Reopen",
+      true,
+    )
+  }
+  if (!opened) {
+    return r # still open: waiting on the owner to merge
+  }
+  r.report("deliver.html", deliverPage(r.state, pr)).note(`draft pull request ${label} is open: waiting on you to mark it ready and merge`)
+}
+
+let pullLabel(pr: Pull!): String! {
+  if (pr.number != null) { `#${toString(pr.number)}` } else { pr.url ?? pr.branch }
+}
+
+# The state's entry for this pull request (by number), if it has one.
+let tracked(s: State!, pr: Pull!): Pull {
+  s.prs.find { p => p.number != null and p.number == pr.number }
+}
+
+# Record a pull request's latest state: replace its entry (by number, or
+# the branch's entry not opened yet), or add it (a new pull request for a
+# branch whose last one merged).
+let withPull(d: Step!, pr: Pull!): Step! {
+  let r = d
+  if (tracked(r.state, pr) != null) {
+    r.state.prs = r.state.prs.map { p => if (p.number != null and p.number == pr.number) { pr } else { p } }
+    return r
+  }
+  if (r.state.prs.find { p => p.number == null and p.branch == pr.branch } != null) {
+    r.state.prs = r.state.prs.map { p => if (p.number == null and p.branch == pr.branch) { pr } else { p } }
+    return r
+  }
+  r.state.prs = r.state.prs + [pr]
+  r
 }
 
 let answered(d: Step!, e: Event!, o: Observed!): Step! {
@@ -479,6 +525,20 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
       return r.stop("gate", "stopped by the owner")
     }
     return kickBack(r, o, guidanceOf(d.state, e), "the owner kicked it back once more")
+  }
+  if (q.kind == "pr-closed") {
+    if (i == 1) {
+      return r.stop("deliver", "abandoned by the owner after its pull request was closed")
+    }
+    let err = o.error
+    if (err != null) {
+      return r.fail("deliver", err)
+    }
+    let pr = o.pr
+    if (pr == null) {
+      return r.fail("deliver", "the pull request was not reopened")
+    }
+    return withPull(r, pr).note(`pull request ${pullLabel(pr)} reopened: waiting on you to merge`)
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {
@@ -797,6 +857,6 @@ let deliverPage(s: State!, pr: Pull!): String! {
   page(
     `${s.workstream.wsid}: delivered`,
     [s.workstream.title, pr.branch],
-    "<p>Draft pull request: " + anchor + "</p>\n<h2>Description</h2>\n" + pre(prBody(s)),
+    "<p>Pull request (" + esc(if (pr.state == "") { "draft" } else { pr.state.toLower + (if (pr.draft) { ", draft" } else { "" }) }) + "): " + anchor + "</p>\n<h2>Description</h2>\n" + pre(prBody(s)),
   )
 }

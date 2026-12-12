@@ -90,6 +90,15 @@ type FabDev {
   }
 
   """
+  Delivery lasts until the owner merges: open waits, merged is done, closed
+  asks (reopen, abandon).
+  """
+  factoryDelivery(source: Workspace!): Void @check {
+    print(checkFactoryDelivery(factory(ws: source)))
+    null
+  }
+
+  """
   Respawns: a tick in intake retries the builder's spawn; a kick-back to a
   builder whose session ended goes to a new one.
   """

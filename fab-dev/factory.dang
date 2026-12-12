@@ -63,7 +63,7 @@ let parsed(out: String!): {{
   state: {{
     workstream: {{phase: String!, brief: String!}}!,
     agents: [{{handle: String!, role: String!}}!]!,
-    prs: [{{repo: String!, branch: String!, number: Int, url: String}}!]!,
+    prs: [{{repo: String!, branch: String!, number: Int, url: String, state: String!}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
     round: {{build: Int!, gate: Int!, kickbacks: Int!}}!,
     failure: {{phase: String!, error: String!, pending: String!}},
@@ -165,18 +165,74 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r3.reports.map { p => p.name } == ["gate-r1.html"] }
   assert { r3.state.lastGate!.verdict == "PASS" and r3.state.round.gate == 1 }
 
-  let pr = {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: 7, url: "https://github.com/vito/fab/pull/7"}}
+  # The draft opens: still delivering, waiting on the owner to merge.
+  let pr = {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: 7, url: "https://github.com/vito/fab/pull/7", state: "OPEN", draft: true}}
   let o4 = stepOf(f, nextState(o3), ev("tick"), JSON.encode({{pr: pr}}))
   let r4 = parsed(o4)
-  assert { r4.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] }
+  assert { r4.transitions.isEmpty and r4.state.workstream.phase == "deliver" }
   assert { r4.state.prs.length == 1 and r4.state.prs[0]!.number == 7 }
   assert { r4.reports.map { p => p.name } == ["deliver.html"] }
   assert { !r4.again and r4.waits.isEmpty }
 
+  # Merged by the owner: done.
+  let merged = {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: 7, url: "https://github.com/vito/fab/pull/7", state: "MERGED", draft: false}}
+  let o5 = stepOf(f, nextState(o4), ev("tick"), JSON.encode({{pr: merged}}))
+  assert { parsed(o5).transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] }
+
   # Done: ticks do nothing.
-  let o5 = stepOf(f, nextState(o4), ev("tick"), none)
-  assert { parsed(o5).transitions.isEmpty }
-  "happy path: intake -> build -> gate -> deliver -> done"
+  let o6 = stepOf(f, nextState(o5), ev("tick"), none)
+  assert { parsed(o6).transitions.isEmpty }
+  "happy path: intake -> build -> gate -> deliver (draft open) -> merged -> done"
+}
+
+# Deliver lasts until the owner merges: an open pull request keeps it in
+# deliver, merged is done, closed asks; a new pull request after a merge
+# is tracked beside the old one.
+let prIn(n: Int!, st: String!): String! {
+  JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: n, url: "https://github.com/vito/fab/pull/" + toString(n), state: st, draft: st == "OPEN"}}}})
+}
+
+let checkFactoryDelivery(f: Dagger.Factory!): String! {
+  let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
+  let opened = nextState(stepOf(f, inDeliver, ev("tick"), prIn(7, "OPEN")))
+
+  # Still open on later ticks: nothing changes, no new report.
+  let still = parsed(stepOf(f, opened, ev("tick"), prIn(7, "OPEN")))
+  assert { still.transitions.isEmpty and still.reports.isEmpty and still.questions.isEmpty }
+  assert { still.state.prs.map { p => [toString(p.number ?? 0), p.state] } == [["7", "OPEN"]] }
+
+  # Closed without merging: a question for the owner.
+  let closed = stepOf(f, opened, ev("tick"), prIn(7, "CLOSED"))
+  let rc = parsed(closed)
+  assert { rc.transitions.isEmpty and rc.questions.length == 1 and rc.questions[0]!.kind == "pr-closed" }
+  assert { rc.questions[0]!.options == ["Reopen", "Abandon"] and rc.questions[0]!.design }
+  assert { rc.state.prs[0]!.state == "CLOSED" }
+  let asked = nextState(closed)
+  assert { parsed(stepOf(f, asked, ev("tick"), none)).transitions.isEmpty }
+
+  # Reopen: gh reopened it; still delivering.
+  let ro = parsed(stepOf(f, asked, answerEv("Q-1", "Reopen"), prIn(7, "OPEN")))
+  assert { ro.transitions.isEmpty and ro.state.questions.isEmpty and ro.state.prs[0]!.state == "OPEN" }
+  # ... and when reopening fails: failed, with a question.
+  let rf = parsed(stepOf(f, asked, answerEv("Q-1", "A"), JSON.encode({{error: "gh: cannot reopen"}})))
+  assert { rf.transitions.map { t => [t.from, t.to] } == [["deliver", "failed"]] and rf.questions[0]!.kind == "failed" }
+  # Abandon: failed, no question.
+  let ra = parsed(stepOf(f, asked, answerEv("Q-1", "Abandon"), none))
+  assert { ra.transitions.map { t => [t.from, t.to] } == [["deliver", "failed"]] and ra.questions.isEmpty }
+
+  # Merged: done, and the state says so (the board's chip turns purple).
+  let merged = stepOf(f, opened, ev("tick"), prIn(7, "MERGED"))
+  let rm = parsed(merged)
+  assert { rm.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] and rm.state.prs[0]!.state == "MERGED" }
+
+  # Reopened by a steer and delivered again: a second pull request, beside
+  # the merged one.
+  let rebuilt = nextState(stepOf(f, nextState(merged), steerEv("One more: the footer."), none))
+  let regated = nextState(stepOf(f, rebuilt, settledEv(builderH), idle("footer", "h2")))
+  let redeliver = nextState(stepOf(f, regated, ev("tick"), gateSaid("h2", passReport)))
+  let second = parsed(stepOf(f, redeliver, ev("tick"), prIn(8, "OPEN")))
+  assert { second.state.prs.map { p => [toString(p.number ?? 0), p.state] } == [["7", "MERGED"], ["8", "OPEN"]] }
+  "delivery: open waits, merged is done, closed asks (reopen, abandon); a new PR after a merge"
 }
 
 # A gone builder never strands the work: a tick in intake retries the spawn
@@ -276,7 +332,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
 
   # Delivered anyway, then reopened by a steer: the kick-back budget starts
   # over, so the next BLOCK kicks back on its own.
-  let delivered = nextState(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), ev("tick"), JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", number: 9, url: "u"}}}})))
+  let delivered = nextState(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), ev("tick"), JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", number: 9, url: "u", state: "MERGED"}}}})))
   let reopened = stepOf(f, delivered, steerEv("Also the footer."), none)
   let rr = parsed(reopened)
   assert { rr.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and rr.state.round.kickbacks == 0 }
@@ -385,7 +441,7 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
 
   # After done: back to build.
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
-  let done = nextState(stepOf(f, inDeliver, ev("tick"), JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", number: 7, url: "u"}}}})))
+  let done = nextState(stepOf(f, inDeliver, ev("tick"), JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", number: 7, url: "u", state: "MERGED"}}}})))
   let r3 = parsed(stepOf(f, done, steerEv("One more: the footer."), none))
   assert { r3.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and r3.sends.length == 1 }
 
