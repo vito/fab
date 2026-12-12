@@ -108,20 +108,29 @@ let checkAgainstMachine(f: Dagger.Factory!, before: String!, out: String!): Bool
 
 # Live but model-free: the factory's effects can read GitHub and find
 # their tools. vito/fab's sessions-index branch stands in for a base.
-let checkFactoryPreflight(f: Dagger.Factory!): String! {
+let checkFactoryPreflight(source: Workspace!): String! {
+  let f = factory(ws: source)
   let state = JSON.encode({{workstream: {{id: "preflight", title: "Preflight probe", repo: "vito/fab", base: "sessions-index"}}}})
-  let p: {{repo: String!, branch: String!, baseHead: String!, branchHead: String!, tools: [String!]!, gateMaxRounds: Int!}}! = JSON.decode(f.preflight(state))
+  let p: {{repo: String!, branch: String!, baseHead: String!, branchHead: String!, tools: [String!]!, gateMaxRounds: Int!, builderGithub: String!}}! = JSON.decode(f.preflight(state))
   assert { p.repo == "vito/fab" and p.branch == "fab/preflight/1-preflight-probe" }
   assert { p.baseHead.length == 40 }
   assert { p.branchHead == "" }
   assert { p.tools.length == 7 }
+  # Builders' gh runs through a contributor made with the factory's own
+  # githubToken: this factory has none, and says so; one given a bogus
+  # token gets GitHub's 401 through the builders' gh (a real one reports
+  # "@<login>").
+  assert(message: p.builderGithub) { p.builderGithub.hasPrefix("none: the factory has no githubToken") }
+  let bogus = factory(ws: source, githubToken: setSecret(name: "fab-dev-bogus-github-token", plaintext: "ghp_000000000000000000000000000000000000"))
+  let pb: {{builderGithub: String!}}! = JSON.decode(bogus.preflight(state))
+  assert(message: pb.builderGithub) { pb.builderGithub.hasPrefix("none: gh api user") and pb.builderGithub.contains("Bad credentials") }
   # The gate's cap is the usual run's (a live report printed "Round 1 of at
   # most 99"), raised when rounds go past it, so the gate never escalates.
   assert { p.gateMaxRounds == 3 }
   let late = JSON.encode({{workstream: {{id: "preflight", title: "Preflight probe", repo: "vito/fab", base: "sessions-index"}}, round: {{build: 5, gate: 4, kickbacks: 0}}}})
   let pl: {{gateMaxRounds: Int!}}! = JSON.decode(f.preflight(late))
   assert { pl.gateMaxRounds == 5 }
-  `preflight: ${p.repo} base at ${p.baseHead.truncate(7)}, ${toString(p.tools.length)} tools`
+  `preflight: ${p.repo} base at ${p.baseHead.truncate(7)}, ${toString(p.tools.length)} tools; builders' GitHub with a bogus token: ${pb.builderGithub}`
 }
 
 let checkFactoryMachine(f: Dagger.Factory!): String! {

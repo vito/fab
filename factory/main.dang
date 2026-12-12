@@ -32,7 +32,8 @@ type Factory {
   new(
     """
     A GitHub token, for opening pull requests (gh) and reading branches
-    (git ls-remote). Personal, so wire it in user-level configuration:
+    (git ls-remote), and for builders' GitHub tools (contributor's gh,
+    comment, ...). Personal, so wire it in user-level configuration:
 
         dagger settings --global factory githubToken 'cmd://gh auth token'
 
@@ -69,6 +70,16 @@ type Factory {
   let reviewerDir: Directory = null
   let jevDir: Directory = null
   let fabSvc: Service = null
+
+  # Builders' GitHub tools, with this factory's GitHub token. Composed
+  # directly rather than found in the tools workspace like the editor's and
+  # committer's: that workspace is synthetic, with no origin remote, so no
+  # user-level settings ([workspaces."<remote>"] in the Dagger config) ever
+  # reach its modules' constructors, and its contributor would have no
+  # token. One setting, factory's githubToken, serves both.
+  let builderGithub: Contributor! {
+    contributor(githubToken: token)
+  }
 
   # fab's agent modules; see toolsWorkspace.
   let toolsWs: Workspace! {
@@ -216,11 +227,12 @@ type Factory {
   """
   Resolve what a step on this state would use, without spawning, gating or
   opening anything: the work branch, both heads ("" when absent), and the
-  expertise found for the builder and the gate, and the round cap the next
-  gate round would be given. JSON:
+  expertise found for the builder and the gate, the round cap the next
+  gate round would be given, and who builders' GitHub tools act as (`gh api
+  user` through them: "@<login>", or why not). JSON:
 
       {"repo", "branch", "baseHead", "branchHead", "tools": [<uri>...],
-       "gateMaxRounds": 3}
+       "gateMaxRounds": 3, "builderGithub": "@vito"}
 
   For the runner's diagnostics and fab-dev's live check.
   """
@@ -236,7 +248,21 @@ type Factory {
       branchHead: branchHead(s),
       tools: found,
       gateMaxRounds: gateMaxRounds(s),
+      builderGithub: builderGithubLogin(s),
     }})
+  }
+
+  # Who builders' GitHub tools act as, asked through them as a builder's gh
+  # call would be: "@<login>", or why they can't.
+  let builderGithubLogin(s: State!): String! {
+    if (token == null) {
+      return "none: the factory has no githubToken (dagger settings --global factory githubToken 'cmd://gh auth token')"
+    }
+    let ws = git(repoUrl(repoSlug(s.workstream.repo))).head.asWorkspace
+    let login = builderGithub.gh(source: ws, args: ["api", "user", "--jq", ".login"]) rescue {
+      err: Error => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
+    }
+    "@" + login.trimSpace
   }
 
   """
@@ -409,12 +435,13 @@ type Factory {
       raise `cannot find ${s.workstream.base} in ${slug}`
     }
     # A detached checkout: a push must name its branch, so nothing lands on
-    # base by accident. The tools come from fab's own tools workspace and
-    # operate on the checkout they are bound to.
+    # base by accident. The editor and committer tools come from fab's own
+    # tools workspace, the GitHub tools from builderGithub; all operate on
+    # the checkout they are bound to.
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
-    let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent") + expertiseIn(tw, "dag://contributor/agent")
-    let base = llm.withWorkspace(ws)
+    let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent")
+    let base = builderGithub.agent(llm.withWorkspace(ws))
     let f = fabSvc
     if (f != null) {
       base = notes(fab: f, labels: ["ws:" + s.workstream.wsid, "branch:" + branchOf(s)]).agent(base)

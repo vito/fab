@@ -13,3 +13,10 @@ engineVersion = "v1.0.0-0"
 [[dependencies]]
   name = "notes"
   source = "../notes"
+
+# Builders' GitHub tools (gh, comment, ...), constructed with the factory's
+# own githubToken: the tools workspace's contributor gets no user-level
+# settings (it has no origin remote to match them by). vito/agents v0.0.12.
+[[dependencies]]
+  name = "contributor"
+  source = "github.com/vito/agents/contributor@bdd7239241c9a9e3864f5dca970e67548ee2950c"

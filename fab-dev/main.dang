@@ -43,7 +43,7 @@ type FabDev {
   The factory's effects reach GitHub and find their tools (live, no model).
   """
   factoryPreflight(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
-    print(checkFactoryPreflight(factory(ws: source)))
+    print(checkFactoryPreflight(source))
     null
   }
 
