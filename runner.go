@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -456,6 +457,52 @@ func (r *Runner) Tick(ctx context.Context, ws string) (Event, error) {
 	}
 	r.Kick(ws)
 	return ev, nil
+}
+
+// PutNote records a note posted by the notes module (or anyone).
+func (r *Runner) PutNote(ctx context.Context, in NoteInput) (Note, error) {
+	n, err := r.Store.PutNote(ctx, in)
+	if err != nil {
+		return n, err
+	}
+	r.publish()
+	return n, nil
+}
+
+// AnswerNote records your answer to a QUESTION note as a DECISION by USER,
+// and sends it to the agents holding on it: the one the note names, and the
+// live builders of the workstream it is labeled with. It returns the handles
+// it reached.
+func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, []string, error) {
+	q, d, err := r.Store.AnswerNote(ctx, id, answer)
+	if err != nil {
+		return d, nil, err
+	}
+	var holders []string
+	if q.Agent != "" {
+		holders = append(holders, q.Agent)
+	}
+	if ws := q.WS(); ws != "" {
+		agents, _ := r.Store.Agents(ctx, ws)
+		for _, a := range agents {
+			if a.Role == "builder" && a.State != "STOPPED" && a.State != "LOST" && !slices.Contains(holders, a.Handle) {
+				holders = append(holders, a.Handle)
+			}
+		}
+	}
+	msg := fmt.Sprintf("The owner answered note %s.\nQuestion: %s\nAnswer: %s", id, q.Text, answer)
+	reached := []string{}
+	for _, h := range holders {
+		ref, err := r.Agents.Send(ctx, h, msg)
+		if err != nil {
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": h, "error": err.Error()})
+			continue
+		}
+		reached = append(reached, h)
+		r.Store.AddFeed(ctx, q.WS(), "agent.sent", map[string]any{"handle": h, "ref": ref, "text": msg, "by": "fab"})
+	}
+	r.publish()
+	return d, reached, nil
 }
 
 // Send messages an agent, wherever it lives, and records it in the feed.

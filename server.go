@@ -45,6 +45,14 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
 	mux.HandleFunc("GET /r/{ws}/{file}", s.needRunner(s.report))
 
+	// Notes ids are path-shaped ("agent-dir/parked"): escape their slashes
+	// (%2F) in these paths.
+	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
+	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
+	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
+	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
+	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
+
 	web, _ := fs.Sub(webFS, "web")
 	page := func(name string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -325,6 +333,79 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"question": q})
+}
+
+// putNote records a note: the notes module's note() posts here.
+func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
+	var in NoteInput
+	if !readBody(w, r, &in) {
+		return
+	}
+	n, err := s.r.PutNote(r.Context(), in)
+	var bad ErrInvalidNote
+	if errors.As(err, &bad) {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	} else if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"note": n, "receipt": n.Receipt()})
+}
+
+// listNotes lists the latest revision of each note: ?label=, ?kind=,
+// ?status=, and ?open=1 for open questions.
+func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	open := q.Get("open")
+	notes, err := s.st.Notes(r.Context(), NoteQuery{
+		Label: q.Get("label"), Kind: q.Get("kind"), Status: q.Get("status"),
+		Open: open == "1" || open == "true",
+	})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+}
+
+func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
+	n, hist, err := s.st.Note(r.Context(), r.PathValue("id"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": n, "history": hist})
+}
+
+// answerNote answers a QUESTION note: a DECISION by USER, sent on to the
+// agents holding on it.
+func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Answer string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Answer) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
+		return
+	}
+	d, sent, err := s.r.AnswerNote(r.Context(), r.PathValue("id"), in.Answer)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": d, "sentTo": sent})
+}
+
+// brief is the fold agents read: text, ~1-2k tokens.
+func (s *server) brief(w http.ResponseWriter, r *http.Request) {
+	b, err := s.st.Brief(r.Context(), r.URL.Query().Get("label"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, b)
 }
 
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
