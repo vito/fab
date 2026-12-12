@@ -290,6 +290,30 @@ type FabDev {
   }
 
   """
+  The factory's real spawn path on a dev engine, model-free: `fab probe
+  --spawn` in a checkout of this repository, whose workspace settings give
+  the factory a `cmd://` githubToken as the owner's do (empty: GitHub is
+  read anonymously). In a session held as `fab serve` holds one, a plain
+  GraphQL `factory { step(created) }` spawns a builder through the
+  factory's own effects; under a recorded model (recording/…) the builder
+  loads its tools, then calls planPullRequests for real, and `factory {
+  handoff }` reads the plan back.
+  """
+  holderSpawnsBuilder(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "printf '\\n[modules.factory.settings]\\ngithubToken = \"cmd://printf %s\"\\n' \"''\" >> dagger.toml"])
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withExec(["fab", "probe", "--spawn"])
+      .stdout
+  }
+
+  """
   `fab serve --demo` on port 7070: the web UI and /v1 API over the built-in
   demo factory and fake agents, no engine needed. E.g. `dagger call fab-dev
   demo up`.
@@ -437,6 +461,12 @@ type FabDev {
   """Check the session holder loads the factory (see holderLoadsFactory)."""
   holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(holderLoadsFactory(source))
+    null
+  }
+
+  """Check the factory spawns a builder with working tools (see holderSpawnsBuilder)."""
+  holderSpawnsBuilderCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(holderSpawnsBuilder(source))
     null
   }
 

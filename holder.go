@@ -186,6 +186,12 @@ func HoldSessionQueued(ctx context.Context, name string, argv []string, dir, log
 	return holdSessionQueued(ctx, name, argv, dir, logPath, nil)
 }
 
+// HoldSessionQueuedEnv is HoldSessionQueued with env added to the session
+// child's environment, e.g. the model its agents get (fab probe --spawn).
+func HoldSessionQueuedEnv(ctx context.Context, name string, argv []string, dir, logPath string, env []string) (*Held, []string, string, error) {
+	return holdSessionQueued(ctx, name, argv, dir, logPath, env)
+}
+
 func holdSessionQueued(ctx context.Context, name string, argv []string, dir, logPath string, extraEnv []string) (*Held, []string, string, error) {
 	held, err := holdSession(ctx, name, argv, dir, logPath, extraEnv)
 	if err == nil || !slices.Contains(argv, PromptQueueFlag) || !rejectsPromptQueue(err) {
