@@ -141,6 +141,36 @@ func TestLoopEndToEnd(t *testing.T) {
 	}
 }
 
+// With FabPort, step gets factory(fab:) a Host.service tunnel to fab, made
+// once per session, so builders' notes tools reach fab.
+func TestStepPassesFab(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	r.Factory = &EngineFactory{Sessions: e, FabPort: 7070}
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	steps, tunnels := 0, 0
+	for _, c := range e.calls {
+		if strings.Contains(c.Query, "host {") {
+			tunnels++
+		}
+		if strings.Contains(c.Query, "step(") {
+			steps++
+			if !strings.Contains(c.Query, "factory(fab: $fab)") || c.Vars["fab"] != "ServiceID:"+w.ID+":7070:localhost" {
+				t.Errorf("step without fab: %s %v", c.Query, c.Vars["fab"])
+			}
+		}
+	}
+	if steps < 2 || tunnels != 1 {
+		t.Errorf("%d steps, %d tunnels; want several steps and one tunnel", steps, tunnels)
+	}
+}
+
 // badFactory returns whatever step its func makes.
 type badFactory struct {
 	step func(state State) StepResult

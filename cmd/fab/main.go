@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -160,7 +162,15 @@ func serve(ctx context.Context, args []string) error {
 		defer holder.Close()
 		sessions := &withControl{control: control, Sessions: holder}
 		r.Sessions = sessions
-		r.Factory = &fab.EngineFactory{Sessions: sessions, Module: *module}
+		ef := &fab.EngineFactory{Sessions: sessions, Module: *module}
+		// Builders reach fab's notes API through a Host.service tunnel.
+		if host, port, err := net.SplitHostPort(*listen); err == nil {
+			ef.FabPort, _ = strconv.Atoi(port)
+			if host != "" && host != "0.0.0.0" && host != "::" {
+				ef.FabHost = host
+			}
+		}
+		r.Factory = ef
 		r.Agents = &fab.EngineAgents{Sessions: sessions}
 	}
 	if err := r.Start(ctx); err != nil {
@@ -295,6 +305,18 @@ func probeFactory(ctx context.Context) error {
 		return fmt.Errorf("step result refused: %w\n%s", err, raw)
 	}
 	fmt.Printf("✔ factory { step(created, observed) }: %v, waits %v, again %v\n", res.Transitions, res.Waits, res.Again)
+
+	// The fab tunnel the runner passes step: a Host.service ID the factory
+	// constructor takes (lazy: nothing needs to listen for this).
+	var tun struct{ Host struct{ Service struct{ ID string } } }
+	if err := held.Client.Query(ctx, `{ host { service(host: "localhost", ports: [{frontend: 7070, backend: 7070}]) { id } } }`, nil, &tun); err != nil {
+		return fmt.Errorf("host { service }: %w", err)
+	}
+	var withFab map[string]map[string]string
+	if err := held.Client.Query(ctx, `query($fab: ID!) { factory(fab: $fab) { machine } }`, map[string]any{"fab": tun.Host.Service.ID}, &withFab); err != nil {
+		return fmt.Errorf("factory(fab:): %w", err)
+	}
+	fmt.Println("✔ factory(fab: <host service>) { machine }")
 	return nil
 }
 

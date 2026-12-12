@@ -284,9 +284,42 @@ type EngineFactory struct {
 	Sessions Sessions
 	// Module is the module's top-level field, default "factory".
 	Module string
+	// FabPort, if set, is fab's own HTTP port: step gets factory(fab:) a
+	// Host.service tunnel to it, so builders' notes tools reach fab.
+	FabPort int
+	// FabHost is the host fab listens on, default localhost.
+	FabHost string
 
 	mu       sync.Mutex
 	machines map[string]Machine
+	fabIDs   map[string]string // session URL -> fab Service ID in it
+}
+
+// fab returns the ID of a Service, in c's session, tunneling to fab. IDs
+// belong to their session, so a restarted session gets a new one.
+func (f *EngineFactory) fab(ctx context.Context, c *Client) (string, error) {
+	f.mu.Lock()
+	id, ok := f.fabIDs[c.BaseURL]
+	f.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+	host := f.FabHost
+	if host == "" {
+		host = "localhost"
+	}
+	var d struct{ Host struct{ Service struct{ ID string } } }
+	if err := c.Query(ctx, `query($host: String!, $port: Int!) { host { service(host: $host, ports: [{frontend: $port, backend: $port}]) { id } } }`,
+		map[string]any{"host": host, "port": f.FabPort}, &d); err != nil {
+		return "", fmt.Errorf("tunnel to fab: %w", err)
+	}
+	f.mu.Lock()
+	if f.fabIDs == nil {
+		f.fabIDs = map[string]string{}
+	}
+	f.fabIDs[c.BaseURL] = d.Host.Service.ID
+	f.mu.Unlock()
+	return d.Host.Service.ID, nil
 }
 
 func (f *EngineFactory) field() string {
@@ -349,8 +382,17 @@ func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event 
 		return nil, err
 	}
 	var data map[string]map[string]string
+	vars := map[string]any{"state": string(state), "event": string(event)}
 	q := fmt.Sprintf(`query($state: String!, $event: String!) { %s { step(state: $state, event: $event) } }`, f.field())
-	if err := c.Query(ctx, q, map[string]any{"state": string(state), "event": string(event)}, &data); err != nil {
+	if f.FabPort != 0 {
+		id, err := f.fab(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		vars["fab"] = id
+		q = fmt.Sprintf(`query($state: String!, $event: String!, $fab: ID!) { %s(fab: $fab) { step(state: $state, event: $event) } }`, f.field())
+	}
+	if err := c.Query(ctx, q, vars, &data); err != nil {
 		return nil, err
 	}
 	return json.RawMessage(data[f.field()]["step"]), nil
