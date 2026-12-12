@@ -1,0 +1,281 @@
+# The JSON shapes `step` reads and writes. Every one decodes with defaults
+# for absent fields, so a runner may omit what it does not know yet; fields
+# it sends that are not listed here are dropped from the returned state.
+
+"""
+One thing the owner asked for.
+"""
+type Workstream {
+  """
+  Short unique id, e.g. "agent-dir". Names the branches:
+  fab/<id>/<layer>-<slug>. JSON key "id" (an object field may not be named
+  id).
+  """
+  wsid: String! @JSON.field(name: "id")
+  title: String! = ""
+  """
+  What to build, in the owner's words (plus any steers given before a builder
+  existed).
+  """
+  brief: String! = ""
+  """
+  GitHub repository: "owner/name", "github.com/owner/name" or an https URL.
+  """
+  repo: String!
+  """
+  The branch the change is built on and its pull request targets.
+  """
+  base: String! = "main"
+  """
+  One of machine's phases. A new workstream is "intake".
+  """
+  phase: String! = "intake"
+}
+
+"""
+An agent the workstream holds, by its runtime handle.
+"""
+type AgentRef {
+  handle: String!
+  """
+  "builder" (the only role in the trivial lane).
+  """
+  role: String!
+  """
+  The plan unit it works on; "U1" in the trivial lane.
+  """
+  unit: String! = ""
+}
+
+"""
+A branch and, once delivered, its pull request.
+"""
+type Pull {
+  """
+  "owner/name".
+  """
+  repo: String!
+  branch: String!
+  base: String! = ""
+  number: Int = null
+  url: String = null
+}
+
+"""
+A question for the owner. Answer it with an `answered` event naming its id;
+the answer is one of `options` (its text, case-insensitive, or its letter:
+"A" for the first), or free text, which each kind reads as guidance (see
+`step`).
+"""
+type Question {
+  """
+  "Q-<n>", unique within the workstream. JSON key "id" (an object field may
+  not be named id).
+  """
+  qid: String! @JSON.field(name: "id")
+  """
+  "failed", "gate-cap" or "gate-incomplete": what answering it does.
+  """
+  kind: String!
+  text: String!
+  options: [String!]! = []
+  """
+  The option the module would pick, verbatim; "" for none.
+  """
+  recommended: String! = ""
+  """
+  The owner's to answer, never Jev's.
+  """
+  design: Boolean! = false
+}
+
+"""
+Round counters.
+"""
+type Rounds {
+  """
+  Build rounds started: 1 for the first build, +1 per kick-back.
+  """
+  build: Int! = 0
+  """
+  Gate rounds run.
+  """
+  gate: Int! = 0
+}
+
+"""
+The builder's latest settled turn.
+"""
+type LastBuild {
+  round: Int! = 0
+  """
+  The builder's final reply: its report.
+  """
+  reply: String! = ""
+  """
+  The branch head it left.
+  """
+  head: String! = ""
+}
+
+"""
+The latest gate round that reached a verdict (PASS or BLOCK). The next
+round reviews only what changed since `head`, restating what still holds.
+"""
+type LastGate {
+  round: Int! = 0
+  head: String! = ""
+  verdict: String! = ""
+  """
+  The reviewer gate's report, verbatim.
+  """
+  report: String! = ""
+}
+
+"""
+Why the workstream is in phase "failed", and the phase a retry returns to.
+"""
+type Failure {
+  phase: String! = ""
+  error: String! = ""
+}
+
+"""
+A workstream's whole state, held by the runner and passed verbatim to every
+step; the step returns the next one.
+"""
+type State {
+  schema: Int! = 1
+  workstream: Workstream!
+  agents: [AgentRef!]! = []
+  prs: [Pull!]! = []
+  """
+  Open questions. A transition closes every open question (they are all
+  about the phase being left).
+  """
+  questions: [Question!]! = []
+  round: Rounds! = Rounds(build: 0, gate: 0)
+  """
+  How many questions were ever asked; numbers the next one.
+  """
+  asked: Int! = 0
+  lastBuild: LastBuild = null
+  lastGate: LastGate = null
+  failure: Failure = null
+}
+
+"""
+What happened. kind is "created", "agent-settled" (handle), "answered"
+(question, answer), "steer" (text) or "tick".
+"""
+type Event {
+  kind: String!
+  handle: String = null
+  question: String = null
+  answer: String = null
+  text: String = null
+}
+
+"""
+A phase change. `from` is the phase before it: a step's transitions chain
+from the state's phase to the returned state's phase.
+"""
+type Transition {
+  from: String!
+  to: String!
+  reason: String! = ""
+}
+
+"""
+An agent the runner waits on; when it settles (Agent.wait), the runner
+sends `agent-settled` with its handle.
+"""
+type Wait {
+  agent: String!
+}
+
+"""
+An HTML report for the runner to keep, e.g. at /r/<ws>/<name>.
+"""
+type Report {
+  """
+  A file name, e.g. "gate-r1.html". A later report of the same name
+  replaces it.
+  """
+  name: String!
+  html: String!
+}
+
+"""
+A message the step sent to an agent (or, given canned observations, would
+have sent).
+"""
+type Send {
+  agent: String!
+  message: String!
+  """
+  Resume the agent after sending, so a failed or paused one picks it up.
+  """
+  resume: Boolean! = false
+}
+
+"""
+What the step's effects found before deciding: the seam that makes `step`
+testable without a model or GitHub. `step(observed:)` takes this as JSON
+and runs no effect at all.
+"""
+type Observed {
+  """
+  The handle of a builder spawned by this step.
+  """
+  spawned: String = null
+  """
+  The builder's AgentState, e.g. "IDLE", "RUNNING", "FAILED".
+  """
+  builderState: String = null
+  """
+  The builder's last reply (its report), once settled.
+  """
+  builderReply: String = null
+  """
+  Agent.error of a FAILED builder.
+  """
+  builderError: String = null
+  """
+  The work branch's head commit; "" when the branch does not exist.
+  """
+  head: String = null
+  """
+  The base branch's head commit.
+  """
+  baseHead: String = null
+  """
+  The reviewer gate's report.
+  """
+  gate: String = null
+  """
+  The pull request the deliver step opened or found.
+  """
+  pr: Pull = null
+  """
+  An effect failed: what went wrong.
+  """
+  error: String = null
+  notes: [String!]! = []
+}
+
+"""
+A phase-to-phase edge of the machine.
+"""
+type Edge {
+  from: String!
+  to: String!
+}
+
+"""
+The phases and the transitions `step` may emit.
+"""
+type Machine {
+  phases: [String!]!
+  transitions: [Edge!]!
+}

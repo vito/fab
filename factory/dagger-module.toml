@@ -1,0 +1,10 @@
+name = "factory"
+engineVersion = "v1.0.0-0"
+
+[runtime]
+  source = "dang"
+
+# The reviewer's gate tier is on vito/agents#53 (reviewer-tiers), not main.
+[[dependencies]]
+  name = "reviewer"
+  source = "github.com/vito/agents/reviewer@reviewer-tiers"

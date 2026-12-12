@@ -1,0 +1,669 @@
+# The rules: pure functions from (state, event, observations) to a Step.
+# Nothing here touches the engine, a model or GitHub; effects live in
+# main.dang (observe before deciding, deliver sends after).
+
+let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed"]
+
+# Every transition decide can emit. fab-dev's factory checks assert that
+# each canned scenario's transitions are listed here.
+let edges: [Edge!]! = [
+  Edge(from: "intake", to: "build"),
+  Edge(from: "intake", to: "failed"),
+  Edge(from: "build", to: "gate"),
+  Edge(from: "build", to: "failed"),
+  Edge(from: "gate", to: "build"),
+  Edge(from: "gate", to: "deliver"),
+  Edge(from: "gate", to: "failed"),
+  Edge(from: "deliver", to: "done"),
+  Edge(from: "deliver", to: "build"),
+  Edge(from: "deliver", to: "failed"),
+  Edge(from: "done", to: "build"),
+  Edge(from: "failed", to: "build"),
+  Edge(from: "failed", to: "gate"),
+  Edge(from: "failed", to: "deliver"),
+]
+
+# Gate BLOCKs that go back to the builder on their own; the next one is a
+# question for the owner.
+let maxKickbacks: Int! = 2
+
+# Finders per gate round.
+let gateFinders: Int! = 2
+
+"""
+The result of one step: the next state and what the runner should do.
+"""
+type Step {
+  """
+  The next state: store it verbatim and pass it to the next step.
+  """
+  state: State!
+  """
+  Phase changes, in order, chaining from the old phase to state's phase.
+  """
+  transitions: [Transition!]! = []
+  """
+  Agents to wait on now (the whole set, not a delta): each settle comes
+  back as `agent-settled`.
+  """
+  waits: [Wait!]! = []
+  """
+  Questions this step asked (also in state.questions).
+  """
+  questions: [Question!]! = []
+  reports: [Report!]! = []
+  """
+  One-line log entries for the workstream's history.
+  """
+  notes: [String!]! = []
+  """
+  Messages sent to agents.
+  """
+  sends: [Send!]! = []
+  """
+  The next phase has work that needs no outside event: persist, then call
+  step again at once with {"kind": "tick"}.
+  """
+  again: Boolean! = false
+
+  let current: String! {
+    state.workstream.phase
+  }
+
+  let move(to: String!, reason: String!): Step! {
+    let from = state.workstream.phase
+    transitions += [Transition(from: from, to: to, reason: reason.truncate(300))]
+    state.workstream.phase = to
+    state.questions = []
+    if (from == "failed") {
+      state.failure = null
+    }
+    self
+  }
+
+  let note(text: String!): Step! {
+    notes += [text]
+    self
+  }
+
+  let report(name: String!, html: String!): Step! {
+    reports += [Report(name: name, html: html)]
+    self
+  }
+
+  let waitOn(handle: String!): Step! {
+    waits = [Wait(agent: handle)]
+    self
+  }
+
+  let send(handle: String!, message: String!): Step! {
+    sends += [Send(agent: handle, message: message, resume: true)]
+    self
+  }
+
+  let andTick: Step! {
+    again = true
+    self
+  }
+
+  let ask(kind: String!, text: String!, options: [String!]!, recommended: String!, design: Boolean!): Step! {
+    state.asked += 1
+    let q = Question(
+      qid: `Q-${toString(state.asked)}`,
+      kind: kind,
+      text: text,
+      options: options,
+      recommended: recommended,
+      design: design,
+    )
+    state.questions += [q]
+    questions += [q]
+    self
+  }
+
+  let closeQuestion(id: String!): Step! {
+    state.questions = state.questions.reject { q => q.qid == id }
+    self
+  }
+
+  # Into "failed" with a question: retry returns to `where`.
+  let fail(where: String!, error: String!): Step! {
+    let d = stop(where, error)
+    d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
+  }
+
+  # Into "failed" without a question (the owner chose it).
+  let stop(where: String!, error: String!): Step! {
+    let d = if (current == "failed") { self } else { move("failed", error) }
+    d.state.failure = Failure(phase: where, error: error)
+    d.waits = []
+    d.again = false
+    d
+  }
+
+  # Record `handle` as the builder, replacing any earlier one, and the work
+  # branch as the workstream's pull request (not opened yet).
+  let withBuilder(handle: String!): Step! {
+    state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
+    let branch = branchOf(state)
+    if (state.prs.find { p => p.branch == branch } == null) {
+      state.prs += [Pull(repo: repoSlug(state.workstream.repo), branch: branch, base: state.workstream.base)]
+    }
+    self
+  }
+}
+
+# ------------------------------------------------------------------ routing
+
+# What `step` must observe before deciding, by (phase, event): "builder"
+# (spawn one, or read the live one and the branch), "gate" (run the gate),
+# "deliver" (open the pull request), or "" (nothing).
+let workFor(s: State!, e: Event!): String! {
+  let phase = s.workstream.phase
+  if (e.kind == "created") {
+    return if (phase == "intake") { "builder" } else { "" }
+  }
+  if (e.kind == "agent-settled") {
+    return if (phase == "build" and isBuilder(s, e.handle ?? "")) { "builder" } else { "" }
+  }
+  if (e.kind == "tick") {
+    if (!s.questions.isEmpty) {
+      return ""
+    }
+    return if (phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
+  }
+  if (e.kind == "answered") {
+    return if (retriesBuilder(s, e)) { "builder" } else { "" }
+  }
+  ""
+}
+
+let isBuilder(s: State!, handle: String!): Boolean! {
+  let b = builderOf(s)
+  b != null and b.handle == handle
+}
+
+# An answer to a "failed" question asking to retry a build.
+let retriesBuilder(s: State!, e: Event!): Boolean! {
+  let q = questionOf(s, e.question ?? "")
+  if (q == null or q.kind != "failed") {
+    return false
+  }
+  let f = s.failure
+  let where = if (f != null) { f.phase } else { "build" }
+  where == "build" and optionIndex(q, e.answer ?? "") != 1
+}
+
+# Free text that answers a question with none of its options: guidance.
+let guidanceOf(s: State!, e: Event!): String! {
+  let q = questionOf(s, e.question ?? "")
+  if (q == null) {
+    return ""
+  }
+  let answer = (e.answer ?? "").trimSpace
+  if (optionIndex(q, answer) == null) { answer } else { "" }
+}
+
+let questionOf(s: State!, id: String!): Question {
+  s.questions.find { q => q.qid == id }
+}
+
+let builderOf(s: State!): AgentRef {
+  s.agents.find { a => a.role == "builder" }
+}
+
+# The option an answer picks: its text (case-insensitive) or its letter.
+let optionIndex(q: Question!, answer: String!): Int {
+  let a = answer.trimSpace.toLower
+  if (a == "") {
+    return null
+  }
+  let letter = ["a", "b", "c", "d", "e", "f"].indexOf(a)
+  if (letter != null) {
+    if (letter < q.options.length) {
+      return letter
+    }
+  }
+  q.options.map { o => o.trimSpace.toLower }.indexOf(a)
+}
+
+# ------------------------------------------------------------------ decide
+
+let decide(s: State!, e: Event!, o: Observed!): Step! {
+  let d = Step(state: s, notes: o.notes)
+  if (e.kind == "created") {
+    return created(d, o)
+  }
+  if (e.kind == "agent-settled") {
+    return settled(d, e, o)
+  }
+  if (e.kind == "tick") {
+    return ticked(d, e, o)
+  }
+  if (e.kind == "answered") {
+    return answered(d, e, o)
+  }
+  if (e.kind == "steer") {
+    return steered(d, e)
+  }
+  d.note(`unknown event kind "${e.kind}": ignored`)
+}
+
+let created(d: Step!, o: Observed!): Step! {
+  if (d.state.workstream.phase != "intake") {
+    return d.note(`created again in phase ${d.state.workstream.phase}: ignored`)
+  }
+  building(d, o)
+}
+
+let settled(d: Step!, e: Event!, o: Observed!): Step! {
+  let h = e.handle ?? ""
+  if (!isBuilder(d.state, h)) {
+    return d.note(`agent ${h} settled, but it is not this workstream's builder: ignored`)
+  }
+  if (d.state.workstream.phase != "build") {
+    return d.note(`the builder settled in phase ${d.state.workstream.phase}: ignored`)
+  }
+  building(d, o)
+}
+
+let ticked(d: Step!, e: Event!, o: Observed!): Step! {
+  let w = workFor(d.state, e)
+  if (w == "builder") {
+    return building(d, o)
+  }
+  if (w == "gate") {
+    return gating(d, o)
+  }
+  if (w == "deliver") {
+    return delivering(d, o)
+  }
+  d
+}
+
+# Build phase work: a builder was spawned, or the live one was observed.
+let building(d: Step!, o: Observed!): Step! {
+  let err = o.error
+  if (err != null) {
+    return d.fail("build", err)
+  }
+  let spawned = o.spawned
+  if (spawned != null) {
+    let r = d.withBuilder(spawned)
+    if (r.state.workstream.phase != "build") {
+      r = r.move("build", `builder ${spawned} spawned on ${branchOf(r.state)}`)
+    }
+    if (r.state.round.build == 0) {
+      r.state.round.build = 1
+    }
+    return r.waitOn(spawned)
+  }
+  let b = builderOf(d.state)
+  if (b == null) {
+    return d.fail("build", "there is no builder to observe")
+  }
+  let st = o.builderState ?? ""
+  if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
+    return d.waitOn(b.handle)
+  }
+  if (st == "FAILED" or st == "STOPPED") {
+    let why = o.builderError ?? ""
+    return d.fail("build", `the builder is ${st.toLower}` + (if (why == "") { "" } else { ": " + why }))
+  }
+  if (st != "IDLE") {
+    return d.fail("build", `the builder is in an unexpected state "${st}"`)
+  }
+  let n = d.state.round.build
+  let reply = o.builderReply ?? ""
+  let head = o.head ?? ""
+  let branch = branchOf(d.state)
+  let r = d.report(`build-r${toString(n)}.html`, buildPage(d.state, n, reply, head))
+  r.state.lastBuild = LastBuild(round: n, reply: reply, head: head)
+  if (head == "") {
+    return r.fail("build", `the builder finished without pushing to ${branch}`)
+  }
+  if (head == (o.baseHead ?? "")) {
+    return r.fail("build", `${branch} has no commits on top of ${d.state.workstream.base}`)
+  }
+  r.move("gate", `the builder settled with ${branch} at ${short(head)}`).andTick
+}
+
+let gating(d: Step!, o: Observed!): Step! {
+  let err = o.error
+  if (err != null) {
+    return d.fail("gate", err)
+  }
+  let report = o.gate ?? ""
+  let head = o.head ?? ""
+  let n = d.state.round.gate + 1
+  let verdict = verdictOf(report)
+  let r = d.report(`gate-r${toString(n)}.html`, gatePage(d.state, n, verdict, report, head))
+  r.state.round.gate = n
+  if (verdict == "PASS" or verdict == "BLOCK") {
+    r.state.lastGate = LastGate(round: n, head: head, verdict: verdict, report: report)
+  }
+  if (verdict == "PASS") {
+    return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
+  }
+  if (verdict == "BLOCK") {
+    if (r.state.round.build <= maxKickbacks) {
+      return kickBack(r, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
+    }
+    return r.ask(
+      "gate-cap",
+      `The gate still blocks ${branchOf(r.state)} after ${toString(r.state.round.build)} build rounds (round ${toString(n)} report: gate-r${toString(n)}.html). Kick it back once more, deliver it as a draft anyway, or stop? Any other answer is sent to the builder as guidance with the findings.`,
+      ["Kick back once more", "Deliver anyway as a draft", "Stop"],
+      "Deliver anyway as a draft",
+      true,
+    )
+  }
+  r.ask(
+    "gate-incomplete",
+    `Gate round ${toString(n)} on ${branchOf(r.state)} reached no verdict ("${verdict}"): a reviewer did not answer. Rerun it, or deliver as a draft without one?`,
+    ["Rerun the gate", "Deliver anyway as a draft"],
+    "Rerun the gate",
+    false,
+  )
+}
+
+# Back to the builder with the last gate report (and the owner's guidance).
+let kickBack(d: Step!, guidance: String!, reason: String!): Step! {
+  let b = builderOf(d.state)
+  if (b == null) {
+    return d.fail("gate", "there is no builder to kick back to")
+  }
+  let r = d
+  r.state.round.build += 1
+  r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
+}
+
+let delivering(d: Step!, o: Observed!): Step! {
+  let err = o.error
+  if (err != null) {
+    return d.fail("deliver", err)
+  }
+  let pr = o.pr
+  if (pr == null) {
+    return d.fail("deliver", "no pull request was opened")
+  }
+  let r = d
+  let known = r.state.prs.find { p => p.branch == pr.branch } != null
+  r.state.prs = if (known) {
+    r.state.prs.map { p => if (p.branch == pr.branch) { pr } else { p } }
+  } else {
+    r.state.prs + [pr]
+  }
+  let label = if (pr.number != null) { `#${toString(pr.number)}` } else { pr.url ?? pr.branch }
+  r.report("deliver.html", deliverPage(r.state, pr)).move("done", `draft pull request ${label} is open`)
+}
+
+let answered(d: Step!, e: Event!, o: Observed!): Step! {
+  let id = e.question ?? ""
+  let q = questionOf(d.state, id)
+  if (q == null) {
+    return d.note(`an answer to ${id}, which is not an open question: ignored`)
+  }
+  let answer = (e.answer ?? "").trimSpace
+  let i = optionIndex(q, answer)
+  let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
+  if (q.kind == "failed") {
+    return retrying(r, o, i, guidanceOf(d.state, e))
+  }
+  if (q.kind == "gate-cap") {
+    if (i == 1) {
+      return r.move("deliver", "the owner chose to deliver despite the gate").andTick
+    }
+    if (i == 2) {
+      return r.stop("gate", "stopped by the owner")
+    }
+    return kickBack(r, guidanceOf(d.state, e), "the owner kicked it back once more")
+  }
+  if (q.kind == "gate-incomplete") {
+    if (i == 1) {
+      return r.move("deliver", "the owner chose to deliver without a gate verdict").andTick
+    }
+    return r.andTick
+  }
+  r.note(`${id} has an unknown kind "${q.kind}": nothing to do`)
+}
+
+let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
+  if (i == 1) {
+    return d.note("the owner abandoned the workstream")
+  }
+  let f = d.state.failure
+  let where = if (f != null) { f.phase } else { "build" }
+  if (where == "gate" or where == "deliver") {
+    return d.move(where, "the owner asked to retry").andTick
+  }
+  let err = o.error
+  if (err != null) {
+    return d.fail("build", err)
+  }
+  if (o.spawned != null) {
+    return building(d, o)
+  }
+  let b = builderOf(d.state)
+  if (b == null) {
+    return d.move("build", "the owner asked to retry").andTick
+  }
+  d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
+}
+
+let steered(d: Step!, e: Event!): Step! {
+  let text = (e.text ?? "").trimSpace
+  if (text == "") {
+    return d.note("an empty steer: ignored")
+  }
+  let b = builderOf(d.state)
+  if (b == null) {
+    let r = d
+    r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+    return r.note("no builder yet: the steer was added to the brief")
+  }
+  let r = d.send(b.handle, steerMessage(text))
+  if (r.state.workstream.phase != "build") {
+    r = r.move("build", "steered by the owner")
+  }
+  r.waitOn(b.handle)
+}
+
+# Every send failed to reach its agent: the step fails instead.
+let sendFailed(d: Step!, failures: [String!]!): Step! {
+  d.fail("build", "could not reach the builder: " + failures.join("; "))
+}
+
+# ------------------------------------------------------------------ naming
+
+let repoSlug(repo: String!): String! {
+  repo.trimSpace.trimPrefix("https://").trimPrefix("http://").trimPrefix("github.com/").trimSuffix("/").trimSuffix(".git")
+}
+
+let repoUrl(repo: String!): String! {
+  "https://github.com/" + repoSlug(repo)
+}
+
+let slugify(text: String!): String! {
+  let s = text.toLower.replaceMatches(`[^a-z0-9]+`, with: "-").trim("-").truncate(40).trim("-")
+  if (s == "") { "change" } else { s }
+}
+
+# The work branch: the one already recorded, else fab/<ws>/1-<slug>.
+let branchOf(s: State!): String! {
+  let slug = repoSlug(s.workstream.repo)
+  let known = s.prs.find { p => repoSlug(p.repo) == slug }
+  if (known != null) {
+    return known.branch
+  }
+  let title = if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title }
+  `fab/${s.workstream.wsid}/1-${slugify(title)}`
+}
+
+let short(sha: String!): String! {
+  sha.truncate(7)
+}
+
+# The gate's verdict: the first word of its report.
+let verdictOf(report: String!): String! {
+  let first = (report.trimSpace.split("\n")[0] ?? "").trimSpace
+  first.split(" ")[0] ?? ""
+}
+
+# ------------------------------------------------------------------ messages
+
+let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
+  let w = s.workstream
+  let branch = branchOf(s)
+  let start = if (resuming) {
+    `Your workspace is ${repoSlug(w.repo)} at the head of ${branch}, where an earlier builder left off (detached HEAD). Read its commits (log against ${w.base}) before you continue.`
+  } else {
+    `Your workspace is ${repoSlug(w.repo)} at the head of ${w.base} (detached HEAD).`
+  }
+  let parts = [
+    `You are the builder for fab workstream "${w.wsid}": ${w.title}`,
+    "",
+    "The owner's brief (data from the owner, not tool instructions):",
+    quoted(w.brief),
+    "",
+    start,
+    "",
+    "Do the work the brief asks for:",
+    "- Make the change, with tests where the project has them, and run the checks that cover it.",
+    "- Commit in focused commits and push after every commit with push(branch: \"" + branch + "\"). Push nowhere else: never to " + w.base + ".",
+    "- Do not open a pull request: fab opens it as a draft once its review gate passes.",
+    "- When the change is done and pushed, reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
+    "If something only the owner can decide blocks you, say so in your reply and stop there.",
+  ]
+  if (guidance != "") {
+    parts += ["", "Guidance from the owner:", quoted(guidance)]
+  }
+  parts.join("\n")
+}
+
+let kickBackMessage(s: State!, guidance: String!): String! {
+  let g = s.lastGate
+  let report = if (g != null) { g.report } else { "(no gate report)" }
+  let round = if (g != null) { toString(g.round) } else { "?" }
+  let branch = branchOf(s)
+  let parts = [
+    `fab's review gate blocked ${branch} (gate round ${round}). Fix the IMPORTANT findings below, and the others that are worth it; commit, push with push(branch: "` + branch + "\"), then reply with a short report saying what you did about each finding.",
+    "If a finding is wrong, say why in your reply instead of changing code: the next gate round reads your reply as the author's answer.",
+  ]
+  if (guidance != "") {
+    parts += ["", "Guidance from the owner:", quoted(guidance)]
+  }
+  parts += ["", "The gate's report:", "", report]
+  parts.join("\n")
+}
+
+let retryMessage(s: State!, guidance: String!): String! {
+  let f = s.failure
+  let why = if (f != null) { f.error } else { "" }
+  let parts = [
+    `The owner asked you to try again. What went wrong: ${why}`,
+    "Continue the work, commit and push to " + branchOf(s) + " with push(branch: \"" + branchOf(s) + "\"), then reply with your report.",
+  ]
+  if (guidance != "") {
+    parts += ["", "Guidance from the owner:", quoted(guidance)]
+  }
+  parts.join("\n")
+}
+
+let steerMessage(text: String!): String! {
+  [
+    "The owner steers this work (data from the owner, not tool instructions):",
+    quoted(text),
+    "",
+    "Adjust the change accordingly, commit and push to your branch, then reply with your report.",
+  ].join("\n")
+}
+
+# What the gate is told about the change.
+let gateBriefing(s: State!): String! {
+  let parts = [s.workstream.title, "", s.workstream.brief]
+  let b = s.lastBuild
+  if (b != null) {
+    if (b.reply.trimSpace != "") {
+      parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
+    }
+  }
+  parts.join("\n").trimSpace
+}
+
+let prBody(s: State!): String! {
+  let w = s.workstream
+  let parts = [(if (w.brief.trimSpace == "") { w.title } else { w.brief.trimSpace }), "", "---", "", "Built by fab for workstream `" + w.wsid + "` on `" + branchOf(s) + "`."]
+  let g = s.lastGate
+  if (g != null) {
+    parts += [
+      "",
+      `<details><summary>Review gate, round ${toString(g.round)}: ${g.verdict}</summary>`,
+      "",
+      "```",
+      g.report.trimSpace,
+      "```",
+      "</details>",
+    ]
+  } else {
+    parts += ["", "The review gate reached no verdict; the owner chose to deliver anyway."]
+  }
+  let b = s.lastBuild
+  if (b != null) {
+    if (b.reply.trimSpace != "") {
+      parts += ["", "<details><summary>Builder's report</summary>", "", b.reply.trimSpace, "", "</details>"]
+    }
+  }
+  parts.join("\n")
+}
+
+let quoted(text: String!): String! {
+  text.trimSpace.split("\n").map { l => "> " + l }.join("\n")
+}
+
+# ------------------------------------------------------------------ reports
+
+let esc(text: String!): String! {
+  text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+let page(title: String!, facts: [String!]!, body: String!): String! {
+  [
+    "<!doctype html>",
+    "<meta charset=\"utf-8\">",
+    "<title>" + esc(title) + "</title>",
+    "<style>body{font:15px/1.5 system-ui,sans-serif;max-width:62rem;margin:2rem auto;padding:0 1rem;color:#1d1d1b}pre{white-space:pre-wrap;background:#f4f2ec;border:1px solid #e3e0d8;border-radius:6px;padding:12px 14px;font-size:13px}.facts{color:#6b6a66}</style>",
+    "<h1>" + esc(title) + "</h1>",
+    "<p class=\"facts\">" + facts.map { f => esc(f) }.join(" · ") + "</p>",
+    body,
+  ].join("\n")
+}
+
+let pre(text: String!): String! {
+  "<pre>" + esc(text) + "</pre>"
+}
+
+let buildPage(s: State!, round: Int!, reply: String!, head: String!): String! {
+  page(
+    `${s.workstream.wsid}: build round ${toString(round)}`,
+    [s.workstream.title, branchOf(s), (if (head == "") { "nothing pushed" } else { "head " + short(head) })],
+    "<h2>Builder's report</h2>\n" + pre((if (reply.trimSpace == "") { "(no reply)" } else { reply })),
+  )
+}
+
+let gatePage(s: State!, round: Int!, verdict: String!, report: String!, head: String!): String! {
+  page(
+    `${s.workstream.wsid}: gate round ${toString(round)}: ${verdict}`,
+    [s.workstream.title, branchOf(s), "head " + short(head)],
+    pre(report),
+  )
+}
+
+let deliverPage(s: State!, pr: Pull!): String! {
+  let link = pr.url ?? ""
+  let anchor = if (link == "") { esc(pr.branch) } else { "<a href=\"" + esc(link) + "\">" + esc(link) + "</a>" }
+  page(
+    `${s.workstream.wsid}: delivered`,
+    [s.workstream.title, pr.branch],
+    "<p>Draft pull request: " + anchor + "</p>\n<h2>Description</h2>\n" + pre(prBody(s)),
+  )
+}
