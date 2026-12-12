@@ -160,6 +160,15 @@ type FabDev {
     null
   }
 
+  """
+  The notes module, model-free: its rules without fab, and note() and
+  brief() through a real fab (`fab serve --demo` as a service).
+  """
+  notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkNotes(source))
+    null
+  }
+
   """Check the session holder loads the factory (see holderLoadsFactory)."""
   holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(holderLoadsFactory(source))

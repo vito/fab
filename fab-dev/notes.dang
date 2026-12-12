@@ -1,0 +1,42 @@
+# Model-free checks of the notes module: its rules without fab, and its
+# round trip through a real fab (`fab serve --demo` as a service, standing in
+# for the runner) for note() and brief().
+
+let notesFab(source: Workspace!): Service! {
+  container.from("alpine:3.22")
+    .withFile("/usr/local/bin/fab", fabBinary(source))
+    .withEnvVariable("FAB_HOME", "/var/lib/fab")
+    .withEnvVariable("FAB_NONCE", Random.string)
+    .withExposedPort(7070)
+    .asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070"])
+}
+
+let checkNotes(source: Workspace!): String! {
+  # Without fab, a note is validated and lives only in the trace.
+  let offline = notes.note(id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
+  assert(message: offline) { offline.contains("no fab") and offline.contains("QUESTION OPEN") }
+  let noEvidence = notes.note(id: "t/d", kind: NotesKind.DECISION, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
+  assert(message: noEvidence) { noEvidence.contains("refused") and noEvidence.contains("evidence") }
+  let optsOnTask = notes.note(id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: optsOnTask) { optsOnTask.contains("refused") and optsOnTask.contains("QUESTIONs only") }
+  let badRec = notes.note(id: "t/r", kind: NotesKind.QUESTION, text: "x", options: ["a"], recommended: "b") rescue { e: Error! => "refused: " + e.message }
+  assert(message: badRec) { badRec.contains("refused") }
+  let noBrief = notes.brief(scope: "ws:t")
+  assert(message: noBrief) { noBrief.contains("no fab") }
+
+  # With fab: note() posts, brief() reads the fold back.
+  let n = notes(fab: notesFab(source), labels: ["ws:t", "branch:fab/t/1-x"])
+  let q = n.note(id: "t/parked", kind: NotesKind.QUESTION, text: "Should parked agents appear in the directory?", options: ["Yes, as PARKED", "Live agents only"], recommended: "Yes, as PARKED")
+  assert(message: q) { q.contains("noted t/parked (rev 1): QUESTION OPEN, the owner's to answer") and q.contains("ws:t") and q.contains("branch:fab/t/1-x") }
+  let eng = n.note(id: "t/retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)
+  assert(message: eng) { eng.contains("engineering") }
+  let d = n.note(id: "t/key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2"], text: "Entries are keyed by handle")
+  assert(message: d) { d.contains("DECISION DONE") }
+  let again = n.note(id: "t/key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2", "check 8812"], text: "Entries are keyed by handle")
+  assert(message: again) { again.contains("(rev 2)") }
+  let b = n.brief(scope: "ws:t")
+  assert(message: b) { b.contains("BRIEF · ws:t") and b.contains("NEEDS YOUR ANSWER") and b.contains("? parked") }
+  assert(message: b) { b.contains("CONFIRMED") and b.contains("✓ key") and b.contains("check 8812") }
+  assert(message: b) { b.split("CONFIRMED")[0]!.contains("NEEDS YOUR ANSWER") }
+  `notes: rules hold offline; through fab: ${q}` + "\n" + b
+}
