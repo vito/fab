@@ -70,6 +70,18 @@ func TestMergePollsOpenNoSession(t *testing.T) {
 	pulls.set("OPEN", nil)
 	eventually(t, "released again", func() bool { return !e.Held(w.ID) })
 
+	// A failed read the factory counted: the next good poll must reach
+	// it, to reset the count.
+	now, raw, _ := r.Store.Workstream(ctx, w.ID)
+	if !r.mergePollUnchanged(ctx, now) {
+		t.Fatalf("an open pull request's poll reached the factory: %s", raw)
+	}
+	r.Store.db.Exec(`UPDATE workstreams SET state = json_set(state, '$.pollErrors', 1) WHERE id = ?`, w.ID)
+	if r.mergePollUnchanged(ctx, now) {
+		t.Error("a poll after a failed read was skipped: the factory's count would never reset")
+	}
+	r.Store.db.Exec(`UPDATE workstreams SET state = json_set(state, '$.pollErrors', 0) WHERE id = ?`, w.ID)
+
 	// Merged: ticked, so the factory sees it.
 	ticks = e.stepsIn(w.ID, "tick")
 	pulls.set("MERGED", nil)

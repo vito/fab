@@ -8,6 +8,7 @@ import (
 	"log"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // PullPoller reads a pull request's state on GitHub without an engine
@@ -33,6 +34,7 @@ func (g GHPulls) PullState(ctx context.Context, repo string, number int) (string
 	cmd := exec.CommandContext(ctx, argv[0], args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second // don't wait on a child that kept its pipes
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("gh pr view %d --repo %s: %w: %s", number, repo, err, strings.TrimSpace(stderr.String()))
@@ -71,8 +73,11 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, w Workstream) bool {
 	var st struct {
 		Workstream struct{ Repo string } `json:"workstream"`
 		PRs        []trackedPull         `json:"prs"`
+		// PollErrors counts the factory's failed reads in a row; only its
+		// next good read resets it, so that one must reach the factory.
+		PollErrors int `json:"pollErrors"`
 	}
-	if json.Unmarshal(raw, &st) != nil || len(st.PRs) == 0 {
+	if json.Unmarshal(raw, &st) != nil || len(st.PRs) == 0 || st.PollErrors > 0 {
 		return false
 	}
 	for _, p := range st.PRs {
@@ -86,7 +91,10 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, w Workstream) bool {
 		if repo == "" {
 			repo = st.Workstream.Repo
 		}
-		got, err := r.Pulls.PullState(ctx, repoName(repo), *p.Number)
+		// Bounded: the ticker waits on this, and ticks every workstream.
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		got, err := r.Pulls.PullState(pctx, repoName(repo), *p.Number)
+		cancel()
 		if err != nil {
 			r.pullErr(w.ID, err)
 			return false
