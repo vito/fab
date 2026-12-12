@@ -7,8 +7,9 @@
   --ink: #2b313a; --strong: #2b313a; --sub: #555f6f;
   --l1: #e7e5e2; --l2: #d3d1cc; --l3: #bdbbb6;
   --red: #aa586e; --green: #608f8e; --gold: #8a7a35; --blue: #56759a; --violet: #a05b89; --cyan: #447487;
-  /* Tinted chips: the accent at --tint over the panel, its text deepened
-     toward the ink by --deepen to stay legible on it. */
+  /* Accent-coloured text (tinted chips, links, error text) is deepened
+     toward the ink by --deepen to stay legible; chips tint the panel with
+     the accent at --tint. */
   --tint: 15%; --deepen: 30%;
   --red-ink: color-mix(in srgb, var(--red), var(--strong) var(--deepen));
   --green-ink: color-mix(in srgb, var(--green), var(--strong) var(--deepen));
@@ -30,7 +31,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink); background: var(--bg); }
-a { color: var(--blue); text-decoration: none; }
+a { color: var(--blue-ink); text-decoration: none; }
 a:hover { text-decoration: underline; }
 button, input, textarea, select { font: inherit; color: inherit; }
 input, textarea, select { background: var(--panel); }
@@ -122,7 +123,7 @@ table.t tr:last-child td { border-bottom: 0; }
 .dcard .msg-text { white-space: pre-wrap; }
 .dcard .subject { background: var(--bg); border: 1px solid var(--l2); border-radius: 6px; padding: 4px 7px; word-break: break-all; }
 .dcard.danger .subject { background: color-mix(in srgb, var(--red) var(--tint), var(--panel)); border-color: color-mix(in srgb, var(--red) 35%, var(--panel)); color: var(--red-ink); }
-.dangertext { color: var(--red); font-weight: 600; }
+.dangertext { color: var(--red-ink); font-weight: 600; }
 .btn.dangerous { background: var(--red); color: var(--panel); border-color: var(--red); }
 .col-opts { display: flex; flex-direction: column; gap: 6px; }
 .choices { display: flex; flex-direction: column; gap: 4px; }
@@ -168,10 +169,10 @@ td.where { width: 1%; white-space: nowrap; }
 .transcript { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow: auto; }
 .msg { display: grid; grid-template-columns: 74px 1fr; gap: 8px; font-size: 12px; border-top: 1px solid var(--l2); padding-top: 6px; }
 .msg .role { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--sub); font-weight: 600; }
-.msg.r-assistant .role { color: var(--blue); }
+.msg.r-assistant .role { color: var(--blue-ink); }
 .msg.r-system .body { color: var(--sub); }
 .msg .text { white-space: pre-wrap; }
-.msg .call { color: var(--violet); }
+.msg .call { color: var(--violet-ink); }
 .msg .result { color: var(--sub); white-space: pre-wrap; }
-.msg .result.err { color: var(--red); }
+.msg .result.err { color: var(--red-ink); }
 pre.json { font-family: var(--mono); font-size: 11px; background: var(--bg); border-radius: 6px; padding: 8px; overflow: auto; max-height: 300px; margin: 0; }
