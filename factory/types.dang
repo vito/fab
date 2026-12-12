@@ -56,7 +56,17 @@ type Pull {
   """
   repo: String!
   branch: String!
+  """
+  The branch it merges into: the workstream's base for a stack's bottom
+  layer (or a single pull request), the layer below's branch above it.
+  """
   base: String! = ""
+  """
+  Its layer in the stack, from 1 at the bottom; 0 when unknown (recorded
+  before stacks).
+  """
+  layer: Int! = 0
+  title: String! = ""
   number: Int = null
   url: String = null
   """
@@ -138,8 +148,9 @@ type LastBuild {
 }
 
 """
-The latest gate round that reached a verdict (PASS or BLOCK). The next
-round reviews only what changed since `head`, restating what still holds.
+A gate round that reached a verdict (PASS or BLOCK). As lastGate, the
+latest one: the next round reviews only what changed since `head`,
+restating what still holds.
 """
 type LastGate {
   round: Int! = 0
@@ -149,6 +160,77 @@ type LastGate {
   The reviewer gate's report, verbatim.
   """
   report: String! = ""
+}
+
+"""
+One pull request the builder planned: a layer of the stack, bottom first.
+A single pull request is a stack of one.
+"""
+type Layer {
+  """
+  From 1 at the bottom.
+  """
+  layer: Int! = 1
+  """
+  fab/<ws>/<layer>-<slug>, based on the layer below's branch (the
+  workstream's base for layer 1).
+  """
+  branch: String!
+  """
+  The pull request's title and body, as the builder wrote them. fab appends
+  its footer to the body.
+  """
+  title: String! = ""
+  body: String! = ""
+  """
+  The branch's head when the builder last settled.
+  """
+  head: String! = ""
+}
+
+"""
+How the work is delivered: the pull requests to open, bottom-up. The builder
+hands it to fab with its planPullRequests tool; without one, fab delivers a
+single pull request on the default branch (`byBuilder` false).
+"""
+type Plan {
+  layers: [Layer!]! = []
+  byBuilder: Boolean! = false
+}
+
+"""
+The builder's answer to a gate finding, given with its answerFinding tool:
+what became of finding #`finding` of gate round `round`.
+"""
+type Answer {
+  round: Int!
+  finding: Int!
+  """
+  FIXED (in `commit`), DECLINED (not changed; `note` says why) or DEFERRED
+  (left for later; `note` says where).
+  """
+  status: String!
+  commit: String! = ""
+  note: String! = ""
+}
+
+"""
+The final report: an agent-written HTML page about the deliverable, kept by
+fab as report.html. A delivered round without one gets a reporter.
+"""
+type ReportRun {
+  """
+  The reporter agent, while it writes.
+  """
+  handle: String! = ""
+  """
+  The gate round of the deliverable it describes.
+  """
+  round: Int! = 0
+  """
+  "writing", "done" or "failed".
+  """
+  status: String! = ""
 }
 
 """
@@ -184,6 +266,34 @@ type State {
   asked: Int! = 0
   lastBuild: LastBuild = null
   lastGate: LastGate = null
+  """
+  Every gate round that reached a verdict, oldest first: the pull requests'
+  footer folds their findings.
+  """
+  gates: [LastGate!]! = []
+  """
+  The builder's delivery plan, as of its last settle.
+  """
+  plan: Plan = null
+  """
+  The builder's answers to gate findings; the latest per round and finding.
+  """
+  answers: [Answer!]! = []
+  """
+  The gate round whose delivery the open pull requests' titles and bodies
+  show: a later round rewrites them.
+  """
+  synced: Int! = 0
+  """
+  How the stack's pull requests are linked: "linked" (gh stack link),
+  "unsupported" (stacks are not enabled on the repository: each body above
+  the bottom says "Depends on #N"), or "" (not linked yet, or one PR).
+  """
+  stack: String! = ""
+  """
+  The final report (report.html), once a reporter has been asked for it.
+  """
+  report: ReportRun = null
   failure: Failure = null
   """
   Consecutive merge polls that could not read the pull request; deliver
@@ -220,6 +330,66 @@ sends `agent-settled` with its handle.
 """
 type Wait {
   agent: String!
+}
+
+"""
+An agent a step ran that the runner does not wait on (a gate round's
+finders and editor): the runner records it, and passes it back in
+provenance.agents with its trace.
+"""
+type StepAgent {
+  handle: String!
+  """
+  Gate sub-agents: "r<round>/<name>", e.g. "r2/finder-general".
+  """
+  name: String! = ""
+  """
+  "builder", "gate", "deliver", "report" or "other".
+  """
+  role: String!
+  unit: String! = ""
+}
+
+"""
+Where the work ran, as the runner knows it: passed to `step` as
+`provenance`, for the pull requests' footer. Every field is optional; an
+old runner passes nothing.
+"""
+type Provenance {
+  cloud: CloudOrg = null
+  """
+  Ignored: fab is private, so pull requests never link to it.
+  """
+  fabUrl: String = null
+  traces: [TraceLink!]! = []
+  agents: [AgentLink!]! = []
+}
+
+type CloudOrg {
+  org: String! = ""
+  url: String! = ""
+}
+
+"""
+A trace in Dagger Cloud: one per workstream session.
+"""
+type TraceLink {
+  traceId: String! = ""
+  title: String! = ""
+  startedAt: String! = ""
+  url: String! = ""
+}
+
+"""
+An agent of the workstream, with its trace in Dagger Cloud.
+"""
+type AgentLink {
+  handle: String! = ""
+  name: String! = ""
+  role: String! = ""
+  traceId: String! = ""
+  spanId: String = null
+  url: String! = ""
 }
 
 """
@@ -278,24 +448,50 @@ type Observed {
   """
   baseHead: String = null
   """
+  The builder's delivery plan, read from its planPullRequests calls, with
+  each layer's head; null when it planned nothing (then `head` is the
+  default branch's head).
+  """
+  plan: Plan = null
+  """
+  The builder's answers to gate findings (answerFinding calls), in order.
+  """
+  answers: [Answer!]! = []
+  """
   The reviewer gate's report.
   """
   gate: String = null
   """
-  The pull request the deliver step opened, found or read.
+  The gate round's sub-agents, by handle and name (as the reviewer named
+  them: "finder-general", "editor").
   """
-  pr: Pull = null
+  gateAgents: [StepAgent!]! = []
   """
-  The tracked pull request as just read, when it merged at a head the
-  branch has since moved past: `pr` is then the new one opened for the
-  rest.
+  The pull requests the deliver step opened, found, rewrote, reopened or
+  read, one per layer it acted on, bottom first.
   """
-  mergedEarlier: Pull = null
+  pulls: [Pull!]! = []
   """
-  A merge poll could not read the tracked pull request (gh failed): what
+  What `gh stack link` said, when the step opened pull requests of a stack:
+  "linked", "unsupported" (exit 9: then the bodies above the bottom were
+  given "Depends on #N"), or an error, noted.
+  """
+  stackLink: String = null
+  """
+  A merge poll could not read the tracked pull requests (gh failed): what
   went wrong. Unlike `error`, deliver does not fail at once.
   """
   pollError: String = null
+  """
+  The handle of a reporter spawned by this step.
+  """
+  reporter: String = null
+  """
+  A settled reporter: its state, and the report it submitted ("" when it
+  submitted none).
+  """
+  reporterState: String = null
+  reportHtml: String = null
   """
   An effect failed: what went wrong.
   """
@@ -304,13 +500,23 @@ type Observed {
 }
 
 """
-What a merge poll does with gh: "view" pull request `number`, or "open"
-one; after a view, "open-rest" (a new one for commits past a merged head)
-or "take" (record what was read).
+What a tick in deliver does with gh for one layer of the stack, decided
+from the state alone: "open" a pull request (or find the branch's open one,
+or one for commits past a merged head), "edit" the open one `number` (a
+later round: its title, body and base are rewritten), "view" it (a merge
+poll), or nothing ("merged": the layer's pull request merged at its head).
 """
-type PollPlan {
+type LayerAction {
+  layer: Int!
+  branch: String!
+  base: String!
   action: String!
   number: Int = null
+  title: String! = ""
+  """
+  The body gh writes: the builder's, fab's footer below it.
+  """
+  body: String! = ""
 }
 
 """

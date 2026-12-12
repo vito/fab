@@ -91,10 +91,57 @@ type FabDev {
 
   """
   Delivery lasts until the owner merges: open waits, merged is done, closed
-  asks (reopen, abandon).
+  asks (reopen, abandon); a later round rewrites the open pull request.
   """
   factoryDelivery(source: Workspace!): Void @check {
     print(checkFactoryDelivery(factory(ws: source)))
+    null
+  }
+
+  """
+  A stack of pull requests: the builder's plan checked, its layers
+  delivered bottom-up on each other, "Depends on" where stacks are off,
+  done when every layer merged.
+  """
+  factoryStack(source: Workspace!): Void @check {
+    print(checkFactoryStack(factory(ws: source)))
+    null
+  }
+
+  """
+  The pull requests' footer: Dagger Cloud trace links, every gate round's
+  findings with how each was addressed, "Built by fab"; never the brief,
+  never a link to fab.
+  """
+  factoryFooter(source: Workspace!): Void @check {
+    print(checkFactoryFooter(factory(ws: source)))
+    null
+  }
+
+  """
+  The delivery and report tools fab gives its agents refuse bad plans,
+  answers and reports.
+  """
+  factoryTools(source: Workspace!): Void @check {
+    print(checkFactoryTools(factory(ws: source)))
+    null
+  }
+
+  """
+  What fab reads back from an agent's tool calls (plan, answers, report),
+  on a real agent spawned from a conversation built without a model.
+  """
+  factoryHandoff(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryHandoff(factory(ws: source)))
+    null
+  }
+
+  """
+  The final report: the reporter's report becomes report.html; none is
+  noted; a later round gets a new one.
+  """
+  factoryReport(source: Workspace!): Void @check {
+    print(checkFactoryReport(factory(ws: source)))
     null
   }
 

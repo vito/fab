@@ -33,6 +33,9 @@ let maxPollErrors: Int! = 5
 # Finders per gate round.
 let gateFinders: Int! = 2
 
+# Layers a stack may have.
+let maxLayers: Int! = 8
+
 # The reviewer gate's own round cap. The kick-back cap is this module's
 # (maxKickbacks), so the gate must never escalate on its own; but its report
 # prints the cap ("Round 1 of at most N"), so it is the rounds an ordinary
@@ -65,7 +68,15 @@ type Step {
   Questions this step asked (also in state.questions).
   """
   questions: [Question!]! = []
+  """
+  Files for the runner to keep: the final report, report.html.
+  """
   reports: [Report!]! = []
+  """
+  Agents this step ran that nobody waits on (a gate round's finders and
+  editor), for the runner to record.
+  """
+  agents: [StepAgent!]! = []
   """
   One-line log entries for the workstream's history.
   """
@@ -108,6 +119,14 @@ type Step {
 
   let waitOn(handle: String!): Step! {
     waits = [Wait(agent: handle)]
+    self
+  }
+
+  # Add `handle` to the waits, keeping the rest.
+  let alsoWaitOn(handle: String!): Step! {
+    if (waits.find { w => w.agent == handle } == null) {
+      waits += [Wait(agent: handle)]
+    }
     self
   }
 
@@ -156,14 +175,11 @@ type Step {
     d
   }
 
-  # Record `handle` as the builder, replacing any earlier one, and the work
-  # branch as the workstream's pull request (not opened yet).
+  # Record `handle` as the builder, replacing any earlier one, and the
+  # planned branches as the workstream's pull requests (not opened yet).
   let withBuilder(handle: String!): Step! {
     state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
-    let branch = branchOf(state)
-    if (state.prs.find { p => p.branch == branch } == null) {
-      state.prs += [Pull(repo: repoSlug(state.workstream.repo), branch: branch, base: state.workstream.base)]
-    }
+    state.prs = placeholders(state)
     self
   }
 }
@@ -171,15 +187,21 @@ type Step {
 # ------------------------------------------------------------------ routing
 
 # What `step` must observe before deciding, by (phase, event): "builder"
-# (spawn one, or read the live one and the branch), "gate" (run the gate),
-# "deliver" (open the pull request), or "" (nothing).
+# (spawn one, or read the live one, its plan and the branches), "gate" (run
+# the gate), "deliver" (open, rewrite or read the pull requests), "reopen"
+# (reopen the closed ones), "reporter" (read the reporter and its report),
+# "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
   if (e.kind == "created") {
     return if (phase == "intake") { "builder" } else { "" }
   }
   if (e.kind == "agent-settled") {
-    return if (phase == "build" and isBuilder(s, e.handle ?? "")) { "builder" } else { "" }
+    let h = e.handle ?? ""
+    if (phase == "build" and isBuilder(s, h)) {
+      return "builder"
+    }
+    return if (isReporter(s, h)) { "reporter" } else { "" }
   }
   if (e.kind == "tick") {
     if (!s.questions.isEmpty) {
@@ -196,7 +218,7 @@ let workFor(s: State!, e: Event!): String! {
     if (q != null) {
       if (q.kind == "pr-closed") {
         let i = optionIndex(q, e.answer ?? "")
-        return if (i == 1) { "newpr" } else if (i == 2) { "" } else { "reopen" }
+        return if (i == 1) { "deliver" } else if (i == 2) { "" } else { "reopen" }
       }
     }
     return if (retriesBuilder(s, e)) { "builder" } else { "" }
@@ -213,6 +235,12 @@ let workFor(s: State!, e: Event!): String! {
 let isBuilder(s: State!, handle: String!): Boolean! {
   let b = builderOf(s)
   b != null and b.handle == handle
+}
+
+# The reporter the state waits on, by handle.
+let isReporter(s: State!, handle: String!): Boolean! {
+  let r = s.report
+  r != null and handle != "" and r.handle == handle and r.status == "writing"
 }
 
 # An answer to a "failed" question asking to retry a build.
@@ -274,9 +302,15 @@ let optionIndex(q: Question!, answer: String!): Int {
 
 let decide(s: State!, e: Event!, o: Observed!): Step! {
   # `waits` is the whole set: a step that changes nothing keeps waiting on
-  # a builder that is still building.
+  # a builder that is still building, and on a reporter still writing.
   let b = builderOf(s)
-  let waiting = if (s.workstream.phase == "build" and b != null) { [Wait(agent: b.handle)] } else { [] }
+  let waiting: [Wait!]! = if (s.workstream.phase == "build" and b != null) { [Wait(agent: b.handle)] } else { [] }
+  let rep = s.report
+  if (rep != null) {
+    if (rep.status == "writing" and rep.handle != "" and (s.workstream.phase == "deliver" or s.workstream.phase == "done")) {
+      waiting += [Wait(agent: rep.handle)]
+    }
+  }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   if (e.kind == "created") {
     return created(d, o)
@@ -305,6 +339,9 @@ let created(d: Step!, o: Observed!): Step! {
 
 let settled(d: Step!, e: Event!, o: Observed!): Step! {
   let h = e.handle ?? ""
+  if (isReporter(d.state, h)) {
+    return reported(d, o)
+  }
   if (!isBuilder(d.state, h)) {
     return d.note(`agent ${h} settled, but it is not this workstream's builder: ignored`)
   }
@@ -362,18 +399,37 @@ let building(d: Step!, o: Observed!): Step! {
   }
   let n = d.state.round.build
   let reply = o.builderReply ?? ""
-  let head = o.head ?? ""
-  let branch = branchOf(d.state)
-  let r = d.report(`build-r${toString(n)}.html`, buildPage(d.state, n, reply, head))
-  r.state.lastBuild = LastBuild(round: n, reply: reply, head: head)
-  if (head == "") {
-    let said = excerpt(reply, 300)
-    return r.fail("build", `the builder finished without pushing to ${branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
+  let r = d
+  r.state.answers = mergeAnswers(r.state.answers, o.answers)
+  # The builder's plan as it stands, with the heads it left: observed, or
+  # (canned observations, or a builder that planned nothing) the state's
+  # plan with `head` as its top layer's head.
+  let plan = o.plan ?? planAt(r.state, o.head ?? "")
+  let problems = planProblems(r.state.workstream.wsid, plan.layers.map { l => l.branch }, plan.layers.map { l => l.title }, plan.layers.map { l => l.body }, plan.byBuilder)
+  if (!problems.isEmpty) {
+    return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
   }
-  if (head == (o.baseHead ?? "")) {
-    return r.fail("build", `${branch} has no commits on top of ${d.state.workstream.base}`)
+  let top = plan.layers[plan.layers.length - 1]!
+  r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
+  r.state.plan = plan
+  r.state.prs = placeholders(r.state)
+  let said = excerpt(reply, 300)
+  let unpushed = plan.layers.find { l => l.head == "" }
+  if (unpushed != null) {
+    return r.fail("build", `the builder finished without pushing to ${unpushed.branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
   }
-  r.move("gate", `the builder settled with ${branch} at ${short(head)}`).andTick
+  let below = o.baseHead ?? ""
+  let empty = plan.layers.find { l =>
+    let under = if (l.layer == 1) { below } else { (plan.layers[l.layer - 2] ?? Layer(branch: "")).head }
+    l.head == under
+  }
+  if (empty != null) {
+    let under = if (empty.layer == 1) { d.state.workstream.base } else { (plan.layers[empty.layer - 2] ?? Layer(branch: "?")).branch }
+    return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
+  }
+  let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
+  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and the builder's report") }
+  noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
 
 let gating(d: Step!, o: Observed!): Step! {
@@ -385,10 +441,13 @@ let gating(d: Step!, o: Observed!): Step! {
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
   let verdict = verdictOf(report)
-  let r = d.report(`gate-r${toString(n)}.html`, gatePage(d.state, n, verdict, report, head))
+  let r = d
+  r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
-    r.state.lastGate = LastGate(round: n, head: head, verdict: verdict, report: report)
+    let g = LastGate(round: n, head: head, verdict: verdict, report: report)
+    r.state.lastGate = g
+    r.state.gates = r.state.gates.reject { x => x.round == n } + [g]
   }
   if (verdict == "PASS") {
     return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
@@ -399,7 +458,7 @@ let gating(d: Step!, o: Observed!): Step! {
     }
     return r.ask(
       "gate-cap",
-      `The gate still blocks ${branchOf(r.state)} after ${toString(r.state.round.kickbacks)} kick-backs (round ${toString(n)} report: gate-r${toString(n)}.html). Kick it back once more, deliver it as a draft anyway, or stop? Any other answer is sent to the builder as guidance with the findings.`,
+      `The gate still blocks ${branchOf(r.state)} after ${toString(r.state.round.kickbacks)} kick-backs (round ${toString(n)}: ${excerpt(firstLine(report), 120)}). Kick it back once more, deliver it as a draft anyway, or stop? Any other answer is sent to the builder as guidance with the findings.`,
       ["Kick back once more", "Deliver anyway as a draft", "Stop"],
       "Deliver anyway as a draft",
       true,
@@ -442,7 +501,7 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
 # A fresh builder's task addition for a kick-back: the gate's report is in
 # its task already (it resumes the branch).
 let kickBackGuidance(guidance: String!): String! {
-  let parts = ["fab's review gate blocked this branch; its report is above. Fix the IMPORTANT findings, and the others that are worth it; commit and push, then reply with a short report saying what you did about each finding."]
+  let parts = ["fab's review gate blocked this work; its report is above. Fix the IMPORTANT findings, and the others that are worth it; commit and push every layer you changed. Answer each finding with answerFinding (fixed in which commit, or why not), call planPullRequests again if the pull requests' text should change, then reply with a short report."]
   if (guidance != "") {
     parts += ["", "Guidance from the owner:", quoted(guidance)]
   }
@@ -456,7 +515,7 @@ let delivering(d: Step!, o: Observed!): Step! {
   }
   let pe = o.pollError
   if (pe != null) {
-    # A merge poll that could not read the pull request: noted, retried by
+    # A merge poll that could not read a pull request: noted, retried by
     # the next tick; only maxPollErrors in a row fail the delivery.
     let r = d
     r.state.pollErrors += 1
@@ -467,76 +526,217 @@ let delivering(d: Step!, o: Observed!): Step! {
     }
     return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
   }
-  let pr = o.pr
-  if (pr == null) {
+  let pulled = o.pulls
+  if (pulled.isEmpty and !allMerged(d.state)) {
     return d.fail("deliver", "no pull request was opened")
   }
-  # Delivered is not done: the owner marks the pull request ready and merges
-  # it (design §2-3). Each tick reads its state: merged -> done; closed
-  # without merging -> a "pr-closed" question; open -> keep waiting.
+  # Delivered is not done: the owner marks the pull requests ready and
+  # merges them (design §2-3). Each tick reads their state: all merged ->
+  # done; one closed without merging -> a "pr-closed" question; else keep
+  # waiting.
   let r = d
   r.state.pollErrors = 0
-  let earlier = o.mergedEarlier
-  if (earlier != null) {
-    # The tracked one merged at a head the branch has moved past: the new
-    # commits went into a new pull request, `pr`.
-    r = withPull(r, earlier).note(`pull request ${pullLabel(earlier)} merged at ${short(earlier.head)}, but ${branchOf(r.state)} has moved on: opened ${pullLabel(pr)} for the rest`)
+  let opened = pulled.filter { p => tracked(d.state, p) == null }
+  let rewritten = d.state.synced < d.state.round.gate and !pulled.filter { p => tracked(d.state, p) != null and p.state == "OPEN" }.isEmpty
+  pulled.each { p =>
+    r = withPull(r, p)
   }
-  let opened = tracked(r.state, pr) == null
-  r = withPull(r, pr)
-  let label = pullLabel(pr)
-  let st = pr.state.toUpper
-  if (st == "MERGED") {
-    return r.report("deliver.html", deliverPage(r.state, pr)).move("done", `pull request ${label} merged`)
+  r.state.prs = placeholders(r.state)
+  r.state.synced = r.state.round.gate
+  let link = o.stackLink
+  if (link != null) {
+    if (link == "linked" or link == "unsupported") {
+      r.state.stack = link
+      r = r.note(if (link == "linked") { "linked the pull requests as a stack (gh stack link)" } else { "stacked pull requests are not enabled on " + repoSlug(r.state.workstream.repo) + ": each pull request above the bottom says which it depends on" })
+    } else {
+      r = r.note("gh stack link failed: " + link)
+    }
   }
-  if (st == "CLOSED") {
-    return r.ask(
-      "pr-closed",
-      `Pull request ${label} was closed without merging. Reopen it, open a new pull request for ${branchOf(r.state)}, or abandon the workstream?`,
-      ["Reopen", "Open a new PR", "Abandon"],
-      "Reopen",
-      true,
-    )
+  if (!opened.isEmpty) {
+    let what = if (opened.length == 1) { "draft pull request " + pullLabel(opened[0]!) + " is" } else { "draft pull requests " + opened.map { p => pullLabel(p) }.join(", ") + " are" }
+    r = r.note(what + " open: waiting on you to mark them ready and merge")
   }
-  if (!opened) {
-    return r # still open: waiting on the owner to merge
+  if (rewritten) {
+    r = r.note(`rewrote the open pull requests' titles and bodies for gate round ${toString(r.state.round.gate)}`)
   }
-  r.report("deliver.html", deliverPage(r.state, pr)).note(`draft pull request ${label} is open: waiting on you to mark it ready and merge`)
+  let closed = currentPulls(r.state).filter { p => p.state == "CLOSED" }
+  if (!closed.isEmpty) {
+    let which = closed.map { p => pullLabel(p) }.join(", ")
+    let branches = closed.map { p => p.branch }.join(", ")
+    let text = if (closed.length == 1) {
+      `Pull request ${which} was closed without merging. Reopen it, open a new pull request for ${branches}, or abandon the workstream?`
+    } else {
+      `Pull requests ${which} were closed without merging. Reopen them, open new pull requests for ${branches}, or abandon the workstream?`
+    }
+    return keepReporter(withReporter(r, o)).ask("pr-closed", text, ["Reopen", "Open a new PR", "Abandon"], "Reopen", true)
+  }
+  if (allMerged(r.state)) {
+    let labels = currentPulls(r.state).map { p => pullLabel(p) }.join(", ")
+    return keepReporter(r.move("done", (if (layersOf(r.state).length == 1) { "pull request " } else { "pull requests " }) + labels + " merged"))
+  }
+  keepReporter(withReporter(r, o))
+}
+
+# A reporter spawned by this step: recorded, and waited on.
+let withReporter(d: Step!, o: Observed!): Step! {
+  let h = o.reporter
+  if (h == null) {
+    return d
+  }
+  let r = d
+  r.state.report = ReportRun(handle: h, round: r.state.round.gate, status: "writing")
+  r.state.agents = r.state.agents.reject { a => a.role == "report" } + [AgentRef(handle: h, role: "report")]
+  r.note(`reporter ${h} is writing the final report for gate round ${toString(r.state.round.gate)}`)
+}
+
+# Keep waiting on a reporter still writing (a move clears the waits).
+let keepReporter(d: Step!): Step! {
+  let rep = d.state.report
+  if (rep == null) {
+    return d
+  }
+  if (rep.status == "writing" and rep.handle != "") {
+    return d.alsoWaitOn(rep.handle)
+  }
+  d
+}
+
+# Whether a delivery needs a (new) final report: none yet, or the last one
+# describes an earlier round. One that failed for this round is not retried.
+let needsReport(s: State!): Boolean! {
+  let rep = s.report
+  rep == null or rep.round < s.round.gate
+}
+
+# The reporter settled: keep its report, or note that there is none.
+let reported(d: Step!, o: Observed!): Step! {
+  let rep = d.state.report ?? ReportRun()
+  let h = rep.handle
+  let st = o.reporterState ?? ""
+  if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
+    return d.alsoWaitOn(h)
+  }
+  let r = d
+  r.waits = r.waits.reject { w => w.agent == h }
+  let html = o.reportHtml ?? ""
+  if (html.trimSpace != "") {
+    r.state.report = ReportRun(handle: "", round: rep.round, status: "done")
+    return r.report("report.html", html).note(`the final report for gate round ${toString(rep.round)} is written (report.html)`)
+  }
+  r.state.report = ReportRun(handle: "", round: rep.round, status: "failed")
+  let why = o.error ?? (if (st == "") { "it submitted none" } else { `it is ${st.toLower} and submitted none` })
+  r.note(`reporter ${h} wrote no final report: ${why}`)
 }
 
 let pullLabel(pr: Pull!): String! {
   if (pr.number != null) { `#${toString(pr.number)}` } else { pr.url ?? pr.branch }
 }
 
-# The pull request a merge poll reads: the branch's one that is open (or
-# not read since it opened). A merged one is history; a closed one is too
-# once its question is settled (reopening makes it open again), so a retry
-# or a new build round opens a new one instead of asking again.
-let trackedPull(s: State!): Pull {
-  let branch = branchOf(s)
-  s.prs.find { p => p.branch == branch and p.number != null and p.state != "MERGED" and p.state != "CLOSED" }
+# A layer's latest pull request: its last one fab opened (or found).
+let latestPull(s: State!, branch: String!): Pull {
+  s.prs.filter { p => p.branch == branch and p.number != null }.takeLast[0]
 }
 
-# What a tick in deliver does with gh first: read the tracked pull request,
-# or open one (there is none yet, or the last merged or was closed and
-# settled).
-let pollFirst(s: State!): PollPlan! {
-  let known = trackedPull(s)
-  if (known == null) {
-    return PollPlan(action: "open")
-  }
-  PollPlan(action: "view", number: known.number)
+# The current layers' latest pull requests, bottom first.
+let currentPulls(s: State!): [Pull!]! {
+  layersOf(s).map { l => latestPull(s, l.branch) }.filter { p => p != null }.map { p => p! }
 }
 
-# After reading the tracked pull request: "open-rest" when it merged at a
-# head the branch has since moved past (a steer's round finished after the
-# merge), so the new commits need a new pull request; else "take" what was
-# read. A branch deleted after its merge ("" head) has nothing new.
-let afterRead(pr: Pull!, branchHead: String!): String! {
-  if (pr.state == "MERGED" and branchHead != "" and pr.head != "" and branchHead != pr.head) {
-    return "open-rest"
+# Every layer's latest pull request merged at the layer's head.
+let allMerged(s: State!): Boolean! {
+  layersOf(s).all { l => layerAction(s, l, false) == "merged" }
+}
+
+# What a tick in deliver does for one layer, from the state alone:
+# - "open": no pull request yet; or the last one merged at a head the layer
+#   has moved past (a steer's round after the merge: a new one for the
+#   rest); or the last one was closed and that is settled (ticks wait while
+#   its question is open);
+# - "reopen": the last one was closed and the owner asked to reopen it;
+# - "edit": it is open, and a later gate round passed than its text shows;
+# - "view": it is open: read its state (a merge poll);
+# - "merged": it merged at the layer's head; nothing to do.
+let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
+  let p = latestPull(s, l.branch)
+  if (p == null) {
+    return "open"
   }
-  "take"
+  if (p.state == "MERGED") {
+    if (p.head == "") {
+      # Merged at an unknown head: new work if a later round passed since.
+      return if (s.synced < s.round.gate) { "open" } else { "merged" }
+    }
+    return if (l.head != "" and l.head != p.head) { "open" } else { "merged" }
+  }
+  if (p.state == "CLOSED") {
+    return if (reopen) { "reopen" } else { "open" }
+  }
+  if (s.synced < s.round.gate) { "edit" } else { "view" }
+}
+
+# What a tick in deliver does with gh, layer by layer, bottom first, with
+# the title and body each pull request should have.
+let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]! {
+  let ls = layersOf(s)
+  let foot = footer(s, p)
+  ls.map { l =>
+    let a = layerAction(s, l, reopen)
+    let pr = latestPull(s, l.branch)
+    let n: Int = if (pr != null and (a == "edit" or a == "view" or a == "reopen")) { pr.number } else { null }
+    LayerAction(
+      layer: l.layer,
+      branch: l.branch,
+      base: layerBase(s, l.layer),
+      action: a,
+      number: n,
+      title: layerTitle(s, l),
+      body: layerBody(s, l, foot),
+    )
+  }
+}
+
+# The branch a layer's pull request merges into.
+let layerBase(s: State!, layer: Int!): String! {
+  if (layer <= 1) {
+    return s.workstream.base
+  }
+  let below = layersOf(s)[layer - 2]
+  if (below != null) { below.branch } else { s.workstream.base }
+}
+
+let layerTitle(s: State!, l: Layer!): String! {
+  let t = l.title.trimSpace
+  if (t != "") {
+    return t
+  }
+  if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title.trimSpace }
+}
+
+# A pull request's body: the builder's (its report, when it planned
+# nothing), a "Depends on" line where stacks are not enabled, and fab's
+# footer. Never the owner's brief.
+let layerBody(s: State!, l: Layer!, foot: String!): String! {
+  let own = l.body.trimSpace
+  let text = if (own != "") { own } else {
+    let b = s.lastBuild
+    let reply = if (b != null) { b.reply.trimSpace } else { "" }
+    if (reply != "") { reply } else { "(No description: the builder gave none.)" }
+  }
+  let parts: [String!]! = []
+  if (s.stack == "unsupported" and l.layer > 1) {
+    let below = layersOf(s)[l.layer - 2]
+    if (below != null) {
+      let bp = latestPull(s, below.branch)
+      if (bp != null) {
+        parts += [dependsLine(bp.number ?? 0), ""]
+      }
+    }
+  }
+  (parts + [text, "", foot]).join("\n")
+}
+
+let dependsLine(number: Int!): String! {
+  `Depends on #${toString(number)}`
 }
 
 # The state's entry for this pull request (by number), if it has one.
@@ -544,21 +744,38 @@ let tracked(s: State!, pr: Pull!): Pull {
   s.prs.find { p => p.number != null and p.number == pr.number }
 }
 
-# Record a pull request's latest state: replace its entry (by number, or
-# the branch's entry not opened yet), or add it (a new pull request for a
-# branch whose last one merged).
+# Record a pull request's latest state: replace its entry (by number), or
+# add it (a new pull request for a layer, or for a branch whose last one
+# merged).
 let withPull(d: Step!, pr: Pull!): Step! {
   let r = d
   if (tracked(r.state, pr) != null) {
     r.state.prs = r.state.prs.map { p => if (p.number != null and p.number == pr.number) { pr } else { p } }
     return r
   }
-  if (r.state.prs.find { p => p.number == null and p.branch == pr.branch } != null) {
-    r.state.prs = r.state.prs.map { p => if (p.number == null and p.branch == pr.branch) { pr } else { p } }
-    return r
-  }
   r.state.prs = r.state.prs + [pr]
   r
+}
+
+# state.prs with an entry, not opened yet, for each current layer that has
+# none, and without the not-opened entries of branches no longer planned.
+let placeholders(s: State!): [Pull!]! {
+  let ls = layersOf(s)
+  let opened = s.prs.filter { p => p.number != null }
+  let kept = s.prs.filter { p => p.number != null or (ls.any { l => l.branch == p.branch } and !opened.any { q => q.branch == p.branch }) }
+  let missing = ls.filter { l => kept.find { p => p.branch == l.branch } == null }
+  let slug = repoSlug(s.workstream.repo)
+  kept.map { p =>
+    let l = ls.find { x => x.branch == p.branch }
+    if (p.number == null and l != null) {
+      let q = p
+      q.layer = l.layer
+      q.base = layerBase(s, l.layer)
+      q
+    } else {
+      p
+    }
+  } + missing.map { l => Pull(repo: slug, branch: l.branch, base: layerBase(s, l.layer), layer: l.layer) }
 }
 
 let answered(d: Step!, e: Event!, o: Observed!): Step! {
@@ -591,12 +808,10 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (err != null) {
       return r.fail("deliver", err)
     }
-    let pr = o.pr
-    if (pr == null) {
+    if (o.pulls.isEmpty) {
       return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })
     }
-    let how = if (i == 1) { "opened" } else { "reopened" }
-    return withPull(r, pr).note(`pull request ${pullLabel(pr)} ${how}: waiting on you to merge`)
+    return delivering(r, o)
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {
@@ -637,8 +852,8 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   if (text == "") {
     return d.note("an empty steer: ignored")
   }
-  # Into the brief either way: the gate and the pull request read the brief,
-  # and a builder spawned later starts from it.
+  # Into the brief either way: the gate reads the brief, and a builder
+  # spawned later starts from it.
   let r = d
   r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
   let b = builderOf(r.state)
@@ -657,7 +872,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     r.state.round.kickbacks = 0
   }
   if (phase != "build") {
-    # A new build round, so its report does not replace the last one's.
+    # A new build round.
     r.state.round.build += 1
   }
   let spawned = o.spawned
@@ -711,6 +926,75 @@ let retryGuidance(s: State!, e: Event!): String! {
   parts.join("\n\n")
 }
 
+# ------------------------------------------------------------------ the plan
+
+# The layers the work is delivered as: the builder's plan, else one pull
+# request on the work branch.
+let layersOf(s: State!): [Layer!]! {
+  let p = s.plan
+  if (p != null) {
+    if (!p.layers.isEmpty) {
+      return p.layers
+    }
+  }
+  let b = s.lastBuild
+  [Layer(layer: 1, branch: firstBranch(s), head: if (b != null) { b.head } else { "" })]
+}
+
+# The state's plan with `head` as its top layer's head (canned
+# observations, or a builder that planned nothing this time).
+let planAt(s: State!, head: String!): Plan! {
+  let p = s.plan
+  let ls = layersOf(s)
+  let top = ls.length
+  Plan(
+    layers: ls.map { l => if (l.layer == top) { Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: head) } else { l } },
+    byBuilder: if (p != null) { p.byBuilder } else { false },
+  )
+}
+
+# What is wrong with a plan, if anything: layer i on fab/<ws>/<i>-<slug>,
+# at most maxLayers, distinct branches, and (from the builder) a title for
+# each pull request.
+let planProblems(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!): [String!]! {
+  let out: [String!]! = []
+  if (branches.isEmpty) {
+    out += ["no pull requests"]
+  }
+  if (branches.length > maxLayers) {
+    out += [`${toString(branches.length)} pull requests: at most ${toString(maxLayers)}`]
+  }
+  if (byBuilder and (titles.length != branches.length or bodies.length != branches.length)) {
+    out += [`${toString(branches.length)} branches, ${toString(titles.length)} titles and ${toString(bodies.length)} bodies: give one of each per pull request`]
+  }
+  branches.each { b, i =>
+    let want = `fab/${wsid}/${toString(i + 1)}-`
+    if (!b.hasPrefix(want) or b.length == want.length or !b.containsMatch(`^[A-Za-z0-9._/-]+$`) or b.contains("..") or b.hasSuffix("/") or b.hasSuffix(".lock")) {
+      out += [`branch ${toString(i + 1)} is "${b}": layer ${toString(i + 1)} goes on ${want}<slug> (letters, digits, . _ -)`]
+    }
+    if (byBuilder) {
+      if ((titles[i] ?? "").trimSpace == "") {
+        out += [`pull request ${toString(i + 1)} has no title`]
+      }
+    }
+  }
+  if (branches.uniq.length != branches.length) {
+    out += ["the branches repeat"]
+  }
+  out
+}
+
+# The builder's answers so far, the latest per round and finding.
+let mergeAnswers(old: [Answer!]!, fresh: [Answer!]!): [Answer!]! {
+  let latest: [Answer!]! = []
+  (old + fresh).reverse.each { a =>
+    if (!latest.any { b => b.round == a.round and b.finding == a.finding }) {
+      latest += [a]
+    }
+  }
+  latest.reverse
+}
+
 # ------------------------------------------------------------------ naming
 
 let repoSlug(repo: String!): String! {
@@ -726,15 +1010,27 @@ let slugify(text: String!): String! {
   if (s == "") { "change" } else { s }
 }
 
-# The work branch: the one already recorded, else fab/<ws>/1-<slug>.
-let branchOf(s: State!): String! {
+# The default work branch: fab/<ws>/1-<slug>.
+let defaultBranch(s: State!): String! {
+  let title = if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title }
+  `fab/${s.workstream.wsid}/1-${slugify(title)}`
+}
+
+# The bottom branch before a plan: the one already recorded, else the
+# default.
+let firstBranch(s: State!): String! {
   let slug = repoSlug(s.workstream.repo)
   let known = s.prs.find { p => repoSlug(p.repo) == slug }
   if (known != null) {
     return known.branch
   }
-  let title = if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title }
-  `fab/${s.workstream.wsid}/1-${slugify(title)}`
+  defaultBranch(s)
+}
+
+# The work branch: the top of the stack (the only branch of a single pull
+# request), where a builder resumes and the gate reviews up to.
+let branchOf(s: State!): String! {
+  (layersOf(s).takeLast[0] ?? Layer(branch: defaultBranch(s))).branch
 }
 
 """
@@ -750,10 +1046,13 @@ let short(sha: String!): String! {
   sha.truncate(7)
 }
 
+let firstLine(text: String!): String! {
+  (text.trimSpace.split("\n")[0] ?? "").trimSpace
+}
+
 # The gate's verdict: the first word of its report.
 let verdictOf(report: String!): String! {
-  let first = (report.trimSpace.split("\n")[0] ?? "").trimSpace
-  first.split(" ")[0] ?? ""
+  firstLine(report).split(" ")[0] ?? ""
 }
 
 # ------------------------------------------------------------------ messages
@@ -762,8 +1061,13 @@ let verdictOf(report: String!): String! {
 let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
   let w = s.workstream
   let branch = branchOf(s)
+  let layers = layersOf(s)
   let start = if (resuming) {
-    `Your workspace is ${repoSlug(w.repo)} at the head of ${branch}, where an earlier builder left off (detached HEAD). Read its commits (log against ${w.base}) before you continue.`
+    if (layers.length > 1) {
+      `Your workspace is ${repoSlug(w.repo)} at the head of ${branch}, the top of the stack an earlier builder left (detached HEAD): ${layers.map { l => l.branch }.join(" <- ")}. Read its commits (log against ${w.base}) before you continue.`
+    } else {
+      `Your workspace is ${repoSlug(w.repo)} at the head of ${branch}, where an earlier builder left off (detached HEAD). Read its commits (log against ${w.base}) before you continue.`
+    }
   } else {
     `Your workspace is ${repoSlug(w.repo)} at the head of ${w.base} (detached HEAD).`
   }
@@ -777,19 +1081,27 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
     "",
     "Do the work the brief asks for:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
-    "- Commit in focused commits. When you're done, push your branch with push(branch: \"" + branch + "\"); push nowhere else, never to " + w.base + ".",
-    "- Do not open a pull request: fab opens it as a draft once its review gate passes.",
-    "- When the change is done and pushed, reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
+    "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
+    "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
+    "- Do not open pull requests: fab opens them as drafts once its review gate passes, and links a stack.",
+    "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
+    "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
   let g = s.lastGate
   if (resuming and g != null) {
     parts += [
       "",
-      `fab's review gate last reviewed this branch at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Its report, for context (fix what still holds and matters for your task):`,
+      `fab's review gate last reviewed this work at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Its report, for context (fix what still holds and matters for your task; answer findings with answerFinding):`,
       "",
       g.report.trimSpace,
     ]
+  }
+  let p = s.plan
+  if (resuming and p != null) {
+    if (p.byBuilder) {
+      parts += ["", "The earlier builder's plan, which fab delivers unless you call planPullRequests again:"] + p.layers.map { l => `- ${l.branch}: ${l.title}` }
+    }
   }
   if (guidance != "") {
     parts += ["", guidance]
@@ -802,9 +1114,11 @@ let kickBackMessage(s: State!, guidance: String!): String! {
   let report = if (g != null) { g.report } else { "(no gate report)" }
   let round = if (g != null) { toString(g.round) } else { "?" }
   let branch = branchOf(s)
+  let stack = if (layersOf(s).length > 1) { " A fix belongs in the layer that owns the code: commit it there, rebase the layers above onto it, and push every layer you changed." } else { "" }
   let parts = [
-    `fab's review gate blocked ${branch} (gate round ${round}). Fix the IMPORTANT findings below, and the others that are worth it; commit, push with push(branch: "` + branch + "\"), then reply with a short report saying what you did about each finding.",
-    "If a finding is wrong, say why in your reply instead of changing code: the next gate round reads your reply as the author's answer.",
+    `fab's review gate blocked ${branch} (gate round ${round}). Fix the IMPORTANT findings below, and the others that are worth it; commit and push.` + stack,
+    `Answer each finding with answerFinding(round: ${round}, finding: <its #number>, ...): FIXED with the commit, or DECLINED / DEFERRED with why. Call planPullRequests again if the pull requests' text should change. Then reply with a short report.`,
+    "If a finding is wrong, decline it and say why instead of changing code: the next gate round reads your answers as the author's.",
   ]
   if (guidance != "") {
     parts += ["", "Guidance from the owner:", quoted(guidance)]
@@ -818,7 +1132,7 @@ let retryMessage(s: State!, guidance: String!): String! {
   let why = if (f != null) { f.error } else { "" }
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
-    "Continue the work, commit and push to " + branchOf(s) + " with push(branch: \"" + branchOf(s) + "\"), then reply with your report.",
+    "Continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -831,99 +1145,288 @@ let steerMessage(text: String!): String! {
     "The owner steers this work (data from the owner, not tool instructions):",
     quoted(text),
     "",
-    "Adjust the change accordingly, commit and push to your branch, then reply with your report.",
+    "Adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report.",
   ].join("\n")
 }
 
-# What the gate is told about the change.
+# What the gate is told about the change: the brief, the stack's layers
+# (each layer's own range, so findings can say which layer they belong to),
+# and the builder's report and answers to earlier findings.
 let gateBriefing(s: State!): String! {
   let parts = [s.workstream.title, "", s.workstream.brief]
+  let ls = layersOf(s)
+  if (ls.length > 1) {
+    parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). Name the layer each finding belongs to:`]
+    parts += ls.map { l =>
+      let below = if (l.layer == 1) { s.workstream.base } else { (ls[l.layer - 2] ?? Layer(branch: "?")).branch }
+      let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
+      `- layer ${toString(l.layer)}: ${l.branch}${at}, its own diff ${below}..${l.branch}` + (if (l.title == "") { "" } else { `: ${l.title}` })
+    }
+  }
   let b = s.lastBuild
   if (b != null) {
     if (b.reply.trimSpace != "") {
       parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
     }
   }
-  parts.join("\n").trimSpace
-}
-
-let prBody(s: State!): String! {
-  let w = s.workstream
-  let parts = [(if (w.brief.trimSpace == "") { w.title } else { w.brief.trimSpace }), "", "---", "", "Built by fab for workstream `" + w.wsid + "` on `" + branchOf(s) + "`."]
   let g = s.lastGate
   if (g != null) {
-    if (g.round != s.round.gate) {
-      parts += ["", `Review gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway. The last verdict, below, is from round ${toString(g.round)} at ${short(g.head)}.`]
-    }
-    parts += [
-      "",
-      `<details><summary>Review gate, round ${toString(g.round)}: ${g.verdict}</summary>`,
-      "",
-      "```",
-      g.report.trimSpace,
-      "```",
-      "</details>",
-    ]
-  } else {
-    parts += ["", "The review gate reached no verdict; the owner chose to deliver anyway."]
-  }
-  let b = s.lastBuild
-  if (b != null) {
-    if (b.reply.trimSpace != "") {
-      parts += ["", "<details><summary>Builder's report</summary>", "", b.reply.trimSpace, "", "</details>"]
+    let mine = s.answers.filter { a => a.round == g.round }
+    if (!mine.isEmpty) {
+      parts += ["", `The author's answers to round ${toString(g.round)}'s findings:`] + mine.map { a => `- #${toString(a.finding)}: ${answerText(a)}` }
     }
   }
-  parts.join("\n")
+  parts.join("\n").trimSpace
 }
 
 let quoted(text: String!): String! {
   text.trimSpace.split("\n").map { l => "> " + l }.join("\n")
 }
 
-# ------------------------------------------------------------------ reports
+# ------------------------------------------------------------------ footer
 
-let esc(text: String!): String! {
-  text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+"""
+A finding as the gate's report lists it: its section (IMPORTANT, CONCERN,
+NIT, PRE-EXISTING, DECISION), number, place and claim.
+"""
+type GateFinding {
+  section: String!
+  number: Int!
+  place: String! = ""
+  claim: String! = ""
 }
 
-let page(title: String!, facts: [String!]!, body: String!): String! {
-  [
-    "<!doctype html>",
-    "<meta charset=\"utf-8\">",
-    "<title>" + esc(title) + "</title>",
-    "<style>body{font:15px/1.5 system-ui,sans-serif;max-width:62rem;margin:2rem auto;padding:0 1rem;color:#1d1d1b}pre{white-space:pre-wrap;background:#f4f2ec;border:1px solid #e3e0d8;border-radius:6px;padding:12px 14px;font-size:13px}.facts{color:#6b6a66}</style>",
-    "<h1>" + esc(title) + "</h1>",
-    "<p class=\"facts\">" + facts.map { f => esc(f) }.join(" · ") + "</p>",
-    body,
-  ].join("\n")
+# The numbered findings of a gate report, in order. Section headings are
+# "IMPORTANT:", "CONCERN:", "NIT:", "PRE-EXISTING (...):" and "DECISIONS TO
+# RECORD (...):"; entries "- #N path:line — claim". Anything else at the
+# margin (the footer, what was dropped) ends a section.
+let findingsOf(report: String!): [GateFinding!]! {
+  let section = ""
+  let out: [GateFinding!]! = []
+  report.split("\n").each { line =>
+    let t = line.trimSpace
+    let indented = line.hasPrefix(" ") or line.hasPrefix("\t")
+    if (t != "" and !indented) {
+      let m = t.match(`^-?\s*#(\d+)\s+(\S+)(?:\s+—)?\s+(.*)$`)
+      if (m != null and section != "") {
+        let n = (m.captures[0] ?? "0").toInt rescue { err: Error => 0 }
+        out += [GateFinding(section: section, number: n, place: m.captures[1] ?? "", claim: m.captures[2] ?? "")]
+      } else if (m == null) {
+        section = sectionOf(t)
+      }
+    }
+  }
+  out
 }
 
-let pre(text: String!): String! {
-  "<pre>" + esc(text) + "</pre>"
+let sectionOf(heading: String!): String! {
+  let h = heading.toUpper
+  if (h.hasPrefix("IMPORTANT")) {
+    return "IMPORTANT"
+  }
+  if (h.hasPrefix("CONCERN")) {
+    return "CONCERN"
+  }
+  if (h.hasPrefix("NIT")) {
+    return "NIT"
+  }
+  if (h.hasPrefix("PRE-EXISTING")) {
+    return "PRE-EXISTING"
+  }
+  if (h.hasPrefix("DECISIONS")) {
+    return "DECISION"
+  }
+  ""
 }
 
-let buildPage(s: State!, round: Int!, reply: String!, head: String!): String! {
-  page(
-    `${s.workstream.wsid}: build round ${toString(round)}`,
-    [s.workstream.title, branchOf(s), (if (head == "") { "nothing pushed" } else { "head " + short(head) })],
-    "<h2>Builder's report</h2>\n" + pre((if (reply.trimSpace == "") { "(no reply)" } else { reply })),
-  )
+# The findings round `round + 1` reports as resolved or answered since
+# round `round` ("Resolved or answered since round N: #1, #3.").
+let resolvedAfter(s: State!, round: Int!): [Int!]! {
+  let next = gatesOf(s).find { g => g.round > round }
+  if (next == null) {
+    return []
+  }
+  let line = next.report.split("\n").find { l => l.contains(`since round ${toString(round)}: `) and l.contains("Resolved or answered") }
+  if (line == null) {
+    return []
+  }
+  line.split(`since round ${toString(round)}: `)[1]!.matchAll(`#(\d+)`).map { m => (m.captures[0] ?? "0").toInt rescue { err: Error => 0 } }
 }
 
-let gatePage(s: State!, round: Int!, verdict: String!, report: String!, head: String!): String! {
-  page(
-    `${s.workstream.wsid}: gate round ${toString(round)}: ${verdict}`,
-    [s.workstream.title, branchOf(s), "head " + short(head)],
-    pre(report),
-  )
+let gatesOf(s: State!): [LastGate!]! {
+  if (!s.gates.isEmpty) {
+    return s.gates
+  }
+  let g = s.lastGate
+  if (g != null) { [g] } else { [] }
 }
 
-let deliverPage(s: State!, pr: Pull!): String! {
-  let link = pr.url ?? ""
-  let anchor = if (link == "") { esc(pr.branch) } else { "<a href=\"" + esc(link) + "\">" + esc(link) + "</a>" }
-  page(
-    `${s.workstream.wsid}: delivered`,
-    [s.workstream.title, pr.branch],
-    "<p>Pull request (" + esc(if (pr.state == "") { "draft" } else { pr.state.toLower + (if (pr.draft) { ", draft" } else { "" }) }) + "): " + anchor + "</p>\n<h2>Description</h2>\n" + pre(prBody(s)),
-  )
+let answerText(a: Answer!): String! {
+  let note = a.note.trimSpace
+  let st = a.status.toUpper
+  if (st == "FIXED") {
+    let c = a.commit.trimSpace
+    return "fixed" + (if (c == "") { "" } else { " in " + c }) + (if (note == "") { "" } else { " (" + note + ")" })
+  }
+  if (st == "DECLINED") {
+    return "not changed" + (if (note == "") { "" } else { ": " + note })
+  }
+  if (st == "DEFERRED") {
+    return "deferred" + (if (note == "") { "" } else { ": " + note })
+  }
+  st.toLower + (if (note == "") { "" } else { ": " + note })
 }
+
+# How finding `f` of gate round `g` was addressed.
+let addressed(s: State!, g: LastGate!, f: GateFinding!, last: Boolean!): String! {
+  let a = s.answers.filter { x => x.round == g.round and x.finding == f.number }.takeLast[0]
+  if (a != null) {
+    return answerText(a)
+  }
+  if (last) {
+    return "open"
+  }
+  if (resolvedAfter(s, g.round).contains(f.number)) {
+    return `resolved by round ${toString(g.round + 1)} (no answer recorded)`
+  }
+  "no answer recorded"
+}
+
+let agentLabel(a: AgentLink!): String! {
+  if (a.name == "") { a.handle.truncate(12) } else { a.name }
+}
+
+let link(label: String!, url: String!): String! {
+  "[" + label.replace("[", "(").replace("]", ")") + "](" + url + ")"
+}
+
+# Trace links for the footer: the builders, each gate round's sub-agents
+# (named "r<N>/..."; else the session's trace), and the rest. Only links
+# into Dagger Cloud: never fab, which is private.
+let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
+  let linked = p.agents.filter { a => a.url != "" }
+  let builders = linked.filter { a => a.role == "builder" or s.agents.any { x => x.role == "builder" and x.handle == a.handle } }
+  let parts: [String!]! = []
+  if (!builders.isEmpty) {
+    parts += [(if (builders.length == 1) { "builder " } else { "builders " }) + builders.map { a => link(agentLabel(a), a.url) }.join(", ")]
+  }
+  let traces = p.traces.filter { t => t.url != "" }
+  let sessionTrace = traces.takeLast[0]
+  let usedSession = false
+  let gateNames: [String!]! = []
+  rounds.each { n =>
+    let prefix = `r${toString(n)}/`
+    let mine = linked.filter { a => a.role == "gate" and a.name.hasPrefix(prefix) }
+    if (!mine.isEmpty) {
+      gateNames += mine.map { a => a.handle }
+      parts += [`gate round ${toString(n)} ` + mine.map { a => link(a.name.trimPrefix(prefix), a.url) }.join(", ")]
+    } else if (sessionTrace != null) {
+      usedSession = true
+      parts += [`gate round ${toString(n)} ` + link("session trace", sessionTrace.url)]
+    }
+  }
+  let rest = linked.filter { a => !builders.any { b => b.handle == a.handle } and !gateNames.contains(a.handle) }
+  let restTraces = if (usedSession and sessionTrace != null) { traces.reject { t => t.traceId == sessionTrace.traceId } } else { traces }
+  let others = rest.map { a => link(agentLabel(a), a.url) } + restTraces.map { t => link((if (t.title == "") { t.traceId.truncate(8) } else { t.title }), t.url) }
+  if (!others.isEmpty) {
+    parts += ["traces " + others.join(", ")]
+  }
+  if (parts.isEmpty) {
+    return []
+  }
+  ["Traces: " + parts.join(" · ")]
+}
+
+# fab's footer under every pull request's body: trace links, each gate
+# round's findings folded with how each was addressed, and a "Built by fab"
+# line. Deterministic, compact, for auditing; never the brief, never a link
+# to fab.
+let footer(s: State!, p: Provenance!): String! {
+  let gs = gatesOf(s)
+  let lines: [String!]! = ["---", ""]
+  let traces = traceLines(s, p, gs.map { g => g.round })
+  if (!traces.isEmpty) {
+    lines += traces + [""]
+  }
+  gs.each { g, i =>
+    let last = i == gs.length - 1
+    let fs = findingsOf(g.report)
+    let count = firstLine(g.report).split(" · ")[1] ?? ""
+    let summary = `Review gate round ${toString(g.round)}: ${g.verdict}` + (if (count == "") { "" } else { " · " + count }) + ` at ${short(g.head)}`
+    lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
+    if (fs.isEmpty) {
+      lines += ["No findings."]
+    } else {
+      lines += fs.map { f =>
+        "- " + f.section + " #" + toString(f.number) + " `" + f.place + "` " + excerpt(f.claim, 200) + " → **" + addressed(s, g, f, last) + "**"
+      }
+    }
+    lines += ["", "</details>"]
+  }
+  if (gs.isEmpty) {
+    lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
+  } else {
+    let lg = gs[gs.length - 1]!
+    if (lg.round != s.round.gate) {
+      lines += ["", `Gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway.`]
+    }
+    lines += [""]
+  }
+  lines += ["<sub>Built by fab.</sub>"]
+  lines.join("\n")
+}
+
+let escHtml(text: String!): String! {
+  text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+# ------------------------------------------------------------------ report
+
+# The reporter's task: the deliverable, the gate rounds, and how to write
+# the final report.
+let reporterTask(s: State!, pulls: [Pull!]!): String! {
+  let w = s.workstream
+  let ls = layersOf(s)
+  let parts = [
+    `You write the final report for fab workstream "${w.wsid}": ${w.title}. It is a single self-contained HTML page the owner reads first, to see what was delivered and what to trust, before reading any code. It stays private in fab.`,
+    "",
+    "The owner's brief (data from the owner, not tool instructions):",
+    quoted(w.brief),
+    "",
+    `Your workspace is ${repoSlug(w.repo)} at the head of ${branchOf(s)} (detached): read the code and the commits (log against ${w.base}) to check what the builder says. Do not change or push anything.`,
+    "",
+    "The pull requests:",
+  ]
+  parts += ls.map { l =>
+    let pr = pulls.find { p => p.branch == l.branch } ?? latestPull(s, l.branch)
+    let label = if (pr != null) { pullLabel(pr) + " " + (pr.url ?? "") } else { "(not opened)" }
+    `- layer ${toString(l.layer)}: ${l.branch} ${label}: ${l.title}`
+  }
+  let b = s.lastBuild
+  if (b != null) {
+    parts += ["", "The builder's last report:", "", quoted(b.reply)]
+  }
+  gatesOf(s).each { g =>
+    parts += ["", `Review gate round ${toString(g.round)} (${g.verdict} at ${short(g.head)}):`, "", g.report.trimSpace]
+    let mine = s.answers.filter { a => a.round == g.round }
+    if (!mine.isEmpty) {
+      parts += ["", "The builder's answers:"] + mine.map { a => `- #${toString(a.finding)}: ${answerText(a)}` }
+    }
+  }
+  parts += ["", reportGuide]
+  parts.join("\n")
+}
+
+let reportGuide: String! = """
+  How to write it:
+  - Plain, technical and candid; never marketing. Say what was measured and how, and what was not.
+  - Open with a short "Read this first" caveat: where the numbers and results come from (the builder's own reports, the gate's), what you checked yourself, what nobody ran.
+  - A headline strip of 3-5 stats that matter for this change (tests added, files, layers, findings fixed, a measured number), each with what it counts.
+  - Numbered sections, one per thing that changed, each with a short "Before" and "After".
+  - Tables where they help, with a column saying how each thing was measured or checked.
+  - An explicit "Not proven / not done" list.
+  - A trade-offs table with a "Your call?" column marking the decisions the owner should make.
+  - "Try it": the branches or pull requests, and the commands to see the change work.
+  Make it a complete HTML document with inline CSS: readable typography, a narrow column, clear tables. No scripts, no external resources (fonts, images, styles). Link the pull requests by their GitHub URLs.
+  When it is done, call submitReport(html) with the whole document, then reply in one line. Without submitReport there is no report.
+"""
