@@ -144,8 +144,9 @@ func TestLoopEndToEnd(t *testing.T) {
 		t.Errorf("answered event = %v", answered)
 	}
 
+	// One report: the final one, when the pull request opened.
 	reports, _ := r.Store.Reports(ctx, w.ID)
-	if len(reports) != 4 { // brief, build-r1, gate-r1, deliver
+	if len(reports) != 1 || reports[0].Name != "report.html" {
 		t.Fatalf("reports = %+v", reports)
 	}
 	for _, rep := range reports {
@@ -156,6 +157,49 @@ func TestLoopEndToEnd(t *testing.T) {
 	if pending, _ := r.Store.PendingEvents(ctx, w.ID); len(pending) != 0 {
 		t.Errorf("pending events left: %+v", pending)
 	}
+}
+
+// The demo as `fab serve --demo` runs it, with a brief asking for a stack:
+// two pull requests, the upper based on the lower's branch, linked; a
+// reporter agent waited on, whose settle keeps report.html; done when both
+// merged.
+func TestDemoStackAndReport(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{Reporter: true})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "Split it", Brief: "Deliver it as a stack of PRs.", Repo: "vito/fab", Base: "main"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	var st struct {
+		PRs []struct {
+			Branch, Base, State string
+			Layer               int
+			Number              *int
+		} `json:"prs"`
+		Stack string `json:"stack"`
+	}
+	eventually(t, "the final report", func() bool {
+		reports, _ := r.Store.Reports(ctx, w.ID)
+		return len(reports) == 1 && reports[0].Name == "report.html"
+	})
+	_, raw, _ := r.Store.Workstream(ctx, w.ID)
+	json.Unmarshal(raw, &st)
+	if len(st.PRs) != 2 || st.PRs[0].Base != "main" || st.PRs[1].Base != st.PRs[0].Branch || st.PRs[1].Layer != 2 ||
+		st.PRs[0].Number == nil || st.PRs[1].Number == nil || st.Stack != "linked" {
+		t.Fatalf("state %s", raw)
+	}
+	agents, _ := r.Store.Agents(ctx, w.ID)
+	if a := agents[len(agents)-1]; a.Role != "report" {
+		t.Errorf("last agent %+v, want the reporter", a)
+	}
+	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
+	if err != nil || !strings.Contains(string(html), "Read this first") || !strings.Contains(string(html), "Your call?") {
+		t.Errorf("report.html: %v %.200s", err, html)
+	}
+	r.Tick(ctx, w.ID)
+	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
 }
 
 // The live run's shape, through the demo factory: delivery fails (no token),
@@ -194,7 +238,7 @@ func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 	for _, rep := range reports {
 		names = append(names, rep.Name)
 	}
-	if got := strings.Join(names, " "); got != "01-brief.html build-r1.html gate-r1.html build-r2.html gate-r2.html" {
+	if got := strings.Join(names, " "); got != "" { // nothing delivered, so no final report
 		t.Errorf("reports: %s", got)
 	}
 	agents, _ := r.Store.Agents(ctx, w.ID)

@@ -208,7 +208,7 @@ func serve(ctx context.Context, args []string) error {
 	}
 	var holder *fab.Holder
 	if *demo {
-		r.Factory = fab.DemoFactory{NoToken: *demoNoToken, MergeAfter: *demoMergeAfter}
+		r.Factory = fab.DemoFactory{NoToken: *demoNoToken, MergeAfter: *demoMergeAfter, Reporter: true}
 		r.Agents = &fab.DemoAgents{Settle: *demoSettle}
 		// No engine sessions, but released like real ones: the agents of a
 		// done workstream show RELEASED, with their transcripts kept.

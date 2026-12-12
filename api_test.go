@@ -85,17 +85,10 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "gate" && len(d.Questions) == 1
 	})
-	if len(d.Agents) != 2 || len(d.Reports) != 3 || len(d.Log) == 0 {
+	// No per-stage reports: the final one comes with delivery.
+	if len(d.Agents) != 2 || len(d.Reports) != 0 || len(d.Log) == 0 {
 		t.Fatalf("detail %+v", d)
 	}
-	if !strings.HasPrefix(d.Reports[0].URL, "/r/agent-dir/") {
-		t.Errorf("report url %q", d.Reports[0].URL)
-	}
-	resp, err := http.Get(srv.URL + d.Reports[0].URL)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("GET report: %v %v", err, resp.Status)
-	}
-	resp.Body.Close()
 	call(t, srv, "GET", "/r/agent-dir/..%2Ffab.db", nil, 404, nil)
 
 	var list struct{ Workstreams []WorkstreamSummary }
@@ -124,6 +117,18 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "deliver" && strings.Contains(string(d.State), `"state":"OPEN"`)
 	})
+	// The final report, served from /r/ as a page that may not run scripts.
+	if len(d.Reports) != 1 || d.Reports[0].URL != "/r/agent-dir/report.html" {
+		t.Fatalf("reports %+v", d.Reports)
+	}
+	resp, err := http.Get(srv.URL + d.Reports[0].URL)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET report: %v %v", err, resp.Status)
+	}
+	resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") {
+		t.Errorf("report CSP %q", csp)
+	}
 	call(t, srv, "POST", "/v1/workstreams/"+id+"/tick", nil, 202, nil)
 	eventually(t, "done", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
