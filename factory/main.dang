@@ -48,7 +48,14 @@ type Factory {
     passed. A module calling the factory passes its own explicitly.
     """
     ws: Workspace = null,
+    """
+    fab's API, tunneled in by the runner (Host.service for its port).
+    Builders get the notes tools (note, brief) pointed at it, labeled with
+    the workstream and branch; without it they get none.
+    """
+    fab: Service = null,
   ) {
+    self.fabSvc = fab
     self.token = githubToken
     # A Workspace cannot be stored on an object; its directories can.
     let w = ws
@@ -61,6 +68,7 @@ type Factory {
 
   let reviewerDir: Directory = null
   let jevDir: Directory = null
+  let fabSvc: Service = null
 
   # fab's agent modules; see toolsWorkspace.
   let toolsWs: Workspace! {
@@ -276,7 +284,12 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent") + expertiseIn(tw, "dag://contributor/agent")
-    let handle = llm.withWorkspace(ws).spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
+    let base = llm.withWorkspace(ws)
+    let f = fabSvc
+    if (f != null) {
+      base = notes(fab: f, labels: ["ws:" + s.workstream.wsid, "branch:" + branchOf(s)]).agent(base)
+    }
+    let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
     let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance)).ref

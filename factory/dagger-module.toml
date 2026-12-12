@@ -8,3 +8,8 @@ engineVersion = "v1.0.0-0"
 [[dependencies]]
   name = "reviewer"
   source = "../reviewer"
+
+# Builders' notes tools (note, brief), pointed at fab.
+[[dependencies]]
+  name = "notes"
+  source = "../notes"
