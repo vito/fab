@@ -766,7 +766,7 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "sentTo": relay.SentTo})
+	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "unblocked": relay.Unblocked, "sentTo": relay.SentTo})
 }
 
 // brief is the fold agents read: text, ~1-2k tokens. ?scope= is a path
