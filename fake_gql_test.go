@@ -43,9 +43,9 @@ type fakeGQL struct {
 	lost map[string]bool
 
 	// promptQueues serves the engine's prompt queue (fake_prompts_test.go)
-	// to sessions that opted in, as optIn's did.
+	// to sessions that opted in (all of them, if allOptedIn).
 	promptQueues bool
-	optIn        map[string]bool
+	allOptedIn   bool
 	queues       map[string]*fakeQueue
 	promptSeq    int
 }

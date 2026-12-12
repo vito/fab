@@ -64,6 +64,13 @@ type Runner struct {
 	// DeliverTickInterval, if positive, ticks idle workstreams in deliver
 	// that often instead: they wait on the owner merging a pull request.
 	DeliverTickInterval time.Duration
+	// Prompts answers queued prompts (see prompts.go); default: in the
+	// workstream's held session.
+	Prompts PromptAnswerer
+	// PromptSyncInterval is how often the held sessions are checked for
+	// prompt queues to follow. Default 2s; negative disables following.
+	PromptSyncInterval time.Duration
+	prompts            promptState
 
 	ctx context.Context
 	// stepCtx outlives ctx until Stop, so a step in flight when fab shuts
@@ -140,6 +147,9 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 	if r.TickInterval > 0 || r.DeliverTickInterval > 0 {
 		go r.ticker()
+	}
+	if ps, ok := r.Sessions.(promptSessions); ok && r.PromptSyncInterval >= 0 {
+		go r.followPromptQueues(ps)
 	}
 	return nil
 }

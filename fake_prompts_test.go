@@ -13,7 +13,7 @@ import (
 // promptqueue.go) at /s/<session>/v1/prompts. It exists only if
 // e.promptQueues is set (an older engine 404s), and answers a session that
 // opted in: one held by a fake session started with PromptQueueFlag (its
-// proxy sends fakeOptInHeader), or one the test opted in with e.optIn.
+// proxy sends fakeOptInHeader), or any if e.allOptedIn.
 
 const fakeOptInHeader = "X-Fake-Prompt-Queue"
 
@@ -129,7 +129,7 @@ func (e *fakeGQL) streams(session string) int {
 
 func (e *fakeGQL) servePrompts(w http.ResponseWriter, r *http.Request, session, id string) {
 	e.mu.Lock()
-	supported, opted := e.promptQueues, e.optIn[session] || r.Header.Get(fakeOptInHeader) == "1"
+	supported, opted := e.promptQueues, e.allOptedIn || r.Header.Get(fakeOptInHeader) == "1"
 	e.mu.Unlock()
 	if !supported {
 		http.NotFound(w, r)
