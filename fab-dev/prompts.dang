@@ -1,0 +1,69 @@
+# Model-free check of fab's prompt API: `fab serve --demo` seeds a prompt of
+# every type (as an engine's prompt queue would queue them in a workstream's
+# session); answer each over /v1 and check the refusals, the ledger and
+# that a secret is never kept.
+
+let promptsFab(source: Workspace!): Service! {
+  container.from("alpine:3.22")
+    .withFile("/usr/local/bin/fab", fabBinary(source))
+    .withEnvVariable("FAB_HOME", "/var/lib/fab")
+    .withEnvVariable("FAB_NONCE", Random.string)
+    .withExposedPort(7070)
+    .asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070", "--host", "fab"])
+}
+
+let promptsScript: String! = """
+  #!/bin/sh
+  set -u
+  API=http://fab:7070
+  fail() { echo "✘ $*"; exit 1; }
+  for i in $(seq 60); do curl -sf $API/v1/prompts >/dev/null 2>&1 && break; sleep 1; done
+  P=$(curl -sf $API/v1/prompts) || fail "GET /v1/prompts"
+  [ "$(echo "$P" | jq '.prompts | length')" = 6 ] || fail "want 6 seeded prompts: $P"
+  TYPES=$(echo "$P" | jq -r '[.prompts[].type] | unique | join(",")')
+  [ "$TYPES" = "approval,boolean,choice,secret,string" ] || fail "types: $TYPES"
+  echo "✔ 6 pending prompts: $TYPES"
+  WS=$(echo "$P" | jq -r '.prompts[0].ws')
+  pick() { echo "$P" | jq -r '[.prompts[] | select('"$1"')][0] | .ws + "/" + .id'; }
+  post() { curl -s -o /tmp/out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
+  expect() { [ "$1" = "$2" ] || fail "$3: $1, want $2: $(cat /tmp/out)"; echo "✔ $3 ($1)"; }
+
+  B=$(pick '.type == "boolean"')
+  expect "$(post -d '{"string":"x"}' $API/v1/prompts/$B)" 400 "a boolean answered with a string stays pending"
+  expect "$(post -d '{"boolean":true}' -H 'Origin: http://evil.example' $API/v1/prompts/$B)" 403 "a cross-origin answer is refused"
+  expect "$(post -d '{"boolean":true}' $API/v1/prompts/$B)" 200 "boolean answered"
+  expect "$(post -d '{"boolean":false}' $API/v1/prompts/$B)" 409 "answering it again"
+  expect "$(post -d '{"boolean":true}' $API/v1/prompts/$WS/nope)" 404 "an unknown prompt"
+  expect "$(post -d '{"string":"ship it"}' $API/v1/prompts/$(pick '.type == "string"'))" 200 "string answered"
+  expect "$(post -d '{"secret":"hunter2-not-kept"}' $API/v1/prompts/$(pick '.type == "secret"'))" 200 "secret answered"
+  C=$(pick '.type == "choice"')
+  expect "$(post -d '{"choice":{"id":"nope"}}' $API/v1/prompts/$C)" 400 "not one of the choices"
+  expect "$(post -d '{"choice":{"other":"something else","notes":"why not"}}' $API/v1/prompts/$C)" 200 "choice answered with other text and notes"
+  D=$(pick '.type == "approval" and .approval.danger')
+  expect "$(post -d '{"approval":"forever"}' $API/v1/prompts/$D)" 400 "forever is not offered for a force-push"
+  expect "$(post -d '{"approval":"deny"}' $API/v1/prompts/$D)" 200 "force-push denied"
+  A=$(pick '.type == "approval" and (.approval.danger | not)')
+  expect "$(post -d '{"approval":"forever"}' $API/v1/prompts/$A)" 200 "push allowed forever"
+  grep -q 'remembered by fab' /tmp/out || fail "forever not remembered: $(cat /tmp/out)"
+
+  [ "$(curl -sf $API/v1/prompts | jq '.prompts | length')" = 0 ] || fail "prompts still pending"
+  R=$(curl -sf "$API/v1/prompts?resolved=1")
+  [ "$(echo "$R" | jq '.prompts | length')" = 6 ] || fail "want 6 resolved: $R"
+  echo "$R" | jq -r '.prompts[] | "  " + .type + " " + (.kind // "") + ": " + .resolution + " by " + (.answeredBy // "?") + " · " + .answer'
+  L=$(curl -sf "$API/v1/workstreams/$WS")
+  [ "$(echo "$L" | jq '[.log[] | select(.type == "prompt.added")] | length')" = 6 ] || fail "log: prompt.added"
+  [ "$(echo "$L" | jq '[.log[] | select(.type == "prompt.removed")] | length')" = 6 ] || fail "log: prompt.removed"
+  echo "✔ the event log has 6 prompt.added and 6 prompt.removed"
+  if echo "$R$L" | grep -q hunter2; then fail "the secret was kept"; fi
+  echo "✔ the secret is in neither the prompts nor the log"
+"""
+
+let checkPrompts(source: Workspace!): String! {
+  container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl", "jq"])
+    .withServiceBinding("fab", promptsFab(source))
+    .withEnvVariable("FAB_NONCE", Random.string)
+    .withNewFile("/usr/local/bin/check-prompts", promptsScript, permissions: 493)
+    .withExec(["sh", "/usr/local/bin/check-prompts"])
+    .stdout
+}
