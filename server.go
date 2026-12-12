@@ -69,6 +69,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /{$}", page("home.html"))
 	mux.HandleFunc("GET /ws/{ws}", page("ws.html"))
 	mux.HandleFunc("GET /sessions", page("sessions.html"))
+	mux.HandleFunc("GET /memory", page("memory.html"))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
 	return sameOrigin(mux)
 }

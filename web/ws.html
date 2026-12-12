@@ -12,6 +12,7 @@
   <span class="sp"></span>
   <span class="live" id="live">connecting</span>
   <button class="btn" id="tick" title="POST /v1/workstreams/:ws/tick">Tick</button>
+  <a class="btn" id="memory-link" href="/memory">Memory</a>
   <a class="btn" href="/sessions">Sessions</a>
 </div>
 <div class="split">
@@ -64,7 +65,8 @@ const $ = (id) => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
 document.title = id + " · fab";
 $("crumb").textContent = id;
-$("brief-link").href = "/v1/brief?label=" + encodeURIComponent("ws:" + id);
+$("brief-link").href = "/memory?ws=" + encodeURIComponent(id);
+$("memory-link").href = "/memory?ws=" + encodeURIComponent(id);
 let selected = null;
 let rawLog = false;
 
