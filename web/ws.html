@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fab</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="top">
+  <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / <span id="crumb"></span></span>
+  <span class="sp"></span>
+  <span class="live" id="live">connecting</span>
+  <button class="btn" id="tick" title="POST /v1/workstreams/:ws/tick">Tick</button>
+  <a class="btn" href="/sessions">Sessions</a>
+</div>
+<div class="split">
+  <div class="main">
+    <div>
+      <div style="font-size:17px;font-weight:700" id="title"></div>
+      <div class="small k" id="sub"></div>
+    </div>
+    <div class="row"><div class="phases" id="phases"></div><span class="grow"></span><span class="small k" id="rounds"></span></div>
+    <div id="error"></div>
+    <div class="panel"><h5><span>Agents</span><span id="agents-count"></span></h5>
+      <div id="agents"></div>
+      <form class="composer" id="send" style="margin:8px;box-shadow:none" autocomplete="off">
+        <select name="handle" id="send-to" aria-label="agent"></select>
+        <input class="in" name="text" placeholder="Message this agent…" required>
+        <button class="btn" type="submit">Send</button>
+        <span class="small k" id="send-status"></span>
+      </form>
+    </div>
+    <div class="panel" id="agent-detail" hidden><h5><span id="agent-detail-title">Agent</span><button class="btn" id="agent-detail-close">close</button></h5>
+      <div class="pad" id="agent-detail-body"></div>
+    </div>
+    <div class="panel"><h5><span>Event log</span><span id="log-count"></span></h5>
+      <div id="log"></div>
+    </div>
+    <form class="composer" id="steer" autocomplete="off">
+      <input class="in" name="text" placeholder="Steer this workstream…" required>
+      <button class="btn pri" type="submit">Steer</button>
+      <span class="small k" id="steer-status"></span>
+    </form>
+  </div>
+  <div class="side">
+    <h6 class="h"><span id="needs-title">Needs you</span></h6>
+    <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
+    <h6 class="h"><span>Reports</span><span id="reports-count"></span></h6>
+    <div class="small" id="reports"></div>
+    <h6 class="h"><span>Answered</span></h6>
+    <div id="answered" style="display:flex;flex-direction:column;gap:8px"></div>
+    <h6 class="h"><span>Where it is</span></h6>
+    <div class="facts" id="facts"></div>
+    <details class="small"><summary class="k">Factory state</summary><pre class="json" id="state"></pre></details>
+  </div>
+</div>
+<script type="module">
+import { api, el, ago, stateTag, short, role, questionCard, live, describe, PHASES } from "/static/app.js";
+
+const $ = (id) => document.getElementById(id);
+const id = decodeURIComponent(location.pathname.split("/").pop());
+document.title = id + " · fab";
+$("crumb").textContent = id;
+let selected = null;
+
+function phaseStrip(phase) {
+  const order = PHASES.filter((p) => p !== "failed");
+  const at = order.indexOf(phase);
+  return order.map((p, i) => el("span" + (p === phase ? ".c" : at >= 0 && i < at ? ".d" : ""), p))
+    .concat(phase === "failed" ? [el("span.f", "failed")] : []);
+}
+
+async function showAgent(handle) {
+  selected = handle;
+  $("agent-detail").hidden = false;
+  $("agent-detail-title").textContent = "Agent " + handle;
+  $("send-to").value = handle;
+  try {
+    const d = await api("/v1/agents/" + encodeURIComponent(handle));
+    $("agent-detail-body").replaceChildren(
+      el("div.facts",
+        el("span", "role"), el("span", role(d.agent)),
+        el("span", "handle"), el("span.mono", d.agent.handle),
+        el("span", "recorded"), el("span", stateTag(d.agent.state), " ", ago(d.agent.updatedAt)),
+        el("span", "live"), el("span", d.live.error ? el("span.k", d.live.error) : stateTag(d.live.state)),
+        el("span", "messages"), el("span", d.messages ? d.messages.length + " messages" : el("span.k", d.messagesError))),
+      d.messages ? el("table.t", d.messages.map((m) => el("tr", el("td.k", m.role), el("td", m.text)))) : "");
+  } catch (e) {
+    $("agent-detail-body").textContent = e.message;
+  }
+}
+$("agent-detail-close").onclick = () => { selected = null; $("agent-detail").hidden = true; load(); };
+
+async function load() {
+  let d;
+  try {
+    d = await api("/v1/workstreams/" + encodeURIComponent(id));
+  } catch (e) {
+    $("title").textContent = e.message;
+    return;
+  }
+  const w = d.workstream;
+  $("title").textContent = w.title;
+  $("sub").replaceChildren([w.repo && w.repo + (w.base ? "@" + w.base : ""), "created " + ago(w.createdAt), "updated " + ago(w.updatedAt)].filter(Boolean).join(" · "));
+  $("phases").replaceChildren(...phaseStrip(w.phase));
+  const round = (d.state && d.state.round) || {};
+  $("rounds").textContent = `build round ${round.build ?? 0} · gate round ${round.gate ?? 0}`;
+  $("error").replaceChildren(w.error ? el("div.err-banner", w.error) : "");
+
+  $("agents-count").textContent = d.agents.length;
+  $("agents").replaceChildren(d.agents.length
+    ? el("table.t",
+        el("tr", el("th", "role"), el("th", "handle"), el("th", "state"), el("th", ""), el("th", "")),
+        d.agents.map((a) => el("tr" + (a.handle === selected ? ".sel" : ""),
+          el("td", role(a)),
+          el("td.mono", { title: a.handle }, short(a.handle)),
+          el("td", stateTag(a.state), a.error ? el("div.small.k", a.error) : null),
+          el("td.small.k", a.waiting ? "runner waits on it" : ago(a.updatedAt)),
+          el("td", el("button.btn", { onclick: () => showAgent(a.handle) }, "open")))))
+    : el("div.empty", "No agents yet."));
+  const sendTo = $("send-to");
+  const keep = sendTo.value;
+  sendTo.replaceChildren(...d.agents.map((a) => el("option", { value: a.handle }, role(a) + " · " + short(a.handle))));
+  if (keep) sendTo.value = keep;
+  $("send").querySelector("button").disabled = d.agents.length === 0;
+
+  $("log-count").textContent = d.log.length + " entries, newest first";
+  $("log").replaceChildren(d.log.length
+    ? el("table.t.log", d.log.map((e) => el("tr",
+        el("td.small.k", { title: e.at }, ago(e.at)),
+        el("td.ty", e.type),
+        el("td", describe(e)))))
+    : el("div.empty", "Nothing yet."));
+
+  const open = d.questions.filter((q) => q.answer == null && !q.closedAt);
+  const answered = d.questions.filter((q) => q.answer != null || q.closedAt);
+  $("needs-title").textContent = "Needs you · " + open.length;
+  $("needs").replaceChildren(...(open.length ? open.map((q) => questionCard(q, { onAnswered: load })) : [el("div.empty", "Nothing needs you.")]));
+  $("answered").replaceChildren(...(answered.length ? answered.map((q) => questionCard(q)) : [el("div.small.k", "None yet.")]));
+
+  $("reports-count").textContent = d.reports.length;
+  $("reports").replaceChildren(...(d.reports.length
+    ? d.reports.flatMap((r, i) => [i ? " · " : "", el("a", { href: r.url, target: "_blank" }, r.name)])
+    : [el("span.k", "None yet.")]));
+  $("facts").replaceChildren(
+    el("span", "id"), el("span.mono", w.id),
+    el("span", "repo"), el("span.mono", w.repo || "—"),
+    el("span", "base"), el("span.mono", w.base || "—"),
+    el("span", "reports"), el("span.mono", "/r/" + w.id + "/"),
+    el("span", "session"), el("span", w.phase === "done" || w.phase === "failed" ? "released" : "held by the runner"));
+  $("state").textContent = JSON.stringify(d.state, null, 2);
+  if (selected) showAgent(selected);
+}
+
+$("steer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = new FormData(e.target).get("text").trim();
+  $("steer-status").textContent = "sending…";
+  try {
+    await api(`/v1/workstreams/${encodeURIComponent(id)}/steer`, { body: { text } });
+    e.target.reset();
+    $("steer-status").textContent = "sent to the factory";
+  } catch (err) {
+    $("steer-status").textContent = err.message;
+  }
+});
+
+$("send").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  $("send-status").textContent = "sending…";
+  try {
+    const { ref } = await api(`/v1/agents/${encodeURIComponent(f.get("handle"))}/send`, { body: { text: f.get("text").trim() } });
+    e.target.querySelector("input").value = "";
+    $("send-status").textContent = "delivered as " + ref;
+  } catch (err) {
+    $("send-status").textContent = err.message;
+  }
+});
+
+$("tick").onclick = () => api(`/v1/workstreams/${encodeURIComponent(id)}/tick`, { body: {} }).catch((e) => alert(e.message));
+
+live($("live"), load, id);
+load();
+</script>
+</body>
+</html>

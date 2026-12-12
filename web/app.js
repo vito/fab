@@ -1,0 +1,155 @@
+// fab's web UI: a static client of the public /v1 API. Nothing here talks
+// to anything a TUI couldn't.
+
+export const PHASES = ["intake", "build", "gate", "deliver", "done", "failed"];
+
+export async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET", headers: {} };
+  if (opts.body !== undefined) {
+    init.method = opts.method || "POST";
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opts.body);
+  }
+  const resp = await fetch(path, init);
+  const text = await resp.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!resp.ok) throw new Error((data && data.error) || resp.status + " " + text);
+  return data;
+}
+
+// el builds an element: el("a.l", {href}, "text", child, ...).
+export function el(spec, attrs, ...children) {
+  const [tag, ...classes] = spec.split(".");
+  const node = document.createElement(tag || "div");
+  if (classes.length) node.className = classes.join(" ");
+  if (attrs && (typeof attrs !== "object" || attrs instanceof Node || Array.isArray(attrs))) {
+    children.unshift(attrs);
+    attrs = null;
+  }
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "text") node.textContent = v;
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+export function ago(iso) {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return Math.floor(s) + "s ago";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+
+const stateClass = {
+  RUNNING: "work", WAITING_INPUT: "you", PAUSED: "park", IDLE: "idle",
+  FAILED: "err", LOST: "err", STOPPED: "q", "": "q",
+};
+
+export function stateTag(state) {
+  // "" is an agent the runner hasn't observed yet.
+  return el("span.st." + (stateClass[state] || "q"), (state || "new").toLowerCase().replace("_", " "));
+}
+
+export function phaseTag(phase) {
+  const cls = { done: "done", failed: "err", intake: "q" }[phase] || "work";
+  return el("span.st.nodot." + cls, phase);
+}
+
+export function short(handle) {
+  return handle.length > 14 ? handle.slice(0, 12) + "…" : handle;
+}
+
+export function role(a) {
+  return [a.role || "agent", a.unit].filter(Boolean).join(" ");
+}
+
+// questionCard renders a question with its options as answer buttons and a
+// free-text answer.
+export function questionCard(q, { showWS = false, onAnswered } = {}) {
+  const answered = q.answer !== undefined && q.answer !== null;
+  const status = el("div.small.k");
+  async function answer(text) {
+    if (!text) return;
+    status.textContent = "sending…";
+    try {
+      await api(`/v1/questions/${encodeURIComponent(q.id)}/answer`, { body: { answer: text } });
+      status.textContent = "answered";
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  }
+  const input = el("input", { placeholder: "Write…", "aria-label": "answer " + q.id });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") answer(input.value.trim()); });
+  return el("div.dcard" + (q.design ? ".owner" : "") + (answered ? ".answered" : ""), { "data-q": q.id },
+    el("div.row",
+      q.design ? el("span.yours", "yours · design") : null,
+      el("span.small.k", [showWS ? q.ws : null, q.key, q.kind].filter(Boolean).join(" · ")),
+      el("span.grow"),
+      el("span.small.k", ago(q.askedAt))),
+    el("div.q", q.text),
+    q.closedAt
+      ? el("div.small.k", "closed by the factory, unanswered")
+      : answered
+      ? el("div.small", el("span.k", "answered: "), q.answer)
+      : el("div.opts",
+          (q.options || []).map((o) =>
+            el("button.btn" + (o === q.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === q.recommended ? "recommended" : null }, o)),
+          input),
+    status);
+}
+
+// live keeps a page current: it reloads on every feed event (debounced) and
+// shows the stream's health in the indicator.
+export function live(indicator, reload, ws) {
+  let timer = null;
+  const kick = () => { clearTimeout(timer); timer = setTimeout(reload, 150); };
+  const src = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
+  src.onopen = () => { indicator.className = "live on"; indicator.textContent = "live"; };
+  src.onerror = () => { indicator.className = "live"; indicator.textContent = "reconnecting"; };
+  src.onmessage = kick;
+  for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
+    "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
+    "report.added", "note"]) {
+    src.addEventListener(t, kick);
+  }
+  setInterval(reload, 30000); // keep "ago" fresh
+  return src;
+}
+
+// describe renders a feed entry as a line of the event log.
+export function describe(e) {
+  const d = e.data || {};
+  switch (e.type) {
+    case "workstream.created": return ["Workstream created: ", el("b", d.title)];
+    case "workstream.error": return d.error ? el("span.k", "error: " + d.error) : "error cleared";
+    case "event": {
+      const b = d.body || {};
+      const extra = b.kind === "agent-settled" ? ` ${short(b.handle || "")} ${b.state || ""}`
+        : b.kind === "answered" ? ` ${b.question}: “${b.answer}”`
+        : b.kind === "steer" ? ` “${b.text}”` : "";
+      return ["event #" + d.seq + " ", el("b", b.kind), extra];
+    }
+    case "step": return ["stepped event #" + d.event + " (" + d.kind + "), now in ", el("b", d.phase)];
+    case "step.refused": return [el("span.st.err.nodot", "refused"), " event #" + d.event + " (" + d.kind + "): " + d.error];
+    case "transition": return [el("b", d.from), " → ", el("b", d.to), d.reason ? el("span.k", " · " + d.reason) : null];
+    case "agent.added": return ["spawned ", el("b", role(d)), " ", el("span.mono.k", short(d.handle))];
+    case "agent.state": return [el("span.mono", short(d.handle)), " ", stateTag(d.state), d.error ? el("span.k", " " + d.error) : null];
+    case "agent.sent": return [(d.by || "you") + " → ", el("span.mono", short(d.handle)), (d.ref ? " " + d.ref : "") + (d.resume ? " (resumed)" : "") + ": “" + d.text + "”"];
+    case "question.asked": return ["asked ", el("b", d.key), d.kind ? el("span.k", " (" + d.kind + ")") : null, ": " + d.text];
+    case "question.answered": return ["answered ", el("b", d.key), ": “" + d.answer + "”"];
+    case "question.closed": return ["closed ", el("b", d.key), el("span.k", " unanswered")];
+    case "report.added": return ["report ", el("a", { href: d.url, target: "_blank" }, d.name)];
+    case "note": return [el("span.k", "note: "), typeof d === "string" ? d : JSON.stringify(d)];
+  }
+  return JSON.stringify(d);
+}
