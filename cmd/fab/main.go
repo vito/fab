@@ -188,7 +188,7 @@ func serve(ctx context.Context, args []string) error {
 		})
 	}
 
-	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), TickInterval: *tick, DeliverTickInterval: *tickDeliver}
+	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), AttachmentsDir: filepath.Join(home, "attachments"), TickInterval: *tick, DeliverTickInterval: *tickDeliver}
 	if *config == "" {
 		*config = filepath.Join(home, "fab.toml")
 		if *demo {

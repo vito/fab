@@ -66,7 +66,9 @@ Dagger the way `dagger agent` uses it.
    other name you open it by.
 
 State lives in `$FAB_HOME` (default `~/.local/share/fab`): `fab.db` (ledger,
-notes, session index), `reports/<ws>/`, and `sessions/`: for each held
+notes, session index), `reports/<ws>/` (the final `report.html`),
+`attachments/<ws>/` (screenshots builders' pull requests show, which fab
+attaches with `gh --attach`), and `sessions/`: for each held
 workstream session, `<ws>.json` (its port, token and holder pid, mode 600)
 and `<ws>.log` (its holder's and `dagger`'s output).
 

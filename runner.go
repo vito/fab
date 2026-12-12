@@ -51,7 +51,10 @@ type Runner struct {
 	Agents     Agents
 	Sessions   Sessions // released when a workstream ends, if set
 	ReportsDir string
-	Broker     *Broker
+	// AttachmentsDir keeps the images builders' pull request plans
+	// reference (attachments.go); empty: fab keeps none.
+	AttachmentsDir string
+	Broker         *Broker
 
 	// RetryDelay is the first wait after a step fails to run (engine or
 	// session trouble), doubling up to a minute. Default 2s.
