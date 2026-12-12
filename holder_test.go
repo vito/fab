@@ -120,7 +120,7 @@ func testHolder(t *testing.T, e *fakeGQL, stateDir string) *Holder {
 	t.Cleanup(func() {
 		matches, _ := filepath.Glob(filepath.Join(stateDir, "*.json"))
 		for _, m := range matches {
-			name := strings.TrimSuffix(filepath.Base(m), ".json")
+			name := wsFromFile(strings.TrimSuffix(filepath.Base(m), ".json"))
 			if info, err := ReadHolderInfo(stateDir, name); err == nil && holderAlive(info.PID, name) {
 				syscall.Kill(-info.PID, syscall.SIGKILL)
 			}

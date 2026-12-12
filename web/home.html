@@ -140,6 +140,8 @@ form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
   const body = Object.fromEntries([...f].map(([k, v]) => [k, v.trim()]));
+  // A path you didn't type is a suggestion: if it's taken, fab suffixes it.
+  body.unique = !pathEdited;
   $("composer-status").textContent = "starting…";
   try {
     const { workstream } = await api("/v1/workstreams", { body });

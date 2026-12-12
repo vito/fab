@@ -268,13 +268,14 @@ func Slug(title string) string {
 	return s
 }
 
-// ErrInvalidWorkstream is a workstream fab can't create: a bad path, or one
-// a QUESTION or DECISION already has.
+// ErrInvalidWorkstream is a workstream fab can't create: a bad path, or a
+// blockedBy naming no note.
 type ErrInvalidWorkstream struct{ Reason string }
 
 func (e ErrInvalidWorkstream) Error() string { return "invalid workstream: " + e.Reason }
 
-// ErrExists is a workstream path that is taken.
+// ErrExists is a workstream path that is taken: by a workstream, or by a
+// QUESTION or DECISION note.
 var ErrExists = errors.New("already exists")
 
 // CreateWorkstream records a new workstream in phase intake, with its
@@ -288,13 +289,15 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 		return w, Event{}, err
 	}
 	defer tx.Rollback()
-	taken := func(id string, notes bool) (bool, error) {
+	// taken: a workstream there; or, for a slug, anything there or under
+	// it (a slug that names a scope would take over what is inside it).
+	taken := func(id string, slug bool) (bool, error) {
 		var n int
-		q := `SELECT count(*) FROM workstreams WHERE id = ?`
-		if notes {
-			q = `SELECT (SELECT count(*) FROM workstreams WHERE id = ?1) + (SELECT count(*) FROM notes WHERE id = ?1)`
+		q := `SELECT count(*) FROM workstreams WHERE id = ?1`
+		if slug {
+			q = `SELECT (SELECT count(*) FROM workstreams WHERE id = ?1 OR id LIKE ?2) + (SELECT count(*) FROM notes WHERE id = ?1 OR id LIKE ?2)`
 		}
-		err := tx.QueryRowContext(ctx, q, id).Scan(&n)
+		err := tx.QueryRowContext(ctx, q, id, id+"/%").Scan(&n)
 		return n > 0, err
 	}
 	if w.ID = strings.Trim(strings.TrimSpace(w.ID), "/"); w.ID != "" {
@@ -368,7 +371,7 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 	case err != nil:
 		return err
 	case old.Kind != "TASK":
-		return ErrInvalidWorkstream{fmt.Sprintf("%s is a %s note; a workstream is a TASK", w.ID, old.Kind)}
+		return fmt.Errorf("%s is a %s note, and a workstream is a TASK: %w", w.ID, old.Kind, ErrExists)
 	default:
 		labels = old.Labels
 	}
@@ -398,10 +401,24 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 	return err
 }
 
-// syncWorkstreamTask keeps ws's TASK note's status with its phase: DONE,
-// with the pull requests as evidence, once it is done; OPEN again if it is
-// reopened. Nothing else of it changes; nothing is written if its status
-// is already right.
+// workstreamTaskStatus is what a workstream's TASK note says of it in
+// phase: DONE, with the pull requests as evidence, once it is done;
+// DROPPED once it failed with nothing asked (abandoned, or stopped by the
+// owner: nothing waiting on it will be unblocked by it); OPEN otherwise.
+func workstreamTaskStatus(ws, phase string, state State) (string, []string) {
+	switch {
+	case phase == "done":
+		return "DONE", workstreamEvidence(ws, state)
+	case phase == "failed" && len(state.QuestionIDs()) == 0:
+		return "DROPPED", []string{}
+	}
+	return "OPEN", []string{}
+}
+
+// syncWorkstreamTask keeps ws's TASK note's status with its phase
+// (workstreamTaskStatus): DONE when it is done, DROPPED when abandoned,
+// OPEN again if it is reopened or retried. Nothing else of it changes;
+// nothing is written if its status is already right.
 func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state State) error {
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, ws))
 	if errors.Is(err, sql.ErrNoRows) || err == nil && old.Kind != "TASK" {
@@ -409,10 +426,7 @@ func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state
 	} else if err != nil {
 		return err
 	}
-	want, evidence := "OPEN", []string{}
-	if phase == "done" {
-		want, evidence = "DONE", workstreamEvidence(ws, state)
-	}
+	want, evidence := workstreamTaskStatus(ws, phase, state)
 	if old.Status == want {
 		return nil
 	}

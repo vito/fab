@@ -251,6 +251,10 @@ func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 	if builders != 2 {
 		t.Errorf("%d builders, want 2 (respawned by the steer)", builders)
 	}
+	// Failed and asking: its TASK note is still open work.
+	if n, _, _ := r.Store.Note(ctx, w.ID); n.Status != "OPEN" {
+		t.Errorf("TASK of a workstream that failed asking: %s", n.Status)
+	}
 	feed, _ := r.Store.Feed(ctx, w.ID, 0, 1000)
 	sends, notes := 0, 0
 	for _, f := range feed {
@@ -279,6 +283,10 @@ func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 		if a.State != "RELEASED" || err != nil || conv == nil || len(conv.Messages) == 0 {
 			t.Errorf("agent %s: state %q, stored conversation %v (%v)", a.Handle, a.State, conv, err)
 		}
+	}
+	// Abandoned: its TASK is dropped, so nothing waits on it for good.
+	if n, _, _ := r.Store.Note(ctx, w.ID); n.Status != "DROPPED" {
+		t.Errorf("TASK of an abandoned workstream: %s", n.Status)
 	}
 }
 

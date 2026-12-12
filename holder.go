@@ -417,7 +417,9 @@ func ParseHoldArgs(args []string) (HoldOptions, error) {
 	if o.StateDir == "" {
 		return o, errors.New("hold: --state-dir is required")
 	}
-	if o.Name == "" || strings.ContainsAny(o.Name, `/\`) || strings.HasPrefix(o.Name, ".") {
+	// A workstream's path, slashes and all: its files' names are made safe
+	// by wsFile; no segment may be "..", hidden, or hold a "~" or "\".
+	if !validWSName(o.Name) {
 		return o, fmt.Errorf("hold: bad session name %q", o.Name)
 	}
 	return o, nil

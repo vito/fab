@@ -142,7 +142,9 @@ func (in NoteInput) normalize() (Note, error) {
 		n.Status = "OPEN"
 	}
 	if n.Status == "BLOCKED" {
-		return bad("BLOCKED is derived, never written: a QUESTION can be blocking, and a TASK blockedBy notes elsewhere")
+		// BLOCKED is derived (a blocking QUESTION, a TASK's blockedBy), never
+		// written; notes modules from before still offer it: it is OPEN.
+		n.Status = "OPEN"
 	}
 	if !slices.Contains([]string{"OPEN", "DONE", "DROPPED"}, n.Status) {
 		return bad("status %q is not OPEN, DONE or DROPPED", in.Status)
@@ -243,11 +245,39 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		return n, err
 	}
 	defer tx.Rollback()
-	var ws int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, n.ID).Scan(&ws); err != nil {
-		return n, err
+	isWS := func(id string) (bool, error) {
+		var k int
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, id).Scan(&k)
+		return k > 0, err
 	}
-	if ws > 0 {
+	exists := func(id string) (bool, error) {
+		var k int
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notes WHERE id = ?`, id).Scan(&k)
+		return k > 0, err
+	}
+	// A notes module from before scopes (in a session held since) labels
+	// its workstream's notes ws:<id> but names them by topic: they belong
+	// in the workstream's scope, where the migration moved earlier ones.
+	if ws := n.WS(); ws != "" && !InScope(n.ID, ws) {
+		w, err := isWS(ws)
+		if err != nil {
+			return n, err
+		}
+		here, err := exists(n.ID)
+		if err != nil {
+			return n, err
+		}
+		moved, err := exists(ws + "/" + n.ID)
+		if err != nil {
+			return n, err
+		}
+		if w && (moved || !here) {
+			n.ID = ws + "/" + n.ID
+		}
+	}
+	if w, err := isWS(n.ID); err != nil {
+		return n, err
+	} else if w {
 		return n, ErrInvalidNote{fmt.Sprintf("%s is a workstream's TASK, which fab keeps: write notes inside it (%s/<slug>), or steer the workstream", n.ID, n.ID)}
 	}
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
@@ -273,7 +303,7 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 			return n, err
 		}
 		if k == 0 {
-			return n, ErrInvalidNote{fmt.Sprintf("blockedBy %s: no such note (ids are absolute here)", b)}
+			return n, ErrInvalidNote{fmt.Sprintf("blockedBy %s: no such note", b)}
 		}
 	}
 	n, err = putNote(ctx, tx, n, "note.recorded")
@@ -582,10 +612,11 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		title = "everything"
 	}
 	fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
-	if isNote && q.Label == "" && x.Blocked(scope) {
-		fmt.Fprintf(&b, "BLOCKED on %s\n", strings.Join(x.Blockers(scope), ", "))
+	if scope != "" && q.Label == "" {
+		fmt.Fprintf(&b, "(ids inside %s are relative to it; a leading / is absolute)\n", scope)
 	}
-	// Ids relative to the scope inside it, absolute outside.
+	// Ids as the notes module reads them in this scope: relative inside
+	// it, absolute ("/"-led) outside, so an agent can use what it reads.
 	rel := func(id string) string {
 		if q.Label != "" {
 			if i := strings.LastIndex(id, "/"); i >= 0 {
@@ -596,7 +627,14 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		if r, ok := strings.CutPrefix(id, scope+"/"); ok && scope != "" {
 			return r
 		}
-		return id
+		return "/" + id
+	}
+	if isNote && q.Label == "" && x.Blocked(scope) {
+		on := []string{}
+		for _, id := range x.Blockers(scope) {
+			on = append(on, rel(id))
+		}
+		fmt.Fprintf(&b, "BLOCKED on %s\n", strings.Join(on, ", "))
 	}
 	section := func(title string, ns []Note, line func(Note) string) {
 		if len(ns) == 0 {
@@ -644,7 +682,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		return fmt.Sprintf("? %s  %s  %s%s%s%s", rel(n.ID), clip(n.Text), strings.Join(opts, " · "), rec, who, blocks(n))
 	})
 	section("WAITING ON", waitingOn, func(n Note) string {
-		return fmt.Sprintf("⧗ %s  %s%s", n.ID, clip(n.Text), blocks(n))
+		return fmt.Sprintf("⧗ %s  %s%s", rel(n.ID), clip(n.Text), blocks(n))
 	})
 	byWho := func(n Note) string {
 		if n.By == "USER" {
@@ -653,7 +691,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		return "agent"
 	}
 	section("CONSTRAINTS", constraints, func(n Note) string {
-		return fmt.Sprintf("! %s  %s · %s", n.ID, clip(n.Text), byWho(n))
+		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), clip(n.Text), byWho(n))
 	})
 	section("DECIDED, NOT DONE", decided, func(n Note) string {
 		mark := "○"

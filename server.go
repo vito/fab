@@ -302,13 +302,16 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkstream starts a workstream: {title, brief, repo, base, path,
-// blockedBy}. path is where its TASK note goes and its id (e.g.
-// "fab/notes/dogfood"); without one, a slug of the title. blockedBy are
-// notes in other scopes it waits on. 400: a bad path, or one a QUESTION or
-// DECISION has; 409: a workstream already there.
+// unique, blockedBy}. path is where its TASK note goes and its id (e.g.
+// "fab/notes/dogfood"); without one, a slug of the title. With unique (a
+// path suggested, not typed), a taken path gets a -2, -3... suffix, as a
+// slug does. blockedBy are notes in other scopes it waits on. 400: a bad
+// path or blockedBy; 409: the path is a workstream's already, or a
+// QUESTION's or DECISION's.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title, Brief, Repo, Base, Path string
+		Unique                         bool
 		BlockedBy                      []string
 	}
 	if !readBody(w, r, &in) {
@@ -322,7 +325,12 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	if in.Base == "" {
 		in.Base = "main"
 	}
-	ws, err := s.r.Create(r.Context(), Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy})
+	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy}
+	ws, err := s.r.Create(r.Context(), w0)
+	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
+		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)
+		ws, err = s.r.Create(r.Context(), w0)
+	}
 	var bad ErrInvalidWorkstream
 	switch {
 	case errors.As(err, &bad):

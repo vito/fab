@@ -154,7 +154,8 @@ a DECISION under its id, and DONE needs evidence) and read them back with
 - **A workstream is the TASK note at its path.** Its id is the path
   (`fab/notes/dogfood`); its TASK's first line is the title, the rest its
   brief. fab keeps that note (agents can't write it), marks it DONE with
-  the merged pull requests when the workstream is done, and attaches
+  the merged pull requests when the workstream is done (DROPPED if it is
+  abandoned, OPEN again if it is reopened), and attaches
   agents, branches (`fab/<path>/<n>-<slug>`), pull requests, gate rounds
   and sessions to it. TASKs inside it are work split off. A workstream's
   path may not have a segment like `<n>-<slug>`, so a child's branches
@@ -186,7 +187,7 @@ a DECISION under its id, and DONE needs evidence) and read them back with
 
 In the module, ids are relative to the session's scope (`note(id:
 "parked")` in `fab/notes/dogfood` is `fab/notes/dogfood/parked`); a
-leading `/` makes one absolute. The API takes a note or workstream id as
+leading `/` makes one absolute, and a brief writes ids the same way. The API takes a note or workstream id as
 one path segment, its slashes escaped (`/v1/workstreams/fab%2Fnotes%2Fdogfood/steer`);
 pages are at the path (`/ws/fab/notes/dogfood`, `/r/<path>/report.html`),
 and `/scopes` shows the tree. `GET /v1/notes?scope=` lists a subtree with

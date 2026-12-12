@@ -182,8 +182,12 @@ func TestNoteRules(t *testing.T) {
 	if err := put(NoteInput{ID: "fab/x", Kind: "TASK", Text: "x", Blocking: &yes}); err == nil {
 		t.Error("blocking on a TASK")
 	}
-	if err := put(NoteInput{ID: "fab/x", Kind: "TASK", Text: "x", Status: "BLOCKED"}); err == nil {
-		t.Error("BLOCKED written")
+	// BLOCKED is derived; a notes module from before scopes still offers
+	// it, and it is taken as OPEN.
+	if err := put(NoteInput{ID: "fab/old-blocked", Kind: "TASK", Text: "x", Status: "BLOCKED"}); err != nil {
+		t.Error(err)
+	} else if n, _, _ := st.Note(ctx, "fab/old-blocked"); n.Status != "OPEN" {
+		t.Errorf("BLOCKED written as %s", n.Status)
 	}
 	if err := put(NoteInput{ID: "Fab/X", Kind: "TASK", Text: "x"}); err == nil {
 		t.Error("a new id that is not a path")
@@ -258,10 +262,12 @@ func TestBriefScopes(t *testing.T) {
 	}
 	// dagger/engine/api unblocks more (the engine work, and through it
 	// sub), so it ranks first, though it lives elsewhere.
-	order := []string{"BRIEF · fab/intake/triage-box", "BLOCKED on fab/intake/triage-box/shape",
-		"NEEDS YOUR ANSWER", "? dagger/engine/api  Which API?   · blocks dagger/engine (leverage 2)",
-		"? shape  Which shape?  A box · B list · rec A · blocks fab/intake/triage-box (leverage 1)", "WAITING ON", "⧗ dagger/engine", "CONSTRAINTS", "! fab/constraint", "! fab/intake/decided",
-		"DECIDED, NOT DONE", "□ sub  Split off", "blocked by dagger/engine", "AGENT'S READING", "~ reading"}
+	// Ids read as the notes module takes them here: relative inside the
+	// scope, "/"-led outside it.
+	order := []string{"BRIEF · fab/intake/triage-box", "BLOCKED on shape",
+		"NEEDS YOUR ANSWER", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
+		"? shape  Which shape?  A box · B list · rec A · blocks /fab/intake/triage-box (leverage 1)", "WAITING ON", "⧗ /dagger/engine", "CONSTRAINTS", "! /fab/constraint", "! /fab/intake/decided",
+		"DECIDED, NOT DONE", "□ sub  Split off", "blocked by /dagger/engine", "AGENT'S READING", "~ reading"}
 	at := 0
 	for _, want := range order {
 		i := strings.Index(brief[at:], want)
@@ -286,7 +292,7 @@ func TestBriefScopes(t *testing.T) {
 		}
 	}
 	// dagger/engine/api unblocks dagger/engine and through it sub: first.
-	if i, j := strings.Index(root, "? dagger/engine/api"), strings.Index(root, "? fab/intake/triage-box/shape"); i < 0 || j < 0 || i > j {
+	if i, j := strings.Index(root, "? /dagger/engine/api"), strings.Index(root, "? /fab/intake/triage-box/shape"); i < 0 || j < 0 || i > j {
 		t.Errorf("root needs not by leverage:\n%s", root)
 	}
 	// ws:<id> is the workstream's scope.

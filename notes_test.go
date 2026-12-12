@@ -83,10 +83,20 @@ func TestNotesAPI(t *testing.T) {
 	}
 
 	call(t, srv, "POST", noteURL("nope/nothing")+"/answer", map[string]string{"answer": "x"}, 404, nil)
-	// Only the owner's answer closes an open question; BLOCKED is derived,
-	// never written.
+	// Only the owner's answer closes an open question.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "DECISION", "by": "USER", "text": "yes", "labels": []string{"ws:" + ws}}, 400, nil)
-	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "QUESTION", "status": "BLOCKED", "text": "?"}, 400, nil)
+
+	// A notes module from before scopes, in a session held since, names
+	// notes by topic with a ws: label: they land in the workstream's scope.
+	var legacy struct{ Note Note }
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "directory/keyed", "kind": "DECISION", "text": "Keyed by handle", "labels": []string{"ws:" + ws}}, 201, &legacy)
+	if legacy.Note.ID != ws+"/directory/keyed" {
+		t.Errorf("a legacy note went to %s", legacy.Note.ID)
+	}
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "directory/keyed", "kind": "DECISION", "status": "DROPPED", "text": "Keyed by handle", "labels": []string{"ws:" + ws}}, 201, &legacy)
+	if legacy.Note.ID != ws+"/directory/keyed" || legacy.Note.Rev != 2 {
+		t.Errorf("its revision went to %s (rev %d)", legacy.Note.ID, legacy.Note.Rev)
+	}
 
 	// Answer: a DECISION by USER under the same id, steered into the
 	// workstream so the factory delivers it.

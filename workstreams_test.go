@@ -25,7 +25,7 @@ func TestWorkstreamPaths(t *testing.T) {
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "Fab/X"}, 400, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/notes/1-core"}, 400, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "fab/asked", "kind": "QUESTION", "text": "?"}, 201, nil)
-	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/asked"}, 400, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/asked"}, 409, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/y", "blockedBy": []string{"nope/none"}}, 400, nil)
 
 	var created struct{ Workstream Workstream }
@@ -95,10 +95,21 @@ func TestWorkstreamPaths(t *testing.T) {
 	if n.Text != "Later, now" || n.By != "USER" || len(hist) != 2 {
 		t.Errorf("adopted TASK: %+v (%d revisions)", n, len(hist))
 	}
-	// Without a path, a slug of the title, as before.
+	// Without a path, a slug of the title, as before: suffixed when it is
+	// taken, or names a scope with notes in it.
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "2 fixes"}, 201, &created)
 	if created.Workstream.ID != "ws-2-fixes" {
 		t.Errorf("slug id %q", created.Workstream.ID)
+	}
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dagger/engine/api", "kind": "QUESTION", "text": "?", "blocking": true}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "Dagger"}, 201, &created)
+	if created.Workstream.ID != "dagger-2" {
+		t.Errorf("a slug naming a scope with notes: %q", created.Workstream.ID)
+	}
+	// A suggested path (the composer's, not typed) is suffixed if taken.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "Dogfood notes", "path": id, "unique": true}, 201, &created)
+	if created.Workstream.ID != id+"-2" {
+		t.Errorf("a suggested path, taken: %q", created.Workstream.ID)
 	}
 }
 
@@ -171,6 +182,36 @@ func TestHolderInfoAtPath(t *testing.T) {
 	}
 }
 
+// A real holder (the test binary as `fab hold`) holds a workstream's
+// session at a path, and a later fab reattaches to it by that path.
+func TestHolderHoldsPath(t *testing.T) {
+	e := newFakeGQL(t, spawnsB1())
+	dir := t.TempDir()
+	ctx := t.Context()
+	const ws = "fab/notes/dogfood"
+	if _, err := testHolder(t, e, dir).Session(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fab~notes~dogfood.json")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fab~notes~dogfood.log")); err != nil {
+		t.Error(err)
+	}
+	h := testHolder(t, e, dir)
+	names, err := h.Reattach(ctx)
+	if err != nil || !slices.Equal(names, []string{ws}) {
+		t.Fatalf("reattached %v, %v", names, err)
+	}
+	h.Release(ws)
+	if _, err := os.Stat(filepath.Join(dir, "fab~notes~dogfood.json")); !os.IsNotExist(err) {
+		t.Errorf("released, its json: %v", err)
+	}
+	if _, err := ParseHoldArgs([]string{"--state-dir", dir, "fab/../x"}); err == nil {
+		t.Error("hold took a name with ..")
+	}
+}
+
 // fab.db from before scopes: each workstream keeps its id (its branches,
 // PRs and sessions as they were) and gets its TASK note; ws:-labeled notes
 // outside its scope move in.
@@ -181,6 +222,16 @@ func TestMigrateScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	// The notes first: with no workstream yet, they stay where they're put.
+	for _, in := range []NoteInput{
+		{ID: "agent-dir/parked", Kind: "QUESTION", Text: "Parked?", Labels: []string{"ws:agent-dir"}},
+		{ID: "directory/keyed", Kind: "DECISION", Text: "Keyed by handle", Labels: []string{"ws:agent-dir"}},
+		{ID: "other/thing", Kind: "TASK", Text: "Unrelated"},
+	} {
+		if _, err := st.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, q := range []string{
 		`INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at)
 			VALUES ('agent-dir', 'Agent dir', 'List agents', 'vito/dagger', 'main', 'build', '{}', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z')`,
@@ -190,15 +241,6 @@ func TestMigrateScopes(t *testing.T) {
 		`PRAGMA user_version = 0`,
 	} {
 		if _, err := st.db.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, in := range []NoteInput{
-		{ID: "agent-dir/parked", Kind: "QUESTION", Text: "Parked?", Labels: []string{"ws:agent-dir"}},
-		{ID: "directory/keyed", Kind: "DECISION", Text: "Keyed by handle", Labels: []string{"ws:agent-dir"}},
-		{ID: "other/thing", Kind: "TASK", Text: "Unrelated"},
-	} {
-		if _, err := st.PutNote(ctx, in); err != nil {
 			t.Fatal(err)
 		}
 	}

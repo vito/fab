@@ -60,14 +60,15 @@ let checkNotes(source: Workspace!): String! {
   assert(message: missing) { missing.contains("refused") and missing.contains("no such note") }
   # Unscoped, a brief is of the session's own scope.
   let b = n.brief
-  assert(message: b) { b.contains("BRIEF · t ") and b.contains("BLOCKED on t/shape") and b.contains("NEEDS YOUR ANSWER") and b.contains("? parked") }
-  assert(message: b) { b.contains("? shape") and b.contains("blocks t, u/later (leverage 2)") }
+  assert(message: b) { b.contains("BRIEF · t ") and b.contains("BLOCKED on shape") and b.contains("NEEDS YOUR ANSWER") and b.contains("? parked") }
+  # Ids outside the scope are "/"-led, as note() reads them.
+  assert(message: b) { b.contains("? shape") and b.contains("blocks /t, /u/later (leverage 2)") }
   assert(message: b) { b.contains("CONFIRMED") and b.contains("✓ key") and b.contains("check 8812") }
   assert(message: b) { b.split("CONFIRMED")[0]!.contains("NEEDS YOUR ANSWER") }
   assert(message: b) { !b.contains("Later work") }
   # u's brief: the question it waits on, from elsewhere; "/" is everything.
   let u = n.brief(scope: "/u")
-  assert(message: u) { u.contains("BRIEF · u ") and u.contains("? t/shape") and !u.contains("parked") }
+  assert(message: u) { u.contains("BRIEF · u ") and u.contains("? /t/shape") and !u.contains("parked") }
   let root = n.brief(scope: "/")
   assert(message: root) { root.contains("BRIEF · everything") and root.contains("Later work") }
   `notes: rules hold offline; through fab: ${q}` + "\n" + b

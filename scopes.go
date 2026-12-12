@@ -571,12 +571,9 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 	isWS := map[string]bool{}
 	for _, r := range wss {
 		isWS[r.w.ID] = true
-		status, evidence := "OPEN", []string(nil)
-		if r.w.Phase == "done" {
-			status, evidence = "DONE", workstreamEvidence(r.w.ID, State(r.state))
-		}
+		status, evidence := workstreamTaskStatus(r.w.ID, r.w.Phase, State(r.state))
 		var bad ErrInvalidWorkstream
-		if err := putWorkstreamTask(ctx, tx, r.w, status, evidence); errors.As(err, &bad) {
+		if err := putWorkstreamTask(ctx, tx, r.w, status, evidence); errors.As(err, &bad) || errors.Is(err, ErrExists) {
 			log.Printf("migrate: workstream %s gets no TASK note: %v", r.w.ID, err)
 		} else if err != nil {
 			return fmt.Errorf("workstream %s: %w", r.w.ID, err)
