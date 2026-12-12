@@ -16,6 +16,12 @@ import (
 // latest revision of each id plus its history, and folds them into a brief.
 // One id names a note for its whole life: a QUESTION is answered by a
 // DECISION under the same id, which becomes DONE with evidence.
+//
+// Ids are paths, and a note's scope is its id's parent (scopes.go): a
+// workstream is the TASK note at its path. A QUESTION may be blocking (its
+// scope's work waits on it), and a TASK or a follow-on QUESTION may be
+// blockedBy notes in other scopes; what is BLOCKED, and how much an answer
+// unblocks (its leverage), is derived, never written (NoteIndex).
 const notesSchema = `
 CREATE TABLE IF NOT EXISTS notes (
 	id          TEXT PRIMARY KEY,
@@ -31,7 +37,9 @@ CREATE TABLE IF NOT EXISTS notes (
 	labels      TEXT NOT NULL DEFAULT '[]',
 	agent       TEXT NOT NULL DEFAULT '', -- a handle holding on the answer
 	created_at  TEXT NOT NULL,
-	updated_at  TEXT NOT NULL
+	updated_at  TEXT NOT NULL,
+	blocking    INTEGER NOT NULL DEFAULT 0, -- a QUESTION its scope's work waits on
+	blocked_by  TEXT NOT NULL DEFAULT '[]'  -- notes (in other scopes) it waits on
 );
 CREATE TABLE IF NOT EXISTS note_revisions (
 	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,20 +53,27 @@ CREATE INDEX IF NOT EXISTS note_revisions_id ON note_revisions (id, rev);
 
 // Note is the latest revision of a note.
 type Note struct {
-	ID          string    `json:"id"`
-	Rev         int       `json:"rev"`
-	Kind        string    `json:"kind"`   // QUESTION | DECISION | TASK
-	Text        string    `json:"text"`   // short Markdown
-	By          string    `json:"by"`     // USER | AGENT
-	Status      string    `json:"status"` // OPEN | BLOCKED | DONE | DROPPED
-	Evidence    []string  `json:"evidence"`
-	Options     []string  `json:"options"`
-	Recommended string    `json:"recommended,omitempty"`
-	Design      bool      `json:"design"`
-	Labels      []string  `json:"labels"`
-	Agent       string    `json:"agent,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID          string   `json:"id"`
+	Rev         int      `json:"rev"`
+	Kind        string   `json:"kind"`   // QUESTION | DECISION | TASK
+	Text        string   `json:"text"`   // short Markdown; a TASK's first line is its title
+	By          string   `json:"by"`     // USER | AGENT
+	Status      string   `json:"status"` // OPEN | DONE | DROPPED (BLOCKED only on notes from before it was derived)
+	Evidence    []string `json:"evidence"`
+	Options     []string `json:"options"`
+	Recommended string   `json:"recommended,omitempty"`
+	Design      bool     `json:"design"`
+	Labels      []string `json:"labels"`
+	Agent       string   `json:"agent,omitempty"`
+	// Blocking marks a QUESTION its scope's work waits on: the TASK
+	// enclosing it is BLOCKED until it is answered. The asker (the waiting
+	// side) sets it.
+	Blocking bool `json:"blocking"`
+	// BlockedBy are notes in other scopes this TASK (or follow-on
+	// QUESTION) waits on, written when it is created. Never on a DECISION.
+	BlockedBy []string  `json:"blockedBy"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // NeedsAnswer reports whether the note is an open question.
@@ -66,7 +81,9 @@ func (n Note) NeedsAnswer() bool {
 	return n.Kind == "QUESTION" && (n.Status == "OPEN" || n.Status == "BLOCKED")
 }
 
-// WS is the workstream a note is labeled with (ws:<id>), if any.
+// WS is the workstream a note is labeled with (ws:<id>), if any: notes
+// from before scopes (and from notes modules in sessions held since) carry
+// one. A note's scope says the same thing now.
 func (n Note) WS() string {
 	for _, l := range n.Labels {
 		if ws, ok := strings.CutPrefix(l, "ws:"); ok {
@@ -77,7 +94,8 @@ func (n Note) WS() string {
 }
 
 // NoteInput is a note as posted. Design is a pointer: an unflagged
-// QUESTION is the owner's.
+// QUESTION is the owner's. Blocking and BlockedBy left out of a new
+// revision keep the last one's.
 type NoteInput struct {
 	ID          string   `json:"id"`
 	Kind        string   `json:"kind"`
@@ -90,6 +108,8 @@ type NoteInput struct {
 	Design      *bool    `json:"design"`
 	Labels      []string `json:"labels"`
 	Agent       string   `json:"agent"`
+	Blocking    *bool    `json:"blocking"`
+	BlockedBy   []string `json:"blockedBy"`
 }
 
 // ErrInvalidNote is a note that breaks the rules.
@@ -101,10 +121,10 @@ func (e ErrInvalidNote) Error() string { return "invalid note: " + e.Reason }
 func (in NoteInput) normalize() (Note, error) {
 	bad := func(f string, a ...any) (Note, error) { return Note{}, ErrInvalidNote{fmt.Sprintf(f, a...)} }
 	n := Note{
-		ID: strings.TrimSpace(in.ID), Kind: strings.ToUpper(in.Kind), Text: strings.TrimSpace(in.Text),
+		ID: strings.Trim(strings.TrimSpace(in.ID), "/"), Kind: strings.ToUpper(in.Kind), Text: strings.TrimSpace(in.Text),
 		By: strings.ToUpper(in.By), Status: strings.ToUpper(in.Status),
 		Evidence: nonNil(in.Evidence), Options: nonNil(in.Options), Recommended: in.Recommended,
-		Agent: in.Agent,
+		Agent: in.Agent, Blocking: in.Blocking != nil && *in.Blocking,
 	}
 	if n.ID == "" || n.Text == "" {
 		return bad("id and text are required")
@@ -121,8 +141,13 @@ func (in NoteInput) normalize() (Note, error) {
 	if n.Status == "" {
 		n.Status = "OPEN"
 	}
-	if !slices.Contains([]string{"OPEN", "BLOCKED", "DONE", "DROPPED"}, n.Status) {
-		return bad("status %q is not OPEN, BLOCKED, DONE or DROPPED", in.Status)
+	if n.Status == "BLOCKED" {
+		// BLOCKED is derived (a blocking QUESTION, a TASK's blockedBy), never
+		// written; notes modules from before still offer it: it is OPEN.
+		n.Status = "OPEN"
+	}
+	if !slices.Contains([]string{"OPEN", "DONE", "DROPPED"}, n.Status) {
+		return bad("status %q is not OPEN, DONE or DROPPED", in.Status)
 	}
 	if n.Status == "DONE" && len(n.Evidence) == 0 {
 		return bad("DONE needs evidence (a commit, PR, check or span)")
@@ -134,6 +159,25 @@ func (in NoteInput) normalize() (Note, error) {
 		}
 	} else if len(n.Options) > 0 || n.Recommended != "" || (in.Design != nil && *in.Design) {
 		return bad("options, recommended and design are for QUESTIONs only")
+	}
+	if n.Kind != "QUESTION" && n.Blocking {
+		return bad("blocking is for QUESTIONs only: a TASK waits on what it is blockedBy")
+	}
+	if in.BlockedBy != nil {
+		if n.Kind == "DECISION" && len(in.BlockedBy) > 0 {
+			return bad("a DECISION is never blocked")
+		}
+		n.BlockedBy = []string{}
+		for _, b := range in.BlockedBy {
+			b = strings.Trim(strings.TrimSpace(b), "/")
+			if b == "" || slices.Contains(n.BlockedBy, b) {
+				continue
+			}
+			if b == n.ID {
+				return bad("%s can't be blocked by itself", n.ID)
+			}
+			n.BlockedBy = append(n.BlockedBy, b)
+		}
 	}
 	seen := map[string]bool{}
 	n.Labels = []string{}
@@ -156,6 +200,16 @@ func (n Note) Receipt() string {
 		} else {
 			b.WriteString(", engineering")
 		}
+		if n.Blocking {
+			if s := ScopeOf(n.ID); s != "" {
+				b.WriteString(", blocking " + s)
+			} else {
+				b.WriteString(", blocking")
+			}
+		}
+	}
+	if len(n.BlockedBy) > 0 {
+		b.WriteString(" · blocked by " + strings.Join(n.BlockedBy, ", "))
 	}
 	if len(n.Labels) > 0 {
 		b.WriteString(" · " + strings.Join(n.Labels, " "))
@@ -163,21 +217,24 @@ func (n Note) Receipt() string {
 	return b.String()
 }
 
-const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at`
+const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by`
 
 func scanNote(sc interface{ Scan(...any) error }) (Note, error) {
 	var n Note
-	var ev, opts, labels, c, u string
-	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u)
+	var ev, opts, labels, blockedBy, c, u string
+	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy)
 	json.Unmarshal([]byte(ev), &n.Evidence)
 	json.Unmarshal([]byte(opts), &n.Options)
 	json.Unmarshal([]byte(labels), &n.Labels)
-	n.Evidence, n.Options, n.Labels = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels)
+	json.Unmarshal([]byte(blockedBy), &n.BlockedBy)
+	n.Evidence, n.Options, n.Labels, n.BlockedBy = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels), nonNil(n.BlockedBy)
 	n.CreatedAt, n.UpdatedAt = parseT(c), parseT(u)
 	return n, err
 }
 
-// PutNote records a revision of a note.
+// PutNote records a revision of a note, as an agent (or anyone) posts it.
+// A new id must be a valid path; its blockedBy must name notes that exist.
+// A workstream's TASK is fab's to write.
 func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	n, err := in.normalize()
 	if err != nil {
@@ -188,6 +245,67 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		return n, err
 	}
 	defer tx.Rollback()
+	isWS := func(id string) (bool, error) {
+		var k int
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, id).Scan(&k)
+		return k > 0, err
+	}
+	exists := func(id string) (bool, error) {
+		var k int
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notes WHERE id = ?`, id).Scan(&k)
+		return k > 0, err
+	}
+	// A notes module from before scopes (in a session held since) labels
+	// its workstream's notes ws:<id> but names them by topic: they belong
+	// in the workstream's scope, where the migration moved earlier ones.
+	if ws := n.WS(); ws != "" && !InScope(n.ID, ws) {
+		w, err := isWS(ws)
+		if err != nil {
+			return n, err
+		}
+		here, err := exists(n.ID)
+		if err != nil {
+			return n, err
+		}
+		moved, err := exists(ws + "/" + n.ID)
+		if err != nil {
+			return n, err
+		}
+		if w && (moved || !here) {
+			n.ID = ws + "/" + n.ID
+		}
+	}
+	if w, err := isWS(n.ID); err != nil {
+		return n, err
+	} else if w {
+		return n, ErrInvalidNote{fmt.Sprintf("%s is a workstream's TASK, which fab keeps: write notes inside it (%s/<slug>), or steer the workstream", n.ID, n.ID)}
+	}
+	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Ids from before paths stay revisable; a new one must be a path.
+		if err := ValidPath(n.ID); err != nil {
+			return n, ErrInvalidNote{"id " + err.Error()}
+		}
+	case err != nil:
+		return n, err
+	default:
+		if in.Blocking == nil && n.Kind == "QUESTION" {
+			n.Blocking = old.Blocking
+		}
+		if in.BlockedBy == nil && n.Kind != "DECISION" {
+			n.BlockedBy = old.BlockedBy
+		}
+	}
+	for _, b := range n.BlockedBy {
+		var k int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notes WHERE id = ?`, b).Scan(&k); err != nil {
+			return n, err
+		}
+		if k == 0 {
+			return n, ErrInvalidNote{fmt.Sprintf("blockedBy %s: no such note", b)}
+		}
+	}
 	n, err = putNote(ctx, tx, n, "note.recorded")
 	if err != nil {
 		return n, err
@@ -195,20 +313,26 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	return n, tx.Commit()
 }
 
+// putNote writes n as the next revision of its id, with a feed entry of
+// feedType. It checks only what no writer may break: an open question is
+// closed only by the owner's answer.
 func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, error) {
 	t := now()
 	created := t
 	n.Rev = 0
+	n.Evidence, n.Options, n.Labels, n.BlockedBy = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels), nonNil(n.BlockedBy)
+	if n.Kind != "QUESTION" {
+		n.Blocking = false
+	}
+	if n.Kind == "DECISION" {
+		n.BlockedBy = []string{}
+	}
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return n, err
 	default:
-		// Ids are global: one workstream's note can't take over another's.
-		if ws := old.WS(); ws != "" && n.WS() != "" && n.WS() != ws {
-			return n, ErrInvalidNote{fmt.Sprintf("%s belongs to ws:%s; pick an id of this workstream's", n.ID, ws)}
-		}
 		// Only the owner answers an open question (POST /v1/notes/:id/answer).
 		if old.NeedsAnswer() && n.Kind != "QUESTION" && feedType != "note.answered" {
 			return n, ErrInvalidNote{fmt.Sprintf("%s is an open question: only the owner's answer closes it", n.ID)}
@@ -221,20 +345,34 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 	ev, _ := json.Marshal(n.Evidence)
 	opts, _ := json.Marshal(n.Options)
 	labels, _ := json.Marshal(n.Labels)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	blockedBy, _ := json.Marshal(n.BlockedBy)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, kind = excluded.kind, text = excluded.text, by = excluded.by,
 			status = excluded.status, evidence = excluded.evidence, options = excluded.options,
 			recommended = excluded.recommended, design = excluded.design, labels = excluded.labels,
-			agent = excluded.agent, updated_at = excluded.updated_at`,
+			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by`,
 		n.ID, n.Rev, n.Kind, n.Text, n.By, n.Status, string(ev), string(opts), n.Recommended, n.Design,
-		string(labels), n.Agent, created, t); err != nil {
+		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy)); err != nil {
 		return n, err
 	}
 	rec, _ := json.Marshal(n)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO note_revisions (id, rev, record, at) VALUES (?, ?, ?, ?)`, n.ID, n.Rev, string(rec), t); err != nil {
 		return n, err
 	}
-	return n, addFeed(ctx, tx, n.WS(), feedType, n)
+	return n, addFeed(ctx, tx, noteFeedWS(ctx, tx, n), feedType, n)
+}
+
+// noteFeedWS is the workstream a note's feed entry goes to: the nearest
+// workstream enclosing it by path (its own, for a workstream's TASK), or
+// else the one it is labeled with.
+func noteFeedWS(ctx context.Context, tx *sql.Tx, n Note) string {
+	for _, p := range append([]string{n.ID}, Ancestors(n.ID)...) {
+		var k int
+		if tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, p).Scan(&k) == nil && k > 0 {
+			return p
+		}
+	}
+	return n.WS()
 }
 
 // Note returns a note and its revisions, oldest first.
@@ -258,6 +396,7 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 		}
 		var r Note
 		json.Unmarshal([]byte(raw), &r)
+		r.Evidence, r.Options, r.Labels, r.BlockedBy = nonNil(r.Evidence), nonNil(r.Options), nonNil(r.Labels), nonNil(r.BlockedBy)
 		hist = append(hist, r)
 	}
 	return n, hist, rows.Err()
@@ -266,6 +405,7 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 // NoteQuery filters Notes.
 type NoteQuery struct {
 	Label  string // carries this label
+	Scope  string // at or under this path
 	Kind   string
 	Status string
 	Open   bool // open questions only
@@ -287,6 +427,9 @@ func (s *Store) Notes(ctx context.Context, q NoteQuery) ([]Note, error) {
 			return nil, err
 		}
 		if q.Label != "" && !slices.Contains(n.Labels, q.Label) {
+			continue
+		}
+		if !InScope(n.ID, q.Scope) {
 			continue
 		}
 		if q.Open && !n.NeedsAnswer() {
@@ -326,19 +469,84 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 	return question, decision, tx.Commit()
 }
 
-// Brief folds the notes carrying label (all, if empty) into what an agent
-// reads first, in the order design §5 gives: needs your answer → decided,
-// not done → confirmed → agent's reading → recent sessions → handles.
-// It stays under maxBriefChars (~1.5k tokens).
-func (s *Store) Brief(ctx context.Context, label string) (string, error) {
-	notes, err := s.Notes(ctx, NoteQuery{Label: label})
+// BriefQuery is what a brief is of: a scope (a path; "" is the root, the
+// owner's view of everything), or, for notes from before scopes, a label.
+// A "ws:<id>" label is the workstream's scope.
+type BriefQuery struct {
+	Scope string
+	Label string
+}
+
+// Brief folds the notes that matter for a scope into what an agent reads
+// first, so it isn't distracted by the rest. For scope S:
+//   - everything in S's subtree;
+//   - only DECISIONs from S's ancestors (the constraints it works under);
+//   - only questions in S, or (from elsewhere) blocking S's work;
+//   - what S's work waits on elsewhere (cross-scope blockedBy);
+//   - nothing from siblings.
+//
+// Sections, in order: needs your answer (by leverage, then age) → waiting
+// on → constraints → decided, not done → confirmed → agent's reading →
+// recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
+func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
+	if ws, ok := strings.CutPrefix(q.Label, "ws:"); ok {
+		q = BriefQuery{Scope: ws}
+	}
+	q.Scope = strings.Trim(q.Scope, "/")
+	x, err := s.NoteIndex(ctx)
 	if err != nil {
 		return "", err
 	}
-	var needs, decided, confirmed, reading []Note
-	for _, n := range notes {
+	all, err := s.Notes(ctx, NoteQuery{})
+	if err != nil {
+		return "", err
+	}
+	scope := q.Scope
+	var mine, constraints, elsewhere []Note
+	if q.Label != "" {
+		// A label: the notes carrying it, flat.
+		for _, n := range all {
+			if slices.Contains(n.Labels, q.Label) {
+				mine = append(mine, n)
+			}
+		}
+	} else {
+		// Questions from elsewhere that hold up work in the scope, and
+		// what its work waits on there.
+		blocksHere := func(id string) bool {
+			for _, m := range x.Waiting(id) {
+				if InScope(m, scope) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, n := range all {
+			switch {
+			case InScope(n.ID, scope):
+				mine = append(mine, n)
+			case n.Status == "DROPPED":
+			case n.Kind == "DECISION" && InScope(scope, ScopeOf(n.ID)):
+				constraints = append(constraints, n)
+			case n.unresolved() && blocksHere(n.ID):
+				elsewhere = append(elsewhere, n)
+			}
+		}
+	}
+	var needs, waitingOn, decided, confirmed, reading []Note
+	for _, n := range elsewhere {
+		if n.NeedsAnswer() {
+			needs = append(needs, n)
+		} else {
+			waitingOn = append(waitingOn, n)
+		}
+	}
+	_, isNote := x.Notes[scope]
+	for _, n := range mine {
 		switch {
 		case n.Status == "DROPPED":
+		case n.ID == scope && isNote && n.Kind == "TASK":
+			// The scope's own TASK: its text is the brief the agent has.
 		case n.NeedsAnswer():
 			needs = append(needs, n)
 		case n.Status == "DONE":
@@ -349,10 +557,25 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 			decided = append(decided, n) // decided by you, or a TASK: not done
 		}
 	}
-	ws, isWS := strings.CutPrefix(label, "ws:")
+	slices.SortStableFunc(needs, func(a, b Note) int {
+		if la, lb := x.Leverage(a.ID), x.Leverage(b.ID); la != lb {
+			return lb - la
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
+
+	// Workstreams in the scope, for their sessions and agents.
+	var wss []string
+	if q.Label == "" {
+		for id := range x.WS {
+			if InScope(id, scope) {
+				wss = append(wss, id)
+			}
+		}
+		slices.Sort(wss)
+	}
 	var recent []Session
-	var agents []AgentRow
-	if label == "" || isWS {
+	if len(wss) > 0 {
 		sessions, err := s.List(ctx, Query{})
 		if err != nil {
 			return "", err
@@ -362,24 +585,57 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 				break
 			}
 			// fab titles a workstream's session "fab: <ws>" (Holder).
-			if label == "" || se.Title == "fab: "+ws {
+			if t, ok := strings.CutPrefix(se.Title, "fab: "); scope == "" || ok && slices.Contains(wss, t) {
 				recent = append(recent, se)
 			}
 		}
 	}
-	if isWS {
-		agents, err = s.Agents(ctx, ws)
+	var agents []AgentRow
+	if len(wss) > 0 && scope != "" {
+		every, err := s.Agents(ctx, "")
 		if err != nil {
 			return "", err
+		}
+		for _, a := range every {
+			if slices.Contains(wss, a.WS) && a.State != "STOPPED" && a.State != "LOST" && a.State != "RELEASED" {
+				agents = append(agents, a)
+			}
 		}
 	}
 
 	var b strings.Builder
-	scope := label
-	if scope == "" {
-		scope = "everything"
+	title := scope
+	switch {
+	case q.Label != "":
+		title = q.Label
+	case scope == "":
+		title = "everything"
 	}
-	fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", scope, len(notes), len(recent))
+	fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
+	if scope != "" && q.Label == "" {
+		fmt.Fprintf(&b, "(ids inside %s are relative to it; a leading / is absolute)\n", scope)
+	}
+	// Ids as the notes module reads them in this scope: relative inside
+	// it, absolute ("/"-led) outside, so an agent can use what it reads.
+	rel := func(id string) string {
+		if q.Label != "" {
+			if i := strings.LastIndex(id, "/"); i >= 0 {
+				return id[i+1:]
+			}
+			return id
+		}
+		if r, ok := strings.CutPrefix(id, scope+"/"); ok && scope != "" {
+			return r
+		}
+		return "/" + id
+	}
+	if isNote && q.Label == "" && x.Blocked(scope) {
+		on := []string{}
+		for _, id := range x.Blockers(scope) {
+			on = append(on, rel(id))
+		}
+		fmt.Fprintf(&b, "BLOCKED on %s\n", strings.Join(on, ", "))
+	}
 	section := func(title string, ns []Note, line func(Note) string) {
 		if len(ns) == 0 {
 			return
@@ -389,11 +645,26 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 			b.WriteString(line(n) + "\n")
 		}
 	}
-	short := func(id string) string {
-		if i := strings.LastIndex(id, "/"); i >= 0 && label != "" {
-			return id[i+1:]
+	blocks := func(n Note) string {
+		var parts []string
+		if ws := x.Waiting(n.ID); len(ws) > 0 {
+			ids := []string{}
+			for _, id := range x.Blocks(n.ID) {
+				ids = append(ids, rel(id))
+			}
+			parts = append(parts, fmt.Sprintf("blocks %s (leverage %d)", strings.Join(ids, ", "), x.Leverage(n.ID)))
 		}
-		return id
+		if bs := x.Blockers(n.ID); len(bs) > 0 {
+			ids := []string{}
+			for _, id := range bs {
+				ids = append(ids, rel(id))
+			}
+			parts = append(parts, "blocked by "+strings.Join(ids, ", "))
+		}
+		if len(parts) == 0 {
+			return ""
+		}
+		return " · " + strings.Join(parts, " · ")
 	}
 	section("NEEDS YOUR ANSWER", needs, func(n Note) string {
 		var opts []string
@@ -408,7 +679,10 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 		if !n.Design {
 			who = " · engineering"
 		}
-		return fmt.Sprintf("? %s  %s  %s%s%s", short(n.ID), clip(n.Text), strings.Join(opts, " · "), rec, who)
+		return fmt.Sprintf("? %s  %s  %s%s%s%s", rel(n.ID), clip(n.Text), strings.Join(opts, " · "), rec, who, blocks(n))
+	})
+	section("WAITING ON", waitingOn, func(n Note) string {
+		return fmt.Sprintf("⧗ %s  %s%s", rel(n.ID), clip(n.Text), blocks(n))
 	})
 	byWho := func(n Note) string {
 		if n.By == "USER" {
@@ -416,18 +690,25 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 		}
 		return "agent"
 	}
+	section("CONSTRAINTS", constraints, func(n Note) string {
+		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), clip(n.Text), byWho(n))
+	})
 	section("DECIDED, NOT DONE", decided, func(n Note) string {
 		mark := "○"
 		if n.Kind == "TASK" {
 			mark = "□"
 		}
-		return fmt.Sprintf("%s %s  %s · %s%s", mark, short(n.ID), clip(n.Text), byWho(n), statusSuffix(n))
+		ws := ""
+		if _, ok := x.WS[n.ID]; ok {
+			ws = " · workstream"
+		}
+		return fmt.Sprintf("%s %s  %s · %s%s%s%s", mark, rel(n.ID), clip(n.Text), byWho(n), ws, statusSuffix(n), blocks(n))
 	})
 	section("CONFIRMED", confirmed, func(n Note) string {
-		return fmt.Sprintf("✓ %s  %s · %s", short(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
+		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
 	})
 	section("AGENT'S READING", reading, func(n Note) string {
-		return fmt.Sprintf("~ %s  %s%s", short(n.ID), clip(n.Text), statusSuffix(n))
+		return fmt.Sprintf("~ %s  %s%s", rel(n.ID), clip(n.Text), statusSuffix(n))
 	})
 	if len(recent) > 0 {
 		b.WriteString("\nRECENT SESSIONS\n")
@@ -442,17 +723,22 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 	if len(agents) > 0 {
 		b.WriteString("\nHANDLES\n")
 		for _, a := range agents {
-			if a.State == "STOPPED" || a.State == "LOST" {
-				continue
+			where := ""
+			if a.WS != scope {
+				where = " · " + a.WS
 			}
-			fmt.Fprintf(&b, "· %s %s %s\n", strings.TrimSpace(a.Role+" "+a.Unit), a.Handle, strings.ToLower(a.State))
+			fmt.Fprintf(&b, "· %s %s %s%s\n", strings.TrimSpace(a.Role+" "+a.Unit), a.Handle, strings.ToLower(a.State), where)
 		}
 	}
 	out := b.String()
 	if len(out) > maxBriefChars {
 		// Cut at a line end, so no rune is split.
 		cut := strings.LastIndex(out[:maxBriefChars], "\n")
-		out = out[:cut+1] + "… (brief truncated; GET /v1/notes?label=" + label + " for everything)\n"
+		more := "GET /v1/notes?scope=" + scope
+		if q.Label != "" {
+			more = "GET /v1/notes?label=" + q.Label
+		}
+		out = out[:cut+1] + "… (brief truncated; " + more + " for everything)\n"
 	}
 	return out, nil
 }

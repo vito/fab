@@ -175,4 +175,17 @@ td.where { width: 1%; white-space: nowrap; }
 .msg .call { color: var(--violet-ink); }
 .msg .result { color: var(--sub); white-space: pre-wrap; }
 .msg .result.err { color: var(--red-ink); }
+.dcard .lev { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+.dcard .lev[data-leverage="0"] { opacity: .8; }
+.composer .path { flex: 1 1 200px; font-family: var(--mono); font-size: 12px; }
+.tree { display: flex; flex-direction: column; }
+.tree .node { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--l1); color: inherit; }
+.tree .node:hover { background: color-mix(in srgb, var(--blue) 5%, var(--panel)); text-decoration: none; }
+.tree .node.sel { background: color-mix(in srgb, var(--blue) 10%, var(--panel)); }
+.tree .name { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.tree .seg { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--strong); white-space: nowrap; }
+.tree .node.ns .seg { font-weight: 400; color: var(--sub); }
+.tree .ttl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.tree .counts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.kids { display: flex; flex-direction: column; gap: 3px; }
 pre.json { font-family: var(--mono); font-size: 11px; background: var(--bg); border-radius: 6px; padding: 8px; overflow: auto; max-height: 300px; margin: 0; }

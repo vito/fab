@@ -587,7 +587,7 @@ func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string
 func (r *Runner) writeReports(ws string, specs []ReportSpec) ([]Report, error) {
 	var out []Report
 	for _, s := range specs {
-		dir := filepath.Join(r.ReportsDir, ws)
+		dir := filepath.Join(r.ReportsDir, wsFile(ws))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
@@ -880,34 +880,67 @@ func (r *Runner) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 
 // NoteRelay says where an answer to a note went.
 type NoteRelay struct {
-	// Steered is the workstream the answer was steered into: the factory
-	// delivers it to the builder, reopening build if need be, so nothing
-	// reaches an agent outside the machine.
-	Steered string `json:"steered,omitempty"`
+	// Steered are the workstreams the answer was steered into: the one
+	// containing the question, and those whose TASK is blockedBy it. The
+	// factory delivers it to the builder, reopening build if need be, so
+	// nothing reaches an agent outside the machine.
+	Steered []string `json:"steered"`
+	// Unblocked are the other notes it held up directly (TASKs that are
+	// not workstreams, follow-on QUESTIONs): they just unblock.
+	Unblocked []string `json:"unblocked"`
 	// SentTo are agents the answer was sent to directly: the one a note
 	// outside any workstream names.
 	SentTo []string `json:"sentTo"`
 }
 
 // AnswerNote records your answer to a QUESTION note as a DECISION by USER,
-// and passes it on to whoever is holding on it: as a steer into the
-// workstream the note is labeled with (the factory decides who gets it), or,
-// for a note outside any workstream, straight to the agent it names.
+// and routes it to everything blocked on it: a steer into the workstream
+// containing the question (by path, or for an older note its ws: label),
+// and one into each workstream whose TASK is blockedBy it (the factory
+// decides who gets it). Other notes it held up just unblock. A question
+// outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
-	relay := NoteRelay{SentTo: []string{}}
+	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, SentTo: []string{}}
+	// What it holds up, as of before the answer resolves it.
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil {
+		return Note{}, relay, err
+	}
 	q, d, err := r.Store.AnswerNote(ctx, id, answer)
 	if err != nil {
 		return d, relay, err
 	}
+	type target struct{ ws, msg string }
+	var targets []target
+	add := func(ws, msg string) {
+		for _, t := range targets {
+			if t.ws == ws {
+				return
+			}
+		}
+		targets = append(targets, target{ws, msg})
+	}
 	msg := fmt.Sprintf("The owner answered note %s.\nQuestion: %s\nAnswer: %s", id, q.Text, answer)
-	if ws := q.WS(); ws != "" {
-		if _, err := r.Steer(ctx, ws, msg); err == nil {
-			relay.Steered = ws
-			return d, relay, nil
-		} else if !errors.Is(err, ErrNotFound) {
+	if w, ok := x.EnclosingWorkstream(id); ok {
+		add(w.ID, msg)
+	} else if ws := q.WS(); ws != "" && x.WS[ws].ID != "" {
+		add(ws, msg)
+	}
+	for _, b := range x.Blocks(id) {
+		if n := x.Notes[b]; n.Kind == "TASK" && x.WS[b].ID != "" {
+			add(b, fmt.Sprintf("The owner answered note %s, which this workstream (%s) waits on.\nQuestion: %s\nAnswer: %s", id, b, q.Text, answer))
+		} else {
+			relay.Unblocked = append(relay.Unblocked, b)
+		}
+	}
+	for _, t := range targets {
+		if _, err := r.Steer(ctx, t.ws, t.msg); err != nil {
 			return d, relay, err
 		}
-		// A ws: label naming no workstream of fab's: fall through.
+		relay.Steered = append(relay.Steered, t.ws)
+	}
+	if len(targets) > 0 {
+		return d, relay, nil
 	}
 	if q.Agent != "" {
 		ref, err := r.Agents.Send(ctx, q.Agent, msg)

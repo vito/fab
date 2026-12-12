@@ -25,7 +25,8 @@ import (
 // them into the container where gh attaches them (`gh pr create/edit
 // --attach`, which uploads them and rewrites the references). The latest
 // upload of a path wins, so a later round's screenshot replaces the
-// earlier one. Files live under Runner.AttachmentsDir/<ws>/<path>.
+// earlier one. Files live under Runner.AttachmentsDir/<ws>/<path>, the
+// workstream's path with its slashes as "~" (wsFile).
 
 // MaxAttachmentSize caps one image.
 const MaxAttachmentSize = 5 << 20
@@ -71,10 +72,10 @@ func (r *Runner) attachmentFile(ws, p string) (string, error) {
 	if r.AttachmentsDir == "" {
 		return "", errors.New("this fab keeps no attachments (no AttachmentsDir)")
 	}
-	if !validReportName(ws) {
+	if !validWSName(ws) {
 		return "", fmt.Errorf("%w: workstream %q", ErrNotFound, ws)
 	}
-	return filepath.Join(r.AttachmentsDir, ws, filepath.FromSlash(p)), nil
+	return filepath.Join(r.AttachmentsDir, wsFile(ws), filepath.FromSlash(p)), nil
 }
 
 // PutAttachment keeps an image for ws at path, replacing any earlier one.

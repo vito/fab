@@ -71,6 +71,11 @@ function cell(row, text, cls) {
 
 let latest = 0;
 
+// wsHref is a workstream's page, at its path (as app.js builds it).
+function wsHref(ws) {
+  return "/ws/" + ws.split("/").map(encodeURIComponent).join("/");
+}
+
 // Provenance, as the last /v1/sessions said: where Cloud links go, and
 // which trace is which workstream's session.
 let cloud = null, wsSessions = [], fabTrace = "";
@@ -111,7 +116,7 @@ async function load() {
       else cell(row, s.traceID, "untitled");
       const ws = wsOf[s.traceID];
       const wsCell = row.insertCell();
-      if (ws) wsCell.append(Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(ws), textContent: ws }));
+      if (ws) wsCell.append(Object.assign(document.createElement("a"), { href: wsHref(ws), textContent: ws }));
       else if (s.traceID === fabTrace) wsCell.textContent = "fab serve";
       cell(row, s.state);
       cell(row, when(s.startedAt), "when");
@@ -142,7 +147,7 @@ function renderWSSessions() {
   const body = table.createTBody();
   for (const s of [...wsSessions].reverse()) {
     const row = body.insertRow();
-    row.insertCell().append(Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(s.ws), textContent: s.ws }));
+    row.insertCell().append(Object.assign(document.createElement("a"), { href: wsHref(s.ws), textContent: s.ws }));
     cell(row, s.housekeeping ? "housekeeping, in fab serve's trace" : "its own", "small");
     cell(row, s.traceId || "unknown", "mono small");
     cell(row, when(s.startedAt), "when");
@@ -182,7 +187,7 @@ async function loadQueues() {
   for (const q of queues) {
     const row = body.insertRow();
     row.dataset.ws = q.ws;
-    const a = Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(q.ws), textContent: q.ws });
+    const a = Object.assign(document.createElement("a"), { href: wsHref(q.ws), textContent: q.ws });
     row.insertCell().append(a);
     const tag = Object.assign(document.createElement("span"), {
       className: "st " + (stateClass[q.state] || "q"),

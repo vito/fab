@@ -185,7 +185,7 @@ func fakeTraceID(session string, n int) string {
 }
 
 var (
-	sessionPath = regexp.MustCompile(`^/s/([^/]+)/query$`)
+	sessionPath = regexp.MustCompile(`^/s/(.+)/query$`) // a workstream's path, slashes and all
 	literalH    = regexp.MustCompile(`agent\(handle: "([^"]+)"\)`)
 )
 

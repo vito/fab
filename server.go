@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,15 +55,18 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
 	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
-	mux.HandleFunc("GET /r/{ws}/{file}", s.needRunner(s.report))
+	mux.HandleFunc("GET /r/{rest...}", s.needRunner(s.report))
 
-	// Notes ids are path-shaped ("agent-dir/parked"): escape their slashes
-	// (%2F) in these paths.
+	// Note and workstream ids are paths ("fab/notes/dogfood"): in the API,
+	// one is always a single segment, its slashes escaped (%2F), so a route
+	// like /v1/workstreams/{ws}/steer stays unambiguous.
 	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
 	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
 	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
 	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
 	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
+	mux.HandleFunc("GET /v1/needs", s.needRunner(s.needs))
+	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 
 	web, _ := fs.Sub(webFS, "web")
 	page := func(name string) http.HandlerFunc {
@@ -77,7 +81,9 @@ func Handler(st *Store, r *Runner) http.Handler {
 		}
 	}
 	mux.HandleFunc("GET /{$}", page("home.html"))
-	mux.HandleFunc("GET /ws/{ws}", page("ws.html"))
+	// A workstream's page is at its path: /ws/fab/notes/dogfood.
+	mux.HandleFunc("GET /ws/{ws...}", page("ws.html"))
+	mux.HandleFunc("GET /scopes", page("scopes.html"))
 	mux.HandleFunc("GET /sessions", page("sessions.html"))
 	mux.HandleFunc("GET /memory", page("memory.html"))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
@@ -222,6 +228,11 @@ type WorkstreamSummary struct {
 	Agents        []AgentRow        `json:"agents"`
 	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
 	Round         json.RawMessage   `json:"round"` // state.round, verbatim
+	// Blocked: its TASK note is held up (derived: an open blocking
+	// question in its scope, or an unresolved blockedBy); BlockedOn says
+	// by what.
+	Blocked   bool     `json:"blocked"`
+	BlockedOn []string `json:"blockedOn"`
 }
 
 func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +262,11 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	out := make([]WorkstreamSummary, len(wss))
 	for i, ws := range wss {
 		var st struct {
@@ -264,7 +280,8 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Round == nil {
 			st.Round = json.RawMessage("{}")
 		}
-		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round}
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round,
+			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID)}
 		for _, a := range agents {
 			if a.WS == ws.ID {
 				out[i].Agents = append(out[i].Agents, a)
@@ -284,8 +301,19 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"workstreams": out})
 }
 
+// createWorkstream starts a workstream: {title, brief, repo, base, path,
+// unique, blockedBy}. path is where its TASK note goes and its id (e.g.
+// "fab/notes/dogfood"); without one, a slug of the title. With unique (a
+// path suggested, not typed), a taken path gets a -2, -3... suffix, as a
+// slug does. blockedBy are notes in other scopes it waits on. 400: a bad
+// path or blockedBy; 409: the path is a workstream's already, or a
+// QUESTION's or DECISION's.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Title, Brief, Repo, Base string }
+	var in struct {
+		Title, Brief, Repo, Base, Path string
+		Unique                         bool
+		BlockedBy                      []string
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -297,8 +325,21 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	if in.Base == "" {
 		in.Base = "main"
 	}
-	ws, err := s.r.Create(r.Context(), Workstream{Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base})
-	if err != nil {
+	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy}
+	ws, err := s.r.Create(r.Context(), w0)
+	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
+		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)
+		ws, err = s.r.Create(r.Context(), w0)
+	}
+	var bad ErrInvalidWorkstream
+	switch {
+	case errors.As(err, &bad):
+		httpError(w, http.StatusBadRequest, err)
+		return
+	case errors.Is(err, ErrExists):
+		httpError(w, http.StatusConflict, err)
+		return
+	case err != nil:
 		storeError(w, err)
 		return
 	}
@@ -342,7 +383,27 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	// Its TASK note, with what holds it up (derived), and the workstreams
+	// enclosing it, nearest first.
+	var task *NoteView
+	if n, ok := x.Notes[id]; ok {
+		v := x.View(n)
+		task = &v
+	}
+	parents := []string{}
+	for _, a := range Ancestors(id) {
+		if _, ok := x.WS[a]; ok {
+			parents = append(parents, a)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"task":       task,
+		"parents":    parents,
 		"workstream": ws,
 		"session":    session,
 		"state":      state,
@@ -604,20 +665,38 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"note": n, "receipt": n.Receipt()})
 }
 
-// listNotes lists the latest revision of each note: ?label=, ?kind=,
-// ?status=, and ?open=1 for open questions.
+// listNotes lists the latest revision of each note, with what the index
+// derives for it (scope, blocked, blockedOn, blocks, leverage): ?scope=
+// (a path: the notes at or under it), ?label=, ?kind=, ?status=, and
+// ?open=1 for open questions.
 func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	open := q.Get("open")
+	label := q.Get("label")
+	scope := strings.Trim(q.Get("scope"), "/")
+	if ws, ok := strings.CutPrefix(label, "ws:"); ok && scope == "" {
+		// A workstream's notes are its scope's now; older ones carry the
+		// label too, and ids under it.
+		label, scope = "", ws
+	}
 	notes, err := s.st.Notes(r.Context(), NoteQuery{
-		Label: q.Get("label"), Kind: q.Get("kind"), Status: q.Get("status"),
+		Label: label, Scope: scope, Kind: q.Get("kind"), Status: q.Get("status"),
 		Open: open == "1" || open == "true",
 	})
 	if err != nil {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := make([]NoteView, len(notes))
+	for i, n := range notes {
+		out[i] = x.View(n)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notes": out})
 }
 
 func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
@@ -626,7 +705,72 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": n, "history": hist})
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": x.View(n), "history": hist})
+}
+
+// needs is what waits on the owner, ranked: factory questions, open
+// QUESTION notes and pending prompts, by leverage (how much an answer
+// unblocks; NoteIndex.Leverage), then age, oldest first. Each says what it
+// blocks. ?scope= narrows to a path's subtree.
+func (s *server) needs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope := strings.Trim(r.URL.Query().Get("scope"), "/")
+	qs, err := s.st.Questions(ctx, "", true)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	notes, err := s.st.Notes(ctx, NoteQuery{Open: true})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	prompts, err := s.st.Prompts(ctx, PromptQuery{Pending: true})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	// In a scope: what is asked in it (in a workstream at or under it, or a
+	// note under its path), and questions elsewhere that hold its work up.
+	inScope := func(nd Need) bool {
+		switch {
+		case scope == "":
+			return true
+		case nd.Kind != "note":
+			return nd.WS != "" && InScope(nd.WS, scope)
+		case InScope(nd.ID, scope):
+			return true
+		}
+		return slices.ContainsFunc(x.Waiting(nd.ID), func(m string) bool { return InScope(m, scope) })
+	}
+	out := []Need{}
+	for _, nd := range x.Needs(qs, notes, prompts) {
+		if inScope(nd) {
+			out = append(out, nd)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"needs": out})
+}
+
+// scopes is the tree of scopes: every path with a note or a workstream,
+// and the namespaces above them, parents first, with counts.
+func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
 }
 
 // answerNote answers a QUESTION note: a DECISION by USER, sent on to the
@@ -645,12 +789,15 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "sentTo": relay.SentTo})
+	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "unblocked": relay.Unblocked, "sentTo": relay.SentTo})
 }
 
-// brief is the fold agents read: text, ~1-2k tokens.
+// brief is the fold agents read: text, ~1-2k tokens. ?scope= is a path
+// ("" or "/": the root, everything); ?label= the notes carrying a label
+// (ws:<id> is the workstream's scope).
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
-	b, err := s.st.Brief(r.Context(), r.URL.Query().Get("label"))
+	q := r.URL.Query()
+	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label")})
 	if err != nil {
 		storeError(w, err)
 		return
@@ -793,9 +940,17 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// report serves /r/<ws>/<file>: the workstream's path, then the report's
+// name (which has no slash).
 func (s *server) report(w http.ResponseWriter, r *http.Request) {
-	ws, file := r.PathValue("ws"), r.PathValue("file")
-	if !validReportName(file) || !validReportName(ws) {
+	rest := r.PathValue("rest")
+	i := strings.LastIndex(rest, "/")
+	if i < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	ws, file := rest[:i], rest[i+1:]
+	if !validReportName(file) || !validWSName(ws) {
 		http.NotFound(w, r)
 		return
 	}
@@ -803,5 +958,5 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated API: no scripts, no requests, no forms; inline
 	// styles and data: images only.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, ws, file))
+	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(ws), file))
 }

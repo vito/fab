@@ -522,7 +522,9 @@ type Factory {
     }
     let f = fabSvc
     if (f != null) {
-      base = notes(fab: f, labels: ["ws:" + s.workstream.wsid, "branch:" + branchOf(s)]).agent(base)
+      # The workstream's path is the builder's scope: its note ids are
+      # relative to it, and its brief is of it.
+      base = notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)]).agent(base)
     }
     # fab's delivery tools, from their own module (see delivery/): the
     # builder's calls to them are on its record for fab to read back.
@@ -692,7 +694,7 @@ type Factory {
       ghTools
         .withServiceBinding("fab", f)
         .withEnvVariable("ATTACH", images.join("\n"))
-        .withEnvVariable("ATTACH_URL", `http://fab:${fabPort(f)}/v1/workstreams/${s.workstream.wsid}/attachments`)
+        .withEnvVariable("ATTACH_URL", `http://fab:${fabPort(f)}/v1/workstreams/${s.workstream.wsid.replace("/", "%2F")}/attachments`)
     }
     let fake = fakeGh
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }

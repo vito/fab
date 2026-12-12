@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -54,8 +55,9 @@ func TestNotesAPI(t *testing.T) {
 	}
 	var labeled struct{ Notes []Note }
 	call(t, srv, "GET", "/v1/notes?label=ws:"+ws, nil, 200, &labeled)
-	if len(labeled.Notes) != 4 {
-		t.Errorf("%d notes labeled ws:%s, want 4", len(labeled.Notes), ws)
+	// ws:<id> is the workstream's scope: its TASK note and the four in it.
+	if len(labeled.Notes) != 5 || labeled.Notes[0].ID != ws || labeled.Notes[0].Kind != "TASK" {
+		t.Errorf("%d notes in ws:%s, want its TASK and 4: %+v", len(labeled.Notes), ws, labeled.Notes)
 	}
 
 	// The brief, in order.
@@ -66,7 +68,7 @@ func TestNotesAPI(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	brief := string(raw)
-	order := []string{"BRIEF · ws:" + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
+	order := []string{"BRIEF · " + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
 		"DECIDED, NOT DONE", "○ engine-only", "CONFIRMED", "✓ key-by-handle", "a81f0c2", "AGENT'S READING", "~ expiry", "HANDLES"}
 	at := 0
 	for _, want := range order {
@@ -81,23 +83,34 @@ func TestNotesAPI(t *testing.T) {
 	}
 
 	call(t, srv, "POST", noteURL("nope/nothing")+"/answer", map[string]string{"answer": "x"}, 404, nil)
-	// Only the owner's answer closes an open question, and one workstream's
-	// note id can't be taken over by another's.
+	// Only the owner's answer closes an open question.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "DECISION", "by": "USER", "text": "yes", "labels": []string{"ws:" + ws}}, 400, nil)
-	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/engine-only", "kind": "DECISION", "text": "mine now", "labels": []string{"ws:other"}}, 400, nil)
+
+	// A notes module from before scopes, in a session held since, names
+	// notes by topic with a ws: label: they land in the workstream's scope.
+	var legacy struct{ Note Note }
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "directory/keyed", "kind": "DECISION", "text": "Keyed by handle", "labels": []string{"ws:" + ws}}, 201, &legacy)
+	if legacy.Note.ID != ws+"/directory/keyed" {
+		t.Errorf("a legacy note went to %s", legacy.Note.ID)
+	}
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "directory/keyed", "kind": "DECISION", "status": "DROPPED", "text": "Keyed by handle", "labels": []string{"ws:" + ws}}, 201, &legacy)
+	if legacy.Note.ID != ws+"/directory/keyed" || legacy.Note.Rev != 2 {
+		t.Errorf("its revision went to %s (rev %d)", legacy.Note.ID, legacy.Note.Rev)
+	}
 
 	// Answer: a DECISION by USER under the same id, steered into the
 	// workstream so the factory delivers it.
 	var ans struct {
-		Note    Note
-		Steered string
-		SentTo  []string
+		Note      Note
+		Steered   []string
+		Unblocked []string
+		SentTo    []string
 	}
 	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "Yes, as PARKED"}, 200, &ans)
 	if ans.Note.Kind != "DECISION" || ans.Note.By != "USER" || ans.Note.Status != "OPEN" || ans.Note.Rev != 2 || ans.Note.Text != "Yes, as PARKED" {
 		t.Errorf("answer %+v", ans.Note)
 	}
-	if ans.Steered != ws || len(ans.SentTo) != 0 {
+	if !slices.Equal(ans.Steered, []string{ws}) || len(ans.SentTo) != 0 {
 		t.Errorf("steered %q, sent to %v; want a steer into %s", ans.Steered, ans.SentTo, ws)
 	}
 	var detail wsDetail
@@ -115,9 +128,34 @@ func TestNotesAPI(t *testing.T) {
 	// A note outside any workstream goes straight to the agent it names.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "ok?", "agent": "H-solo"}, 201, nil)
 	call(t, srv, "POST", noteURL("solo/q")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
-	if ans.Steered != "" || len(ans.SentTo) != 1 || ans.SentTo[0] != "H-solo" {
+	if len(ans.Steered) != 0 || len(ans.SentTo) != 1 || ans.SentTo[0] != "H-solo" {
 		t.Errorf("solo answer went to %q %v", ans.Steered, ans.SentTo)
 	}
+
+	// An answer goes to everything blocked on it: the workstream it is
+	// in, and a workstream elsewhere whose TASK is blockedBy it, each as
+	// a steer; a plain TASK just unblocks.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/shared", "kind": "QUESTION", "text": "Share the cache?", "blocking": true}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "Consumer", "path": "dep/consumer", "blockedBy": []string{ws + "/shared"}}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dep/plain", "kind": "TASK", "text": "Plain work", "blockedBy": []string{ws + "/shared"}}, 201, nil)
+	var needs struct{ Needs []Need }
+	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
+	if len(needs.Needs) == 0 || needs.Needs[0].ID != ws+"/shared" || !slices.Equal(needs.Needs[0].Blocks, []string{ws, "dep/consumer", "dep/plain"}) {
+		t.Errorf("needs, by leverage: %+v", needs.Needs)
+	}
+	call(t, srv, "POST", noteURL(ws+"/shared")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
+	if !slices.Equal(ans.Steered, []string{ws, "dep/consumer"}) || !slices.Equal(ans.Unblocked, []string{"dep/plain"}) {
+		t.Errorf("routed to %v, unblocked %v", ans.Steered, ans.Unblocked)
+	}
+	eventually(t, "the consumer's steer stepped", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/dep%2Fconsumer", nil, 200, &detail)
+		for _, e := range detail.Log {
+			if e.Type == "note" && strings.Contains(string(e.Data), "which this workstream (dep/consumer) waits on") {
+				return true
+			}
+		}
+		return false
+	})
 
 	// A non-ws scope lists no unrelated sessions or handles.
 	resp, err = http.Get(srv.URL + "/v1/brief?label=branch:none")

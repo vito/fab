@@ -13,6 +13,7 @@
   <span class="meta" id="meta"></span>
   <span class="sp"></span>
   <span class="live" id="live">connecting</span>
+  <a class="btn" href="/scopes">Scopes</a>
   <a class="btn" href="/memory">Memory</a>
   <a class="btn" href="/sessions">Sessions</a>
 </div>
@@ -23,6 +24,7 @@
       <input class="repo" name="repo" placeholder="repo, e.g. vito/fab">
       <input class="base" name="base" placeholder="base: main">
       <button class="btn pri" type="submit">Start</button>
+      <input class="path" name="path" placeholder="path, e.g. fab/notes/dogfood" aria-label="path: where its TASK note goes" title="Its path: the workstream is the TASK note there (fab/notes/dogfood). Prefilled from the title, under the repo's name.">
       <textarea class="brief" name="brief" rows="2" placeholder="Brief: what done looks like (optional)"></textarea>
       <span class="small k" id="composer-status"></span>
     </form>
@@ -32,12 +34,12 @@
     </div>
   </div>
   <div class="side">
-    <h6 class="h"><span id="needs-title">Needs you</span><span>oldest first</span></h6>
+    <h6 class="h"><span id="needs-title">Needs you</span><span title="what an answer unblocks (runtime weights: an idle agent's workstream 3, any open task 1, a blocked question 1 + its own), then oldest first">by leverage</span></h6>
     <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCardFor, noteCardFor, promptCardFor, keepFocus, live, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, needCardFor, keepFocus, live, wsHref, blockedTag, pathSlug, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
@@ -54,11 +56,13 @@ function card(w) {
     tags.push(el("span.st.you", { title: "fab follows the pull request; merging is yours" }, "waiting on you to merge"));
   }
   if (running) tags.push(el("span.st.work", running + " running"));
+  if (w.blocked) tags.push(blockedTag(w.blockedOn));
   if (w.error) tags.push(el("span.st.err", { title: w.error }, "error"));
   const r = w.round || {};
   const rounds = [r.build ? "build r" + r.build : null, r.gate ? "gate r" + r.gate : null].filter(Boolean).join(" · ");
-  return el("a.kc" + (w.openQuestions || w.prompts || toMerge ? ".needs" : ""), { href: "/ws/" + encodeURIComponent(w.id), "data-ws": w.id },
+  return el("a.kc" + (w.openQuestions || w.prompts || toMerge ? ".needs" : ""), { href: wsHref(w.id), "data-ws": w.id },
     el("span.ttl", w.title),
+    el("span.small.mono.k", w.id),
     el("span.small.k", { title: "created " + new Date(w.createdAt).toLocaleString() + ", updated " + ago(w.updatedAt) },
       [w.repo, elapsed(w), rounds].filter(Boolean).join(" · ")),
     w.prs.length ? el("span.tags", w.prs.map(prChip)) : null,
@@ -66,10 +70,9 @@ function card(w) {
 }
 
 async function load() {
-  let wss, qs, notes, prompts;
+  let wss, needList;
   try {
-    [{ workstreams: wss }, { questions: qs }, { notes }, { prompts }] = await Promise.all([
-      api("/v1/workstreams"), api("/v1/questions?open=1"), api("/v1/notes?open=1"), api("/v1/prompts")]);
+    [{ workstreams: wss }, { needs: needList }] = await Promise.all([api("/v1/workstreams"), api("/v1/needs")]);
   } catch (e) {
     $("meta").textContent = "API error: " + e.message;
     return;
@@ -98,7 +101,7 @@ async function load() {
   $("running-count").textContent = counts;
   $("running").replaceChildren(agents.length
     ? el("table.t", agents.map((a) => el("tr",
-        el("td", el("a", { href: "/ws/" + encodeURIComponent(a.ws) }, el("b", a.ws))),
+        el("td", el("a", { href: wsHref(a.ws) }, el("b", a.ws))),
         el("td.small", role(a)),
         el("td.k", handleEl(a.handle)),
         el("td", stateTag(a.state)),
@@ -107,30 +110,44 @@ async function load() {
     : el("div.empty", "Nothing running."));
 
   // The factory's questions, agents' QUESTION notes, and the prompts
-  // waiting in workstream sessions, oldest first.
-  const needs = [
-    ...qs.map((q) => ({ at: q.askedAt, card: () => questionCardFor(q, { showWS: true, onAnswered: load }) })),
-    ...notes.map((n) => ({ at: n.createdAt, card: () => noteCardFor(n, { onAnswered: load }) })),
-    ...prompts.map((p) => ({ at: p.createdAt, card: () => promptCardFor(p, { showWS: true, onAnswered: load }) })),
-  ].sort((a, b) => new Date(a.at) - new Date(b.at));
-  $("needs-title").textContent = "Needs you · " + needs.length;
-  keepFocus(() => $("needs").replaceChildren(...(needs.length
-    ? needs.map((x) => x.card())
+  // waiting in workstream sessions, as fab ranks them: by leverage (what an
+  // answer unblocks), then oldest first.
+  $("needs-title").textContent = "Needs you · " + needList.length;
+  keepFocus(() => $("needs").replaceChildren(...(needList.length
+    ? needList.map((nd) => needCardFor(nd, { onAnswered: load }))
     : [el("div.empty", "Nothing needs you.")])));
 
   const live = wss.filter((w) => w.phase !== "done" && w.phase !== "failed").length;
   $("meta").textContent = `${wss.length} workstreams · ${live} active · agents: ${counts}`;
 }
 
-$("composer").addEventListener("submit", async (e) => {
+// The path is prefilled from the title, under the repo's name (vito/fab →
+// fab/<slug>), until you edit it.
+const form = $("composer");
+let pathEdited = false;
+function prefillPath() {
+  if (pathEdited) return;
+  const title = form.elements.title.value.trim();
+  const repo = form.elements.repo.value.trim().replace(/\.git$/, "").split("/").pop();
+  const root = pathSlug(repo || "fab");
+  form.elements.path.value = title ? root + "/" + pathSlug(title) : "";
+}
+form.elements.title.addEventListener("input", prefillPath);
+form.elements.repo.addEventListener("input", prefillPath);
+form.elements.path.addEventListener("input", () => { pathEdited = form.elements.path.value.trim() !== ""; });
+
+form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
   const body = Object.fromEntries([...f].map(([k, v]) => [k, v.trim()]));
+  // A path you didn't type is a suggestion: if it's taken, fab suffixes it.
+  body.unique = !pathEdited;
   $("composer-status").textContent = "starting…";
   try {
     const { workstream } = await api("/v1/workstreams", { body });
     e.target.reset();
-    $("composer-status").replaceChildren("started ", el("a", { href: "/ws/" + workstream.id }, workstream.id));
+    pathEdited = false;
+    $("composer-status").replaceChildren("started ", el("a", { href: wsHref(workstream.id) }, workstream.id));
     load();
   } catch (err) {
     $("composer-status").textContent = err.message;

@@ -29,6 +29,7 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 		return err
 	}
 	w, err := r.Create(ctx, Workstream{
+		ID:    "fab/demo/prompts",
 		Title: "Demo: prompts from the session",
 		Repo:  "vito/fab",
 		Base:  "main",
@@ -113,6 +114,106 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 		}
 	}
 	r.SetPromptQueueStatus(w.ID, "queued", "demo: fake prompts, no engine")
+	r.publish()
+	return nil
+}
+
+// SeedDemoScopes gives the demo scopes to look at: two roots (fab, dagger),
+// workstreams at paths, decisions above them (constraints), blocking
+// questions, a follow-on question and tasks blockedBy work in other scopes,
+// so Needs-you ranks by leverage and BLOCKED shows where it's derived. It
+// does nothing if fab.db has a note at "fab" already.
+func SeedDemoScopes(ctx context.Context, r *Runner) error {
+	if _, _, err := r.Store.Note(ctx, "fab"); err == nil || !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	yes, no := true, false
+	note := func(in NoteInput) error {
+		if in.By == "" {
+			in.By = "AGENT"
+		}
+		_, err := r.PutNote(ctx, in)
+		if err != nil {
+			return fmt.Errorf("%s: %w", in.ID, err)
+		}
+		return nil
+	}
+	ws := func(w Workstream) error {
+		_, err := r.Create(ctx, w)
+		if err != nil {
+			return fmt.Errorf("%s: %w", w.ID, err)
+		}
+		return nil
+	}
+	steps := []func() error{
+		func() error {
+			return note(NoteInput{ID: "fab", Kind: "TASK", By: "USER", Text: "fab: a Dagger-native software factory\n\nWorkstreams through the factory's rules, notes as memory, a UI for the owner.", Labels: []string{"repo:vito/fab"}})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/engine-only", Kind: "DECISION", By: "USER", Text: "fab talks to the engine with plain GraphQL over HTTP: no SDK."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/intake", Kind: "TASK", By: "USER", Text: "Intake: from a sentence to a brief the factory can run"})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/intake/one-question-at-a-time", Kind: "DECISION", By: "USER", Text: "Intake asks one question at a time, never a form."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/intake/repo-discovery", Kind: "QUESTION", Blocking: &yes,
+				Text:    "Should intake find the repo from the brief, or always ask for owner/repo?",
+				Options: []string{"Find it, confirm it", "Always ask"}, Recommended: "Find it, confirm it"})
+		},
+		func() error {
+			return ws(Workstream{ID: "fab/intake/triage-box", Title: "Triage box", Repo: "vito/fab", Base: "main",
+				Brief: "A box on the home page where a sentence becomes a draft workstream."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/intake/triage-box/shape", Kind: "QUESTION", Blocking: &yes,
+				Text:    "One box that drafts a brief, or a box per field (title, repo, brief)?",
+				Options: []string{"One box", "A box per field"}, Recommended: "One box",
+				Agent: "DEMO-fab/intake/triage-box-builder-1"})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/intake/triage-box/keyed", Kind: "DECISION", Text: "Drafts are keyed by the sentence's hash, so a resubmit is the same draft."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/notes", Kind: "TASK", By: "USER", Text: "Notes: memory with scopes and leverage"})
+		},
+		func() error {
+			return ws(Workstream{ID: "fab/notes/dogfood", Title: "Dogfood notes on fab", Repo: "vito/fab", Base: "main",
+				Brief:     "Use notes and scopes for fab's own work, and fix what hurts.",
+				BlockedBy: []string{"fab/intake/repo-discovery"}})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/notes/dogfood/naming", Kind: "QUESTION", Design: &no, Blocking: &no,
+				Text: "Name the brief's sections after the design doc, or after what agents do with them?", Options: []string{"Design doc", "Agent verbs"}})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/notes/follow-up", Kind: "QUESTION", Blocking: &yes,
+				Text:      "Once the triage box's shape is settled: should its drafts become TASK notes directly?",
+				Options:   []string{"Yes, as TASKs", "Only when started"},
+				BlockedBy: []string{"fab/intake/triage-box/shape"}})
+		},
+		func() error {
+			return note(NoteInput{ID: "dagger", Kind: "TASK", By: "USER", Text: "dagger: engine work fab needs"})
+		},
+		func() error {
+			return note(NoteInput{ID: "dagger/engine/cross-session", Kind: "TASK", Status: "DONE", Evidence: []string{"dagger/dagger#15479"},
+				Text: "Query.agent(handle:) across sessions"})
+		},
+		func() error {
+			return note(NoteInput{ID: "dagger/engine/prompt-queue", Kind: "TASK", Text: "A session's prompts queue for fab to answer", Labels: []string{"pr:dagger/dagger#15488"}})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/ui/prompt-history", Kind: "TASK", Text: "Show answered prompts in each workstream's history",
+				BlockedBy: []string{"dagger/engine/prompt-queue"}})
+		},
+	}
+	for _, step := range steps {
+		if err := step(); err != nil {
+			return err
+		}
+	}
 	r.publish()
 	return nil
 }

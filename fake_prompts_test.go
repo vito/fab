@@ -17,7 +17,7 @@ import (
 
 const fakeOptInHeader = "X-Fake-Prompt-Queue"
 
-var promptsPath = regexp.MustCompile(`^/s/([^/]+)/v1/prompts(?:/([^/]+))?$`)
+var promptsPath = regexp.MustCompile(`^/s/(.+?)/v1/prompts(?:/([^/]+))?$`)
 
 type fakeQueue struct {
 	pending []Prompt
