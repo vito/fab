@@ -11,10 +11,17 @@ import (
 )
 
 // DemoFactory is a stand-in for the factory module, for `fab serve --demo`,
-// UI work and tests: it walks a workstream intake → build → gate → deliver →
-// done with fake agents and one question, without an engine. It is not the
-// rules; factory/ is.
-type DemoFactory struct{}
+// UI work and tests: it walks a workstream through the factory's shapes
+// (intake → build → gate → deliver → done, questions, reports per round,
+// history notes, sends, steers that respawn the builder) with fake agents
+// and no engine. It is not the rules; factory/ is.
+type DemoFactory struct {
+	// NoToken makes delivery fail, as it does without a GitHub token: the
+	// workstream fails with a "failed" question, as the live run did.
+	// Without it, the first gate round asks "gate-incomplete" and delivery
+	// opens a PR.
+	NoToken bool
+}
 
 // demoMachine is factory.machine's table (contract v0's 14 transitions).
 var demoMachine = Machine{
@@ -50,10 +57,14 @@ type demoState struct {
 		Kickbacks int `json:"kickbacks"`
 	} `json:"round"`
 	Asked   int    `json:"asked"`
+	Failure *struct {
+		Phase string `json:"phase"`
+		Error string `json:"error"`
+	} `json:"failure,omitempty"`
 	Waiting string `json:"waiting,omitempty"` // the agent in force, demo-only
 }
 
-func (DemoFactory) Step(_ context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
 	var s demoState
 	if err := json.Unmarshal(state, &s); err != nil {
 		return nil, err
@@ -103,12 +114,34 @@ func (DemoFactory) Step(_ context.Context, ws string, state State, event json.Ra
 		return ""
 	}
 
+	branch := "fab/" + ws + "/1-change"
+	spawnBuilder := func(task string) {
+		spawn("builder", "U1")
+		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task})
+		note(fmt.Sprintf("builder %s spawned on %s (round %d)", s.Waiting, branch, s.Round.Build))
+	}
+	fail := func(phase, why string) {
+		s.Failure = &struct {
+			Phase string `json:"phase"`
+			Error string `json:"error"`
+		}{phase, why}
+		move("failed", why)
+		ask("failed", fmt.Sprintf("%s failed: %s. Retry, or abandon the workstream?", phase, why), "Retry", "Abandon")
+	}
+	questionKind := func(id string) string {
+		for _, q := range s.Questions {
+			if q.ID == id {
+				return q.Kind
+			}
+		}
+		return ""
+	}
 	gateOpts := []string{"Rerun the gate", "Deliver anyway"}
 	switch ev.Kind {
 	case "created":
 		move("build", "trivial lane: the brief names one unit")
 		s.Round.Build = 1
-		spawn("builder", "U1")
+		spawnBuilder(s.Workstream.Brief)
 		report("01-brief.html", s.Workstream.Title, s.Workstream.Brief)
 	case "agent-settled":
 		if ev.Handle == s.Waiting {
@@ -117,20 +150,26 @@ func (DemoFactory) Step(_ context.Context, ws string, state State, event json.Ra
 		switch roleOf(ev.Handle) {
 		case "builder":
 			if ev.State != "IDLE" {
-				move("failed", "builder "+ev.State)
+				fail("build", "the builder is "+ev.State)
 				break
 			}
-			move("gate", "U1 landed")
-			s.PRs = []map[string]any{{"repo": s.Workstream.Repo, "branch": "fab/" + ws + "/1-change", "base": s.Workstream.Base}}
+			report(fmt.Sprintf("build-r%d.html", s.Round.Build), fmt.Sprintf("Build round %d", s.Round.Build), "Pushed to "+branch+".")
+			s.PRs = []map[string]any{{"repo": s.Workstream.Repo, "branch": branch, "base": s.Workstream.Base}}
+			move("gate", fmt.Sprintf("build round %d pushed", s.Round.Build))
 			res.Again = true // the gate runs in its own tick
 		case "gate":
-			report(fmt.Sprintf("02-gate-r%d.html", s.Round.Gate), "Gate round "+fmt.Sprint(s.Round.Gate), "No verdict on round 1; PASS after.")
-			if s.Round.Gate == 1 {
+			incomplete := !f.NoToken && s.Round.Gate == 1
+			verdict := "PASS · 0 important"
+			if incomplete {
+				verdict = "no verdict: a finder timed out"
+			}
+			report(fmt.Sprintf("gate-r%d.html", s.Round.Gate), fmt.Sprintf("Gate round %d", s.Round.Gate), verdict)
+			if incomplete {
 				ask("gate-incomplete", "The gate reached no verdict. Rerun it, or deliver anyway?", gateOpts...)
 				break
 			}
-			move("deliver", "gate PASS")
-			res.Again = true
+			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
+			res.Again = true // the PR opens in its own tick
 		}
 	case "tick":
 		if len(s.Questions) > 0 {
@@ -138,32 +177,61 @@ func (DemoFactory) Step(_ context.Context, ws string, state State, event json.Ra
 		}
 		switch s.Workstream.Phase {
 		case "gate":
-			s.Round.Gate++
-			spawn("gate", "")
+			if s.Waiting == "" {
+				s.Round.Gate++
+				spawn("gate", "")
+				note(fmt.Sprintf("gate round %d: 2 finders on %s", s.Round.Gate, branch))
+			}
 		case "deliver":
+			if f.NoToken {
+				fail("deliver", "gh: no GitHub token (dagger settings --global factory githubToken 'cmd://gh auth token')")
+				break
+			}
 			s.PRs[0]["number"] = 1000 + len(ws)
 			s.PRs[0]["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, 1000+len(ws))
 			move("done", "draft PR opened")
-			report("03-deliver.html", "Delivered: "+s.Workstream.Title, "Draft PR opened.")
+			report("deliver.html", "Delivered: "+s.Workstream.Title, "Draft PR opened.")
 		}
 	case "answered":
-		switch {
-		case s.Workstream.Phase != "gate":
-		case picked(1, gateOpts...):
-			move("deliver", "you: deliver anyway")
-			res.Again = true
-		default:
+		switch questionKind(ev.Question) {
+		case "gate-incomplete":
+			if picked(1, gateOpts...) {
+				move("deliver", "you: deliver anyway")
+				res.Again = true
+				break
+			}
 			s.Questions = nil
 			s.Round.Gate++
 			spawn("gate", "")
-		}
-	case "steer":
-		note("steer noted: " + ev.Text)
-		for _, a := range s.Agents {
-			if a.Role == "builder" {
-				res.Sends = append(res.Sends, SendSpec{Agent: a.Handle, Message: ev.Text})
+		case "failed":
+			if picked(1, "Retry", "Abandon") {
+				s.Questions = nil
+				note("you abandoned it")
+				break
+			}
+			if s.Failure != nil {
+				move(s.Failure.Phase, "you: retry")
+				s.Failure = nil
+				res.Again = true
 			}
 		}
+	case "steer":
+		note("steer: " + ev.Text)
+		if s.Workstream.Phase == "build" && s.Waiting != "" {
+			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text})
+			break
+		}
+		// Anywhere else, the steer reopens build with a fresh builder on the
+		// branch head (the last one may be gone with its session).
+		if p := s.Workstream.Phase; p == "deliver" || p == "done" {
+			s.Round.Kickbacks = 0
+		}
+		s.Round.Build++
+		s.Failure = nil
+		if s.Workstream.Phase != "build" {
+			move("build", "steered: "+ev.Text)
+		}
+		spawnBuilder(ev.Text)
 	}
 	// Waits are the whole set: an event that changes nothing keeps them.
 	res.Waits = []Wait{}

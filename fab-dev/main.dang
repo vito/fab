@@ -151,12 +151,28 @@ type FabDev {
   demo factory and fake agents, no engine needed. E.g. `dagger call fab-dev
   demo up`.
   """
-  demo(source: Workspace!, settle: String! = "8s"): Service! {
+  demo(
+    source: Workspace!,
+    settle: String! = "8s",
+    """
+    Delivery fails as it does without a GitHub token.
+    """
+    noToken: Boolean! = false,
+  ): Service! {
+    let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--listen", "0.0.0.0:7070"]
+    if (noToken) {
+      args += ["--demo-no-token"]
+    }
     container.from("alpine:3.22")
       .withFile("/usr/local/bin/fab", fabBinary(source))
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withExposedPort(7070)
-      .asService(args: ["fab", "serve", "--demo", "--demo-settle", settle, "--listen", "0.0.0.0:7070"])
+      .asService(args: args)
+  }
+
+  """`fab serve --demo --demo-no-token`: delivery fails, as in the live run."""
+  demoNoToken(source: Workspace!): Service! {
+    demo(source, noToken: true)
   }
 
   """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""

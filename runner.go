@@ -221,9 +221,14 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
-	// Sessions are kept, done or failed: a steer on a done workstream sends
-	// to its builder, and a retry of a failed one resumes it, and both live
-	// in the session. Parking idle sessions is the holder's next job.
+	// A workstream that is done or failed with nothing to wait on holds no
+	// session: its agents end with it. The next event (a steer, an answer, a
+	// retry) opens a fresh one, and the factory respawns a builder on the
+	// branch head when it needs one.
+	if (phase == "done" || phase == "failed") && len(res.Waits) == 0 && !res.Again && r.Sessions != nil {
+		log.Printf("%s: %s, nothing to wait on: releasing its session", ev.WS, phase)
+		r.Sessions.Release(ev.WS)
+	}
 	return nil
 }
 

@@ -26,6 +26,8 @@ type fakeGQL struct {
 	spawned  int
 	calls    []fakeCall
 	released []string
+	opened   []string
+	open     map[string]bool
 	// failStep makes step answer with a GraphQL error.
 	failStep string
 }
@@ -37,7 +39,7 @@ type fakeCall struct {
 }
 
 func newFakeGQL(t *testing.T, f Factory) *fakeGQL {
-	e := &fakeGQL{t: t, factory: f, agents: map[string]string{}}
+	e := &fakeGQL{t: t, factory: f, agents: map[string]string{}, open: map[string]bool{}}
 	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(e.srv.Close)
 	return e
@@ -47,15 +49,36 @@ func (e *fakeGQL) client(name string) *Client {
 	return &Client{BaseURL: e.srv.URL + "/s/" + name, Token: "tok-" + name}
 }
 
-// Session implements Sessions.
+// Session implements Sessions, recording each time a session opens (first
+// use, or first use after a release).
 func (e *fakeGQL) Session(_ context.Context, name string) (*Client, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.open[name] {
+		e.open[name] = true
+		e.opened = append(e.opened, name)
+	}
 	return e.client(name), nil
 }
 
 func (e *fakeGQL) Release(name string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.open[name] = false
 	e.released = append(e.released, name)
+}
+
+// count is how often name appears in list (under e.mu).
+func (e *fakeGQL) count(list *[]string, name string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, s := range *list {
+		if s == name {
+			n++
+		}
+	}
+	return n
 }
 
 func (e *fakeGQL) callsTo(session, substr string) int {

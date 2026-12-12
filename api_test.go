@@ -78,7 +78,7 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "gate" && len(d.Questions) == 1
 	})
-	if len(d.Agents) != 2 || len(d.Reports) != 2 || len(d.Log) == 0 {
+	if len(d.Agents) != 2 || len(d.Reports) != 3 || len(d.Log) == 0 {
 		t.Fatalf("detail %+v", d)
 	}
 	if !strings.HasPrefix(d.Reports[0].URL, "/r/agent-dir/") {
@@ -102,7 +102,6 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		t.Fatalf("open questions %+v", open)
 	}
 
-	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
 	call(t, srv, "POST", "/v1/workstreams/nope/steer", map[string]string{"text": "x"}, 404, nil)
 	call(t, srv, "POST", "/v1/questions/agent-dir:Q-99/answer", map[string]string{"answer": "x"}, 404, nil)
 	call(t, srv, "POST", "/v1/questions/Q-1/answer", map[string]string{"answer": "x"}, 404, nil)
@@ -115,6 +114,13 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	eventually(t, "done", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "done"
+	})
+
+	// A steer reopens a done workstream: a fresh builder, round 2, done again.
+	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
+	eventually(t, "done again", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "done" && len(d.Agents) == 4
 	})
 	notes := 0
 	for _, e := range d.Log {

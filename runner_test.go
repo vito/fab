@@ -128,7 +128,7 @@ func TestLoopEndToEnd(t *testing.T) {
 	}
 
 	reports, _ := r.Store.Reports(ctx, w.ID)
-	if len(reports) != 3 {
+	if len(reports) != 4 { // brief, build-r1, gate-r1, deliver
 		t.Fatalf("reports = %+v", reports)
 	}
 	for _, rep := range reports {
@@ -139,6 +139,84 @@ func TestLoopEndToEnd(t *testing.T) {
 	if pending, _ := r.Store.PendingEvents(ctx, w.ID); len(pending) != 0 {
 		t.Errorf("pending events left: %+v", pending)
 	}
+}
+
+// The live run's shape, through the demo factory: delivery fails (no token),
+// a steer respawns the builder for round 2, the gate runs again, delivery
+// fails again. A failed workstream with nothing to wait on holds no
+// session; the steer opens a fresh one.
+func TestFailedSteerReleasesAndReopens(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{NoToken: true})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "live 1", Repo: "vito/fab", Base: "main"})
+	failedWith := func(key string) func() bool {
+		return func() bool {
+			qs, _ := r.Store.Questions(ctx, w.ID, true)
+			return phaseOf(t, r, w.ID) == "failed" && len(qs) == 1 && qs[0].Key == key && qs[0].Kind == "failed"
+		}
+	}
+	eventually(t, "failed on delivery", failedWith("Q-1"))
+	eventually(t, "released", func() bool { return e.count(&e.released, w.ID) == 1 })
+	if n := e.count(&e.opened, w.ID); n != 1 {
+		t.Fatalf("opened %d times before the steer", n)
+	}
+
+	if _, err := r.Steer(ctx, w.ID, "the token is set now"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "failed again after round 2", failedWith("Q-2"))
+	eventually(t, "released again", func() bool { return e.count(&e.released, w.ID) == 2 })
+	if n := e.count(&e.opened, w.ID); n != 2 {
+		t.Errorf("opened %d times, want 2 (reopened for the steer)", n)
+	}
+
+	qs, _ := r.Store.Questions(ctx, w.ID, false)
+	if len(qs) != 2 || qs[0].ClosedAt == nil {
+		t.Errorf("Q-1 should be closed by the steer's transition: %+v", qs)
+	}
+	var names []string
+	reports, _ := r.Store.Reports(ctx, w.ID)
+	for _, rep := range reports {
+		names = append(names, rep.Name)
+	}
+	if got := strings.Join(names, " "); got != "01-brief.html build-r1.html build-r2.html gate-r1.html gate-r2.html" {
+		t.Errorf("reports: %s", got)
+	}
+	agents, _ := r.Store.Agents(ctx, w.ID)
+	builders := 0
+	for _, a := range agents {
+		if a.Role == "builder" {
+			builders++
+		}
+	}
+	if builders != 2 {
+		t.Errorf("%d builders, want 2 (respawned by the steer)", builders)
+	}
+	feed, _ := r.Store.Feed(ctx, w.ID, 0, 1000)
+	sends, notes := 0, 0
+	for _, f := range feed {
+		switch f.Type {
+		case "agent.sent":
+			sends++
+		case "note":
+			notes++
+		}
+	}
+	if sends < 2 || notes < 4 {
+		t.Errorf("%d sends, %d notes logged", sends, notes)
+	}
+
+	// Abandon: stays failed, released.
+	if _, err := r.Answer(ctx, w.ID+":Q-2", "B"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "abandoned and released", func() bool {
+		qs, _ := r.Store.Questions(ctx, w.ID, true)
+		return len(qs) == 0 && e.count(&e.released, w.ID) == 3
+	})
 }
 
 // With FabPort, step gets factory(fab:) a Host.service tunnel to fab, made

@@ -163,7 +163,8 @@ async function load() {
     el("span", "repo"), el("span.mono", w.repo || "—"),
     el("span", "base"), el("span.mono", w.base || "—"),
     el("span", "reports"), el("span.mono", "/r/" + w.id + "/"),
-    el("span", "session"), el("span", w.phase === "done" || w.phase === "failed" ? "released" : "held by the runner"));
+    el("span", "session"), el("span", (w.phase === "done" || w.phase === "failed") && !d.agents.some((a) => a.waiting)
+      ? "released; the next event opens a fresh one" : "held by the runner"));
   $("state").textContent = JSON.stringify(d.state, null, 2);
   if (selected) showAgent(selected);
 }

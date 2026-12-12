@@ -119,6 +119,7 @@ func serve(ctx context.Context, args []string) error {
 	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0 disables)")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
+	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does without a GitHub token")
 	fs.Parse(args)
 
 	home, err := fabHome()
@@ -148,7 +149,7 @@ func serve(ctx context.Context, args []string) error {
 
 	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), TickInterval: *tick}
 	if *demo {
-		r.Factory = fab.DemoFactory{}
+		r.Factory = fab.DemoFactory{NoToken: *demoNoToken}
 		r.Agents = &fab.DemoAgents{Settle: *demoSettle}
 	} else {
 		dir, err := filepath.Abs(*workspace)
