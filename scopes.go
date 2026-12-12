@@ -303,7 +303,8 @@ func (x *NoteIndex) Leverage(id string) int {
 
 // LeverageOnTask is the leverage of something that blocks the TASK task
 // outright (a factory question or a prompt in its workstream's session):
-// the task's own weight plus its leverage.
+// the task's own weight plus its leverage. (A prompt an agent asked holds
+// that agent: its workstream weighs WeightIdleWorkstream; see Needs.)
 func (x *NoteIndex) LeverageOnTask(task string) int {
 	return x.Weight(task) + x.Leverage(task)
 }
@@ -374,7 +375,10 @@ type Need struct {
 // age, oldest first.
 func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) []Need {
 	out := []Need{}
-	onTask := func(nd Need, ws string) Need {
+	// agentWaits: an agent sits waiting on this very need (a prompt it
+	// asked), so its workstream weighs as one with an agent idle and
+	// waiting, whatever the engine calls the agent's state meanwhile.
+	onTask := func(nd Need, ws string, agentWaits bool) Need {
 		nd.Blocks, nd.Idle = []string{}, []string{}
 		if t, ok := x.Notes[ws]; ok && t.open() {
 			nd.Blocks = []string{ws}
@@ -382,16 +386,21 @@ func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) [
 			waiting := append([]string{ws}, x.Waiting(ws)...)
 			nd.Waiting = len(waiting)
 			nd.Idle = x.idleIn(waiting)
+			if agentWaits && x.Weight(ws) != WeightIdleWorkstream {
+				nd.Leverage += WeightIdleWorkstream - x.Weight(ws)
+				nd.Idle = append([]string{ws}, nd.Idle...)
+			}
 		}
 		return nd
 	}
 	for i := range qs {
 		q := qs[i]
-		out = append(out, onTask(Need{Kind: "question", ID: q.ID, WS: q.WS, At: q.AskedAt, Question: &q}, q.WS))
+		out = append(out, onTask(Need{Kind: "question", ID: q.ID, WS: q.WS, At: q.AskedAt, Question: &q}, q.WS, false))
 	}
 	for i := range prompts {
 		p := prompts[i]
-		out = append(out, onTask(Need{Kind: "prompt", ID: p.WS + ":" + p.ID, WS: p.WS, At: p.CreatedAt, Prompt: &p}, p.WS))
+		asker := p.Requester != nil && p.Requester.AgentHandle != ""
+		out = append(out, onTask(Need{Kind: "prompt", ID: p.WS + ":" + p.ID, WS: p.WS, At: p.CreatedAt, Prompt: &p}, p.WS, asker))
 	}
 	for _, n := range notes {
 		v := x.View(n)

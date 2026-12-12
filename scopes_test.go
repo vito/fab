@@ -124,7 +124,13 @@ func TestLeverage(t *testing.T) {
 		}
 	}
 	qs := []Question{{ID: "fab/notes:Q-1", WS: "fab/notes", Key: "Q-1", AskedAt: at(0)}}
-	needs := x.Needs(qs, open, nil)
+	// A prompt an agent asked holds that agent: its workstream weighs as
+	// one with an agent idle and waiting, though another agent runs there.
+	prompts := []PromptRecord{{Prompt: Prompt{ID: "p1", Requester: &PromptRequester{AgentHandle: "b3"}, CreatedAt: at(9)}, WS: "fab/notes"}}
+	needs := x.Needs(qs, open, prompts)
+	if p := needs[2]; p.ID != "fab/notes:p1" || p.Leverage != WeightIdleWorkstream || !slices.Equal(p.Idle, []string{"fab/notes"}) {
+		t.Errorf("a prompt's need: %+v", p)
+	}
 	var order []string
 	for _, nd := range needs {
 		order = append(order, nd.ID)
