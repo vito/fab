@@ -23,6 +23,64 @@ type FabDev {
       .stdout
   }
 
+  """
+  The factory's machine: known phases, no duplicate transitions.
+  """
+  factoryMachine: Void @check {
+    print(checkFactoryMachine)
+    null
+  }
+
+  """
+  The factory's effects reach GitHub and find their tools (live, no model).
+  """
+  factoryPreflight: Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryPreflight)
+    null
+  }
+
+  """
+  The factory's trivial lane on canned observations: intake, build, gate,
+  deliver, done. Every step is checked against the machine.
+  """
+  factoryHappyPath: Void @check {
+    print(checkFactoryHappyPath)
+    null
+  }
+
+  """
+  Gate BLOCKs: two automatic kick-backs, then the gate-cap question and its
+  answers.
+  """
+  factoryKickBacks: Void @check {
+    print(checkFactoryKickBacks)
+    null
+  }
+
+  """
+  A gate round without a verdict asks, and a rerun ticks.
+  """
+  factoryGateIncomplete: Void @check {
+    print(checkFactoryGateIncomplete)
+    null
+  }
+
+  """
+  Failures in every phase become a question; retry and abandon.
+  """
+  factoryFailures: Void @check {
+    print(checkFactoryFailures)
+    null
+  }
+
+  """
+  Steers: into the brief, to the builder, reopening a finished workstream.
+  """
+  factorySteer: Void @check {
+    print(checkFactorySteer)
+    null
+  }
+
   """Check `fab index --once` lists the live engine's archives and indexes them."""
   liveIndexProbe(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(liveIndex(source))
