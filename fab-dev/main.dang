@@ -124,9 +124,9 @@ type FabDev {
   """
   Open a workstream session the way `fab serve` does (`dagger session
   --load-workspace-modules`, in a checkout of this repository, on a dev
-  engine) and call `factory { machine }` in it with plain GraphQL: checks
-  the session holder loads the factory, and that the factory's
-  @defaultPath arguments (/reviewer, /jev) resolve against that workspace.
+  engine) and call `factory { machine }`, `preflight` and a canned `step` in
+  it with plain GraphQL: checks the session holder loads the factory, which
+  finds reviewer/ and jev/ in that workspace.
   """
   holderLoadsFactory(
     source: Workspace!,
