@@ -65,8 +65,8 @@ let parsed(out: String!): {{
     agents: [{{handle: String!, role: String!}}!]!,
     prs: [{{repo: String!, branch: String!, number: Int, url: String}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
-    round: {{build: Int!, gate: Int!}}!,
-    failure: {{phase: String!, error: String!}},
+    round: {{build: Int!, gate: Int!, kickbacks: Int!}}!,
+    failure: {{phase: String!, error: String!, pending: String!}},
     lastGate: {{round: Int!, head: String!, verdict: String!}},
     lastBuild: {{round: Int!, reply: String!, head: String!}},
   }}!,
@@ -229,7 +229,17 @@ let checkFactoryKickBacks: String! {
   # A stale answer is ignored.
   let ox = parsed(stepOf(nextState(stepOf(asked, answerEv("Q-1", "B"), none)), answerEv("Q-1", "A"), none))
   assert { ox.transitions.isEmpty and ox.notes.any { n => n.contains("not an open question") } }
-  "kick-backs: 2 automatic, then gate-cap; answers B, stop and free text"
+
+  # Delivered anyway, then reopened by a steer: the kick-back budget starts
+  # over, so the next BLOCK kicks back on its own.
+  let delivered = nextState(stepOf(nextState(stepOf(asked, answerEv("Q-1", "B"), none)), ev("tick"), JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", number: 9, url: "u"}}}})))
+  let reopened = stepOf(delivered, steerEv("Also the footer."), none)
+  let rr = parsed(reopened)
+  assert { rr.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and rr.state.round.kickbacks == 0 }
+  let regated = nextState(stepOf(nextState(reopened), settledEv(builderH), idle("footer fixed", "h9")))
+  let rb = parsed(stepOf(regated, ev("tick"), gateSaid("h9", blockReport)))
+  assert { rb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] and rb.questions.isEmpty }
+  "kick-backs: 2 automatic, then gate-cap; answers B, stop and free text; reset on reopen"
 }
 
 let checkFactoryGateIncomplete: String! {
@@ -240,7 +250,20 @@ let checkFactoryGateIncomplete: String! {
   assert { r.state.lastGate == null }
   let rerun = parsed(stepOf(nextState(o), answerEv("Q-1", "Rerun the gate"), none))
   assert { rerun.transitions.isEmpty and rerun.again and rerun.state.questions.isEmpty }
-  "gate-incomplete: asks, and a rerun ticks again"
+  # Free text has nothing to guide here: it reruns, and says so.
+  let free = parsed(stepOf(nextState(o), answerEv("Q-1", "please check the footer"), none))
+  assert { free.again and free.notes.any { n => n.contains("ignored") } }
+
+  # After a BLOCK and a kick-back, an incomplete round delivered anyway:
+  # the PR says the latest round reached no verdict.
+  let blocked = nextState(stepOf(inGate, ev("tick"), gateSaid("h1", blockReport)))
+  let regate = nextState(stepOf(blocked, settledEv(builderH), idle("fixed", "h2")))
+  let asked = nextState(stepOf(regate, ev("tick"), gateSaid("h2", "INCOMPLETE · 0 important")))
+  let delivering = nextState(stepOf(asked, answerEv("Q-1", "B"), none))
+  let pr = {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", number: 3, url: "u"}}
+  let done = parsed(stepOf(delivering, ev("tick"), JSON.encode({{pr: pr}})))
+  assert { done.reports[0]!.html.contains("round 2 reached no verdict") }
+  "gate-incomplete: asks, a rerun ticks again, and a delivery says so"
 }
 
 let checkFactoryFailures: String! {
@@ -266,6 +289,18 @@ let checkFactoryFailures: String! {
   assert { r4.transitions.map { t => [t.from, t.to] } == [["failed", "build"]] }
   assert { r4.sends.length == 1 and r4.sends[0]!.resume and r4.sends[0]!.agent == builderH }
   assert { r4.waits.map { w => w.agent } == [builderH] }
+
+  # A stopped builder replaced on retry.
+  let o3s = stepOf(started, settledEv(builderH), JSON.encode({{builderState: "STOPPED"}}))
+  assert { parsed(o3s).transitions.map { t => [t.from, t.to] } == [["build", "failed"]] }
+  let r3s = parsed(stepOf(nextState(o3s), answerEv("Q-1", "Retry"), JSON.encode({{spawned: "builder-handle-3"}})))
+  assert { r3s.transitions.map { t => [t.from, t.to] } == [["failed", "build"]] and r3s.waits.map { w => w.agent } == ["builder-handle-3"] }
+
+  # Messages that never reached the builder go with the retry.
+  let lost = nextState(stepOf(started, settledEv(builderH), JSON.encode({{builderState: "FAILED"}})))
+  let lostState = lost.replace("\"pending\":\"\"", "\"pending\":\"Use British spelling.\"")
+  let r3p = parsed(stepOf(lostState, answerEv("Q-1", "Retry"), JSON.encode({{builderState: "IDLE"}})))
+  assert { r3p.sends.length == 1 and r3p.sends[0]!.message.contains("Use British spelling.") }
 
   # Abandon: stays failed, question closed.
   let r5 = parsed(stepOf(nextState(o3), answerEv("Q-1", "Abandon"), none))
@@ -297,11 +332,12 @@ let checkFactorySteer: String! {
   let r1 = parsed(stepOf(ws0, steerEv("Also fix CONTRIBUTING.md."), none))
   assert { r1.transitions.isEmpty and r1.state.workstream.brief.contains("Also fix CONTRIBUTING.md.") }
 
-  # While building: sent, still building.
+  # While building: sent, still building, and in the brief.
   let started = nextState(stepOf(ws0, ev("created"), JSON.encode({{spawned: builderH}})))
   let r2 = parsed(stepOf(started, steerEv("Use British spelling."), none))
   assert { r2.transitions.isEmpty and r2.sends.length == 1 and r2.sends[0]!.message.contains("Use British spelling.") }
   assert { r2.waits.map { w => w.agent } == [builderH] }
+  assert { r2.state.workstream.brief.contains("Use British spelling.") }
 
   # After done: back to build.
   let inDeliver = nextState(stepOf(inGate, ev("tick"), gateSaid("h1", passReport)))
@@ -309,12 +345,19 @@ let checkFactorySteer: String! {
   let r3 = parsed(stepOf(done, steerEv("One more: the footer."), none))
   assert { r3.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and r3.sends.length == 1 }
 
-  # Someone else's agent settling is ignored.
+  # Someone else's agent settling is ignored; the builder is still waited on.
   let r4 = parsed(stepOf(started, settledEv("stranger"), none))
   assert { r4.transitions.isEmpty and r4.notes.any { n => n.contains("not this workstream's builder") } }
+  assert { r4.waits.map { w => w.agent } == [builderH] }
 
-  # A duplicate created is ignored.
+  # A duplicate created, an empty steer: ignored, still waiting.
   let r5 = parsed(stepOf(started, ev("created"), none))
-  assert { r5.transitions.isEmpty }
+  assert { r5.transitions.isEmpty and r5.waits.map { w => w.agent } == [builderH] }
+  let r6 = parsed(stepOf(started, steerEv("  "), none))
+  assert { r6.transitions.isEmpty and r6.waits.map { w => w.agent } == [builderH] }
+
+  # Moving to gate waits on nothing.
+  let r7 = parsed(stepOf(started, settledEv(builderH), idle("done", "h1")))
+  assert { r7.waits.isEmpty }
   "steer: into the brief, to the builder, and reopening done"
 }
