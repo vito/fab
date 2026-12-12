@@ -549,6 +549,45 @@ func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
 	eventually(t, "merged: done", func() bool { return phaseOf(t, r, w.ID) == "done" })
 }
 
+// Ticks that change nothing (merge polls of an open PR) leave no feed rows,
+// so they can't push the workstream's history out of the log; their steps
+// are still recorded.
+func TestQuietTicksLeaveNoFeed(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	eventually(t, "delivered and released", func() bool {
+		return phaseOf(t, r, w.ID) == "deliver" && e.count(&e.released, w.ID) == 1
+	})
+	feedLen := func() int { f, _ := r.Store.Feed(ctx, w.ID, 0, 10000); return len(f) }
+	steps := func() int {
+		var n int
+		r.Store.db.QueryRow(`SELECT count(*) FROM steps WHERE ws = ?`, w.ID).Scan(&n)
+		return n
+	}
+	before, stepsBefore := feedLen(), steps()
+	got, _, _ := r.Store.Workstream(ctx, w.ID)
+	for i := 0; i < 5; i++ {
+		r.Tick(ctx, w.ID)
+	}
+	eventually(t, "the ticks stepped", func() bool {
+		pending, _ := r.Store.PendingEvents(ctx, w.ID)
+		return len(pending) == 0 && steps() == stepsBefore+5
+	})
+	if n := feedLen(); n != before {
+		f, _ := r.Store.Feed(ctx, w.ID, 0, 10000)
+		t.Errorf("feed grew from %d to %d rows: %+v", before, n, f[before:])
+	}
+	if now, _, _ := r.Store.Workstream(ctx, w.ID); !now.UpdatedAt.Equal(got.UpdatedAt) {
+		t.Errorf("quiet ticks bumped updated_at")
+	}
+}
+
 // A poll that raced a release can't bring a RELEASED agent back.
 func TestReleasedIsFinal(t *testing.T) {
 	st := openTestStore(t)

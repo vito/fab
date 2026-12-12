@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -286,6 +287,9 @@ func appendEvent(ctx context.Context, tx *sql.Tx, ws string, body map[string]any
 		return Event{}, err
 	}
 	ev := Event{Seq: seq, WS: ws, Kind: kind, Body: raw, At: parseT(t)}
+	if kind == "tick" {
+		return ev, nil // what a tick does shows as its step; most do nothing
+	}
 	return ev, addFeed(ctx, tx, ws, "event", ev)
 }
 
@@ -472,6 +476,21 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	defer tx.Rollback()
 	t := now()
 	phase := res.State.Phase()
+	var prev, prevErr string
+	if err := tx.QueryRowContext(ctx, `SELECT state, error FROM workstreams WHERE id = ?`, ev.WS).Scan(&prev, &prevErr); err != nil {
+		return err
+	}
+	// A tick that changed nothing (a merge poll of a PR still open, say)
+	// leaves no trace but its step row: every few minutes, those would
+	// push everything else out of the feed.
+	quiet := ev.Kind == "tick" && prevErr == "" && quietStep(res) && sameJSON(prev, string(res.State))
+	if quiet {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,
+			ev.WS, ev.Seq, string(raw), t); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', updated_at = ? WHERE id = ?`,
 		phase, string(res.State), t, ev.WS); err != nil {
 		return err
@@ -590,6 +609,22 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		}
 	}
 	return tx.Commit()
+}
+
+// quietStep reports whether a step did nothing but return its state: no
+// transitions, questions, reports, notes, sends or tick to follow.
+func quietStep(res StepResult) bool {
+	return len(res.Transitions) == 0 && len(res.Questions) == 0 && len(res.Reports) == 0 &&
+		len(res.Notes) == 0 && len(res.Sends) == 0 && !res.Again
+}
+
+// sameJSON reports whether two JSON texts hold the same value.
+func sameJSON(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 func nonNil(s []string) []string {
