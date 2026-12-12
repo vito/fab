@@ -67,6 +67,54 @@ $("crumb").textContent = id;
 $("brief-link").href = "/v1/brief?label=" + encodeURIComponent("ws:" + id);
 let selected = null;
 
+// Transcripts, per agent: open ones re-render on every load, i.e. on every
+// event of this workstream, agent events included.
+const transcripts = new Set();
+let latestLoad = null;
+function toggleTranscript(handle) {
+  if (transcripts.has(handle)) transcripts.delete(handle);
+  else transcripts.add(handle);
+  latestLoad && latestLoad();
+}
+
+function clipText(s, n) {
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+function tokens(u) {
+  return u && u.totalTokens ? `${u.totalTokens.toLocaleString()} tokens (${u.inputTokens.toLocaleString()} in · ${u.outputTokens.toLocaleString()} out · ${u.cachedTokenReads.toLocaleString()} cached)` : "";
+}
+
+async function renderTranscript(handle, box) {
+  let d;
+  try {
+    d = await api("/v1/agents/" + encodeURIComponent(handle));
+  } catch (e) {
+    box.replaceChildren(el("span.small.k", e.message));
+    return;
+  }
+  if (!d.messages) {
+    box.replaceChildren(el("span.small.k", d.messagesError || "no transcript"));
+    return;
+  }
+  box.replaceChildren(
+    el("div.small.k", `${d.messages.length} messages`, d.tokenUsage ? " · " + tokens(d.tokenUsage) : ""),
+    ...d.messages.map((m) => el("div.msg.r-" + m.role.toLowerCase(),
+      el("span.role", m.role.toLowerCase()),
+      el("div.body",
+        (m.blocks || []).map((b) => {
+          switch (b.kind) {
+            case "TEXT": return el("div.text", clipText(b.text || "", 1200));
+            case "THINKING": return el("div.small.k", "thinking: " + clipText(b.text || "", 300));
+            case "TOOL_CALL": return el("div.mono.call", "→ " + b.toolName + "(" + clipText(typeof b.arguments === "string" ? b.arguments : JSON.stringify(b.arguments ?? ""), 200) + ")");
+            case "TOOL_RESULT": return el("div.mono.result" + (b.errored ? ".err" : ""), "← " + clipText(b.text || "", 400));
+            default: return el("div.small.k", b.kind.toLowerCase());
+          }
+        }),
+        m.tokenUsage && m.tokenUsage.totalTokens ? el("div.small.k", tokens(m.tokenUsage)) : null))),
+    d.lastReply ? el("div.small", el("span.k", "last reply: "), clipText(d.lastReply, 300)) : "");
+}
+
 function phaseStrip(phase) {
   const order = PHASES.filter((p) => p !== "failed");
   const at = order.indexOf(phase);
@@ -117,12 +165,21 @@ async function load() {
   $("agents").replaceChildren(d.agents.length
     ? el("table.t",
         el("tr", el("th", "role"), el("th", "handle"), el("th", "state"), el("th", ""), el("th", "")),
-        d.agents.map((a) => el("tr" + (a.handle === selected ? ".sel" : ""),
-          el("td", role(a)),
-          el("td.mono", { title: a.handle }, short(a.handle)),
-          el("td", stateTag(a.state), a.error ? el("div.small.k", a.error) : null),
-          el("td.small.k", a.waiting ? "runner waits on it" : ago(a.updatedAt)),
-          el("td", el("button.btn", { onclick: () => showAgent(a.handle) }, "open")))))
+        d.agents.flatMap((a) => {
+          const open = transcripts.has(a.handle);
+          const row = el("tr" + (a.handle === selected ? ".sel" : ""),
+            el("td", role(a)),
+            el("td.mono", { title: a.handle }, short(a.handle)),
+            el("td", stateTag(a.state), a.error ? el("div.small.k", a.error) : null),
+            el("td.small.k", a.waiting ? "runner waits on it" : ago(a.updatedAt)),
+            el("td", el("div.row",
+              el("button.btn", { onclick: () => toggleTranscript(a.handle), "aria-expanded": String(open), "data-transcript": a.handle }, open ? "transcript ▾" : "transcript ▸"),
+              el("button.btn", { onclick: () => showAgent(a.handle) }, "open"))));
+          if (!open) return [row];
+          const box = el("div.transcript", { "data-transcript-for": a.handle }, el("span.small.k", "loading…"));
+          renderTranscript(a.handle, box);
+          return [row, el("tr.tx", el("td", { colspan: "5" }, box))];
+        }))
     : el("div.empty", "No agents yet."));
   const sendTo = $("send-to");
   const keep = sendTo.value;
@@ -197,6 +254,7 @@ $("send").addEventListener("submit", async (e) => {
 
 $("tick").onclick = () => api(`/v1/workstreams/${encodeURIComponent(id)}/tick`, { body: {} }).catch((e) => alert(e.message));
 
+latestLoad = load;
 live($("live"), load, id);
 load();
 </script>

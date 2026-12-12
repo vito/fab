@@ -99,4 +99,14 @@ table.t tr:last-child td { border-bottom: 0; }
 .log td:first-child { white-space: nowrap; width: 1%; }
 .log .ty { font-family: var(--mono); font-size: 11px; color: var(--sub); white-space: nowrap; width: 1%; }
 tr.sel td { background: #f5f8ff; }
+tr.tx td { background: #fafbfc; }
+.transcript { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow: auto; }
+.msg { display: grid; grid-template-columns: 74px 1fr; gap: 8px; font-size: 12px; border-top: 1px solid #f0f2f5; padding-top: 6px; }
+.msg .role { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--sub); font-weight: 600; }
+.msg.r-assistant .role { color: #1d4ed8; }
+.msg.r-system .body { color: var(--sub); }
+.msg .text { white-space: pre-wrap; }
+.msg .call { color: #6d28d9; }
+.msg .result { color: var(--sub); white-space: pre-wrap; }
+.msg .result.err { color: #b91c1c; }
 pre.json { font-family: var(--mono); font-size: 11px; background: #f7f7f9; border-radius: 6px; padding: 8px; overflow: auto; max-height: 300px; margin: 0; }
