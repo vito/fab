@@ -1,0 +1,406 @@
+# jev: ask TypeSafe's Jev, a "System One" model, typed judgment questions
+# about a state, and get calibrated answers back
+# (https://docs.typesafe.ai/go/api.md).
+#
+# Jev answers one snap judgment per question: a Noul (the probability that
+# a statement is true), a Choice among named options, or a Score on
+# described levels. The decision built on those judgments belongs in the
+# caller's code, where it is visible and testable. Every question in a
+# request sees the same state and is answered independently, in parallel,
+# so a caller asks everything it might need about one state in one request:
+# extra questions cost a few tokens, not a round trip.
+#
+#     jev.request(state: claimJson)
+#       .withNoul("reproduced", "Does `reproduction` say what was run and that it showed the problem?")
+#       .withChoice("kind", "What kind of problem does `claim` describe?", ["bug", "design", "docs"])
+#       .send
+#       .noul("reproduced") >= 70    # whole percents (see JevAnswer)
+#
+# A library, not an agent toolset: no @agent, so composition never picks it
+# up. The API key is a secret setting, configured once per user:
+#
+#     dagger settings --global jev apiKey 'env://TYPESAFE_API_KEY'
+#
+# The request goes out with curl from a small container. Identical requests
+# are cached like any other call; a failed request is an error, never an
+# answer.
+
+"""
+Ask TypeSafe's Jev typed judgment questions about a state.
+"""
+type Jev {
+  let token: Secret = null
+  """
+  The model or alias requests use, e.g. "jev-latest" or a pinned
+  "jev-1.14.0" for thresholds tuned against one version.
+  """
+  model: String!
+  """
+  The API's base URL.
+  """
+  endpoint: String!
+
+  new(
+    """
+    A TypeSafe API key. It is personal, so set it in your user-level
+    configuration rather than a project's dagger.toml:
+
+        dagger settings --global jev apiKey 'env://TYPESAFE_API_KEY'
+    """
+    apiKey: Secret = null,
+    """
+    The model or alias to ask.
+    """
+    model: String! = "jev-latest",
+    """
+    The API's base URL.
+    """
+    endpoint: String! = "https://api.typesafe.ai",
+  ) {
+    self.token = apiKey
+    self.model = model
+    self.endpoint = endpoint
+    self
+  }
+
+  """
+  Start a request about `state`: what every question in it refers to.
+  Text that starts with `{` or `[` is sent as JSON, so questions can name
+  its fields by path (e.g. `ticket.messages[0].text`, in backticks); any
+  other text is sent as a string. Add questions with withNoul, withChoice
+  and withScore, then send it.
+  """
+  request(state: String!): JevRequest! {
+    JevRequest(state: state, model: model, endpoint: endpoint, token: token)
+  }
+
+  """
+  Decode a response body as the API returns it (e.g. one logged beside its
+  payload), into the answers `send` would have returned.
+  """
+  parse(response: String!): JevResponse! {
+    parseResponse(response)
+  }
+}
+
+"""
+A request being built: one state and the named questions about it.
+"""
+type JevRequest {
+  state: String!
+  model: String!
+  endpoint: String!
+  let token: Secret = null
+  # Each question as its encoded `"id": {...}` member, in the order added.
+  let entries: [String!]! = []
+  let ids: [String!]! = []
+
+  new(state: String!, model: String!, endpoint: String!, token: Secret = null) {
+    self.state = state
+    self.model = model
+    self.endpoint = endpoint
+    self.token = token
+    self
+  }
+
+  """
+  Ask the probability that a statement about the state is true. Phrase it
+  so a true answer means yes.
+  """
+  withNoul(
+    """
+    The answer's name; never sent to the model, so `instructions` must say
+    everything.
+    """
+    id: String!,
+    """
+    The question, e.g. "Does `reply` request a refund?".
+    """
+    instructions: String!,
+    """
+    What counts as yes, when the question alone leaves it open.
+    """
+    yes: String! = "",
+    """
+    What counts as no.
+    """
+    no: String! = "",
+  ): JevRequest! {
+    let fields = [`"type": "noul"`, `"instructions": ${JSON.encode(instructions)}`]
+    if (yes != "" or no != "") {
+      let criteria: [String!]! = []
+      if (yes != "") {
+        criteria += [`"true": ${JSON.encode(yes)}`]
+      }
+      if (no != "") {
+        criteria += [`"false": ${JSON.encode(no)}`]
+      }
+      fields += [`"criteria": {${criteria.join(", ")}}`]
+    }
+    withEntry(id, fields)
+  }
+
+  """
+  Ask which of a set of options fits. A Choice always picks one, even when
+  none fits: pair it with a Noul asking whether any does.
+  """
+  withChoice(
+    """
+    The answer's name; never sent to the model.
+    """
+    id: String!,
+    """
+    The question, e.g. "Which product does `message` ask about?".
+    """
+    instructions: String!,
+    """
+    The options' names, which the model sees: name them by their content
+    (`refund_request`), never by position (`A`, `option_1`).
+    """
+    options: [String!]!,
+    """
+    What each option means, in the order of `options`; empty for none.
+    """
+    descriptions: [String!]! = [],
+  ): JevRequest! {
+    if (options.length < 2) {
+      raise "jev: a choice needs at least two options"
+    }
+    if (!descriptions.isEmpty and descriptions.length != options.length) {
+      raise "jev: give a description for every option, or none"
+    }
+    let criteria = options.map { o, i => `${JSON.encode(o)}: ${JSON.encode(descriptions[i] ?? "")}` }
+    withEntry(id, [`"type": "choice"`, `"instructions": ${JSON.encode(instructions)}`, `"criteria": {${criteria.join(", ")}}`])
+  }
+
+  """
+  Ask where the state falls on ordered levels, lowest first. Describe each
+  level as a situation that makes sense on its own.
+  """
+  withScore(
+    """
+    The answer's name; never sent to the model.
+    """
+    id: String!,
+    """
+    The question, e.g. "How severe is the problem `claim` describes?".
+    """
+    instructions: String!,
+    """
+    The levels, lowest first.
+    """
+    levels: [String!]!,
+  ): JevRequest! {
+    if (levels.length < 2) {
+      raise "jev: a score needs at least two levels"
+    }
+    withEntry(id, [`"type": "score"`, `"instructions": ${JSON.encode(instructions)}`, `"criteria": ${JSON.encode(levels)}`])
+  }
+
+  """
+  The request body exactly as `send` posts it, to log, inspect or rerun.
+  """
+  payload: String! {
+    if (entries.isEmpty) {
+      raise "jev: a request needs at least one question"
+    }
+    let trimmed = state.trimSpace
+    let encodedState = if (trimmed.hasPrefix("{") or trimmed.hasPrefix("[")) { trimmed } else { JSON.encode(state) }
+    `{"model": ${JSON.encode(model)}, "state": ${encodedState}, "questions": {${entries.join(", ")}}}`
+  }
+
+  """
+  Send the request and return its answers. A failed request (no API key,
+  a rejected payload, the service unavailable after retries) is an error,
+  never an answer.
+  """
+  send: JevResponse! {
+    let key = token
+    if (key == null) {
+      raise "jev: no API key; set one with: dagger settings --global jev apiKey 'env://TYPESAFE_API_KEY'"
+    }
+    let body = payload
+    let ran = container
+      .from("alpine:3.22")
+      .withExec(["apk", "add", "--no-cache", "curl"])
+      .withNewFile("/request.json", body)
+      .withSecretVariable("TYPESAFE_API_KEY", key)
+      .withEnvVariable("JEV_URL", endpoint.trimSuffix("/") + "/v1/systemone")
+      .withExec(["sh", "-c", postScript], expect: ReturnType.ANY)
+    let out = ran.stdout
+    if (ran.exitCode != 0) {
+      raise "jev: the request failed: " + clip(out.trimSpace + " " + ran.stderr.trimSpace, 600)
+    }
+    parseResponse(out)
+  }
+
+  # Add one question, refusing a name already used.
+  let withEntry(id: String!, fields: [String!]!): JevRequest! {
+    if (id == "") {
+      raise "jev: a question needs an id"
+    }
+    if (ids.contains(id)) {
+      raise `jev: question "${id}" is already in this request`
+    }
+    self.ids += [id]
+    self.entries += [`${JSON.encode(id)}: {${fields.join(", ")}}`]
+    self
+  }
+}
+
+"""
+What Jev answered: one typed answer per question, by its id.
+"""
+type JevResponse {
+  """
+  The versioned model that answered, e.g. "jev-1.14.0".
+  """
+  model: String!
+  answers: [JevAnswer!]!
+
+  """
+  The answer to the question with this id.
+  """
+  answer(id: String!): JevAnswer! {
+    let found = answers.find { a => a.question == id }
+    if (found == null) {
+      raise `jev: no answer named "${id}"`
+    }
+    found
+  }
+
+  """
+  A Noul's probability that the answer is yes, as a whole percent. Near 50
+  means the state does not settle the question; 70 and 30 make good
+  starting thresholds for yes and no.
+  """
+  noul(id: String!): Int! {
+    let v = answer(id).noul
+    if (v == null) {
+      raise `jev: "${id}" is not a noul`
+    }
+    v ?? 0
+  }
+
+  """
+  A Choice's selected option.
+  """
+  choice(id: String!): String! {
+    let v = answer(id).choice
+    if (v == null) {
+      raise `jev: "${id}" is not a choice`
+    }
+    v ?? ""
+  }
+
+  """
+  A Score's expected level, in hundredths of a level from 0 (the first
+  level): 170 is between the second and third levels, nearer the third.
+  The expectation can hide a two-peaked answer; the answer's probabilities
+  show each level's.
+  """
+  score(id: String!): Int! {
+    let v = answer(id).score
+    if (v == null) {
+      raise `jev: "${id}" is not a score`
+    }
+    v ?? 0
+  }
+}
+
+"""
+One question's answer. Only the fields of its type are set. Probabilities
+are whole percents: Dang modules cannot carry Float through their state.
+"""
+type JevAnswer {
+  """
+  The id of the question it answers.
+  """
+  question: String!
+  """
+  "noul", "choice" or "score".
+  """
+  type: String!
+  """
+  A Noul's probability that the answer is yes, in percent.
+  """
+  noul: Int
+  """
+  A Choice's selected option.
+  """
+  choice: String
+  """
+  A Score's expected level, in hundredths of a level from 0.
+  """
+  score: Int
+  """
+  How peaked a Choice's or Score's distribution is, in percent.
+  """
+  confidence: Int
+  """
+  A Choice's probability per option, or a Score's per level ("0", "1", ...).
+  """
+  probabilities: [JevProbability!]!
+}
+
+type JevProbability {
+  option: String!
+  """
+  In percent.
+  """
+  percent: Int!
+}
+
+# The request, posted with retries on rate limits (honoring Retry-After)
+# and transient failures. The body is printed either way: the answers, or
+# the API's error.
+let postScript: String! = "curl -sS --fail-with-body --retry 3 -X POST \"$JEV_URL\" -H \"Authorization: Bearer $TYPESAFE_API_KEY\" -H \"Content-Type: application/json\" --data-binary @/request.json"
+
+# A response body as the API returns it: the answers keyed by question id.
+let parseResponse(text: String!): JevResponse! {
+  let r: {{
+    model: String!,
+    answers: Map[{{type: String!, noul: Float, choice: String, score: Float, confidence: Float, probabilities: Map[Float!]}}!]!,
+  }}! = JSON.decode(text) rescue {
+    e: Error => raise "jev: the response is not the answers JSON: " + clip(text.trimSpace, 400)
+  }
+  let answers: [JevAnswer!]! = []
+  r.answers.keys.each { id =>
+    let a = r.answers[id]
+    if (a != null) {
+      let probs = a.probabilities ?? [:]
+      answers += [JevAnswer(
+        question: id,
+        type: a.type,
+        noul: hundredths(a.noul),
+        choice: a.choice,
+        score: hundredths(a.score),
+        confidence: hundredths(a.confidence),
+        probabilities: probs.keys.map { k => JevProbability(option: k, percent: hundredths(probs[k]) ?? 0) },
+      )]
+    }
+  }
+  JevResponse(model: r.model, answers: answers)
+}
+
+# A non-negative number times 100, rounded half up: a probability as a
+# whole percent, or a level in hundredths. Null stays null. Dang has no
+# rounding builtin, so it rounds the decimal text.
+let hundredths(f: Float): Int {
+  if (f == null) {
+    return null
+  }
+  let s = toString((f ?? 0.0) * 100.0)
+  if (s.contains("e-")) {
+    return 0
+  }
+  let parts = s.split(".")
+  let whole = (parts[0] ?? "0").toInt
+  let next = (parts[1] ?? "0").split("")[0] ?? "0"
+  if (next.toInt >= 5) { whole + 1 } else { whole }
+}
+
+let clip(s: String!, n: Int!): String! {
+  let chars = s.split("")
+  if (chars.length <= n) { s } else { chars.takeFirst(n).join("") + "…" }
+}

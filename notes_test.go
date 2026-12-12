@@ -1,0 +1,145 @@
+package fab
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
+
+func TestNotesAPI(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+
+	// A workstream with a live builder, for the answer relay.
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Agent dir", "repo": "vito/dagger"}, 201, &created)
+	ws := created.Workstream.ID
+	eventually(t, "a builder", func() bool { a, _ := r.Store.Agents(ctx, ws); return len(a) > 0 })
+
+	// Rules: DONE needs evidence; options are for questions.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "x/done", "kind": "DECISION", "text": "t", "status": "DONE"}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "x/opts", "kind": "TASK", "text": "t", "options": []string{"a"}}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "x/kind", "kind": "NOTE", "text": "t"}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "x/rec", "kind": "QUESTION", "text": "t", "options": []string{"a"}, "recommended": "b"}, 400, nil)
+
+	var put struct {
+		Note    Note
+		Receipt string
+	}
+	q := map[string]any{
+		"id": ws + "/parked", "kind": "QUESTION", "text": "Should parked agents appear in the directory?",
+		"options": []string{"Yes, as PARKED", "Live agents only"}, "recommended": "Yes, as PARKED",
+		"labels": []string{"ws:" + ws, "branch:fab/" + ws + "/1-x"},
+	}
+	call(t, srv, "POST", "/v1/notes", q, 201, &put)
+	if !put.Note.Design || put.Note.By != "AGENT" || put.Note.Status != "OPEN" || put.Note.Rev != 1 {
+		t.Errorf("an unflagged question by default: %+v", put.Note)
+	}
+	if !strings.Contains(put.Receipt, "QUESTION OPEN, the owner's to answer") {
+		t.Errorf("receipt %q", put.Receipt)
+	}
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/engine-only", "kind": "DECISION", "by": "USER", "text": "Engine only; Cloud is its own thing", "labels": []string{"ws:" + ws}}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/key-by-handle", "kind": "DECISION", "by": "USER", "status": "DONE", "evidence": []string{"a81f0c2"}, "text": "Entries are keyed by handle", "labels": []string{"ws:" + ws}}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/expiry", "kind": "DECISION", "text": "An entry disappears when its archive expires", "labels": []string{"ws:" + ws}}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "other/thing", "kind": "TASK", "text": "unrelated"}, 201, nil)
+
+	var open struct{ Notes []Note }
+	call(t, srv, "GET", "/v1/notes?open=1", nil, 200, &open)
+	if len(open.Notes) != 1 || open.Notes[0].ID != ws+"/parked" {
+		t.Fatalf("open questions %+v", open.Notes)
+	}
+	var labeled struct{ Notes []Note }
+	call(t, srv, "GET", "/v1/notes?label=ws:"+ws, nil, 200, &labeled)
+	if len(labeled.Notes) != 4 {
+		t.Errorf("%d notes labeled ws:%s, want 4", len(labeled.Notes), ws)
+	}
+
+	// The brief, in order.
+	resp, err := http.Get(srv.URL + "/v1/brief?label=ws:" + ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	brief := string(raw)
+	order := []string{"BRIEF · ws:" + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
+		"DECIDED, NOT DONE", "○ engine-only", "CONFIRMED", "✓ key-by-handle", "a81f0c2", "AGENT'S READING", "~ expiry", "HANDLES"}
+	at := 0
+	for _, want := range order {
+		i := strings.Index(brief[at:], want)
+		if i < 0 {
+			t.Fatalf("brief lacks %q after offset %d:\n%s", want, at, brief)
+		}
+		at += i
+	}
+	if strings.Contains(brief, "unrelated") {
+		t.Errorf("brief for ws:%s includes another scope:\n%s", ws, brief)
+	}
+
+	call(t, srv, "POST", noteURL("nope/nothing")+"/answer", map[string]string{"answer": "x"}, 404, nil)
+	// Only the owner's answer closes an open question, and one workstream's
+	// note id can't be taken over by another's.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "DECISION", "by": "USER", "text": "yes", "labels": []string{"ws:" + ws}}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/engine-only", "kind": "DECISION", "text": "mine now", "labels": []string{"ws:other"}}, 400, nil)
+
+	// Answer: a DECISION by USER under the same id, steered into the
+	// workstream so the factory delivers it.
+	var ans struct {
+		Note    Note
+		Steered string
+		SentTo  []string
+	}
+	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "Yes, as PARKED"}, 200, &ans)
+	if ans.Note.Kind != "DECISION" || ans.Note.By != "USER" || ans.Note.Status != "OPEN" || ans.Note.Rev != 2 || ans.Note.Text != "Yes, as PARKED" {
+		t.Errorf("answer %+v", ans.Note)
+	}
+	if ans.Steered != ws || len(ans.SentTo) != 0 {
+		t.Errorf("steered %q, sent to %v; want a steer into %s", ans.Steered, ans.SentTo, ws)
+	}
+	var detail wsDetail
+	eventually(t, "the steer stepped", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+ws, nil, 200, &detail)
+		for _, e := range detail.Log {
+			if e.Type == "note" && strings.Contains(string(e.Data), "The owner answered note "+ws+"/parked") {
+				return true
+			}
+		}
+		return false
+	})
+	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "again"}, 409, nil)
+
+	// A note outside any workstream goes straight to the agent it names.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "ok?", "agent": "H-solo"}, 201, nil)
+	call(t, srv, "POST", noteURL("solo/q")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
+	if ans.Steered != "" || len(ans.SentTo) != 1 || ans.SentTo[0] != "H-solo" {
+		t.Errorf("solo answer went to %q %v", ans.Steered, ans.SentTo)
+	}
+
+	// A non-ws scope lists no unrelated sessions or handles.
+	resp, err = http.Get(srv.URL + "/v1/brief?label=branch:none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(raw), "RECENT SESSIONS") || strings.Contains(string(raw), "HANDLES") {
+		t.Errorf("branch: brief lists sessions or handles:\n%s", raw)
+	}
+
+	var got struct {
+		Note    Note
+		History []Note
+	}
+	call(t, srv, "GET", noteURL(ws+"/parked"), nil, 200, &got)
+	if len(got.History) != 2 || got.History[0].Kind != "QUESTION" || got.History[1].Kind != "DECISION" {
+		t.Errorf("history %+v", got.History)
+	}
+	call(t, srv, "GET", "/v1/notes?open=1", nil, 200, &open)
+	if len(open.Notes) != 0 {
+		t.Errorf("still open: %+v", open.Notes)
+	}
+}

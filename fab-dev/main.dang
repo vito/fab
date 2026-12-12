@@ -1,0 +1,658 @@
+# Repository development checks for fab.
+type FabDev {
+  """
+  Run the Go unit tests and print go test's report. Not cached as a
+  function: a cached check result replays no output, which left agents
+  running this check an empty log. The exec itself still caches, so a rerun
+  is cheap.
+  """
+  test(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(goSource(source).withExec(["go", "test", "./..."]).stdout)
+    null
+  }
+
+  """
+  Build fab and run `fab index --once` against the engine this Dagger session
+  runs on: withExec's session environment lists the archives it retains. The
+  index lives in a cache volume, so repeated runs show what is new or gone
+  since the last one. Returns the summary it prints. E.g.
+  `dagger call fab-dev live-index`.
+  """
+  liveIndex(source: Workspace!): String! @cache(policy: FunctionCachePolicy.Never) {
+    goSource(source)
+      .withExec(["go", "build", "-o", "/usr/local/bin/fab", "./cmd/fab"])
+      .withMountedCache("/var/lib/fab", cacheVolume("fab-dev-live-index"))
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withExec(["fab", "index", "--once"])
+      .stdout
+  }
+
+  # The factory checks construct the factory with this workspace, as a
+  # session opened in a vito/fab checkout injects it.
+
+  """
+  The factory's machine: known phases, no duplicate transitions.
+  """
+  factoryMachine(source: Workspace!): Void @check {
+    print(checkFactoryMachine(factory(ws: source)))
+    null
+  }
+
+  """
+  The factory's effects reach GitHub and find their tools (live, no model).
+  """
+  factoryPreflight(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryPreflight(source))
+    null
+  }
+
+  """
+  The factory's trivial lane on canned observations: intake, build, gate,
+  deliver, done. Every step is checked against the machine.
+  """
+  factoryHappyPath(source: Workspace!): Void @check {
+    print(checkFactoryHappyPath(factory(ws: source)))
+    null
+  }
+
+  """
+  Gate BLOCKs: two automatic kick-backs, then the gate-cap question and its
+  answers.
+  """
+  factoryKickBacks(source: Workspace!): Void @check {
+    print(checkFactoryKickBacks(factory(ws: source)))
+    null
+  }
+
+  """
+  A gate round without a verdict asks, and a rerun ticks.
+  """
+  factoryGateIncomplete(source: Workspace!): Void @check {
+    print(checkFactoryGateIncomplete(factory(ws: source)))
+    null
+  }
+
+  """
+  Failures in every phase become a question; retry and abandon.
+  """
+  factoryFailures(source: Workspace!): Void @check {
+    print(checkFactoryFailures(factory(ws: source)))
+    null
+  }
+
+  """
+  Steers: into the brief, to the builder, reopening a finished workstream.
+  """
+  factorySteer(source: Workspace!): Void @check {
+    print(checkFactorySteer(factory(ws: source)))
+    null
+  }
+
+  """
+  Delivery lasts until the owner merges: open waits, merged is done, closed
+  asks (reopen, abandon); a later round rewrites the open pull request.
+  """
+  factoryDelivery(source: Workspace!): Void @check {
+    print(checkFactoryDelivery(factory(ws: source)))
+    null
+  }
+
+  """
+  A stack of pull requests: the builder's plan checked, its layers
+  delivered bottom-up on each other, "Depends on" where stacks are off,
+  done when every layer merged.
+  """
+  factoryStack(source: Workspace!): Void @check {
+    print(checkFactoryStack(factory(ws: source)))
+    null
+  }
+
+  """
+  The pull requests' footer: Dagger Cloud trace links, every gate round's
+  findings with how each was addressed, "Built by fab"; never the brief,
+  never a link to fab.
+  """
+  factoryFooter(source: Workspace!): Void @check {
+    print(checkFactoryFooter(factory(ws: source)))
+    null
+  }
+
+  """
+  The delivery and report tools fab gives its agents refuse bad plans,
+  answers and reports.
+  """
+  factoryTools(source: Workspace!): Void @check {
+    print(checkFactoryTools(source))
+    null
+  }
+
+  """
+  Rewriting an open pull request, against a fake gh: the base changes
+  only when it differs, a stacked one keeps its base and gets its title
+  and body, and a gh failure says what gh said.
+  """
+  factoryGhEdits(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryGhEdits(source))
+    null
+  }
+
+  """
+  Images a pull request plan references: carried to a real fab (`fab serve
+  --demo`) by planPullRequests, read back; fakes and missing files refused.
+  """
+  factoryImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryImages(source))
+    null
+  }
+
+  """
+  What fab reads back from an agent's tool calls (plan, answers, report),
+  on a real agent spawned from a conversation built without a model.
+  """
+  factoryHandoff(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryHandoff(factory(ws: source)))
+    null
+  }
+
+  """
+  The final report: the reporter's report becomes report.html; none is
+  noted; a later round gets a new one.
+  """
+  factoryReport(source: Workspace!): Void @check {
+    print(checkFactoryReport(factory(ws: source)))
+    null
+  }
+
+  """
+  Respawns: a tick in intake retries the builder's spawn; a kick-back to a
+  builder whose session ended goes to a new one.
+  """
+  factoryRespawns(source: Workspace!): Void @check {
+    print(checkFactoryRespawns(factory(ws: source)))
+    null
+  }
+
+  """Check `fab index --once` lists the live engine's archives and indexes them."""
+  liveIndexProbe(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(liveIndex(source))
+    null
+  }
+
+  """
+  Run `fab probe --same` in this Dagger session: spawn an agent, then look it
+  up, pause, message, wait on and stop it by handle, and check a bogus handle
+  is an error. Every client in a sandbox joins the same session, so this is
+  the same-session baseline; crossSessionProbe is the real thing.
+  """
+  sessionProbe(source: Workspace!): String! @cache(policy: FunctionCachePolicy.Never) {
+    container.from("alpine:3.22")
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withExec(["fab", "probe", "--same"], experimentalPrivilegedNesting: true)
+      .stdout
+  }
+
+  """
+  fab's core assumption, checked across two engine sessions: an agent spawned
+  in session A is addressable from session B by handle (Query.agent,
+  dagger/dagger#15479). A sandboxed client can only join its own session, so
+  this builds an engine from `engineRef` of vito/dagger, runs it as a
+  service, and runs `fab probe` against it: two `dagger session` children,
+  no SDK. Slow the first time (it builds the engine).
+  """
+  crossSessionProbe(
+    source: Workspace!,
+    """
+    A ref of vito/dagger: pinned to agent-cross-session-lookup @7dfa118
+    (Query.agent plus Agent.messages across sessions).
+    """
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["fab", "probe"])
+      .stdout
+  }
+
+  """
+  Restarting fab keeps its workstream sessions: `fab probe --restart` on a dev
+  engine. A first fab starts a detached `fab hold` for a session, spawns an
+  idle agent in it and exits; a second reattaches to the holder, finds the
+  agent IDLE from a new session and waits on it, then releases the session
+  (the holder exits, its json goes).
+  """
+  restartProbe(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withExec(["fab", "probe", "--restart"])
+      .stdout
+  }
+
+  """
+  Restart `fab serve` under a workstream, on a dev engine, in one container:
+  serve a checkout of this workspace, start a workstream, wait for its
+  session's holder, stop serve as a ^C would (SIGTERM to its dagger CLI,
+  which passes it on), check the holder lives on,
+  serve again, and check the new serve reattached to the same holder and the
+  workstream and its agents are as they were. No model is configured, so the
+  builder fails before the restart; restartProbe checks a live agent
+  survives.
+  """
+  restartServe(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withNewFile("/usr/local/bin/restart-serve", restartServeScript, permissions: 493)
+      .withExec(["sh", "/usr/local/bin/restart-serve"])
+      .stdout
+  }
+
+  """
+  Provenance on a dev engine: `fab serve` (under `dagger api with-session`,
+  as the README runs it) starts a workstream, records its session and the
+  session's trace in fab.db (from cloud.traceUrl, or else the engine's
+  archives: a sandbox has no Cloud org), passes the factory step its
+  provenance (falling back if the session's factory predates it), and
+  serves it. Prints what fab recorded.
+  """
+  provenanceProbe(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withNewFile("/usr/local/bin/provenance-probe", provenanceProbeScript, permissions: 493)
+      .withExec(["sh", "/usr/local/bin/provenance-probe"])
+      .stdout
+  }
+
+  """
+  Open a workstream session the way `fab serve` does (`dagger session
+  --load-workspace-modules`, in a checkout of this repository, on a dev
+  engine) and call `factory { machine }`, `preflight` and a canned `step` in
+  it with plain GraphQL: checks the session holder loads the factory, which
+  finds reviewer/ and jev/ in that workspace.
+  """
+  holderLoadsFactory(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withExec(["fab", "probe", "--factory"])
+      .stdout
+  }
+
+  """
+  The factory's real spawn path on a dev engine, model-free: `fab probe
+  --spawn` in a checkout of this repository, whose workspace settings give
+  the factory a `cmd://` githubToken, a setting resolved as the owner's is
+  (empty: GitHub is read anonymously). In a session held as `fab serve`
+  holds one, a plain GraphQL `factory(fab:) { step(created) }` spawns a
+  builder through the factory's own effects; under a recorded model
+  (recording/…) the builder loads its tools, then calls planPullRequests
+  for real, and `factory { handoff }` reads the plan back.
+  """
+  holderSpawnsBuilder(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "printf '\\n[modules.factory.settings]\\ngithubToken = \"cmd://printf %s\"\\n' \"''\" >> dagger.toml"])
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withExec(["fab", "probe", "--spawn"])
+      .stdout
+  }
+
+  """
+  `fab serve --demo` on port 7070: the web UI and /v1 API over the built-in
+  demo factory and fake agents, no engine needed. E.g. `dagger call fab-dev
+  demo up`.
+  """
+  demo(
+    source: Workspace!,
+    settle: String! = "8s",
+    """
+    Delivery fails as it does without a GitHub token.
+    """
+    noToken: Boolean! = false,
+  ): Service! {
+    # Browsers reach it as http://fab:7070 (a service binding named fab).
+    # Its owner merges a delivered PR 20s after it opens, seen within 5s.
+    let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--demo-merge-after", "20s", "--tick-deliver", "5s", "--listen", "0.0.0.0:7070", "--host", "fab"]
+    if (noToken) {
+      args += ["--demo-no-token"]
+    }
+    container.from("alpine:3.22")
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withExposedPort(7070)
+      .asService(args: args)
+  }
+
+  """`fab serve --demo --demo-no-token`: delivery fails, as in the live run."""
+  demoNoToken(source: Workspace!): Service! {
+    demo(source, noToken: true)
+  }
+
+  """
+  The real thing, live, on the engine this runs on: `dagger api with-session
+  fab serve` in a checkout of this workspace (git-initialised, so the
+  holder's `dagger session --load-workspace-modules` finds factory/,
+  reviewer/ and jev/), on port 7070. daggerInDaggerNewSession gives it a
+  dagger CLI whose every session is a NEW one on the engine, as on a host:
+  fab's own (the control session) and one per workstream. The ledger is on
+  a cache volume, so a run's history outlives the service. E.g. bind it as
+  "fab" for the browser tools, with `--host fab`.
+
+  Agents get their model from the client of the session that spawns them,
+  which is fab's dagger CLI: without userConfig they fail with "no valid
+  LLM endpoint configuration".
+  """
+  live(
+    source: Workspace!,
+    cache: String! = "fab-dev-live",
+    """
+    A dagger user config (config.toml) with the model provider settings,
+    e.g. secret("cmd://cat ~/.config/dagger/config.toml"). It is copied to
+    /root/.config/dagger/config.toml (mode 600) when the service starts,
+    since the CLI may write it (an OAuth refresh, say). Its provider keys
+    resolve in the container: env://, op:// or cmd:// references there may
+    not.
+    """
+    userConfig: Secret,
+  ): Service! {
+    let base = container.from("alpine:3.22")
+      .withEnvVariable("HOME", "/root")
+      .withEnvVariable("XDG_CONFIG_HOME", "/root/.config")
+    let ctr = if (userConfig != null) { base.withMountedSecret("/run/secrets/dagger-config.toml", userConfig!) } else { base }
+    let serve = "if [ -f /run/secrets/dagger-config.toml ]; then mkdir -p /root/.config/dagger && cp /run/secrets/dagger-config.toml /root/.config/dagger/config.toml && chmod 600 /root/.config/dagger/config.toml; fi; exec dagger api with-session fab serve --workspace /fab --listen 0.0.0.0:7070 --host fab"
+    ctr
+      .withExec(["apk", "add", "--no-cache", "git", "ca-certificates"])
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withMountedCache("/var/lib/fab", cacheVolume(cache))
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withEnvVariable("PATH", "/dev/.dagger:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+      .withExposedPort(7070)
+      .asService(
+        args: ["sh", "-c", serve],
+        daggerInDaggerNewSession: true,
+      )
+  }
+
+  """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""
+  sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(sessionProbe(source))
+    null
+  }
+
+  """
+  The notes module, model-free: its rules without fab, and note() and
+  brief() through a real fab (`fab serve --demo` as a service).
+  """
+  notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkNotes(source))
+    null
+  }
+
+  """
+  The notes module through a Host.service tunnel to fab, made in one request
+  and used in later ones, as the runner passes it to builders.
+  """
+  notesHostTunnel(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkNotesHostTunnel(source))
+    null
+  }
+
+  """
+  fab's prompt API, model-free: `fab serve --demo` seeds a prompt of every
+  type; answer each over /v1, check the refusals (400 stays pending, 404,
+  409, cross-origin 403), the event log, and that a secret is never kept.
+  """
+  promptsApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkPrompts(source))
+    null
+  }
+
+  """
+  The prompt queue end to end on a dev engine built from dagger/dagger's
+  prompt-queue branch (dagger/dagger#15488): `fab probe --prompts` holds a
+  `dagger session --prompt-queue` as `fab hold` does, follows its queue with
+  a runner, asks Query.prompt questions through its port, and answers,
+  refuses and cancels them through fab. Slow the first time (it builds the
+  engine).
+  """
+  promptQueueProbe(
+    source: Workspace!,
+    """
+    A ref of dagger/dagger with the prompt queue: prompt-queue @ca3ac6c.
+    """
+    engineRef: String! = "ca3ac6c0b365520bd2fb24d98c3fb1cd7be3e97c",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClientFrom(source, "https://github.com/dagger/dagger", engineRef)
+      .withExec(["fab", "probe", "--prompts"])
+      .stdout
+  }
+
+  """Check the prompt queue end to end on a dev engine (see promptQueueProbe)."""
+  promptQueueProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(promptQueueProbe(source))
+    null
+  }
+
+  """Check fab records sessions' traces and passes provenance (see provenanceProbe)."""
+  provenanceProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(provenanceProbe(source))
+    null
+  }
+
+  """Check the session holder loads the factory (see holderLoadsFactory)."""
+  holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(holderLoadsFactory(source))
+    null
+  }
+
+  """Check the factory spawns a builder with working tools (see holderSpawnsBuilder)."""
+  holderSpawnsBuilderCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(holderSpawnsBuilder(source))
+    null
+  }
+
+  """Check held sessions and their agents outlive fab (see restartProbe)."""
+  restartProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(restartProbe(source))
+    null
+  }
+
+  """Check `fab serve` restarts under a workstream without losing it (see restartServe)."""
+  restartServeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(restartServe(source))
+    null
+  }
+
+  """Check agents are addressable across sessions (see crossSessionProbe)."""
+  crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(crossSessionProbe(source))
+    null
+  }
+}
+
+let goSource(source: Workspace!): Container! {
+  container.from("golang:1.26-alpine")
+    .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
+    .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
+    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/**"], exclude: ["mnt/", "tmp/"]))
+    .withWorkdir("/src")
+}
+
+# A client container of a dev engine built from engineRef of vito/dagger,
+# with that engine's dagger CLI and fab on PATH. A sandboxed client can only
+# join its own session; this one opens new ones.
+let devClient(source: Workspace!, engineRef: String!): Container! {
+  devClientFrom(source, "https://github.com/vito/dagger", engineRef)
+}
+
+# devClient, of an engine built from engineRef of engineRepo.
+let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): Container! {
+  let engineSrc = git(engineRepo).ref(engineRef).tree
+  let builder = container.from("golang:1.27-alpine")
+    .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
+    .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
+    .withEnvVariable("CGO_ENABLED", "0")
+    .withDirectory("/src", engineSrc)
+    .withWorkdir("/src")
+    .withExec(["go", "build", "-tags=dfexcludepatterns,dfparents", "-ldflags=-s -w", "-o", "/out/dagger-engine", "./cmd/engine"])
+    .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger-init-session", "./cmd/init-session"])
+    .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger", "./cmd/dagger"])
+  let bins = builder.directory("/out")
+  # The released engine image supplies runc, CNI and the rest; the binaries
+  # a commit changes are swapped in. Its cache entries belong to the
+  # released engine, so they go.
+  let engine = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
+    .withoutDirectory("/usr/local/share/dagger/entries")
+    .withFile("/usr/local/bin/dagger-engine", bins.file("dagger-engine"))
+    .withFile("/usr/local/bin/dagger-init-session", bins.file("dagger-init-session"))
+    .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+    .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
+    .withExposedPort(1234)
+    .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
+  container.from("alpine:3.22")
+    .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+    .withFile("/usr/local/bin/fab", fabBinary(source))
+    .withServiceBinding("dagger-engine", engine)
+    .withEnvVariable("_EXPERIMENTAL_DAGGER_RUNNER_HOST", "tcp://dagger-engine:1234")
+    .withEnvVariable("FAB_NONCE", Random.string)
+}
+
+# restartServe's script: serve, start a workstream, SIGTERM serve, check the
+# holder lives on, serve again, check it reattached and nothing went LOST.
+let restartServeScript: String! = """
+  #!/bin/sh
+  set -u
+  WS=restart-probe
+  J=$FAB_HOME/sessions/$WS.json
+  API=http://127.0.0.1:7070
+  fail() { echo "✘ $*"; echo "--- serve log"; tail -40 /tmp/serve.log; exit 1; }
+  serve() {
+    dagger api with-session fab serve --workspace /fab --listen 127.0.0.1:7070 --tick 0 >>/tmp/serve.log 2>&1 &
+    for i in $(seq 300); do curl -sf $API/v1/workstreams >/dev/null 2>&1 && return 0; sleep 1; done
+    fail "serve did not come up"
+  }
+  fabpid() { ps -o pid,args | awk '$2 ~ /fab$/ && $3 == "serve" { print $1 }'; }
+  daggerpid() { ps -o pid,args | awk '$2 ~ /dagger$/ && $3 == "api" { print $1 }'; }
+  holderpid() { jq -r .pid $J; }
+  show() { curl -sf $API/v1/workstreams/$WS | jq -c '{phase: .workstream.phase, session, agents: [.agents[] | {handle, state, waiting}]}'; }
+
+  serve
+  echo "✔ serve up (fab pid $(fabpid))"
+  BODY='{"title":"restart probe","repo":"vito/fab","base":"runner","brief":"Nothing to do: this checks fab restarts."}'
+  curl -sf -X POST -H 'Content-Type: application/json' -d "$BODY" $API/v1/workstreams >/dev/null || fail "create workstream"
+  for i in $(seq 600); do [ -f $J ] && break; sleep 1; done
+  [ -f $J ] || fail "no holder for $WS"
+  H1=$(holderpid)
+  echo "✔ holder pid $H1 holds $WS"
+  # Let its first steps run: a spawned builder, then its settle.
+  for i in $(seq 120); do
+    [ "$(curl -sf $API/v1/workstreams/$WS | jq '.agents | length')" -gt 0 ] && break
+    sleep 1
+  done
+  sleep 20
+  BEFORE=$(show)
+  echo "  before: $BEFORE"
+
+  # As a ^C would: the dagger CLI passes it on to fab as SIGTERM.
+  P=$(fabpid)
+  D=$(daggerpid)
+  kill -TERM $D
+  for i in $(seq 60); do kill -0 $P 2>/dev/null || kill -0 $D 2>/dev/null || break; sleep 1; done
+  kill -0 $P 2>/dev/null && fail "serve did not exit on SIGTERM"
+  grep -q "leaving 1 workstream sessions held" /tmp/serve.log || fail "serve did not say it left the session held"
+  kill -0 $H1 2>/dev/null || fail "holder $H1 ended with serve"
+  [ -f $J ] || fail "$J gone with serve"
+  echo "✔ serve (pid $P) exited on SIGTERM to its dagger CLI (pid $D); holder $H1 lives on"
+
+  serve
+  grep -q "reattached to 1 held sessions: $WS" /tmp/serve.log || fail "no reattach"
+  [ "$(holderpid)" = "$H1" ] || fail "holder changed: $(holderpid), was $H1"
+  echo "✔ serve again (fab pid $(fabpid)): reattached to holder $H1"
+  sleep 15
+  AFTER=$(show)
+  echo "  after:  $AFTER"
+  [ "$(curl -sf $API/v1/workstreams/$WS | jq -r .session)" = held ] || fail "session not held after restart"
+  [ "$AFTER" = "$BEFORE" ] || fail "the workstream or its agents changed across the restart"
+  echo "✔ session held; workstream and agents as they were"
+  echo "--- serve log (restart)"
+  grep -E "reattach|held|session|LOST" /tmp/serve.log | tail -20
+"""
+
+# provenanceProbe's script: serve, start a workstream, and check what fab
+# recorded of its session and passed its steps.
+let provenanceProbeScript: String! = """
+  #!/bin/sh
+  set -u
+  WS=provenance-probe
+  J=$FAB_HOME/sessions/$WS.json
+  API=http://127.0.0.1:7070
+  fail() { echo "✘ $*"; echo "--- serve log"; tail -40 /tmp/serve.log; echo "--- holder log"; tail -20 $FAB_HOME/sessions/$WS.log; exit 1; }
+  dagger api with-session fab serve --workspace /fab --listen 127.0.0.1:7070 --tick 0 >>/tmp/serve.log 2>&1 &
+  for i in $(seq 300); do curl -sf $API/v1/workstreams >/dev/null 2>&1 && break; sleep 1; done
+  BODY='{"title":"provenance probe","repo":"vito/fab","base":"runner","brief":"Nothing to do: this checks fab records provenance."}'
+  curl -sf -X POST -H 'Content-Type: application/json' -d "$BODY" $API/v1/workstreams >/dev/null || fail "create workstream"
+  for i in $(seq 600); do [ -f $J ] && [ "$(jq .port $J)" != 0 ] && break; sleep 1; done
+  [ -f $J ] || fail "no holder for $WS"
+  # Its first step, and the index sync that lists the engine's archives.
+  for i in $(seq 120); do [ "$(curl -sf $API/v1/workstreams/$WS | jq '.agents | length')" -gt 0 ] && break; sleep 1; done
+  sleep 35
+  echo "holder: $(jq -c '{housekeeping, traceId, cloudUrl}' $J)"
+  W=$(curl -sf $API/v1/workstreams/$WS)
+  echo "sessions: $(echo "$W" | jq -c .sessions)"
+  echo "agents: $(echo "$W" | jq -c '[.agents[] | {handle, role, traceId}]')"
+  echo "fab serve's trace: $(echo "$W" | jq -r .fabTrace)"
+  echo "log: $(echo "$W" | jq -c '[.log[] | {type, traceId}] | .[0:8]')"
+  [ "$(echo "$W" | jq '.sessions | length')" -ge 1 ] || fail "no session recorded"
+  [ "$(echo "$W" | jq -r .fabTrace)" != "" ] || fail "fab serve doesn't know its own trace"
+  grep -q 'step failed.*provenance' /tmp/serve.log && fail "a step failed over provenance"
+  echo "✔ $WS's session recorded"
+  T=$(echo "$W" | jq -r '.sessions[0].traceId')
+  if [ -n "$T" ]; then
+    echo "✔ its trace: $T"
+  else
+    echo "· its trace is unknown: no Cloud org, and the engine lists no archive titled fab: $WS"
+    echo "  holder: $(grep -E 'hold .*(trace|setSessionTitle|cloud)' $FAB_HOME/sessions/$WS.log | tail -3)"
+    echo "  archives: $(curl -sf $API/v1/sessions | jq -c '[.sessions[] | {traceID, title, state}]')"
+  fi
+  P=$(curl -sf $API/v1/workstreams/$WS/provenance) || fail "GET provenance"
+  echo "provenance: $P"
+  [ "$(echo "$P" | jq -r '.fabUrl')" = null ] || fail "fabUrl is not null"
+  echo "✔ provenance served, fabUrl null"
+  grep -E 'trace|provenance|housekeeping' /tmp/serve.log | tail -10
+"""
+
+let fabBinary(source: Workspace!): File! {
+  goSource(source)
+    .withEnvVariable("CGO_ENABLED", "0")
+    .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"])
+    .file("/out/fab")
+}

@@ -1,0 +1,28 @@
+name = "factory"
+engineVersion = "v1.0.0-0"
+
+[runtime]
+  source = "dang"
+
+# fab's copy of the reviewer (from vito/agents reviewer-tiers), for its gate.
+[[dependencies]]
+  name = "reviewer"
+  source = "../reviewer"
+
+# Builders' notes tools (note, brief), pointed at fab.
+[[dependencies]]
+  name = "notes"
+  source = "../notes"
+
+# fab's delivery tools (planPullRequests, answerFinding, submitReport) and
+# the plan rules they share with the factory's.
+[[dependencies]]
+  name = "delivery"
+  source = "../delivery"
+
+# Builders' GitHub tools (gh, comment, ...), constructed with the factory's
+# own githubToken: the tools workspace's contributor gets no user-level
+# settings (it has no origin remote to match them by). vito/agents v0.0.12.
+[[dependencies]]
+  name = "contributor"
+  source = "github.com/vito/agents/contributor@bdd7239241c9a9e3864f5dca970e67548ee2950c"

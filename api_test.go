@@ -1,0 +1,352 @@
+package fab
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func apiServer(t *testing.T) (*httptest.Server, *Runner) {
+	t.Helper()
+	srv, r, _ := apiServerWith(t)
+	return srv, r
+}
+
+func apiServerWith(t *testing.T) (*httptest.Server, *Runner, *fakeGQL) {
+	t.Helper()
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	return srv, r, e
+}
+
+func call(t *testing.T, srv *httptest.Server, method, path string, body any, wantStatus int, dest any) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, srv.URL+path, rd)
+	if method != "GET" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s %s: %s: %s", method, path, resp.Status, raw)
+	}
+	if dest != nil {
+		if err := json.Unmarshal(raw, dest); err != nil {
+			t.Fatalf("%s %s: %v: %s", method, path, err, raw)
+		}
+	}
+}
+
+type wsDetail struct {
+	Workstream Workstream      `json:"workstream"`
+	Session    string          `json:"session"`
+	State      json.RawMessage `json:"state"`
+	Agents     []AgentRow      `json:"agents"`
+	Questions  []Question      `json:"questions"`
+	Reports    []Report        `json:"reports"`
+	Log        []FeedEntry     `json:"log"`
+}
+
+func TestAPIWorkstreamLifecycle(t *testing.T) {
+	srv, r, e := apiServerWith(t)
+
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"brief": "no title"}, 400, nil)
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Agent dir", "brief": "list agents", "repo": "vito/dagger"}, 201, &created)
+	id := created.Workstream.ID
+	if id != "agent-dir" || created.Workstream.Base != "main" {
+		t.Fatalf("created %+v", created.Workstream)
+	}
+
+	var d wsDetail
+	eventually(t, "a question", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "gate" && len(d.Questions) == 1
+	})
+	// No per-stage reports: the final one comes with delivery.
+	if len(d.Agents) != 2 || len(d.Reports) != 0 || len(d.Log) == 0 {
+		t.Fatalf("detail %+v", d)
+	}
+	call(t, srv, "GET", "/r/agent-dir/..%2Ffab.db", nil, 404, nil)
+
+	var list struct{ Workstreams []WorkstreamSummary }
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	if len(list.Workstreams) != 1 || list.Workstreams[0].OpenQuestions != 1 || len(list.Workstreams[0].Agents) != 2 ||
+		len(list.Workstreams[0].PRs) != 1 || !strings.Contains(string(list.Workstreams[0].Round), `"gate":1`) {
+		t.Fatalf("list %+v", list)
+	}
+	var open struct{ Questions []Question }
+	call(t, srv, "GET", "/v1/questions?open=1", nil, 200, &open)
+	if len(open.Questions) != 1 {
+		t.Fatalf("open questions %+v", open)
+	}
+
+	call(t, srv, "POST", "/v1/workstreams/nope/steer", map[string]string{"text": "x"}, 404, nil)
+	call(t, srv, "POST", "/v1/questions/agent-dir:Q-99/answer", map[string]string{"answer": "x"}, 404, nil)
+	call(t, srv, "POST", "/v1/questions/Q-1/answer", map[string]string{"answer": "x"}, 404, nil)
+	if open.Questions[0].ID != "agent-dir:Q-1" {
+		t.Fatalf("question id %q", open.Questions[0].ID)
+	}
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": ""}, 400, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Deliver anyway"}, 200, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "again"}, 409, nil)
+	// Delivered waits on the merge; a tick sees the demo owner merged it.
+	eventually(t, "delivering", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "deliver" && strings.Contains(string(d.State), `"state":"OPEN"`)
+	})
+	// The final report, served from /r/ as a page that may not run scripts.
+	if len(d.Reports) != 1 || d.Reports[0].URL != "/r/agent-dir/report.html" {
+		t.Fatalf("reports %+v", d.Reports)
+	}
+	resp, err := http.Get(srv.URL + d.Reports[0].URL)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET report: %v %v", err, resp.Status)
+	}
+	resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") {
+		t.Errorf("report CSP %q", csp)
+	}
+	call(t, srv, "POST", "/v1/workstreams/"+id+"/tick", nil, 202, nil)
+	eventually(t, "done", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "done"
+	})
+
+	// A steer reopens a done workstream: a fresh builder, round 2, and a
+	// new pull request beside the merged one.
+	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
+	eventually(t, "delivering again", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "deliver" && len(d.Agents) == 4 && strings.Count(string(d.State), `"number"`) == 2
+	})
+	notes := 0
+	for _, e := range d.Log {
+		if e.Type == "note" && strings.Contains(string(e.Data), "use tabs") {
+			notes++
+		}
+	}
+	if notes != 1 {
+		t.Errorf("steer note not in log")
+	}
+
+	h := d.Agents[0].Handle
+	var sent struct{ Ref string }
+	call(t, srv, "POST", "/v1/agents/"+h+"/send", map[string]string{"text": "hi"}, 200, &sent)
+	if sent.Ref != "#1" {
+		t.Errorf("ref %q", sent.Ref)
+	}
+	call(t, srv, "POST", "/v1/agents/unknown/send", map[string]string{"text": "hi"}, 404, nil)
+	var agent struct {
+		Agent         AgentRow
+		Live          map[string]string
+		Messages      []AgentMessage
+		LastReply     string
+		TokenUsage    *TokenUsage
+		MessagesError string
+	}
+	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
+	if agent.Live["state"] != "IDLE" || len(agent.Messages) != 2 || agent.MessagesError != "" {
+		t.Fatalf("agent %+v", agent)
+	}
+	m := agent.Messages[1]
+	if m.Role != "ASSISTANT" || m.Text != "pushed" || m.Blocks[0].ToolName != "push" || m.TokenUsage.TotalTokens != 15 ||
+		agent.LastReply != "pushed" || agent.TokenUsage.TotalTokens != 15 {
+		t.Errorf("conversation %+v", agent)
+	}
+
+	// On an engine without Agent.messages, and with no copy kept, the API
+	// says "not yet".
+	e.mu.Lock()
+	e.noMessages = true
+	e.mu.Unlock()
+	if _, err := r.Store.db.Exec(`UPDATE agents SET conversation = NULL WHERE handle = ?`, h); err != nil {
+		t.Fatal(err)
+	}
+	agent.Messages, agent.MessagesError = nil, ""
+	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
+	if agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
+		t.Errorf("without Agent.messages: %+v", agent)
+	}
+}
+
+// The detail says whether the session is held, as the runner holds it: a
+// failed workstream asking to retry keeps it (the live run's UI said
+// "released" there); abandoning releases it.
+func TestAPISessionHeld(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{NoToken: true})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "live", "repo": "vito/fab"}, 201, &created)
+	id := created.Workstream.ID
+	var d wsDetail
+	eventually(t, "failed asking to retry", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "failed" && len(d.Questions) == 1
+	})
+	if d.Session != "held" {
+		t.Errorf("failed asking to retry: session %q, want held", d.Session)
+	}
+	call(t, srv, "POST", "/v1/questions/"+d.Questions[0].ID+"/answer", map[string]string{"answer": "B"}, 200, nil)
+	eventually(t, "abandoned, released", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Session == "released"
+	})
+}
+
+// Another web page can't write: no CORS-simple content types, no foreign
+// origins.
+func TestAPIRefusesCrossSiteWrites(t *testing.T) {
+	srv, _ := apiServer(t)
+	for _, tc := range []struct {
+		ct, origin string
+		want       int
+	}{
+		{"text/plain", "", 415},
+		{"application/x-www-form-urlencoded", "", 415},
+		{"", "", 415},
+		{"application/json", "https://evil.example", 403},
+		{"application/json", srv.URL, 201},
+		{"application/json", "", 201},
+	} {
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/workstreams", strings.NewReader(`{"title":"x"}`))
+		if tc.ct != "" {
+			req.Header.Set("Content-Type", tc.ct)
+		}
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("Content-Type %q Origin %q: %s, want %d", tc.ct, tc.origin, resp.Status, tc.want)
+		}
+	}
+}
+
+// DNS rebinding: a page on attacker.example that re-resolves its name to
+// fab's address sends Host and Origin attacker.example, so only a Host
+// allowlist stops it, for reads as well as writes.
+func TestAPIRefusesRebinding(t *testing.T) {
+	_, r := apiServer(t)
+	srv := httptest.NewServer(AllowHosts(Handler(r.Store, r), []string{"fab.tail2c9e.ts.net"}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		method, path, host string
+		want               int
+	}{
+		{"GET", "/v1/workstreams", "attacker.example:7070", 403},
+		{"POST", "/v1/workstreams", "attacker.example:7070", 403},
+		{"GET", "/", "attacker.example", 403},
+		{"GET", "/v1/workstreams", "localhost:7070", 200},
+		{"GET", "/v1/workstreams", "127.0.0.1:7070", 200},
+		{"GET", "/v1/workstreams", "[::1]:7070", 200},
+		{"GET", "/v1/workstreams", "100.64.1.2:7070", 200},
+		{"GET", "/v1/workstreams", "FAB.tail2c9e.ts.net", 200},
+		{"POST", "/v1/workstreams", "localhost:7070", 201},
+	} {
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, strings.NewReader(`{"title":"x"}`))
+		req.Host = tc.host
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://"+tc.host)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s %s Host %s: %s, want %d", tc.method, tc.path, tc.host, resp.Status, tc.want)
+		}
+	}
+}
+
+func TestAPIEvents(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// From now: only what happens after connecting.
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v1/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Scan() // retry:
+	if _, err := r.Create(ctx, Workstream{Title: "Live"}); err != nil {
+		t.Fatal(err)
+	}
+	var lastID string
+	types := map[string]bool{}
+	for sc.Scan() && !types["transition"] {
+		line := sc.Text()
+		if v, ok := strings.CutPrefix(line, "id: "); ok {
+			lastID = v
+		}
+		if v, ok := strings.CutPrefix(line, "event: "); ok {
+			types[v] = true
+		}
+	}
+	for _, want := range []string{"workstream.created", "event", "step", "transition"} {
+		if !types[want] {
+			t.Errorf("no %s event; got %v", want, types)
+		}
+	}
+	cancel()
+
+	// Resuming from a cursor replays only what came after it.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	req, _ = http.NewRequestWithContext(ctx2, "GET", srv.URL+"/v1/events", nil)
+	req.Header.Set("Last-Event-ID", lastID)
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	sc = bufio.NewScanner(resp2.Body)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
+			got, _ := strconv.Atoi(v)
+			last, _ := strconv.Atoi(lastID)
+			if got <= last {
+				t.Errorf("replayed %s at cursor %s", v, lastID)
+			}
+			break
+		}
+	}
+}

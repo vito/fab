@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fab</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<div class="top">
+  <a class="logo" href="/">fab</a><span class="crumbs">Home</span>
+  <span class="meta" id="meta"></span>
+  <span class="sp"></span>
+  <span class="live" id="live">connecting</span>
+  <a class="btn" href="/memory">Memory</a>
+  <a class="btn" href="/sessions">Sessions</a>
+</div>
+<div class="split">
+  <div class="main">
+    <form class="composer" id="composer" autocomplete="off">
+      <input class="title" name="title" placeholder="New workstream: what should the factory do?" required>
+      <input class="repo" name="repo" placeholder="repo, e.g. vito/fab">
+      <input class="base" name="base" placeholder="base: main">
+      <button class="btn pri" type="submit">Start</button>
+      <textarea class="brief" name="brief" rows="2" placeholder="Brief: what done looks like (optional)"></textarea>
+      <span class="small k" id="composer-status"></span>
+    </form>
+    <div class="board" id="board"></div>
+    <div class="panel"><h5><span>Running now</span><span id="running-count"></span></h5>
+      <div id="running"></div>
+    </div>
+  </div>
+  <div class="side">
+    <h6 class="h"><span id="needs-title">Needs you</span><span>oldest first</span></h6>
+    <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
+  </div>
+</div>
+<script type="module">
+import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCard, noteCard, promptCardFor, live, PHASES } from "/static/app.js";
+
+const $ = (id) => document.getElementById(id);
+const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
+// Agents done for good: stopped, lost, or ended with a released session.
+const settledStates = new Set(["STOPPED", "LOST", "RELEASED"]);
+
+function card(w) {
+  const running = w.agents.filter((a) => a.state === "RUNNING").length;
+  const tags = [];
+  if (w.openQuestions) tags.push(el("span.st.you", w.openQuestions === 1 ? "1 question" : w.openQuestions + " questions"));
+  if (w.prompts) tags.push(el("span.st.you", { title: "waiting in its session's prompt queue" }, w.prompts === 1 ? "1 prompt" : w.prompts + " prompts"));
+  const toMerge = w.phase === "deliver" && w.prs.some((p) => (p.state || "").toUpperCase() === "OPEN");
+  if (toMerge) {
+    tags.push(el("span.st.you", { title: "fab follows the pull request; merging is yours" }, "waiting on you to merge"));
+  }
+  if (running) tags.push(el("span.st.work", running + " running"));
+  if (w.error) tags.push(el("span.st.err", { title: w.error }, "error"));
+  const r = w.round || {};
+  const rounds = [r.build ? "build r" + r.build : null, r.gate ? "gate r" + r.gate : null].filter(Boolean).join(" · ");
+  return el("a.kc" + (w.openQuestions || w.prompts || toMerge ? ".needs" : ""), { href: "/ws/" + encodeURIComponent(w.id), "data-ws": w.id },
+    el("span.ttl", w.title),
+    el("span.small.k", { title: "created " + new Date(w.createdAt).toLocaleString() + ", updated " + ago(w.updatedAt) },
+      [w.repo, elapsed(w), rounds].filter(Boolean).join(" · ")),
+    w.prs.length ? el("span.tags", w.prs.map(prChip)) : null,
+    tags.length ? el("span.tags", tags) : null);
+}
+
+async function load() {
+  let wss, qs, notes, prompts;
+  try {
+    [{ workstreams: wss }, { questions: qs }, { notes }, { prompts }] = await Promise.all([
+      api("/v1/workstreams"), api("/v1/questions?open=1"), api("/v1/notes?open=1"), api("/v1/prompts")]);
+  } catch (e) {
+    $("meta").textContent = "API error: " + e.message;
+    return;
+  }
+  const board = $("board");
+  const byPhase = PHASES.map((p) => wss.filter((w) => w.phase === p));
+  board.replaceChildren(...PHASES.map((p, i) => {
+    const ws = byPhase[i];
+    return el("div.col" + (ws.length ? "" : ".empty"), { "data-phase": p },
+      el("h6", el("span", columns[p]), el("span", ws.length || "")), ws.map(card));
+  }));
+  // Empty phases shrink to their name; wide screens only (narrow ones wrap).
+  board.style.gridTemplateColumns = window.innerWidth > 1100
+    ? byPhase.map((ws) => ws.length ? "minmax(150px, 2fr)" : "minmax(76px, .5fr)").join(" ") : "";
+
+  const all = wss.flatMap((w) => w.agents.map((a) => ({ ...a, title: w.title })));
+  // Running now: anything busy, blocked, or that the runner waits on; idle
+  // agents that are done with their turn stay off the list. The header and
+  // this panel count the same two things: running (RUNNING now) and waited
+  // on (a step is waiting for it to settle).
+  const agents = all.filter((a) => a.waiting || !(settledStates.has(a.state) || a.state === "IDLE"))
+    .sort((a, b) => (a.state === "RUNNING" ? 0 : 1) - (b.state === "RUNNING" ? 0 : 1));
+  const running = all.filter((a) => a.state === "RUNNING").length;
+  const waited = all.filter((a) => a.waiting).length;
+  const counts = `${running} running · ${waited} waited on`;
+  $("running-count").textContent = counts;
+  $("running").replaceChildren(agents.length
+    ? el("table.t", agents.map((a) => el("tr",
+        el("td", el("a", { href: "/ws/" + encodeURIComponent(a.ws) }, el("b", a.ws))),
+        el("td.small", role(a)),
+        el("td.k", handleEl(a.handle)),
+        el("td", stateTag(a.state)),
+        el("td.small.k", a.waiting ? "waited on" : ""),
+        el("td.small.k", ago(a.updatedAt)))))
+    : el("div.empty", "Nothing running."));
+
+  // The factory's questions, agents' QUESTION notes, and the prompts
+  // waiting in workstream sessions, oldest first.
+  const needs = [
+    ...qs.map((q) => ({ at: q.askedAt, card: () => questionCard(q, { showWS: true, onAnswered: load }) })),
+    ...notes.map((n) => ({ at: n.createdAt, card: () => noteCard(n, { onAnswered: load }) })),
+    ...prompts.map((p) => ({ at: p.createdAt, card: () => promptCardFor(p, { showWS: true, onAnswered: load }) })),
+  ].sort((a, b) => new Date(a.at) - new Date(b.at));
+  $("needs-title").textContent = "Needs you · " + needs.length;
+  $("needs").replaceChildren(...(needs.length
+    ? needs.map((x) => x.card())
+    : [el("div.empty", "Nothing needs you.")]));
+
+  const live = wss.filter((w) => w.phase !== "done" && w.phase !== "failed").length;
+  $("meta").textContent = `${wss.length} workstreams · ${live} active · agents: ${counts}`;
+}
+
+$("composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = Object.fromEntries([...f].map(([k, v]) => [k, v.trim()]));
+  $("composer-status").textContent = "starting…";
+  try {
+    const { workstream } = await api("/v1/workstreams", { body });
+    e.target.reset();
+    $("composer-status").replaceChildren("started ", el("a", { href: "/ws/" + workstream.id }, workstream.id));
+    load();
+  } catch (err) {
+    $("composer-status").textContent = err.message;
+  }
+});
+
+live($("live"), load);
+load();
+</script>
+</body>
+</html>

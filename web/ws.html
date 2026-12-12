@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fab</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<div class="top">
+  <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / <span id="crumb"></span></span>
+  <span class="sp"></span>
+  <span class="live" id="live">connecting</span>
+  <a class="btn" id="cloud-link" target="_blank" rel="noopener" hidden>View in Dagger Cloud</a>
+  <button class="btn" id="tick" title="POST /v1/workstreams/:ws/tick">Tick</button>
+  <a class="btn" id="memory-link" href="/memory">Memory</a>
+  <a class="btn" href="/sessions">Sessions</a>
+</div>
+<div class="split">
+  <div class="main">
+    <div>
+      <div style="font-size:17px;font-weight:700" id="title"></div>
+      <div class="small k" id="sub"></div>
+    </div>
+    <div class="row"><div class="phases" id="phases"></div><span class="grow"></span><span class="small k" id="rounds"></span></div>
+    <div id="error"></div>
+    <div class="panel"><h5><span>Agents</span><span id="agents-count"></span></h5>
+      <div id="agents"></div>
+      <form class="composer" id="send" style="margin:8px;box-shadow:none" autocomplete="off">
+        <select name="handle" id="send-to" aria-label="agent"></select>
+        <input class="in" name="text" placeholder="Message this agent…" required>
+        <button class="btn" type="submit">Send</button>
+        <span class="small k" id="send-status"></span>
+      </form>
+    </div>
+    <div class="panel" id="agent-detail" hidden><h5><span id="agent-detail-title">Agent</span><button class="btn" id="agent-detail-close">close</button></h5>
+      <div class="pad" id="agent-detail-body"></div>
+    </div>
+    <div class="panel"><h5><span>Event log</span><span id="log-count"></span></h5>
+      <div id="log"></div>
+    </div>
+    <form class="composer" id="steer" autocomplete="off">
+      <input class="in" name="text" placeholder="Steer this workstream…" required>
+      <button class="btn pri" type="submit">Steer</button>
+      <span class="small k" id="steer-status"></span>
+    </form>
+  </div>
+  <div class="side">
+    <h6 class="h"><span id="needs-title">Needs you</span></h6>
+    <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
+    <h6 class="h"><span>Notes</span><span><a id="brief-link" target="_blank">brief</a> · <span id="notes-count"></span></span></h6>
+    <div class="small" id="notes" style="display:flex;flex-direction:column;gap:4px"></div>
+    <h6 class="h"><span>Report</span><span id="reports-count"></span></h6>
+    <div class="small" id="reports"></div>
+    <h6 class="h"><span>Gate rounds</span><span id="gates-count"></span></h6>
+    <div class="small rounds" id="gates"></div>
+    <h6 class="h"><span>Sessions</span><span id="sessions-count"></span></h6>
+    <div class="small rounds" id="sessions"></div>
+    <h6 class="h"><span>Answered</span></h6>
+    <div id="answered" style="display:flex;flex-direction:column;gap:8px"></div>
+    <h6 class="h"><span>Where it is</span></h6>
+    <div class="facts" id="facts"></div>
+    <details class="small"><summary class="k">Factory state</summary><pre class="json" id="state"></pre></details>
+  </div>
+</div>
+<script type="module">
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, promptCardFor, promptLine, live, describe, cloudURL, cloudLink, PHASES } from "/static/app.js";
+
+const $ = (id) => document.getElementById(id);
+const id = decodeURIComponent(location.pathname.split("/").pop());
+document.title = id + " · fab";
+$("crumb").textContent = id;
+$("brief-link").href = "/memory?ws=" + encodeURIComponent(id);
+$("memory-link").href = "/memory?ws=" + encodeURIComponent(id);
+let selected = null;
+let rawLog = false;
+let cloudCfg = null; // where Dagger Cloud links go, as the last load said
+
+// Transcripts, per agent: open ones re-render on every load, i.e. on every
+// event of this workstream, agent events included.
+const transcripts = new Set();
+let latestLoad = null;
+function toggleTranscript(handle) {
+  if (transcripts.has(handle)) transcripts.delete(handle);
+  else transcripts.add(handle);
+  latestLoad && latestLoad();
+}
+
+// openTranscript shows an agent's transcript, as a prompt card's requester
+// link (or ?agent= from another page) asks.
+async function openTranscript(handle) {
+  if (!transcripts.has(handle)) {
+    transcripts.add(handle);
+    await (latestLoad && latestLoad());
+  }
+  const box = document.querySelector(`[data-transcript-for="${CSS.escape(handle)}"]`);
+  (box || $("agents")).scrollIntoView({ behavior: "smooth", block: "center" });
+}
+const wantAgent = new URLSearchParams(location.search).get("agent");
+if (wantAgent) transcripts.add(wantAgent);
+
+function clipText(s, n) {
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+function tokens(u) {
+  return u && u.totalTokens ? `${u.totalTokens.toLocaleString()} tokens (${u.inputTokens.toLocaleString()} in · ${u.outputTokens.toLocaleString()} out · ${u.cachedTokenReads.toLocaleString()} cached)` : "";
+}
+
+async function renderTranscript(handle, box) {
+  let d;
+  try {
+    d = await api("/v1/agents/" + encodeURIComponent(handle));
+  } catch (e) {
+    box.replaceChildren(el("span.small.k", e.message));
+    return;
+  }
+  if (!d.messages) {
+    box.replaceChildren(el("span.small.k", d.messagesError || "no transcript"));
+    return;
+  }
+  box.replaceChildren(
+    el("div.small.k", `${d.messages.length} messages`, d.tokenUsage ? " · " + tokens(d.tokenUsage) : "",
+      d.storedAt ? ` · as kept ${ago(d.storedAt)} (its session has ended)` : ""),
+    ...d.messages.map((m) => el("div.msg.r-" + m.role.toLowerCase(),
+      el("span.role", m.role.toLowerCase()),
+      el("div.body",
+        (m.blocks || []).map((b) => {
+          switch (b.kind) {
+            case "TEXT": return el("div.text", clipText(b.text || "", 1200));
+            case "THINKING": return el("div.small.k", "thinking: " + clipText(b.text || "", 300));
+            case "TOOL_CALL": return el("div.mono.call", "→ " + b.toolName + "(" + clipText(typeof b.arguments === "string" ? b.arguments : JSON.stringify(b.arguments ?? ""), 200) + ")");
+            case "TOOL_RESULT": return el("div.mono.result" + (b.errored ? ".err" : ""), "← " + clipText(b.text || "", 400));
+            default: return el("div.small.k", b.kind.toLowerCase());
+          }
+        }),
+        m.tokenUsage && m.tokenUsage.totalTokens ? el("div.small.k", tokens(m.tokenUsage)) : null))),
+    d.lastReply ? el("div.small", el("span.k", "last reply: "), clipText(d.lastReply, 300)) : "");
+}
+
+function phaseStrip(phase) {
+  const order = PHASES.filter((p) => p !== "failed");
+  const at = order.indexOf(phase);
+  return order.map((p, i) => el("span" + (p === phase ? ".c" : at >= 0 && i < at ? ".d" : ""), p))
+    .concat(phase === "failed" ? [el("span.f", "failed")] : []);
+}
+
+async function showAgent(handle) {
+  selected = handle;
+  $("agent-detail").hidden = false;
+  $("agent-detail-title").textContent = "Agent " + handle;
+  $("send-to").value = handle;
+  try {
+    const d = await api("/v1/agents/" + encodeURIComponent(handle));
+    $("agent-detail-body").replaceChildren(
+      el("div.facts",
+        el("span", "role"), el("span", role(d.agent)),
+        el("span", "handle"), el("span", el("span.mono", d.agent.handle), " ", handleEl(d.agent.handle).lastChild),
+        el("span", "recorded"), el("span", stateTag(d.agent.state), " ", ago(d.agent.updatedAt)),
+        el("span", "live"), el("span", d.live.error ? el("span.k", d.live.error) : stateTag(d.live.state)),
+        el("span", "lives in"), el("span", cloudLink(cloudCfg, d.agent.traceId, d.agent.spanId, "view in Dagger Cloud", "the session it lives in") ||
+          el("span.mono.k", d.agent.traceId ? "trace " + d.agent.traceId : "an unknown trace")),
+        el("span", "messages"), el("span", d.messages ? d.messages.length + " messages" : el("span.k", d.messagesError))),
+      d.messages ? el("table.t", d.messages.map((m) => el("tr", el("td.k", m.role), el("td", m.text)))) : "");
+  } catch (e) {
+    $("agent-detail-body").textContent = e.message;
+  }
+}
+$("agent-detail-close").onclick = () => { selected = null; $("agent-detail").hidden = true; load(); };
+
+async function load() {
+  let d, notes, prompts, resolved, queues;
+  try {
+    [d, { notes }, { prompts }, { prompts: resolved }, { queues }] = await Promise.all([
+      api("/v1/workstreams/" + encodeURIComponent(id)),
+      api("/v1/notes?label=" + encodeURIComponent("ws:" + id)),
+      api("/v1/prompts?ws=" + encodeURIComponent(id)),
+      api("/v1/prompts?resolved=1&limit=20&ws=" + encodeURIComponent(id)),
+      api("/v1/prompt-queues")]);
+  } catch (e) {
+    $("title").textContent = e.message;
+    return;
+  }
+  const w = d.workstream;
+  $("title").textContent = w.title;
+  const prs = (d.state && d.state.prs) || [];
+  $("sub").replaceChildren(
+    [w.repo && w.repo + (w.base ? "@" + w.base : ""), (w.phase === "done" || w.phase === "failed" ? "ran " : "running ") + elapsed(w), "updated " + ago(w.updatedAt)].filter(Boolean).join(" · "),
+    ...prs.flatMap((p) => [" ", prChip(p)]));
+  $("phases").replaceChildren(...phaseStrip(w.phase));
+  const round = (d.state && d.state.round) || {};
+  $("rounds").textContent = `build round ${round.build ?? 0} · gate round ${round.gate ?? 0}`;
+  $("error").replaceChildren(w.error ? el("div.err-banner", w.error) : "");
+
+  // Provenance: every session's trace, the agents' and each log entry's,
+  // linked to Dagger Cloud (if fab knows the org).
+  const cloud = cloudCfg = d.cloud;
+  const sessions = d.sessions || [];
+  const own = sessions.filter((s) => !s.housekeeping && s.traceId);
+  const current = own.filter((s) => !s.endedAt).pop() || own[own.length - 1];
+  const top = $("cloud-link");
+  top.hidden = !(current && cloudURL(cloud, current.traceId));
+  if (!top.hidden) {
+    top.href = cloudURL(cloud, current.traceId);
+    top.textContent = current.endedAt ? "Last session in Dagger Cloud" : "View in Dagger Cloud";
+    top.title = "trace " + current.traceId + (current.endedAt ? " (ended " + ago(current.endedAt) + ")" : " (held now)");
+  }
+  // An input (a steer, an answer) happened in the step that took it.
+  const stepOf = {};
+  const answeredSeq = {};
+  for (const e of d.log) {
+    if (e.type === "step" && e.data) stepOf[e.data.event] = e;
+    if (e.type === "event" && e.data && e.data.body && e.data.body.kind === "answered") answeredSeq[e.data.body.question] = e.data.seq;
+  }
+  const whereOf = (e) => {
+    if (e.traceId) return e;
+    const x = e.data || {};
+    const step = e.type === "event" ? stepOf[x.seq] : e.type === "question.answered" ? stepOf[answeredSeq[x.key]] : null;
+    return step && step.traceId ? step : {};
+  };
+  const entryLink = (e) => {
+    const at = whereOf(e);
+    return cloudLink(cloud, at.traceId, at.spanId, "☁", at.traceId === d.fabTrace ? "fab serve's session" : e.type);
+  };
+
+  $("agents-count").textContent = d.agents.length;
+  $("agents").replaceChildren(d.agents.length
+    ? el("table.t",
+        el("tr", el("th", "role"), el("th", "handle"), el("th", "state"), el("th", ""), el("th", "where"), el("th", "")),
+        d.agents.flatMap((a) => {
+          const open = transcripts.has(a.handle);
+          const row = el("tr" + (a.handle === selected ? ".sel" : ""),
+            el("td", role(a), a.name ? el("div.small.k.mono", a.name) : null),
+            el("td", handleEl(a.handle)),
+            el("td", stateTag(a.state), a.error ? el("div.small.k", a.error) : null),
+            el("td.small.k", a.waiting ? "runner waits on it" : ago(a.updatedAt)),
+            el("td.where", cloudLink(cloud, a.traceId, a.spanId, "☁ Cloud", "the session it lives in") || el("span.small.k", { title: a.traceId || "" }, a.traceId ? "trace " + a.traceId.slice(0, 8) : "—")),
+            el("td", el("div.row",
+              el("button.btn", { onclick: () => toggleTranscript(a.handle), "aria-expanded": String(open), "data-transcript": a.handle }, open ? "transcript ▾" : "transcript ▸"),
+              el("button.btn", { onclick: () => showAgent(a.handle) }, "open"))));
+          if (!open) return [row];
+          const box = el("div.transcript", { "data-transcript-for": a.handle }, el("span.small.k", "loading…"));
+          renderTranscript(a.handle, box);
+          return [row, el("tr.tx", el("td", { colspan: "6" }, box))];
+        }))
+    : el("div.empty", "No agents yet."));
+  const sendTo = $("send-to");
+  const keep = sendTo.value;
+  sendTo.replaceChildren(...d.agents.map((a) => el("option", { value: a.handle }, role(a) + " · " + short(a.handle))));
+  if (keep) sendTo.value = keep;
+  $("send").querySelector("button").disabled = d.agents.length === 0;
+
+  // The log: one line per thing that happened, or every feed entry raw.
+  const roles = Object.fromEntries(d.agents.map((a) => [a.handle, role(a)]));
+  const rows = rawLog
+    ? d.log.map((e) => [e, el("td.ty", e.type), describe(e)])
+    : d.log.map((e) => [e, null, story(e, roles, Object.fromEntries(d.questions.map((q) => [q.key, q])))]).filter(([, , s]) => s !== null);
+  $("log-count").replaceChildren(
+    rawLog ? `${d.log.length} entries, newest first · ` : `${rows.length} things, newest first · `,
+    el("a", { href: "#", id: "raw-toggle", onclick: (ev) => { ev.preventDefault(); rawLog = !rawLog; load(); } }, rawLog ? "readable" : "raw"));
+  $("log").replaceChildren(rows.length
+    ? el("table.t.log", rows.map(([e, ty, desc]) => el("tr",
+        el("td.small.k", { title: e.at }, ago(e.at)),
+        ty,
+        el("td", desc),
+        el("td.where", entryLink(e)))))
+    : el("div.empty", "Nothing yet."));
+
+  const open = d.questions.filter((q) => q.answer == null && !q.closedAt);
+  const answered = d.questions.filter((q) => q.answer != null || q.closedAt);
+  const asking = notes.filter((n) => n.kind === "QUESTION" && (n.status === "OPEN" || n.status === "BLOCKED"));
+  const needs = [
+    ...prompts.map((p) => promptCardFor(p, { onAnswered: load, onAgent: openTranscript })),
+    ...open.map((q) => questionCard(q, { onAnswered: load })),
+    ...asking.map((n) => noteCard(n, { onAnswered: load }))];
+  $("needs-title").textContent = "Needs you · " + needs.length;
+  $("needs").replaceChildren(...(needs.length ? needs : [el("div.empty", "Nothing needs you.")]));
+  const rest = notes.filter((n) => !asking.includes(n));
+  $("notes-count").textContent = notes.length;
+  $("notes").replaceChildren(...(rest.length
+    ? rest.map((n) => el("div",
+        el("span.st.nodot." + (n.status === "DONE" ? "done" : n.kind === "TASK" ? "q" : n.by === "USER" ? "you" : "idle"),
+          n.kind.toLowerCase() + " · " + (n.status === "DONE" ? "done" : n.by === "USER" ? "by you" : "by agent")),
+        " ", el("span.mono.k", n.id.replace(id + "/", "")), " ", n.text))
+    : [el("span.k", "None yet.")]));
+  $("answered").replaceChildren(...(answered.length || resolved.length
+    ? [...answered.map((q) => questionCard(q)), ...resolved.map(promptLine)]
+    : [el("div.small.k", "None yet.")]));
+
+  // The final report only: the reporter's, when the pull requests open (and
+  // again after a later round), linked to the step that kept it. Older
+  // per-stage pages are left out.
+  const reportAt = {};
+  for (const e of [...d.log].reverse()) if (e.type === "report.added" && e.data) reportAt[e.data.name] = e;
+  const final = d.reports.filter((r) => r.name === "report.html").pop();
+  const rep = (d.state && d.state.report) || null;
+  $("reports-count").textContent = rep && rep.status === "writing" ? "being written" : "";
+  $("reports").replaceChildren(final
+    ? el("span", el("a", { href: final.url, target: "_blank" }, "the final report"), el("span.k", " · " + ago(final.at)),
+        ...(reportAt[final.name] && entryLink(reportAt[final.name]) ? [" ", entryLink(reportAt[final.name])] : []))
+    : el("span.k", rep && rep.status === "writing" ? "The reporter is writing it." : rep && rep.status === "failed" ? "The reporter wrote none; see the log." : "None yet: a reporter writes it when the pull requests open."));
+
+  // Gate rounds, newest first: the verdict and where the gate ran, its
+  // sub-agents (named r<N>/<name>), each where it lived, and for a round
+  // with a verdict its report, folded, with the builder's answers.
+  const verdicts = Object.fromEntries(((d.state && d.state.gates) || []).map((g) => [g.round, g]));
+  const answers = (d.state && d.state.answers) || [];
+  const rounds = [];
+  for (let n = (d.state && d.state.round && d.state.round.gate) || 0; n > 0; n--) rounds.push(n);
+  const transitionOf = (n) => d.log.find((e) => e.type === "transition" && e.data && e.data.from === "gate" && new RegExp(`gate round ${n}\\b`).test(e.data.reason || ""));
+  $("gates-count").textContent = rounds.length || "";
+  $("gates").replaceChildren(...(rounds.length
+    ? rounds.map((n) => {
+        const g = verdicts[n];
+        const t = transitionOf(n);
+        const agents = d.agents.filter((a) => a.role === "gate" && (a.name || "").startsWith(`r${n}/`));
+        const mine = answers.filter((a) => a.round === n);
+        return el("div",
+          el("div", el("b", "round " + n), " ",
+            g ? el("span.st.nodot." + (g.verdict === "PASS" ? "done" : "err"), g.verdict) : el("span.st.nodot.q", "no verdict"),
+            g ? el("span.k", " " + (g.report || "").split("\n")[0].replace(/^\S+\s·\s/, "") + " · " + (g.head || "").slice(0, 7)) : null,
+            t && t.traceId ? [" · ", cloudLink(cloud, t.traceId, t.spanId, "☁ where it ran", "gate round " + n)] : null,
+            t ? el("div.k", t.data.reason) : null),
+          agents.length ? el("div.agents", agents.map((a) => el("span", el("span.mono", a.name.slice(`r${n}/`.length)), " ",
+            cloudLink(cloud, a.traceId, a.spanId, "☁", a.name) || handleEl(a.handle)))) : null,
+          g ? el("details", el("summary.k", "report" + (mine.length ? ` · ${mine.length} answered` : "")),
+            mine.length ? el("div", ...mine.map((a) => el("div", el("span.mono", "#" + a.finding), " ", a.status.toLowerCase(),
+              a.commit ? el("span.mono", " " + a.commit) : null, a.note ? el("span.k", " — " + a.note) : null))) : null,
+            el("pre.json", { style: "white-space:pre-wrap" }, g.report || "")) : null);
+      })
+    : [el("span.k", "None yet.")]));
+
+  // Sessions, newest first: the workstream's own (a trace each: they are
+  // released and reopened) and housekeeping ones, in fab serve's trace.
+  $("sessions-count").textContent = sessions.length;
+  $("sessions").replaceChildren(
+    ...(cloud ? [] : [el("div.k", "No Dagger Cloud org, so no links: dagger login, or set [cloud] org in fab.toml.")]),
+    ...(sessions.length
+      ? [...sessions].reverse().map((s) => el("div",
+          s.housekeeping ? el("span.st.nodot.q", "housekeeping") : el("span.st.nodot." + (s.endedAt ? "q" : "work"), s.endedAt ? "ended" : "held"),
+          " ", ago(s.startedAt), s.endedAt ? " – " + ago(s.endedAt) : "", " ",
+          cloudLink(cloud, s.traceId, "", "☁ Cloud", s.housekeeping ? "fab serve's trace" : "the workstream's session") ||
+            el("span.mono.k", { title: s.traceId }, s.traceId ? s.traceId.slice(0, 12) + "…" : "trace unknown")))
+      : [el("span.k", "None yet.")]),
+    d.fabTrace ? el("div.k", "fab serve: ", cloudLink(cloud, d.fabTrace, "", "☁ Cloud", "fab serve's own session") || el("span.mono", d.fabTrace)) : "");
+  $("facts").replaceChildren(
+    el("span", "id"), el("span.mono", w.id),
+    el("span", "repo"), el("span.mono", w.repo || "—"),
+    el("span", "base"), el("span.mono", w.base || "—"),
+    el("span", "report"), el("span.mono", "/r/" + w.id + "/report.html"),
+    el("span", "session"), el("span", d.session === "held"
+      ? "held by the runner" : "released; the next event opens a fresh one"),
+    el("span", "prompts"), el("span", ...(() => {
+      const q = queues.find((q) => q.ws === id);
+      if (!q) return [el("span.k", d.session === "held" ? "—" : "none while released")];
+      return [el("span.st." + (q.state === "queued" ? "done" : q.state === "unavailable" ? "err" : "q"), q.state === "queued" ? "queued for you" : q.state),
+        q.detail ? el("div.small.k", q.detail) : null];
+    })()));
+  $("state").textContent = JSON.stringify(d.state, null, 2);
+  if (selected) showAgent(selected);
+}
+
+$("steer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = new FormData(e.target).get("text").trim();
+  $("steer-status").textContent = "sending…";
+  try {
+    await api(`/v1/workstreams/${encodeURIComponent(id)}/steer`, { body: { text } });
+    e.target.reset();
+    $("steer-status").textContent = "sent to the factory";
+  } catch (err) {
+    $("steer-status").textContent = err.message;
+  }
+});
+
+$("send").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  $("send-status").textContent = "sending…";
+  try {
+    const { ref } = await api(`/v1/agents/${encodeURIComponent(f.get("handle"))}/send`, { body: { text: f.get("text").trim() } });
+    e.target.querySelector("input").value = "";
+    $("send-status").textContent = "delivered as " + ref;
+  } catch (err) {
+    $("send-status").textContent = err.message;
+  }
+});
+
+$("tick").onclick = () => api(`/v1/workstreams/${encodeURIComponent(id)}/tick`, { body: {} }).catch((e) => alert(e.message));
+
+latestLoad = load;
+live($("live"), load, id);
+load();
+</script>
+</body>
+</html>

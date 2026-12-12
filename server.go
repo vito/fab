@@ -1,0 +1,807 @@
+package fab
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed web
+var webFS embed.FS
+
+// Handler serves fab's public /v1 API, its reports at /r/, and the web UI,
+// a static client of the same API. Without a runner, only the session index
+// and the UI are served.
+func Handler(st *Store, r *Runner) http.Handler {
+	s := &server{st: st, r: r}
+	if r != nil && r.Broker == nil {
+		r.Broker = &Broker{}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/sessions", s.sessions)
+
+	mux.HandleFunc("GET /v1/workstreams", s.needRunner(s.listWorkstreams))
+	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
+	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.needRunner(s.putAttachment))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
+	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
+	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
+	mux.HandleFunc("GET /v1/prompts", s.needRunner(s.listPrompts))
+	mux.HandleFunc("POST /v1/prompts/{ws}/{id}", s.needRunner(s.answerPrompt))
+	mux.HandleFunc("GET /v1/prompt-queues", s.needRunner(s.promptQueues))
+	mux.HandleFunc("POST /v1/prompts/{ws}/{id}/rule", s.needRunner(s.alwaysAllow))
+	mux.HandleFunc("GET /v1/prompt-rules", s.needRunner(s.promptRules))
+	mux.HandleFunc("GET /v1/prompt-grants", s.needRunner(s.promptGrants))
+	mux.HandleFunc("POST /v1/prompt-grants/forget", s.needRunner(s.forgetGrant))
+	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
+	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
+	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
+	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
+	mux.HandleFunc("GET /r/{ws}/{file}", s.needRunner(s.report))
+
+	// Notes ids are path-shaped ("agent-dir/parked"): escape their slashes
+	// (%2F) in these paths.
+	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
+	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
+	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
+	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
+	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
+
+	web, _ := fs.Sub(webFS, "web")
+	page := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			b, err := fs.ReadFile(web, name)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(b)
+		}
+	}
+	mux.HandleFunc("GET /{$}", page("home.html"))
+	mux.HandleFunc("GET /ws/{ws}", page("ws.html"))
+	mux.HandleFunc("GET /sessions", page("sessions.html"))
+	mux.HandleFunc("GET /memory", page("memory.html"))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
+	return sameOrigin(mux)
+}
+
+// AllowHosts refuses every request, reads included, whose Host is not one
+// of fab's own names: localhost, any IP literal, and hosts. It is the guard
+// against DNS rebinding, where a page on attacker.example re-resolves its
+// own name to 127.0.0.1 and then reads or writes fab's API as same-origin
+// (its Origin and Host are both attacker.example, so sameOrigin passes).
+// IP literals are safe to allow: rebinding needs a DNS name, and a page at
+// http://1.2.3.4 talks to 1.2.3.4. Name fab's other hostnames (a tailnet
+// name, say) with `fab serve --host`.
+func AllowHosts(h http.Handler, hosts []string) http.Handler {
+	allowed := map[string]bool{"localhost": true}
+	for _, name := range hosts {
+		allowed[strings.ToLower(strings.Trim(name, "[]"))] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if hh, _, err := net.SplitHostPort(host); err == nil {
+			host = hh
+		}
+		host = strings.ToLower(strings.Trim(host, "[]"))
+		if net.ParseIP(host) == nil && !allowed[host] {
+			httpError(w, http.StatusForbidden, fmt.Errorf("host %q is not one of fab's names (fab serve --host %s allows it)", host, host))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin refuses writes another web page could make: the API listens
+// unauthenticated on localhost (or the tailnet), so a page the owner visits
+// must not be able to steer builders or answer questions. Writes must be
+// JSON, which a cross-site page can't send without a CORS preflight fab
+// never grants, and come from fab's own origin if they name one.
+func sameOrigin(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				httpError(w, http.StatusUnsupportedMediaType, errors.New("writes must be Content-Type: application/json"))
+				return
+			}
+			if o := r.Header.Get("Origin"); o != "" {
+				u, err := url.Parse(o)
+				if err != nil || u.Host != r.Host {
+					httpError(w, http.StatusForbidden, fmt.Errorf("cross-origin write from %s refused", o))
+					return
+				}
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+type server struct {
+	st *Store
+	r  *Runner
+}
+
+func (s *server) needRunner(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.r == nil {
+			httpError(w, http.StatusServiceUnavailable, errors.New("the runner is not running"))
+			return
+		}
+		h(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func httpError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// storeError maps ledger errors to statuses.
+func storeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		httpError(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrAnswered):
+		httpError(w, http.StatusConflict, err)
+	default:
+		log.Printf("api: %v", err)
+		httpError(w, http.StatusInternalServerError, err)
+	}
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, dest any) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err == nil {
+		err = json.Unmarshal(body, dest)
+	}
+	if err != nil {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("body: %w", err))
+		return false
+	}
+	return true
+}
+
+func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := s.st.List(r.Context(), Query{
+		State: r.URL.Query().Get("state"),
+		Q:     r.URL.Query().Get("q"),
+	})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := struct {
+		Sessions []Session `json:"sessions"`
+		// Cloud is where links to traces go, if fab knows an org.
+		Cloud *CloudLinks `json:"cloud"`
+		// WSSessions are the workstreams' sessions, oldest first: which
+		// trace is which workstream's (housekeeping ones are fab's).
+		WSSessions []WSSession `json:"wsSessions"`
+		// FabTrace is fab serve's own trace.
+		FabTrace string `json:"fabTrace,omitempty"`
+	}{Sessions: sessions, WSSessions: []WSSession{}}
+	if s.r != nil {
+		out.Cloud, out.FabTrace = s.r.cloudLinks(), s.r.ControlTrace
+		if ws, err := s.st.WSSessions(r.Context(), ""); err == nil {
+			out.WSSessions = ws
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// WorkstreamSummary is a workstream as the board lists it, with the parts
+// of its factory state a card shows.
+type WorkstreamSummary struct {
+	Workstream
+	OpenQuestions int               `json:"openQuestions"`
+	Prompts       int               `json:"prompts"` // pending in its session's prompt queue
+	Agents        []AgentRow        `json:"agents"`
+	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
+	Round         json.RawMessage   `json:"round"` // state.round, verbatim
+}
+
+func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	wss, err := s.st.Workstreams(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	agents, err := s.st.Agents(ctx, "")
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	qs, err := s.st.Questions(ctx, "", true)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	states, err := s.st.States(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	prompts, err := s.st.Prompts(ctx, PromptQuery{Pending: true})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := make([]WorkstreamSummary, len(wss))
+	for i, ws := range wss {
+		var st struct {
+			PRs   []json.RawMessage `json:"prs"`
+			Round json.RawMessage   `json:"round"`
+		}
+		json.Unmarshal(states[ws.ID], &st)
+		if st.PRs == nil {
+			st.PRs = []json.RawMessage{}
+		}
+		if st.Round == nil {
+			st.Round = json.RawMessage("{}")
+		}
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round}
+		for _, a := range agents {
+			if a.WS == ws.ID {
+				out[i].Agents = append(out[i].Agents, a)
+			}
+		}
+		for _, q := range qs {
+			if q.WS == ws.ID {
+				out[i].OpenQuestions++
+			}
+		}
+		for _, p := range prompts {
+			if p.WS == ws.ID {
+				out[i].Prompts++
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workstreams": out})
+}
+
+func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Title, Brief, Repo, Base string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		httpError(w, http.StatusBadRequest, errors.New("title is required"))
+		return
+	}
+	if in.Base == "" {
+		in.Base = "main"
+	}
+	ws, err := s.r.Create(r.Context(), Workstream{Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"workstream": ws})
+}
+
+func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("ws")
+	ws, state, err := s.st.Workstream(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	agents, err := s.st.Agents(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	qs, err := s.st.Questions(ctx, id, false)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	reports, err := s.st.Reports(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	feed, err := s.st.RecentFeed(ctx, id, 200)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	session := "released"
+	if s.r.SessionHeld(ctx, id) {
+		session = "held"
+	}
+	sessions, err := s.st.WSSessions(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workstream": ws,
+		"session":    session,
+		"state":      state,
+		"agents":     agents,
+		"questions":  qs,
+		"reports":    reports,
+		"log":        feed,
+		// Provenance: where links to traces go (null without a Cloud
+		// org), the workstream's sessions and their traces, and fab's own
+		// trace (what fab did from its own session, a message you sent).
+		"cloud":    s.r.cloudLinks(),
+		"sessions": sessions,
+		"fabTrace": s.r.ControlTrace,
+	})
+}
+
+func (s *server) steer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Text string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("text is required"))
+		return
+	}
+	ev, err := s.r.Steer(r.Context(), r.PathValue("ws"), in.Text)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+func (s *server) tick(w http.ResponseWriter, r *http.Request) {
+	ev, err := s.r.Tick(r.Context(), r.PathValue("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+// provenance is the workstream's provenance, as its next step gets it.
+func (s *server) provenance(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("ws")
+	if _, _, err := s.st.Workstream(r.Context(), id); err != nil {
+		storeError(w, err)
+		return
+	}
+	p, err := s.r.Provenance(r.Context(), id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// preflight asks the factory what a step on the workstream's state would
+// use (branch, heads, tools), with no effects.
+func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
+	pf, ok := s.r.Factory.(Preflighter)
+	if !ok {
+		httpError(w, http.StatusNotImplemented, errors.New("this factory has no preflight"))
+		return
+	}
+	id := r.PathValue("ws")
+	_, state, err := s.st.Workstream(r.Context(), id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	s.r.sessionUsed(id)
+	ctx := r.Context()
+	if !s.r.SessionHeld(ctx, id) {
+		// A diagnostic: if it must open the session, a housekeeping one.
+		ctx = WithHousekeeping(ctx)
+	}
+	raw, err := pf.Preflight(ctx, id, State(state))
+	// Preflight opens the workstream's session if it was released; have the
+	// workstream's worker release it again if it needs none. Not here: a
+	// step may be using the session right now.
+	s.r.Kick(id)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"preflight": raw})
+}
+
+func (s *server) listQuestions(w http.ResponseWriter, r *http.Request) {
+	open := r.URL.Query().Get("open")
+	qs, err := s.st.Questions(r.Context(), r.URL.Query().Get("ws"), open == "1" || open == "true")
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"questions": qs})
+}
+
+func (s *server) answer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Answer string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Answer) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
+		return
+	}
+	q, err := s.r.Answer(r.Context(), r.PathValue("id"), in.Answer)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"question": q})
+}
+
+// listPrompts lists the prompts the engine queued in workstream sessions:
+// pending ones, oldest first, or with ?resolved=1, the latest resolved ones
+// (?limit=, default 50). ?ws= narrows to one workstream.
+func (s *server) listPrompts(w http.ResponseWriter, r *http.Request) {
+	q := PromptQuery{WS: r.URL.Query().Get("ws"), Pending: true}
+	if v := r.URL.Query().Get("resolved"); v == "1" || v == "true" {
+		q = PromptQuery{WS: q.WS, Resolved: true, Limit: 50}
+		if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 {
+			q.Limit = n
+		}
+	}
+	ps, err := s.st.Prompts(r.Context(), q)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prompts": ps})
+}
+
+// answerPrompt answers a queued prompt in its workstream's session, with
+// the engine's answer shape: exactly one of {"boolean"}, {"string"},
+// {"secret"}, {"choice": {id, other, notes}} or {"approval": "deny" |
+// "once" | "session" | "forever"}. 404: no such prompt; 409: no longer
+// pending (answered, canceled, or gone with its session); 400: not an
+// answer to it (it stays pending); 502: the session didn't take it.
+func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
+	var a PromptAnswer
+	if !readBody(w, r, &a) {
+		return
+	}
+	p, err := s.r.AnswerPrompt(r.Context(), r.PathValue("ws"), r.PathValue("id"), a)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"prompt": p})
+	case errors.Is(err, ErrNotFound):
+		httpError(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrPromptResolved):
+		httpError(w, http.StatusConflict, err)
+	case errors.Is(err, ErrBadAnswer):
+		httpError(w, http.StatusBadRequest, err)
+	default:
+		log.Printf("api: answer prompt %s/%s: %v", r.PathValue("ws"), r.PathValue("id"), err)
+		httpError(w, http.StatusBadGateway, err)
+	}
+}
+
+// alwaysAllow is an approval card's "Always allow this": {"scope":
+// "source" | "function" | "moduleRef" | "name" (see RuleScopes; default:
+// DefaultRuleScope)} previews the rule it would append to fab.toml; with
+// "save": true, it appends it and answers the prompt "session".
+func (s *server) alwaysAllow(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Scope string `json:"scope"`
+		Save  bool   `json:"save"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	out, err := s.r.AlwaysAllow(r.Context(), r.PathValue("ws"), r.PathValue("id"), in.Scope, in.Save)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, out)
+	case out.Saved:
+		// The rule is in fab.toml, but the prompt wasn't answered: say so,
+		// without offering to save it again.
+		writeJSON(w, http.StatusOK, map[string]any{"rule": out.Rule, "toml": out.TOML, "path": out.Path, "scope": out.Scope,
+			"saved": true, "prompt": out.Prompt, "error": err.Error()})
+	case errors.Is(err, ErrNotFound):
+		httpError(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrPromptResolved):
+		httpError(w, http.StatusConflict, err)
+	case errors.Is(err, ErrBadAnswer):
+		httpError(w, http.StatusBadRequest, err)
+	default:
+		log.Printf("api: always allow %s/%s: %v", r.PathValue("ws"), r.PathValue("id"), err)
+		httpError(w, http.StatusInternalServerError, err)
+	}
+}
+
+// promptRules lists fab.toml's rules, or why there are none.
+func (s *server) promptRules(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"path": "", "rules": []PromptRule{}}
+	if s.r.Rules != nil {
+		out["path"] = s.r.Rules.Path
+		rules, err := s.r.Rules.Rules()
+		if rules != nil {
+			out["rules"] = rules
+		}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// promptGrants lists the forever grants fab remembers ("Allow forever").
+func (s *server) promptGrants(w http.ResponseWriter, r *http.Request) {
+	gs, err := s.st.Grants(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": gs})
+}
+
+// forgetGrant forgets a forever grant, {"persistentKey": "..."}: what it
+// allowed is asked again.
+func (s *server) forgetGrant(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key string `json:"persistentKey"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	if err := s.st.ForgetGrant(r.Context(), in.Key); err != nil {
+		storeError(w, err)
+		return
+	}
+	log.Printf("forgot forever grant %s", in.Key)
+	writeJSON(w, http.StatusOK, map[string]any{"forgotten": in.Key})
+}
+
+// promptQueues says how each held session's prompt queue is followed.
+func (s *server) promptQueues(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"queues": s.r.PromptQueues()})
+}
+
+// putNote records a note: the notes module's note() posts here.
+func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
+	var in NoteInput
+	if !readBody(w, r, &in) {
+		return
+	}
+	n, err := s.r.PutNote(r.Context(), in)
+	var bad ErrInvalidNote
+	if errors.As(err, &bad) {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	} else if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"note": n, "receipt": n.Receipt()})
+}
+
+// listNotes lists the latest revision of each note: ?label=, ?kind=,
+// ?status=, and ?open=1 for open questions.
+func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	open := q.Get("open")
+	notes, err := s.st.Notes(r.Context(), NoteQuery{
+		Label: q.Get("label"), Kind: q.Get("kind"), Status: q.Get("status"),
+		Open: open == "1" || open == "true",
+	})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+}
+
+func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
+	n, hist, err := s.st.Note(r.Context(), r.PathValue("id"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": n, "history": hist})
+}
+
+// answerNote answers a QUESTION note: a DECISION by USER, sent on to the
+// agents holding on it.
+func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Answer string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Answer) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
+		return
+	}
+	d, relay, err := s.r.AnswerNote(r.Context(), r.PathValue("id"), in.Answer)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "sentTo": relay.SentTo})
+}
+
+// brief is the fold agents read: text, ~1-2k tokens.
+func (s *server) brief(w http.ResponseWriter, r *http.Request) {
+	b, err := s.st.Brief(r.Context(), r.URL.Query().Get("label"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, b)
+}
+
+func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
+	agents, err := s.st.Agents(r.Context(), r.URL.Query().Get("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+}
+
+func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	h := r.PathValue("handle")
+	a, err := s.st.Agent(ctx, h)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := map[string]any{"agent": a}
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if state, err := s.r.Agents.State(lctx, h); err != nil {
+		out["live"] = map[string]string{"error": err.Error()}
+	} else {
+		out["live"] = map[string]string{"state": state}
+	}
+	conv, err := s.r.Agents.Conversation(lctx, h)
+	if err != nil {
+		// Its session may be gone: serve the copy kept when it settled or
+		// before its session was released.
+		stored, at, serr := s.st.StoredConversation(ctx, h)
+		if serr == nil && stored != nil {
+			out["messages"] = stored.Messages
+			out["lastReply"] = stored.LastReply
+			out["tokenUsage"] = stored.TokenUsage
+			out["storedAt"] = at
+		} else {
+			out["messages"] = nil
+			out["messagesError"] = err.Error()
+		}
+	} else {
+		out["messages"] = conv.Messages
+		out["lastReply"] = conv.LastReply
+		out["tokenUsage"] = conv.TokenUsage
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) send(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Text string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("text is required"))
+		return
+	}
+	ref, err := s.r.Send(r.Context(), r.PathValue("handle"), in.Text)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			storeError(w, err)
+			return
+		}
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ref": ref})
+}
+
+// events streams the feed as server-sent events. The cursor is a feed seq:
+// ?since=N (or Last-Event-ID) resumes after N; ?since=0 replays everything;
+// without one, only new entries are sent. ?ws= narrows to one workstream.
+func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		httpError(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
+		return
+	}
+	since := r.URL.Query().Get("since")
+	if id := r.Header.Get("Last-Event-ID"); id != "" {
+		since = id
+	}
+	var cursor int64
+	if since == "" {
+		n, err := s.st.LastFeedSeq(ctx)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		cursor = n
+	} else {
+		n, err := strconv.ParseInt(since, 10, 64)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, fmt.Errorf("since: %w", err))
+			return
+		}
+		cursor = n
+	}
+	ws := r.URL.Query().Get("ws")
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "retry: 2000\n: cursor %d\n\n", cursor)
+	fl.Flush()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		changed := s.r.Broker.Changed()
+		entries, err := s.st.Feed(ctx, ws, cursor, 200)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			data, _ := json.Marshal(e)
+			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Type, data)
+			cursor = e.Seq
+		}
+		if len(entries) > 0 {
+			fl.Flush()
+		}
+		if len(entries) == 200 {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		}
+	}
+}
+
+func (s *server) report(w http.ResponseWriter, r *http.Request) {
+	ws, file := r.PathValue("ws"), r.PathValue("file")
+	if !validReportName(file) || !validReportName(ws) {
+		http.NotFound(w, r)
+		return
+	}
+	// Reports are agent-written HTML on fab's own origin, beside an
+	// unauthenticated API: no scripts, no requests, no forms; inline
+	// styles and data: images only.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
+	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, ws, file))
+}

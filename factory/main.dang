@@ -1,0 +1,1107 @@
+# factory: the rules of fab, a Dagger-native software factory.
+#
+# The boundary (design v4.1 §1): the runner holds every workstream's state
+# and never decides what happens next; this module decides and stores
+# nothing. The runner opens one engine session per workstream and calls
+# `step(state, event)` there, JSON in and JSON out; the agents a step spawns
+# live in that session, so a later step reaches them by handle
+# (Query.agent) and reads their replies, and their tool calls, itself.
+#
+# Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
+# done, with "failed" beside it. `machine` publishes the phases and every
+# transition a step may emit; the runner refuses a step whose transitions
+# are not all listed. The exact shapes are the types in types.dang and the
+# docs on `step`.
+#
+# Delivery: the builder decides the shape (one pull request, or a stack of
+# them on fab/<ws>/1-<slug>, fab/<ws>/2-<slug>, ...) and writes each pull
+# request's title and body. It hands fab that plan, and its answers to the
+# gate's findings, with two narrow tools (delivery/: planPullRequests,
+# answerFinding); fab reads their arguments back from the builder's
+# messages, never from its prose. fab opens the pull requests itself, with
+# its own token, bottom-up, links a stack, and appends a deterministic
+# footer: trace links, every gate round's findings with how each was
+# addressed, and "Built by fab". A reporter agent then writes the final
+# report (report.html, kept by the runner) for the owner.
+#
+# Structure: `step` first observes (effects: spawn a builder, read the
+# builder, its plan and the branches, run the reviewer gate, open or read
+# the pull requests, spawn or read the reporter), then decides with pure
+# functions (rules.dang), then delivers the messages the decision sends
+# (kick-backs, steers, retries). `step(observed:)` skips every effect and
+# decides from canned observations, which is how fab-dev checks the rules
+# without a model or GitHub; `deliverPlan` shows what delivery would write.
+
+"""
+fab's rules. Stores nothing: the runner holds each workstream's state and
+calls `step` in the workstream's own engine session, where the agents a step
+spawns live. Contract v0: the trivial lane (intake, build, gate, deliver,
+done, and failed).
+"""
+type Factory {
+  let token: Secret = null
+
+  new(
+    """
+    A GitHub token, for opening pull requests (gh) and reading branches
+    (git ls-remote), and for builders' GitHub tools (contributor's gh,
+    comment, ...). Personal, so wire it in user-level configuration:
+
+        dagger settings --global factory githubToken 'cmd://gh auth token'
+
+    Builders push with their own committer tools, not this token.
+    """
+    githubToken: Secret = null,
+    """
+    The vito/fab workspace, injected from the caller's context (a session
+    opened in a vito/fab checkout). Its reviewer/ and jev/ are fab's copy of
+    the reviewer, whose roles the gate's sub-agents are composed from.
+    Optional on purpose: the engine injects an optional Workspace into plain
+    GraphQL calls (`factory { step(...) }`), while a required one must be
+    passed. A module calling the factory passes its own explicitly.
+    """
+    ws: Workspace = null,
+    """
+    fab's API, tunneled in by the runner (Host.service for its port).
+    Builders get the notes tools (note, brief) pointed at it, labeled with
+    the workstream and branch; without it they get none.
+    """
+    fab: Service = null,
+  ) {
+    self.fabSvc = fab
+    self.token = githubToken
+    # A Workspace cannot be stored on an object; its directories can.
+    let w = ws
+    if (w != null) {
+      self.reviewerDir = w.directory("reviewer")
+      self.jevDir = w.directory("jev")
+    }
+    self
+  }
+
+  let reviewerDir: Directory = null
+  let jevDir: Directory = null
+  let fabSvc: Service = null
+
+  # Builders' GitHub tools (contributor's read-only role), with this
+  # factory's GitHub token. Composed directly rather than found in the tools
+  # workspace like the editor's and committer's: that workspace is
+  # synthetic, with no origin remote, so no user-level settings
+  # ([workspaces."<remote>"] in the Dagger config) ever reach its modules'
+  # constructors, and its contributor would have no token. One setting,
+  # factory's githubToken, serves both.
+  let builderGithub: Contributor! {
+    contributor(githubToken: token)
+  }
+
+  # fab's agent modules; see toolsWorkspace.
+  let toolsWs: Workspace! {
+    let r = reviewerDir
+    let j = jevDir
+    if (r == null or j == null) {
+      raise "the factory got no workspace to read reviewer/ and jev/ from: call it in a session opened in a vito/fab checkout, or pass factory(ws:)"
+    }
+    toolsWorkspace(r, j)
+  }
+
+  """
+  The state machine, as JSON:
+
+      {"phases": ["intake", "build", "gate", "deliver", "done", "failed"],
+       "transitions": [{"from": "intake", "to": "build"}, ...]}
+
+  Every transition `step` can emit is listed. The runner refuses a step
+  whose transitions are not all listed.
+  """
+  machine: String! {
+    JSON.encode(Machine(phases: phases, transitions: edges))
+  }
+
+  """
+  Decide what happens next in a workstream, and do it. JSON in, JSON out.
+
+  state (FactoryState), passed back verbatim from the previous step:
+
+      {"schema": 1,
+       "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake"},
+       "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
+       "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],
+       "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
+       "answers": [{"round", "finding", "status", "commit", "note"}],
+       "questions": [Question...],             # open ones
+       "round": {"build": 0, "gate": 0, "kickbacks": 0},
+       "asked": 0,                             # numbers questions Q-<n>
+       "lastBuild": {"round", "reply", "head"}?,
+       "lastGate": {"round", "head", "verdict", "report"}?,
+       "gates": [{"round", "head", "verdict", "report"}],   # every round with a verdict
+       "synced": 0, "stack": "" | "linked" | "unsupported",
+       "report": {"handle", "round", "status"}?,
+       "failure": {"phase", "error", "pending"}?}
+
+  A new workstream needs only {"workstream": {"id", "title", "brief",
+  "repo", "base"}}; the rest defaults. Store the returned state whole:
+  fields this module does not know are dropped.
+
+  event (FactoryEvent):
+
+      {"kind": "created"}
+      {"kind": "agent-settled", "handle": "<agent handle>"}
+      {"kind": "answered", "question": "Q-1", "answer": "Retry"}
+      {"kind": "steer", "text": "..."}
+      {"kind": "tick"}
+
+  provenance (optional; an old runner passes none, and anything missing or
+  unreadable means no trace links): where the work ran, for the pull
+  requests' footer.
+
+      {"cloud": {"org", "url"} | null, "fabUrl": null,
+       "traces": [{"traceId", "title", "startedAt", "url"}],
+       "agents": [{"handle", "name", "role", "traceId", "spanId"?, "url"}]}
+
+  result (FactoryStep):
+
+      {"state": {...},
+       "transitions": [{"from", "to", "reason"}],   # chain from old to new phase
+       "waits": [{"agent": "<handle>"}],            # the whole set to wait on now
+       "questions": [{"id", "kind", "text", "options", "recommended", "design"}],
+       "reports": [{"name": "report.html", "html"}],
+       "agents": [{"handle", "name", "role", "unit"}], # ran, not waited on
+       "notes": ["..."],                            # history lines
+       "sends": [{"agent", "message", "resume"}],   # messages delivered (would be, with observed)
+       "again": false}                              # true: persist, then step {"kind": "tick"} at once
+
+  Behaviour:
+  - created (intake): spawns a builder agent in a copy of the repository at
+    base, with editor, committer and read-only GitHub tools, and fab's
+    Delivery tools. It works on fab/<ws>/1-<slug>, or on a stack of
+    branches fab/<ws>/<n>-<slug> when the brief asks for one, pushes them,
+    and hands fab its plan (planPullRequests: branches bottom-up, a title
+    and body each); -> build, waits on it.
+  - agent-settled (the builder, in build): reads its reply, its plan and
+    answers (from its tool calls) and every planned branch's head; -> gate
+    with again. Failed, a branch not pushed, a layer with no commits of its
+    own, or an unusable plan -> failed. No plan: one pull request on the
+    work branch, titled after the workstream, its body the builder's
+    report.
+  - tick in gate: runs the reviewer gate (2 finders) on the top of the
+    stack against base, its briefing naming each layer's own range; a later
+    round passes the previous report and head, so it reviews only what
+    changed. The round's finders and editor are returned in `agents`
+    (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
+    -> build, with the report sent to the builder, for at most 2
+    kick-backs; then a "gate-cap" question. No verdict -> a
+    "gate-incomplete" question.
+  - tick in deliver: for each layer, bottom-up, opens a draft pull request
+    with gh (based on the layer below's branch; or finds the open one),
+    rewrites an open one's title and body after a later gate round (and its
+    base when it differs: a stacked one keeps its base, noted), or reads
+    its state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft,
+    head). Each body is the builder's, then fab's footer: Dagger
+    Cloud trace links (builders, each gate round's agents), every gate
+    round's findings folded with how each was addressed, "Built by fab".
+    Never the brief, never a link to fab. A stack is linked with `gh stack
+    link`; where stacks are not enabled (exit 9) each body above the bottom
+    starts "Depends on #N". Then a reporter agent writes the final report
+    (a delivered round without one), waited on in deliver and done; its
+    report comes back as report.html. Merging is the owner's: every
+    layer's pull request merged at its head -> done. A layer whose branch
+    moved past its merged head (a steer's round after the merge) gets a new
+    pull request. One closed without merging -> a "pr-closed" question. A
+    poll gh cannot read is noted and retried; 5 in a row fail the delivery.
+  - tick in intake: retries the builder's spawn (a `created` step that
+    errored left the workstream in intake with none).
+  - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
+    builder that is gone or stopped spawns a new one on the top of the
+    stack, with the gate's report in its task.
+  - tick in build: re-reads the builder (respawning it on the branch if its
+    session is gone). Ticks do nothing while a question is open.
+  - steer: added to the brief (the gate reads it) and sent to the builder,
+    if there is one; any phase but build moves back to build (a new build
+    round), and reopening deliver or done resets the kick-back count. If
+    the builder is gone (its session released) or stopped, a new one
+    starts on the top of the stack with the brief, the steer, its earlier
+    plan and the last gate report, so the runner may release the sessions
+    of done and failed workstreams.
+  - answered: "failed" Retry returns to the failed phase (resuming the
+    builder, or respawning it if it is gone or stopped); Abandon stays
+    failed. "gate-cap": kick back (free text: kick back with it as
+    guidance), deliver anyway, or stop. "gate-incomplete": rerun or deliver
+    anyway. "pr-closed": Reopen (also any free text) reopens the closed
+    ones with gh; "Open a new PR" opens new ones for their branches;
+    Abandon -> failed, without a question.
+  - Errors in any effect -> failed, with a "failed" question. A message
+    that could not reach the builder fails the step too, and is kept in
+    failure.pending for the retry to deliver. A reporter that fails, or
+    cannot be spawned, is noted; the delivery goes on without a report.
+  - An event that changes nothing still returns the waits in force.
+
+  observed: canned observations (FactoryObserved JSON) for tests: no effect
+  runs (no spawn, gate, gh or send) and the step decides from these.
+  """
+  step(state: String!, event: String!, observed: String = null, provenance: String = null): String! @cache(policy: FunctionCachePolicy.Never) {
+    let s: State! = JSON.decode(state)
+    if (s.schema != 1) {
+      raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
+    }
+    let e: Event! = JSON.decode(event)
+    let canned = observed
+    if (canned != null) {
+      let fake: Observed! = JSON.decode(canned)
+      return JSON.encode(decide(s, e, fake))
+    }
+    let prov = provenanceOf(provenance)
+    let o = observe(s, e, prov) rescue { err: Error => Observed(error: plain(err.message)) }
+    let d = decide(s, e, o)
+    let delivered: [Send!]! = []
+    let undelivered: [Send!]! = []
+    let failures: [String!]! = []
+    d.sends.each { m =>
+      let outcome = deliverSend(m) rescue { err: Error => "FAILED: " + plain(err.message) }
+      if (outcome.hasPrefix("FAILED: ")) {
+        failures += [`${m.agent}: ${outcome.trimPrefix("FAILED: ")}`]
+        undelivered += [m]
+      } else {
+        delivered += [m]
+      }
+    }
+    d.sends = delivered
+    if (!failures.isEmpty) {
+      d = sendFailed(d, failures, undelivered)
+    }
+    JSON.encode(d)
+  }
+
+  """
+  Resolve what a step on this state would use, without spawning, gating or
+  opening anything: the work branch (the top of the stack), both heads (""
+  when absent, "error: ..." when git could not read them), and the
+  expertise found for the builder and the gate, the round cap the next gate
+  round would be given, and who builders' GitHub tools act as (`gh api user` through them: "@<login>", or why not). JSON:
+
+      {"repo", "branch", "baseHead", "branchHead", "tools": [<uri>...],
+       "gateMaxRounds": 3, "builderGithub": "@vito"}
+
+  For the runner's diagnostics and fab-dev's live check.
+  """
+  preflight(state: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+    let s: State! = JSON.decode(state)
+    let tw = toolsWs.id
+    # Builders' GitHub tools are builderGithub's, reported as builderGithub.
+    let uris = ["dag://editor/agent", "dag://committer/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
+    let found = uris.filter { u => !expertiseIn(tw, u).isEmpty }
+    # A head git could not read says why (a bad token, say).
+    let baseAt = baseHead(s) rescue { err: Error => "error: " + plain(err.message) }
+    let branchAt = branchHead(s) rescue { err: Error => "error: " + plain(err.message) }
+    JSON.encode({{
+      repo: repoSlug(s.workstream.repo),
+      branch: branchOf(s),
+      baseHead: baseAt,
+      branchHead: branchAt,
+      tools: found,
+      gateMaxRounds: gateMaxRounds(s),
+      builderGithub: builderGithubLogin(s),
+    }})
+  }
+
+  # Who builders' GitHub tools act as, asked through them as a builder's gh
+  # call would be: "@<login>", or why they can't.
+  let builderGithubLogin(s: State!): String! {
+    if (token == null) {
+      return "none: the factory has no githubToken (dagger settings --global factory githubToken 'cmd://gh auth token')"
+    }
+    let repo = git(repoUrl(repoSlug(s.workstream.repo)))
+    let login = builderGithub.gh(source: repo.head.asWorkspace, args: ["api", "user", "--jq", ".login"]) rescue {
+      err: Error => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
+    }
+    "@" + login.trimSpace
+  }
+
+  """
+  What a tick in deliver would do with gh, decided from the state alone (no
+  effects): for each layer of the stack, bottom first, the action ("open",
+  "edit", "view" or "merged"; "reopen" with `reopen`), the pull request's
+  number, base, and the title and body gh would write (with `provenance`'s
+  trace links in the footer). JSON: [LayerAction...]. For the runner's
+  diagnostics and fab-dev's checks.
+  """
+  deliverPlan(state: String!, provenance: String = null, reopen: Boolean! = false): String! {
+    let s: State! = JSON.decode(state)
+    JSON.encode(deliverActions(s, provenanceOf(provenance), reopen))
+  }
+
+  """
+  What fab reads back from an agent's successful tool calls, by its
+  handle: its latest pull request plan (planPullRequests; null when none),
+  its answers to gate findings (answerFinding), and its latest report
+  (submitReport; "" when none). JSON:
+
+      {"plan": {"branches", "titles", "bodies"} | null, "answers": [Answer...], "report": "..."}
+
+  For the runner's diagnostics and fab-dev's checks.
+  """
+  handoff(handle: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+    let read = readToolCalls(handle)
+    if (read.error != "") {
+      raise `cannot read ${handle}'s tool calls: ${read.error}`
+    }
+    JSON.encode({{plan: plannedIn(read.calls), answers: answersIn(read.calls), report: reportIn(read.calls)}})
+  }
+
+  """
+  Run one of deliverPlan's actions (a LayerAction, JSON) as delivery would,
+  with gh replaced by `gh`: the pull request read back (Pull JSON), or
+  "ERROR: " and the error delivery would raise. Plumbing, for fab-dev's
+  checks of pullScript against a fake gh.
+  """
+  pullWith(state: String!, action: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.Never) {
+    let s: State! = JSON.decode(state)
+    let a: LayerAction! = JSON.decode(action)
+    let pr = pullAction(s, a, gh) rescue { err: Error => return "ERROR: " + plain(err.message) }
+    JSON.encode(pr)
+  }
+
+  # ---------------------------------------------------------------- observe
+
+  let observe(s: State!, e: Event!, prov: Provenance!): Observed! {
+    let w = workFor(s, e)
+    if (w == "builder") {
+      # A retry may replace a stopped builder; anything else leaves a
+      # stopped builder stopped (someone stopped it).
+      return observeBuilder(s, retryGuidance(s, e), e.kind == "answered")
+    }
+    if (w == "gate") {
+      let head = branchHead(s)
+      if (head == "") {
+        raise `${branchOf(s)} does not exist in ${repoSlug(s.workstream.repo)}`
+      }
+      # One selection: each read of gateRun would run the gate again.
+      let run = runGate(s, head).{{ report, agents.{{ handle, name }} }}
+      let report = run.report
+      let o = Observed(head: head, gate: report, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
+      if (verdictOf(report) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+        # A kick-back follows: it needs a live builder to take it.
+        let after = s
+        after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report)
+        return liveBuilderFor(after, o, kickBackGuidance(""))
+      }
+      return o
+    }
+    if (w == "kickback") {
+      return liveBuilderFor(s, Observed(), kickBackGuidance(guidanceOf(s, e)))
+    }
+    if (w == "deliver") {
+      return observeDeliver(s, prov, false)
+    }
+    if (w == "reopen") {
+      return observeDeliver(s, prov, true)
+    }
+    if (w == "reporter") {
+      return observeReporter(s)
+    }
+    if (w == "liveness") {
+      return observeLiveness(s, e)
+    }
+    Observed()
+  }
+
+  # Before a steer: is the builder still live? The runner may have released
+  # the session of a done or failed workstream, taking its builder with it;
+  # then a fresh builder starts on the branch head with the steer.
+  let observeLiveness(s: State!, e: Event!): Observed! {
+    let b = builderOf(s)
+    if (b == null) {
+      return Observed()
+    }
+    let h = b.handle
+    let guidance = steerGuidance(e.text ?? "")
+    let st = toString(Dagger.agent(handle: h).state) rescue {
+      err: Error => return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`],
+      )
+    }
+    if (st == "STOPPED") {
+      return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`],
+      )
+    }
+    Observed(builderState: st)
+  }
+
+  # Before a kick-back: if the builder is gone (its session ended: released,
+  # or fab restarted) or stopped, spawn a new one on the branch head with
+  # `guidance`, and record it in o.spawned.
+  let liveBuilderFor(s: State!, o: Observed!, guidance: String!): Observed! {
+    let r = o
+    let b = builderOf(s)
+    if (b == null) {
+      r.spawned = spawnBuilder(s, guidance)
+      r.notes = r.notes + [`no builder to kick back to: spawned one on ${branchOf(s)}`]
+      return r
+    }
+    let h = b.handle
+    let st = toString(Dagger.agent(handle: h).state) rescue {
+      err: Error => "gone (" + plain(err.message) + ")"
+    }
+    if (st.hasPrefix("gone") or st == "STOPPED") {
+      r.spawned = spawnBuilder(s, guidance)
+      r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a new one on ${branchOf(s)} for the kick-back`]
+    }
+    r
+  }
+
+  # The builder: spawn one when there is none or its session is gone (or
+  # it was stopped, when `replaceStopped`), else read its state, and once it
+  # has settled, its reply, its plan and answers, and the branches.
+  let observeBuilder(s: State!, guidance: String!, replaceStopped: Boolean!): Observed! {
+    let b = builderOf(s)
+    if (b == null) {
+      return Observed(spawned: spawnBuilder(s, guidance))
+    }
+    let h = b.handle
+    let a = Dagger.agent(handle: h)
+    let st = toString(a.state) rescue {
+      err: Error => return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
+      )
+    }
+    if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
+      return Observed(builderState: st)
+    }
+    if (st == "STOPPED" and replaceStopped) {
+      return Observed(
+        spawned: spawnBuilder(s, guidance),
+        notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
+      )
+    }
+    let reply = a.snapshot.lastReply rescue { err: Error => "" }
+    let why = if (st == "FAILED") { a.error rescue { err: Error => "" } } else { "" }
+    let read = readToolCalls(h)
+    let calls = read.calls
+    let notes: [String!]! = if (read.error == "") { [] } else { [`could not read builder ${h}'s tool calls (its plan and answers): ${read.error}`] }
+    # The latest plan it handed over, else the one it had (an earlier
+    # builder's, or none: one pull request on the work branch).
+    let planned = latestPlan(s, calls)
+    let slug = repoSlug(s.workstream.repo)
+    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
+    let top = layers.takeLast[0] ?? Layer(branch: "")
+    Observed(
+      builderState: st,
+      builderReply: reply,
+      builderError: why,
+      head: top.head,
+      baseHead: baseHead(s),
+      plan: Plan(layers: layers, byBuilder: planned.byBuilder),
+      answers: answersIn(calls),
+      notes: notes,
+    )
+  }
+
+  let spawnBuilder(s: State!, guidance: String!): String! {
+    let slug = repoSlug(s.workstream.repo)
+    let head = branchHead(s)
+    let start = if (head != "") { head } else { baseHead(s) }
+    if (start == "") {
+      raise `cannot find ${s.workstream.base} in ${slug}`
+    }
+    # A detached checkout: a push must name its branch, so nothing lands on
+    # base by accident. The editor and committer tools come from fab's own
+    # tools workspace, the GitHub tools from builderGithub; all operate on
+    # the checkout they are bound to.
+    let ws = git(repoUrl(slug)).ref(start).asWorkspace
+    let tw = toolsWs.id
+    let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent")
+    # Read-only GitHub tools: the token is the owner's, and nothing a builder
+    # does on GitHub (comment, merge, publish) is asked first, unlike its
+    # pushes. Builders read issues and pull requests; fab opens the PRs.
+    let base = builderGithub.readonly(llm.withWorkspace(ws))
+    if (token == null) {
+      base = base.withSystemPrompt(noTokenPrompt)
+    }
+    let f = fabSvc
+    if (f != null) {
+      base = notes(fab: f, labels: ["ws:" + s.workstream.wsid, "branch:" + branchOf(s)]).agent(base)
+    }
+    # fab's delivery tools, from their own module (see delivery/): the
+    # builder's calls to them are on its record for fab to read back.
+    base = delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
+    let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
+    # Address the instance by handle from here on: re-evaluating the spawn
+    # chain would mint another agent.
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance)).ref
+    handle
+  }
+
+  # Send, then resume (a paused or failed agent picks the message up first).
+  let deliverSend(m: Send!): String! {
+    let a = Dagger.agent(handle: m.agent)
+    let delivery = toString(a.send(m.message).delivery)
+    if (m.resume) {
+      let resumed = a.resume.handle
+    }
+    delivery
+  }
+
+  let runGate(s: State!, head: String!): Dagger.ReviewerGateRun! {
+    let repo = git(repoUrl(s.workstream.repo))
+    let tip = repo.ref(head)
+    let base = baseHead(s)
+    if (base == "") {
+      raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
+    }
+    let g = s.lastGate
+    let since: GitRef = null
+    let previous = ""
+    if (g != null) {
+      if (g.head != "") {
+        since = repo.ref(g.head)
+        previous = g.report
+      }
+    }
+    # The gate finds its sub-agents' roles by address in `source`; they work
+    # in copies of `tip`. A stack is reviewed as one range, base..top; the
+    # briefing names each layer's own range. maxRounds: see gateMaxRounds.
+    reviewer.gateRun(
+      source: toolsWs,
+      head: tip,
+      base: repo.ref(base),
+      briefing: gateBriefing(s),
+      finders: gateFinders,
+      since: since,
+      previous: previous,
+      maxRounds: gateMaxRounds(s),
+    )
+  }
+
+  # Deliver: open, rewrite or read each layer's pull request, bottom-up;
+  # link a stack; then ask for the final report.
+  let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!): Observed! {
+    let acts = deliverActions(s, prov, reopen).filter { a => a.action != "merged" }
+    let pulls: [Pull!]! = []
+    let notes: [String!]! = []
+    let pollError = ""
+    let opened = false
+    acts.each { a =>
+      if (pollError == "") {
+        let pr = pullAction(s, a) rescue {
+          err: Error => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
+        }
+        if (pr.state == "ERROR") {
+          # A failed read is not a failed delivery: noted, and retried by
+          # the next tick (deliver fails after maxPollErrors in a row).
+          if (a.action != "view") {
+            raise `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+          }
+          pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
+        } else {
+          if (a.action == "open") {
+            opened = true
+          }
+          pulls += [pr]
+          # Rewritten but left on another base: GitHub refuses to change
+          # the base of a pull request in a stack (pullScript goes on with
+          # its title and body).
+          if ((a.action == "open" or a.action == "edit") and pr.state == "OPEN" and pr.base != a.base) {
+            notes += [`${pullLabel(pr)} stays based on ${pr.base}, not ${a.base}: GitHub does not let fab change the base of a pull request in a stack; change it there if it matters`]
+          }
+          # Merged, while a later round delivers (a steer's round finished
+          # after the merge), at a head the branch has since moved past:
+          # the new commits need a new one. The branch as it is now, not
+          # as the builder left it: the owner may have updated it before
+          # merging.
+          let later = s.synced < s.round.gate
+          if (later and pr.state == "MERGED" and pr.head != "" and lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) != pr.head) {
+            let rest = a
+            rest.action = "open"
+            pulls += [pullAction(s, rest)]
+            opened = true
+          }
+        }
+      }
+    }
+    if (pollError != "") {
+      return Observed(pollError: pollError)
+    }
+    let after = withPulls(s, pulls)
+    let link: String = null
+    let open = currentPulls(after).filter { p => p.state == "OPEN" }
+    if (opened and open.length > 1) {
+      let said = if (s.stack == "unsupported") { "unsupported" } else { linkStack(s, open) }
+      if (said != "linked") {
+        link = said
+      }
+      if (said == "unsupported") {
+        # "Depends on #N" atop each body above the bottom, now that the
+        # numbers are known.
+        let marked = after
+        marked.stack = "unsupported"
+        let foot = footer(marked, prov)
+        layersOf(marked).filter { l => l.layer > 1 }.each { l =>
+          let p = latestPull(marked, l.branch)
+          if (p != null and p.state == "OPEN") {
+            pulls += [pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, foot)))]
+          }
+        }
+      }
+      if (said == "linked") {
+        link = "linked"
+      }
+    }
+    let o = Observed(pulls: pulls, stackLink: link, notes: notes)
+    # The final report, once the pull requests are open (or merged), for a
+    # round that has none; a failed spawn is noted, never a failed delivery.
+    if (needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
+      let h = spawnReporter(after, pulls) rescue { err: Error => "FAILED: " + plain(err.message) }
+      if (h.hasPrefix("FAILED: ")) {
+        o.reporterError = h.trimPrefix("FAILED: ")
+      } else {
+        o.reporter = h
+      }
+    }
+    o
+  }
+
+  # A layer's pull request, with gh: "open" opens the draft (or finds the
+  # branch's open one and rewrites it), "edit" rewrites an open one's title,
+  # body and base (a stacked one keeps its base: see pullScript), "body" its
+  # body only, "reopen" reopens it, "view" reads it; each returns its
+  # number, URL, state, whether it is a draft, its head and base. A fakeGh
+  # (pullWith's) never sees the factory's token.
+  let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
+    let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
+    if (tok == null) {
+      raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
+    }
+    let slug = repoSlug(s.workstream.repo)
+    # The images the builder's own body references: fetched from fab, where
+    # its planPullRequests carried them, for gh to attach in their place.
+    # Only when gh writes the body, and only from a plan the builder gave
+    # (planProblems checked those paths): a fallback body (the builder's
+    # report) or the footer may quote Markdown images fab never carried.
+    let p = s.plan ?? Plan()
+    let mine = layersOf(s).find { l => l.branch == a.branch }
+    let writes = a.action == "open" or a.action == "edit" or a.action == "body"
+    let images = if (writes and p.byBuilder and mine != null) { delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
+    let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
+      let f = fabSvc
+      if (f == null) {
+        raise `the body for ${a.branch} shows images (${images.join(", ")}), but fab passed the factory no tunnel to fetch them from`
+      }
+      ghTools
+        .withServiceBinding("fab", f)
+        .withEnvVariable("ATTACH", images.join("\n"))
+        .withEnvVariable("ATTACH_URL", `http://fab:${fabPort(f)}/v1/workstreams/${s.workstream.wsid}/attachments`)
+    }
+    let fake = fakeGh
+    let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
+    let ctr = withGh
+      .withEnvVariable("ACTION", a.action)
+      .withEnvVariable("NUM", toString(a.number ?? 0))
+      .withEnvVariable("REPO", slug)
+      .withEnvVariable("BRANCH", a.branch)
+      .withEnvVariable("BASE", a.base)
+      .withEnvVariable("TITLE", a.title)
+      .withNewFile("/tmp/body.md", a.body)
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withSecretVariable("GH_TOKEN", tok)
+    let out = scriptOutput(ctr, pullScript).trimSpace
+    let fields = out.split("\t")
+    let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
+    Pull(
+      repo: slug,
+      branch: a.branch,
+      base: fields[5] ?? a.base,
+      layer: a.layer,
+      title: a.title,
+      number: n,
+      url: fields[1] ?? "",
+      state: (fields[2] ?? "").toUpper,
+      draft: (fields[3] ?? "") == "true",
+      head: fields[4] ?? "",
+    )
+  }
+
+  # `gh stack link --base <base> <url...>`: "linked", "unsupported" (exit
+  # 9: stacked pull requests are not enabled on the repository), or what
+  # went wrong.
+  let linkStack(s: State!, pulls: [Pull!]!): String! {
+    let tok = token
+    if (tok == null) {
+      return "no GitHub token"
+    }
+    ghTools
+      .withEnvVariable("REPO", repoSlug(s.workstream.repo))
+      .withEnvVariable("BASE", s.workstream.base)
+      .withEnvVariable("URLS", pulls.map { p => p.url ?? "" }.filter { u => u != "" }.join(" "))
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withSecretVariable("GH_TOKEN", tok)
+      .withExec(["sh", "-c", linkScript])
+      .stdout
+      .trimSpace
+  }
+
+  # The reporter: an agent with read-only tools on a copy of the top of the
+  # stack, and the one tool that hands fab its report.
+  let spawnReporter(s: State!, pulls: [Pull!]!): String! {
+    let slug = repoSlug(s.workstream.repo)
+    let head = branchHead(s)
+    let start = if (head != "") { head } else { baseHead(s) }
+    if (start == "") {
+      raise `cannot find ${s.workstream.base} in ${slug}`
+    }
+    let ws = git(repoUrl(slug)).ref(start).asWorkspace
+    let tw = toolsWs.id
+    let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
+    let base = delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(llm.withWorkspace(ws)))
+    let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
+    let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
+    handle
+  }
+
+  # The reporter settled (or is still writing): its state, and the report
+  # it submitted.
+  let observeReporter(s: State!): Observed! {
+    let rep = s.report ?? ReportRun()
+    let h = rep.handle
+    let a = Dagger.agent(handle: h)
+    let st = toString(a.state) rescue {
+      err: Error => return Observed(reporterState: "GONE", error: `reporter ${h} is gone: ${plain(err.message)}`)
+    }
+    if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
+      return Observed(reporterState: st)
+    }
+    let read = readToolCalls(h)
+    if (read.error != "") {
+      return Observed(reporterState: st, error: `could not read its tool calls: ${read.error}`)
+    }
+    Observed(reporterState: st, reportHtml: reportIn(read.calls))
+  }
+
+  let branchHead(s: State!): String! {
+    lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + branchOf(s))
+  }
+
+  let baseHead(s: State!): String! {
+    lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + s.workstream.base)
+  }
+
+  # A ref's commit on GitHub, live (never the session's cached resolution);
+  # "" when it does not exist.
+  let lsRemote(slug: String!, ref: String!): String! {
+    let base = tools
+      .withEnvVariable("URL", repoUrl(slug))
+      .withEnvVariable("REF", ref)
+      .withEnvVariable("FAB_NONCE", Random.string)
+    let tok = token
+    let c = if (tok != null) { base.withSecretVariable("GH_TOKEN", tok) } else { base }
+    let hint = if (tok != null) { " (is the factory's githubToken valid?)" } else { "" }
+    let out = scriptOutput(c, lsRemoteScript) rescue {
+      err: Error => raise `git ls-remote ${slug} ${ref}: ${plain(err.message)}${hint}`
+    }
+    out.trimSpace
+  }
+}
+
+# ---------------------------------------------------------------- handoff
+
+# What fab reads back of the delivery tools' calls (delivery/), by name.
+
+# The latest plan the builder handed over (its last good planPullRequests
+# call), else the state's.
+let latestPlan(s: State!, calls: [{{name: String!, args: String!}}!]!): Plan! {
+  let planned = plannedIn(calls)
+  if (planned == null) {
+    return planAt(s, "")
+  }
+  Plan(
+    layers: planned.branches.map { b, i => Layer(layer: i + 1, branch: b.trimSpace, title: (planned.titles[i] ?? "").trimSpace, body: planned.bodies[i] ?? "") },
+    byBuilder: true,
+  )
+}
+
+let plannedIn(calls: [{{name: String!, args: String!}}!]!): {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}} {
+  calls.filter { c => toolIs(c.name, "planPullRequests") }.map { c => planArgs(c.args) }.filter { p => p != null }.takeLast[0]
+}
+
+let reportIn(calls: [{{name: String!, args: String!}}!]!): String! {
+  calls.filter { c => toolIs(c.name, "submitReport") }.map { c => reportArg(c.args) }.filter { x => x != "" }.takeLast[0] ?? ""
+}
+
+let answersIn(calls: [{{name: String!, args: String!}}!]!): [Answer!]! {
+  calls.filter { c => toolIs(c.name, "answerFinding") }.map { c => answerArgs(c.args) }.filter { a => a != null }.map { a => a! }
+}
+
+# A tool call's arguments as JSON text: Dagger's JSON scalar may arrive as
+# the text, or as a JSON string holding it.
+let unwrapArgs(args: String!): String! {
+  let t = args.trimSpace
+  if (t.hasPrefix("\"")) {
+    return (JSON.decode(t) :: String!) rescue { err: Error => t }
+  }
+  t
+}
+
+let planArgs(args: String!): {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}} {
+  let p: {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error => return null }
+  p
+}
+
+let answerArgs(args: String!): Answer {
+  let a: Answer! = JSON.decode(unwrapArgs(args)) rescue { err: Error => return null }
+  a
+}
+
+let reportArg(args: String!): String! {
+  let r: {{html: String!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error => return "" }
+  r.html
+}
+
+# Whether a tool name (as the engine named it: "planPullRequests",
+# "Delivery_planPullRequests", ...) is `tool`.
+let toolIs(name: String!, tool: String!): Boolean! {
+  let n = name.toLower.replace("_", "").replace(".", "")
+  n.hasSuffix(tool.toLower)
+}
+
+# toolCalls, or why they could not be read.
+let readToolCalls(handle: String!): {{calls: [{{name: String!, args: String!}}!]!, error: String!}}! {
+  let calls = toolCalls(handle) rescue {
+    err: Error => return {{calls: [] :: [{{name: String!, args: String!}}!]!, error: plain(err.message)}}
+  }
+  {{calls: calls, error: ""}}
+}
+
+# An agent's tool calls that did not fail, in order: name and arguments.
+let toolCalls(handle: String!): [{{name: String!, args: String!}}!]! {
+  # `arguments` is null on every block but a tool call's, which a selection
+  # of it across all blocks refuses: select the rest, then read each call's
+  # arguments by its block's ID.
+  let msgs = Dagger.agent(handle: handle).messages.{{ content.{{ id, kind, callId, toolName, errored }} }}
+  let blocks = msgs.flatMap { m => m.content }
+  let failed = blocks.filter { b => toString(b.kind) == "TOOL_RESULT" and b.errored }.map { b => b.callId }
+  blocks.filter { b => toString(b.kind) == "TOOL_CALL" and !failed.contains(b.callId) }.map { b =>
+    {{name: b.toolName, args: toString(node(id: b.id).{{ ... on LLMContentBlock! }}.arguments)}}
+  }
+}
+
+# state with these pull requests recorded, as decide would.
+let withPulls(s: State!, pulls: [Pull!]!): State! {
+  let d = Step(state: s)
+  pulls.each { p =>
+    d = withPull(d, p)
+  }
+  d.state
+}
+
+let provenanceOf(raw: String): Provenance! {
+  let t = (raw ?? "").trimSpace
+  if (t == "" or t == "null") {
+    return Provenance()
+  }
+  let p: Provenance! = JSON.decode(t) rescue { err: Error => return Provenance() }
+  p
+}
+
+# fab's agent modules, in a synthetic workspace of their own: agents are
+# composed from expertise found here and bound to a checkout of the target
+# repository. Installing them in the checkout instead would leave its
+# dagger.toml changed, a pending change a builder could commit (a mounted
+# config is not read). The reviewer's gate finds its sub-agents' roles
+# (dag://reviewer/finder, dag://committer/readonly, ...) here too.
+# The reviewer is fab's own copy (reviewer/, with its jev dependency),
+# read from the caller's workspace (the module's context directory holds
+# only factory/), so the gate's roles come from the same code as the gate.
+let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!): Workspace! {
+  directory
+    .withDirectory("reviewer", reviewerDir)
+    .withDirectory("jev", jevDir)
+    .withNewFile("dagger.toml", toolsConfig)
+    .asWorkspace
+}
+
+# A builder's GitHub tools without the factory's token: contributor's own
+# error names contributor's setting, which never reaches builders.
+let noTokenPrompt: String! = """
+  Your GitHub tools have no token: fab's factory has no githubToken
+  setting, so gh calls fail. If you need GitHub, say so in your reply: the
+  owner sets it with `dagger settings --global factory githubToken
+  'cmd://gh auth token'` in fab's checkout (not contributor's setting).
+"""
+
+let toolsConfig: String! = """
+  [modules.editor]
+  source = "github.com/vito/editor@main"
+
+  [modules.committer]
+  source = "github.com/vito/agents/committer"
+
+  [modules.contributor]
+  source = "github.com/vito/agents/contributor"
+
+  [modules.reviewer]
+  source = "reviewer"
+"""
+
+# The expertise selected by a DAG address in the workspace with this ID.
+let expertiseIn(workspace: ID!, uri: String!): [Expertise!]! {
+  node(id: workspace).{{ ... on Workspace! }}.artifacts
+    .filterUri(uri: uri)
+    .asExpertise.{{ id }}.map { x => node(id: x.id).{{ ... on Expertise! }} }
+}
+
+let tools: Container! {
+  container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git", "github-cli"])
+}
+
+# gh for pull requests: a release recent enough for `--attach` (2.101, as
+# contributor pins), and curl to fetch attachments from fab.
+let ghVersion: String! = "2.101.0"
+
+let ghTools: Container! {
+  container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git", "curl"])
+    .withEnvVariable("GH_VERSION", ghVersion)
+    .withExec(["sh", "-ec", installGhScript])
+}
+
+let installGhScript: String! = """
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+  esac
+  name=$(printf 'gh_%s_linux_%s' "$GH_VERSION" "$arch")
+  wget -qO /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v$GH_VERSION/$name.tar.gz"
+  tar -xzf /tmp/gh.tgz -C /tmp
+  install -m 0755 "/tmp/$name/bin/gh" /usr/local/bin/gh
+  rm -rf /tmp/gh.tgz "/tmp/$name"
+"""
+
+# The port fab's API listens on, from the tunnel's endpoint (as the notes
+# module reads it); a service exposing none is taken to be on 7070.
+let fabPort(fab: Service!): String! {
+  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  endpoint.split(":").takeLast[0] ?? "7070"
+}
+
+# Run a shell script (sh -e) in c: its stdout; or, if it fails, an error
+# with the end of its stderr, which an exec's own error leaves out (it says
+# only "exit code: 1"). A failure exits 1: the engine fails an exec that
+# exits 128 or more (git's fatal errors do) even when any code is expected.
+let scriptOutput(c: Container!, script: String!): String! {
+  let ran = c.withExec(["sh", "-c", "sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
+  if (ran.exitCode != 0) {
+    let said = lastLines(ran.stderr, 4)
+    raise if (said == "") { "failed, saying nothing on stderr" } else { said }
+  }
+  ran.stdout
+}
+
+# The last n non-blank lines of text, on one line, each cut to 300
+# characters.
+let lastLines(text: String!, n: Int!): String! {
+  text.split("\n").map { l => l.trimSpace }.filter { l => l != "" }.takeLast(n).map { l => l.truncate(300) }.join(" | ")
+}
+
+# An engine error's message without its trace marker.
+let plain(message: String!): String! {
+  message.replaceMatches(` \[traceparent:[0-9a-f-]+\]`, with: "").trimSpace
+}
+
+# pipefail: git's failure (auth, network) is the script's, not an empty
+# head; a ref that does not exist is empty output and exit 0.
+let lsRemoteScript: String! = """
+  set -o pipefail
+  if [ -n "$GH_TOKEN" ]; then
+    tok=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
+    auth=$(printf 'x-access-token:%s' "$tok" | base64 | tr -d '[:space:]')
+    git -c "http.extraHeader=Authorization: Basic $auth" ls-remote "$URL" "$REF" | cut -f1
+  else
+    git ls-remote "$URL" "$REF" | cut -f1
+  fi
+"""
+
+# ATTACH: the images the body references (one per line, plain relative
+# paths), fetched from fab into the working directory at those paths, so
+# `--attach <path>` uploads each and rewrites its reference.
+let pullScript: String! = """
+  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
+  export GH_TOKEN
+  mkdir -p /work && cd /work
+  set --
+  for p in $ATTACH; do
+    mkdir -p "$(dirname "$p")"
+    curl -sS --fail-with-body -H 'Host: localhost' -o "$p" "$ATTACH_URL?path=$p" >&2
+    set -- "$@" --attach "$p"
+  done
+  # Rewrite pull request $1's title and body (the rest: --attach args), and
+  # its base only when that differs: GitHub refuses any base update to a
+  # pull request in a stack, even to the base it has. A stacked one keeps
+  # its base (the factory notes it), and gets its title and body.
+  rewrite() {
+    n=$1
+    shift
+    cur=$(gh pr view "$n" --repo "$REPO" --json baseRefName --jq .baseRefName)
+    if [ "$cur" != "$BASE" ]; then
+      if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
+        cat /tmp/edit.log >&2
+        return 0
+      fi
+      cat /tmp/edit.log >&2
+      grep -q 'part of a stack' /tmp/edit.log || return 1
+    fi
+    gh pr edit "$n" --repo "$REPO" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
+  }
+  num="$NUM"
+  case "$ACTION" in
+  open)
+    num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+    if [ -z "$num" ]; then
+      url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
+      num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
+    else
+      rewrite "$num" "$@"
+    fi
+    ;;
+  edit)
+    if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
+      rewrite "$num" "$@"
+    fi
+    ;;
+  body)
+    gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+    ;;
+  reopen)
+    gh pr reopen "$num" --repo "$REPO" >&2
+    ;;
+  close)
+    if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
+      gh pr close "$num" --repo "$REPO" --comment "$(cat /tmp/body.md)" >&2
+    fi
+    ;;
+  esac
+  gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid,baseRefName --jq '[.number, .url, .state, .isDraft, .headRefOid, .baseRefName] | @tsv'
+"""
+
+# Always exits 0: what `gh stack link` said is the output.
+let linkScript: String! = """
+  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
+  export GH_TOKEN
+  export GH_REPO="$REPO"
+  cd "$(mktemp -d)"
+  gh extension install github/gh-stack >/dev/null 2>&1 || true
+  out=$(gh stack link --base "$BASE" $URLS 2>&1)
+  code=$?
+  if [ "$code" -eq 0 ]; then
+    echo linked
+  elif [ "$code" -eq 9 ]; then
+    echo unsupported
+  else
+    printf 'exit %s: %s\n' "$code" "$out" | tr '\n' ' ' | cut -c1-300
+  fi
+"""

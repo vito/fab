@@ -1,0 +1,563 @@
+// fab's web UI: a static client of the public /v1 API. Nothing here talks
+// to anything a TUI couldn't.
+
+export const PHASES = ["intake", "build", "gate", "deliver", "done", "failed"];
+
+export async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET", headers: {} };
+  if (opts.body !== undefined) {
+    init.method = opts.method || "POST";
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opts.body);
+  }
+  const resp = await fetch(path, init);
+  const text = await resp.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!resp.ok) throw new Error((data && data.error) || resp.status + " " + text);
+  return data;
+}
+
+// el builds an element: el("a.l", {href}, "text", child, ...).
+export function el(spec, attrs, ...children) {
+  const [tag, ...classes] = spec.split(".");
+  const node = document.createElement(tag || "div");
+  if (classes.length) node.className = classes.join(" ");
+  if (attrs && (typeof attrs !== "object" || attrs instanceof Node || Array.isArray(attrs))) {
+    children.unshift(attrs);
+    attrs = null;
+  }
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "text") node.textContent = v;
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+export function ago(iso) {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return Math.floor(s) + "s ago";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+
+const stateClass = {
+  RUNNING: "work", WAITING_INPUT: "you", PAUSED: "park", IDLE: "idle",
+  FAILED: "err", LOST: "err", STOPPED: "q", RELEASED: "q", "": "q",
+};
+
+export function stateTag(state) {
+  // "" is an agent the runner hasn't observed yet.
+  return el("span.st." + (stateClass[state] || "q"), (state || "new").toLowerCase().replace("_", " "));
+}
+
+export function phaseTag(phase) {
+  const cls = { done: "done", failed: "err", intake: "q" }[phase] || "work";
+  return el("span.st.nodot." + cls, phase);
+}
+
+export function short(handle) {
+  return handle.length > 14 ? handle.slice(0, 12) + "…" : handle;
+}
+
+// handleEl is a shortened handle: the full one on hover, and a button that
+// copies it.
+export function handleEl(h) {
+  const btn = el("button.copy", { title: "copy " + h, "aria-label": "copy handle " + h }, "⧉");
+  btn.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    btn.textContent = (await copyText(h)) ? "✓" : "!";
+    setTimeout(() => { btn.textContent = "⧉"; }, 1200);
+  });
+  return el("span.handle", el("span.mono", { title: h }, short(h)), btn);
+}
+
+// copyText copies to the clipboard. navigator.clipboard only exists on
+// secure origins (https, localhost); fab on a tailnet address is neither,
+// so fall back to a selected textarea and execCommand.
+async function copyText(s) {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(s);
+      return true;
+    }
+  } catch { /* fall back */ }
+  const ta = el("textarea", { readonly: true, style: "position:fixed;top:-1000px;opacity:0" });
+  ta.value = s;
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+// duration renders milliseconds as "45s", "12m", "3h 5m", "2d 4h".
+export function duration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h" + (m % 60 ? " " + (m % 60) + "m" : "");
+  return Math.floor(h / 24) + "d" + (h % 24 ? " " + (h % 24) + "h" : "");
+}
+
+// elapsed is how long a workstream has run: to now, or to its last update
+// once it is done or failed.
+export function elapsed(w) {
+  const end = w.phase === "done" || w.phase === "failed" ? new Date(w.updatedAt) : new Date();
+  return duration(end - new Date(w.createdAt));
+}
+
+// prChip is a PR from the factory state: a link once it has a number (blue
+// open, purple merged), its branch until then.
+export function prChip(pr) {
+  const repo = (pr.repo || "").replace(/^github\.com\//, "");
+  const merged = pr.merged === true || /merged/i.test(pr.state || "");
+  const closed = !merged && /closed/i.test(pr.state || "");
+  if (pr.number && pr.url) {
+    const what = merged ? "merged" : closed ? "closed" : pr.draft ? "open, draft" : "open";
+    const layer = pr.layer ? `layer ${pr.layer} · ` : "";
+    const title = pr.title ? ` · ${pr.title}` : "";
+    return el("a.chip." + (merged ? "merged" : closed ? "planned" : "open"), { href: pr.url, target: "_blank", title: `${layer}${pr.branch || ""} · ${what}${title}` },
+      (repo.split("/")[1] || repo) + "#" + pr.number, pr.draft && !merged ? el("span.k", " draft") : null);
+  }
+  return el("span.chip.planned", { title: pr.branch || "" }, pr.branch ? pr.branch.split("/").pop() : "branch");
+}
+
+// story turns the feed into one readable line per thing that happened:
+// the inputs and step bookkeeping that duplicate them are left out, and
+// agents are named by role. It returns null for an entry to skip.
+export function story(e, roles, questions = {}) {
+  const d = e.data || {};
+  const who = (h) => roles[h] ? el("b", roles[h]) : el("span.mono", short(h || ""));
+  switch (e.type) {
+    case "event": {
+      const b = d.body || {};
+      if (b.kind === "steer") return ["you steered: “" + b.text + "”"];
+      if (b.kind === "agent-settled") return [who(b.handle), " settled ", stateTag(b.state), b.error ? el("span.k", " " + b.error) : null];
+      return null; // created, ticks and answers show as what they caused
+    }
+    case "step": return null;
+    case "agent.state":
+      return d.state === "FAILED" || d.state === "LOST" ? [who(d.handle), " ", stateTag(d.state), d.error ? el("span.k", " " + d.error) : null] : null;
+    case "agent.added": return ["spawned ", el("b", role(d)), " ", handleEl(d.handle)];
+    case "agent.sent": {
+      const from = d.by === "factory" ? "factory" : d.by === "fab" ? "fab" : "you";
+      return [from + " → ", who(d.handle), ": “" + clip(d.text, 160) + "”", d.resume ? el("span.k", " (resumed)") : null];
+    }
+    case "question.answered": {
+      const q = questions[d.key];
+      return ["you answered ", el("b", d.key), ": “" + (q ? answerText({ answer: d.answer, options: q.options }) : d.answer) + "”"];
+    }
+    case "prompt.added":
+      return [d.agent ? who(d.agent) : "the session", " asks ", promptKindEl(d), ": ", clip(d.subject || d.title || d.message, 160)];
+    case "prompt.removed":
+      return [d.agent ? who(d.agent) : "the session", "'s ", promptKindEl(d), " prompt: ", resolutionText(d)];
+  }
+  return describe(e);
+}
+
+function clip(s, n) {
+  s = String(s || "");
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+export function role(a) {
+  return [a.role || "agent", a.unit].filter(Boolean).join(" ");
+}
+
+// cloudURL is the Dagger Cloud link to a trace (and a span in it, if
+// known), as the dagger CLI builds it: <url>/<org>/traces/<trace>?span=..;
+// "" without a Cloud org or a trace.
+export function cloudURL(cloud, traceId, spanId) {
+  if (!cloud || !cloud.org || !traceId) return "";
+  const base = (cloud.url || "https://dagger.cloud").replace(/\/+$/, "");
+  return `${base}/${encodeURIComponent(cloud.org)}/traces/${encodeURIComponent(traceId)}` + (spanId ? "?span=" + encodeURIComponent(spanId) : "");
+}
+
+// cloudLink is a "view in Dagger Cloud" link to a trace (or span), or null
+// if there is nowhere to link to.
+export function cloudLink(cloud, traceId, spanId, label = "☁ Cloud", what = "") {
+  const href = cloudURL(cloud, traceId, spanId);
+  if (!href) return null;
+  return el("a.cloud", { href, target: "_blank", rel: "noopener",
+    title: "view in Dagger Cloud" + (what ? ": " + what : "") + " · trace " + traceId + (spanId ? " · span " + spanId : "") }, label);
+}
+
+// questionCard renders a question with its options as answer buttons and a
+// free-text answer.
+export function questionCard(q, { showWS = false, onAnswered } = {}) {
+  const answered = q.answer !== undefined && q.answer !== null;
+  const status = el("div.small.k");
+  async function answer(text) {
+    if (!text) return;
+    status.textContent = "sending…";
+    try {
+      await api(`/v1/questions/${encodeURIComponent(q.id)}/answer`, { body: { answer: text } });
+      status.textContent = "answered";
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  }
+  const input = el("input", { placeholder: "Write…", "aria-label": "answer " + q.id });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") answer(input.value.trim()); });
+  return el("div.dcard" + (q.design ? ".owner" : "") + (answered ? ".answered" : ""), { "data-q": q.id },
+    el("div.row",
+      q.design ? el("span.yours", "yours · design") : null,
+      el("span.small.k", [showWS ? q.ws : null, q.key, q.kind].filter(Boolean).join(" · ")),
+      el("span.grow"),
+      el("span.small.k", ago(q.askedAt))),
+    el("div.q", q.text),
+    q.closedAt
+      ? el("div.small.k", "closed by the factory, unanswered")
+      : answered
+      ? el("div.small", el("span.k", "answered: "), answerText(q))
+      : el("div.opts",
+          (q.options || []).map((o) =>
+            el("button.btn" + (o === q.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === q.recommended ? "recommended" : null }, o)),
+          input),
+    status);
+}
+
+// answerText is an answer as the owner meant it: a letter ("A") names an
+// option, as the factory reads it.
+export function answerText(q) {
+  const a = (q.answer || "").trim();
+  const i = /^[a-f]$/i.test(a) ? a.toLowerCase().charCodeAt(0) - 97 : -1;
+  const opts = q.options || [];
+  return i >= 0 && i < opts.length ? `${opts[i]} (${a.toUpperCase()})` : a;
+}
+
+// noteCard renders an open QUESTION note: answering it writes a DECISION by
+// you, which fab sends on to the agent holding on it.
+export function noteCard(n, { onAnswered } = {}) {
+  const status = el("div.small.k");
+  async function answer(text) {
+    if (!text) return;
+    status.textContent = "sending…";
+    try {
+      const { steered, sentTo } = await api(`/v1/notes/${encodeURIComponent(n.id)}/answer`, { body: { answer: text } });
+      status.textContent = steered ? "answered; steered into " + steered
+        : sentTo.length ? "answered; sent to " + sentTo.map(short).join(", ") : "answered";
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  }
+  const input = el("input", { placeholder: "Write…", "aria-label": "answer " + n.id });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") answer(input.value.trim()); });
+  const where = n.labels.filter((l) => l.startsWith("ws:") || l.startsWith("pr:")).map((l) => l.replace(/^ws:/, ""));
+  return el("div.dcard" + (n.design ? ".owner" : ""), { "data-note": n.id },
+    el("div.row",
+      n.design ? el("span.yours", "yours · design") : el("span.st.idle.nodot", "engineering"),
+      el("span.small.k", [...where, "note"].join(" · ")),
+      el("span.grow"),
+      el("span.small.k", ago(n.createdAt))),
+    el("div.q", n.text),
+    el("div.small.k", el("span.mono", n.id), " · asked by " + n.by.toLowerCase()),
+    el("div.opts",
+      n.options.map((o) => el("button.btn" + (o === n.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === n.recommended ? "recommended" : null }, o)),
+      input),
+    status);
+}
+
+const decisionLabels = {
+  deny: "Deny",
+  once: "Allow once",
+  session: "Allow for this session",
+  forever: "Allow forever",
+};
+
+// How "Always allow this" may scope its rule, beyond the kind and subject
+// (see RuleScopes in rules.go).
+const ruleScopes = [
+  { scope: "source", label: (r) => `module ${r.module} from its source, any version`, need: (r) => r.moduleRef },
+  { scope: "function", label: (r) => `… and only its function ${r.function}`, need: (r) => r.function },
+  { scope: "moduleRef", label: () => "… and only this exact version of it", need: (r) => r.moduleRef },
+  { scope: "name", label: (r) => `any module named ${r.module}, from any source`, need: () => true },
+];
+
+// alwaysAllowEl is an approval card's "Always allow this": it shows the
+// rule it would append to fab.toml (scoped as you pick) and, once you
+// save it, answers "session"; prompts like it are answered by the rule
+// from then on.
+function alwaysAllowEl(p, card, status, onAnswered) {
+  const url = `/v1/prompts/${encodeURIComponent(p.ws)}/${encodeURIComponent(p.id)}/rule`;
+  const r = p.requester || {};
+  const box = el("div.rulebox", { hidden: true });
+  let scope = ""; // the server's default, until you pick
+  async function preview() {
+    try {
+      const d = await api(url, { body: { scope } });
+      scope = d.scope;
+      box.replaceChildren(
+        el("div.small", "Append to ", el("span.mono", d.path || "fab.toml"), ", and allow this for the session. Allow this kind and subject for:"),
+        el("div.scopes", ruleScopes.filter((s) => s.need(r)).map((s) => el("label.small",
+          el("input", { type: "radio", name: "scope-" + p.ws + "-" + p.id, value: s.scope, checked: s.scope === scope,
+            onchange: () => { scope = s.scope; preview(); } }), " ", s.label(r)))),
+        el("pre.toml", d.toml),
+        el("div.opts",
+          el("button.btn.pri", { onclick: save, "data-save-rule": "" }, "Save rule and allow"),
+          el("button.btn", { onclick: () => { box.hidden = true; } }, "Cancel")));
+      box.hidden = false;
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  }
+  async function save() {
+    status.textContent = "saving the rule…";
+    card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      const d = await api(url, { body: { scope, save: true } });
+      box.hidden = true;
+      status.textContent = d.error
+        ? "rule “" + d.rule.name + "” saved, but: " + d.error
+        : "rule “" + d.rule.name + "” saved; allowed for the session";
+      card.classList.add("answered");
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+      card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    }
+  }
+  return el("div.col-opts",
+    el("div", el("a.small", { href: "#", "data-always-allow": "", title: "write a rule to fab.toml that answers prompts like this one",
+      onclick: (e) => { e.preventDefault(); if (box.hidden) preview(); else box.hidden = true; } }, "Always allow this…")),
+    box);
+}
+
+// requesterEl names who asks: the agent (a link to its transcript, via
+// onAgent or the workstream page), its module and function.
+function requesterEl(p, onAgent) {
+  const r = p.requester || {};
+  const parts = [];
+  if (r.agentHandle || r.agentName) {
+    const label = r.agentName ? r.agentName + (r.agentHandle ? " · " + short(r.agentHandle) : "") : short(r.agentHandle);
+    const attrs = { title: r.agentHandle ? "agent " + r.agentHandle + ": its transcript" : "agent", "data-agent": r.agentHandle || "" };
+    parts.push(el("span", "agent "), r.agentHandle
+      ? el("a.mono", { ...attrs, href: "/ws/" + encodeURIComponent(p.ws) + "?agent=" + encodeURIComponent(r.agentHandle),
+          onclick: onAgent ? (e) => { e.preventDefault(); onAgent(r.agentHandle); } : null }, label)
+      : el("b", attrs, label));
+  }
+  if (r.module) parts.push(parts.length ? " · " : "", "module ", el("b", { title: r.moduleRef || r.module }, r.module));
+  if (r.function) parts.push(" · ", el("span.mono", r.function));
+  return parts.length ? el("div.small.k", "asked by ", ...parts) : el("div.small.k", "asked by the session");
+}
+
+// promptKindEl is a prompt's kind as a tag: approvals by what they approve.
+function promptKindEl(p) {
+  const danger = p.approval && p.approval.danger;
+  const what = p.type === "approval" ? (p.kind || "approval") : p.type + (p.kind && p.kind !== "prompt" && p.kind !== p.type ? " · " + p.kind : "");
+  return el("span.st.nodot." + (danger ? "err" : p.type === "approval" ? "park" : "you"), what);
+}
+
+// promptCard renders a prompt queued in a workstream's session, answered
+// per its type: yes/no, text, a secret, a choice (or other text, and
+// notes), or an approval's decisions. Answering removes it, as its
+// "removed" event does.
+export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
+  const status = el("div.small.k");
+  const card = el("div.dcard.prompt" + (p.approval && p.approval.danger ? ".danger" : ""), { "data-prompt": p.id, "data-type": p.type });
+  async function answer(body, what) {
+    status.textContent = "sending…";
+    card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      await api(`/v1/prompts/${encodeURIComponent(p.ws)}/${encodeURIComponent(p.id)}`, { body });
+      status.textContent = "answered" + (what ? ": " + what : "");
+      card.classList.add("answered");
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+      card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    }
+  }
+  let controls;
+  switch (p.type) {
+    case "boolean": {
+      const def = p.boolean ? p.boolean.default : null;
+      controls = el("div.opts",
+        el("button.btn" + (def === true ? ".pri" : ""), { onclick: () => answer({ boolean: true }, "yes"), title: def === true ? "the default" : null }, "Yes"),
+        el("button.btn" + (def === false ? ".pri" : ""), { onclick: () => answer({ boolean: false }, "no"), title: def === false ? "the default" : null }, "No"));
+      break;
+    }
+    case "string": {
+      const s = p.string || {};
+      const input = s.multiline
+        ? el("textarea", { rows: 3, "aria-label": "answer" })
+        : el("input", { "aria-label": "answer", placeholder: "Write…" });
+      input.value = s.default || "";
+      const send = () => answer({ string: input.value });
+      if (!s.multiline) input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+      controls = el("div.opts", input, el("button.btn.pri", { onclick: send }, "Send"));
+      break;
+    }
+    case "secret": {
+      const multiline = p.secret && p.secret.multiline;
+      const input = multiline
+        ? el("textarea.secret", { rows: 3, autocomplete: "off", spellcheck: "false", "aria-label": "secret" })
+        : el("input", { type: "password", autocomplete: "new-password", "aria-label": "secret", placeholder: "Secret…" });
+      const send = () => { const v = input.value; input.value = ""; answer({ secret: v }, "sent, not kept"); };
+      if (!multiline) input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+      controls = el("div.col-opts",
+        el("div.opts", input, el("button.btn.pri", { onclick: send }, "Send")),
+        el("div.small.k", "Sent to the session only: fab never stores or logs it."));
+      break;
+    }
+    case "choice": {
+      const c = p.choice || { choices: [] };
+      const notes = c.allowNotes ? el("input", { placeholder: "Notes (optional)", "aria-label": "notes" }) : null;
+      const withNotes = (choice) => (notes && notes.value.trim() ? { ...choice, notes: notes.value.trim() } : choice);
+      const other = c.allowOther ? el("input", { placeholder: "Something else…", "aria-label": "other answer" }) : null;
+      const sendOther = () => other.value.trim() && answer({ choice: withNotes({ other: other.value.trim() }) }, other.value.trim());
+      if (other) other.addEventListener("keydown", (e) => { if (e.key === "Enter") sendOther(); });
+      controls = el("div.col-opts",
+        el("div.choices", (c.choices || []).map((o) => {
+          const rec = o.id === c.recommended;
+          const def = o.id === c.default;
+          return el("button.btn.choice" + (rec ? ".pri" : ""), {
+            onclick: () => answer({ choice: withNotes({ id: o.id }) }, o.label || o.id),
+            title: [rec ? "recommended" : null, def ? "the default" : null].filter(Boolean).join(", ") || null,
+          }, el("span", o.label || o.id, rec ? el("span.k", " · recommended") : null), o.description ? el("span.desc", o.description) : null);
+        })),
+        other ? el("div.opts", other, el("button.btn", { onclick: sendOther }, "Answer")) : null,
+        notes ? el("div.opts", notes) : null);
+      break;
+    }
+    case "approval": {
+      const a = p.approval || { decisions: [] };
+      const r = p.requester || {};
+      const ruleable = !a.danger && r.module && (a.decisions || []).includes("session");
+      controls = el("div.col-opts",
+        el("div.opts", (a.decisions || []).map((d) =>
+          el("button.btn" + (d === "deny" ? "" : a.danger ? ".dangerous" : d === "session" ? ".pri" : ""), {
+            onclick: () => answer({ approval: d }, decisionLabels[d] || d),
+            title: d === "forever" ? "fab remembers this grant (in fab.db) and allows the same request by this module in every session from now on" : null,
+            "data-decision": d,
+          }, decisionLabels[d] || d, d === "forever" ? el("span.k", " · remembered by fab") : null))),
+        ruleable ? alwaysAllowEl(p, card, status, onAnswered) : null);
+      break;
+    }
+    default:
+      controls = el("div.small.k", "fab can't answer a " + p.type + " prompt.");
+  }
+  card.append(...[
+    el("div.row",
+      promptKindEl(p),
+      showWS ? el("span.small.k", p.ws) : null,
+      el("span.grow"),
+      el("span.small.k", { title: p.createdAt }, ago(p.createdAt))),
+    p.title ? el("div.q", p.title) : null,
+    p.type === "approval"
+      ? [
+          el("div.q", (p.approval && p.approval.question) || p.message),
+          p.approval && p.approval.subject ? el("div.subject.mono", p.approval.subject) : null,
+          p.approval && p.approval.danger ? el("div.small.dangertext", "Destructive: fab never offers to remember this.") : null,
+        ]
+      : el("div" + (p.title ? ".msg-text" : ".q.msg-text"), p.message),
+    requesterEl(p, onAgent),
+    controls,
+    p.traceId || p.spanId
+      ? el("div.small.k.mono.ids", { title: `trace ${p.traceId || "?"} · span ${p.spanId || "?"}` },
+          "trace " + (p.traceId || "?").slice(0, 12) + "… · span " + (p.spanId || "?"))
+      : null,
+    status].flat().filter(Boolean));
+  return card;
+}
+
+// promptCardFor is p's card, the same one on every reload while it is
+// pending, so what you are typing into it survives the page's live
+// updates.
+const promptCards = new Map();
+export function promptCardFor(p, opts) {
+  const key = p.ws + "/" + p.id;
+  let card = promptCards.get(key);
+  if (!card) {
+    card = promptCard(p, opts);
+    promptCards.set(key, card);
+  }
+  return card;
+}
+
+// promptLine is a resolved prompt, for the workstream page's history.
+export function promptLine(p) {
+  const what = p.type === "approval" ? (p.approval && p.approval.subject) || p.message : p.title || p.message;
+  return el("div.small",
+    promptKindEl(p), " ", clip(what, 120), " ",
+    el("span.k", "→ " + resolutionText(p)));
+}
+
+function resolutionText(d) {
+  const reason = d.resolution || d.reason;
+  if (reason === "answered") {
+    const by = d.answeredBy !== undefined ? d.answeredBy : d.by;
+    const who = by === "you" ? "you answered" : by === "fab" ? "auto-answered" : "answered outside fab";
+    return who + (d.answer ? " “" + d.answer + "”" : "") + (by === "fab" && d.why ? " by " + d.why : "");
+  }
+  return (reason || "gone") + (d.why ? ": " + d.why : "");
+}
+
+// live keeps a page current: it reloads on every feed event (debounced) and
+// shows the stream's health in the indicator.
+export function live(indicator, reload, ws) {
+  let timer = null;
+  const kick = () => { clearTimeout(timer); timer = setTimeout(reload, 150); };
+  const src = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
+  src.onopen = () => { indicator.className = "live on"; indicator.textContent = "live"; };
+  src.onerror = () => { indicator.className = "live"; indicator.textContent = "reconnecting"; };
+  src.onmessage = kick;
+  for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
+    "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
+    "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.relay-failed",
+    "prompt.added", "prompt.removed"]) {
+    src.addEventListener(t, kick);
+  }
+  setInterval(reload, 30000); // keep "ago" fresh
+  return src;
+}
+
+// describe renders a feed entry as a line of the event log.
+export function describe(e) {
+  const d = e.data || {};
+  switch (e.type) {
+    case "workstream.created": return ["Workstream created: ", el("b", d.title)];
+    case "workstream.error": return d.error ? el("span.k", "error: " + d.error) : "error cleared";
+    case "event": {
+      const b = d.body || {};
+      const extra = b.kind === "agent-settled" ? ` ${short(b.handle || "")} ${b.state || ""}`
+        : b.kind === "answered" ? ` ${b.question}: “${b.answer}”`
+        : b.kind === "steer" ? ` “${b.text}”` : "";
+      return ["event #" + d.seq + " ", el("b", b.kind), extra];
+    }
+    case "step": return ["stepped event #" + d.event + " (" + d.kind + "), now in ", el("b", d.phase)];
+    case "step.refused": return [el("span.st.err.nodot", "refused"), " event #" + d.event + " (" + d.kind + "): " + d.error];
+    case "transition": return [el("b", d.from), " → ", el("b", d.to), d.reason ? el("span.k", " · " + d.reason) : null];
+    case "agent.added": return ["spawned ", el("b", role(d)), " ", el("span.mono.k", short(d.handle))];
+    case "agent.state": return [el("span.mono", short(d.handle)), " ", stateTag(d.state), d.error ? el("span.k", " " + d.error) : null];
+    case "agent.sent": return [(d.by || "you") + " → ", el("span.mono", short(d.handle)), (d.ref ? " " + d.ref : "") + (d.resume ? " (resumed)" : "") + ": “" + d.text + "”"];
+    case "question.asked": return ["asked ", el("b", d.key), d.kind ? el("span.k", " (" + d.kind + ")") : null, ": " + d.text];
+    case "question.answered": return ["answered ", el("b", d.key), ": “" + d.answer + "”"];
+    case "question.closed": return ["closed ", el("b", d.key), el("span.k", " unanswered")];
+    case "question.reopened": return ["reopened ", el("b", d.key), el("span.k", ": the answer's step failed")];
+    case "report.added": return ["report ", el("a", { href: d.url, target: "_blank" }, d.name)];
+    case "note": return [el("span.k", "note: "), typeof d === "string" ? d : JSON.stringify(d)];
+    case "note.recorded": return [el("b", d.kind), " ", el("span.mono", d.id), " " + d.status.toLowerCase() + " by " + d.by.toLowerCase() + ": " + d.text];
+    case "note.answered": return ["you decided ", el("span.mono", d.id), ": “" + d.text + "”"];
+    case "note.relay-failed": return [el("span.st.err.nodot", "not sent"), " answer to ", el("span.mono", d.note), " → " + short(d.handle) + ": " + d.error];
+    case "prompt.added": return [promptKindEl(d), " ", d.agent ? el("span.mono", short(d.agent)) : "the session", " asks: ",
+      clip(d.subject || d.title || d.message, 160)];
+    case "prompt.removed": return [promptKindEl(d), " prompt ", el("span.mono.k", d.id), ": " + resolutionText(d)];
+  }
+  return JSON.stringify(d);
+}

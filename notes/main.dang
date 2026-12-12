@@ -1,0 +1,274 @@
+# notes: the ./context successor (fab design v4 §5, "Memory"). Agents get two
+# tools: note() writes a short record on purpose (a QUESTION, a DECISION or a
+# TASK), and brief() reads back what matters for a scope. fab is the index:
+# note() posts to fab through the Service it was given, so the record shows
+# on fab's pages at once, and brief() is fab's fold of the latest revision of
+# every note. The call's own span stays in the trace as provenance; without
+# fab, the span is the only record.
+
+"""
+What a note is: a QUESTION (an ask with options and a recommendation), a
+DECISION (the current answer, by the owner or as an agent's reading), or a
+TASK (work with no question behind it).
+"""
+enum Kind { QUESTION DECISION TASK }
+
+"""
+Who said it: the owner (USER), or an agent's reading (AGENT).
+"""
+enum Author { USER AGENT }
+
+"""
+Where a note stands. DONE needs evidence: a commit, PR, check or span.
+"""
+enum Status { OPEN BLOCKED DONE DROPPED }
+
+"""
+Notes on the work: questions for the owner, decisions and tasks, written on
+purpose and read back as a brief. One id names a note for its whole life: a
+QUESTION is answered by a DECISION under the same id, which is DONE once
+there is evidence.
+"""
+type Notes {
+  let fab: Service = null
+  let defaultLabels: [String!]! = []
+
+  new(
+    """
+    fab's API, tunneled in (fab passes Host.service for its own port). Without
+    it, a note is recorded only by this call's span in the trace, and there
+    is no brief.
+    """
+    fab: Service = null,
+    """
+    Labels added to every note, e.g. ["ws:agent-dir", "branch:fab/agent-dir/1-x"]
+    for a session fab starts.
+    """
+    labels: [String!] = null,
+  ) {
+    self.fab = fab
+    let ls = labels
+    if (ls != null) {
+      self.defaultLabels = ls
+    }
+    self
+  }
+
+  """
+  The notes tools: note and brief.
+  """
+  agent(base: LLM!): LLM! @agent {
+    base.withTools(currentNode).withSystemPrompt(guide)
+  }
+
+  """
+  Record a note: a QUESTION for the owner, a DECISION (the current answer, by
+  the owner or as your reading), or a TASK. Write the decision and its
+  reason in a sentence or two, not a summary of the session. One id names a
+  note for its whole life (e.g. "agent-dir/parked-in-directory"): writing
+  the same id again records a new revision.
+
+  A QUESTION offers options and a recommendation. It is the owner's to
+  answer unless you set design: false for a purely engineering question
+  with fixed options. DONE needs evidence: a commit, PR, check or span.
+
+  Returns a one-line receipt.
+  """
+  note(
+    """
+    The note's id, path-shaped: "<workstream or topic>/<slug>".
+    """
+    id: String!,
+    kind: Kind!,
+    """
+    Short Markdown: the question, or the decision and its reason.
+    """
+    text: String!,
+    """
+    USER only when the owner said it in this conversation; your own reading
+    is AGENT. An open QUESTION is closed only by the owner's answer on fab.
+    """
+    by: Author! = Author.AGENT,
+    """
+    OPEN when unset.
+    """
+    status: Status = null,
+    """
+    Commits, PRs, checks or spans; required for DONE.
+    """
+    evidence: [String!] = null,
+    """
+    QUESTION only: the answers on offer.
+    """
+    options: [String!] = null,
+    """
+    QUESTION only: the option you would pick, verbatim.
+    """
+    recommended: String = null,
+    """
+    QUESTION only: the owner's to answer, never Jev's. Unset means yes.
+    """
+    design: Boolean = null,
+    """
+    More labels, e.g. "pr:dagger#15372". ws: and branch: are added for
+    sessions fab starts.
+    """
+    labels: [String!] = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let rec = record(id, kind, text, by, status, evidence, options, recommended, design, labels)
+    let f = fab
+    if (f == null) {
+      return `noted ${id}: ${rec.kind} ${rec.status} (no fab: the trace is the record)`
+    }
+    let res = call(f, "POST", "/v1/notes", JSON.encode(rec))
+    let receipt: {{receipt: String!}}! = JSON.decode(res)
+    receipt.receipt
+  }
+
+  """
+  What matters for a scope, ~1-2k tokens, in this order: what needs the
+  owner's answer, decided but not done, confirmed, agents' readings, recent
+  sessions, live agents. Read it before deciding something that may already
+  be decided.
+  """
+  brief(
+    """
+    A label, e.g. "ws:agent-dir". Defaults to this session's workstream, if
+    fab started it; "*" for everything.
+    """
+    scope: String = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let f = fab
+    if (f == null) {
+      return "No brief: this session has no fab to read notes from."
+    }
+    let mine = defaultLabels.find { l => l.hasPrefix("ws:") } ?? ""
+    let asked = scope ?? mine
+    let label = if (asked == "*") { "" } else { asked }
+    call(f, "GET", "/v1/brief?label=" + escapeQuery(label), "")
+  }
+
+  # The record posted to fab, validated here so an agent learns what is
+  # wrong without a round trip.
+  let record(
+    id: String!,
+    kind: Kind!,
+    text: String!,
+    by: Author!,
+    status: Status,
+    evidence: [String!],
+    options: [String!],
+    recommended: String,
+    design: Boolean,
+    labels: [String!],
+  ): NoteRecord! {
+    let nid = id.trimSpace
+    if (nid == "") {
+      raise "note: id must not be empty"
+    }
+    if (text.trimSpace == "") {
+      raise "note: text must not be empty"
+    }
+    let st = status ?? Status.OPEN
+    let ev = evidence ?? []
+    if (st == Status.DONE and ev.isEmpty) {
+      raise "note: DONE needs evidence (a commit, PR, check or span)"
+    }
+    let opts = options ?? []
+    if (kind != Kind.QUESTION) {
+      if (!opts.isEmpty or recommended != null or design != null) {
+        raise "note: options, recommended and design are for QUESTIONs only"
+      }
+    }
+    let rec = recommended ?? ""
+    if (rec != "" and !opts.isEmpty and !opts.contains(rec)) {
+      raise `note: recommended "${rec}" is not one of the options`
+    }
+    NoteRecord(
+      noteId: nid,
+      kind: toString(kind),
+      text: text,
+      by: toString(by),
+      status: toString(st),
+      evidence: ev,
+      options: opts,
+      recommended: rec,
+      # An unflagged question is the owner's.
+      design: kind == Kind.QUESTION and (design ?? true),
+      labels: (defaultLabels + (labels ?? [])).uniq,
+    )
+  }
+}
+
+"""
+A note as fab stores it (one revision).
+"""
+type NoteRecord {
+  """
+  JSON key "id" (an object field may not be named id).
+  """
+  noteId: String! @JSON.field(name: "id")
+  kind: String!
+  text: String!
+  by: String!
+  status: String!
+  evidence: [String!]!
+  options: [String!]!
+  recommended: String!
+  design: Boolean!
+  labels: [String!]!
+}
+
+let guide: String! = """
+  You have notes tools. Call brief() before a decision that may already be
+  made. Record with note() only what should outlive this conversation: a
+  QUESTION the owner must answer (with options and your recommendation), a
+  DECISION and its reason (by AGENT when it is your reading), or a TASK.
+  Keep each note to a sentence or two. Mark a note DONE only with evidence.
+"""
+
+# A request to fab: the response body, or an error with fab's message.
+#
+# The port comes from fab.endpoint, not fab.ports: a Host.service's ports
+# are only known while it runs, and the tunnel fab passes in runs only while
+# something binds it (withServiceBinding below starts it for the request).
+# endpoint reads a Host.service's port from its definition, and a container
+# service's from its exposed ports; a container service exposing none is
+# taken to listen on fab's default port, 7070.
+let call(fab: Service!, method: String!, path: String!, body: String!): String! {
+  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let port = endpoint.split(":").takeLast[0]!
+  let url = `http://fab:${port}${path}`
+  let out = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", fab)
+    .withNewFile("/body.json", body)
+    .withEnvVariable("NONCE", Random.string)
+    .withExec(["sh", "-c", curlScript, "curl", method, url], expect: ReturnType.ANY)
+  let code = out.exitCode
+  let stdout = out.stdout
+  if (code != 0) {
+    # fab's error is the body (stdout); with none, curl itself failed (a
+    # refused connection, say), and says so on stderr.
+    let said = if (stdout.trimSpace != "") { stdout.trimSpace } else { out.stderr.trimSpace }
+    raise `fab ${method} ${path}: ${said}`
+  }
+  stdout
+}
+
+# Fails (exit 22) on HTTP errors, printing fab's {"error"} body. The Host
+# is localhost: fab answers only to its own names (its DNS-rebinding guard),
+# and the tunnel lands on the host's localhost anyway.
+let curlScript: String! = """
+  if [ "$1" = GET ]; then
+    curl -sS --fail-with-body -H 'Host: localhost' "$2"
+  else
+    curl -sS --fail-with-body -X "$1" -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$2"
+  fi
+"""
+
+let escapeQuery(s: String!): String! {
+  s.replace("%", "%25").replace(" ", "%20").replace("&", "%26")
+    .replace("#", "%23").replace("+", "%2B").replace("?", "%3F")
+}

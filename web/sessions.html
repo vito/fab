@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions · fab</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+<style>
+  #filters { display: flex; gap: 8px; }
+  #filters input, #filters select { border: 1px solid var(--l2); border-radius: 6px; padding: 4px 8px; background: var(--panel); }
+  #filters input { flex: 1; }
+  tr.gone td { color: color-mix(in srgb, var(--sub) 70%, var(--panel)); }
+  .untitled { font-style: italic; color: var(--sub); }
+  td.when { white-space: nowrap; color: var(--sub); }
+</style>
+</head>
+<body>
+<div class="top">
+  <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / Sessions</span>
+  <span class="meta" id="status">Loading…</span>
+  <span class="sp"></span>
+  <a class="btn" href="/memory">Memory</a>
+</div>
+<div class="main">
+  <div class="panel"><h5><span>Held workstream sessions · prompt queues</span><span id="queues-count"></span></h5>
+    <div id="queues"></div>
+  </div>
+  <div class="panel"><h5><span>Workstream sessions · every session fab held, newest first, and where its trace is</span><span id="ws-sessions-count"></span></h5>
+    <div id="ws-sessions"></div>
+  </div>
+  <div class="panel"><h5><span>Prompt rules · <span id="rules-path" class="mono" style="text-transform:none;letter-spacing:0"></span></span><span id="rules-count"></span></h5>
+    <div id="rules"></div>
+  </div>
+  <div class="panel"><h5><span>Remembered grants · “Allow forever”, answered before any rule</span><span id="grants-count"></span></h5>
+    <div id="grants"></div>
+  </div>
+  <form id="filters">
+    <input name="q" type="search" placeholder="title contains…">
+    <select name="state">
+      <option value="">any state</option>
+      <option>active</option>
+      <option>finalizing</option>
+      <option>closed</option>
+      <option>interrupted</option>
+      <option>incomplete</option>
+    </select>
+  </form>
+  <div class="panel">
+    <table class="t">
+      <thead><tr><th>Title</th><th>Workstream</th><th>State</th><th>Started</th><th>Expires</th><th>Dagger Cloud</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+  </div>
+</div>
+<script>
+const form = document.getElementById("filters");
+const tbody = document.getElementById("sessions");
+const status = document.getElementById("status");
+
+function when(iso) {
+  return iso ? new Date(iso).toLocaleString() : "";
+}
+
+function cell(row, text, cls) {
+  const td = row.insertCell();
+  td.textContent = text;
+  if (cls) td.className = cls;
+  return td;
+}
+
+let latest = 0;
+
+// Provenance, as the last /v1/sessions said: where Cloud links go, and
+// which trace is which workstream's session.
+let cloud = null, wsSessions = [], fabTrace = "";
+
+// cloudURL is as app.js builds it: <url>/<org>/traces/<trace>.
+function cloudURL(traceId) {
+  if (!cloud || !cloud.org || !traceId) return "";
+  return `${(cloud.url || "https://dagger.cloud").replace(/\/+$/, "")}/${encodeURIComponent(cloud.org)}/traces/${encodeURIComponent(traceId)}`;
+}
+
+function cloudCell(row, traceId) {
+  const td = row.insertCell();
+  td.className = "where";
+  const href = cloudURL(traceId);
+  if (href) td.append(Object.assign(document.createElement("a"), { className: "cloud", href, target: "_blank", rel: "noopener", textContent: "☁ view", title: "view trace " + traceId + " in Dagger Cloud" }));
+  return td;
+}
+
+async function load() {
+  const seq = ++latest;
+  const params = new URLSearchParams();
+  for (const [k, v] of new FormData(form)) if (v) params.set(k, v);
+  try {
+    const resp = await fetch("/v1/sessions?" + params);
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    const d = await resp.json();
+    const { sessions } = d;
+    if (seq !== latest) return; // a newer filter is in flight
+    cloud = d.cloud; wsSessions = d.wsSessions || []; fabTrace = d.fabTrace || "";
+    const wsOf = {};
+    for (const s of wsSessions) if (!s.housekeeping && s.traceId) wsOf[s.traceId] = s.ws;
+    tbody.replaceChildren();
+    for (const s of sessions) {
+      const row = tbody.insertRow();
+      if (s.goneAt) row.className = "gone";
+      row.title = s.traceID;
+      if (s.title) cell(row, s.title);
+      else cell(row, s.traceID, "untitled");
+      const ws = wsOf[s.traceID];
+      const wsCell = row.insertCell();
+      if (ws) wsCell.append(Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(ws), textContent: ws }));
+      else if (s.traceID === fabTrace) wsCell.textContent = "fab serve";
+      cell(row, s.state);
+      cell(row, when(s.startedAt), "when");
+      cell(row, s.goneAt ? "gone from engine" : when(s.expiresAt), "when");
+      cloudCell(row, s.traceID);
+    }
+    status.textContent = sessions.length + " sessions indexed" + (cloud ? " · linking to Dagger Cloud org " + cloud.org : " · no Dagger Cloud org (dagger login, or [cloud] org in fab.toml): no links");
+    renderWSSessions();
+    loadQueues();
+  } catch (err) {
+    status.textContent = "Failed to load sessions: " + err.message;
+  }
+}
+
+// Every workstream session fab.db recorded: sessions are released and
+// reopened, and the engine may not archive a short one, so this is the
+// history; housekeeping sessions are spans of fab serve's trace.
+function renderWSSessions() {
+  const box = document.getElementById("ws-sessions");
+  document.getElementById("ws-sessions-count").textContent = wsSessions.length;
+  if (!wsSessions.length) {
+    box.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: "No workstream session yet." }));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "t";
+  table.createTHead().insertRow().append(...["Workstream", "Session", "Trace", "Started", "Ended", "Dagger Cloud"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  const body = table.createTBody();
+  for (const s of [...wsSessions].reverse()) {
+    const row = body.insertRow();
+    row.insertCell().append(Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(s.ws), textContent: s.ws }));
+    cell(row, s.housekeeping ? "housekeeping, in fab serve's trace" : "its own", "small");
+    cell(row, s.traceId || "unknown", "mono small");
+    cell(row, when(s.startedAt), "when");
+    cell(row, s.endedAt ? when(s.endedAt) : "held", "when");
+    cloudCell(row, s.traceId);
+  }
+  box.replaceChildren(table);
+}
+
+form.addEventListener("input", load);
+form.addEventListener("submit", (e) => { e.preventDefault(); load(); });
+load();
+
+// How fab follows each held session's prompt queue: queued (its prompts
+// come to fab), or why not.
+const stateClass = { queued: "done", unavailable: "err", connecting: "q", reconnecting: "work" };
+async function loadQueues() {
+  const box = document.getElementById("queues");
+  let queues;
+  try {
+    const resp = await fetch("/v1/prompt-queues");
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    ({ queues } = await resp.json());
+  } catch (err) {
+    box.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: "Failed to load: " + err.message }));
+    return;
+  }
+  document.getElementById("queues-count").textContent = queues.length;
+  if (!queues.length) {
+    box.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: "No workstream session is held." }));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "t";
+  table.createTHead().insertRow().append(...["Workstream", "Prompts", "Why / detail", "Since", "Dagger Cloud"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  const body = table.createTBody();
+  for (const q of queues) {
+    const row = body.insertRow();
+    row.dataset.ws = q.ws;
+    const a = Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(q.ws), textContent: q.ws });
+    row.insertCell().append(a);
+    const tag = Object.assign(document.createElement("span"), {
+      className: "st " + (stateClass[q.state] || "q"),
+      textContent: q.state === "queued" ? "queued for fab" : q.state === "unavailable" ? "prompts not queued" : q.state,
+    });
+    row.insertCell().append(tag);
+    cell(row, q.detail || "", "small");
+    cell(row, when(q.since), "when");
+    // The session held now: the workstream's latest that hasn't ended.
+    const held = wsSessions.filter((s) => s.ws === q.ws && !s.endedAt).pop();
+    cloudCell(row, held && held.traceId);
+  }
+  box.replaceChildren(table);
+}
+loadQueues();
+setInterval(loadQueues, 5000);
+
+// fab.toml's rules, which answer prompts before they reach you.
+async function loadRules() {
+  const box = document.getElementById("rules");
+  const div = (cls, text) => Object.assign(document.createElement("div"), { className: cls, textContent: text });
+  let d;
+  try {
+    const resp = await fetch("/v1/prompt-rules");
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    d = await resp.json();
+  } catch (err) {
+    box.replaceChildren(div("empty", "Failed to load: " + err.message));
+    return;
+  }
+  document.getElementById("rules-path").textContent = d.path || "no fab.toml";
+  document.getElementById("rules-count").textContent = d.rules.length;
+  const parts = [];
+  if (d.error) parts.push(div("err-banner", d.error + " — no prompt is answered by a rule until it is fixed."));
+  if (!d.rules.length) {
+    parts.push(div("empty", "No rules: every prompt but those you allowed forever is yours to answer."));
+  } else {
+    const table = document.createElement("table");
+    table.className = "t";
+    table.createTHead().insertRow().append(...["Rule", "Type", "Kind", "Subject", "Requester", "Answer"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+    const body = table.createTBody();
+    for (const r of d.rules) {
+      const row = body.insertRow();
+      cell(row, r.name);
+      cell(row, r.type);
+      cell(row, r.kind, "mono");
+      cell(row, Array.isArray(r.subject) ? r.subject.join("\n") : r.subject || "any", "mono").style.whiteSpace = "pre-line";
+      cell(row, [r.module && "module " + r.module, r.moduleRef && "ref " + r.moduleRef, r.function && "function " + r.function].filter(Boolean).join(" · ") || "any", "small");
+      cell(row, String(r.answer));
+    }
+    parts.push(table);
+  }
+  box.replaceChildren(...parts);
+}
+loadRules();
+setInterval(loadRules, 10000);
+
+// The forever grants fab remembers, each with a way to forget it.
+async function loadGrants() {
+  const box = document.getElementById("grants");
+  const div = (cls, text) => Object.assign(document.createElement("div"), { className: cls, textContent: text });
+  let grants;
+  try {
+    const resp = await fetch("/v1/prompt-grants");
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    ({ grants } = await resp.json());
+  } catch (err) {
+    box.replaceChildren(div("empty", "Failed to load: " + err.message));
+    return;
+  }
+  document.getElementById("grants-count").textContent = grants.length;
+  if (!grants.length) {
+    box.replaceChildren(div("empty", "None: nothing was allowed forever."));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "t";
+  table.createTHead().insertRow().append(...["Kind", "Subject", "Module", "Granted", ""].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  const body = table.createTBody();
+  for (const g of grants) {
+    const row = body.insertRow();
+    row.title = g.persistentKey;
+    cell(row, g.kind, "mono");
+    cell(row, g.subject, "mono");
+    cell(row, g.module);
+    cell(row, when(g.grantedAt) + (g.ws ? " in " + g.ws : ""), "when");
+    const btn = Object.assign(document.createElement("button"), { className: "btn", textContent: "Forget" });
+    btn.dataset.forget = g.persistentKey;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const resp = await fetch("/v1/prompt-grants/forget", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ persistentKey: g.persistentKey }) });
+      if (!resp.ok) { btn.disabled = false; btn.textContent = "failed: " + resp.status; return; }
+      loadGrants();
+    };
+    row.insertCell().append(btn);
+  }
+  box.replaceChildren(table);
+}
+loadGrants();
+</script>
+</body>
+</html>

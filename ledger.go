@@ -1,0 +1,1189 @@
+package fab
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// The ledger: what the runner stores. It decides nothing; the factory
+// module's step does. Events (step inputs), steps (their results) and the
+// feed (what changed, for /v1/events) are append-only. Workstreams, agents,
+// questions and reports are current state derived from steps.
+const ledgerSchema = `
+CREATE TABLE IF NOT EXISTS workstreams (
+	id         TEXT PRIMARY KEY,
+	title      TEXT NOT NULL,
+	brief      TEXT NOT NULL DEFAULT '',
+	repo       TEXT NOT NULL DEFAULT '',
+	base       TEXT NOT NULL DEFAULT '',
+	phase      TEXT NOT NULL,
+	state      TEXT NOT NULL,          -- the factory state JSON, as of the last step
+	error      TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+	seq  INTEGER PRIMARY KEY AUTOINCREMENT,
+	ws   TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	body TEXT NOT NULL,                -- the event JSON passed to step
+	at   TEXT NOT NULL,
+	step_started_at TEXT               -- a step of it began (and, with no step row, never finished)
+);
+CREATE INDEX IF NOT EXISTS events_ws ON events (ws, seq);
+CREATE TABLE IF NOT EXISTS steps (
+	seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+	ws        TEXT NOT NULL,
+	event_seq INTEGER NOT NULL UNIQUE,
+	result    TEXT NOT NULL DEFAULT '', -- the step's JSON, verbatim
+	error     TEXT NOT NULL DEFAULT '', -- why it failed or was refused
+	at        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+	handle     TEXT PRIMARY KEY,
+	ws         TEXT NOT NULL,
+	role       TEXT NOT NULL DEFAULT '',
+	unit       TEXT NOT NULL DEFAULT '',
+	state      TEXT NOT NULL DEFAULT '',
+	error      TEXT NOT NULL DEFAULT '',
+	waiting    INTEGER NOT NULL DEFAULT 0, -- a step asked the runner to wait on it
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	conversation    TEXT, -- its Conversation JSON, kept when it settles and before a release
+	conversation_at TEXT,
+	name       TEXT NOT NULL DEFAULT '',
+	trace_id   TEXT NOT NULL DEFAULT '', -- the trace of the session it lives in
+	span_id    TEXT NOT NULL DEFAULT ''  -- its loop span, if known
+);
+CREATE TABLE IF NOT EXISTS questions (
+	n           INTEGER PRIMARY KEY AUTOINCREMENT,
+	ws          TEXT NOT NULL,
+	key         TEXT NOT NULL,         -- the module's id for it, e.g. "Q-1"
+	kind        TEXT NOT NULL DEFAULT '',
+	text        TEXT NOT NULL,
+	options     TEXT NOT NULL DEFAULT '[]',
+	recommended TEXT NOT NULL DEFAULT '',
+	design      INTEGER NOT NULL DEFAULT 0,
+	answer      TEXT,
+	asked_at    TEXT NOT NULL,
+	answered_at TEXT,
+	closed_at   TEXT,                  -- a step closed it unanswered
+	UNIQUE (ws, key)
+);
+CREATE TABLE IF NOT EXISTS reports (
+	ws   TEXT NOT NULL,
+	name TEXT NOT NULL,
+	at   TEXT NOT NULL,
+	PRIMARY KEY (ws, name)
+);
+CREATE TABLE IF NOT EXISTS feed (
+	seq  INTEGER PRIMARY KEY AUTOINCREMENT,
+	ws   TEXT NOT NULL DEFAULT '',
+	type TEXT NOT NULL,
+	data TEXT NOT NULL,
+	at   TEXT NOT NULL,
+	trace_id TEXT NOT NULL DEFAULT '', -- where it happened, if in a trace
+	span_id  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS feed_ws ON feed (ws, seq);
+CREATE TABLE IF NOT EXISTS ws_sessions (
+	n            INTEGER PRIMARY KEY AUTOINCREMENT,
+	ws           TEXT NOT NULL,
+	trace_id     TEXT NOT NULL DEFAULT '', -- its trace ('' if the engine couldn't say)
+	pid          INTEGER NOT NULL DEFAULT 0, -- its holder's
+	housekeeping INTEGER NOT NULL DEFAULT 0, -- a short-lived session, in fab's trace
+	started_at   TEXT NOT NULL,            -- as its holder reported it
+	ended_at     TEXT,                     -- released, or found gone
+	UNIQUE (ws, pid, started_at)
+);
+CREATE INDEX IF NOT EXISTS ws_sessions_ws ON ws_sessions (ws, n);
+`
+
+// migrations add columns newer than an existing fab.db's tables; a
+// "duplicate column" error means it is already there.
+var migrations = []string{
+	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
+	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,
+	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,
+	// Provenance: where an agent lives, and where a feed entry happened.
+	`ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE agents ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE agents ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE feed ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE feed ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
+}
+
+// Workstream is one thing asked of the factory.
+type Workstream struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Brief     string    `json:"brief"`
+	Repo      string    `json:"repo"`
+	Base      string    `json:"base"`
+	Phase     string    `json:"phase"`
+	Error     string    `json:"error,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Event is a step input, as recorded.
+type Event struct {
+	Seq  int64           `json:"seq"`
+	WS   string          `json:"ws"`
+	Kind string          `json:"kind"`
+	Body json.RawMessage `json:"body"`
+	At   time.Time       `json:"at"`
+}
+
+// AgentRow is an agent a step spawned, as the runner last saw it.
+type AgentRow struct {
+	Handle    string    `json:"handle"`
+	WS        string    `json:"ws"`
+	Role      string    `json:"role"`
+	Unit      string    `json:"unit,omitempty"`
+	State     string    `json:"state"`
+	Error     string    `json:"error,omitempty"`
+	Waiting   bool      `json:"waiting"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	Name      string    `json:"name,omitempty"`
+	// TraceID is the trace of the session it was spawned in, where it
+	// lives; SpanID its loop span, if known (the engine doesn't say yet).
+	TraceID string `json:"traceId,omitempty"`
+	SpanID  string `json:"spanId,omitempty"`
+}
+
+// Question is something a step asked of you. Key is the module's id for it
+// ("Q-1", unique within the workstream); ID is "<ws>:<key>".
+type Question struct {
+	ID          string     `json:"id"`
+	WS          string     `json:"ws"`
+	Key         string     `json:"key"`
+	Kind        string     `json:"kind,omitempty"`
+	Text        string     `json:"text"`
+	Options     []string   `json:"options"`
+	Recommended string     `json:"recommended,omitempty"`
+	Design      bool       `json:"design"`
+	Answer      *string    `json:"answer,omitempty"`
+	AskedAt     time.Time  `json:"askedAt"`
+	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
+	ClosedAt    *time.Time `json:"closedAt,omitempty"`
+}
+
+// Open reports whether the question still wants an answer.
+func (q Question) Open() bool { return q.Answer == nil && q.ClosedAt == nil }
+
+// Report is a rendered report, served at URL.
+type Report struct {
+	WS   string    `json:"ws"`
+	Name string    `json:"name"`
+	URL  string    `json:"url"`
+	At   time.Time `json:"at"`
+}
+
+// FeedEntry is one change, as streamed by /v1/events.
+type FeedEntry struct {
+	Seq  int64           `json:"seq"`
+	WS   string          `json:"ws,omitempty"`
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
+	At   time.Time       `json:"at"`
+	// TraceID (and SpanID, if known) say where it happened: the trace of
+	// the session a step ran in, of fab's own session for what fab did
+	// there (a message you sent), of the span that asked a prompt.
+	TraceID string `json:"traceId,omitempty"`
+	SpanID  string `json:"spanId,omitempty"`
+}
+
+type traceKey struct{}
+
+// TraceRef is where something happened: a trace, and a span in it if known.
+type TraceRef struct {
+	TraceID string `json:"traceId,omitempty"`
+	SpanID  string `json:"spanId,omitempty"`
+}
+
+// WithTrace says that what is recorded under ctx (feed entries, agents
+// spawned) happened in trace (and span, if set).
+func WithTrace(ctx context.Context, trace, span string) context.Context {
+	return context.WithValue(ctx, traceKey{}, TraceRef{TraceID: trace, SpanID: span})
+}
+
+// traceOf is the TraceRef WithTrace gave ctx, if any.
+func traceOf(ctx context.Context) TraceRef {
+	t, _ := ctx.Value(traceKey{}).(TraceRef)
+	return t
+}
+
+// ErrNotFound is a missing workstream, question or agent.
+var ErrNotFound = errors.New("not found")
+
+func now() string { return time.Now().UTC().Format(timeFormat) }
+
+func parseT(s string) time.Time {
+	t, _ := time.Parse(timeFormat, s)
+	return t
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func addFeed(ctx context.Context, tx execer, ws, typ string, data any) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	t := traceOf(ctx)
+	_, err = tx.ExecContext(ctx, `INSERT INTO feed (ws, type, data, at, trace_id, span_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		ws, typ, string(raw), now(), t.TraceID, t.SpanID)
+	return err
+}
+
+var slugRE = regexp.MustCompile(`[^a-z0-9]+`)
+
+// Slug makes a workstream ID from a title.
+func Slug(title string) string {
+	s := strings.Trim(slugRE.ReplaceAllString(strings.ToLower(title), "-"), "-")
+	if len(s) > 40 {
+		s = strings.TrimRight(s[:40], "-")
+	}
+	if s == "" {
+		s = "ws"
+	}
+	return s
+}
+
+// CreateWorkstream records a new workstream in phase intake, with its
+// initial factory state, and its "created" event. The ID is a slug of the
+// title, suffixed to be unique.
+func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream, Event, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return w, Event{}, err
+	}
+	defer tx.Rollback()
+	base := Slug(w.Title)
+	w.ID = base
+	for i := 2; ; i++ {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, w.ID).Scan(&n); err != nil {
+			return w, Event{}, err
+		}
+		if n == 0 {
+			break
+		}
+		w.ID = fmt.Sprintf("%s-%d", base, i)
+	}
+	w.Phase = "intake"
+	t := now()
+	w.CreatedAt, w.UpdatedAt = parseT(t), parseT(t)
+	state, err := json.Marshal(InitialState(w))
+	if err != nil {
+		return w, Event{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t); err != nil {
+		return w, Event{}, err
+	}
+	if err := addFeed(ctx, tx, w.ID, "workstream.created", w); err != nil {
+		return w, Event{}, err
+	}
+	ev, err := appendEvent(ctx, tx, w.ID, map[string]any{"kind": "created"})
+	if err != nil {
+		return w, Event{}, err
+	}
+	return w, ev, tx.Commit()
+}
+
+// AppendEvent records a step input for ws. body must have a "kind".
+func (s *Store) AppendEvent(ctx context.Context, ws string, body map[string]any) (Event, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Event{}, err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, ws).Scan(&n); err != nil {
+		return Event{}, err
+	}
+	if n == 0 {
+		return Event{}, ErrNotFound
+	}
+	ev, err := appendEvent(ctx, tx, ws, body)
+	if err != nil {
+		return Event{}, err
+	}
+	return ev, tx.Commit()
+}
+
+func appendEvent(ctx context.Context, tx *sql.Tx, ws string, body map[string]any) (Event, error) {
+	kind, _ := body["kind"].(string)
+	if kind == "" {
+		return Event{}, errors.New("event has no kind")
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return Event{}, err
+	}
+	t := now()
+	r, err := tx.ExecContext(ctx, `INSERT INTO events (ws, kind, body, at) VALUES (?, ?, ?, ?)`, ws, kind, string(raw), t)
+	if err != nil {
+		return Event{}, err
+	}
+	seq, err := r.LastInsertId()
+	if err != nil {
+		return Event{}, err
+	}
+	ev := Event{Seq: seq, WS: ws, Kind: kind, Body: raw, At: parseT(t)}
+	if kind == "tick" {
+		return ev, nil // what a tick does shows as its step; most do nothing
+	}
+	return ev, addFeed(ctx, tx, ws, "event", ev)
+}
+
+// PendingEvents are ws's events with no step yet, oldest first.
+func (s *Store) PendingEvents(ctx context.Context, ws string) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, ws, kind, body, at FROM events e
+		WHERE ws = ? AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq)
+		ORDER BY seq`, ws)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var evs []Event
+	for rows.Next() {
+		var e Event
+		var body, at string
+		if err := rows.Scan(&e.Seq, &e.WS, &e.Kind, &body, &at); err != nil {
+			return nil, err
+		}
+		e.Body, e.At = json.RawMessage(body), parseT(at)
+		evs = append(evs, e)
+	}
+	return evs, rows.Err()
+}
+
+// WorkstreamsWithPending lists workstreams that have unstepped events.
+func (s *Store) WorkstreamsWithPending(ctx context.Context) ([]string, error) {
+	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
+		WHERE NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+}
+
+// StepStarted marks that a step of event seq is about to run.
+func (s *Store) StepStarted(ctx context.Context, seq int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET step_started_at = ? WHERE seq = ?`, now(), seq)
+	return err
+}
+
+// InterruptedSteps lists workstreams with an event whose step began but
+// recorded nothing: fab went mid-step, and whatever the step did (a spawn,
+// say) went unrecorded.
+func (s *Store) InterruptedSteps(ctx context.Context) ([]string, error) {
+	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
+		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+}
+
+func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at`
+
+func scanWS(sc interface{ Scan(...any) error }) (Workstream, error) {
+	var w Workstream
+	var c, u string
+	err := sc.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u)
+	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
+	return w, err
+}
+
+// Workstreams lists every workstream, newest first.
+func (s *Store) Workstreams(ctx context.Context) ([]Workstream, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+wsCols+` FROM workstreams ORDER BY created_at DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Workstream{}
+	for rows.Next() {
+		w, err := scanWS(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// States returns every workstream's current factory state, by ID.
+func (s *Store) States(ctx context.Context) (map[string]State, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, state FROM workstreams`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]State{}
+	for rows.Next() {
+		var id, st string
+		if err := rows.Scan(&id, &st); err != nil {
+			return nil, err
+		}
+		out[id] = State(st)
+	}
+	return out, rows.Err()
+}
+
+// Workstream returns one workstream and its current factory state.
+func (s *Store) Workstream(ctx context.Context, id string) (Workstream, json.RawMessage, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+wsCols+`, state FROM workstreams WHERE id = ?`, id)
+	var w Workstream
+	var c, u, state string
+	err := row.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return w, nil, ErrNotFound
+	}
+	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
+	return w, json.RawMessage(state), err
+}
+
+// SetWorkstreamError records (or clears, with "") why ws is stuck.
+func (s *Store) SetWorkstreamError(ctx context.Context, ws, msg string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var cur string
+	if err := tx.QueryRowContext(ctx, `SELECT error FROM workstreams WHERE id = ?`, ws).Scan(&cur); err != nil {
+		return err
+	}
+	if cur == msg {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET error = ?, updated_at = ? WHERE id = ?`, msg, now(), ws); err != nil {
+		return err
+	}
+	if err := addFeed(ctx, tx, ws, "workstream.error", map[string]string{"error": msg}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// StepRecord is one step: its event and verbatim result or error.
+type StepRecord struct {
+	Seq      int64           `json:"seq"`
+	EventSeq int64           `json:"eventSeq"`
+	Result   json.RawMessage `json:"result,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	At       time.Time       `json:"at"`
+}
+
+// FailStep records that ev's step failed or was refused: the event is
+// consumed and the workstream's state is unchanged.
+func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, error, at) VALUES (?, ?, ?, ?, ?)`,
+		ev.WS, ev.Seq, string(raw), reason, now()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET error = ?, updated_at = ? WHERE id = ?`, reason, now(), ev.WS); err != nil {
+		return err
+	}
+	if err := addFeed(ctx, tx, ev.WS, "step.refused", map[string]any{"event": ev.Seq, "kind": ev.Kind, "error": reason}); err != nil {
+		return err
+	}
+	if ev.Kind == "answered" {
+		// The state still holds the question open, so the answer didn't
+		// land: reopen it to be answered again.
+		var body struct{ Question string }
+		json.Unmarshal(ev.Body, &body)
+		r, err := tx.ExecContext(ctx, `UPDATE questions SET answer = NULL, answered_at = NULL
+			WHERE ws = ? AND key = ? AND closed_at IS NULL`, ev.WS, body.Question)
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			if err := addFeed(ctx, tx, ev.WS, "question.reopened", map[string]any{"id": questionID(ev.WS, body.Question), "key": body.Question}); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// ApplyStep persists a validated step: the new state and phase, the step
+// record, agents, questions, reports (already written to disk) and notes.
+func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepResult, reports []Report) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	phase := res.State.Phase()
+	var prev, prevErr string
+	if err := tx.QueryRowContext(ctx, `SELECT state, error FROM workstreams WHERE id = ?`, ev.WS).Scan(&prev, &prevErr); err != nil {
+		return err
+	}
+	// A tick that changed nothing (a merge poll of a PR still open, say)
+	// leaves no trace but its step row: every few minutes, those would
+	// push everything else out of the feed.
+	quiet := ev.Kind == "tick" && prevErr == "" && quietStep(res) && sameJSON(prev, string(res.State))
+	if quiet {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,
+			ev.WS, ev.Seq, string(raw), t); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', updated_at = ? WHERE id = ?`,
+		phase, string(res.State), t, ev.WS); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,
+		ev.WS, ev.Seq, string(raw), t); err != nil {
+		return err
+	}
+	if err := addFeed(ctx, tx, ev.WS, "step", map[string]any{"event": ev.Seq, "kind": ev.Kind, "phase": phase}); err != nil {
+		return err
+	}
+	for _, tr := range res.Transitions {
+		if err := addFeed(ctx, tx, ev.WS, "transition", tr); err != nil {
+			return err
+		}
+	}
+	waits := map[string]bool{}
+	for _, w := range res.Waits {
+		if w.Agent != "" {
+			waits[w.Agent] = true
+		}
+	}
+	// Agents spawned by this step live in the session it ran in.
+	where := traceOf(ctx)
+	for _, a := range stepAgents(res) {
+		var known int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM agents WHERE handle = ?`, a.Handle).Scan(&known); err != nil {
+			return err
+		}
+		if known > 0 {
+			// Named now, perhaps, if it wasn't before.
+			if _, err := tx.ExecContext(ctx, `UPDATE agents SET name = ? WHERE handle = ? AND name = '' AND ? <> ''`, a.Name, a.Handle, a.Name); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (handle, ws, role, unit, name, trace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.Handle, ev.WS, a.Role, a.Unit, a.Name, where.TraceID, t, t); err != nil {
+			return err
+		}
+		if err := addFeed(ctx, tx, ev.WS, "agent.added", a); err != nil {
+			return err
+		}
+	}
+	// waits is the whole set to wait on now: it replaces the last one.
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET waiting = 0 WHERE ws = ? AND waiting = 1`, ev.WS); err != nil {
+		return err
+	}
+	for h := range waits {
+		// A wait on an agent the state doesn't list still gets a row.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (handle, ws, waiting, trace_id, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?)
+			ON CONFLICT (handle) DO UPDATE SET waiting = 1, updated_at = excluded.updated_at`, h, ev.WS, where.TraceID, t, t); err != nil {
+			return err
+		}
+	}
+	for _, q := range res.Questions {
+		opts, _ := json.Marshal(nonNil(q.Options))
+		r, err := tx.ExecContext(ctx, `INSERT INTO questions (ws, key, kind, text, options, recommended, design, asked_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ws, key) DO NOTHING`,
+			ev.WS, q.ID, q.Kind, q.Text, string(opts), q.Recommended, q.Design, t)
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			if err := addFeed(ctx, tx, ev.WS, "question.asked", map[string]any{"id": questionID(ev.WS, q.ID), "key": q.ID, "kind": q.Kind, "text": q.Text}); err != nil {
+				return err
+			}
+		}
+	}
+	// The state lists the open questions; any other unanswered one was
+	// closed by the step (a transition closes them all).
+	open := map[string]bool{}
+	for _, k := range res.State.QuestionIDs() {
+		open[k] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM questions WHERE ws = ? AND answer IS NULL AND closed_at IS NULL`, ev.WS)
+	if err != nil {
+		return err
+	}
+	var closing []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return err
+		}
+		if !open[k] {
+			closing = append(closing, k)
+		}
+	}
+	rows.Close()
+	for _, k := range closing {
+		if _, err := tx.ExecContext(ctx, `UPDATE questions SET closed_at = ? WHERE ws = ? AND key = ?`, t, ev.WS, k); err != nil {
+			return err
+		}
+		if err := addFeed(ctx, tx, ev.WS, "question.closed", map[string]any{"id": questionID(ev.WS, k), "key": k}); err != nil {
+			return err
+		}
+	}
+	for _, s := range res.Sends {
+		if err := addFeed(ctx, tx, ev.WS, "agent.sent", map[string]any{"handle": s.Agent, "text": s.Message, "resume": s.Resume, "by": "factory"}); err != nil {
+			return err
+		}
+	}
+	for _, rep := range reports {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO reports (ws, name, at) VALUES (?, ?, ?)
+			ON CONFLICT (ws, name) DO UPDATE SET at = excluded.at`, ev.WS, rep.Name, t); err != nil {
+			return err
+		}
+		if err := addFeed(ctx, tx, ev.WS, "report.added", rep); err != nil {
+			return err
+		}
+	}
+	for _, n := range res.Notes {
+		if err := addFeed(ctx, tx, ev.WS, "note", n); err != nil {
+			return err
+		}
+	}
+	if res.Again {
+		// Persist, then step again at once: the next step is a tick.
+		if _, err := appendEvent(ctx, tx, ev.WS, map[string]any{"kind": "tick"}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// quietStep reports whether a step did nothing but return its state: no
+// transitions, questions, reports, notes, sends or tick to follow.
+func quietStep(res StepResult) bool {
+	return len(res.Transitions) == 0 && len(res.Questions) == 0 && len(res.Reports) == 0 &&
+		len(res.Notes) == 0 && len(res.Sends) == 0 && len(res.Agents) == 0 && !res.Again
+}
+
+// sameJSON reports whether two JSON texts hold the same value.
+func sameJSON(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// questionID is a question's ID in the API, "<ws>:<key>": the module numbers
+// questions per workstream ("Q-1").
+func questionID(ws, key string) string { return ws + ":" + key }
+
+func parseQuestionID(id string) (ws, key string, ok bool) {
+	ws, key, ok = strings.Cut(id, ":")
+	return ws, key, ok && ws != "" && key != ""
+}
+
+const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at, name, trace_id, span_id`
+
+func scanAgent(sc interface{ Scan(...any) error }) (AgentRow, error) {
+	var a AgentRow
+	var c, u string
+	err := sc.Scan(&a.Handle, &a.WS, &a.Role, &a.Unit, &a.State, &a.Error, &a.Waiting, &c, &u, &a.Name, &a.TraceID, &a.SpanID)
+	a.CreatedAt, a.UpdatedAt = parseT(c), parseT(u)
+	return a, err
+}
+
+// Agents lists agents, of ws if set, oldest first.
+func (s *Store) Agents(ctx context.Context, ws string) ([]AgentRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentCols+` FROM agents WHERE (?1 = '' OR ws = ?1) ORDER BY created_at, handle`, ws)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentRow{}
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Agent returns one agent by handle.
+func (s *Store) Agent(ctx context.Context, handle string) (AgentRow, error) {
+	a, err := scanAgent(s.db.QueryRowContext(ctx, `SELECT `+agentCols+` FROM agents WHERE handle = ?`, handle))
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	return a, err
+}
+
+// WaitingAgents are agents a step is waiting on.
+func (s *Store) WaitingAgents(ctx context.Context) ([]AgentRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentCols+` FROM agents WHERE waiting = 1 ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentRow
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// SetAgentState records an agent's observed state, with a feed entry when it
+// changed.
+func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string) (changed bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var ws, cur, curErr, trace, span string
+	if err := tx.QueryRowContext(ctx, `SELECT ws, state, error, trace_id, span_id FROM agents WHERE handle = ?`, handle).Scan(&ws, &cur, &curErr, &trace, &span); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		return false, err
+	}
+	if cur == state && curErr == errMsg {
+		return false, nil
+	}
+	if cur == "RELEASED" && state != "RELEASED" {
+		// Its session ended: nothing observed later (a poll that raced the
+		// release) brings it back.
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET state = ?, error = ?, updated_at = ? WHERE handle = ?`, state, errMsg, now(), handle); err != nil {
+		return false, err
+	}
+	// It happened in the agent's session.
+	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// SaveConversation keeps an agent's conversation, so it can be read after
+// the agent's session ends.
+func (s *Store) SaveConversation(ctx context.Context, handle string, conv Conversation) error {
+	raw, err := json.Marshal(conv)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, string(raw), now(), handle)
+	return err
+}
+
+// StoredConversation is the last conversation kept for an agent, and when.
+func (s *Store) StoredConversation(ctx context.Context, handle string) (*Conversation, time.Time, error) {
+	var raw, at sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT conversation, conversation_at FROM agents WHERE handle = ?`, handle).Scan(&raw, &at)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !raw.Valid) {
+		return nil, time.Time{}, nil
+	} else if err != nil {
+		return nil, time.Time{}, err
+	}
+	var conv Conversation
+	if err := json.Unmarshal([]byte(raw.String), &conv); err != nil {
+		return nil, time.Time{}, err
+	}
+	return &conv, parseT(at.String), nil
+}
+
+// AgentSettled records that an agent settled. If a step is still waiting on
+// it, it appends the agent-settled event for its workstream's next step and
+// returns ok; an agent dropped from the wait set just has its state noted.
+func (s *Store) AgentSettled(ctx context.Context, handle, state, errMsg string) (ev Event, ok bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Event{}, false, err
+	}
+	defer tx.Rollback()
+	var ws, trace, span string
+	var waiting bool
+	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting, trace_id, span_id FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting, &trace, &span); err != nil {
+		return Event{}, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET state = ?, error = ?, waiting = 0, updated_at = ? WHERE handle = ?`,
+		state, errMsg, now(), handle); err != nil {
+		return Event{}, false, err
+	}
+	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg}); err != nil {
+		return Event{}, false, err
+	}
+	if waiting {
+		body := map[string]any{"kind": "agent-settled", "handle": handle, "state": state}
+		if errMsg != "" {
+			body["error"] = errMsg
+		}
+		ev, err = appendEvent(ctx, tx, ws, body)
+		if err != nil {
+			return Event{}, false, err
+		}
+	}
+	return ev, waiting, tx.Commit()
+}
+
+const qCols = `ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at`
+
+func scanQ(sc interface{ Scan(...any) error }) (Question, error) {
+	var q Question
+	var opts, asked string
+	var answer, answered, closed sql.NullString
+	err := sc.Scan(&q.WS, &q.Key, &q.Kind, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered, &closed)
+	q.ID = questionID(q.WS, q.Key)
+	json.Unmarshal([]byte(opts), &q.Options)
+	q.Options = nonNil(q.Options)
+	if answer.Valid {
+		q.Answer = &answer.String
+	}
+	q.AskedAt = parseT(asked)
+	q.AnsweredAt = parseTime(answered)
+	q.ClosedAt = parseTime(closed)
+	return q, err
+}
+
+// Questions lists questions, of ws if set, open ones only if open; oldest
+// first.
+func (s *Store) Questions(ctx context.Context, ws string, open bool) ([]Question, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+qCols+` FROM questions
+		WHERE (?1 = '' OR ws = ?1) AND (?2 = 0 OR (answer IS NULL AND closed_at IS NULL)) ORDER BY n`, ws, open)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Question{}
+	for rows.Next() {
+		q, err := scanQ(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// ErrAnswered is an answer to a question that already has one, or that a
+// step closed.
+var ErrAnswered = errors.New("question already answered or closed")
+
+// AnswerQuestion records your answer and appends the answered event, which
+// names the question by the module's key.
+func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question, Event, error) {
+	ws, key, ok := parseQuestionID(id)
+	if !ok {
+		return Question{}, Event{}, ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Question{}, Event{}, err
+	}
+	defer tx.Rollback()
+	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
+	if errors.Is(err, sql.ErrNoRows) {
+		return q, Event{}, ErrNotFound
+	} else if err != nil {
+		return q, Event{}, err
+	}
+	if !q.Open() {
+		return q, Event{}, ErrAnswered
+	}
+	t := now()
+	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ? WHERE ws = ? AND key = ?`, answer, t, ws, key); err != nil {
+		return q, Event{}, err
+	}
+	q.Answer = &answer
+	at := parseT(t)
+	q.AnsweredAt = &at
+	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
+		return q, Event{}, err
+	}
+	ev, err := appendEvent(ctx, tx, q.WS, map[string]any{"kind": "answered", "question": q.Key, "answer": answer})
+	if err != nil {
+		return q, Event{}, err
+	}
+	return q, ev, tx.Commit()
+}
+
+// Reports lists ws's reports, oldest first.
+func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT ws, name, at FROM reports WHERE ws = ? ORDER BY at, name`, ws)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Report{}
+	for rows.Next() {
+		var r Report
+		var at string
+		if err := rows.Scan(&r.WS, &r.Name, &at); err != nil {
+			return nil, err
+		}
+		r.At, r.URL = parseT(at), reportURL(r.WS, r.Name)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func reportURL(ws, name string) string { return "/r/" + ws + "/" + name }
+
+// Feed returns entries after seq, of ws if set, oldest first, at most limit.
+func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]FeedEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
+		WHERE seq > ?1 AND (?2 = '' OR ws = ?2) ORDER BY seq LIMIT ?3`, after, ws, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanFeed(rows)
+}
+
+const feedCols = `seq, ws, type, data, at, trace_id, span_id`
+
+func scanFeed(rows *sql.Rows) ([]FeedEntry, error) {
+	defer rows.Close()
+	out := []FeedEntry{}
+	for rows.Next() {
+		var e FeedEntry
+		var data, at string
+		if err := rows.Scan(&e.Seq, &e.WS, &e.Type, &data, &at, &e.TraceID, &e.SpanID); err != nil {
+			return nil, err
+		}
+		e.Data, e.At = json.RawMessage(data), parseT(at)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// RecentFeed returns ws's last n entries, newest first.
+func (s *Store) RecentFeed(ctx context.Context, ws string, n int) ([]FeedEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
+		WHERE ws = ? ORDER BY seq DESC LIMIT ?`, ws, n)
+	if err != nil {
+		return nil, err
+	}
+	return scanFeed(rows)
+}
+
+// LastFeedSeq is the newest feed entry's seq, the cursor for "from now".
+func (s *Store) LastFeedSeq(ctx context.Context) (int64, error) {
+	var n sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT max(seq) FROM feed`).Scan(&n)
+	return n.Int64, err
+}
+
+// AddFeed records an entry that no step made (e.g. a message you sent).
+func (s *Store) AddFeed(ctx context.Context, ws, typ string, data any) error {
+	return addFeed(ctx, s.db, ws, typ, data)
+}
+
+// WSSession is one engine session a workstream held: its own (a trace of
+// its own, where its agents live) or a housekeeping one (in fab's trace).
+// Sessions are released and reopened, so a workstream has a history.
+type WSSession struct {
+	WS           string     `json:"ws"`
+	TraceID      string     `json:"traceId"`
+	Housekeeping bool       `json:"housekeeping,omitempty"`
+	PID          int        `json:"pid,omitempty"`
+	StartedAt    time.Time  `json:"startedAt"`
+	EndedAt      *time.Time `json:"endedAt,omitempty"`
+}
+
+// NoteSession records the session ws holds now, as its holder reported it
+// (idempotent), and ends any other session of ws still recorded as open:
+// a workstream holds one at a time.
+func (s *Store) NoteSession(ctx context.Context, ws string, info HolderInfo) error {
+	started := info.Started
+	if started.IsZero() {
+		started = time.Now()
+	}
+	st := started.UTC().Format(timeFormat)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ws_sessions (ws, trace_id, pid, housekeeping, started_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (ws, pid, started_at) DO UPDATE SET
+			trace_id = CASE WHEN excluded.trace_id = '' THEN ws_sessions.trace_id ELSE excluded.trace_id END`,
+		ws, info.TraceID, info.PID, info.Housekeeping, st); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE ws_sessions SET ended_at = ? WHERE ws = ? AND ended_at IS NULL AND NOT (pid = ? AND started_at = ?)`,
+		now(), ws, info.PID, st); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// stepFeedTypes are the feed entries a step writes, in its session's trace.
+const stepFeedTypes = `'step', 'step.refused', 'transition', 'agent.added', 'question.asked', 'question.closed', 'report.added', 'note'`
+
+// FillSessionTraces names the traces of workstream sessions recorded
+// without one (their engine had no Cloud org, so their holders couldn't
+// say), from the engine's archives as indexed, once the session ended (the
+// engine lists an archive then): the archive titled "fab: <ws>" that
+// started while the session was opening, between the workstream's session
+// before it (sessions are held one at a time) and its holder reporting it.
+// Then it gives the agents spawned, and the step entries written, in such
+// a session its trace. It returns how many sessions it named.
+func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// Each unnamed ended session, and when the session before it started.
+	rows, err := tx.QueryContext(ctx, `SELECT w.n, w.ws, w.started_at,
+			coalesce((SELECT max(p.started_at) FROM ws_sessions p WHERE p.ws = w.ws AND p.started_at < w.started_at), '')
+		FROM ws_sessions w
+		WHERE w.trace_id = '' AND w.housekeeping = 0 AND w.ended_at IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	type unnamed struct {
+		n                 int64
+		ws, started, prev string
+	}
+	var todo []unnamed
+	for rows.Next() {
+		var u unnamed
+		if err := rows.Scan(&u.n, &u.ws, &u.started, &u.prev); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		todo = append(todo, u)
+	}
+	rows.Close()
+	named := 0
+	for _, u := range todo {
+		started := parseT(u.started)
+		// Opening a session (loading the workspace's modules) takes
+		// minutes at most: an older archive is another session's.
+		after := started.Add(-15 * time.Minute)
+		if p := parseT(u.prev); u.prev != "" && p.After(after) {
+			after = p
+		}
+		var trace string
+		err := tx.QueryRowContext(ctx, `SELECT trace_id FROM sessions
+			WHERE title = ? AND started_at > ? AND started_at <= ?
+				AND trace_id NOT IN (SELECT trace_id FROM ws_sessions WHERE trace_id <> '')
+			ORDER BY started_at DESC LIMIT 1`,
+			"fab: "+u.ws, after.Format(timeFormat), started.Add(time.Minute).Format(timeFormat)).Scan(&trace)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return named, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ws_sessions SET trace_id = ? WHERE n = ?`, trace, u.n); err != nil {
+			return named, err
+		}
+		named++
+	}
+	if named > 0 {
+		// What happened in those sessions, by when it happened.
+		inSession := func(table, at string) string {
+			return `(SELECT w.trace_id FROM ws_sessions w WHERE w.ws = ` + table + `.ws AND w.housekeeping = 0 AND w.trace_id <> ''
+				AND w.started_at <= ` + at + ` AND (w.ended_at IS NULL OR w.ended_at >= ` + at + `) ORDER BY w.started_at DESC LIMIT 1)`
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agents SET trace_id = coalesce(`+inSession("agents", "agents.created_at")+`, '') WHERE trace_id = ''`); err != nil {
+			return named, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE feed SET trace_id = coalesce(`+inSession("feed", "feed.at")+`, '')
+			WHERE trace_id = '' AND ws <> '' AND (type IN (`+stepFeedTypes+`) OR (type = 'agent.sent' AND json_extract(data, '$.by') = 'factory'))`); err != nil {
+			return named, err
+		}
+	}
+	return named, tx.Commit()
+}
+
+// EndSessionsExcept records that no workstream but those held() names
+// holds a session now (they were stopped with fab, or their holders died).
+// held is asked after the sessions are read, and only sessions recorded by
+// then are ended: one recorded meanwhile was held before it was recorded.
+func (s *Store) EndSessionsExcept(ctx context.Context, held func() []string) error {
+	var last sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT max(n) FROM ws_sessions WHERE ended_at IS NULL`).Scan(&last); err != nil || !last.Valid {
+		return err
+	}
+	raw, err := json.Marshal(nonNil(held()))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE ws_sessions SET ended_at = ? WHERE ended_at IS NULL AND n <= ?
+		AND ws NOT IN (SELECT value FROM json_each(?))`, now(), last.Int64, string(raw))
+	return err
+}
+
+// EndSessions records that ws holds no session now.
+func (s *Store) EndSessions(ctx context.Context, ws string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ws_sessions SET ended_at = ? WHERE ws = ? AND ended_at IS NULL`, now(), ws)
+	return err
+}
+
+// WSSessions lists ws's sessions (of every workstream, if ws is ""),
+// oldest first.
+func (s *Store) WSSessions(ctx context.Context, ws string) ([]WSSession, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT ws, trace_id, housekeeping, pid, started_at, ended_at FROM ws_sessions
+		WHERE (?1 = '' OR ws = ?1) ORDER BY started_at, n`, ws)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []WSSession{}
+	for rows.Next() {
+		var w WSSession
+		var started string
+		var ended sql.NullString
+		if err := rows.Scan(&w.WS, &w.TraceID, &w.Housekeeping, &w.PID, &started, &ended); err != nil {
+			return nil, err
+		}
+		w.StartedAt, w.EndedAt = parseT(started), parseTime(ended)
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}

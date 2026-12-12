@@ -1,0 +1,265 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/vito/fab"
+)
+
+// probeSpawn checks the factory's real spawn path, model-free: in a
+// workstream session opened as `fab serve` opens one (in this directory),
+// a `created` step spawns a builder through the factory's own effects, with
+// every tool it composes, and the builder runs against a recorded model.
+//
+// Twice, since the factory's builder task is the replay's first message: a
+// session whose model is an empty recording spawns a builder, which loads
+// its tools and then fails for want of a reply; its conversation so far,
+// plus a planPullRequests call and a final reply, is the recording of a
+// second session's model, whose builder calls the real tool. The factory's
+// handoff then reads the plan back from it.
+func probeSpawn(ctx context.Context) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
+		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "main",
+		"brief": "Nothing to do: fab probe --spawn checks that a builder spawns.", "phase": "intake"}})
+
+	// 1. An empty recording: the builder loads its tools, then fails.
+	empty := "recording/" + base64.StdEncoding.EncodeToString([]byte("[]"))
+	var seed []json.RawMessage
+	var tool string
+	err = withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
+		h, err := spawnBuilder(ctx, c, state)
+		if err != nil {
+			return err
+		}
+		st, why, err := settle(ctx, c, h)
+		if err != nil {
+			return err
+		}
+		if st != "FAILED" || !strings.Contains(why, "no more messages") {
+			return fmt.Errorf("builder %s is %s (%q), not failed for want of a recorded reply: its tools did not load?", h, st, why)
+		}
+		tools, err := builderTools(ctx, c, h)
+		if err != nil {
+			return err
+		}
+		for _, want := range []string{"planPullRequests", "answerFinding", "note", "brief"} {
+			if toolNamed(tools, want) == "" {
+				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
+			}
+		}
+		tool = toolNamed(tools, "planPullRequests")
+		fmt.Printf("✔ builder %s spawned by factory { step(created) }, with %d tools (%s, ...); it stopped at the empty recording\n", h, len(tools), tool)
+		seed, err = transcript(ctx, c, h)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	// 2. That conversation, then a planPullRequests call and a reply.
+	branch := "fab/" + spawnWS + "/1-spawn-probe"
+	args, _ := json.Marshal(map[string]any{"branches": []string{branch}, "titles": []string{"probe: nothing"}, "bodies": []string{"Nothing changes."}})
+	tail := []map[string]any{
+		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-1", "toolName": tool, "arguments": string(args)}}},
+		{"role": "USER", "content": []map[string]any{{"kind": "TOOL_RESULT", "callId": "probe-1", "text": "(the real tool's result)"}}},
+		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TEXT", "text": "Planned one pull request."}}},
+	}
+	for _, m := range tail {
+		raw, _ := json.Marshal(m)
+		seed = append(seed, raw)
+	}
+	recording, _ := json.Marshal(seed)
+	return withRecordedSession(ctx, dir, "recording/"+base64.StdEncoding.EncodeToString(recording), func(c *fab.Client) error {
+		h, err := spawnBuilder(ctx, c, state)
+		if err != nil {
+			return err
+		}
+		st, why, err := settle(ctx, c, h)
+		if err != nil {
+			return err
+		}
+		if st != "IDLE" {
+			return fmt.Errorf("builder %s is %s after its recorded turn: %s", h, st, why)
+		}
+		var data map[string]map[string]string
+		if err := c.Query(ctx, `query($h: String!) { factory { handoff(handle: $h) } }`, map[string]any{"h": h}, &data); err != nil {
+			return fmt.Errorf("factory { handoff }: %w", err)
+		}
+		var got struct {
+			Plan *struct {
+				Branches []string `json:"branches"`
+			} `json:"plan"`
+		}
+		raw := data["factory"]["handoff"]
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			return fmt.Errorf("handoff: %w", err)
+		}
+		if got.Plan == nil || len(got.Plan.Branches) != 1 || got.Plan.Branches[0] != branch {
+			return fmt.Errorf("builder %s called %s, but fab read back no plan for %s (did the call fail?): %s", h, tool, branch, raw)
+		}
+		fmt.Printf("✔ builder %s called %s for real; factory { handoff } reads its plan: %s\n", h, tool, branch)
+		return nil
+	})
+}
+
+const spawnWS = "spawn-probe"
+
+// withRecordedSession holds a workstream session in dir whose agents get
+// model, and runs f in it.
+//
+// The model is the default of a dagger config of the session's own
+// (XDG_CONFIG_HOME): a provider's *_MODEL variable would pin its provider,
+// which a recording is not, and the user's own config stays out of it (its
+// user-level settings too: give the factory a githubToken in the
+// workspace's dagger.toml, as fab-dev's holderSpawnsBuilder does).
+func withRecordedSession(ctx context.Context, dir, model string, f func(*fab.Client) error) error {
+	home, err := os.MkdirTemp("", "fab-probe-spawn-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(home)
+	if err := os.MkdirAll(filepath.Join(home, "dagger"), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(home, "dagger", "config.toml"), []byte(fmt.Sprintf("[llm]\ndefault_model = %q\n", model)), 0o600); err != nil {
+		return err
+	}
+	held, argv, _, err := fab.HoldSessionQueuedEnv(ctx, "probe-spawn", fab.DefaultSessionCommand, dir, "", []string{"XDG_CONFIG_HOME=" + home})
+	if err != nil {
+		return err
+	}
+	defer held.Close()
+	fmt.Printf("held %v in %s at %s\n", argv, dir, held.Client.BaseURL)
+	// The model must be the recording: this spawns a real builder, with
+	// push tools. A provider's *_MODEL in the environment would win.
+	var m struct{ LLM struct{ Model string } }
+	if err := held.Client.Query(ctx, `{ llm { model } }`, nil, &m); err != nil {
+		return fmt.Errorf("llm { model }: %w", err)
+	}
+	if !strings.HasPrefix(m.LLM.Model, "recording/") {
+		return fmt.Errorf("this session's agents would get model %q, not the recording: unset the *_MODEL variables in fab probe --spawn's environment", truncate(m.LLM.Model, 80))
+	}
+	return f(held.Client)
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// spawnBuilder takes a real `created` step: the factory spawns the builder.
+// As `fab serve` does, the step gets factory(fab:) a Host.service tunnel to
+// fab's port, which the builder's notes and delivery tools are made with;
+// nothing listens there, and nothing here calls through it.
+func spawnBuilder(ctx context.Context, c *fab.Client, state []byte) (string, error) {
+	f := &fab.EngineFactory{Sessions: single{c}, FabPort: 7070}
+	m, err := f.Machine(ctx, spawnWS)
+	if err != nil {
+		return "", err
+	}
+	raw, err := f.Step(ctx, spawnWS, fab.State(state), json.RawMessage(`{"kind":"created"}`))
+	if err != nil {
+		return "", fmt.Errorf("factory { step(created) }: %w", err)
+	}
+	var res fab.StepResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", fmt.Errorf("step result: %w", err)
+	}
+	if err := fab.Validate(fab.State(state), res, m); err != nil {
+		return "", fmt.Errorf("step result refused: %w\n%s", err, raw)
+	}
+	var s struct {
+		Workstream struct{ Phase string }
+		Failure    *struct{ Error string }
+	}
+	json.Unmarshal(res.State, &s)
+	if s.Failure != nil {
+		return "", fmt.Errorf("factory { step(created) } failed to spawn the builder: %s", s.Failure.Error)
+	}
+	if s.Workstream.Phase != "build" || len(res.Waits) != 1 {
+		return "", fmt.Errorf("factory { step(created) } spawned no builder: %s", raw)
+	}
+	return res.Waits[0].Agent, nil
+}
+
+// settle waits for an agent to stop running: its state, and its error.
+func settle(ctx context.Context, c *fab.Client, h string) (string, string, error) {
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		var d struct {
+			Agent struct {
+				State string
+				Error string
+			}
+		}
+		if err := c.Query(ctx, `query($h: String!) { agent(handle: $h) { state error } }`, map[string]any{"h": h}, &d); err != nil {
+			return "", "", fmt.Errorf("agent %s: %w", h, err)
+		}
+		switch d.Agent.State {
+		case "RUNNING", "":
+		default:
+			return d.Agent.State, d.Agent.Error, nil
+		}
+		if time.Now().After(deadline) {
+			return "", "", fmt.Errorf("agent %s still %s after 5m", h, d.Agent.State)
+		}
+		select {
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// builderTools are the names of the tools an agent's model is offered.
+func builderTools(ctx context.Context, c *fab.Client, h string) ([]string, error) {
+	var d struct{ Agent struct{ Snapshot struct{ Tools string } } }
+	if err := c.Query(ctx, `query($h: String!) { agent(handle: $h) { snapshot { tools } } }`, map[string]any{"h": h}, &d); err != nil {
+		return nil, fmt.Errorf("agent %s's tools: %w", h, err)
+	}
+	var names []string
+	for _, l := range strings.Split(d.Agent.Snapshot.Tools, "\n") {
+		if name, ok := strings.CutPrefix(l, "## "); ok {
+			names = append(names, strings.TrimSpace(name))
+		}
+	}
+	return names, nil
+}
+
+// toolNamed is the tool whose name is want, or ends in it (a tool name may
+// carry its object's), or "".
+func toolNamed(tools []string, want string) string {
+	for _, t := range tools {
+		if t == want || strings.HasSuffix(strings.ToLower(t), strings.ToLower(want)) {
+			return t
+		}
+	}
+	return ""
+}
+
+// transcript is an agent's conversation in the recording format of the
+// engine's recording/ models (the messages export).
+func transcript(ctx context.Context, c *fab.Client, h string) ([]json.RawMessage, error) {
+	var d struct{ Agent struct{ Messages []json.RawMessage } }
+	if err := c.Query(ctx, `query($h: String!) { agent(handle: $h) { messages { role origin { kind agentName ref replyTo } content { kind text callId toolName errored } } } }`,
+		map[string]any{"h": h}, &d); err != nil {
+		return nil, fmt.Errorf("agent %s's messages: %w", h, err)
+	}
+	if len(d.Agent.Messages) == 0 {
+		return nil, fmt.Errorf("agent %s has no messages", h)
+	}
+	return d.Agent.Messages, nil
+}
