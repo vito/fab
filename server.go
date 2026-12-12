@@ -40,6 +40,9 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
 	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
+	mux.HandleFunc("GET /v1/prompts", s.needRunner(s.listPrompts))
+	mux.HandleFunc("POST /v1/prompts/{ws}/{id}", s.needRunner(s.answerPrompt))
+	mux.HandleFunc("GET /v1/prompt-queues", s.needRunner(s.promptQueues))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
@@ -194,6 +197,7 @@ func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
 type WorkstreamSummary struct {
 	Workstream
 	OpenQuestions int               `json:"openQuestions"`
+	Prompts       int               `json:"prompts"` // pending in its session's prompt queue
 	Agents        []AgentRow        `json:"agents"`
 	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
 	Round         json.RawMessage   `json:"round"` // state.round, verbatim
@@ -221,6 +225,11 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	prompts, err := s.st.Prompts(ctx, PromptQuery{Pending: true})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	out := make([]WorkstreamSummary, len(wss))
 	for i, ws := range wss {
 		var st struct {
@@ -243,6 +252,11 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		for _, q := range qs {
 			if q.WS == ws.ID {
 				out[i].OpenQuestions++
+			}
+		}
+		for _, p := range prompts {
+			if p.WS == ws.ID {
+				out[i].Prompts++
 			}
 		}
 	}
@@ -391,6 +405,57 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"question": q})
+}
+
+// listPrompts lists the prompts the engine queued in workstream sessions:
+// pending ones, oldest first, or with ?resolved=1, the latest resolved ones
+// (?limit=, default 50). ?ws= narrows to one workstream.
+func (s *server) listPrompts(w http.ResponseWriter, r *http.Request) {
+	q := PromptQuery{WS: r.URL.Query().Get("ws"), Pending: true}
+	if v := r.URL.Query().Get("resolved"); v == "1" || v == "true" {
+		q = PromptQuery{WS: q.WS, Resolved: true, Limit: 50}
+		if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 {
+			q.Limit = n
+		}
+	}
+	ps, err := s.st.Prompts(r.Context(), q)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prompts": ps})
+}
+
+// answerPrompt answers a queued prompt in its workstream's session, with
+// the engine's answer shape: exactly one of {"boolean"}, {"string"},
+// {"secret"}, {"choice": {id, other, notes}} or {"approval": "deny" |
+// "once" | "session" | "forever"}. 404: no such prompt; 409: no longer
+// pending (answered, canceled, or gone with its session); 400: not an
+// answer to it (it stays pending); 502: the session didn't take it.
+func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
+	var a PromptAnswer
+	if !readBody(w, r, &a) {
+		return
+	}
+	p, err := s.r.AnswerPrompt(r.Context(), r.PathValue("ws"), r.PathValue("id"), a)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"prompt": p})
+	case errors.Is(err, ErrNotFound):
+		httpError(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrPromptResolved):
+		httpError(w, http.StatusConflict, err)
+	case errors.Is(err, ErrBadAnswer):
+		httpError(w, http.StatusBadRequest, err)
+	default:
+		log.Printf("api: answer prompt %s/%s: %v", r.PathValue("ws"), r.PathValue("id"), err)
+		httpError(w, http.StatusBadGateway, err)
+	}
+}
+
+// promptQueues says how each held session's prompt queue is followed.
+func (s *server) promptQueues(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"queues": s.r.PromptQueues()})
 }
 
 // putNote records a note: the notes module's note() posts here.
