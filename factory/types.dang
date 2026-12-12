@@ -304,6 +304,16 @@ type Observed {
 }
 
 """
+What a merge poll does with gh: "view" pull request `number`, or "open"
+one; after a view, "open-rest" (a new one for commits past a merged head)
+or "take" (record what was read).
+"""
+type PollPlan {
+  action: String!
+  number: Int = null
+}
+
+"""
 A phase-to-phase edge of the machine.
 """
 type Edge {

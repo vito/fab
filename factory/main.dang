@@ -239,6 +239,24 @@ type Factory {
     }})
   }
 
+  """
+  What a tick in deliver would do with gh, decided from the state alone (no
+  effects): {"action": "view", "number": 7} or {"action": "open"}. Given
+  `read` (the pull request as gh just read it, Pull JSON) and `branchHead`,
+  what follows the read instead: "open-rest" (a new pull request for
+  commits past a merged head) or "take". For the runner's diagnostics and
+  fab-dev's checks.
+  """
+  pollPlan(state: String!, read: String = null, branchHead: String = null): String! {
+    let s: State! = JSON.decode(state)
+    let r = read
+    if (r != null) {
+      let pr: Pull! = JSON.decode(r)
+      return JSON.encode(PollPlan(action: afterRead(pr, branchHead ?? "")))
+    }
+    JSON.encode(pollFirst(s))
+  }
+
   # ---------------------------------------------------------------- observe
 
   let observe(s: State!, e: Event!): Observed! {
@@ -270,21 +288,20 @@ type Factory {
       # Once open, read the tracked pull request's state (merged? closed?).
       # Open one first, or a new one when the branch's last one merged or
       # was closed (and that is settled).
-      let known = trackedPull(s)
-      if (known == null) {
+      # The choices are pure (rules.dang: pollFirst, afterRead), so the
+      # model-free checks cover them; only the gh calls are here.
+      let plan = pollFirst(s)
+      if (plan.action == "open") {
         return Observed(pr: pullAction(s, "open", 0))
       }
-      let n = known.number ?? 0
+      let n = plan.number ?? 0
       # A failed read is not a failed delivery: noted, and retried by the
       # next tick (deliver fails after maxPollErrors in a row).
       let pr = pullAction(s, "view", n) rescue {
         err: Error => return Observed(pollError: `gh could not read pull request #${toString(n)}: ${plain(err.message)}`)
       }
       if (pr.state == "MERGED") {
-        # Merged at its head then; if the branch has moved past it (a steer
-        # whose round finished after the merge), the rest needs a new PR.
-        let bh = branchHead(s)
-        if (bh != "" and pr.head != "" and bh != pr.head) {
+        if (afterRead(pr, branchHead(s)) == "open-rest") {
           return Observed(mergedEarlier: pr, pr: pullAction(s, "open", 0))
         }
       }

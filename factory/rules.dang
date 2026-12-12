@@ -516,6 +516,28 @@ let trackedPull(s: State!): Pull {
   s.prs.find { p => p.branch == branch and p.number != null and p.state != "MERGED" and p.state != "CLOSED" }
 }
 
+# What a tick in deliver does with gh first: read the tracked pull request,
+# or open one (there is none yet, or the last merged or was closed and
+# settled).
+let pollFirst(s: State!): PollPlan! {
+  let known = trackedPull(s)
+  if (known == null) {
+    return PollPlan(action: "open")
+  }
+  PollPlan(action: "view", number: known.number)
+}
+
+# After reading the tracked pull request: "open-rest" when it merged at a
+# head the branch has since moved past (a steer's round finished after the
+# merge), so the new commits need a new pull request; else "take" what was
+# read. A branch deleted after its merge ("" head) has nothing new.
+let afterRead(pr: Pull!, branchHead: String!): String! {
+  if (pr.state == "MERGED" and branchHead != "" and pr.head != "" and branchHead != pr.head) {
+    return "open-rest"
+  }
+  "take"
+}
+
 # The state's entry for this pull request (by number), if it has one.
 let tracked(s: State!, pr: Pull!): Pull {
   s.prs.find { p => p.number != null and p.number == pr.number }

@@ -192,6 +192,19 @@ let prIn(n: Int!, st: String!): String! {
   JSON.encode({{pr: {{repo: "vito/fab", branch: "fab/typo/1-fix-the-typo-in-readme", base: "main", number: n, url: "https://github.com/vito/fab/pull/" + toString(n), state: st, draft: st == "OPEN"}}}})
 }
 
+# What a poll would do first, per pollPlan.
+let plan(f: Dagger.Factory!, s: String!): {{action: String!, number: Int}}! {
+  JSON.decode(f.pollPlan(state: s))
+}
+
+# What follows a poll's read of a pull request in state `st` at `head`,
+# with the branch at `branchHead`.
+let afterPoll(f: Dagger.Factory!, s: String!, st: String!, head: String!, branchHead: String!): String! {
+  let read = JSON.encode({{repo: "vito/fab", branch: "b", number: 7, state: st, head: head}})
+  let p: {{action: String!}}! = JSON.decode(f.pollPlan(state: s, read: read, branchHead: branchHead))
+  p.action
+}
+
 let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
   let opened = nextState(stepOf(f, inDeliver, ev("tick"), prIn(7, "OPEN")))
@@ -250,6 +263,31 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   assert { rl.transitions.isEmpty and rl.state.workstream.phase == "deliver" }
   assert { rl.state.prs.map { p => [toString(p.number ?? 0), p.state] } == [["7", "MERGED"], ["10", "OPEN"]] }
   assert { rl.notes.any { n => n.contains("has moved on") } }
+
+  # Which pull request a poll follows, or whether it opens one: pure, read
+  # from the state (pollPlan).
+  assert { plan(f, inDeliver).action == "open" }
+  assert { plan(f, opened).action == "view" and plan(f, opened).number == 7 }
+  # A closed one is never polled again (ticks wait while its question is
+  # open); settled with a new PR, the poll follows the new one.
+  assert { plan(f, asked).action == "open" }
+  assert { plan(f, nextState(stepOf(f, asked, answerEv("Q-1", "Open a new PR"), prIn(9, "OPEN")))).number == 9 }
+  # A retry after a failed reopen: a new pull request, not pr-closed again.
+  let reopenFailed = nextState(stepOf(f, asked, answerEv("Q-1", "Reopen"), JSON.encode({{error: "gh: branch was deleted"}})))
+  let retried = nextState(stepOf(f, reopenFailed, answerEv("Q-2", "Retry"), none))
+  assert { phaseOf(retried) == "deliver" and plan(f, retried).action == "open" }
+  # A new build round after a close and an abandon: a new pull request.
+  let abandoned = nextState(stepOf(f, asked, answerEv("Q-1", "Abandon"), none))
+  let again = nextState(stepOf(f, abandoned, steerEv("Try once more."), none))
+  let again2 = nextState(stepOf(f, again, settledEv(builderH), idle("again", "h3")))
+  let againDeliver = nextState(stepOf(f, again2, ev("tick"), gateSaid("h3", passReport)))
+  assert { phaseOf(againDeliver) == "deliver" and plan(f, againDeliver).action == "open" }
+  # After a read: merged at an older head -> a new PR for the rest; merged
+  # at the branch head, or the branch deleted after its merge -> take it.
+  assert { afterPoll(f, opened, "MERGED", "h1", "h2") == "open-rest" }
+  assert { afterPoll(f, opened, "MERGED", "h2", "h2") == "take" }
+  assert { afterPoll(f, opened, "MERGED", "h1", "") == "take" }
+  assert { afterPoll(f, opened, "OPEN", "h1", "h2") == "take" }
 
   # Merged: done, and the state says so (the board's chip turns purple).
   let merged = stepOf(f, opened, ev("tick"), prIn(7, "MERGED"))
