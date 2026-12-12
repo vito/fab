@@ -476,18 +476,59 @@ export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
   return card;
 }
 
-// promptCardFor is p's card, the same one on every reload while it is
-// pending, so what you are typing into it survives the page's live
-// updates.
-const promptCards = new Map();
-export function promptCardFor(p, opts) {
-  const key = p.ws + "/" + p.id;
-  let card = promptCards.get(key);
+// Cards you can type into are built once and reused on every reload while
+// they are pending, so what you are typing into them survives the page's
+// live updates. A card's key changes when what it shows does (a note's new
+// revision, a question answered), which builds it anew. Answering a card
+// forgets it too: a question reopened when its answer's step fails comes
+// back under its old key, and must ask again, not say "answered".
+const cards = new Map();
+function cardFor(key, opts, build) {
+  let card = cards.get(key);
   if (!card) {
-    card = promptCard(p, opts);
-    promptCards.set(key, card);
+    card = build({ ...opts, onAnswered: () => {
+      cards.delete(key);
+      opts && opts.onAnswered && opts.onAnswered();
+    } });
+    cards.set(key, card);
   }
   return card;
+}
+
+// promptCardFor is p's card, the same one on every reload while it is
+// pending.
+export function promptCardFor(p, opts) {
+  return cardFor("prompt:" + p.ws + "/" + p.id, opts, (o) => promptCard(p, o));
+}
+
+// questionCardFor is q's card, the same one on every reload while it is
+// open.
+export function questionCardFor(q, opts) {
+  return cardFor(["question", q.id, q.answer ?? "", q.closedAt || ""].join(":"), opts, (o) => questionCard(q, o));
+}
+
+// noteCardFor is n's card, the same one on every reload until the note is
+// revised.
+export function noteCardFor(n, opts) {
+  return cardFor("note:" + n.id + "@" + n.rev, opts, (o) => noteCard(n, o));
+}
+
+// keepFocus runs render, which may move the field you are typing in (a
+// reused card, re-parented by a reload): a moved node loses focus, so the
+// field gets it back, with its caret where it was.
+export function keepFocus(render) {
+  const f = document.activeElement;
+  const field = f && f.matches && f.matches("input, textarea") ? f : null;
+  let sel = null;
+  try { sel = field && field.selectionStart !== null ? [field.selectionStart, field.selectionEnd, field.selectionDirection] : null; } catch { /* no selection */ }
+  try {
+    return render();
+  } finally {
+    if (field && field.isConnected && document.activeElement !== field) {
+      field.focus({ preventScroll: true });
+      try { if (sel) field.setSelectionRange(...sel); } catch { /* no selection */ }
+    }
+  }
 }
 
 // promptLine is a resolved prompt, for the workstream page's history.

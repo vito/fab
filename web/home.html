@@ -37,7 +37,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCard, noteCard, promptCardFor, live, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCardFor, noteCardFor, promptCardFor, keepFocus, live, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
@@ -109,14 +109,14 @@ async function load() {
   // The factory's questions, agents' QUESTION notes, and the prompts
   // waiting in workstream sessions, oldest first.
   const needs = [
-    ...qs.map((q) => ({ at: q.askedAt, card: () => questionCard(q, { showWS: true, onAnswered: load }) })),
-    ...notes.map((n) => ({ at: n.createdAt, card: () => noteCard(n, { onAnswered: load }) })),
+    ...qs.map((q) => ({ at: q.askedAt, card: () => questionCardFor(q, { showWS: true, onAnswered: load }) })),
+    ...notes.map((n) => ({ at: n.createdAt, card: () => noteCardFor(n, { onAnswered: load }) })),
     ...prompts.map((p) => ({ at: p.createdAt, card: () => promptCardFor(p, { showWS: true, onAnswered: load }) })),
   ].sort((a, b) => new Date(a.at) - new Date(b.at));
   $("needs-title").textContent = "Needs you · " + needs.length;
-  $("needs").replaceChildren(...(needs.length
+  keepFocus(() => $("needs").replaceChildren(...(needs.length
     ? needs.map((x) => x.card())
-    : [el("div.empty", "Nothing needs you.")]));
+    : [el("div.empty", "Nothing needs you.")])));
 
   const live = wss.filter((w) => w.phase !== "done" && w.phase !== "failed").length;
   $("meta").textContent = `${wss.length} workstreams · ${live} active · agents: ${counts}`;
