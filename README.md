@@ -59,7 +59,9 @@ Dagger the way `dagger agent` uses it.
    ```
 
    Open http://127.0.0.1:7070 and start a workstream (title, `owner/repo`,
-   base, brief). `--listen 100.x.y.z:7070` serves the tailnet instead;
+   base, brief, and its path, prefilled as `<repo name>/<slug of the
+   title>`: see [Scopes](#notes-scopes-and-leverage)). `--listen
+   100.x.y.z:7070` serves the tailnet instead;
    the API is unauthenticated, so keep it off public interfaces. fab
    answers only to localhost, IP addresses and the `--listen` host (a guard
    against DNS rebinding); add `--host vito-box.tail2c9e.ts.net` for each
@@ -70,7 +72,9 @@ notes, session index), `reports/<ws>/` (the final `report.html`),
 `attachments/<ws>/` (screenshots builders' pull requests show, which fab
 attaches with `gh --attach`), and `sessions/`: for each held
 workstream session, `<ws>.json` (its port, token and holder pid, mode 600)
-and `<ws>.log` (its holder's and `dagger`'s output).
+and `<ws>.log` (its holder's and `dagger`'s output). On disk a
+workstream's path has its slashes as `~` (`sessions/fab~notes~dogfood.json`);
+its session is titled `fab: fab/notes/dogfood`.
 
 Restarting fab (to upgrade it, say) is a non-event. Each workstream session
 is held by a detached `fab hold` process that outlives `fab serve`, so its
@@ -132,15 +136,81 @@ old one to exit (`$FAB_HOME/serve.lock`).
   `step(provenance:)` (also `GET /v1/workstreams/<ws>/provenance`).
 
 Without an engine, `fab serve --demo` (add `--demo-no-token` to see
-delivery fail) drives the UI with a built-in demo factory and fake agents.
+delivery fail) drives the UI with a built-in demo factory and fake agents,
+and seeds scopes to look at (`--demo-scopes=false` leaves them out).
+
+## Notes, scopes and leverage
+
+Agents write notes on purpose with the `notes/` module's `note()` (a
+QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
+a DECISION under its id, and DONE needs evidence) and read them back with
+`brief()`.
+
+- **Scopes are paths.** A note's id is a path and its scope is the
+  parent: `fab/intake/repo-discovery` lives in `fab/intake`. Roots are
+  products or initiatives (`fab`, `dagger`); a repo is a label
+  (`repo:vito/fab`). A path with no note is a namespace. Segments are
+  lowercase letters and digits joined by `-`, `_` or `.`.
+- **A workstream is the TASK note at its path.** Its id is the path
+  (`fab/notes/dogfood`); its TASK's first line is the title, the rest its
+  brief. fab keeps that note (agents can't write it), marks it DONE with
+  the merged pull requests when the workstream is done, and attaches
+  agents, branches (`fab/<path>/<n>-<slug>`), pull requests, gate rounds
+  and sessions to it. TASKs inside it are work split off. A workstream's
+  path may not have a segment like `<n>-<slug>`, so a child's branches
+  never clash with a parent's. Starting a workstream where a TASK already
+  is makes that TASK the workstream's.
+- **Blocking without churn.** A QUESTION with `blocking: true` holds up
+  the nearest TASK enclosing it by path; `blockedBy: [ids]` on a TASK (or
+  a follow-on QUESTION) names what it waits on in other scopes, written
+  once when it is created. A TASK is BLOCKED while either holds:
+  derived each time, never written to the note.
+- **Leverage, not priority.** Needs-you (`GET /v1/needs`) ranks what
+  waits on you by how much an answer unblocks, then by age. A question's
+  leverage is the sum of the weights of everything it holds up,
+  transitively, each counted once (so cycles end), from runtime facts:
+  a TASK whose workstream has a live agent idle and waiting weighs **3**
+  (as does a workstream whose agent is waiting on a prompt it asked), any
+  other open TASK **1**, a blocked QUESTION **1** (plus, through it, what
+  it holds up). A factory question or a prompt holds up its workstream
+  outright. The weights and the formula are `NoteIndex` in `scopes.go`.
+- **Briefs are hierarchical.** `brief()` for a scope (a builder's
+  default: its workstream's path) has everything in the scope's subtree;
+  only DECISIONs from the scopes above it (constraints); only questions in
+  it or holding it up; what it waits on elsewhere; nothing from sibling
+  scopes. The root (`brief(scope: "/")`, `GET /v1/brief`) is everything,
+  the owner's view.
+- **Answers are routed.** Answering a QUESTION steers the answer into the
+  workstream containing it and into every workstream blockedBy it; other
+  notes it held up just unblock.
+
+In the module, ids are relative to the session's scope (`note(id:
+"parked")` in `fab/notes/dogfood` is `fab/notes/dogfood/parked`); a
+leading `/` makes one absolute. The API takes a note or workstream id as
+one path segment, its slashes escaped (`/v1/workstreams/fab%2Fnotes%2Fdogfood/steer`);
+pages are at the path (`/ws/fab/notes/dogfood`, `/r/<path>/report.html`),
+and `/scopes` shows the tree. `GET /v1/notes?scope=` lists a subtree with
+what is derived for each note (blocked, blockedOn, blocks, leverage), and
+`GET /v1/scopes` the tree with counts.
+
+**Upgrading a fab.db from before scopes** happens once, when fab opens it
+(`PRAGMA user_version` 1): each workstream keeps its id, now a path of one
+segment, so its branches, pull requests, sessions and reports stay as
+they are, and gets its TASK note (DONE with its pull requests if it is
+done); a `ws:<id>`-labeled note whose id isn't under `<id>/` moves there
+(`<id>/<old id>`, labeled `was:<old id>`). Sessions held since keep their
+factory and notes module until they are reopened; fab still reads their
+`ws:` labels.
 
 ## Develop
 
 `dagger check fab-dev/test` runs the Go tests; `fab-dev/factory-*` and
 `fab-dev/notes-module` check the modules model-free
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
-as builders get them), and
-`fab-dev/prompts-api` fab's prompt API over the demo. `crossSessionProbe`,
+as builders get them),
+`fab-dev/prompts-api` fab's prompt API over the demo, and
+`fab-dev/scopes-api` scopes, Needs-you's leverage and answer routing over
+the demo. `crossSessionProbe`,
 `holderLoadsFactory`, `holderSpawnsBuilder` (a real builder spawned by
 `factory { step }`, under a recorded model, calling its delivery tools),
 `restartProbe`, `restartServe` and `provenanceProbe`
