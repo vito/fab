@@ -46,6 +46,8 @@
   <div class="side">
     <h6 class="h"><span id="needs-title">Needs you</span></h6>
     <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
+    <h6 class="h"><span>Notes</span><span><a id="brief-link" target="_blank">brief</a> · <span id="notes-count"></span></span></h6>
+    <div class="small" id="notes" style="display:flex;flex-direction:column;gap:4px"></div>
     <h6 class="h"><span>Reports</span><span id="reports-count"></span></h6>
     <div class="small" id="reports"></div>
     <h6 class="h"><span>Answered</span></h6>
@@ -56,12 +58,13 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, role, questionCard, live, describe, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, role, questionCard, noteCard, live, describe, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
 document.title = id + " · fab";
 $("crumb").textContent = id;
+$("brief-link").href = "/v1/brief?label=" + encodeURIComponent("ws:" + id);
 let selected = null;
 
 function phaseStrip(phase) {
@@ -93,9 +96,11 @@ async function showAgent(handle) {
 $("agent-detail-close").onclick = () => { selected = null; $("agent-detail").hidden = true; load(); };
 
 async function load() {
-  let d;
+  let d, notes;
   try {
-    d = await api("/v1/workstreams/" + encodeURIComponent(id));
+    [d, { notes }] = await Promise.all([
+      api("/v1/workstreams/" + encodeURIComponent(id)),
+      api("/v1/notes?label=" + encodeURIComponent("ws:" + id))]);
   } catch (e) {
     $("title").textContent = e.message;
     return;
@@ -135,8 +140,18 @@ async function load() {
 
   const open = d.questions.filter((q) => q.answer == null && !q.closedAt);
   const answered = d.questions.filter((q) => q.answer != null || q.closedAt);
-  $("needs-title").textContent = "Needs you · " + open.length;
-  $("needs").replaceChildren(...(open.length ? open.map((q) => questionCard(q, { onAnswered: load })) : [el("div.empty", "Nothing needs you.")]));
+  const asking = notes.filter((n) => n.kind === "QUESTION" && (n.status === "OPEN" || n.status === "BLOCKED"));
+  const needs = [...open.map((q) => questionCard(q, { onAnswered: load })), ...asking.map((n) => noteCard(n, { onAnswered: load }))];
+  $("needs-title").textContent = "Needs you · " + needs.length;
+  $("needs").replaceChildren(...(needs.length ? needs : [el("div.empty", "Nothing needs you.")]));
+  const rest = notes.filter((n) => !asking.includes(n));
+  $("notes-count").textContent = notes.length;
+  $("notes").replaceChildren(...(rest.length
+    ? rest.map((n) => el("div",
+        el("span.st.nodot." + (n.status === "DONE" ? "done" : n.kind === "TASK" ? "q" : n.by === "USER" ? "you" : "idle"),
+          n.kind.toLowerCase() + " · " + (n.status === "DONE" ? "done" : n.by === "USER" ? "by you" : "by agent")),
+        " ", el("span.mono.k", n.id.replace(id + "/", "")), " ", n.text))
+    : [el("span.k", "None yet.")]));
   $("answered").replaceChildren(...(answered.length ? answered.map((q) => questionCard(q)) : [el("div.small.k", "None yet.")]));
 
   $("reports-count").textContent = d.reports.length;

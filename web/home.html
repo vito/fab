@@ -35,7 +35,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, role, questionCard, live, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, role, questionCard, noteCard, live, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
@@ -54,9 +54,10 @@ function card(w) {
 }
 
 async function load() {
-  let wss, qs;
+  let wss, qs, notes;
   try {
-    [{ workstreams: wss }, { questions: qs }] = await Promise.all([api("/v1/workstreams"), api("/v1/questions?open=1")]);
+    [{ workstreams: wss }, { questions: qs }, { notes }] = await Promise.all([
+      api("/v1/workstreams"), api("/v1/questions?open=1"), api("/v1/notes?open=1")]);
   } catch (e) {
     $("meta").textContent = "API error: " + e.message;
     return;
@@ -85,9 +86,14 @@ async function load() {
         el("td.small.k", ago(a.updatedAt)))))
     : el("div.empty", "Nothing running."));
 
-  $("needs-title").textContent = "Needs you · " + qs.length;
-  $("needs").replaceChildren(...(qs.length
-    ? qs.map((q) => questionCard(q, { showWS: true, onAnswered: load }))
+  // The factory's questions and agents' QUESTION notes, oldest first.
+  const needs = [
+    ...qs.map((q) => ({ at: q.askedAt, card: () => questionCard(q, { showWS: true, onAnswered: load }) })),
+    ...notes.map((n) => ({ at: n.createdAt, card: () => noteCard(n, { onAnswered: load }) })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  $("needs-title").textContent = "Needs you · " + needs.length;
+  $("needs").replaceChildren(...(needs.length
+    ? needs.map((x) => x.card())
     : [el("div.empty", "Nothing needs you.")]));
 
   const live = wss.filter((w) => w.phase !== "done" && w.phase !== "failed").length;

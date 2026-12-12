@@ -108,6 +108,38 @@ export function questionCard(q, { showWS = false, onAnswered } = {}) {
     status);
 }
 
+// noteCard renders an open QUESTION note: answering it writes a DECISION by
+// you, which fab sends on to the agent holding on it.
+export function noteCard(n, { onAnswered } = {}) {
+  const status = el("div.small.k");
+  async function answer(text) {
+    if (!text) return;
+    status.textContent = "sending…";
+    try {
+      const { sentTo } = await api(`/v1/notes/${encodeURIComponent(n.id)}/answer`, { body: { answer: text } });
+      status.textContent = sentTo.length ? "answered; sent to " + sentTo.map(short).join(", ") : "answered";
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  }
+  const input = el("input", { placeholder: "Write…", "aria-label": "answer " + n.id });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") answer(input.value.trim()); });
+  const where = n.labels.filter((l) => l.startsWith("ws:") || l.startsWith("pr:")).map((l) => l.replace(/^ws:/, ""));
+  return el("div.dcard" + (n.design ? ".owner" : ""), { "data-note": n.id },
+    el("div.row",
+      n.design ? el("span.yours", "yours · design") : el("span.st.idle.nodot", "engineering"),
+      el("span.small.k", [...where, "note"].join(" · ")),
+      el("span.grow"),
+      el("span.small.k", ago(n.createdAt))),
+    el("div.q", n.text),
+    el("div.small.k", el("span.mono", n.id), " · asked by " + n.by.toLowerCase()),
+    el("div.opts",
+      n.options.map((o) => el("button.btn" + (o === n.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === n.recommended ? "recommended" : null }, o)),
+      input),
+    status);
+}
+
 // live keeps a page current: it reloads on every feed event (debounced) and
 // shows the stream's health in the indicator.
 export function live(indicator, reload, ws) {
@@ -119,7 +151,7 @@ export function live(indicator, reload, ws) {
   src.onmessage = kick;
   for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
-    "question.reopened", "report.added", "note"]) {
+    "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.relay-failed"]) {
     src.addEventListener(t, kick);
   }
   setInterval(reload, 30000); // keep "ago" fresh
@@ -151,6 +183,9 @@ export function describe(e) {
     case "question.reopened": return ["reopened ", el("b", d.key), el("span.k", ": the answer's step failed")];
     case "report.added": return ["report ", el("a", { href: d.url, target: "_blank" }, d.name)];
     case "note": return [el("span.k", "note: "), typeof d === "string" ? d : JSON.stringify(d)];
+    case "note.recorded": return [el("b", d.kind), " ", el("span.mono", d.id), " " + d.status.toLowerCase() + " by " + d.by.toLowerCase() + ": " + d.text];
+    case "note.answered": return ["you decided ", el("span.mono", d.id), ": “" + d.text + "”"];
+    case "note.relay-failed": return [el("span.st.err.nodot", "not sent"), " answer to ", el("span.mono", d.note), " → " + short(d.handle) + ": " + d.error];
   }
   return JSON.stringify(d);
 }
