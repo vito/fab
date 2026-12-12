@@ -475,8 +475,11 @@ func idlePhase(phase string, s State) bool {
 			case p.Number != nil && strings.EqualFold(p.State, "OPEN"):
 				open++
 			case p.Number != nil && strings.EqualFold(p.State, "MERGED"):
+			// Closed with no question open: superseded by a new plan, or
+			// settled (its question answered); either way nothing to wait on.
+			case p.Number != nil && strings.EqualFold(p.State, "CLOSED"):
 			default:
-				return false // not opened yet, or closed
+				return false // not opened yet
 			}
 		}
 		return open > 0
