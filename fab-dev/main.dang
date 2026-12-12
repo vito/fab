@@ -1,8 +1,13 @@
 # Repository development checks for fab.
 type FabDev {
-  """Run the Go unit tests."""
-  test(source: Workspace!): Void @check {
-    goSource(source).withExec(["go", "test", "./..."]).sync
+  """
+  Run the Go unit tests and print go test's report. Not cached as a
+  function: a cached check result replays no output, which left agents
+  running this check an empty log. The exec itself still caches, so a rerun
+  is cheap.
+  """
+  test(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(goSource(source).withExec(["go", "test", "./..."]).stdout)
     null
   }
 
