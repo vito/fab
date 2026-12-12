@@ -298,8 +298,13 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	session := "released"
+	if s.r.SessionHeld(ctx, id) {
+		session = "held"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workstream": ws,
+		"session":    session,
 		"state":      state,
 		"agents":     agents,
 		"questions":  qs,

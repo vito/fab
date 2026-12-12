@@ -61,6 +61,7 @@ func call(t *testing.T, srv *httptest.Server, method, path string, body any, wan
 
 type wsDetail struct {
 	Workstream Workstream      `json:"workstream"`
+	Session    string          `json:"session"`
 	State      json.RawMessage `json:"state"`
 	Agents     []AgentRow      `json:"agents"`
 	Questions  []Question      `json:"questions"`
@@ -184,6 +185,35 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	if agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
 		t.Errorf("without Agent.messages: %+v", agent)
 	}
+}
+
+// The detail says whether the session is held, as the runner holds it: a
+// failed workstream asking to retry keeps it (the live run's UI said
+// "released" there); abandoning releases it.
+func TestAPISessionHeld(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{NoToken: true})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "live", "repo": "vito/fab"}, 201, &created)
+	id := created.Workstream.ID
+	var d wsDetail
+	eventually(t, "failed asking to retry", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "failed" && len(d.Questions) == 1
+	})
+	if d.Session != "held" {
+		t.Errorf("failed asking to retry: session %q, want held", d.Session)
+	}
+	call(t, srv, "POST", "/v1/questions/"+d.Questions[0].ID+"/answer", map[string]string{"answer": "B"}, 200, nil)
+	eventually(t, "abandoned, released", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Session == "released"
+	})
 }
 
 // Another web page can't write: no CORS-simple content types, no foreign

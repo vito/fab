@@ -677,6 +677,50 @@ func TestWaitLostAgent(t *testing.T) {
 	}
 }
 
+// A waited-on agent that settles FAILED keeps why: the live run's builder
+// failed with "no valid LLM endpoint configuration", and the ledger said
+// nothing but FAILED.
+func TestWaitFailedAgentKeepsError(t *testing.T) {
+	const why = "no valid LLM endpoint configuration"
+	e := newFakeGQL(t, badFactory{step: func(s State) StepResult {
+		var m map[string]any
+		json.Unmarshal(s, &m)
+		if len(m["agents"].([]any)) > 0 {
+			return StepResult{State: s}
+		}
+		m["agents"] = []map[string]string{{"handle": "B1", "role": "builder"}}
+		raw, _ := json.Marshal(m)
+		return StepResult{State: raw, Waits: []Wait{{Agent: "B1"}}}
+	}})
+	e.failAgents = why
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x"})
+	eventually(t, "failed", func() bool {
+		a, err := r.Store.Agent(ctx, "B1")
+		return err == nil && a.State == "FAILED" && !a.Waiting
+	})
+	if a, _ := r.Store.Agent(ctx, "B1"); a.Error != why {
+		t.Errorf("agent error %q, want %q", a.Error, why)
+	}
+	evs, _ := r.Store.RecentFeed(ctx, w.ID, 100)
+	var settled, state bool
+	for _, f := range evs {
+		d := string(f.Data)
+		switch {
+		case f.Type == "event" && strings.Contains(d, `"agent-settled"`) && strings.Contains(d, why):
+			settled = true
+		case f.Type == "agent.state" && strings.Contains(d, "FAILED") && strings.Contains(d, why):
+			state = true
+		}
+	}
+	if !settled || !state {
+		t.Errorf("error in the agent-settled event: %v, in agent.state: %v", settled, state)
+	}
+}
+
 // scriptFactory steps by event kind with canned results built on the state.
 type scriptFactory map[string]func(s map[string]any) StepResult
 

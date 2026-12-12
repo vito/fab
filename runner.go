@@ -327,6 +327,34 @@ func idlePhase(phase string, s State) bool {
 	return false
 }
 
+// heldSessions is Sessions that can say whether a session is held.
+type heldSessions interface {
+	Held(name string) bool
+}
+
+// SessionHeld reports whether ws's engine session is held: as its Sessions
+// say, or else (no engine, as in the demo) whether the runner would keep
+// one for it.
+func (r *Runner) SessionHeld(ctx context.Context, ws string) bool {
+	if hs, ok := r.Sessions.(heldSessions); ok {
+		return hs.Held(ws)
+	}
+	w, state, err := r.Store.Workstream(ctx, ws)
+	if err != nil {
+		return false
+	}
+	if !idlePhase(w.Phase, State(state)) {
+		return true
+	}
+	agents, _ := r.Store.Agents(ctx, ws)
+	for _, a := range agents {
+		if a.Waiting {
+			return true
+		}
+	}
+	return false
+}
+
 // sessionUsed notes that ws's session may be open again (a step or a
 // preflight asked for it), so the worker's next releaseIfIdle looks again.
 func (r *Runner) sessionUsed(ws string) {
@@ -414,6 +442,10 @@ func (r *Runner) watch(ws, handle string) {
 				// ended) or can't be waited on.
 				state, errMsg = "LOST", err.Error()
 			}
+			// A FAILED agent's error is what the owner needs to see.
+			if err == nil && state == "FAILED" {
+				errMsg = r.agentError(handle)
+			}
 			// Keep what it said: its session may be released later.
 			if err == nil {
 				cctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
@@ -442,6 +474,21 @@ func (r *Runner) watch(ws, handle string) {
 			return
 		}
 	}()
+}
+
+// agentError is why a FAILED agent failed, best effort.
+func (r *Runner) agentError(handle string) string {
+	ae, ok := r.Agents.(agentErrors)
+	if !ok {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	msg, err := ae.Error(ctx, handle)
+	if err != nil {
+		log.Printf("error of %s: %v", handle, err)
+	}
+	return msg
 }
 
 // unwatch stops watching ws's agents that are not in keep.
@@ -546,6 +593,13 @@ func (r *Runner) poll() {
 					continue // engine trouble; try again next tick
 				}
 				state, errMsg = "LOST", err.Error()
+			}
+			if err == nil && state == "FAILED" {
+				if a.State == "FAILED" && a.Error != "" {
+					errMsg = a.Error
+				} else {
+					errMsg = r.agentError(a.Handle)
+				}
 			}
 			if c, _ := r.Store.SetAgentState(r.ctx, a.Handle, state, errMsg); c {
 				changed = true

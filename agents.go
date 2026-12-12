@@ -106,6 +106,22 @@ func (a *EngineAgents) State(ctx context.Context, handle string) (string, error)
 	return d.Agent.State, err
 }
 
+// Error is why a FAILED agent failed (Agent.error).
+func (a *EngineAgents) Error(ctx context.Context, handle string) (string, error) {
+	c, err := a.client(ctx)
+	if err != nil {
+		return "", err
+	}
+	var d struct{ Agent struct{ Error string } }
+	err = c.Query(ctx, `query($h: String!) { agent(handle: $h) { error } }`, map[string]any{"h": handle}, &d)
+	return d.Agent.Error, err
+}
+
+// agentErrors is Agents that can say why an agent failed.
+type agentErrors interface {
+	Error(ctx context.Context, handle string) (string, error)
+}
+
 func (a *EngineAgents) Send(ctx context.Context, handle, text string) (string, error) {
 	c, err := a.client(ctx)
 	if err != nil {

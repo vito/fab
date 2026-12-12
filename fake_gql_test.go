@@ -32,6 +32,9 @@ type fakeGQL struct {
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
 	noMessages bool
+	// failAgents, if set, is the error of every agent the factory
+	// "spawned": they settle FAILED.
+	failAgents string
 	// holdSteer, if set, holds steps of steer events until it closes; held
 	// says one is being held.
 	holdSteer chan struct{}
@@ -72,6 +75,12 @@ func (e *fakeGQL) Release(name string) {
 	defer e.mu.Unlock()
 	e.open[name] = false
 	e.released = append(e.released, name)
+}
+
+func (e *fakeGQL) Held(name string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.open[name]
 }
 
 // count is how often name appears in list (under e.mu).
@@ -209,10 +218,18 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		}
 		if !ok {
 			state = "IDLE" // agents the fake factory "spawned"
+			if e.failAgents != "" {
+				state = "FAILED"
+			}
 		}
 		// As in the engine's GraphQL, the verbs return IDs.
 		var a map[string]any
 		switch {
+		case strings.Contains(q, "{ error }"):
+			a = map[string]any{"error": ""}
+			if state == "FAILED" {
+				a["error"] = e.failAgents
+			}
 		case strings.Contains(q, "messages {"):
 			if e.noMessages {
 				return nil, fmt.Errorf(`Cannot query field "messages" on type "Agent".`)

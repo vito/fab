@@ -240,6 +240,23 @@ func (h *Holder) Release(name string) {
 	}
 }
 
+// Held reports whether name's session is held now: started, not released,
+// and its child still running.
+func (h *Holder) Held(name string) bool {
+	h.mu.Lock()
+	held := h.held[name]
+	h.mu.Unlock()
+	if held == nil {
+		return false
+	}
+	select {
+	case <-held.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // Close releases every session.
 func (h *Holder) Close() {
 	h.mu.Lock()
