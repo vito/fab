@@ -40,18 +40,22 @@ type Factory {
     """
     githubToken: Secret = null,
     """
-    fab's copy of the reviewer module, whose gate roles the gate's
-    sub-agents are composed from. Defaults to reviewer/ in vito/fab.
+    The vito/fab workspace, injected from the caller's context (a session
+    opened in a vito/fab checkout). Its reviewer/ and jev/ are fab's copy of
+    the reviewer, whose roles the gate's sub-agents are composed from.
+    Optional on purpose: the engine injects an optional Workspace into plain
+    GraphQL calls (`factory { step(...) }`), while a required one must be
+    passed. A module calling the factory passes its own explicitly.
     """
-    reviewerSource: Directory! @defaultPath(path: "/reviewer"),
-    """
-    The reviewer's jev dependency. Defaults to jev/ in vito/fab.
-    """
-    jevSource: Directory! @defaultPath(path: "/jev"),
+    ws: Workspace = null,
   ) {
     self.token = githubToken
-    self.reviewerDir = reviewerSource
-    self.jevDir = jevSource
+    # A Workspace cannot be stored on an object; its directories can.
+    let w = ws
+    if (w != null) {
+      self.reviewerDir = w.directory("reviewer")
+      self.jevDir = w.directory("jev")
+    }
     self
   }
 
@@ -63,7 +67,7 @@ type Factory {
     let r = reviewerDir
     let j = jevDir
     if (r == null or j == null) {
-      raise "the factory was built without its reviewer and jev sources"
+      raise "the factory got no workspace to read reviewer/ and jev/ from: call it in a session opened in a vito/fab checkout, or pass factory(ws:)"
     }
     toolsWorkspace(r, j)
   }
@@ -373,8 +377,8 @@ type Factory {
 # config is not read). The reviewer's gate finds its sub-agents' roles
 # (dag://reviewer/finder, dag://committer/readonly, ...) here too.
 # The reviewer is fab's own copy (reviewer/, with its jev dependency),
-# passed in by default path (the module's context directory holds only
-# factory/), so the gate's roles come from the same code as the gate.
+# read from the caller's workspace (the module's context directory holds
+# only factory/), so the gate's roles come from the same code as the gate.
 let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!): Workspace! {
   directory
     .withDirectory("reviewer", reviewerDir)
