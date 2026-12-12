@@ -38,5 +38,8 @@ let checkNotes(source: Workspace!): String! {
   assert(message: b) { b.contains("BRIEF · ws:t") and b.contains("NEEDS YOUR ANSWER") and b.contains("? parked") }
   assert(message: b) { b.contains("CONFIRMED") and b.contains("✓ key") and b.contains("check 8812") }
   assert(message: b) { b.split("CONFIRMED")[0]!.contains("NEEDS YOUR ANSWER") }
+  # Unscoped, a brief is of the session's own workstream.
+  let own = n.brief
+  assert(message: own) { own.contains("BRIEF · ws:t") }
   `notes: rules hold offline; through fab: ${q}` + "\n" + b
 }

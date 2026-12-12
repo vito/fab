@@ -280,6 +280,8 @@ type Factory interface {
 
 // EngineFactory calls the factory module in the workstream's engine session:
 // `factory { step(state:, event:) }` and `factory { machine }`, as GraphQL.
+// With FabPort set, step is `factory(fab: <tunnel>) { step(...) }`, so the
+// module's constructor must take `fab: Service`.
 type EngineFactory struct {
 	Sessions Sessions
 	// Module is the module's top-level field, default "factory".

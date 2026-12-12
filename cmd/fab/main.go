@@ -115,6 +115,7 @@ func serve(ctx context.Context, args []string) error {
 	workspace := fs.String("workspace", ".", "directory the workstream sessions start in; its dagger.toml serves the factory module")
 	sessionCmd := fs.String("session-cmd", strings.Join(fab.DefaultSessionCommand, " "), "command that opens a workstream session and prints its port and token")
 	module := fs.String("module", "factory", "the factory module's top-level field")
+	notesTunnel := fs.Bool("notes", true, "pass the factory factory(fab:), a tunnel to this server, so builders get notes tools (needs a factory that takes fab)")
 	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0 disables)")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
@@ -164,7 +165,7 @@ func serve(ctx context.Context, args []string) error {
 		r.Sessions = sessions
 		ef := &fab.EngineFactory{Sessions: sessions, Module: *module}
 		// Builders reach fab's notes API through a Host.service tunnel.
-		if host, port, err := net.SplitHostPort(*listen); err == nil {
+		if host, port, err := net.SplitHostPort(*listen); err == nil && *notesTunnel {
 			ef.FabPort, _ = strconv.Atoi(port)
 			if host != "" && host != "0.0.0.0" && host != "::" {
 				ef.FabHost = host

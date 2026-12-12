@@ -80,21 +80,55 @@ func TestNotesAPI(t *testing.T) {
 		t.Errorf("brief for ws:%s includes another scope:\n%s", ws, brief)
 	}
 
-	// Answer: a DECISION by USER under the same id, relayed to the builder.
 	call(t, srv, "POST", noteURL("nope/nothing")+"/answer", map[string]string{"answer": "x"}, 404, nil)
+	// Only the owner's answer closes an open question, and one workstream's
+	// note id can't be taken over by another's.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "DECISION", "by": "USER", "text": "yes", "labels": []string{"ws:" + ws}}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/engine-only", "kind": "DECISION", "text": "mine now", "labels": []string{"ws:other"}}, 400, nil)
+
+	// Answer: a DECISION by USER under the same id, steered into the
+	// workstream so the factory delivers it.
 	var ans struct {
-		Note   Note
-		SentTo []string
+		Note    Note
+		Steered string
+		SentTo  []string
 	}
 	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "Yes, as PARKED"}, 200, &ans)
 	if ans.Note.Kind != "DECISION" || ans.Note.By != "USER" || ans.Note.Status != "OPEN" || ans.Note.Rev != 2 || ans.Note.Text != "Yes, as PARKED" {
 		t.Errorf("answer %+v", ans.Note)
 	}
-	agents, _ := r.Store.Agents(ctx, ws)
-	if len(ans.SentTo) != 1 || ans.SentTo[0] != agents[0].Handle {
-		t.Errorf("sent to %v, want the builder %s", ans.SentTo, agents[0].Handle)
+	if ans.Steered != ws || len(ans.SentTo) != 0 {
+		t.Errorf("steered %q, sent to %v; want a steer into %s", ans.Steered, ans.SentTo, ws)
 	}
+	var detail wsDetail
+	eventually(t, "the steer stepped", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+ws, nil, 200, &detail)
+		for _, e := range detail.Log {
+			if e.Type == "note" && strings.Contains(string(e.Data), "The owner answered note "+ws+"/parked") {
+				return true
+			}
+		}
+		return false
+	})
 	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "again"}, 409, nil)
+
+	// A note outside any workstream goes straight to the agent it names.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "ok?", "agent": "H-solo"}, 201, nil)
+	call(t, srv, "POST", noteURL("solo/q")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
+	if ans.Steered != "" || len(ans.SentTo) != 1 || ans.SentTo[0] != "H-solo" {
+		t.Errorf("solo answer went to %q %v", ans.Steered, ans.SentTo)
+	}
+
+	// A non-ws scope lists no unrelated sessions or handles.
+	resp, err = http.Get(srv.URL + "/v1/brief?label=branch:none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(raw), "RECENT SESSIONS") || strings.Contains(string(raw), "HANDLES") {
+		t.Errorf("branch: brief lists sessions or handles:\n%s", raw)
+	}
 
 	var got struct {
 		Note    Note

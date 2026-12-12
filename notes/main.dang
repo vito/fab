@@ -84,6 +84,10 @@ type Notes {
     Short Markdown: the question, or the decision and its reason.
     """
     text: String!,
+    """
+    USER only when the owner said it in this conversation; your own reading
+    is AGENT. An open QUESTION is closed only by the owner's answer on fab.
+    """
     by: Author! = Author.AGENT,
     """
     OPEN when unset.
@@ -129,7 +133,8 @@ type Notes {
   """
   brief(
     """
-    A label, e.g. "ws:agent-dir"; empty for everything.
+    A label, e.g. "ws:agent-dir". Defaults to this session's workstream, if
+    fab started it; "*" for everything.
     """
     scope: String = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
@@ -137,7 +142,9 @@ type Notes {
     if (f == null) {
       return "No brief: this session has no fab to read notes from."
     }
-    let label = scope ?? ""
+    let mine = defaultLabels.find { l => l.hasPrefix("ws:") } ?? ""
+    let asked = scope ?? mine
+    let label = if (asked == "*") { "" } else { asked }
     call(f, "GET", "/v1/brief?label=" + escapeQuery(label), "")
   }
 

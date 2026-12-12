@@ -116,8 +116,9 @@ export function noteCard(n, { onAnswered } = {}) {
     if (!text) return;
     status.textContent = "sending…";
     try {
-      const { sentTo } = await api(`/v1/notes/${encodeURIComponent(n.id)}/answer`, { body: { answer: text } });
-      status.textContent = sentTo.length ? "answered; sent to " + sentTo.map(short).join(", ") : "answered";
+      const { steered, sentTo } = await api(`/v1/notes/${encodeURIComponent(n.id)}/answer`, { body: { answer: text } });
+      status.textContent = steered ? "answered; steered into " + steered
+        : sentTo.length ? "answered; sent to " + sentTo.map(short).join(", ") : "answered";
       onAnswered && onAnswered();
     } catch (e) {
       status.textContent = e.message;

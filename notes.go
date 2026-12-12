@@ -197,12 +197,24 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 
 func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, error) {
 	t := now()
-	var created string
-	err := tx.QueryRowContext(ctx, `SELECT rev, created_at FROM notes WHERE id = ?`, n.ID).Scan(&n.Rev, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		n.Rev, created = 0, t
-	} else if err != nil {
+	created := t
+	n.Rev = 0
+	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
 		return n, err
+	default:
+		// Ids are global: one workstream's note can't take over another's.
+		if ws := old.WS(); ws != "" && n.WS() != "" && n.WS() != ws {
+			return n, ErrInvalidNote{fmt.Sprintf("%s belongs to ws:%s; pick an id of this workstream's", n.ID, ws)}
+		}
+		// Only the owner answers an open question (POST /v1/notes/:id/answer).
+		if old.NeedsAnswer() && n.Kind != "QUESTION" && feedType != "note.answered" {
+			return n, ErrInvalidNote{fmt.Sprintf("%s is an open question: only the owner's answer closes it", n.ID)}
+		}
+		n.Rev = old.Rev
+		created = old.CreatedAt.UTC().Format(timeFormat)
 	}
 	n.Rev++
 	n.CreatedAt, n.UpdatedAt = parseT(created), parseT(t)
@@ -337,23 +349,25 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 			decided = append(decided, n) // decided by you, or a TASK: not done
 		}
 	}
-	ws, _ := strings.CutPrefix(label, "ws:")
-	sessions, err := s.List(ctx, Query{})
-	if err != nil {
-		return "", err
-	}
+	ws, isWS := strings.CutPrefix(label, "ws:")
 	var recent []Session
-	for _, se := range sessions {
-		if len(recent) == 5 {
-			break
+	var agents []AgentRow
+	if label == "" || isWS {
+		sessions, err := s.List(ctx, Query{})
+		if err != nil {
+			return "", err
 		}
-		// fab titles a workstream's session "fab: <ws>" (Holder).
-		if ws == label || se.Title == "fab: "+ws {
-			recent = append(recent, se)
+		for _, se := range sessions {
+			if len(recent) == 5 {
+				break
+			}
+			// fab titles a workstream's session "fab: <ws>" (Holder).
+			if label == "" || se.Title == "fab: "+ws {
+				recent = append(recent, se)
+			}
 		}
 	}
-	var agents []AgentRow
-	if ws != label { // a ws: label
+	if isWS {
 		agents, err = s.Agents(ctx, ws)
 		if err != nil {
 			return "", err
@@ -436,7 +450,9 @@ func (s *Store) Brief(ctx context.Context, label string) (string, error) {
 	}
 	out := b.String()
 	if len(out) > maxBriefChars {
-		out = out[:maxBriefChars] + "\n… (brief truncated; GET /v1/notes?label=" + label + " for everything)\n"
+		// Cut at a line end, so no rune is split.
+		cut := strings.LastIndex(out[:maxBriefChars], "\n")
+		out = out[:cut+1] + "… (brief truncated; GET /v1/notes?label=" + label + " for everything)\n"
 	}
 	return out, nil
 }

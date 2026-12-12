@@ -389,12 +389,12 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
 		return
 	}
-	d, sent, err := s.r.AnswerNote(r.Context(), r.PathValue("id"), in.Answer)
+	d, relay, err := s.r.AnswerNote(r.Context(), r.PathValue("id"), in.Answer)
 	if err != nil {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": d, "sentTo": sent})
+	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "sentTo": relay.SentTo})
 }
 
 // brief is the fold agents read: text, ~1-2k tokens.

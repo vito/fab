@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 )
@@ -469,40 +468,48 @@ func (r *Runner) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	return n, nil
 }
 
+// NoteRelay says where an answer to a note went.
+type NoteRelay struct {
+	// Steered is the workstream the answer was steered into: the factory
+	// delivers it to the builder, reopening build if need be, so nothing
+	// reaches an agent outside the machine.
+	Steered string `json:"steered,omitempty"`
+	// SentTo are agents the answer was sent to directly: the one a note
+	// outside any workstream names.
+	SentTo []string `json:"sentTo"`
+}
+
 // AnswerNote records your answer to a QUESTION note as a DECISION by USER,
-// and sends it to the agents holding on it: the one the note names, and the
-// live builders of the workstream it is labeled with. It returns the handles
-// it reached.
-func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, []string, error) {
+// and passes it on to whoever is holding on it: as a steer into the
+// workstream the note is labeled with (the factory decides who gets it), or,
+// for a note outside any workstream, straight to the agent it names.
+func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
+	relay := NoteRelay{SentTo: []string{}}
 	q, d, err := r.Store.AnswerNote(ctx, id, answer)
 	if err != nil {
-		return d, nil, err
-	}
-	var holders []string
-	if q.Agent != "" {
-		holders = append(holders, q.Agent)
-	}
-	if ws := q.WS(); ws != "" {
-		agents, _ := r.Store.Agents(ctx, ws)
-		for _, a := range agents {
-			if a.Role == "builder" && a.State != "STOPPED" && a.State != "LOST" && !slices.Contains(holders, a.Handle) {
-				holders = append(holders, a.Handle)
-			}
-		}
+		return d, relay, err
 	}
 	msg := fmt.Sprintf("The owner answered note %s.\nQuestion: %s\nAnswer: %s", id, q.Text, answer)
-	reached := []string{}
-	for _, h := range holders {
-		ref, err := r.Agents.Send(ctx, h, msg)
-		if err != nil {
-			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": h, "error": err.Error()})
-			continue
+	if ws := q.WS(); ws != "" {
+		if _, err := r.Steer(ctx, ws, msg); err == nil {
+			relay.Steered = ws
+			return d, relay, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return d, relay, err
 		}
-		reached = append(reached, h)
-		r.Store.AddFeed(ctx, q.WS(), "agent.sent", map[string]any{"handle": h, "ref": ref, "text": msg, "by": "fab"})
+		// A ws: label naming no workstream of fab's: fall through.
+	}
+	if q.Agent != "" {
+		ref, err := r.Agents.Send(ctx, q.Agent, msg)
+		if err != nil {
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+		} else {
+			relay.SentTo = append(relay.SentTo, q.Agent)
+			r.Store.AddFeed(ctx, q.WS(), "agent.sent", map[string]any{"handle": q.Agent, "ref": ref, "text": msg, "by": "fab"})
+		}
 	}
 	r.publish()
-	return d, reached, nil
+	return d, relay, nil
 }
 
 // Send messages an agent, wherever it lives, and records it in the feed.
