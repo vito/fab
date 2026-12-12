@@ -160,11 +160,14 @@ func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
 	}{sessions})
 }
 
-// WorkstreamSummary is a workstream as the board lists it.
+// WorkstreamSummary is a workstream as the board lists it, with the parts
+// of its factory state a card shows.
 type WorkstreamSummary struct {
 	Workstream
-	OpenQuestions int        `json:"openQuestions"`
-	Agents        []AgentRow `json:"agents"`
+	OpenQuestions int               `json:"openQuestions"`
+	Agents        []AgentRow        `json:"agents"`
+	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
+	Round         json.RawMessage   `json:"round"` // state.round, verbatim
 }
 
 func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
@@ -184,9 +187,25 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	states, err := s.st.States(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	out := make([]WorkstreamSummary, len(wss))
 	for i, ws := range wss {
-		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}}
+		var st struct {
+			PRs   []json.RawMessage `json:"prs"`
+			Round json.RawMessage   `json:"round"`
+		}
+		json.Unmarshal(states[ws.ID], &st)
+		if st.PRs == nil {
+			st.PRs = []json.RawMessage{}
+		}
+		if st.Round == nil {
+			st.Round = json.RawMessage("{}")
+		}
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round}
 		for _, a := range agents {
 			if a.WS == ws.ID {
 				out[i].Agents = append(out[i].Agents, a)

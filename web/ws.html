@@ -58,7 +58,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, role, questionCard, noteCard, live, describe, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, live, describe, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
@@ -66,6 +66,7 @@ document.title = id + " · fab";
 $("crumb").textContent = id;
 $("brief-link").href = "/v1/brief?label=" + encodeURIComponent("ws:" + id);
 let selected = null;
+let rawLog = false;
 
 // Transcripts, per agent: open ones re-render on every load, i.e. on every
 // event of this workstream, agent events included.
@@ -132,7 +133,7 @@ async function showAgent(handle) {
     $("agent-detail-body").replaceChildren(
       el("div.facts",
         el("span", "role"), el("span", role(d.agent)),
-        el("span", "handle"), el("span.mono", d.agent.handle),
+        el("span", "handle"), el("span", el("span.mono", d.agent.handle), " ", handleEl(d.agent.handle).lastChild),
         el("span", "recorded"), el("span", stateTag(d.agent.state), " ", ago(d.agent.updatedAt)),
         el("span", "live"), el("span", d.live.error ? el("span.k", d.live.error) : stateTag(d.live.state)),
         el("span", "messages"), el("span", d.messages ? d.messages.length + " messages" : el("span.k", d.messagesError))),
@@ -155,7 +156,10 @@ async function load() {
   }
   const w = d.workstream;
   $("title").textContent = w.title;
-  $("sub").replaceChildren([w.repo && w.repo + (w.base ? "@" + w.base : ""), "created " + ago(w.createdAt), "updated " + ago(w.updatedAt)].filter(Boolean).join(" · "));
+  const prs = (d.state && d.state.prs) || [];
+  $("sub").replaceChildren(
+    [w.repo && w.repo + (w.base ? "@" + w.base : ""), "running " + elapsed(w), "updated " + ago(w.updatedAt)].filter(Boolean).join(" · "),
+    ...prs.flatMap((p) => [" ", prChip(p)]));
   $("phases").replaceChildren(...phaseStrip(w.phase));
   const round = (d.state && d.state.round) || {};
   $("rounds").textContent = `build round ${round.build ?? 0} · gate round ${round.gate ?? 0}`;
@@ -169,7 +173,7 @@ async function load() {
           const open = transcripts.has(a.handle);
           const row = el("tr" + (a.handle === selected ? ".sel" : ""),
             el("td", role(a)),
-            el("td.mono", { title: a.handle }, short(a.handle)),
+            el("td", handleEl(a.handle)),
             el("td", stateTag(a.state), a.error ? el("div.small.k", a.error) : null),
             el("td.small.k", a.waiting ? "runner waits on it" : ago(a.updatedAt)),
             el("td", el("div.row",
@@ -187,12 +191,19 @@ async function load() {
   if (keep) sendTo.value = keep;
   $("send").querySelector("button").disabled = d.agents.length === 0;
 
-  $("log-count").textContent = d.log.length + " entries, newest first";
-  $("log").replaceChildren(d.log.length
-    ? el("table.t.log", d.log.map((e) => el("tr",
+  // The log: one line per thing that happened, or every feed entry raw.
+  const roles = Object.fromEntries(d.agents.map((a) => [a.handle, role(a)]));
+  const rows = rawLog
+    ? d.log.map((e) => [e, el("td.ty", e.type), describe(e)])
+    : d.log.map((e) => [e, null, story(e, roles)]).filter(([, , s]) => s !== null);
+  $("log-count").replaceChildren(
+    rawLog ? `${d.log.length} entries, newest first · ` : `${rows.length} things, newest first · `,
+    el("a", { href: "#", id: "raw-toggle", onclick: (ev) => { ev.preventDefault(); rawLog = !rawLog; load(); } }, rawLog ? "readable" : "raw"));
+  $("log").replaceChildren(rows.length
+    ? el("table.t.log", rows.map(([e, ty, desc]) => el("tr",
         el("td.small.k", { title: e.at }, ago(e.at)),
-        el("td.ty", e.type),
-        el("td", describe(e)))))
+        ty,
+        el("td", desc))))
     : el("div.empty", "Nothing yet."));
 
   const open = d.questions.filter((q) => q.answer == null && !q.closedAt);

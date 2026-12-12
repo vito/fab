@@ -353,6 +353,24 @@ func (s *Store) Workstreams(ctx context.Context) ([]Workstream, error) {
 	return out, rows.Err()
 }
 
+// States returns every workstream's current factory state, by ID.
+func (s *Store) States(ctx context.Context) (map[string]State, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, state FROM workstreams`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]State{}
+	for rows.Next() {
+		var id, st string
+		if err := rows.Scan(&id, &st); err != nil {
+			return nil, err
+		}
+		out[id] = State(st)
+	}
+	return out, rows.Err()
+}
+
 // Workstream returns one workstream and its current factory state.
 func (s *Store) Workstream(ctx context.Context, id string) (Workstream, json.RawMessage, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+wsCols+`, state FROM workstreams WHERE id = ?`, id)

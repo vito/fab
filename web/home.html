@@ -35,7 +35,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, role, questionCard, noteCard, live, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCard, noteCard, live, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
@@ -47,9 +47,13 @@ function card(w) {
   if (w.openQuestions) tags.push(el("span.st.you", w.openQuestions === 1 ? "1 question" : w.openQuestions + " questions"));
   if (running) tags.push(el("span.st.work", running + " running"));
   if (w.error) tags.push(el("span.st.err", { title: w.error }, "error"));
+  const r = w.round || {};
+  const rounds = [r.build ? "build r" + r.build : null, r.gate ? "gate r" + r.gate : null].filter(Boolean).join(" · ");
   return el("a.kc" + (w.openQuestions ? ".needs" : ""), { href: "/ws/" + encodeURIComponent(w.id), "data-ws": w.id },
     el("span.ttl", w.title),
-    el("span.small.k", [w.repo, w.agents.length ? w.agents.length + (w.agents.length === 1 ? " agent" : " agents") : null, ago(w.updatedAt)].filter(Boolean).join(" · ")),
+    el("span.small.k", { title: "created " + new Date(w.createdAt).toLocaleString() + ", updated " + ago(w.updatedAt) },
+      [w.repo, elapsed(w), rounds].filter(Boolean).join(" · ")),
+    w.prs.length ? el("span.tags", w.prs.map(prChip)) : null,
     tags.length ? el("span.tags", tags) : null);
 }
 
@@ -63,24 +67,32 @@ async function load() {
     return;
   }
   const board = $("board");
-  board.replaceChildren(...PHASES.map((p) => {
-    const ws = wss.filter((w) => w.phase === p);
-    return el("div.col", { "data-phase": p }, el("h6", el("span", columns[p]), el("span", ws.length)), ws.map(card));
+  const byPhase = PHASES.map((p) => wss.filter((w) => w.phase === p));
+  board.replaceChildren(...PHASES.map((p, i) => {
+    const ws = byPhase[i];
+    return el("div.col" + (ws.length ? "" : ".empty"), { "data-phase": p },
+      el("h6", el("span", columns[p]), el("span", ws.length || "")), ws.map(card));
   }));
+  // Empty phases shrink to their name; wide screens only (narrow ones wrap).
+  board.style.gridTemplateColumns = window.innerWidth > 1100
+    ? byPhase.map((ws) => ws.length ? "minmax(150px, 2fr)" : "minmax(76px, .5fr)").join(" ") : "";
 
   const all = wss.flatMap((w) => w.agents.map((a) => ({ ...a, title: w.title })));
-  const liveCount = all.filter((a) => !settledStates.has(a.state)).length;
   // Running now: anything busy, blocked, or that the runner waits on; idle
-  // agents that are done with their turn stay off the list.
+  // agents that are done with their turn stay off the list. The header and
+  // this panel count the same two things: running (RUNNING now) and waited
+  // on (a step is waiting for it to settle).
   const agents = all.filter((a) => a.waiting || !(settledStates.has(a.state) || a.state === "IDLE"))
     .sort((a, b) => (a.state === "RUNNING" ? 0 : 1) - (b.state === "RUNNING" ? 0 : 1));
-  const running = agents.filter((a) => a.state === "RUNNING").length;
-  $("running-count").textContent = `${running} running · ${liveCount} live agents`;
+  const running = all.filter((a) => a.state === "RUNNING").length;
+  const waited = all.filter((a) => a.waiting).length;
+  const counts = `${running} running · ${waited} waited on`;
+  $("running-count").textContent = counts;
   $("running").replaceChildren(agents.length
     ? el("table.t", agents.map((a) => el("tr",
         el("td", el("a", { href: "/ws/" + encodeURIComponent(a.ws) }, el("b", a.ws))),
         el("td.small", role(a)),
-        el("td.mono.k", { title: a.handle }, short(a.handle)),
+        el("td.k", handleEl(a.handle)),
         el("td", stateTag(a.state)),
         el("td.small.k", a.waiting ? "waited on" : ""),
         el("td.small.k", ago(a.updatedAt)))))
@@ -97,7 +109,7 @@ async function load() {
     : [el("div.empty", "Nothing needs you.")]));
 
   const live = wss.filter((w) => w.phase !== "done" && w.phase !== "failed").length;
-  $("meta").textContent = `${wss.length} workstreams · ${live} active · ${running} agents running`;
+  $("meta").textContent = `${wss.length} workstreams · ${live} active · agents: ${counts}`;
 }
 
 $("composer").addEventListener("submit", async (e) => {

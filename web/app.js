@@ -68,6 +68,100 @@ export function short(handle) {
   return handle.length > 14 ? handle.slice(0, 12) + "…" : handle;
 }
 
+// handleEl is a shortened handle: the full one on hover, and a button that
+// copies it.
+export function handleEl(h) {
+  const btn = el("button.copy", { title: "copy " + h, "aria-label": "copy handle " + h }, "⧉");
+  btn.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    btn.textContent = (await copyText(h)) ? "✓" : "!";
+    setTimeout(() => { btn.textContent = "⧉"; }, 1200);
+  });
+  return el("span.handle", el("span.mono", { title: h }, short(h)), btn);
+}
+
+// copyText copies to the clipboard. navigator.clipboard only exists on
+// secure origins (https, localhost); fab on a tailnet address is neither,
+// so fall back to a selected textarea and execCommand.
+async function copyText(s) {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(s);
+      return true;
+    }
+  } catch { /* fall back */ }
+  const ta = el("textarea", { readonly: true, style: "position:fixed;top:-1000px;opacity:0" });
+  ta.value = s;
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+// duration renders milliseconds as "45s", "12m", "3h 5m", "2d 4h".
+export function duration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h" + (m % 60 ? " " + (m % 60) + "m" : "");
+  return Math.floor(h / 24) + "d" + (h % 24 ? " " + (h % 24) + "h" : "");
+}
+
+// elapsed is how long a workstream has run: to now, or to its last update
+// once it is done or failed.
+export function elapsed(w) {
+  const end = w.phase === "done" || w.phase === "failed" ? new Date(w.updatedAt) : new Date();
+  return duration(end - new Date(w.createdAt));
+}
+
+// prChip is a PR from the factory state: a link once it has a number (blue
+// open, purple merged), its branch until then.
+export function prChip(pr) {
+  const repo = (pr.repo || "").replace(/^github\.com\//, "");
+  const merged = pr.merged === true || /merged/i.test(pr.state || "");
+  if (pr.number && pr.url) {
+    return el("a.chip." + (merged ? "merged" : "open"), { href: pr.url, target: "_blank", title: pr.branch || "" },
+      (repo.split("/")[1] || repo) + "#" + pr.number);
+  }
+  return el("span.chip.planned", { title: pr.branch || "" }, pr.branch ? pr.branch.split("/").pop() : "branch");
+}
+
+// story turns the feed into one readable line per thing that happened:
+// the inputs and step bookkeeping that duplicate them are left out, and
+// agents are named by role. It returns null for an entry to skip.
+export function story(e, roles) {
+  const d = e.data || {};
+  const who = (h) => roles[h] ? el("b", roles[h]) : el("span.mono", short(h || ""));
+  switch (e.type) {
+    case "event": {
+      const b = d.body || {};
+      if (b.kind === "steer") return ["you steered: “" + b.text + "”"];
+      if (b.kind === "agent-settled") return [who(b.handle), " settled ", stateTag(b.state), b.error ? el("span.k", " " + b.error) : null];
+      return null; // created, ticks and answers show as what they caused
+    }
+    case "step": return null;
+    case "agent.state":
+      return d.state === "FAILED" || d.state === "LOST" ? [who(d.handle), " ", stateTag(d.state), d.error ? el("span.k", " " + d.error) : null] : null;
+    case "agent.added": return ["spawned ", el("b", role(d)), " ", handleEl(d.handle)];
+    case "agent.sent": {
+      const from = d.by === "factory" ? "factory" : d.by === "fab" ? "fab" : "you";
+      return [from + " → ", who(d.handle), ": “" + clip(d.text, 160) + "”", d.resume ? el("span.k", " (resumed)") : null];
+    }
+    case "question.answered": return ["you answered ", el("b", d.key), ": “" + d.answer + "”"];
+  }
+  return describe(e);
+}
+
+function clip(s, n) {
+  s = String(s || "");
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
 export function role(a) {
   return [a.role || "agent", a.unit].filter(Boolean).join(" ");
 }

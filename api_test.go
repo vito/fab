@@ -99,7 +99,8 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 
 	var list struct{ Workstreams []WorkstreamSummary }
 	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
-	if len(list.Workstreams) != 1 || list.Workstreams[0].OpenQuestions != 1 || len(list.Workstreams[0].Agents) != 2 {
+	if len(list.Workstreams) != 1 || list.Workstreams[0].OpenQuestions != 1 || len(list.Workstreams[0].Agents) != 2 ||
+		len(list.Workstreams[0].PRs) != 1 || !strings.Contains(string(list.Workstreams[0].Round), `"gate":1`) {
 		t.Fatalf("list %+v", list)
 	}
 	var open struct{ Questions []Question }
