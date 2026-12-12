@@ -1,6 +1,8 @@
 # The rules: pure functions from (state, event, observations) to a Step.
-# Nothing here touches the engine, a model or GitHub; effects live in
-# main.dang (observe before deciding, deliver sends after).
+# Nothing here touches a model or GitHub; effects live in main.dang (observe
+# before deciding, deliver sends after). The one engine call is pure too:
+# the plan rules are the delivery module's (Delivery.planProblems), so the
+# builder's tool and these rules refuse the same plans, canned ones included.
 
 let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed"]
 
