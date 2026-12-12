@@ -22,12 +22,14 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 
 ## Find the error behind a terse message
 
-1. Get the workstream's session trace: the UI link, or from any client on the
+1. Get the workstream's session trace: the UI link,
+   `GET /v1/workstreams/<ws>/provenance` on fab, or from any client on the
    engine,
    ```sh
    curl -su "$DAGGER_SESSION_TOKEN:" http://127.0.0.1:$DAGGER_SESSION_PORT/v1/telemetry/archives
    ```
-   It's the entry titled `fab: <ws>`, with `state: active` while held.
+   It's the entry titled `fab: <ws>`, with `state: active` while held. The
+   listing is paged (up to 100; follow `next` with `?after=`).
 2. Load it from Cloud (`LoadTrace <traceID>`), then search its logs for the
    tool's stderr, e.g. `ReadLogs(span: <root>, grep: "GraphQL|error|fatal")`.
    An exec's stderr is in its span's logs, even when the engine error says
@@ -45,9 +47,10 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   delivers the message and resumes it):
   ```sh
   curl -su "$TOKEN:" -H 'content-type: application/json' http://127.0.0.1:$PORT/query \
-    -d '{"query":"{ agent(handle: \"<H>\") { pause(interrupt: true) { handle } } }"}'
+    -d '{"query":"{ agent(handle: \"<H>\") { pause(interrupt: true) } }"}'
   ```
-  `stop(kill: true)` ends it instead. fab then fails the workstream with "the
+  (Agent verbs return an ID over plain GraphQL, so there's no subselection.)
+  `{ agent(handle: "<H>") { stop(kill: true) } }` ends it instead. fab then fails the workstream with "the
   builder is stopped": Retry respawns a builder on the branch, or Steer
   respawns one carrying the steer. `$PORT`/`$TOKEN` can come from
   `sessions/<ws>.json`, or from any session, since lookup is engine-wide.
@@ -73,12 +76,12 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 
 ## The demo
 
-`fab serve --demo` (no engine) runs fake agents through every phase, with one
-prompt of each type, stacks, gate rounds and a report.
+`fab serve --demo` (no engine) uses a demo factory and fake agents. On a fresh
+fab.db it seeds one workstream holding a prompt of every type. Create
+workstreams from the composer to walk the phases (stacks, gate rounds, a
+report).
 
-To screenshot it from a sandbox:
-1. Build fab from a pinned commit (`git(url).commit(sha)`; branch refs can be
-   cached stale).
-2. Run it as an alpine Service: `fab serve --demo --listen 0.0.0.0:7070 --host
-   fab`.
-3. Open it with the browser tools against `http://fab:7070`.
+To screenshot it from a sandbox, use `fab-dev`'s `demo(source)` service (or
+`demoNoToken`). It builds **your current workspace** and serves
+`http://fab:7070` under the service binding name `fab`. Point the browser
+tools at it.

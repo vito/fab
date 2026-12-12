@@ -174,9 +174,13 @@ owner.
   Anything else becomes a Needs-you card anchored to the requesting agent.
   String, secret and choice prompts are never auto-answered. "Always allow
   this" on a card appends a rule.
-- **Known wrinkle:** ordinary branch pushes ask once per *remote*
-  (`git-push-remote`, the subject is the remote URL). Only default-branch,
-  tag and lease-less force pushes ask per branch.
+- **The default rule is mostly inert.** Ordinary branch pushes ask once per
+  *remote* (`git-push-remote`, the subject is the remote URL). Only
+  default-branch, tag and lease-less force pushes ask per branch
+  (`git-push`). The default `fab-branches` rule matches only `git-push` to
+  `fab/{ws}/*`, so a builder's routine push becomes a card. The owner
+  answers it once per session, or "forever" per remote. How to fix this is
+  an open question in notes.
 
 ## 7. Provenance
 

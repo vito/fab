@@ -25,8 +25,9 @@ in `factory/types.dang`.
 how `fab-dev/factory-*` checks the rules without a model or GitHub. A rule
 change needs a canned case in `fab-dev/factory.dang`.
 
-`machine` lists every allowed transition. Adding one means updating `machine`,
-the header docs, and `factoryMachine`.
+`machine` is derived from `edges` in `factory/rules.dang`. Adding a
+transition means adding the Edge there, updating `main.dang`'s header, and
+mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
 
 ## Traps that have bitten before
 
@@ -35,10 +36,10 @@ the header docs, and `factoryMachine`.
   can't be filled in from inside a module runtime, so it fails with `failed to
   compute cache key for Query.factory: load workspace arg "ws"`. A `Workspace
   .resolve("cmd://…")` span right next to it is just a cancelled sibling.
-  Construct types directly (`Delivery(...)`), and put agent-facing tool
-  objects in **their own module** without a Workspace constructor argument
-  (see `delivery/`, `notes/`). Their IDs must not chain through
-  `Query.factory`.
+  Put agent-facing tool objects in **their own module**, one without a
+  Workspace constructor argument, and call that module's constructor
+  (`delivery(workstream:, fab:)`, `notes(fab:, labels:)`). Their IDs then
+  chain through `Query.delivery` / `Query.notes`, never `Query.factory`.
 - **Test the real path.** Calling a tool function directly in a check misses
   failures that only happen when an agent spawned from a plain-GraphQL session
   loads its tools. Use `holder-spawns-builder-check` (`fab probe --spawn`),

@@ -75,9 +75,12 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - `cmd/fab/`: the CLI (`serve`, `hold`, `probe`, `index`).
 - `*.go`:
   - runner, ledger and store: `runner.go`, `ledger.go`, `store.go`
+  - calling `factory { step, machine }`: `factory.go`
   - API: `server.go`
   - holders: `holder.go`
-  - prompts: `prompts*.go`, `promptqueue.go`
+  - prompts: `prompts*.go`, `promptqueue.go`, and `rules.go` (the
+    `[[prompts.rules]]` matcher, not to be confused with
+    `factory/rules.dang`)
   - provenance: `provenance.go`, `cloud.go`
   - notes: `notes.go`
   - PR polling: `pulls.go`

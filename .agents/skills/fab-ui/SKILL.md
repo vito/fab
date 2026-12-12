@@ -51,12 +51,16 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
 - **Steer this workstream:** goes through the factory. It's added to the
   brief, sent to the builder (or a respawned one), and reopens build.
 - **Gap:** there are no Pause or Stop buttons yet. The engine calls are
-  `agent(handle:) { pause(interrupt: true) }` and `{ stop(kill: true) }`.
+  `agent(handle:) { pause(interrupt: true) }` and `{ stop(kill: true) }`. Over
+  plain GraphQL they return IDs, so there's no subselection.
 
 ## Checking a UI change
 
-- Run `fab serve --demo` (`--demo-no-token` shows delivery failing). It seeds
-  workstreams in every phase, plus prompts of every type.
+- Run `fab serve --demo` (`--demo-no-token` shows delivery failing). On a
+  fresh fab.db it seeds one workstream with a prompt of every type. Create
+  workstreams from the composer to walk the phases. From a sandbox, bind
+  `fab-dev`'s `demo(source)` service (it builds your workspace) as `fab`,
+  and open `http://fab:7070`.
 - Screenshot both themes. Bound every attempt: a page holding the SSE stream
   open never "finishes loading", so don't wait on network idle. If the repo
   has no browser tools, `install("github.com/vito/agents/browser")` and use

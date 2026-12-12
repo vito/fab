@@ -56,15 +56,16 @@ until you've probed it.
   proxy, it forwards everything it receives there, which shows up as
   duplicates. Strip both for a session that should have its own trace.
 - **Nested sessions:**
-  - `withExec(daggerInDaggerNewSession: true)` gives the command its own new
-    session on the same engine. That's how sandboxed checks run `fab serve`
-    against a real engine.
+  - `withExec(daggerInDaggerNewSession: true)` (also on `asService`) gives the
+    command its own new session on the same engine. `fab-dev`'s `live`
+    service uses it to run `fab serve` against the real engine. fab-dev's
+    checks instead build a dev engine as a service (`devClient`).
   - A default nested exec joins the caller's session instead.
   - A sandbox can't reach the host's network; services must be bound
     explicitly.
 - **Telemetry archives:** `GET /v1/telemetry/archives` (basic auth: the
-  session token as username, empty password) lists every session archive on
-  the engine. Active ones appear with `state: active`, except the caller's
+  session token as username, empty password) lists the session archives on
+  the engine, paged (up to 100 a page; follow `next` with `?after=`). Active ones appear with `state: active`, except the caller's
   own. Each has a traceID, title, state, start and close times, an expiry
   (~7 days) and a size. Per trace there's a manifest, plus `/search` (a log
   search) and `/traces` and `/logs` streams.
