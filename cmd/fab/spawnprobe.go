@@ -30,7 +30,7 @@ func probeSpawn(ctx context.Context) error {
 		return err
 	}
 	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
-		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "runner",
+		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "main",
 		"brief": "Nothing to do: fab probe --spawn checks that a builder spawns.", "phase": "intake"}})
 
 	// 1. An empty recording: the builder loads its tools, then fails.
@@ -53,7 +53,7 @@ func probeSpawn(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, want := range []string{"planPullRequests", "answerFinding"} {
+		for _, want := range []string{"planPullRequests", "answerFinding", "note", "brief"} {
 			if toolNamed(tools, want) == "" {
 				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
 			}
@@ -120,7 +120,9 @@ const spawnWS = "spawn-probe"
 //
 // The model is the default of a dagger config of the session's own
 // (XDG_CONFIG_HOME): a provider's *_MODEL variable would pin its provider,
-// which a recording is not, and the user's own config stays out of it.
+// which a recording is not, and the user's own config stays out of it (its
+// user-level settings too: give the factory a githubToken in the
+// workspace's dagger.toml, as fab-dev's holderSpawnsBuilder does).
 func withRecordedSession(ctx context.Context, dir, model string, f func(*fab.Client) error) error {
 	home, err := os.MkdirTemp("", "fab-probe-spawn-")
 	if err != nil {
@@ -159,8 +161,11 @@ func truncate(s string, n int) string {
 }
 
 // spawnBuilder takes a real `created` step: the factory spawns the builder.
+// As `fab serve` does, the step gets factory(fab:) a Host.service tunnel to
+// fab's port, which the builder's notes and delivery tools are made with;
+// nothing listens there, and nothing here calls through it.
 func spawnBuilder(ctx context.Context, c *fab.Client, state []byte) (string, error) {
-	f := &fab.EngineFactory{Sessions: single{c}}
+	f := &fab.EngineFactory{Sessions: single{c}, FabPort: 7070}
 	m, err := f.Machine(ctx, spawnWS)
 	if err != nil {
 		return "", err

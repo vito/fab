@@ -292,12 +292,12 @@ type FabDev {
   """
   The factory's real spawn path on a dev engine, model-free: `fab probe
   --spawn` in a checkout of this repository, whose workspace settings give
-  the factory a `cmd://` githubToken as the owner's do (empty: GitHub is
-  read anonymously). In a session held as `fab serve` holds one, a plain
-  GraphQL `factory { step(created) }` spawns a builder through the
-  factory's own effects; under a recorded model (recording/…) the builder
-  loads its tools, then calls planPullRequests for real, and `factory {
-  handoff }` reads the plan back.
+  the factory a `cmd://` githubToken, a setting resolved as the owner's is
+  (empty: GitHub is read anonymously). In a session held as `fab serve`
+  holds one, a plain GraphQL `factory(fab:) { step(created) }` spawns a
+  builder through the factory's own effects; under a recorded model
+  (recording/…) the builder loads its tools, then calls planPullRequests
+  for real, and `factory { handoff }` reads the plan back.
   """
   holderSpawnsBuilder(
     source: Workspace!,
