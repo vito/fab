@@ -20,11 +20,15 @@ import (
 const usage = `usage:
   fab index [--once] [--interval 30s]   sync the engine's sessions into the index
   fab serve [--listen 127.0.0.1:7070] [--interval 30s]   sync periodically and serve HTTP
+  fab version   print the version
 
 fab reads DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN; run it inside a Dagger
 session, e.g. ` + "`dagger api with-session fab serve`" + `. The index lives in
 $FAB_HOME/fab.db (default ~/.local/share/fab).
 `
+
+// version is what `fab version` prints after "fab ".
+const version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -40,6 +44,8 @@ func main() {
 		err = index(ctx, args)
 	case "serve":
 		err = serve(ctx, args)
+	case "version":
+		fmt.Println("fab", version)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
