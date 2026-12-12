@@ -249,8 +249,10 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
   let code = out.exitCode
   let stdout = out.stdout
   if (code != 0) {
-    # fab's error is the body (stdout); curl's own failure is on stderr.
-    raise `fab ${method} ${path}: ` + (stdout.trimSpace + " " + out.stderr.trimSpace).trimSpace
+    # fab's error is the body (stdout); with none, curl itself failed (a
+    # refused connection, say), and says so on stderr.
+    let said = if (stdout.trimSpace != "") { stdout.trimSpace } else { out.stderr.trimSpace }
+    raise `fab ${method} ${path}: ${said}`
   }
   stdout
 }

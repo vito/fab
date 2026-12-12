@@ -332,8 +332,13 @@ let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String!
     .withEnvVariable("NONCE", Random.string)
     .withExec(["sh", "-c", uploadScript], expect: ReturnType.ANY)
   if (out.exitCode != 0) {
-    # fab's refusal is the body (stdout); curl's own failure is on stderr.
-    raise `fab refused image ${path}: ` + (out.stdout.trimSpace + " " + out.stderr.trimSpace).trimSpace
+    # fab's refusal is the body (stdout); with none, curl itself failed (a
+    # refused connection, say), and says so on stderr.
+    let body = out.stdout.trimSpace
+    if (body == "") {
+      raise `could not carry image ${path} to fab: ${out.stderr.trimSpace}`
+    }
+    raise `fab refused image ${path}: ${body}`
   }
   out.stdout.trimSpace
 }
