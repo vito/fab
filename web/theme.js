@@ -86,7 +86,8 @@
     return { auto: other, [other]: sys, [sys]: "auto" }[mode];
   }
 
-  system.addEventListener("change", () => { if (mode === "auto") apply(); });
+  // Pinned or not, the toggle's next step depends on the system's scheme.
+  system.addEventListener("change", apply);
   // Another tab picked a theme.
   addEventListener("storage", (e) => {
     if (e.key === KEY) { mode = MODES[e.newValue] ? e.newValue : "auto"; apply(); }
