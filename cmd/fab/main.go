@@ -773,7 +773,18 @@ func syncIndex(ctx context.Context, client *fab.Client, st *fab.Store) (fab.Sync
 	if err != nil {
 		return fab.SyncResult{}, err
 	}
-	return st.Sync(ctx, archives, client.Self, time.Now())
+	res, err := st.Sync(ctx, archives, client.Self, time.Now())
+	if err != nil {
+		return res, err
+	}
+	// Workstream sessions whose engine couldn't name their trace (no Cloud
+	// org) are found by their archives, once listed.
+	if n, err := st.FillSessionTraces(ctx); err != nil {
+		log.Printf("sync: name workstream sessions' traces: %v", err)
+	} else if n > 0 {
+		log.Printf("sync: named the traces of %d workstream sessions from their archives", n)
+	}
+	return res, nil
 }
 
 // every runs f now and then every interval until ctx is done.

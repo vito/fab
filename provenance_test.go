@@ -194,6 +194,53 @@ func getJSON(t *testing.T, url string, dest any) {
 	}
 }
 
+// Without a Cloud org the engine can't name a session's trace
+// (cloud.traceUrl fails): fab finds it in the engine's archives, by the
+// title the holder gave it.
+func TestSessionTraceFromArchives(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	w, ev, _ := st.CreateWorkstream(ctx, Workstream{Title: "x"})
+	t0 := time.Now().UTC().Add(-3 * time.Hour)
+	// Two sessions of x, neither named by its holder; a step in the second
+	// spawned B2.
+	st.NoteSession(ctx, w.ID, HolderInfo{PID: 1, Started: t0})
+	st.NoteSession(ctx, w.ID, HolderInfo{PID: 2, Started: t0.Add(time.Hour)})
+	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{"id": w.ID, "phase": "intake"},
+		"agents": []map[string]string{{"handle": "B2", "role": "builder"}}})
+	if err := st.ApplyStep(ctx, ev, nil, StepResult{State: state}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ended := t0.Add(2 * time.Hour)
+	if _, err := st.Sync(ctx, []Manifest{
+		{TraceID: "first0first0first0first0first0fi", Title: "fab: " + w.ID, StartedAt: t0.Add(-5 * time.Minute), ClosedAt: &ended},
+		{TraceID: "second0second0second0second0sec", Title: "fab: " + w.ID, StartedAt: t0.Add(55 * time.Minute), ClosedAt: &ended},
+		{TraceID: "other0other0other0other0other0ot", Title: "fab: y", StartedAt: t0.Add(58 * time.Minute)},
+		{TraceID: "later0later0later0later0later0la", Title: "fab: " + w.ID, StartedAt: t0.Add(3 * time.Hour)},
+	}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.FillSessionTraces(ctx); err != nil || n != 2 {
+		t.Fatalf("named %d sessions: %v", n, err)
+	}
+	sessions, _ := st.WSSessions(ctx, w.ID)
+	if len(sessions) != 2 || sessions[0].TraceID != "first0first0first0first0first0fi" || sessions[1].TraceID != "second0second0second0second0sec" {
+		t.Errorf("sessions %+v", sessions)
+	}
+	if a, _ := st.Agent(ctx, "B2"); a.TraceID != "second0second0second0second0sec" {
+		t.Errorf("B2 in trace %q", a.TraceID)
+	}
+	feed, _ := st.Feed(ctx, w.ID, 0, 100)
+	for _, f := range feed {
+		if f.Type == "agent.added" && f.TraceID != "second0second0second0second0sec" {
+			t.Errorf("agent.added in trace %q", f.TraceID)
+		}
+		if f.Type == "workstream.created" && f.TraceID != "" {
+			t.Errorf("workstream.created in trace %q", f.TraceID)
+		}
+	}
+}
+
 // A held session may run a factory from before step(provenance:): the
 // step is taken without it, and it isn't offered again in that session.
 func TestProvenanceOldFactory(t *testing.T) {

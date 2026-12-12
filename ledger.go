@@ -1060,6 +1060,75 @@ func (s *Store) NoteSession(ctx context.Context, ws string, info HolderInfo) err
 	return tx.Commit()
 }
 
+// stepFeedTypes are the feed entries a step writes, in its session's trace.
+const stepFeedTypes = `'step', 'step.refused', 'transition', 'agent.added', 'question.asked', 'question.closed', 'report.added', 'note'`
+
+// FillSessionTraces names the traces of workstream sessions recorded
+// without one (their engine had no Cloud org, so their holders couldn't
+// say), from the engine's archives as indexed: the latest archive titled
+// "fab: <ws>" that started before the session's holder reported it and is
+// no other session's. The engine lists a session's archive once it ends.
+// Then it gives the agents spawned, and the step entries written, in such
+// a session its trace. It returns how many sessions it named.
+func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT n, ws, started_at FROM ws_sessions
+		WHERE trace_id = '' AND housekeeping = 0 ORDER BY started_at DESC`)
+	if err != nil {
+		return 0, err
+	}
+	type unnamed struct {
+		n           int64
+		ws, started string
+	}
+	var todo []unnamed
+	for rows.Next() {
+		var u unnamed
+		if err := rows.Scan(&u.n, &u.ws, &u.started); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		todo = append(todo, u)
+	}
+	rows.Close()
+	named := 0
+	for _, u := range todo {
+		before := parseT(u.started).Add(time.Minute).Format(timeFormat)
+		var trace string
+		err := tx.QueryRowContext(ctx, `SELECT trace_id FROM sessions
+			WHERE title = ? AND started_at <= ? AND trace_id NOT IN (SELECT trace_id FROM ws_sessions WHERE trace_id <> '')
+			ORDER BY started_at DESC LIMIT 1`, "fab: "+u.ws, before).Scan(&trace)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return named, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ws_sessions SET trace_id = ? WHERE n = ?`, trace, u.n); err != nil {
+			return named, err
+		}
+		named++
+	}
+	if named > 0 {
+		// What happened in those sessions, by when it happened.
+		inSession := func(table, at string) string {
+			return `(SELECT w.trace_id FROM ws_sessions w WHERE w.ws = ` + table + `.ws AND w.housekeeping = 0 AND w.trace_id <> ''
+				AND w.started_at <= ` + at + ` AND (w.ended_at IS NULL OR w.ended_at >= ` + at + `) ORDER BY w.started_at DESC LIMIT 1)`
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agents SET trace_id = coalesce(`+inSession("agents", "agents.created_at")+`, '') WHERE trace_id = ''`); err != nil {
+			return named, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE feed SET trace_id = coalesce(`+inSession("feed", "feed.at")+`, '')
+			WHERE trace_id = '' AND ws <> '' AND (type IN (`+stepFeedTypes+`) OR (type = 'agent.sent' AND json_extract(data, '$.by') = 'factory'))`); err != nil {
+			return named, err
+		}
+	}
+	return named, tx.Commit()
+}
+
 // EndSessions records that ws holds no session now.
 func (s *Store) EndSessions(ctx context.Context, ws string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE ws_sessions SET ended_at = ? WHERE ws = ? AND ended_at IS NULL`, now(), ws)
