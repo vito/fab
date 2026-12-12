@@ -49,7 +49,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, noteCard, live } from "/static/app.js";
+import { api, el, ago, noteCardFor, keepFocus, live } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("filters");
@@ -101,9 +101,10 @@ function badges(n) {
 
 function card(n) {
   if (column(n) === "needs") {
-    const c = noteCard(n, { onAnswered: load });
+    // The same card on every reload, so an answer being typed survives it.
+    const c = noteCardFor(n, { onAnswered: load });
     c.classList.toggle("sel", n.id === selected);
-    c.addEventListener("click", (e) => { if (e.target.closest("button,input")) return; select(n.id); });
+    c.onclick = (e) => { if (e.target.closest("button,input")) return; select(n.id); };
     c.style.cursor = "pointer";
     return c;
   }
@@ -173,11 +174,11 @@ async function load() {
   const showDropped = form.elements.status.value === "DROPPED";
   const cols = showDropped ? [...columns, ["dropped", "Dropped"]] : columns;
   $("board").style.gridTemplateColumns = `repeat(${cols.length}, minmax(160px, 1fr))`;
-  $("board").replaceChildren(...cols.map(([key, title]) => {
+  keepFocus(() => $("board").replaceChildren(...cols.map(([key, title]) => {
     const ns = notes.filter((n) => column(n) === key);
     return el("div.col", { "data-col": key }, el("h6", el("span", title), el("span", ns.length)),
       ns.length ? ns.map(card) : el("div.small.k", { style: "padding:4px" }, "none"));
-  }));
+  })));
   $("meta").textContent = `${notes.length} notes` + (s ? ` · ${s}` : " · every label");
   showHistory(selected);
 

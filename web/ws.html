@@ -65,7 +65,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, promptCardFor, promptLine, live, describe, cloudURL, cloudLink, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, questionCardFor, noteCardFor, promptCardFor, keepFocus, promptLine, live, describe, cloudURL, cloudLink, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
@@ -272,10 +272,10 @@ async function load() {
   const asking = notes.filter((n) => n.kind === "QUESTION" && (n.status === "OPEN" || n.status === "BLOCKED"));
   const needs = [
     ...prompts.map((p) => promptCardFor(p, { onAnswered: load, onAgent: openTranscript })),
-    ...open.map((q) => questionCard(q, { onAnswered: load })),
-    ...asking.map((n) => noteCard(n, { onAnswered: load }))];
+    ...open.map((q) => questionCardFor(q, { onAnswered: load })),
+    ...asking.map((n) => noteCardFor(n, { onAnswered: load }))];
   $("needs-title").textContent = "Needs you · " + needs.length;
-  $("needs").replaceChildren(...(needs.length ? needs : [el("div.empty", "Nothing needs you.")]));
+  keepFocus(() => $("needs").replaceChildren(...(needs.length ? needs : [el("div.empty", "Nothing needs you.")])));
   const rest = notes.filter((n) => !asking.includes(n));
   $("notes-count").textContent = notes.length;
   $("notes").replaceChildren(...(rest.length
