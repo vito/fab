@@ -780,7 +780,7 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 
 // Reports lists ws's reports, oldest first.
 func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ws, name, at FROM reports WHERE ws = ? ORDER BY name`, ws)
+	rows, err := s.db.QueryContext(ctx, `SELECT ws, name, at FROM reports WHERE ws = ? ORDER BY at, name`, ws)
 	if err != nil {
 		return nil, err
 	}

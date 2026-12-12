@@ -182,7 +182,7 @@ func TestFailedSteerReleasesAndReopens(t *testing.T) {
 	for _, rep := range reports {
 		names = append(names, rep.Name)
 	}
-	if got := strings.Join(names, " "); got != "01-brief.html build-r1.html build-r2.html gate-r1.html gate-r2.html" {
+	if got := strings.Join(names, " "); got != "01-brief.html build-r1.html gate-r1.html build-r2.html gate-r2.html" {
 		t.Errorf("reports: %s", got)
 	}
 	agents, _ := r.Store.Agents(ctx, w.ID)
