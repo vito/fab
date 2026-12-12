@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -143,6 +144,57 @@ type StepResult struct {
 	Sends []SendSpec        `json:"sends"`
 	// Again: persist, then step a {"kind":"tick"} at once.
 	Again bool `json:"again"`
+	// Agents (optional) are agents the step spawned that the state doesn't
+	// list, such as the gate's sub-agents: recorded, not waited on.
+	Agents []StepAgent `json:"agents,omitempty"`
+}
+
+// StepAgent is an agent a step reports in StepResult.Agents. Role is one of
+// builder, gate, deliver, report or other.
+type StepAgent struct {
+	Handle string `json:"handle"`
+	Name   string `json:"name,omitempty"`
+	Role   string `json:"role,omitempty"`
+	Unit   string `json:"unit,omitempty"`
+}
+
+var gateRoundPrefix = regexp.MustCompile(`^r[0-9]+/`)
+
+// stepAgents are the agents a step's result names: the state's, then
+// those in its agents list. A gate agent's name is prefixed with the gate
+// round it ran in (state.round.gate), as r<N>/<name>, unless it is already.
+func stepAgents(res StepResult) []StepAgent {
+	var round struct {
+		Round struct {
+			Gate int `json:"gate"`
+		} `json:"round"`
+	}
+	json.Unmarshal(res.State, &round)
+	var out []StepAgent
+	seen := map[string]int{}
+	add := func(a StepAgent) {
+		if a.Handle == "" {
+			return
+		}
+		if a.Role == "gate" && a.Name != "" && round.Round.Gate > 0 && !gateRoundPrefix.MatchString(a.Name) {
+			a.Name = fmt.Sprintf("r%d/%s", round.Round.Gate, a.Name)
+		}
+		if i, ok := seen[a.Handle]; ok {
+			if out[i].Name == "" {
+				out[i].Name = a.Name
+			}
+			return
+		}
+		seen[a.Handle] = len(out)
+		out = append(out, a)
+	}
+	for _, a := range res.State.Agents() {
+		add(StepAgent{Handle: a.Handle, Role: a.Role, Unit: a.Unit})
+	}
+	for _, a := range res.Agents {
+		add(a)
+	}
+	return out
 }
 
 // Machine is the table of phase transitions the module allows.
@@ -295,6 +347,7 @@ type EngineFactory struct {
 	mu       sync.Mutex
 	machines map[string]Machine
 	fabIDs   map[string]string // session URL -> fab Service ID in it
+	oldStep  map[string]bool   // session URLs whose factory's step takes no provenance
 }
 
 // fab returns the ID of a Service, in c's session, tunneling to fab. IDs
@@ -383,19 +436,79 @@ func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event 
 	if err != nil {
 		return nil, err
 	}
-	var data map[string]map[string]string
 	vars := map[string]any{"state": string(state), "event": string(event)}
-	q := fmt.Sprintf(`query($state: String!, $event: String!) { %s { step(state: $state, event: $event) } }`, f.field())
+	ctor, ctorVars := "", ""
 	if f.FabPort != 0 {
 		id, err := f.fab(ctx, c)
 		if err != nil {
 			return nil, err
 		}
 		vars["fab"] = id
-		q = fmt.Sprintf(`query($state: String!, $event: String!, $fab: ID!) { %s(fab: $fab) { step(state: $state, event: $event) } }`, f.field())
+		ctor, ctorVars = "(fab: $fab)", ", $fab: ID!"
 	}
-	if err := c.Query(ctx, q, vars, &data); err != nil {
+	query := func(withProvenance bool) string {
+		args, decl := "state: $state, event: $event", "$state: String!, $event: String!"+ctorVars
+		if withProvenance {
+			args += ", provenance: $provenance"
+			decl += ", $provenance: String"
+		}
+		return fmt.Sprintf(`query(%s) { %s%s { step(%s) } }`, decl, f.field(), ctor, args)
+	}
+	prov, hasProv := provenanceOf(ctx)
+	withProv := hasProv && f.takesProvenance(c)
+	if withProv {
+		vars["provenance"] = string(prov)
+	}
+	var data map[string]map[string]string
+	err = c.Query(ctx, query(withProv), vars, &data)
+	if withProv && rejectsProvenance(err) {
+		// A factory from before step(provenance:), as a held session may
+		// have: step without it, and don't offer it in this session again.
+		// The query was refused before it ran, so nothing happened twice.
+		f.noProvenance(c)
+		delete(vars, "provenance")
+		data = nil
+		err = c.Query(ctx, query(false), vars, &data)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return json.RawMessage(data[f.field()]["step"]), nil
+}
+
+// rejectsProvenance reports whether err is GraphQL validation refusing
+// step's provenance argument: the session's factory predates it.
+func rejectsProvenance(err error) bool {
+	var gqlErr GraphQLErrors
+	return errors.As(err, &gqlErr) && strings.Contains(strings.ToLower(err.Error()), `unknown argument "provenance"`)
+}
+
+// takesProvenance reports whether c's factory may take step(provenance:):
+// yes until it has refused it.
+func (f *EngineFactory) takesProvenance(c *Client) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.oldStep[c.BaseURL]
+}
+
+func (f *EngineFactory) noProvenance(c *Client) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.oldStep == nil {
+		f.oldStep = map[string]bool{}
+	}
+	f.oldStep[c.BaseURL] = true
+}
+
+type provenanceKey struct{}
+
+// WithProvenance has the factory's step get prov (Provenance JSON) as its
+// provenance argument, if the session's factory takes one.
+func WithProvenance(ctx context.Context, prov json.RawMessage) context.Context {
+	return context.WithValue(ctx, provenanceKey{}, prov)
+}
+
+func provenanceOf(ctx context.Context) (json.RawMessage, bool) {
+	p, ok := ctx.Value(provenanceKey{}).(json.RawMessage)
+	return p, ok && len(p) > 0
 }

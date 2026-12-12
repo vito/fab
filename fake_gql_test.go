@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeGQL is a GraphQL endpoint that answers the queries fab sends, per
@@ -33,10 +34,13 @@ type fakeGQL struct {
 	// openedHK lists those openings.
 	housekeeping map[string]bool
 	openedHK     []string
+	infos        map[string]HolderInfo // open sessions, as HeldSession reports them
 	// noCloud answers cloud.traceUrl as an engine without a Cloud org does;
 	// cloudN numbers the traces it gives otherwise.
 	noCloud bool
 	cloudN  int
+	// oldFactory refuses step(provenance:), as a factory from before it.
+	oldFactory bool
 	// failStep makes step answer with a GraphQL error.
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
@@ -101,8 +105,32 @@ func (e *fakeGQL) Session(ctx context.Context, name string) (*Client, error) {
 		if Housekeeping(ctx) {
 			e.openedHK = append(e.openedHK, name)
 		}
+		if e.infos == nil {
+			e.infos = map[string]HolderInfo{}
+		}
+		n := len(e.opened)
+		trace := fakeTraceID(name, -n)
+		if Housekeeping(ctx) {
+			trace = fakeFabTrace
+		}
+		e.infos[name] = HolderInfo{Name: name, PID: 1000 + n, Started: time.Now().UTC().Add(time.Duration(n) * time.Microsecond),
+			Housekeeping: Housekeeping(ctx), TraceID: trace, CloudURL: "https://dagger.cloud/acme/traces/" + trace}
 	}
 	return e.client(name), nil
+}
+
+// fakeFabTrace is fab's own trace, as a housekeeping session joins it.
+const fakeFabTrace = "fab0fab0fab0fab0fab0fab0fab0fab0"
+
+// HeldSession is name's session, if open, as a holder would report it:
+// a trace of its own per opening (fab's, for a housekeeping session).
+func (e *fakeGQL) HeldSession(name string) (*Client, HolderInfo, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.open[name] {
+		return nil, HolderInfo{}, false
+	}
+	return e.client(name), e.infos[name], true
 }
 
 func (e *fakeGQL) Release(name string) {
@@ -248,6 +276,13 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		}
 		if fail != "" {
 			return nil, fmt.Errorf("%s", fail)
+		}
+		e.mu.Lock()
+		old := e.oldFactory
+		e.mu.Unlock()
+		if old && strings.Contains(q, "provenance:") {
+			// As GraphQL validation refuses it, before anything runs.
+			return nil, fmt.Errorf(`Unknown argument "provenance" on field "step" of type "Factory".`)
 		}
 		raw, err := e.factory.Step(ctx, session, State(str("state")), json.RawMessage(str("event")))
 		if err != nil {

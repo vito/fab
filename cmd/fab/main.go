@@ -251,6 +251,14 @@ func serve(ctx context.Context, args []string) error {
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
 			r.Pulls = fab.GHPulls{Command: gh}
 		}
+		// Links to Dagger Cloud: fab.toml's [cloud], else as the CLI's.
+		r.Cloud = &fab.CloudConfig{Path: *config}
+		r.ControlTrace = control.Self
+		if l := r.Cloud.Links(); l.Org != "" {
+			log.Printf("linking to Dagger Cloud at %s/%s (fab serve's own trace: %s)", l.URL, l.Org, l.Trace(control.Self, ""))
+		} else {
+			log.Print("no Dagger Cloud org (dagger login, or [cloud] org in fab.toml): no links to traces until a session names one")
+		}
 	}
 	if err := r.Start(ctx); err != nil {
 		return err

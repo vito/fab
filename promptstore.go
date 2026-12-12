@@ -107,7 +107,8 @@ func (s *Store) AddPrompt(ctx context.Context, ws string, p Prompt) (added bool,
 	if n, _ := r.RowsAffected(); n == 0 {
 		return false, nil
 	}
-	if err := addFeed(ctx, tx, ws, "prompt.added", promptFeed(p)); err != nil {
+	// Where it was asked: the span that asked it, in its session's trace.
+	if err := addFeed(WithTrace(ctx, p.TraceID, p.SpanID), tx, ws, "prompt.added", promptFeed(p)); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -122,8 +123,8 @@ func (s *Store) ResolvePrompt(ctx context.Context, ws, id, resolution, by, answe
 		return false, err
 	}
 	defer tx.Rollback()
-	var typ, kind, agent string
-	err = tx.QueryRowContext(ctx, `SELECT type, kind, agent FROM prompts WHERE ws = ? AND id = ? AND resolved_at IS NULL`, ws, id).Scan(&typ, &kind, &agent)
+	var typ, kind, agent, payload string
+	err = tx.QueryRowContext(ctx, `SELECT type, kind, agent, payload FROM prompts WHERE ws = ? AND id = ? AND resolved_at IS NULL`, ws, id).Scan(&typ, &kind, &agent, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
@@ -133,7 +134,10 @@ func (s *Store) ResolvePrompt(ctx context.Context, ws, id, resolution, by, answe
 		now(), resolution, by, answer, why, ws, id); err != nil {
 		return false, err
 	}
-	if err := addFeed(ctx, tx, ws, "prompt.removed", map[string]any{
+	// The answer lands where the prompt was asked.
+	var at Prompt
+	json.Unmarshal([]byte(payload), &at)
+	if err := addFeed(WithTrace(ctx, at.TraceID, at.SpanID), tx, ws, "prompt.removed", map[string]any{
 		"id": id, "type": typ, "kind": kind, "agent": agent,
 		"reason": resolution, "by": by, "answer": answer, "why": why,
 	}); err != nil {

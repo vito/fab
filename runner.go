@@ -68,6 +68,11 @@ type Runner struct {
 	// merge (its session released) before its tick: while they are all
 	// still open, the tick is skipped, so merge polls open no session.
 	Pulls PullPoller
+	// Cloud says where links to Dagger Cloud go (see CloudConfig).
+	Cloud *CloudConfig
+	// ControlTrace is the trace of fab's own (control) session: what fab
+	// does from there, such as a message to an agent, is linked to it.
+	ControlTrace string
 	// Prompts answers queued prompts (see prompts.go); default: in the
 	// workstream's held session.
 	Prompts PromptAnswerer
@@ -89,7 +94,7 @@ type Runner struct {
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
 	watching map[string]*watcher
-	released map[string]bool // released sessions nothing has reopened
+	released map[string]bool   // released sessions nothing has reopened
 	pullErrs map[string]string // the last merge-poll error logged, by workstream
 }
 
@@ -124,9 +129,11 @@ func (r *Runner) Start(ctx context.Context) error {
 			}
 			if slices.Contains(interrupted, name) {
 				log.Printf("%s: a step was interrupted mid-way: ending its session, which may hold agents it never recorded", name)
-				r.Sessions.Release(name)
+				r.noteSession(ctx, name)
+				r.release(ctx, name)
 				continue
 			}
+			r.noteSession(ctx, name) // adopted from an earlier fab
 			held = append(held, name)
 		}
 	}
@@ -315,16 +322,31 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		// Work for the workstream's own session (a steer, an answer): not
 		// in a housekeeping session, which lives in fab's trace.
 		log.Printf("%s: %s event: ending its housekeeping session for a session of its own", ev.WS, ev.Kind)
-		r.Sessions.Release(ev.WS)
+		r.release(ctx, ev.WS)
 	}
 	m, err := r.Factory.Machine(ctx, ev.WS)
 	if err != nil {
 		return fmt.Errorf("machine: %w", err)
 	}
+	if _, ok := r.Sessions.(heldSessioner); ok {
+		// Open it now (the step would), so its trace is in the provenance
+		// the step gets.
+		if _, err := r.Sessions.Session(ctx, ev.WS); err != nil {
+			return err
+		}
+		r.noteSession(ctx, ev.WS)
+	}
+	if prov := r.provenanceJSON(ctx, ev.WS); prov != nil {
+		ctx = WithProvenance(ctx, prov)
+	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
 	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), ev.Body)
+	// What the step did happened in the session it ran in.
+	if trace := r.noteSession(ctx, ev.WS); trace != "" {
+		ctx = WithTrace(ctx, trace, "")
+	}
 	if err != nil {
 		var gqlErr GraphQLErrors
 		if errors.As(err, &gqlErr) {
@@ -411,7 +433,7 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 		r.Store.SetAgentState(ctx, a.Handle, "RELEASED", a.Error) // keep why a FAILED one failed
 	}
 	log.Printf("%s: %s, nothing to wait on: releasing its session", ws, w.Phase)
-	r.Sessions.Release(ws)
+	r.release(ctx, ws)
 	r.mu.Lock()
 	if r.released == nil {
 		r.released = map[string]bool{}
@@ -879,10 +901,10 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	if q.Agent != "" {
 		ref, err := r.Agents.Send(ctx, q.Agent, msg)
 		if err != nil {
-			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
-			r.Store.AddFeed(ctx, q.WS(), "agent.sent", map[string]any{"handle": q.Agent, "ref": ref, "text": msg, "by": "fab"})
+			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "agent.sent", map[string]any{"handle": q.Agent, "ref": ref, "text": msg, "by": "fab"})
 		}
 	}
 	r.publish()
@@ -899,7 +921,8 @@ func (r *Runner) Send(ctx context.Context, handle, text string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	r.Store.AddFeed(ctx, a.WS, "agent.sent", map[string]any{"handle": handle, "ref": ref, "text": text, "by": "you"})
+	// Sent from fab's own session: its trace has the send.
+	r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.sent", map[string]any{"handle": handle, "ref": ref, "text": text, "by": "you"})
 	r.publish()
 	return ref, nil
 }
