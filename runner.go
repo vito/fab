@@ -136,6 +136,9 @@ func (r *Runner) Start(ctx context.Context) error {
 			r.noteSession(ctx, name) // adopted from an earlier fab
 			held = append(held, name)
 		}
+		// The rest ended while no fab watched (--stop-holders, a holder
+		// that died).
+		r.endGoneSessions(ctx)
 	}
 	pending, err := r.Store.WorkstreamsWithPending(ctx)
 	if err != nil {
@@ -780,6 +783,8 @@ func (r *Runner) poll() {
 			return
 		case <-t.C:
 		}
+		// Sessions whose holders died since.
+		r.endGoneSessions(r.ctx)
 		agents, err := r.Store.Agents(r.ctx, "")
 		if err != nil {
 			continue

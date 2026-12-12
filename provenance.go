@@ -114,6 +114,19 @@ func (r *Runner) noteSession(ctx context.Context, ws string) string {
 	return info.TraceID
 }
 
+// endGoneSessions records the end of every workstream session not held now
+// (stopped with an earlier fab, `--stop-holders`, or a holder that died),
+// if the Sessions can say which are held.
+func (r *Runner) endGoneSessions(ctx context.Context) {
+	hn, ok := r.Sessions.(heldNamer)
+	if !ok {
+		return
+	}
+	if err := r.Store.EndSessionsExcept(ctx, hn.HeldNames); err != nil {
+		log.Printf("record ended sessions: %v", err)
+	}
+}
+
 // release ends ws's session, and records that it did.
 func (r *Runner) release(ctx context.Context, ws string) {
 	r.Sessions.Release(ws)

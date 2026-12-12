@@ -1065,9 +1065,10 @@ const stepFeedTypes = `'step', 'step.refused', 'transition', 'agent.added', 'que
 
 // FillSessionTraces names the traces of workstream sessions recorded
 // without one (their engine had no Cloud org, so their holders couldn't
-// say), from the engine's archives as indexed: the latest archive titled
-// "fab: <ws>" that started before the session's holder reported it and is
-// no other session's. The engine lists a session's archive once it ends.
+// say), from the engine's archives as indexed, once the session ended (the
+// engine lists an archive then): the archive titled "fab: <ws>" that
+// started while the session was opening, between the workstream's session
+// before it (sessions are held one at a time) and its holder reporting it.
 // Then it gives the agents spawned, and the step entries written, in such
 // a session its trace. It returns how many sessions it named.
 func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
@@ -1076,19 +1077,22 @@ func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT n, ws, started_at FROM ws_sessions
-		WHERE trace_id = '' AND housekeeping = 0 ORDER BY started_at DESC`)
+	// Each unnamed ended session, and when the session before it started.
+	rows, err := tx.QueryContext(ctx, `SELECT w.n, w.ws, w.started_at,
+			coalesce((SELECT max(p.started_at) FROM ws_sessions p WHERE p.ws = w.ws AND p.started_at < w.started_at), '')
+		FROM ws_sessions w
+		WHERE w.trace_id = '' AND w.housekeeping = 0 AND w.ended_at IS NOT NULL`)
 	if err != nil {
 		return 0, err
 	}
 	type unnamed struct {
-		n           int64
-		ws, started string
+		n                 int64
+		ws, started, prev string
 	}
 	var todo []unnamed
 	for rows.Next() {
 		var u unnamed
-		if err := rows.Scan(&u.n, &u.ws, &u.started); err != nil {
+		if err := rows.Scan(&u.n, &u.ws, &u.started, &u.prev); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -1097,11 +1101,19 @@ func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
 	rows.Close()
 	named := 0
 	for _, u := range todo {
-		before := parseT(u.started).Add(time.Minute).Format(timeFormat)
+		started := parseT(u.started)
+		// Opening a session (loading the workspace's modules) takes
+		// minutes at most: an older archive is another session's.
+		after := started.Add(-15 * time.Minute)
+		if p := parseT(u.prev); u.prev != "" && p.After(after) {
+			after = p
+		}
 		var trace string
 		err := tx.QueryRowContext(ctx, `SELECT trace_id FROM sessions
-			WHERE title = ? AND started_at <= ? AND trace_id NOT IN (SELECT trace_id FROM ws_sessions WHERE trace_id <> '')
-			ORDER BY started_at DESC LIMIT 1`, "fab: "+u.ws, before).Scan(&trace)
+			WHERE title = ? AND started_at > ? AND started_at <= ?
+				AND trace_id NOT IN (SELECT trace_id FROM ws_sessions WHERE trace_id <> '')
+			ORDER BY started_at DESC LIMIT 1`,
+			"fab: "+u.ws, after.Format(timeFormat), started.Add(time.Minute).Format(timeFormat)).Scan(&trace)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
@@ -1127,6 +1139,24 @@ func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
 		}
 	}
 	return named, tx.Commit()
+}
+
+// EndSessionsExcept records that no workstream but those held() names
+// holds a session now (they were stopped with fab, or their holders died).
+// held is asked after the sessions are read, and only sessions recorded by
+// then are ended: one recorded meanwhile was held before it was recorded.
+func (s *Store) EndSessionsExcept(ctx context.Context, held func() []string) error {
+	var last sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT max(n) FROM ws_sessions WHERE ended_at IS NULL`).Scan(&last); err != nil || !last.Valid {
+		return err
+	}
+	raw, err := json.Marshal(nonNil(held()))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE ws_sessions SET ended_at = ? WHERE ended_at IS NULL AND n <= ?
+		AND ws NOT IN (SELECT value FROM json_each(?))`, now(), last.Int64, string(raw))
+	return err
 }
 
 // EndSessions records that ws holds no session now.

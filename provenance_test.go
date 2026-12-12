@@ -212,12 +212,21 @@ func TestSessionTraceFromArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := t0.Add(2 * time.Hour)
-	if _, err := st.Sync(ctx, []Manifest{
-		{TraceID: "first0first0first0first0first0fi", Title: "fab: " + w.ID, StartedAt: t0.Add(-5 * time.Minute), ClosedAt: &ended},
+	archives := []Manifest{
+		{TraceID: "older0older0older0older0older0ol", Title: "fab: " + w.ID, StartedAt: t0.Add(-2 * time.Hour), ClosedAt: &ended}, // before fab recorded sessions
 		{TraceID: "second0second0second0second0sec", Title: "fab: " + w.ID, StartedAt: t0.Add(55 * time.Minute), ClosedAt: &ended},
 		{TraceID: "other0other0other0other0other0ot", Title: "fab: y", StartedAt: t0.Add(58 * time.Minute)},
 		{TraceID: "later0later0later0later0later0la", Title: "fab: " + w.ID, StartedAt: t0.Add(3 * time.Hour)},
-	}, "", time.Now()); err != nil {
+	}
+	st.Sync(ctx, archives, "", time.Now())
+	// The second session is still held, so it isn't named yet; the first's
+	// archive isn't listed, and an older one isn't its.
+	if n, err := st.FillSessionTraces(ctx); err != nil || n != 0 {
+		t.Fatalf("named %d sessions: %v", n, err)
+	}
+	st.EndSessions(ctx, w.ID)
+	archives = append(archives, Manifest{TraceID: "first0first0first0first0first0fi", Title: "fab: " + w.ID, StartedAt: t0.Add(-5 * time.Minute), ClosedAt: &ended})
+	if _, err := st.Sync(ctx, archives, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := st.FillSessionTraces(ctx); err != nil || n != 2 {
@@ -237,6 +246,31 @@ func TestSessionTraceFromArchives(t *testing.T) {
 		}
 		if f.Type == "workstream.created" && f.TraceID != "" {
 			t.Errorf("workstream.created in trace %q", f.TraceID)
+		}
+	}
+}
+
+// A session that ended with no fab to release it (--stop-holders, a dead
+// holder) is recorded as ended once fab sees it isn't held; one recorded
+// while fab looked is left be.
+func TestEndGoneSessions(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	t0 := time.Now().UTC()
+	st.NoteSession(ctx, "a", HolderInfo{PID: 1, Started: t0})
+	st.NoteSession(ctx, "b", HolderInfo{PID: 2, Started: t0})
+	err := st.EndSessionsExcept(ctx, func() []string {
+		// Recorded meanwhile, so held before.
+		st.NoteSession(ctx, "c", HolderInfo{PID: 3, Started: t0})
+		return []string{"a"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := st.WSSessions(ctx, "")
+	for _, s := range all {
+		if (s.EndedAt != nil) != (s.WS == "b") {
+			t.Errorf("session of %s ended: %v", s.WS, s.EndedAt)
 		}
 	}
 }
