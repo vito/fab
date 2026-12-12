@@ -179,15 +179,41 @@ func (in NoteInput) normalize() (Note, error) {
 			n.BlockedBy = append(n.BlockedBy, b)
 		}
 	}
-	seen := map[string]bool{}
-	n.Labels = []string{}
-	for _, l := range in.Labels {
-		if l = strings.TrimSpace(l); l != "" && !seen[l] {
-			seen[l] = true
-			n.Labels = append(n.Labels, l)
+	n.Labels = mergeLabels(nil, in.Labels)
+	// A note is on one branch: the one it was last revised on.
+	branch := ""
+	for _, l := range n.Labels {
+		if l == "branch:" {
+			return bad("label %q names no branch", l)
+		}
+		if strings.HasPrefix(l, "branch:") {
+			if branch != "" {
+				return bad("labels name two branches, %s and %s", branch, l)
+			}
+			branch = l
 		}
 	}
 	return n, nil
+}
+
+// mergeLabels is old followed by the labels of add it lacks, trimmed, with
+// no blanks or repeats. A branch: label in add replaces old's: a note
+// revised on a later branch of a stack moves to it.
+func mergeLabels(old, add []string) []string {
+	moved := slices.ContainsFunc(add, func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "branch:") })
+	seen := map[string]bool{}
+	out := []string{}
+	for i, l := range slices.Concat(old, add) {
+		l = strings.TrimSpace(l)
+		if moved && i < len(old) && strings.HasPrefix(l, "branch:") {
+			continue
+		}
+		if l != "" && !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Receipt is the one line note() returns.
@@ -337,6 +363,10 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		if old.NeedsAnswer() && n.Kind != "QUESTION" && feedType != "note.answered" {
 			return n, ErrInvalidNote{fmt.Sprintf("%s is an open question: only the owner's answer closes it", n.ID)}
 		}
+		// A revision keeps the labels before it, so one that names only
+		// some (a note marked DONE without its pr: label) leaves no
+		// scope it was in; a new branch: replaces the old one.
+		n.Labels = mergeLabels(old.Labels, n.Labels)
 		n.Rev = old.Rev
 		created = old.CreatedAt.UTC().Format(timeFormat)
 	}

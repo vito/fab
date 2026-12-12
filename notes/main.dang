@@ -87,7 +87,8 @@ type Notes {
   the owner or as your reading), or a TASK. Write the decision and its
   reason in a sentence or two, not a summary of the session. A TASK's first
   line is its title; it may run longer. One id names a note for its whole
-  life: writing the same id again records a new revision.
+  life: writing the same id again records a new revision, which keeps the
+  labels of the one before (a new branch: replaces the old one).
 
   A QUESTION offers options and a recommendation. It is the owner's to
   answer unless you set design: false for a purely engineering question
@@ -147,7 +148,8 @@ type Notes {
     blockedBy: [String!] = null,
     """
     More labels, e.g. "pr:dagger#15372" or "repo:vito/fab". branch: is
-    added for sessions fab starts.
+    added for sessions fab starts; a note names one branch:, and one given
+    here replaces the session's.
     """
     labels: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
@@ -241,6 +243,18 @@ type Notes {
     if (resolved != null and resolved.contains(nid)) {
       raise `note: ${nid} can't be blocked by itself`
     }
+    let given = (labels ?? []).map { l => l.trimSpace }.filter { l => l != "" }
+    # A branch: given here (a note on another layer of the stack) replaces
+    # the session's.
+    let defaults = if (given.any { l => l.hasPrefix("branch:") }) { defaultLabels.reject { l => l.hasPrefix("branch:") } } else { defaultLabels }
+    let ls = (defaults + given).uniq
+    if (ls.contains("branch:")) {
+      raise "note: a branch: label must name a branch"
+    }
+    let branches = ls.filter { l => l.hasPrefix("branch:") }
+    if (branches.length > 1) {
+      raise `note: labels name two branches, ${branches[0]!} and ${branches[1]!}`
+    }
     NoteRecord(
       noteId: nid,
       kind: toString(kind),
@@ -254,7 +268,7 @@ type Notes {
       design: kind == Kind.QUESTION and (design ?? true),
       blocking: blocking,
       blockedBy: resolved,
-      labels: (defaultLabels + (labels ?? [])).uniq,
+      labels: ls,
     )
   }
 }
