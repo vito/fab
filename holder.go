@@ -88,13 +88,19 @@ func (h *Held) Close() error {
 // HoldSession starts argv in dir and waits for it to report its session.
 // The child's stderr (its progress output) goes to logPath, if set.
 func HoldSession(ctx context.Context, name string, argv []string, dir, logPath string) (*Held, error) {
+	return holdSession(ctx, name, argv, dir, logPath, nil)
+}
+
+// holdSession is HoldSession, with extraEnv added to the session child's
+// environment (after SessionEnv).
+func holdSession(ctx context.Context, name string, argv []string, dir, logPath string, extraEnv []string) (*Held, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("empty session command")
 	}
 	// Not CommandContext: the session must outlive the request that opened it.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = append(SessionEnv(os.Environ()), "FAB_HOLD_NAME="+name)
+	cmd.Env = append(append(SessionEnv(os.Environ()), extraEnv...), "FAB_HOLD_NAME="+name)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -177,14 +183,18 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 // that holds the session and, if the flag was dropped, why the session's
 // prompts are not queued.
 func HoldSessionQueued(ctx context.Context, name string, argv []string, dir, logPath string) (*Held, []string, string, error) {
-	held, err := HoldSession(ctx, name, argv, dir, logPath)
+	return holdSessionQueued(ctx, name, argv, dir, logPath, nil)
+}
+
+func holdSessionQueued(ctx context.Context, name string, argv []string, dir, logPath string, extraEnv []string) (*Held, []string, string, error) {
+	held, err := holdSession(ctx, name, argv, dir, logPath, extraEnv)
 	if err == nil || !slices.Contains(argv, PromptQueueFlag) || !rejectsPromptQueue(err) {
 		return held, argv, "", err
 	}
 	why := "this dagger CLI has no " + PromptQueueFlag + " (it predates dagger/dagger#15488): the session's prompts fail for want of a terminal"
 	log.Printf("session %s: %s; holding the session without it", name, why)
 	argv = slices.DeleteFunc(slices.Clone(argv), func(a string) bool { return a == PromptQueueFlag })
-	held, err = HoldSession(ctx, name, argv, dir, logPath)
+	held, err = holdSession(ctx, name, argv, dir, logPath, extraEnv)
 	return held, argv, why, err
 }
 
@@ -253,6 +263,12 @@ func (t *tailBuffer) String() string {
 // whose OTEL_* lead back into that parent, so holders never inherit OTel
 // configuration. The engine records each workstream session's telemetry
 // in its own trace either way.
+//
+// A housekeeping session (see WithHousekeeping) is the exception: its
+// holder is given fab's TRACEPARENT (`fab hold --traceparent`) and hands it,
+// alone, to its session child, so the session is a span in fab's trace
+// rather than a trace of its own. Its exporters still don't follow: the
+// session's telemetry reaches Cloud once, from its own CLI.
 func SessionEnv(env []string) []string {
 	out := env[:0:0]
 	for _, kv := range env {
@@ -281,6 +297,16 @@ type HolderInfo struct {
 	// for fab to answer, or else why not; "" from a holder that predates
 	// the prompt queue (its session was opened without the flag).
 	PromptQueue string `json:"promptQueue,omitempty"`
+	// Housekeeping marks a short-lived session opened for a step that
+	// needs no agents (a merge poll, a preflight): it lives in fab's trace,
+	// and is released after its step.
+	Housekeeping bool `json:"housekeeping,omitempty"`
+	// TraceID is the session's trace, as the engine names it in
+	// cloud.traceUrl (fab's own, for a housekeeping session); "" if the
+	// engine could not say (no Dagger Cloud org).
+	TraceID string `json:"traceId,omitempty"`
+	// CloudURL is the engine's cloud.traceUrl for the session, if any.
+	CloudURL string `json:"cloudUrl,omitempty"`
 }
 
 // Client addresses the held session.
@@ -335,17 +361,32 @@ type HoldOptions struct {
 	Name     string   // the session's name: a workstream ID
 	StateDir string   // where <Name>.json goes
 	Command  []string // the session command, default DefaultSessionCommand
+	// Housekeeping marks a short-lived session (see WithHousekeeping).
+	Housekeeping bool
+	// TraceParent, for a housekeeping session, is fab's trace context: the
+	// session child joins it instead of starting a trace of its own.
+	TraceParent string
 }
 
 // HoldArgs are the arguments ParseHoldArgs reads back.
 func (o HoldOptions) HoldArgs() []string {
-	return append([]string{"--state-dir", o.StateDir, o.Name, "--"}, o.Command...)
+	args := []string{"--state-dir", o.StateDir}
+	if o.Housekeeping {
+		args = append(args, "--housekeeping")
+	}
+	if o.TraceParent != "" {
+		args = append(args, "--traceparent", o.TraceParent)
+	}
+	return append(append(args, o.Name, "--"), o.Command...)
 }
 
-// ParseHoldArgs parses `fab hold --state-dir DIR NAME [-- COMMAND...]`.
+// ParseHoldArgs parses `fab hold --state-dir DIR [--housekeeping]
+// [--traceparent TP] NAME [-- COMMAND...]`.
 func ParseHoldArgs(args []string) (HoldOptions, error) {
 	fs := flag.NewFlagSet("hold", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "", "where NAME.json (port, token, pid) goes")
+	housekeeping := fs.Bool("housekeeping", false, "a short-lived session for a step that needs no agents, released after it")
+	traceParent := fs.String("traceparent", "", "with --housekeeping: the session joins this W3C trace context (fab's) instead of starting a trace of its own")
 	if err := fs.Parse(args); err != nil {
 		return HoldOptions{}, err
 	}
@@ -353,7 +394,10 @@ func ParseHoldArgs(args []string) (HoldOptions, error) {
 	if len(rest) == 0 {
 		return HoldOptions{}, errors.New("hold: no session name")
 	}
-	o := HoldOptions{Name: rest[0], StateDir: *stateDir}
+	if *traceParent != "" && traceID(*traceParent) == "" {
+		return HoldOptions{}, fmt.Errorf("hold: bad --traceparent %q", *traceParent)
+	}
+	o := HoldOptions{Name: rest[0], StateDir: *stateDir, Housekeeping: *housekeeping || *traceParent != "", TraceParent: *traceParent}
 	rest = rest[1:]
 	if len(rest) > 0 && rest[0] == "--" {
 		rest = rest[1:]
@@ -386,7 +430,12 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	if err := writeHolderInfo(o.StateDir, HolderInfo{Name: o.Name, PID: pid, Started: time.Now().UTC()}); err != nil {
 		return err
 	}
-	held, command, queue, err := HoldSessionQueued(ctx, o.Name, o.Command, "", "")
+	var extraEnv []string
+	if o.TraceParent != "" {
+		// Only the trace context: never fab's exporters (see SessionEnv).
+		extraEnv = []string{"TRACEPARENT=" + o.TraceParent}
+	}
+	held, command, queue, err := holdSessionQueued(ctx, o.Name, o.Command, "", "", extraEnv)
 	if err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)
 		return err
@@ -396,14 +445,29 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 		queue = probePromptQueue(ctx, held.Client, slices.Contains(command, PromptQueueFlag))
 	}
 	log.Printf("hold %s: prompt queue: %s", o.Name, queue)
-	// Best effort: name the session's archive after the workstream.
+	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, PromptQueue: queue}
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	if err := held.Client.Query(tctx, `query($t: String!) { setSessionTitle(title: $t) }`,
+	info.Housekeeping = o.Housekeeping
+	if o.TraceParent != "" {
+		// A span of fab's trace: its title is fab serve's, not ours.
+		info.TraceID = traceID(o.TraceParent)
+	} else if err := held.Client.Query(tctx, `query($t: String!) { setSessionTitle(title: $t) }`,
 		map[string]any{"t": "fab: " + o.Name}, nil); err != nil {
+		// Best effort: name the session's archive after the workstream.
 		log.Printf("hold %s: setSessionTitle: %v", o.Name, err)
 	}
+	// Where the session's telemetry is, for links to it (best effort).
+	if u, err := SessionTraceURL(tctx, held.Client); err != nil {
+		log.Printf("hold %s: cloud.traceUrl: %v", o.Name, err)
+	} else if base, org, id, ok := parseTraceURL(u); ok {
+		if info.TraceID == "" {
+			info.TraceID = id
+		}
+		info.CloudURL = CloudLinks{URL: base, Org: org}.Trace(info.TraceID, "")
+	}
 	cancel()
-	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, Started: time.Now().UTC(), PromptQueue: queue}
+	log.Printf("hold %s: trace %q (%s)", o.Name, info.TraceID, info.CloudURL)
+	info.Started = time.Now().UTC()
 	if err := writeHolderInfo(o.StateDir, info); err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)
 		held.Close()
@@ -445,6 +509,37 @@ func probePromptQueue(ctx context.Context, c *Client, flagged bool) string {
 type Sessions interface {
 	Session(ctx context.Context, name string) (*Client, error)
 	Release(name string)
+}
+
+type housekeepingKey struct{}
+
+// WithHousekeeping marks ctx's session use as housekeeping: a step that
+// needs no agents (a merge poll, a preflight) of a workstream whose session
+// was released. If it has to open the session, that session is short-lived
+// and joins fab's own trace rather than starting one of its own: a
+// workstream's long-lived session, where its agents live, is a trace of its
+// own; housekeeping stays in fab serve's.
+func WithHousekeeping(ctx context.Context) context.Context {
+	return context.WithValue(ctx, housekeepingKey{}, true)
+}
+
+// Housekeeping reports whether ctx is marked WithHousekeeping.
+func Housekeeping(ctx context.Context) bool {
+	hk, _ := ctx.Value(housekeepingKey{}).(bool)
+	return hk
+}
+
+// housekeeper is Sessions that can say whether a held session was opened
+// for housekeeping.
+type housekeeper interface {
+	Housekeeping(name string) bool
+}
+
+// Housekeeping reports whether name's held session was opened for
+// housekeeping (see WithHousekeeping).
+func (h *Holder) Housekeeping(name string) bool {
+	p := h.get(name)
+	return p != nil && p.alive() && p.info.Housekeeping
 }
 
 // Holder is the Sessions of detached holder processes (`fab hold`), started
@@ -572,7 +667,15 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 	}
 	defer logf.Close() // the holder has its own descriptor
 
-	args := append(slices.Clone(argv[1:]), HoldOptions{Name: name, StateDir: h.StateDir, Command: session}.HoldArgs()...)
+	o := HoldOptions{Name: name, StateDir: h.StateDir, Command: session, Housekeeping: Housekeeping(ctx)}
+	if o.Housekeeping {
+		// fab's own trace context, as `dagger api with-session` gave it.
+		if tp := os.Getenv("TRACEPARENT"); traceID(tp) != "" {
+			o.TraceParent = tp
+		}
+		log.Printf("session %s: opening a housekeeping session, in fab's trace", name)
+	}
+	args := append(slices.Clone(argv[1:]), o.HoldArgs()...)
 	// Not CommandContext: the holder outlives fab, let alone a request.
 	cmd := exec.Command(argv[0], args...)
 	cmd.Dir = h.Dir
@@ -861,6 +964,12 @@ func (s *ControlSessions) Session(ctx context.Context, name string) (*Client, er
 func (s *ControlSessions) Held(name string) bool {
 	hs, ok := s.Sessions.(heldSessions)
 	return ok && hs.Held(name)
+}
+
+// Housekeeping passes through to Sessions, if it can tell.
+func (s *ControlSessions) Housekeeping(name string) bool {
+	hk, ok := s.Sessions.(housekeeper)
+	return ok && hk.Housekeeping(name)
 }
 
 // HeldSession passes through to Sessions, if it can tell.

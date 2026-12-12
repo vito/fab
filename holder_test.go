@@ -431,6 +431,78 @@ func TestHoldersLeaveFabsSessionAndTrace(t *testing.T) {
 	}
 }
 
+// A housekeeping session (a merge poll's, a preflight's) is a span of fab's
+// trace, not a trace of its own: its session child gets fab's TRACEPARENT
+// (and only that: no OTLP exporters, no session of fab's), it sets no title
+// (fab serve's archive keeps its own), and its holder says it is
+// housekeeping, in fab's trace. A workstream's own session learns its own
+// trace from the engine.
+func TestHousekeepingSessionJoinsFabsTrace(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	stateDir := t.TempDir()
+	h := testHolder(t, e, stateDir)
+	dump := filepath.Join(t.TempDir(), "env")
+	t.Setenv("FAB_TEST_ENV_DUMP", dump)
+	const fabTrace = "9073388238d0d9b4c911e7e635ec5019"
+	parent := map[string]string{
+		"DAGGER_SESSION_PORT":                "41234",
+		"DAGGER_SESSION_TOKEN":               "fab-serve-token",
+		"TRACEPARENT":                        "00-" + fabTrace + "-d71a999639131e50-01",
+		"TRACESTATE":                         "dagger=1",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":        "http://127.0.0.1:41235",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:41235/v1/traces",
+		"OTEL_TRACES_EXPORTER":               "otlp",
+	}
+	for k, v := range parent {
+		t.Setenv(k, v)
+	}
+	ctx := context.Background()
+	if _, err := h.Session(WithHousekeeping(ctx), "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	raw, err := os.ReadFile(dump + ".session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := strings.Split(string(raw), "\n")
+	if !slices.Contains(env, "TRACEPARENT="+parent["TRACEPARENT"]) {
+		t.Errorf("the housekeeping session didn't join fab's trace: %v", env)
+	}
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, ok := parent[name]; ok && name != "TRACEPARENT" {
+			t.Errorf("the housekeeping session inherited %s", kv)
+		}
+	}
+	info, err := ReadHolderInfo(stateDir, "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Housekeeping || info.TraceID != fabTrace || !h.Housekeeping("ws1") {
+		t.Errorf("holder info %+v; want housekeeping in trace %s", info, fabTrace)
+	}
+	if n := e.callsTo("ws1", "setSessionTitle"); n != 0 {
+		t.Errorf("a housekeeping session set its title %d times", n)
+	}
+
+	// A workstream's own session: its own trace, named by the engine.
+	if _, err := h.Session(ctx, "ws2"); err != nil {
+		t.Fatal(err)
+	}
+	info, err = ReadHolderInfo(stateDir, "ws2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Housekeeping || h.Housekeeping("ws2") || info.TraceID == "" || info.TraceID == fabTrace ||
+		info.CloudURL != "https://dagger.cloud/acme/traces/"+info.TraceID {
+		t.Errorf("holder info %+v; want a trace of its own", info)
+	}
+	if n := e.callsTo("ws2", "setSessionTitle"); n != 1 {
+		t.Errorf("the workstream session set its title %d times", n)
+	}
+}
+
 // Holders open their sessions with PromptQueueFlag and say whether the
 // session's prompts are queued: yes; no, as its command lacks the flag; no,
 // as its dagger CLI rejects the flag (the session is held without it); no,

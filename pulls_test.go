@@ -75,3 +75,38 @@ func TestMergePollsOpenNoSession(t *testing.T) {
 	pulls.set("MERGED", nil)
 	eventually(t, "a tick for the merge", func() bool { return e.stepsIn(w.ID, "tick") > ticks })
 }
+
+// A tick of a workstream that needs no session (a merge poll, without gh)
+// opens a housekeeping session, released after its step; a steer opens the
+// workstream's own session, ending a housekeeping one it finds held.
+func TestHousekeepingSessions(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	eventually(t, "delivered and released", func() bool {
+		return phaseOf(t, r, w.ID) == "deliver" && e.count(&e.released, w.ID) == 1 && !e.Held(w.ID)
+	})
+	if n := e.count(&e.openedHK, w.ID); n != 0 {
+		t.Fatalf("%d housekeeping sessions before any poll", n)
+	}
+	r.Tick(ctx, w.ID)
+	eventually(t, "a housekeeping session, released after its poll", func() bool {
+		return e.count(&e.openedHK, w.ID) == 1 && e.count(&e.released, w.ID) == 2 && !e.Held(w.ID)
+	})
+
+	// One left held (a preflight's, say) is no place for a steer.
+	e.Session(WithHousekeeping(ctx), w.ID)
+	opened := e.count(&e.opened, w.ID)
+	r.Steer(ctx, w.ID, "one more thing")
+	eventually(t, "the steer in a session of its own", func() bool {
+		return e.stepsIn(w.ID, "steer") == 1 && e.count(&e.opened, w.ID) > opened
+	})
+	if n := e.count(&e.openedHK, w.ID); n != 2 {
+		t.Errorf("%d housekeeping sessions; want 2", n)
+	}
+}

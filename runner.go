@@ -309,6 +309,14 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
+	if r.housekeepingStep(ctx, ev, w, State(cur)) {
+		ctx = WithHousekeeping(ctx)
+	} else if r.heldForHousekeeping(ev.WS) && !r.waitsOn(ctx, ev.WS) {
+		// Work for the workstream's own session (a steer, an answer): not
+		// in a housekeeping session, which lives in fab's trace.
+		log.Printf("%s: %s event: ending its housekeeping session for a session of its own", ev.WS, ev.Kind)
+		r.Sessions.Release(ev.WS)
+	}
 	m, err := r.Factory.Machine(ctx, ev.WS)
 	if err != nil {
 		return fmt.Errorf("machine: %w", err)
@@ -376,7 +384,9 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 	if err != nil {
 		return
 	}
-	if !idlePhase(w.Phase, State(state)) {
+	// A housekeeping session ends with its step, whatever the phase (a
+	// question it asked waits for an answer in a session of its own).
+	if !idlePhase(w.Phase, State(state)) && !r.heldForHousekeeping(ws) {
 		return
 	}
 	agents, err := r.Store.Agents(ctx, ws)
@@ -442,6 +452,41 @@ func idlePhase(phase string, s State) bool {
 			}
 		}
 		return open > 0
+	}
+	return false
+}
+
+// housekeepingStep reports whether ev's step is housekeeping (see
+// WithHousekeeping): a tick of a workstream that needs no session (idle,
+// nothing waited on) and holds none but, perhaps, a housekeeping one.
+func (r *Runner) housekeepingStep(ctx context.Context, ev Event, w Workstream, cur State) bool {
+	if ev.Kind != "tick" {
+		return false
+	}
+	hs, ok := r.Sessions.(heldSessions)
+	if !ok || hs.Held(ev.WS) && !r.heldForHousekeeping(ev.WS) {
+		return false
+	}
+	return idlePhase(w.Phase, cur) && !r.waitsOn(ctx, ev.WS)
+}
+
+// heldForHousekeeping reports whether ws holds a housekeeping session.
+func (r *Runner) heldForHousekeeping(ws string) bool {
+	hk, ok := r.Sessions.(housekeeper)
+	return ok && hk.Housekeeping(ws)
+}
+
+// waitsOn reports whether a step of ws waits on an agent (or the ledger
+// can't say).
+func (r *Runner) waitsOn(ctx context.Context, ws string) bool {
+	agents, err := r.Store.Agents(ctx, ws)
+	if err != nil {
+		return true
+	}
+	for _, a := range agents {
+		if a.Waiting {
+			return true
+		}
 	}
 	return false
 }

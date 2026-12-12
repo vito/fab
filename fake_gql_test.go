@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,6 +29,14 @@ type fakeGQL struct {
 	released []string
 	opened   []string
 	open     map[string]bool
+	// housekeeping says which open sessions were opened for housekeeping;
+	// openedHK lists those openings.
+	housekeeping map[string]bool
+	openedHK     []string
+	// noCloud answers cloud.traceUrl as an engine without a Cloud org does;
+	// cloudN numbers the traces it gives otherwise.
+	noCloud bool
+	cloudN  int
 	// failStep makes step answer with a GraphQL error.
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
@@ -79,12 +88,19 @@ func (e *fakeGQL) client(name string) *Client {
 
 // Session implements Sessions, recording each time a session opens (first
 // use, or first use after a release).
-func (e *fakeGQL) Session(_ context.Context, name string) (*Client, error) {
+func (e *fakeGQL) Session(ctx context.Context, name string) (*Client, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.open[name] {
 		e.open[name] = true
 		e.opened = append(e.opened, name)
+		if e.housekeeping == nil {
+			e.housekeeping = map[string]bool{}
+		}
+		e.housekeeping[name] = Housekeeping(ctx)
+		if Housekeeping(ctx) {
+			e.openedHK = append(e.openedHK, name)
+		}
 	}
 	return e.client(name), nil
 }
@@ -94,6 +110,14 @@ func (e *fakeGQL) Release(name string) {
 	defer e.mu.Unlock()
 	e.open[name] = false
 	e.released = append(e.released, name)
+}
+
+// Housekeeping reports whether name's open session was opened for
+// housekeeping.
+func (e *fakeGQL) Housekeeping(name string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.open[name] && e.housekeeping[name]
 }
 
 func (e *fakeGQL) Held(name string) bool {
@@ -125,6 +149,11 @@ func (e *fakeGQL) callsTo(session, substr string) int {
 		}
 	}
 	return n
+}
+
+// fakeTraceID is the trace the fake engine gives session's nth trace URL.
+func fakeTraceID(session string, n int) string {
+	return fmt.Sprintf("%x", md5.Sum([]byte(fmt.Sprintf("%s#%d", session, n))))
 }
 
 var (
@@ -177,6 +206,14 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 	switch {
 	case strings.Contains(q, "setSessionTitle"):
 		return map[string]any{"setSessionTitle": nil}, nil
+	case strings.Contains(q, "cloud { traceUrl }"):
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.noCloud {
+			return nil, fmt.Errorf("no cloud organization configured; `dagger login` to configure your Dagger Cloud organization")
+		}
+		e.cloudN++
+		return map[string]any{"cloud": map[string]any{"traceUrl": "https://dagger.cloud/acme/traces/" + fakeTraceID(session, e.cloudN)}}, nil
 	case strings.Contains(q, "{ version }"):
 		return map[string]any{"version": "fake"}, nil
 	case strings.Contains(q, "host {"):

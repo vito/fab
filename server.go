@@ -372,7 +372,12 @@ func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.r.sessionUsed(id)
-	raw, err := pf.Preflight(r.Context(), id, State(state))
+	ctx := r.Context()
+	if !s.r.SessionHeld(ctx, id) {
+		// A diagnostic: if it must open the session, a housekeeping one.
+		ctx = WithHousekeeping(ctx)
+	}
+	raw, err := pf.Preflight(ctx, id, State(state))
 	// Preflight opens the workstream's session if it was released; have the
 	// workstream's worker release it again if it needs none. Not here: a
 	// step may be using the session right now.
