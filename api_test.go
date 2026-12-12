@@ -34,6 +34,9 @@ func call(t *testing.T, srv *httptest.Server, method, path string, body any, wan
 		rd = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, srv.URL+path, rd)
+	if method != "GET" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +142,39 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
 	if agent.Live["state"] != "IDLE" || agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
 		t.Errorf("agent %+v", agent)
+	}
+}
+
+// Another web page can't write: no CORS-simple content types, no foreign
+// origins.
+func TestAPIRefusesCrossSiteWrites(t *testing.T) {
+	srv, _ := apiServer(t)
+	for _, tc := range []struct {
+		ct, origin string
+		want       int
+	}{
+		{"text/plain", "", 415},
+		{"application/x-www-form-urlencoded", "", 415},
+		{"", "", 415},
+		{"application/json", "https://evil.example", 403},
+		{"application/json", srv.URL, 201},
+		{"application/json", "", 201},
+	} {
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/workstreams", strings.NewReader(`{"title":"x"}`))
+		if tc.ct != "" {
+			req.Header.Set("Content-Type", tc.ct)
+		}
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("Content-Type %q Origin %q: %s, want %d", tc.ct, tc.origin, resp.Status, tc.want)
+		}
 	}
 }
 

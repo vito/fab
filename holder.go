@@ -90,6 +90,9 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 		}
 		defer f.Close() // the child holds its own descriptor
 		cmd.Stderr = f
+	} else {
+		cmd.Stderr = os.Stderr
+		logPath = "its stderr above"
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %v: %w", argv, err)

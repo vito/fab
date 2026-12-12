@@ -126,8 +126,11 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		raw, _ := json.Marshal(map[string]any{"phases": mach.Phases, "transitions": edges})
 		return map[string]any{"factory": map[string]any{"machine": string(raw)}}, nil
 	case strings.Contains(q, "step("):
-		if e.failStep != "" {
-			return nil, fmt.Errorf("%s", e.failStep)
+		e.mu.Lock()
+		fail := e.failStep
+		e.mu.Unlock()
+		if fail != "" {
+			return nil, fmt.Errorf("%s", fail)
 		}
 		raw, err := e.factory.Step(ctx, session, State(str("state")), json.RawMessage(str("event")))
 		if err != nil {

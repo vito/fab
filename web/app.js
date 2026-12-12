@@ -119,7 +119,7 @@ export function live(indicator, reload, ws) {
   src.onmessage = kick;
   for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
-    "report.added", "note"]) {
+    "question.reopened", "report.added", "note"]) {
     src.addEventListener(t, kick);
   }
   setInterval(reload, 30000); // keep "ago" fresh
@@ -148,6 +148,7 @@ export function describe(e) {
     case "question.asked": return ["asked ", el("b", d.key), d.kind ? el("span.k", " (" + d.kind + ")") : null, ": " + d.text];
     case "question.answered": return ["answered ", el("b", d.key), ": “" + d.answer + "”"];
     case "question.closed": return ["closed ", el("b", d.key), el("span.k", " unanswered")];
+    case "question.reopened": return ["reopened ", el("b", d.key), el("span.k", ": the answer's step failed")];
     case "report.added": return ["report ", el("a", { href: d.url, target: "_blank" }, d.name)];
     case "note": return [el("span.k", "note: "), typeof d === "string" ? d : JSON.stringify(d)];
   }

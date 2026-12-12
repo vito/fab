@@ -136,11 +136,6 @@ func TestLoopEndToEnd(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	eventually(t, "release", func() bool {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return len(e.released) == 1 && e.released[0] == w.ID
-	})
 	if pending, _ := r.Store.PendingEvents(ctx, w.ID); len(pending) != 0 {
 		t.Errorf("pending events left: %+v", pending)
 	}
@@ -217,6 +212,37 @@ func TestLoopStepError(t *testing.T) {
 	if got.Phase != "intake" || !strings.Contains(got.Error, "boom") {
 		t.Errorf("phase %q error %q", got.Phase, got.Error)
 	}
+}
+
+// An answer whose step fails didn't land: the question reopens so it can be
+// answered again.
+func TestFailedAnswerReopens(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	var qs []Question
+	eventually(t, "a question", func() bool { qs, _ = r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	e.mu.Lock()
+	e.failStep = "factory: boom"
+	e.mu.Unlock()
+	if _, err := r.Answer(ctx, qs[0].ID, "B"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "reopened", func() bool {
+		open, _ := r.Store.Questions(ctx, w.ID, true)
+		got, _, _ := r.Store.Workstream(ctx, w.ID)
+		return len(open) == 1 && strings.Contains(got.Error, "boom")
+	})
+	e.mu.Lock()
+	e.failStep = ""
+	e.mu.Unlock()
+	if _, err := r.Answer(ctx, qs[0].ID, "B"); err != nil {
+		t.Fatalf("answer again: %v", err)
+	}
+	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
 }
 
 // When the engine can't be reached, the event stays pending for a retry.

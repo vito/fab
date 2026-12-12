@@ -221,12 +221,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
-	// A done workstream holds no agents worth keeping (a steer that reopens
-	// it gets a fresh session and builder). A failed one keeps its session:
-	// a retry resumes the builder.
-	if phase == "done" && len(res.Waits) == 0 && !res.Again && r.Sessions != nil {
-		r.Sessions.Release(ev.WS)
-	}
+	// Sessions are kept, done or failed: a steer on a done workstream sends
+	// to its builder, and a retry of a failed one resumes it, and both live
+	// in the session. Parking idle sessions is the holder's next job.
 	return nil
 }
 

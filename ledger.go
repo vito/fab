@@ -416,6 +416,22 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 	if err := addFeed(ctx, tx, ev.WS, "step.refused", map[string]any{"event": ev.Seq, "kind": ev.Kind, "error": reason}); err != nil {
 		return err
 	}
+	if ev.Kind == "answered" {
+		// The state still holds the question open, so the answer didn't
+		// land: reopen it to be answered again.
+		var body struct{ Question string }
+		json.Unmarshal(ev.Body, &body)
+		r, err := tx.ExecContext(ctx, `UPDATE questions SET answer = NULL, answered_at = NULL
+			WHERE ws = ? AND key = ? AND closed_at IS NULL`, ev.WS, body.Question)
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			if err := addFeed(ctx, tx, ev.WS, "question.reopened", map[string]any{"id": questionID(ev.WS, body.Question), "key": body.Question}); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit()
 }
 

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -60,7 +61,31 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /ws/{ws}", page("ws.html"))
 	mux.HandleFunc("GET /sessions", page("sessions.html"))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
-	return mux
+	return sameOrigin(mux)
+}
+
+// sameOrigin refuses writes another web page could make: the API listens
+// unauthenticated on localhost (or the tailnet), so a page the owner visits
+// must not be able to steer builders or answer questions. Writes must be
+// JSON, which a cross-site page can't send without a CORS preflight fab
+// never grants, and come from fab's own origin if they name one.
+func sameOrigin(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				httpError(w, http.StatusUnsupportedMediaType, errors.New("writes must be Content-Type: application/json"))
+				return
+			}
+			if o := r.Header.Get("Origin"); o != "" {
+				u, err := url.Parse(o)
+				if err != nil || u.Host != r.Host {
+					httpError(w, http.StatusForbidden, fmt.Errorf("cross-origin write from %s refused", o))
+					return
+				}
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 type server struct {
