@@ -39,7 +39,7 @@ fab talks to the engine with plain GraphQL over HTTP, no SDK. serve and index
 read DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN: run them inside a Dagger
 session, e.g. ` + "`dagger api with-session fab serve`" + `; that session is the
 runner's control session. Each workstream gets its own session, a
-` + "`dagger session --load-workspace-modules`" + ` run in --workspace (whose
+` + "`dagger session --load-workspace-modules --prompt-queue`" + ` run in --workspace (whose
 dagger.toml must serve the factory module) by a detached ` + "`fab hold`" + `
 process that outlives serve: a restarted serve reattaches to it, and its
 agents carry on. The ledger and index live in $FAB_HOME/fab.db (default
@@ -337,12 +337,12 @@ func probeFactory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	held, err := fab.HoldSession(ctx, "probe-factory", fab.DefaultSessionCommand, dir, "")
+	held, argv, _, err := fab.HoldSessionQueued(ctx, "probe-factory", fab.DefaultSessionCommand, dir, "")
 	if err != nil {
 		return err
 	}
 	defer held.Close()
-	fmt.Printf("held %v in %s at %s\n", fab.DefaultSessionCommand, dir, held.Client.BaseURL)
+	fmt.Printf("held %v in %s at %s\n", argv, dir, held.Client.BaseURL)
 	f := &fab.EngineFactory{Sessions: single{held.Client}}
 	m, err := f.Machine(ctx, "probe")
 	if err != nil {

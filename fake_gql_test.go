@@ -41,6 +41,13 @@ type fakeGQL struct {
 	held      bool
 	// lost are handles whose session ended: looking them up is an error.
 	lost map[string]bool
+
+	// promptQueues serves the engine's prompt queue (fake_prompts_test.go)
+	// to sessions that opted in, as optIn's did.
+	promptQueues bool
+	optIn        map[string]bool
+	queues       map[string]*fakeQueue
+	promptSeq    int
 }
 
 // lose ends handle as the engine does when its session ends.
@@ -126,6 +133,14 @@ var (
 )
 
 func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
+	if m := promptsPath.FindStringSubmatch(r.URL.Path); m != nil {
+		if user, _, _ := r.BasicAuth(); user != "tok-"+m[1] {
+			http.Error(w, "bad token", http.StatusUnauthorized)
+			return
+		}
+		e.servePrompts(w, r, m[1], m[2])
+		return
+	}
 	m := sessionPath.FindStringSubmatch(r.URL.Path)
 	if r.Method != http.MethodPost || m == nil {
 		http.NotFound(w, r)

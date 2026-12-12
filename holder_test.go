@@ -30,11 +30,7 @@ func TestMain(m *testing.M) {
 		case "hold":
 			os.Exit(holdMain(os.Args[2:]))
 		case "fake-session":
-			if len(os.Args) > 3 && os.Args[3] == "slow" { // never reports
-				io.Copy(io.Discard, os.Stdin)
-				os.Exit(0)
-			}
-			os.Exit(fakeSessionMain(os.Args[2]))
+			os.Exit(fakeSessionMain(os.Args[2], os.Args[3:]))
 		}
 	}
 	os.Exit(m.Run())
@@ -56,8 +52,19 @@ func holdMain(args []string) int {
 
 // fakeSessionMain speaks the session protocol for a fakeGQL at target: it
 // serves the session FAB_HOLD_NAME (the holder's) on a port of its own,
-// prints it, and lives until its stdin closes.
-func fakeSessionMain(target string) int {
+// prints it, and lives until its stdin closes. args: "slow" never reports;
+// PromptQueueFlag opts the session in to the fake's prompt queue, which
+// FAB_TEST_OLD_CLI=1 rejects as an older dagger CLI does.
+func fakeSessionMain(target string, args []string) int {
+	if slices.Contains(args, "slow") {
+		io.Copy(io.Discard, os.Stdin)
+		return 0
+	}
+	queued := slices.Contains(args, PromptQueueFlag)
+	if queued && os.Getenv("FAB_TEST_OLD_CLI") == "1" {
+		fmt.Fprintln(os.Stderr, "Error: unknown flag: "+PromptQueueFlag)
+		return 1
+	}
 	name := os.Getenv("FAB_HOLD_NAME")
 	u, err := url.Parse(target)
 	if err != nil {
@@ -69,6 +76,13 @@ func fakeSessionMain(target string) int {
 	}
 	go http.Serve(ln, &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(u)
+		if p := pr.In.URL.Path; strings.HasPrefix(p, "/v1/prompts") {
+			pr.Out.URL.Path = "/s/" + name + p
+			if queued {
+				pr.Out.Header.Set(fakeOptInHeader, "1")
+			}
+			return
+		}
 		pr.Out.URL.Path = "/s/" + name + "/query"
 	}})
 	json.NewEncoder(os.Stdout).Encode(SessionParams{Port: ln.Addr().(*net.TCPAddr).Port, SessionToken: "tok-" + name})
@@ -354,6 +368,70 @@ func TestReleaseStopsHolder(t *testing.T) {
 	if holderAlive(info.PID, "ws2") {
 		t.Error("holder alive after another fab released it")
 	}
+}
+
+// Holders open their sessions with PromptQueueFlag and say whether the
+// session's prompts are queued: yes; no, as its command lacks the flag; no,
+// as its dagger CLI rejects the flag (the session is held without it); no,
+// as its engine has no queue.
+func TestHolderOptsInToPromptQueue(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.promptQueues = true
+	stateDir := t.TempDir()
+	h := testHolder(t, e, stateDir)
+	plain := slices.Clone(h.Command)
+	ctx := context.Background()
+	hold := func(name string, command []string) (*Client, HolderInfo) {
+		t.Helper()
+		h.Command = command
+		c, err := h.Session(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := ReadHolderInfo(stateDir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, held, ok := h.HeldSession(name); !ok || held.PromptQueue != info.PromptQueue {
+			t.Errorf("%s: HeldSession %+v, %v; want %+v", name, held, ok, info)
+		}
+		return c, info
+	}
+
+	c, info := hold("queued", append(slices.Clone(plain), PromptQueueFlag))
+	if info.PromptQueue != PromptQueueQueued {
+		t.Errorf("queued: %q", info.PromptQueue)
+	}
+	if ps, err := c.Prompts(ctx); err != nil || len(ps) != 0 {
+		t.Errorf("queued: prompts %v, %v", ps, err)
+	}
+
+	c, info = hold("unflagged", plain)
+	if !strings.Contains(info.PromptQueue, "has no "+PromptQueueFlag) {
+		t.Errorf("unflagged: %q", info.PromptQueue)
+	}
+	if _, err := c.Prompts(ctx); !errors.Is(err, ErrPromptQueueRefused) {
+		t.Errorf("unflagged: prompts: %v", err)
+	}
+
+	t.Setenv("FAB_TEST_OLD_CLI", "1")
+	c, info = hold("old-cli", append(slices.Clone(plain), PromptQueueFlag))
+	if !strings.Contains(info.PromptQueue, "this dagger CLI has no "+PromptQueueFlag) {
+		t.Errorf("old CLI: %q", info.PromptQueue)
+	}
+	if err := c.Query(ctx, `{ version }`, nil, nil); err != nil {
+		t.Errorf("old CLI: session not held: %v", err)
+	}
+	t.Setenv("FAB_TEST_OLD_CLI", "")
+
+	e.mu.Lock()
+	e.promptQueues = false
+	e.mu.Unlock()
+	_, info = hold("old-engine", append(slices.Clone(plain), PromptQueueFlag))
+	if info.PromptQueue != ErrNoPromptQueue.Error() {
+		t.Errorf("old engine: %q", info.PromptQueue)
+	}
+	h.Close()
 }
 
 // A fab told to stop while it reattaches leaves the holders be: a ^C on a

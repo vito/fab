@@ -44,8 +44,19 @@ type SessionParams struct {
 
 // DefaultSessionCommand opens a session with the workspace's modules
 // (dagger.toml in the holder's directory) served at the top level, so
-// `factory { step }` is a plain query.
-var DefaultSessionCommand = []string{"dagger", "session", "--load-workspace-modules"}
+// `factory { step }` is a plain query, and its prompts queued for fab to
+// answer (PromptQueueFlag).
+var DefaultSessionCommand = []string{"dagger", "session", "--load-workspace-modules", PromptQueueFlag}
+
+// PromptQueueFlag opts a `dagger session` in to the engine's prompt queue
+// (see promptqueue.go). Only a session of its own may (DAGGER_SESSION_PORT
+// unset), and only as it opens: a session opened without it never queues.
+// A holder whose dagger CLI rejects it holds the session without it.
+const PromptQueueFlag = "--prompt-queue"
+
+// PromptQueueQueued is HolderInfo.PromptQueue for a session whose prompts
+// are queued for fab.
+const PromptQueueQueued = "queued"
 
 // Held is one live session child.
 type Held struct {
@@ -94,6 +105,9 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 	if err != nil {
 		return nil, err
 	}
+	// The tail of its stderr says why it failed, if it does.
+	tail := &tailBuffer{max: 8 << 10}
+	var logf *os.File
 	if logPath != "" {
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 			return nil, err
@@ -102,13 +116,19 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close() // the child holds its own descriptor
-		cmd.Stderr = f
+		logf = f // closed once the child exits: its stderr is copied there
+		cmd.Stderr = io.MultiWriter(f, tail)
 	} else {
-		cmd.Stderr = os.Stderr
+		cmd.Stderr = io.MultiWriter(os.Stderr, tail)
 		logPath = "its stderr above"
 	}
+	// Its stderr is a pipe now: don't wait forever on a grandchild that
+	// inherited it.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
+		if logf != nil {
+			logf.Close()
+		}
 		return nil, fmt.Errorf("start %v: %w", argv, err)
 	}
 	h := &Held{Name: name, cmd: cmd, stdin: stdin, exited: make(chan struct{})}
@@ -124,6 +144,9 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 	}()
 	go func() {
 		h.err = cmd.Wait()
+		if logf != nil {
+			logf.Close()
+		}
 		close(h.exited)
 	}()
 
@@ -131,7 +154,7 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 	case line, ok := <-lines:
 		if !ok {
 			<-h.exited
-			return nil, fmt.Errorf("session %s: %v exited before reporting its session: %v (see %s)", name, argv, h.err, logPath)
+			return nil, &SessionStartError{Name: name, Argv: argv, Err: h.err, Stderr: tail.String(), Log: logPath}
 		}
 		var p SessionParams
 		if err := json.Unmarshal([]byte(line), &p); err != nil || p.Port == 0 {
@@ -148,6 +171,67 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 		h.Close()
 		return nil, ctx.Err()
 	}
+}
+
+// HoldSessionQueued is HoldSession, but if argv's dagger CLI rejects
+// PromptQueueFlag (it predates the prompt queue), it holds the session
+// without it, as before, rather than not at all. It returns the command
+// that holds the session and, if the flag was dropped, why the session's
+// prompts are not queued.
+func HoldSessionQueued(ctx context.Context, name string, argv []string, dir, logPath string) (*Held, []string, string, error) {
+	held, err := HoldSession(ctx, name, argv, dir, logPath)
+	if err == nil || !slices.Contains(argv, PromptQueueFlag) || !rejectsPromptQueue(err) {
+		return held, argv, "", err
+	}
+	why := "this dagger CLI has no " + PromptQueueFlag + " (it predates dagger/dagger#15488): the session's prompts fail for want of a terminal"
+	log.Printf("session %s: %s; holding the session without it", name, why)
+	argv = slices.DeleteFunc(slices.Clone(argv), func(a string) bool { return a == PromptQueueFlag })
+	held, err = HoldSession(ctx, name, argv, dir, logPath)
+	return held, argv, why, err
+}
+
+// SessionStartError is a session command that exited before reporting its
+// session, with the tail of what it said on stderr.
+type SessionStartError struct {
+	Name   string
+	Argv   []string
+	Err    error // how it exited
+	Stderr string
+	Log    string // where its stderr went
+}
+
+func (e *SessionStartError) Error() string {
+	return fmt.Sprintf("session %s: %v exited before reporting its session: %v (see %s)", e.Name, e.Argv, e.Err, e.Log)
+}
+
+// rejectsPromptQueue reports whether err is a session command (a dagger CLI
+// predating dagger/dagger#15488) refusing PromptQueueFlag.
+func rejectsPromptQueue(err error) bool {
+	var se *SessionStartError
+	return errors.As(err, &se) && strings.Contains(se.Stderr, "unknown flag: "+PromptQueueFlag)
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = append(t.b[:0], t.b[len(t.b)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
 }
 
 func withoutEnv(env []string, names ...string) []string {
@@ -173,6 +257,10 @@ type HolderInfo struct {
 	SessionToken string    `json:"session_token"`
 	PID          int       `json:"pid"` // the holder's, not its session child's
 	Started      time.Time `json:"started"`
+	// PromptQueue is PromptQueueQueued if the session's prompts are queued
+	// for fab to answer, or else why not; "" from a holder that predates
+	// the prompt queue (its session was opened without the flag).
+	PromptQueue string `json:"promptQueue,omitempty"`
 }
 
 // Client addresses the held session.
@@ -278,12 +366,16 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	if err := writeHolderInfo(o.StateDir, HolderInfo{Name: o.Name, PID: pid, Started: time.Now().UTC()}); err != nil {
 		return err
 	}
-	held, err := HoldSession(ctx, o.Name, o.Command, "", "")
+	held, command, queue, err := HoldSessionQueued(ctx, o.Name, o.Command, "", "")
 	if err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)
 		return err
 	}
-	log.Printf("hold %s: pid %d holds %v at %s", o.Name, pid, o.Command, held.Client.BaseURL)
+	log.Printf("hold %s: pid %d holds %v at %s", o.Name, pid, command, held.Client.BaseURL)
+	if queue == "" {
+		queue = probePromptQueue(ctx, held.Client, slices.Contains(command, PromptQueueFlag))
+	}
+	log.Printf("hold %s: prompt queue: %s", o.Name, queue)
 	// Best effort: name the session's archive after the workstream.
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	if err := held.Client.Query(tctx, `query($t: String!) { setSessionTitle(title: $t) }`,
@@ -291,7 +383,7 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 		log.Printf("hold %s: setSessionTitle: %v", o.Name, err)
 	}
 	cancel()
-	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, Started: time.Now().UTC()}
+	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, Started: time.Now().UTC(), PromptQueue: queue}
 	if err := writeHolderInfo(o.StateDir, info); err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)
 		held.Close()
@@ -307,6 +399,25 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	removeHolderInfo(o.StateDir, o.Name, pid)
 	log.Printf("hold %s: told to stop; ending the session", o.Name)
 	return held.Close()
+}
+
+// probePromptQueue is HolderInfo.PromptQueue for a session just opened, with
+// or without PromptQueueFlag.
+func probePromptQueue(ctx context.Context, c *Client, flagged bool) string {
+	if !flagged {
+		return "the session command has no " + PromptQueueFlag + ": the session's prompts fail for want of a terminal"
+	}
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	switch _, err := c.Prompts(pctx); {
+	case err == nil:
+		return PromptQueueQueued
+	case errors.Is(err, ErrNoPromptQueue), errors.Is(err, ErrPromptQueueRefused):
+		return err.Error()
+	default:
+		// Not known yet: fab asks again when it follows the queue.
+		return ""
+	}
 }
 
 // Sessions gives the runner engine sessions by name: one per workstream, and
@@ -611,6 +722,16 @@ func (h *Holder) Held(name string) bool {
 	return p != nil && p.alive()
 }
 
+// HeldSession is name's session if it is held now (see Held), and what its
+// holder wrote; it never starts one.
+func (h *Holder) HeldSession(name string) (*Client, HolderInfo, bool) {
+	p := h.get(name)
+	if p == nil || !p.alive() {
+		return nil, HolderInfo{}, false
+	}
+	return p.client, p.info, true
+}
+
 // HeldNames lists the sessions held now, sorted.
 func (h *Holder) HeldNames() []string {
 	h.mu.Lock()
@@ -694,6 +815,14 @@ func (s *ControlSessions) Session(ctx context.Context, name string) (*Client, er
 func (s *ControlSessions) Held(name string) bool {
 	hs, ok := s.Sessions.(heldSessions)
 	return ok && hs.Held(name)
+}
+
+// HeldSession passes through to Sessions, if it can tell.
+func (s *ControlSessions) HeldSession(name string) (*Client, HolderInfo, bool) {
+	if hs, ok := s.Sessions.(heldSessioner); ok {
+		return hs.HeldSession(name)
+	}
+	return nil, HolderInfo{}, false
 }
 
 // HeldNames passes through to Sessions, if it can tell.

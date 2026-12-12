@@ -436,6 +436,12 @@ type heldNamer interface {
 	HeldNames() []string
 }
 
+// heldSessioner is Sessions that can give a session it holds without
+// opening one.
+type heldSessioner interface {
+	HeldSession(name string) (*Client, HolderInfo, bool)
+}
+
 // SessionHeld reports whether ws's engine session is held: as its Sessions
 // say, or else (no engine, as in the demo) whether the runner would keep
 // one for it.

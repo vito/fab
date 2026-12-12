@@ -89,6 +89,14 @@ old one to exit (`$FAB_HOME/serve.lock`).
   settle as LOST, for the factory to decide what next. On start, fab
   releases holders of unknown workstreams, and of workstreams that need no
   session.
+- **Prompts.** Holders open their sessions with `dagger session
+  --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
+  terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
+  session's queue for you to answer in fab's UI. A dagger CLI without the
+  flag gets a session without the queue, as before; the Sessions page says
+  which sessions queue their prompts, and why not. The opt-in is sealed when
+  a session opens, so a session held since before it stays without one
+  until it is reopened.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
