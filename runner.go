@@ -64,6 +64,10 @@ type Runner struct {
 	// DeliverTickInterval, if positive, ticks idle workstreams in deliver
 	// that often instead: they wait on the owner merging a pull request.
 	DeliverTickInterval time.Duration
+	// Pulls, if set, reads the pull requests of a workstream waiting on a
+	// merge (its session released) before its tick: while they are all
+	// still open, the tick is skipped, so merge polls open no session.
+	Pulls PullPoller
 	// Prompts answers queued prompts (see prompts.go); default: in the
 	// workstream's held session.
 	Prompts PromptAnswerer
@@ -86,6 +90,7 @@ type Runner struct {
 	kicks    map[string]chan struct{}
 	watching map[string]*watcher
 	released map[string]bool // released sessions nothing has reopened
+	pullErrs map[string]string // the last merge-poll error logged, by workstream
 }
 
 // Start runs the loop until ctx is done: workers for workstreams with
@@ -686,6 +691,9 @@ func (r *Runner) ticker() {
 				continue
 			}
 			last[w.ID] = now
+			if r.mergePollUnchanged(r.ctx, w) {
+				continue // still open: no step, no session
+			}
 			r.Tick(r.ctx, w.ID)
 		}
 	}

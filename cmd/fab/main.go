@@ -138,6 +138,7 @@ func serve(ctx context.Context, args []string) error {
 	notesTunnel := fs.Bool("notes", true, "pass the factory factory(fab:), a tunnel to this server, so builders get notes tools (needs a factory that takes fab)")
 	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0: never, but deliver still ticks per --tick-deliver)")
 	tickDeliver := fs.Duration("tick-deliver", 2*time.Minute, "tick workstreams in deliver this often, to see whether their pull requests merged (0: as --tick)")
+	ghCmd := fs.String("gh", "gh", "the host's gh (logged in), which reads delivered pull requests between merge polls, so a poll that finds them all still open opens no workstream session (empty: every poll steps the factory)")
 	demoMergeAfter := fs.Duration("demo-merge-after", 30*time.Second, "how long after a demo pull request opens the demo owner merges it")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
@@ -247,6 +248,9 @@ func serve(ctx context.Context, args []string) error {
 		}
 		r.Factory = ef
 		r.Agents = &fab.EngineAgents{Sessions: sessions}
+		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
+			r.Pulls = fab.GHPulls{Command: gh}
+		}
 	}
 	if err := r.Start(ctx); err != nil {
 		return err
