@@ -39,9 +39,33 @@ type Factory {
     Builders push with their own committer tools, not this token.
     """
     githubToken: Secret = null,
+    """
+    fab's copy of the reviewer module, whose gate roles the gate's
+    sub-agents are composed from. Defaults to reviewer/ in vito/fab.
+    """
+    reviewerSource: Directory! @defaultPath(path: "/reviewer"),
+    """
+    The reviewer's jev dependency. Defaults to jev/ in vito/fab.
+    """
+    jevSource: Directory! @defaultPath(path: "/jev"),
   ) {
     self.token = githubToken
+    self.reviewerDir = reviewerSource
+    self.jevDir = jevSource
     self
+  }
+
+  let reviewerDir: Directory = null
+  let jevDir: Directory = null
+
+  # fab's agent modules; see toolsWorkspace.
+  let toolsWs: Workspace! {
+    let r = reviewerDir
+    let j = jevDir
+    if (r == null or j == null) {
+      raise "the factory was built without its reviewer and jev sources"
+    }
+    toolsWorkspace(r, j)
   }
 
   """
@@ -170,7 +194,7 @@ type Factory {
   """
   preflight(state: String!): String! @cache(policy: FunctionCachePolicy.Never) {
     let s: State! = JSON.decode(state)
-    let tw = toolsWorkspace.id
+    let tw = toolsWs.id
     let uris = ["dag://editor/agent", "dag://committer/agent", "dag://contributor/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
     let found = uris.filter { u => !expertiseIn(tw, u).isEmpty }
     JSON.encode({{
@@ -246,7 +270,7 @@ type Factory {
     # base by accident. The tools come from fab's own tools workspace and
     # operate on the checkout they are bound to.
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
-    let tw = toolsWorkspace.id
+    let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent") + expertiseIn(tw, "dag://contributor/agent")
     let handle = llm.withWorkspace(ws).spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
@@ -286,7 +310,7 @@ type Factory {
     # The gate finds its sub-agents' roles by address in `source`; they work
     # in copies of `tip`.
     reviewer.gate(
-      source: toolsWorkspace,
+      source: toolsWs,
       head: tip,
       base: repo.ref(base),
       briefing: gateBriefing(s),
@@ -348,8 +372,15 @@ type Factory {
 # dagger.toml changed, a pending change a builder could commit (a mounted
 # config is not read). The reviewer's gate finds its sub-agents' roles
 # (dag://reviewer/finder, dag://committer/readonly, ...) here too.
-let toolsWorkspace: Workspace! {
-  directory.withNewFile("dagger.toml", toolsConfig).asWorkspace
+# The reviewer is fab's own copy (reviewer/, with its jev dependency),
+# passed in by default path (the module's context directory holds only
+# factory/), so the gate's roles come from the same code as the gate.
+let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!): Workspace! {
+  directory
+    .withDirectory("reviewer", reviewerDir)
+    .withDirectory("jev", jevDir)
+    .withNewFile("dagger.toml", toolsConfig)
+    .asWorkspace
 }
 
 let toolsConfig: String! = """
@@ -363,7 +394,7 @@ let toolsConfig: String! = """
   source = "github.com/vito/agents/contributor"
 
   [modules.reviewer]
-  source = "github.com/vito/agents/reviewer@reviewer-tiers"
+  source = "reviewer"
 """
 
 # The expertise selected by a DAG address in the workspace with this ID.
