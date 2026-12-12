@@ -94,9 +94,7 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 	// Not CommandContext: the session must outlive the request that opened it.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
-	// A nested DAGGER_SESSION_PORT would make the child join fab's own
-	// session instead of opening a new one.
-	cmd.Env = append(withoutEnv(os.Environ(), "DAGGER_SESSION_PORT", "DAGGER_SESSION_TOKEN"), "FAB_HOLD_NAME="+name)
+	cmd.Env = append(SessionEnv(os.Environ()), "FAB_HOLD_NAME="+name)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -234,16 +232,32 @@ func (t *tailBuffer) String() string {
 	return string(t.b)
 }
 
-func withoutEnv(env []string, names ...string) []string {
+// SessionEnv is env without what ties a process to the Dagger session and
+// trace of fab's own: holders and their session children get it, so each
+// workstream session is a session and a trace of its own.
+//
+// `dagger api with-session fab serve` hands fab its session
+// (DAGGER_SESSION_PORT/TOKEN, _DAGGER_NESTED_CLIENT_ID), its trace context
+// (TRACEPARENT, TRACESTATE, BAGGAGE) and an OTLP proxy back into its own
+// telemetry (OTEL_EXPORTER_OTLP_*). Inherited, a session port would make
+// `dagger session` join fab's session instead of opening one; the trace
+// context would make the workstream session's root span a child of fab's
+// command span, in fab's trace; and the exporters would make that `dagger
+// session`, not being a nested client, forward its own spans and every
+// span and log the engine streams it for its session into fab's CLI, which
+// shows them, publishes them, and records them in fab's own session: a
+// second copy of every agent's telemetry under the same trace ID.
+func SessionEnv(env []string) []string {
 	out := env[:0:0]
-outer:
 	for _, kv := range env {
-		for _, n := range names {
-			if len(kv) > len(n) && kv[:len(n)+1] == n+"=" {
-				continue outer
-			}
+		name, _, _ := strings.Cut(kv, "=")
+		switch {
+		case name == "DAGGER_SESSION_PORT", name == "DAGGER_SESSION_TOKEN", name == "_DAGGER_NESTED_CLIENT_ID":
+		case name == "TRACEPARENT", name == "TRACESTATE", name == "BAGGAGE":
+		case strings.HasPrefix(name, "OTEL_"):
+		default:
+			out = append(out, kv)
 		}
-		out = append(out, kv)
 	}
 	return out
 }
@@ -556,7 +570,7 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 	// Not CommandContext: the holder outlives fab, let alone a request.
 	cmd := exec.Command(argv[0], args...)
 	cmd.Dir = h.Dir
-	cmd.Env = withoutEnv(os.Environ(), "DAGGER_SESSION_PORT", "DAGGER_SESSION_TOKEN")
+	cmd.Env = SessionEnv(os.Environ())
 	cmd.Stdout, cmd.Stderr = logf, logf
 	// Its own process session: a ^C to fab's terminal doesn't reach it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

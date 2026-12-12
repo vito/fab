@@ -37,6 +37,7 @@ func TestMain(m *testing.M) {
 }
 
 func holdMain(args []string) int {
+	dumpEnv("hold")
 	o, err := ParseHoldArgs(args)
 	if err == nil {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -66,6 +67,7 @@ func fakeSessionMain(target string, args []string) int {
 		return 1
 	}
 	name := os.Getenv("FAB_HOLD_NAME")
+	dumpEnv("session")
 	u, err := url.Parse(target)
 	if err != nil {
 		return 1
@@ -88,6 +90,14 @@ func fakeSessionMain(target string, args []string) int {
 	json.NewEncoder(os.Stdout).Encode(SessionParams{Port: ln.Addr().(*net.TCPAddr).Port, SessionToken: "tok-" + name})
 	io.Copy(io.Discard, os.Stdin)
 	return 0
+}
+
+// dumpEnv writes this process's environment to $FAB_TEST_ENV_DUMP.<who>, if
+// that is set.
+func dumpEnv(who string) {
+	if p := os.Getenv("FAB_TEST_ENV_DUMP"); p != "" {
+		os.WriteFile(p+"."+who, []byte(strings.Join(os.Environ(), "\n")), 0o600)
+	}
 }
 
 // testHolder is a Holder of test-binary holders over e, in stateDir. Holders
@@ -367,6 +377,57 @@ func TestReleaseStopsHolder(t *testing.T) {
 	other.Release("ws2")
 	if holderAlive(info.PID, "ws2") {
 		t.Error("holder alive after another fab released it")
+	}
+}
+
+// A workstream session is a session and a trace of its own: neither the
+// holder nor its session child inherits fab's session, trace context or
+// OTLP exporters, as `dagger api with-session fab serve` sets them, while
+// the rest of the environment passes through.
+func TestHoldersLeaveFabsSessionAndTrace(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	stateDir := t.TempDir()
+	h := testHolder(t, e, stateDir)
+	dump := filepath.Join(t.TempDir(), "env")
+	t.Setenv("FAB_TEST_ENV_DUMP", dump)
+	parent := map[string]string{
+		"DAGGER_SESSION_PORT":                 "41234",
+		"DAGGER_SESSION_TOKEN":                "fab-serve-token",
+		"_DAGGER_NESTED_CLIENT_ID":            "",
+		"TRACEPARENT":                         "00-9073388238d0d9b4c911e7e635ec5019-d71a999639131e50-01",
+		"TRACESTATE":                          "dagger=1",
+		"BAGGAGE":                             "k=v",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":         "http://127.0.0.1:41235",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT":  "http://127.0.0.1:41235/v1/traces",
+		"OTEL_EXPORTER_OTLP_TRACES_LIVE":      "1",
+		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":    "http://127.0.0.1:41235/v1/logs",
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://127.0.0.1:41235/v1/metrics",
+		"OTEL_EXPORTER_OTLP_PROTOCOL":         "http/protobuf",
+		"OTEL_TRACES_EXPORTER":                "otlp",
+	}
+	for k, v := range parent {
+		t.Setenv(k, v)
+	}
+	t.Setenv("FAB_TEST_KEEP", "kept")
+	if _, err := h.Session(context.Background(), "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	for _, who := range []string{"hold", "session"} {
+		raw, err := os.ReadFile(dump + "." + who)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := strings.Split(string(raw), "\n")
+		for _, kv := range env {
+			name, _, _ := strings.Cut(kv, "=")
+			if _, ok := parent[name]; ok {
+				t.Errorf("%s inherited %s", who, kv)
+			}
+		}
+		if !slices.Contains(env, "FAB_TEST_KEEP=kept") {
+			t.Errorf("%s lost the rest of the environment: %v", who, env)
+		}
 	}
 }
 
