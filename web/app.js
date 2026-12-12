@@ -281,7 +281,7 @@ function requesterEl(p, onAgent) {
 // promptKindEl is a prompt's kind as a tag: approvals by what they approve.
 function promptKindEl(p) {
   const danger = p.approval && p.approval.danger;
-  const what = p.type === "approval" ? (p.kind || "approval") : p.type + (p.kind && p.kind !== "prompt" ? " · " + p.kind : "");
+  const what = p.type === "approval" ? (p.kind || "approval") : p.type + (p.kind && p.kind !== "prompt" && p.kind !== p.type ? " · " + p.kind : "");
   return el("span.st.nodot." + (danger ? "err" : p.type === "approval" ? "park" : "you"), what);
 }
 
@@ -370,10 +370,10 @@ export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
     default:
       controls = el("div.small.k", "fab can't answer a " + p.type + " prompt.");
   }
-  card.append(
+  card.append(...[
     el("div.row",
       promptKindEl(p),
-      el("span.small.k", [showWS ? p.ws : null, "prompt"].filter(Boolean).join(" · ")),
+      showWS ? el("span.small.k", p.ws) : null,
       el("span.grow"),
       el("span.small.k", { title: p.createdAt }, ago(p.createdAt))),
     p.title ? el("div.q", p.title) : null,
@@ -390,7 +390,7 @@ export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
       ? el("div.small.k.mono.ids", { title: `trace ${p.traceId || "?"} · span ${p.spanId || "?"}` },
           "trace " + (p.traceId || "?").slice(0, 12) + "… · span " + (p.spanId || "?"))
       : null,
-    status);
+    status].flat().filter(Boolean));
   return card;
 }
 
