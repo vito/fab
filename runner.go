@@ -1,0 +1,396 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Broker tells subscribers that the ledger changed. Subscribers re-read the
+// feed from their cursor, so a missed wakeup loses nothing.
+type Broker struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+// Changed returns a channel closed at the next Publish.
+func (b *Broker) Changed() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ch == nil {
+		b.ch = make(chan struct{})
+	}
+	return b.ch
+}
+
+// Publish wakes every subscriber.
+func (b *Broker) Publish() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ch != nil {
+		close(b.ch)
+	}
+	b.ch = make(chan struct{})
+}
+
+// Runner is the loop: for each event, call step in the workstream's session,
+// validate the result against the machine, persist it, and wait on the
+// agents it names, turning their settling into agent-settled events. It
+// stores state but makes no decisions.
+type Runner struct {
+	Store      *Store
+	Factory    Factory
+	Agents     Agents
+	Sessions   Sessions // released when a workstream ends, if set
+	ReportsDir string
+	Broker     *Broker
+
+	// RetryDelay is the first wait after a step fails to run (engine or
+	// session trouble), doubling up to a minute. Default 2s.
+	RetryDelay time.Duration
+	// PollInterval is how often live agents' states are refreshed for the
+	// board. Default 5s; negative disables polling.
+	PollInterval time.Duration
+
+	ctx      context.Context
+	mu       sync.Mutex
+	kicks    map[string]chan struct{}
+	watching map[string]bool
+}
+
+// Start runs the loop until ctx is done: workers for workstreams with
+// pending events, watchers for agents a step is waiting on, and the state
+// poller.
+func (r *Runner) Start(ctx context.Context) error {
+	r.ctx = ctx
+	if r.Broker == nil {
+		r.Broker = &Broker{}
+	}
+	pending, err := r.Store.WorkstreamsWithPending(ctx)
+	if err != nil {
+		return err
+	}
+	for _, ws := range pending {
+		r.Kick(ws)
+	}
+	waiting, err := r.Store.WaitingAgents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range waiting {
+		r.watch(a.Handle)
+	}
+	if r.PollInterval >= 0 {
+		go r.poll()
+	}
+	return nil
+}
+
+func (r *Runner) publish() {
+	if r.Broker != nil {
+		r.Broker.Publish()
+	}
+}
+
+// Kick has ws's worker process its pending events.
+func (r *Runner) Kick(ws string) {
+	r.publish()
+	if r.ctx == nil {
+		return // not started (tests drive Drain directly)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.kicks == nil {
+		r.kicks = map[string]chan struct{}{}
+	}
+	k, ok := r.kicks[ws]
+	if !ok {
+		k = make(chan struct{}, 1)
+		r.kicks[ws] = k
+		go r.worker(ws, k)
+	}
+	select {
+	case k <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) worker(ws string, kick <-chan struct{}) {
+	delay := r.RetryDelay
+	if delay == 0 {
+		delay = 2 * time.Second
+	}
+	backoff := delay
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-kick:
+		}
+		for {
+			err := r.Drain(r.ctx, ws)
+			if err == nil || r.ctx.Err() != nil {
+				backoff = delay
+				break
+			}
+			log.Printf("%s: step: %v (retrying in %s)", ws, err, backoff)
+			r.Store.SetWorkstreamError(r.ctx, ws, err.Error())
+			r.publish()
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(backoff*2, time.Minute)
+		}
+	}
+}
+
+// Drain steps through ws's pending events in order. It returns an error only
+// when a step could not run (and should be retried); steps that fail or are
+// refused are recorded and consume their event.
+func (r *Runner) Drain(ctx context.Context, ws string) error {
+	for {
+		evs, err := r.Store.PendingEvents(ctx, ws)
+		if err != nil {
+			return err
+		}
+		if len(evs) == 0 {
+			return nil
+		}
+		for _, ev := range evs {
+			if err := r.step(ctx, ev); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (r *Runner) step(ctx context.Context, ev Event) error {
+	w, cur, err := r.Store.Workstream(ctx, ev.WS)
+	if err != nil {
+		return err
+	}
+	m, err := r.Factory.Machine(ctx, ev.WS)
+	if err != nil {
+		return fmt.Errorf("machine: %w", err)
+	}
+	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), ev.Body)
+	if err != nil {
+		var gqlErr GraphQLErrors
+		if errors.As(err, &gqlErr) {
+			// The module ran and failed: retrying the same input won't help.
+			return r.refuse(ctx, ev, nil, "step failed: "+err.Error())
+		}
+		return err
+	}
+	var res StepResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return r.refuse(ctx, ev, raw, "step returned invalid JSON: "+err.Error())
+	}
+	if err := Validate(State(cur), res, m); err != nil {
+		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
+	}
+	reports, err := r.writeReports(ev.WS, res.Reports)
+	if err != nil {
+		return err
+	}
+	if err := r.Store.ApplyStep(ctx, ev, raw, res, reports); err != nil {
+		return err
+	}
+	r.publish()
+	for _, wt := range res.Waits {
+		r.watch(wt.Agent)
+	}
+	phase := res.State.Phase()
+	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
+	if (phase == "done" || phase == "failed") && len(res.Waits) == 0 && r.Sessions != nil {
+		r.Sessions.Release(ev.WS)
+	}
+	return nil
+}
+
+func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string) error {
+	log.Printf("%s: event %d (%s): %s", ev.WS, ev.Seq, ev.Kind, reason)
+	if err := r.Store.FailStep(ctx, ev, raw, reason); err != nil {
+		return err
+	}
+	r.publish()
+	return nil
+}
+
+func (r *Runner) writeReports(ws string, specs []ReportSpec) ([]Report, error) {
+	var out []Report
+	for _, s := range specs {
+		dir := filepath.Join(r.ReportsDir, ws)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dir, s.Name), []byte(s.HTML), 0o644); err != nil {
+			return nil, err
+		}
+		out = append(out, Report{WS: ws, Name: s.Name, URL: reportURL(ws, s.Name), At: time.Now().UTC()})
+	}
+	return out, nil
+}
+
+// watch waits on an agent from the control session and records its
+// settling as an agent-settled event.
+func (r *Runner) watch(handle string) {
+	if r.ctx == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.watching == nil {
+		r.watching = map[string]bool{}
+	}
+	if r.watching[handle] {
+		r.mu.Unlock()
+		return
+	}
+	r.watching[handle] = true
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			r.mu.Lock()
+			delete(r.watching, handle)
+			r.mu.Unlock()
+		}()
+		backoff := time.Second
+		for {
+			state, err := r.Agents.Wait(r.ctx, handle)
+			if r.ctx.Err() != nil {
+				return
+			}
+			errMsg := ""
+			if err != nil {
+				var gqlErr GraphQLErrors
+				if !errors.As(err, &gqlErr) {
+					log.Printf("wait %s: %v (retrying in %s)", handle, err, backoff)
+					select {
+					case <-r.ctx.Done():
+						return
+					case <-time.After(backoff):
+					}
+					backoff = min(backoff*2, time.Minute)
+					continue
+				}
+				// The engine answered: the agent is gone (its session
+				// ended) or can't be waited on.
+				state, errMsg = "LOST", err.Error()
+			}
+			ev, err := r.Store.AgentSettled(r.ctx, handle, state, errMsg)
+			if err != nil {
+				log.Printf("wait %s: record settle: %v", handle, err)
+				return
+			}
+			r.Kick(ev.WS)
+			return
+		}
+	}()
+}
+
+// poll refreshes the observed state of agents that may still be live.
+func (r *Runner) poll() {
+	interval := r.PollInterval
+	if interval == 0 {
+		interval = 5 * time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-t.C:
+		}
+		agents, err := r.Store.Agents(r.ctx, "")
+		if err != nil {
+			continue
+		}
+		changed := false
+		for _, a := range agents {
+			if a.State == "STOPPED" || a.State == "LOST" {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+			state, err := r.Agents.State(ctx, a.Handle)
+			cancel()
+			errMsg := ""
+			if err != nil {
+				var gqlErr GraphQLErrors
+				if !errors.As(err, &gqlErr) {
+					continue // engine trouble; try again next tick
+				}
+				state, errMsg = "LOST", err.Error()
+			}
+			if c, _ := r.Store.SetAgentState(r.ctx, a.Handle, state, errMsg); c {
+				changed = true
+			}
+		}
+		if changed {
+			r.publish()
+		}
+	}
+}
+
+// Create records a new workstream and runs its first step.
+func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
+	w, _, err := r.Store.CreateWorkstream(ctx, w)
+	if err != nil {
+		return w, err
+	}
+	r.Kick(w.ID)
+	return w, nil
+}
+
+// Steer appends a steer event.
+func (r *Runner) Steer(ctx context.Context, ws, text string) (Event, error) {
+	ev, err := r.Store.AppendEvent(ctx, ws, map[string]any{"kind": "steer", "text": text})
+	if err != nil {
+		return ev, err
+	}
+	r.Kick(ws)
+	return ev, nil
+}
+
+// Answer records your answer to a question and appends the answered event.
+func (r *Runner) Answer(ctx context.Context, id, answer string) (Question, error) {
+	q, _, err := r.Store.AnswerQuestion(ctx, id, answer)
+	if err != nil {
+		return q, err
+	}
+	r.Kick(q.WS)
+	return q, nil
+}
+
+// Tick appends a tick event.
+func (r *Runner) Tick(ctx context.Context, ws string) (Event, error) {
+	ev, err := r.Store.AppendEvent(ctx, ws, map[string]any{"kind": "tick"})
+	if err != nil {
+		return ev, err
+	}
+	r.Kick(ws)
+	return ev, nil
+}
+
+// Send messages an agent, wherever it lives, and records it in the feed.
+func (r *Runner) Send(ctx context.Context, handle, text string) (string, error) {
+	a, err := r.Store.Agent(ctx, handle)
+	if err != nil {
+		return "", err
+	}
+	ref, err := r.Agents.Send(ctx, handle, text)
+	if err != nil {
+		return "", err
+	}
+	r.Store.AddFeed(ctx, a.WS, "agent.sent", map[string]string{"handle": handle, "ref": ref, "text": text})
+	r.publish()
+	return ref, nil
+}

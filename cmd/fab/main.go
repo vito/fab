@@ -1,29 +1,42 @@
-// Command fab indexes the agent sessions a Dagger engine retains, and serves
-// the index over HTTP.
+// Command fab is a Dagger-native software factory's runner: it holds an
+// engine session per workstream, steps each through the factory module,
+// waits on the agents it spawns, and serves the ledger, the engine's session
+// index and a web UI over HTTP.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/vito/fab"
 )
 
 const usage = `usage:
+  fab serve [--listen 127.0.0.1:7070] [--workspace DIR] [--demo]   run the factory and serve HTTP
   fab index [--once] [--interval 30s]   sync the engine's sessions into the index
-  fab serve [--listen 127.0.0.1:7070] [--interval 30s]   sync periodically and serve HTTP
+  fab probe [--same]                    check agents are addressable across sessions
+  fab hold                              report this session's port and token, then hold it
 
-fab reads DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN; run it inside a Dagger
-session, e.g. ` + "`dagger api with-session fab serve`" + `. The index lives in
-$FAB_HOME/fab.db (default ~/.local/share/fab).
+fab talks to the engine with plain GraphQL over HTTP, no SDK. serve and index
+read DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN: run them inside a Dagger
+session, e.g. ` + "`dagger api with-session fab serve`" + `; that session is the
+runner's control session. Each workstream gets its own session, a child
+` + "`dagger session --load-workspace-modules`" + ` run in --workspace, whose
+dagger.toml must serve the factory module. The ledger and index live in
+$FAB_HOME/fab.db (default ~/.local/share/fab), reports in $FAB_HOME/reports.
 `
 
 func main() {
@@ -31,7 +44,7 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var err error
@@ -40,6 +53,10 @@ func main() {
 		err = index(ctx, args)
 	case "serve":
 		err = serve(ctx, args)
+	case "probe":
+		err = probe(ctx, args)
+	case "hold":
+		err = hold(ctx)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -58,14 +75,22 @@ func index(ctx context.Context, args []string) error {
 	interval := fs.Duration("interval", 30*time.Second, "time between syncs")
 	fs.Parse(args)
 
-	client, st, err := setup()
+	client, err := fab.ClientFromEnv()
+	if err != nil {
+		return err
+	}
+	home, err := fabHome()
+	if err != nil {
+		return err
+	}
+	st, err := fab.OpenStore(filepath.Join(home, "fab.db"))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 
 	if *once {
-		res, err := sync(ctx, client, st)
+		res, err := syncIndex(ctx, client, st)
 		if err != nil {
 			return err
 		}
@@ -73,7 +98,7 @@ func index(ctx context.Context, args []string) error {
 		return nil
 	}
 	return every(ctx, *interval, func() {
-		if res, err := sync(ctx, client, st); err != nil {
+		if res, err := syncIndex(ctx, client, st); err != nil {
 			log.Printf("sync: %v", err)
 		} else {
 			log.Print(res)
@@ -84,64 +109,177 @@ func index(ctx context.Context, args []string) error {
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:7070", "address to serve HTTP on (unauthenticated)")
-	interval := fs.Duration("interval", 30*time.Second, "time between syncs")
+	interval := fs.Duration("interval", 30*time.Second, "time between session index syncs")
+	workspace := fs.String("workspace", ".", "directory the workstream sessions start in; its dagger.toml serves the factory module")
+	sessionCmd := fs.String("session-cmd", strings.Join(fab.DefaultSessionCommand, " "), "command that opens a workstream session and prints its port and token")
+	module := fs.String("module", "factory", "the factory module's top-level field")
+	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
+	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
 	fs.Parse(args)
 
-	client, st, err := setup()
+	home, err := fabHome()
+	if err != nil {
+		return err
+	}
+	st, err := fab.OpenStore(filepath.Join(home, "fab.db"))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 
-	// Keep serving what is indexed even if the engine is unreachable.
-	go every(ctx, *interval, func() {
-		if res, err := sync(ctx, client, st); err != nil {
-			log.Printf("sync: %v", err)
-		} else {
-			log.Print(res)
-		}
-	})
+	control, envErr := fab.ClientFromEnv()
+	if envErr != nil && !*demo {
+		return envErr
+	}
+	if control != nil {
+		// Keep serving what is indexed even if the engine is unreachable.
+		go every(ctx, *interval, func() {
+			if res, err := syncIndex(ctx, control, st); err != nil {
+				log.Printf("sync: %v", err)
+			} else {
+				log.Print(res)
+			}
+		})
+	}
 
-	srv := &http.Server{Addr: *listen, Handler: fab.Handler(st)}
+	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports")}
+	if *demo {
+		r.Factory = fab.DemoFactory{}
+		r.Agents = &fab.DemoAgents{Settle: *demoSettle}
+	} else {
+		dir, err := filepath.Abs(*workspace)
+		if err != nil {
+			return err
+		}
+		holder := &fab.Holder{
+			Command: strings.Fields(*sessionCmd),
+			Dir:     dir,
+			LogDir:  filepath.Join(home, "sessions"),
+		}
+		defer holder.Close()
+		sessions := &withControl{control: control, Sessions: holder}
+		r.Sessions = sessions
+		r.Factory = &fab.EngineFactory{Sessions: sessions, Module: *module}
+		r.Agents = &fab.EngineAgents{Sessions: sessions}
+	}
+	if err := r.Start(ctx); err != nil {
+		return err
+	}
+
+	srv := &http.Server{Addr: *listen, Handler: fab.Handler(st, r)}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
-	log.Printf("serving on %s", *listen)
+	log.Printf("serving on http://%s", *listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
 }
 
-func setup() (*fab.Client, *fab.Store, error) {
-	client, err := fab.ClientFromEnv()
-	if err != nil {
-		return nil, nil, err
+// withControl serves the "control" session from fab's own environment (the
+// session `dagger api with-session` opened for it) and every other from the
+// holder.
+type withControl struct {
+	control *fab.Client
+	fab.Sessions
+}
+
+func (s *withControl) Session(ctx context.Context, name string) (*fab.Client, error) {
+	if name == "control" && s.control != nil {
+		return s.control, nil
 	}
+	return s.Sessions.Session(ctx, name)
+}
+
+// probe opens two sessions (or uses fab's own twice, with --same), spawns an
+// agent in one and addresses it from the other.
+func probe(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	same := fs.Bool("same", false, "use this process's session (DAGGER_SESSION_PORT) as both A and B: a same-session baseline")
+	sessionCmd := fs.String("session-cmd", "dagger session", "command that opens a session and prints its port and token")
+	asJSON := fs.Bool("json", false, "print the report as JSON")
+	fs.Parse(args)
+
+	var a, b *fab.Client
+	if *same {
+		c, err := fab.ClientFromEnv()
+		if err != nil {
+			return err
+		}
+		a, b = c, c
+	} else {
+		argv := strings.Fields(*sessionCmd)
+		var wg sync.WaitGroup
+		var ha, hb *fab.Held
+		var ea, eb error
+		wg.Add(2)
+		go func() { defer wg.Done(); ha, ea = fab.HoldSession(ctx, "probe-a", argv, "", "") }()
+		go func() { defer wg.Done(); hb, eb = fab.HoldSession(ctx, "probe-b", argv, "", "") }()
+		wg.Wait()
+		for _, h := range []*fab.Held{ha, hb} {
+			if h != nil {
+				defer h.Close()
+			}
+		}
+		if err := errors.Join(ea, eb); err != nil {
+			return err
+		}
+		a, b = ha.Client, hb.Client
+		fmt.Printf("session A at %s, session B at %s\n", a.BaseURL, b.BaseURL)
+	}
+	rep, err := fab.Probe(ctx, a, b)
+	if *asJSON {
+		json.NewEncoder(os.Stdout).Encode(rep)
+	} else {
+		fmt.Print(rep)
+	}
+	return err
+}
+
+// hold reports the session fab runs in, as `dagger session` does, and holds
+// it until stdin closes: `dagger api with-session fab hold` is a session
+// child for the holder.
+func hold(ctx context.Context) error {
+	c, err := fab.ClientFromEnv()
+	if err != nil {
+		return err
+	}
+	var port int
+	fmt.Sscanf(strings.TrimPrefix(c.BaseURL, "http://127.0.0.1:"), "%d", &port)
+	if err := json.NewEncoder(os.Stdout).Encode(fab.SessionParams{Port: port, SessionToken: c.Token}); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, os.Stdin)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func fabHome() (string, error) {
 	home := os.Getenv("FAB_HOME")
 	if home == "" {
 		dir, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil, fmt.Errorf("FAB_HOME not set and no home directory: %w", err)
+			return "", fmt.Errorf("FAB_HOME not set and no home directory: %w", err)
 		}
 		home = filepath.Join(dir, ".local", "share", "fab")
 	}
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		return nil, nil, err
-	}
-	st, err := fab.OpenStore(filepath.Join(home, "fab.db"))
-	if err != nil {
-		return nil, nil, err
-	}
-	return client, st, nil
+	return home, os.MkdirAll(home, 0o755)
 }
 
 // sync records one complete listing. A failed listing changes nothing, so
 // an unreachable engine never marks sessions gone.
-func sync(ctx context.Context, client *fab.Client, st *fab.Store) (fab.SyncResult, error) {
+func syncIndex(ctx context.Context, client *fab.Client, st *fab.Store) (fab.SyncResult, error) {
 	archives, err := client.Archives(ctx)
 	if err != nil {
 		return fab.SyncResult{}, err

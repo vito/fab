@@ -25,7 +25,7 @@ func testServer(t *testing.T) *httptest.Server {
 	if _, err := st.Sync(ctx, ms[1:], "", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(Handler(st))
+	srv := httptest.NewServer(Handler(st, nil))
 	t.Cleanup(srv.Close)
 	return srv
 }

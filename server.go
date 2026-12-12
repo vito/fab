@@ -1,37 +1,411 @@
 package fab
 
 import (
-	_ "embed"
+	"context"
+	"embed"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"log"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 )
 
-//go:embed index.html
-var indexHTML []byte
+//go:embed web
+var webFS embed.FS
 
-// Handler serves the index: GET /v1/sessions as JSON, and GET / as a static
-// page that renders it.
-func Handler(st *Store) http.Handler {
+// Handler serves fab's public /v1 API, its reports at /r/, and the web UI,
+// a static client of the same API. Without a runner, only the session index
+// and the UI are served.
+func Handler(st *Store, r *Runner) http.Handler {
+	s := &server{st: st, r: r}
+	if r != nil && r.Broker == nil {
+		r.Broker = &Broker{}
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
-		sessions, err := st.List(r.Context(), Query{
-			State: r.URL.Query().Get("state"),
-			Q:     r.URL.Query().Get("q"),
-		})
-		if err != nil {
-			log.Printf("list sessions: %v", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+	mux.HandleFunc("GET /v1/sessions", s.sessions)
+
+	mux.HandleFunc("GET /v1/workstreams", s.needRunner(s.listWorkstreams))
+	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
+	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
+	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
+	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
+	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
+	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
+	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
+	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
+	mux.HandleFunc("GET /r/{ws}/{file}", s.needRunner(s.report))
+
+	web, _ := fs.Sub(webFS, "web")
+	page := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			b, err := fs.ReadFile(web, name)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(b)
+		}
+	}
+	mux.HandleFunc("GET /{$}", page("home.html"))
+	mux.HandleFunc("GET /ws/{ws}", page("ws.html"))
+	mux.HandleFunc("GET /sessions", page("sessions.html"))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
+	return mux
+}
+
+type server struct {
+	st *Store
+	r  *Runner
+}
+
+func (s *server) needRunner(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.r == nil {
+			httpError(w, http.StatusServiceUnavailable, errors.New("the runner is not running"))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
-			Sessions []Session `json:"sessions"`
-		}{sessions})
+		h(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func httpError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// storeError maps ledger errors to statuses.
+func storeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		httpError(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrAnswered):
+		httpError(w, http.StatusConflict, err)
+	default:
+		log.Printf("api: %v", err)
+		httpError(w, http.StatusInternalServerError, err)
+	}
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, dest any) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err == nil {
+		err = json.Unmarshal(body, dest)
+	}
+	if err != nil {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("body: %w", err))
+		return false
+	}
+	return true
+}
+
+func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := s.st.List(r.Context(), Query{
+		State: r.URL.Query().Get("state"),
+		Q:     r.URL.Query().Get("q"),
 	})
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(indexHTML)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Sessions []Session `json:"sessions"`
+	}{sessions})
+}
+
+// WorkstreamSummary is a workstream as the board lists it.
+type WorkstreamSummary struct {
+	Workstream
+	OpenQuestions int        `json:"openQuestions"`
+	Agents        []AgentRow `json:"agents"`
+}
+
+func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	wss, err := s.st.Workstreams(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	agents, err := s.st.Agents(ctx, "")
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	qs, err := s.st.Questions(ctx, "", true)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := make([]WorkstreamSummary, len(wss))
+	for i, ws := range wss {
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}}
+		for _, a := range agents {
+			if a.WS == ws.ID {
+				out[i].Agents = append(out[i].Agents, a)
+			}
+		}
+		for _, q := range qs {
+			if q.WS == ws.ID {
+				out[i].OpenQuestions++
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workstreams": out})
+}
+
+func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Title, Brief, Repo, Base string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		httpError(w, http.StatusBadRequest, errors.New("title is required"))
+		return
+	}
+	if in.Base == "" {
+		in.Base = "main"
+	}
+	ws, err := s.r.Create(r.Context(), Workstream{Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"workstream": ws})
+}
+
+func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("ws")
+	ws, state, err := s.st.Workstream(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	agents, err := s.st.Agents(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	qs, err := s.st.Questions(ctx, id, false)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	reports, err := s.st.Reports(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	feed, err := s.st.RecentFeed(ctx, id, 200)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workstream": ws,
+		"state":      state,
+		"agents":     agents,
+		"questions":  qs,
+		"reports":    reports,
+		"log":        feed,
 	})
-	return mux
+}
+
+func (s *server) steer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Text string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("text is required"))
+		return
+	}
+	ev, err := s.r.Steer(r.Context(), r.PathValue("ws"), in.Text)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+func (s *server) tick(w http.ResponseWriter, r *http.Request) {
+	ev, err := s.r.Tick(r.Context(), r.PathValue("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+func (s *server) listQuestions(w http.ResponseWriter, r *http.Request) {
+	open := r.URL.Query().Get("open")
+	qs, err := s.st.Questions(r.Context(), r.URL.Query().Get("ws"), open == "1" || open == "true")
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"questions": qs})
+}
+
+func (s *server) answer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Answer string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Answer) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
+		return
+	}
+	q, err := s.r.Answer(r.Context(), r.PathValue("id"), in.Answer)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"question": q})
+}
+
+func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
+	agents, err := s.st.Agents(r.Context(), r.URL.Query().Get("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+}
+
+func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	h := r.PathValue("handle")
+	a, err := s.st.Agent(ctx, h)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := map[string]any{"agent": a}
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if state, err := s.r.Agents.State(lctx, h); err != nil {
+		out["live"] = map[string]string{"error": err.Error()}
+	} else {
+		out["live"] = map[string]string{"state": state}
+	}
+	msgs, err := s.r.Agents.Messages(lctx, h)
+	if err != nil {
+		out["messages"] = nil
+		out["messagesError"] = err.Error()
+	} else {
+		out["messages"] = msgs
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) send(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Text string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		httpError(w, http.StatusBadRequest, errors.New("text is required"))
+		return
+	}
+	ref, err := s.r.Send(r.Context(), r.PathValue("handle"), in.Text)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			storeError(w, err)
+			return
+		}
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ref": ref})
+}
+
+// events streams the feed as server-sent events. The cursor is a feed seq:
+// ?since=N (or Last-Event-ID) resumes after N; ?since=0 replays everything;
+// without one, only new entries are sent. ?ws= narrows to one workstream.
+func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		httpError(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
+		return
+	}
+	since := r.URL.Query().Get("since")
+	if id := r.Header.Get("Last-Event-ID"); id != "" {
+		since = id
+	}
+	var cursor int64
+	if since == "" {
+		n, err := s.st.LastFeedSeq(ctx)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		cursor = n
+	} else {
+		n, err := strconv.ParseInt(since, 10, 64)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, fmt.Errorf("since: %w", err))
+			return
+		}
+		cursor = n
+	}
+	ws := r.URL.Query().Get("ws")
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "retry: 2000\n: cursor %d\n\n", cursor)
+	fl.Flush()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		changed := s.r.Broker.Changed()
+		entries, err := s.st.Feed(ctx, ws, cursor, 200)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			data, _ := json.Marshal(e)
+			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Type, data)
+			cursor = e.Seq
+		}
+		if len(entries) > 0 {
+			fl.Flush()
+		}
+		if len(entries) == 200 {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		}
+	}
+}
+
+func (s *server) report(w http.ResponseWriter, r *http.Request) {
+	ws, file := r.PathValue("ws"), r.PathValue("file")
+	if !validReportName(file) || !validReportName(ws) {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, ws, file))
 }

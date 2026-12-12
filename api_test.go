@@ -1,0 +1,200 @@
+package fab
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func apiServer(t *testing.T) (*httptest.Server, *Runner) {
+	t.Helper()
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	return srv, r
+}
+
+func call(t *testing.T, srv *httptest.Server, method, path string, body any, wantStatus int, dest any) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, srv.URL+path, rd)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s %s: %s: %s", method, path, resp.Status, raw)
+	}
+	if dest != nil {
+		if err := json.Unmarshal(raw, dest); err != nil {
+			t.Fatalf("%s %s: %v: %s", method, path, err, raw)
+		}
+	}
+}
+
+type wsDetail struct {
+	Workstream Workstream      `json:"workstream"`
+	State      json.RawMessage `json:"state"`
+	Agents     []AgentRow      `json:"agents"`
+	Questions  []Question      `json:"questions"`
+	Reports    []Report        `json:"reports"`
+	Log        []FeedEntry     `json:"log"`
+}
+
+func TestAPIWorkstreamLifecycle(t *testing.T) {
+	srv, _ := apiServer(t)
+
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"brief": "no title"}, 400, nil)
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Agent dir", "brief": "list agents", "repo": "vito/dagger"}, 201, &created)
+	id := created.Workstream.ID
+	if id != "agent-dir" || created.Workstream.Base != "main" {
+		t.Fatalf("created %+v", created.Workstream)
+	}
+
+	var d wsDetail
+	eventually(t, "a question", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "deliver" && len(d.Questions) == 1
+	})
+	if len(d.Agents) != 2 || len(d.Reports) != 2 || len(d.Log) == 0 {
+		t.Fatalf("detail %+v", d)
+	}
+	if !strings.HasPrefix(d.Reports[0].URL, "/r/agent-dir/") {
+		t.Errorf("report url %q", d.Reports[0].URL)
+	}
+	resp, err := http.Get(srv.URL + d.Reports[0].URL)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET report: %v %v", err, resp.Status)
+	}
+	resp.Body.Close()
+	call(t, srv, "GET", "/r/agent-dir/..%2Ffab.db", nil, 404, nil)
+
+	var list struct{ Workstreams []WorkstreamSummary }
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	if len(list.Workstreams) != 1 || list.Workstreams[0].OpenQuestions != 1 || len(list.Workstreams[0].Agents) != 2 {
+		t.Fatalf("list %+v", list)
+	}
+	var open struct{ Questions []Question }
+	call(t, srv, "GET", "/v1/questions?open=1", nil, 200, &open)
+	if len(open.Questions) != 1 {
+		t.Fatalf("open questions %+v", open)
+	}
+
+	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
+	call(t, srv, "POST", "/v1/workstreams/nope/steer", map[string]string{"text": "x"}, 404, nil)
+	call(t, srv, "POST", "/v1/questions/Q-99/answer", map[string]string{"answer": "x"}, 404, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": ""}, 400, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Mark ready"}, 200, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "again"}, 409, nil)
+	eventually(t, "done", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "done"
+	})
+	notes := 0
+	for _, e := range d.Log {
+		if e.Type == "note" && strings.Contains(string(e.Data), "use tabs") {
+			notes++
+		}
+	}
+	if notes != 1 {
+		t.Errorf("steer note not in log")
+	}
+
+	h := d.Agents[0].Handle
+	var sent struct{ Ref string }
+	call(t, srv, "POST", "/v1/agents/"+h+"/send", map[string]string{"text": "hi"}, 200, &sent)
+	if sent.Ref != "#1" {
+		t.Errorf("ref %q", sent.Ref)
+	}
+	call(t, srv, "POST", "/v1/agents/unknown/send", map[string]string{"text": "hi"}, 404, nil)
+	var agent struct {
+		Agent         AgentRow
+		Live          map[string]string
+		Messages      []AgentMessage
+		MessagesError string
+	}
+	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
+	if agent.Live["state"] != "IDLE" || agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
+		t.Errorf("agent %+v", agent)
+	}
+}
+
+func TestAPIEvents(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// From now: only what happens after connecting.
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v1/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Scan() // retry:
+	if _, err := r.Create(ctx, Workstream{Title: "Live"}); err != nil {
+		t.Fatal(err)
+	}
+	var lastID string
+	types := map[string]bool{}
+	for sc.Scan() && !types["transition"] {
+		line := sc.Text()
+		if v, ok := strings.CutPrefix(line, "id: "); ok {
+			lastID = v
+		}
+		if v, ok := strings.CutPrefix(line, "event: "); ok {
+			types[v] = true
+		}
+	}
+	for _, want := range []string{"workstream.created", "event", "step", "transition"} {
+		if !types[want] {
+			t.Errorf("no %s event; got %v", want, types)
+		}
+	}
+	cancel()
+
+	// Resuming from a cursor replays only what came after it.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	req, _ = http.NewRequestWithContext(ctx2, "GET", srv.URL+"/v1/events", nil)
+	req.Header.Set("Last-Event-ID", lastID)
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	sc = bufio.NewScanner(resp2.Body)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
+			got, _ := strconv.Atoi(v)
+			last, _ := strconv.Atoi(lastID)
+			if got <= last {
+				t.Errorf("replayed %s at cursor %s", v, lastID)
+			}
+			break
+		}
+	}
+}

@@ -3,36 +3,42 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>fab</title>
+<title>Sessions · fab</title>
+<link rel="stylesheet" href="/static/app.css">
 <style>
-  body { font: 14px/1.4 system-ui, sans-serif; margin: 2em; color: #222; }
-  form { margin-bottom: 1em; display: flex; gap: .5em; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .3em .6em; border-bottom: 1px solid #eee; }
-  th { font-weight: 600; }
-  td.when { white-space: nowrap; color: #555; }
+  #filters { display: flex; gap: 8px; }
+  #filters input, #filters select { border: 1px solid var(--l2); border-radius: 6px; padding: 4px 8px; background: #fff; }
+  #filters input { flex: 1; }
   tr.gone td { color: #999; }
   .untitled { font-style: italic; color: #999; }
+  td.when { white-space: nowrap; color: #555; }
 </style>
 </head>
 <body>
-<h1>fab</h1>
-<form id="filters">
-  <input name="q" type="search" placeholder="title contains…">
-  <select name="state">
-    <option value="">any state</option>
-    <option>active</option>
-    <option>finalizing</option>
-    <option>closed</option>
-    <option>interrupted</option>
-    <option>incomplete</option>
-  </select>
-</form>
-<p id="status">Loading…</p>
-<table>
-  <thead><tr><th>Title</th><th>State</th><th>Started</th><th>Expires</th></tr></thead>
-  <tbody id="sessions"></tbody>
-</table>
+<div class="top">
+  <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / Sessions</span>
+  <span class="meta" id="status">Loading…</span>
+  <span class="sp"></span>
+</div>
+<div class="main">
+  <form id="filters">
+    <input name="q" type="search" placeholder="title contains…">
+    <select name="state">
+      <option value="">any state</option>
+      <option>active</option>
+      <option>finalizing</option>
+      <option>closed</option>
+      <option>interrupted</option>
+      <option>incomplete</option>
+    </select>
+  </form>
+  <div class="panel">
+    <table class="t">
+      <thead><tr><th>Title</th><th>State</th><th>Started</th><th>Expires</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+  </div>
+</div>
 <script>
 const form = document.getElementById("filters");
 const tbody = document.getElementById("sessions");
@@ -71,7 +77,7 @@ async function load() {
       cell(row, when(s.startedAt), "when");
       cell(row, s.goneAt ? "gone from engine" : when(s.expiresAt), "when");
     }
-    status.textContent = sessions.length + " sessions";
+    status.textContent = sessions.length + " sessions indexed";
   } catch (err) {
     status.textContent = "Failed to load sessions: " + err.message;
   }

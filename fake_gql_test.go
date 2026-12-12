@@ -1,0 +1,188 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeGQL is a GraphQL endpoint that answers the queries fab sends, per
+// session: each session is served at /s/<name>/query. Factory queries run
+// step on the Go factory it holds, so the runner's GraphQL path is exercised
+// without an engine.
+type fakeGQL struct {
+	t       *testing.T
+	srv     *httptest.Server
+	factory Factory
+
+	mu       sync.Mutex
+	agents   map[string]string // handle -> state
+	spawned  int
+	calls    []fakeCall
+	released []string
+	// failStep makes step answer with a GraphQL error.
+	failStep string
+}
+
+type fakeCall struct {
+	Session string
+	Query   string
+	Vars    map[string]any
+}
+
+func newFakeGQL(t *testing.T, f Factory) *fakeGQL {
+	e := &fakeGQL{t: t, factory: f, agents: map[string]string{}}
+	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
+	t.Cleanup(e.srv.Close)
+	return e
+}
+
+func (e *fakeGQL) client(name string) *Client {
+	return &Client{BaseURL: e.srv.URL + "/s/" + name, Token: "tok-" + name}
+}
+
+// Session implements Sessions.
+func (e *fakeGQL) Session(_ context.Context, name string) (*Client, error) {
+	return e.client(name), nil
+}
+
+func (e *fakeGQL) Release(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.released = append(e.released, name)
+}
+
+func (e *fakeGQL) callsTo(session, substr string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, c := range e.calls {
+		if c.Session == session && strings.Contains(c.Query, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+var (
+	sessionPath = regexp.MustCompile(`^/s/([^/]+)/query$`)
+	literalH    = regexp.MustCompile(`agent\(handle: "([^"]+)"\)`)
+)
+
+func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
+	m := sessionPath.FindStringSubmatch(r.URL.Path)
+	if r.Method != http.MethodPost || m == nil {
+		http.NotFound(w, r)
+		return
+	}
+	session := m[1]
+	if user, _, _ := r.BasicAuth(); user != "tok-"+session {
+		http.Error(w, "bad token", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	e.mu.Lock()
+	e.calls = append(e.calls, fakeCall{Session: session, Query: req.Query, Vars: req.Variables})
+	e.mu.Unlock()
+
+	data, err := e.answer(r.Context(), session, req.Query, req.Variables)
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []map[string]any{{"message": err.Error()}}})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string]any) (any, error) {
+	str := func(k string) string { s, _ := vars[k].(string); return s }
+	switch {
+	case strings.Contains(q, "setSessionTitle"):
+		return map[string]any{"setSessionTitle": nil}, nil
+	case strings.Contains(q, "{ machine }"):
+		mach, err := e.factory.Machine(ctx, session)
+		if err != nil {
+			return nil, err
+		}
+		edges := []Transition{}
+		for from, tos := range mach.Next {
+			for _, to := range tos {
+				edges = append(edges, Transition{From: from, To: to})
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{"phases": mach.Phases, "transitions": edges})
+		return map[string]any{"factory": map[string]any{"machine": string(raw)}}, nil
+	case strings.Contains(q, "step("):
+		if e.failStep != "" {
+			return nil, fmt.Errorf("%s", e.failStep)
+		}
+		raw, err := e.factory.Step(ctx, session, State(str("state")), json.RawMessage(str("event")))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"factory": map[string]any{"step": string(raw)}}, nil
+	case strings.Contains(q, "spawn("):
+		e.mu.Lock()
+		e.spawned++
+		h := fmt.Sprintf("H%d", e.spawned)
+		e.agents[h] = "IDLE"
+		e.mu.Unlock()
+		// In GraphQL, spawn returns the agent's ID.
+		return map[string]any{"llm": map[string]any{"withSystemPrompt": map[string]any{"spawn": "AgentID:" + h}}}, nil
+	case strings.Contains(q, "node(id:"):
+		if ref, ok := strings.CutPrefix(str("id"), "MessageID:"); ok {
+			return map[string]any{"node": map[string]any{"ref": ref}}, nil
+		}
+		h, ok := strings.CutPrefix(str("id"), "AgentID:")
+		if !ok {
+			return nil, fmt.Errorf("bad ID %q", str("id"))
+		}
+		return map[string]any{"node": map[string]any{"handle": h}}, nil
+	case strings.Contains(q, "agent(handle"):
+		h := str("h")
+		if m := literalH.FindStringSubmatch(q); m != nil {
+			h = m[1]
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		state, ok := e.agents[h]
+		if !ok && strings.Contains(h, "bogus") {
+			return nil, fmt.Errorf("no live agent has handle %q", h)
+		}
+		if !ok {
+			state = "IDLE" // agents the fake factory "spawned"
+		}
+		// As in the engine's GraphQL, the verbs return IDs.
+		var a map[string]any
+		switch {
+		case strings.Contains(q, "pause"):
+			state = "PAUSED"
+			a = map[string]any{"pause": "AgentID:" + h}
+		case strings.Contains(q, "send("):
+			a = map[string]any{"send": "MessageID:#1"}
+		case strings.Contains(q, "wait"):
+			a = map[string]any{"wait": "AgentID:" + h}
+		case strings.Contains(q, "stop"):
+			state = "STOPPED"
+			a = map[string]any{"stop": "AgentID:" + h}
+		default:
+			a = map[string]any{"handle": h, "name": "fab-probe", "state": state}
+		}
+		e.agents[h] = state
+		return map[string]any{"agent": a}, nil
+	}
+	return nil, fmt.Errorf("fake engine: unexpected query %q", q)
+}

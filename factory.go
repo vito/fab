@@ -1,0 +1,308 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// The factory contract, v0. The runner calls the factory module's step with
+// the workstream's state and one event, both JSON, and gets back the next
+// state and what to do about it. The module decides; the runner validates,
+// stores, and waits.
+
+// Phases a workstream moves through, in order.
+var Phases = []string{"intake", "build", "gate", "deliver", "done", "failed"}
+
+// State is the factory's state JSON for a workstream, opaque to the runner
+// but for the few fields it reads.
+type State json.RawMessage
+
+func (s State) MarshalJSON() ([]byte, error) {
+	if len(s) == 0 {
+		return []byte("null"), nil
+	}
+	return s, nil
+}
+
+func (s *State) UnmarshalJSON(b []byte) error {
+	*s = append((*s)[:0], b...)
+	return nil
+}
+
+type stateFields struct {
+	Schema     int `json:"schema"`
+	Workstream struct {
+		ID    string `json:"id"`
+		Phase string `json:"phase"`
+	} `json:"workstream"`
+	Agents []StateAgent `json:"agents"`
+}
+
+// StateAgent is an agent listed in the state.
+type StateAgent struct {
+	Handle string `json:"handle"`
+	Role   string `json:"role"`
+	Unit   string `json:"unit,omitempty"`
+}
+
+func (s State) fields() (stateFields, error) {
+	var f stateFields
+	err := json.Unmarshal(s, &f)
+	return f, err
+}
+
+// Phase is state.workstream.phase.
+func (s State) Phase() string { f, _ := s.fields(); return f.Workstream.Phase }
+
+// Agents is state.agents.
+func (s State) Agents() []StateAgent { f, _ := s.fields(); return f.Agents }
+
+// InitialState is the state of a new workstream, before its first step.
+func InitialState(w Workstream) map[string]any {
+	return map[string]any{
+		"schema": 1,
+		"workstream": map[string]any{
+			"id": w.ID, "title": w.Title, "brief": w.Brief,
+			"repo": w.Repo, "base": w.Base, "phase": w.Phase,
+		},
+		"agents":    []any{},
+		"prs":       []any{},
+		"questions": []any{},
+		"round":     map[string]int{"build": 0, "gate": 0},
+	}
+}
+
+// Transition is one phase change a step made.
+type Transition struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Wait is something the runner should wait on before the next step.
+type Wait struct {
+	Agent string `json:"agent,omitempty"`
+}
+
+// QuestionSpec is a question a step asks.
+type QuestionSpec struct {
+	ID          string   `json:"id"`
+	Text        string   `json:"text"`
+	Options     []string `json:"options"`
+	Recommended string   `json:"recommended,omitempty"`
+	Design      bool     `json:"design"`
+}
+
+// ReportSpec is a report a step rendered.
+type ReportSpec struct {
+	Name string `json:"name"`
+	HTML string `json:"html"`
+}
+
+// StepResult is what step returns.
+type StepResult struct {
+	State       State             `json:"state"`
+	Transitions []Transition      `json:"transitions"`
+	Waits       []Wait            `json:"waits"`
+	Questions   []QuestionSpec    `json:"questions"`
+	Reports     []ReportSpec      `json:"reports"`
+	Notes       []json.RawMessage `json:"notes"`
+}
+
+// Machine is the table of phase transitions the module allows.
+type Machine struct {
+	Phases []string            `json:"phases"`
+	Next   map[string][]string `json:"next"`
+}
+
+// Allows reports whether from → to is in the table.
+func (m Machine) Allows(from, to string) bool {
+	return slices.Contains(m.Next[from], to)
+}
+
+// ParseMachine reads factory.machine's JSON. It accepts the shapes a table
+// of edges naturally takes: {"phases":[...],"transitions":[{from,to}]},
+// {"transitions":{from:[to]}}, {from:[to]}, or [{from,to}].
+func ParseMachine(raw []byte) (Machine, error) {
+	m := Machine{Next: map[string][]string{}}
+	addEdges := func(v any) error {
+		switch es := v.(type) {
+		case []any:
+			for _, e := range es {
+				o, _ := e.(map[string]any)
+				from, _ := o["from"].(string)
+				to, _ := o["to"].(string)
+				if from == "" || to == "" {
+					return fmt.Errorf("edge %v lacks from/to", e)
+				}
+				m.Next[from] = append(m.Next[from], to)
+			}
+		case map[string]any:
+			for from, tos := range es {
+				list, ok := tos.([]any)
+				if !ok {
+					return fmt.Errorf("transitions from %q are not a list", from)
+				}
+				for _, t := range list {
+					to, _ := t.(string)
+					m.Next[from] = append(m.Next[from], to)
+				}
+			}
+		default:
+			return fmt.Errorf("unexpected transitions %T", v)
+		}
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return m, fmt.Errorf("machine: %w", err)
+	}
+	if o, ok := v.(map[string]any); ok {
+		if ps, ok := o["phases"].([]any); ok {
+			for _, p := range ps {
+				if s, ok := p.(string); ok {
+					m.Phases = append(m.Phases, s)
+				}
+			}
+		}
+		for _, k := range []string{"transitions", "edges", "next"} {
+			if t, ok := o[k]; ok {
+				return m, addEdges(t)
+			}
+		}
+		if _, ok := o["phases"]; ok {
+			return m, errors.New("machine lists phases but no transitions")
+		}
+		return m, addEdges(o)
+	}
+	return m, addEdges(v)
+}
+
+// Validate checks a step against the current state and the machine: the
+// transitions chain from the current phase along allowed edges, and the new
+// state is the same workstream, in the phase they end in. A step that fails
+// is refused, not obeyed.
+func Validate(cur State, res StepResult, m Machine) error {
+	if len(res.State) == 0 || string(res.State) == "null" {
+		return errors.New("step returned no state")
+	}
+	was, err := cur.fields()
+	if err != nil {
+		return fmt.Errorf("current state: %w", err)
+	}
+	next, err := res.State.fields()
+	if err != nil {
+		return fmt.Errorf("step state: %w", err)
+	}
+	if next.Workstream.ID != was.Workstream.ID {
+		return fmt.Errorf("step state is workstream %q, not %q", next.Workstream.ID, was.Workstream.ID)
+	}
+	phase := was.Workstream.Phase
+	for _, t := range res.Transitions {
+		if t.From != phase {
+			return fmt.Errorf("transition %s → %s starts from %s, but the workstream is in %s", t.From, t.To, t.From, phase)
+		}
+		if !m.Allows(t.From, t.To) {
+			return fmt.Errorf("transition %s → %s is not in the machine", t.From, t.To)
+		}
+		phase = t.To
+	}
+	if next.Workstream.Phase != phase {
+		return fmt.Errorf("step state is in phase %q, but its transitions end in %q", next.Workstream.Phase, phase)
+	}
+	if len(m.Phases) > 0 && !slices.Contains(m.Phases, phase) {
+		return fmt.Errorf("phase %q is not in the machine", phase)
+	}
+	for _, w := range res.Waits {
+		if w.Agent == "" {
+			return errors.New("a wait names no agent")
+		}
+	}
+	for _, r := range res.Reports {
+		if !validReportName(r.Name) {
+			return fmt.Errorf("report name %q is not a plain file name", r.Name)
+		}
+	}
+	for _, q := range res.Questions {
+		if q.ID == "" || q.Text == "" {
+			return errors.New("a question lacks an id or text")
+		}
+	}
+	return nil
+}
+
+func validReportName(name string) bool {
+	return name != "" && name == path.Base(name) && !strings.HasPrefix(name, ".") &&
+		!strings.ContainsAny(name, `/\`)
+}
+
+// Factory runs the factory module's step and machine for a workstream.
+type Factory interface {
+	Machine(ctx context.Context, ws string) (Machine, error)
+	Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error)
+}
+
+// EngineFactory calls the factory module in the workstream's engine session:
+// `factory { step(state:, event:) }` and `factory { machine }`, as GraphQL.
+type EngineFactory struct {
+	Sessions Sessions
+	// Module is the module's top-level field, default "factory".
+	Module string
+
+	mu       sync.Mutex
+	machines map[string]Machine
+}
+
+func (f *EngineFactory) field() string {
+	if f.Module == "" {
+		return "factory"
+	}
+	return f.Module
+}
+
+func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error) {
+	f.mu.Lock()
+	m, ok := f.machines[ws]
+	f.mu.Unlock()
+	if ok {
+		return m, nil
+	}
+	c, err := f.Sessions.Session(ctx, ws)
+	if err != nil {
+		return m, err
+	}
+	var data map[string]map[string]string
+	if err := c.Query(ctx, fmt.Sprintf(`{ %s { machine } }`, f.field()), nil, &data); err != nil {
+		return m, fmt.Errorf("%s.machine: %w", f.field(), err)
+	}
+	m, err = ParseMachine([]byte(data[f.field()]["machine"]))
+	if err != nil {
+		return m, err
+	}
+	f.mu.Lock()
+	if f.machines == nil {
+		f.machines = map[string]Machine{}
+	}
+	f.machines[ws] = m
+	f.mu.Unlock()
+	return m, nil
+}
+
+func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+	c, err := f.Sessions.Session(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]map[string]string
+	q := fmt.Sprintf(`query($state: String!, $event: String!) { %s { step(state: $state, event: $event) } }`, f.field())
+	if err := c.Query(ctx, q, map[string]any{"state": string(state), "event": string(event)}, &data); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data[f.field()]["step"]), nil
+}
