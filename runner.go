@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -236,9 +237,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 
 // releaseIfIdle releases ws's session if nothing needs it. It runs only on
 // ws's worker, after its pending events are stepped (Kick it from
-// elsewhere). It releases when the workstream
-// is done, or failed with no question open (abandoned, or stopped by the
-// owner), and no agent is waited on. A failed workstream asking to retry
+// elsewhere). It releases when the workstream needs no session (idlePhase)
+// and no agent is waited on; a tick that reopened it to poll a merge is
+// followed by another release. A failed workstream asking to retry
 // keeps its session, so the retry finds its builder with its context. The
 // next event (a steer, say) opens a fresh session, and the factory
 // respawns a builder on the branch head when it needs one.
@@ -256,7 +257,7 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 	if err != nil {
 		return
 	}
-	if !(w.Phase == "done" || (w.Phase == "failed" && len(State(state).QuestionIDs()) == 0)) {
+	if !idlePhase(w.Phase, State(state)) {
 		return
 	}
 	agents, err := r.Store.Agents(ctx, ws)
@@ -289,6 +290,41 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 	r.released[ws] = true
 	r.mu.Unlock()
 	r.publish()
+}
+
+// idlePhase reports whether a workstream needs no session: it is done;
+// failed with no question open (abandoned, or stopped by the owner); or
+// delivered, waiting on the owner to merge its open pull requests, with no
+// question open (merge polls read GitHub and need no builder, and a steer
+// respawns one on the branch head).
+func idlePhase(phase string, s State) bool {
+	if len(s.QuestionIDs()) > 0 && phase != "done" {
+		return false
+	}
+	switch phase {
+	case "done", "failed":
+		return true
+	case "deliver":
+		var f struct {
+			PRs []struct {
+				Number *int   `json:"number"`
+				State  string `json:"state"`
+			} `json:"prs"`
+		}
+		json.Unmarshal(s, &f)
+		open := 0
+		for _, p := range f.PRs {
+			switch {
+			case p.Number != nil && strings.EqualFold(p.State, "OPEN"):
+				open++
+			case p.Number != nil && strings.EqualFold(p.State, "MERGED"):
+			default:
+				return false // not opened yet, or closed
+			}
+		}
+		return open > 0
+	}
+	return false
 }
 
 // sessionUsed notes that ws's session may be open again (a step or a

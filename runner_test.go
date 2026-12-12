@@ -275,9 +275,14 @@ func TestReleaseKeepsTranscriptsAndPreflightReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	merge(t, r, w.ID)
+	// Released (in deliver waiting on the merge, and after the merge).
 	eventually(t, "done and released", func() bool {
-		return phaseOf(t, r, w.ID) == "done" && e.count(&e.released, w.ID) == 1
+		e.mu.Lock()
+		held := e.open[w.ID]
+		e.mu.Unlock()
+		return phaseOf(t, r, w.ID) == "done" && e.count(&e.released, w.ID) >= 1 && !held
 	})
+	before := e.count(&e.released, w.ID)
 	agents, _ := r.Store.Agents(ctx, w.ID)
 	if len(agents) == 0 || agents[0].State != "RELEASED" {
 		t.Fatalf("agents %+v", agents)
@@ -304,8 +309,8 @@ func TestReleaseKeepsTranscriptsAndPreflightReleases(t *testing.T) {
 		defer e.mu.Unlock()
 		return !e.open[w.ID]
 	})
-	if n := e.count(&e.released, w.ID); n != 2 {
-		t.Errorf("released %d times, want 2", n)
+	if n := e.count(&e.released, w.ID); n != before+1 {
+		t.Errorf("released %d times, want %d", n, before+1)
 	}
 }
 
@@ -318,7 +323,12 @@ func TestPreflightDoesNotReleaseUnderAStep(t *testing.T) {
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
 	r.Answer(ctx, w.ID+":Q-1", "B")
 	merge(t, r, w.ID)
-	eventually(t, "done and released", func() bool { return e.count(&e.released, w.ID) == 1 })
+	eventually(t, "done and released", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return !e.open[w.ID]
+	})
+	before := e.count(&e.released, w.ID)
 
 	gate := make(chan struct{})
 	e.mu.Lock()
@@ -334,8 +344,8 @@ func TestPreflightDoesNotReleaseUnderAStep(t *testing.T) {
 	})
 	call(t, srv, "GET", "/v1/workstreams/"+w.ID+"/preflight", nil, 200, nil)
 	time.Sleep(100 * time.Millisecond)
-	if n := e.count(&e.released, w.ID); n != 1 {
-		t.Errorf("released %d times during the step, want 1 (the earlier release)", n)
+	if n := e.count(&e.released, w.ID); n != before {
+		t.Errorf("released %d times during the step, want %d (the earlier releases)", n, before)
 	}
 	close(gate)
 	eventually(t, "the steer stepped", func() bool {
@@ -476,6 +486,67 @@ func TestFailedAnswerReopens(t *testing.T) {
 		t.Fatalf("answer again: %v", err)
 	}
 	merge(t, r, w.ID)
+}
+
+// Waiting on the owner's merge holds no session: delivered with an open PR
+// releases it (keeping transcripts); a merge-poll tick reopens it only for
+// the step and releases it again; a steer in deliver respawns the builder;
+// and the merge, when it comes, is done.
+func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{MergeAfter: 3 * time.Second})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	held := func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.open[w.ID] }
+
+	// Delivered: released, the agents RELEASED with their transcripts.
+	eventually(t, "released in deliver", func() bool {
+		return phaseOf(t, r, w.ID) == "deliver" && e.count(&e.released, w.ID) == 1 && !held()
+	})
+	agents, _ := r.Store.Agents(ctx, w.ID)
+	for _, a := range agents {
+		conv, _, _ := r.Store.StoredConversation(ctx, a.Handle)
+		if a.State != "RELEASED" || conv == nil {
+			t.Errorf("agent %s: %q, transcript kept: %v", a.Handle, a.State, conv != nil)
+		}
+	}
+
+	// A merge poll: the tick's step reopens the session, and it is released
+	// again once the step is done; the PR is still open.
+	r.Tick(ctx, w.ID)
+	eventually(t, "polled and released again", func() bool {
+		return e.count(&e.opened, w.ID) == 2 && e.count(&e.released, w.ID) == 2 && !held()
+	})
+	if p := phaseOf(t, r, w.ID); p != "deliver" {
+		t.Fatalf("phase %q after a poll of an open PR", p)
+	}
+
+	// A steer in deliver: a fresh builder, a new build round; the session
+	// is held while it works.
+	r.Steer(ctx, w.ID, "one more thing")
+	eventually(t, "a new builder", func() bool {
+		agents, _ := r.Store.Agents(ctx, w.ID)
+		builders := 0
+		for _, a := range agents {
+			if a.Role == "builder" {
+				builders++
+			}
+		}
+		return builders == 2
+	})
+	// Round 2 goes through the gate and delivers a second PR; then the
+	// owner merges it (MergeAfter later) and a tick sees it.
+	eventually(t, "delivered again", func() bool {
+		_, st, _ := r.Store.Workstream(ctx, w.ID)
+		return phaseOf(t, r, w.ID) == "deliver" && strings.Count(string(st), `"state":"OPEN"`) >= 1 && strings.Count(string(st), `"number"`) == 1 && !held()
+	})
+	time.Sleep(3100 * time.Millisecond)
+	r.Tick(ctx, w.ID)
+	eventually(t, "merged: done", func() bool { return phaseOf(t, r, w.ID) == "done" })
 }
 
 // A poll that raced a release can't bring a RELEASED agent back.
