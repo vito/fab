@@ -113,35 +113,28 @@ type FabDev {
     source: Workspace!,
     engineRef: String! = "agent-cross-session-lookup",
   ): String! @cache(policy: FunctionCachePolicy.Never) {
-    let engineSrc = git("https://github.com/vito/dagger").branch(engineRef).tree
-    let builder = container.from("golang:1.27-alpine")
-      .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
-      .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-      .withEnvVariable("CGO_ENABLED", "0")
-      .withDirectory("/src", engineSrc)
-      .withWorkdir("/src")
-      .withExec(["go", "build", "-tags=dfexcludepatterns,dfparents", "-ldflags=-s -w", "-o", "/out/dagger-engine", "./cmd/engine"])
-      .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger-init-session", "./cmd/init-session"])
-      .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger", "./cmd/dagger"])
-    let bins = builder.directory("/out")
-    # The released engine image supplies runc, CNI and the rest; the binaries
-    # a commit changes are swapped in. Its cache entries belong to the
-    # released engine, so they go.
-    let engine = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
-      .withoutDirectory("/usr/local/share/dagger/entries")
-      .withFile("/usr/local/bin/dagger-engine", bins.file("dagger-engine"))
-      .withFile("/usr/local/bin/dagger-init-session", bins.file("dagger-init-session"))
-      .withFile("/usr/local/bin/dagger", bins.file("dagger"))
-      .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
-      .withExposedPort(1234)
-      .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
-    container.from("alpine:3.22")
-      .withFile("/usr/local/bin/dagger", bins.file("dagger"))
-      .withFile("/usr/local/bin/fab", fabBinary(source))
-      .withServiceBinding("dagger-engine", engine)
-      .withEnvVariable("_EXPERIMENTAL_DAGGER_RUNNER_HOST", "tcp://dagger-engine:1234")
-      .withEnvVariable("FAB_NONCE", Random.string)
+    devClient(source, engineRef)
       .withExec(["fab", "probe"])
+      .stdout
+  }
+
+  """
+  Open a workstream session the way `fab serve` does (`dagger session
+  --load-workspace-modules`, in a checkout of this repository, on a dev
+  engine) and call `factory { machine }` in it with plain GraphQL: checks
+  the session holder loads the factory, and that the factory's
+  @defaultPath arguments (/reviewer, /jev) resolve against that workspace.
+  """
+  holderLoadsFactory(
+    source: Workspace!,
+    engineRef: String! = "agent-cross-session-lookup",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withExec(["fab", "probe", "--factory"])
       .stdout
   }
 
@@ -164,6 +157,12 @@ type FabDev {
     null
   }
 
+  """Check the session holder loads the factory (see holderLoadsFactory)."""
+  holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(holderLoadsFactory(source))
+    null
+  }
+
   """Check agents are addressable across sessions (see crossSessionProbe)."""
   crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(crossSessionProbe(source))
@@ -177,6 +176,40 @@ let goSource(source: Workspace!): Container! {
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
     .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/**"]))
     .withWorkdir("/src")
+}
+
+# A client container of a dev engine built from engineRef of vito/dagger,
+# with that engine's dagger CLI and fab on PATH. A sandboxed client can only
+# join its own session; this one opens new ones.
+let devClient(source: Workspace!, engineRef: String!): Container! {
+  let engineSrc = git("https://github.com/vito/dagger").branch(engineRef).tree
+  let builder = container.from("golang:1.27-alpine")
+    .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
+    .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
+    .withEnvVariable("CGO_ENABLED", "0")
+    .withDirectory("/src", engineSrc)
+    .withWorkdir("/src")
+    .withExec(["go", "build", "-tags=dfexcludepatterns,dfparents", "-ldflags=-s -w", "-o", "/out/dagger-engine", "./cmd/engine"])
+    .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger-init-session", "./cmd/init-session"])
+    .withExec(["go", "build", "-ldflags=-s -w", "-o", "/out/dagger", "./cmd/dagger"])
+  let bins = builder.directory("/out")
+  # The released engine image supplies runc, CNI and the rest; the binaries
+  # a commit changes are swapped in. Its cache entries belong to the
+  # released engine, so they go.
+  let engine = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
+    .withoutDirectory("/usr/local/share/dagger/entries")
+    .withFile("/usr/local/bin/dagger-engine", bins.file("dagger-engine"))
+    .withFile("/usr/local/bin/dagger-init-session", bins.file("dagger-init-session"))
+    .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+    .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
+    .withExposedPort(1234)
+    .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
+  container.from("alpine:3.22")
+    .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+    .withFile("/usr/local/bin/fab", fabBinary(source))
+    .withServiceBinding("dagger-engine", engine)
+    .withEnvVariable("_EXPERIMENTAL_DAGGER_RUNNER_HOST", "tcp://dagger-engine:1234")
+    .withEnvVariable("FAB_NONCE", Random.string)
 }
 
 let fabBinary(source: Workspace!): File! {
