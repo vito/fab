@@ -23,8 +23,9 @@ let promptsScript: String! = """
   TYPES=$(echo "$P" | jq -r '[.prompts[].type] | unique | join(",")')
   [ "$TYPES" = "approval,boolean,choice,secret,string" ] || fail "types: $TYPES"
   echo "✔ 6 pending prompts: $TYPES"
-  WS=$(echo "$P" | jq -r '.prompts[0].ws')
-  pick() { echo "$P" | jq -r '[.prompts[] | select('"$1"')][0] | .ws + "/" + .id'; }
+  # Workstream ids are paths: one escaped segment in the API.
+  WS=$(echo "$P" | jq -r '.prompts[0].ws | @uri')
+  pick() { echo "$P" | jq -r '[.prompts[] | select('"$1"')][0] | (.ws | @uri) + "/" + .id'; }
   post() { curl -s -o /tmp/out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
   expect() { [ "$1" = "$2" ] || fail "$3: $1, want $2: $(cat /tmp/out)"; echo "✔ $3 ($1)"; }
 

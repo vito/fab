@@ -102,6 +102,54 @@ func TestWorkstreamPaths(t *testing.T) {
 	}
 }
 
+// The demo's scopes: seeded once, with derived BLOCKED and needs ranked by
+// leverage.
+func TestDemoScopes(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	for range 2 {
+		if err := SeedDemoScopes(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both workstreams ask the owner, their agents idle: each weighs 3.
+	eventually(t, "both workstreams waiting on the owner", func() bool {
+		qs, _ := r.Store.Questions(ctx, "", true)
+		x, _ := r.Store.NoteIndex(ctx)
+		return len(qs) == 2 && x.Idle["fab/intake/triage-box"] && x.Idle["fab/notes/dogfood"]
+	})
+	var needs struct{ Needs []Need }
+	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
+	ids := []string{}
+	for _, nd := range needs.Needs {
+		if nd.Kind == "note" {
+			ids = append(ids, nd.ID)
+		}
+	}
+	// shape holds up triage-box and the follow-up (and fab/notes through
+	// it); repo-discovery holds up fab/intake and the dogfood workstream.
+	if !slices.Equal(ids, []string{"fab/intake/triage-box/shape", "fab/intake/repo-discovery", "fab/notes/follow-up", "fab/notes/dogfood/naming"}) {
+		t.Errorf("notes in needs, by leverage: %v", ids)
+	}
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"fab/intake", "fab/intake/triage-box", "fab/notes/dogfood", "fab/ui/prompt-history", "fab/notes"} {
+		if !x.Blocked(id) {
+			t.Errorf("%s is not blocked: %v", id, x.Blockers(id))
+		}
+	}
+	if x.Blocked("fab") || x.Blocked("dagger/engine/prompt-queue") {
+		t.Error("blocked where nothing holds it up")
+	}
+	var scopes struct{ Scopes []ScopeNode }
+	call(t, srv, "GET", "/v1/scopes", nil, 200, &scopes)
+	if len(scopes.Scopes) < 15 || scopes.Scopes[0].Path != "dagger" {
+		t.Errorf("scopes: %+v", scopes.Scopes)
+	}
+}
+
 // A held session of a workstream at a path keeps its json and log under
 // the path's file name, beside those of ids from before paths.
 func TestHolderInfoAtPath(t *testing.T) {
