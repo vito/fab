@@ -433,12 +433,14 @@ func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out["live"] = map[string]string{"state": state}
 	}
-	msgs, err := s.r.Agents.Messages(lctx, h)
+	conv, err := s.r.Agents.Conversation(lctx, h)
 	if err != nil {
 		out["messages"] = nil
 		out["messagesError"] = err.Error()
 	} else {
-		out["messages"] = msgs
+		out["messages"] = conv.Messages
+		out["lastReply"] = conv.LastReply
+		out["tokenUsage"] = conv.TokenUsage
 	}
 	writeJSON(w, http.StatusOK, out)
 }

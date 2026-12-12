@@ -119,7 +119,11 @@ type FabDev {
   """
   crossSessionProbe(
     source: Workspace!,
-    engineRef: String! = "agent-cross-session-lookup",
+    """
+    A ref of vito/dagger: pinned to agent-cross-session-lookup @7dfa118
+    (Query.agent plus Agent.messages across sessions).
+    """
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     devClient(source, engineRef)
       .withExec(["fab", "probe"])
@@ -135,7 +139,7 @@ type FabDev {
   """
   holderLoadsFactory(
     source: Workspace!,
-    engineRef: String! = "agent-cross-session-lookup",
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "git"])
@@ -215,7 +219,7 @@ let goSource(source: Workspace!): Container! {
 # with that engine's dagger CLI and fab on PATH. A sandboxed client can only
 # join its own session; this one opens new ones.
 let devClient(source: Workspace!, engineRef: String!): Container! {
-  let engineSrc = git("https://github.com/vito/dagger").branch(engineRef).tree
+  let engineSrc = git("https://github.com/vito/dagger").ref(engineRef).tree
   let builder = container.from("golang:1.27-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))

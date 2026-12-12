@@ -85,6 +85,30 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	}
 	step("A", a, state, vars, expect("agent.state", "PAUSED"))
 
+	// Agent.messages across sessions (#15479 at 7dfa118): the never-started
+	// agent's seed, its system prompt. An older engine says "not yet".
+	conv, err := ReadConversation(ctx, b, h)
+	s := ProbeStep{Session: "B", Query: "agent(handle:) { messages { role content { kind text … } } lastReply tokenUsage { … } }"}
+	switch {
+	case errors.Is(err, ErrNoMessages):
+		s.Result, s.OK = "not yet: this engine has no Agent.messages", true
+	case err != nil:
+		s.Result = "error: " + err.Error()
+	default:
+		var roles []string
+		seen := false
+		for _, m := range conv.Messages {
+			roles = append(roles, m.Role)
+			seen = seen || strings.Contains(m.Text, "fab probe: never prompted")
+		}
+		s.Result = fmt.Sprintf("%d messages %v, system prompt seen: %v", len(conv.Messages), roles, seen)
+		s.OK = seen
+	}
+	rep.Steps = append(rep.Steps, s)
+	if !s.OK {
+		failed = append(failed, s.Query)
+	}
+
 	// wait across sessions, on a second agent that is idle (settled), so it
 	// returns at once.
 	idle, err := spawnIdle(ctx, a)

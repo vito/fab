@@ -30,6 +30,8 @@ type fakeGQL struct {
 	open     map[string]bool
 	// failStep makes step answer with a GraphQL error.
 	failStep string
+	// noMessages answers as an engine without Agent.messages does.
+	noMessages bool
 }
 
 type fakeCall struct {
@@ -197,6 +199,23 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		// As in the engine's GraphQL, the verbs return IDs.
 		var a map[string]any
 		switch {
+		case strings.Contains(q, "messages {"):
+			if e.noMessages {
+				return nil, fmt.Errorf(`Cannot query field "messages" on type "Agent".`)
+			}
+			usage := map[string]any{"inputTokens": 10, "outputTokens": 5, "cachedTokenReads": 0, "cachedTokenWrites": 0, "totalTokens": 15}
+			zero := map[string]any{"inputTokens": 0, "outputTokens": 0, "cachedTokenReads": 0, "cachedTokenWrites": 0, "totalTokens": 0}
+			a = map[string]any{
+				"messages": []map[string]any{
+					{"role": "SYSTEM", "tokenUsage": zero, "content": []map[string]any{{"kind": "TEXT", "text": "fab probe: never prompted"}}},
+					{"role": "ASSISTANT", "tokenUsage": usage, "content": []map[string]any{
+						{"kind": "TOOL_CALL", "toolName": "push", "arguments": `{"branch":"b"}`},
+						{"kind": "TEXT", "text": "pushed"},
+					}},
+				},
+				"lastReply":  "pushed",
+				"tokenUsage": usage,
+			}
 		case strings.Contains(q, "pause"):
 			state = "PAUSED"
 			a = map[string]any{"pause": "AgentID:" + h}

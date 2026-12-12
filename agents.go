@@ -2,7 +2,9 @@ package fab
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // Agents addresses live agents by handle, from any session: Query.agent
@@ -13,19 +15,59 @@ type Agents interface {
 	Wait(ctx context.Context, handle string) (string, error)
 	State(ctx context.Context, handle string) (string, error)
 	Send(ctx context.Context, handle, text string) (ref string, err error)
-	// Messages is the agent's conversation, or ErrNoMessages until the
-	// engine can read it across sessions.
-	Messages(ctx context.Context, handle string) ([]AgentMessage, error)
+	// Conversation is the agent's conversation as of its last committed
+	// step, or ErrNoMessages on an engine without Agent.messages.
+	Conversation(ctx context.Context, handle string) (Conversation, error)
+}
+
+// Conversation is an agent's message history.
+type Conversation struct {
+	Messages   []AgentMessage `json:"messages"`
+	LastReply  string         `json:"lastReply"`
+	TokenUsage *TokenUsage    `json:"tokenUsage,omitempty"`
 }
 
 // AgentMessage is one message of an agent's conversation.
 type AgentMessage struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+	Role string `json:"role"` // SYSTEM, USER, ASSISTANT
+	// Text is the message's TEXT blocks, joined.
+	Text       string         `json:"text"`
+	Blocks     []MessageBlock `json:"blocks"`
+	TokenUsage *TokenUsage    `json:"tokenUsage,omitempty"`
 }
 
-// ErrNoMessages: Agent.messages across sessions has not landed in the engine.
-var ErrNoMessages = errors.New("not yet: reading an agent's messages across sessions needs Agent.messages, which the engine doesn't have yet")
+// MessageBlock is one content block: TEXT, THINKING, TOOL_CALL,
+// TOOL_RESULT, or media.
+type MessageBlock struct {
+	Kind      string `json:"kind"`
+	Text      string `json:"text,omitempty"`
+	ToolName  string `json:"toolName,omitempty"`
+	Arguments json.RawMessage `json:"arguments,omitempty"` // as the engine sends it
+	Errored   bool   `json:"errored,omitempty"`
+}
+
+// TokenUsage counts tokens an LLM call (or a whole conversation) used.
+type TokenUsage struct {
+	InputTokens       int64 `json:"inputTokens"`
+	OutputTokens      int64 `json:"outputTokens"`
+	CachedTokenReads  int64 `json:"cachedTokenReads"`
+	CachedTokenWrites int64 `json:"cachedTokenWrites"`
+	TotalTokens       int64 `json:"totalTokens"`
+}
+
+// ErrNoMessages: the engine predates Agent.messages (dagger/dagger#15479 at
+// 7dfa118), so a conversation can't be read across sessions.
+var ErrNoMessages = errors.New("not yet: this engine has no Agent.messages (dagger/dagger#15479 at 7dfa118 or later reads an agent's conversation across sessions)")
+
+const tokenUsageFields = `{ inputTokens outputTokens cachedTokenReads cachedTokenWrites totalTokens }`
+
+// conversationQuery reads an agent's conversation; a tool result's text is
+// kept, its nested content is not.
+const conversationQuery = `query($h: String!) { agent(handle: $h) {
+	messages { role tokenUsage ` + tokenUsageFields + ` content { kind text toolName arguments errored } }
+	lastReply
+	tokenUsage ` + tokenUsageFields + `
+} }`
 
 // EngineAgents addresses agents from the runner's control session.
 type EngineAgents struct {
@@ -79,6 +121,48 @@ func (a *EngineAgents) Send(ctx context.Context, handle, text string) (string, e
 	return m.Node.Ref, err
 }
 
-func (a *EngineAgents) Messages(ctx context.Context, handle string) ([]AgentMessage, error) {
-	return nil, ErrNoMessages
+// Conversation reads Agent.messages, lastReply and tokenUsage. An engine
+// without them answers "Cannot query field": that is ErrNoMessages.
+func (a *EngineAgents) Conversation(ctx context.Context, handle string) (Conversation, error) {
+	c, err := a.client(ctx)
+	if err != nil {
+		return Conversation{}, err
+	}
+	return ReadConversation(ctx, c, handle)
+}
+
+// ReadConversation reads an agent's conversation through c, from any
+// session (Query.agent).
+func ReadConversation(ctx context.Context, c *Client, handle string) (Conversation, error) {
+	var d struct {
+		Agent struct {
+			Messages []struct {
+				Role       string
+				TokenUsage *TokenUsage
+				Content    []MessageBlock
+			}
+			LastReply  string
+			TokenUsage *TokenUsage
+		}
+	}
+	if err := c.Query(ctx, conversationQuery, map[string]any{"h": handle}, &d); err != nil {
+		if strings.Contains(err.Error(), `Cannot query field "messages" on type "Agent"`) {
+			return Conversation{}, ErrNoMessages
+		}
+		return Conversation{}, err
+	}
+	conv := Conversation{Messages: []AgentMessage{}, LastReply: d.Agent.LastReply, TokenUsage: d.Agent.TokenUsage}
+	for _, m := range d.Agent.Messages {
+		var texts []string
+		for _, b := range m.Content {
+			if b.Kind == "TEXT" {
+				texts = append(texts, b.Text)
+			}
+		}
+		if m.Content == nil {
+			m.Content = []MessageBlock{}
+		}
+		conv.Messages = append(conv.Messages, AgentMessage{Role: m.Role, Text: strings.Join(texts, "\n\n"), Blocks: m.Content, TokenUsage: m.TokenUsage})
+	}
+	return conv, nil
 }

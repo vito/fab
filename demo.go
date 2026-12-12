@@ -253,7 +253,7 @@ type DemoAgents struct {
 
 	mu    sync.Mutex
 	since map[string]time.Time
-	sent  map[string]int
+	sent  map[string][]string
 }
 
 func (d *DemoAgents) settleAt(h string) time.Time {
@@ -286,16 +286,43 @@ func (d *DemoAgents) State(_ context.Context, h string) (string, error) {
 	return "IDLE", nil
 }
 
-func (d *DemoAgents) Send(_ context.Context, h, _ string) (string, error) {
+func (d *DemoAgents) Send(_ context.Context, h, text string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.sent == nil {
-		d.sent = map[string]int{}
+		d.sent = map[string][]string{}
 	}
-	d.sent[h]++
-	return fmt.Sprintf("#%d", d.sent[h]), nil
+	d.sent[h] = append(d.sent[h], text)
+	return fmt.Sprintf("#%d", len(d.sent[h])), nil
 }
 
-func (d *DemoAgents) Messages(context.Context, string) ([]AgentMessage, error) {
-	return nil, ErrNoMessages
+// Conversation makes up a plausible one: the task, a tool call and a reply
+// once the agent has settled, and whatever you sent it.
+func (d *DemoAgents) Conversation(_ context.Context, h string) (Conversation, error) {
+	settled := !time.Now().Before(d.settleAt(h))
+	d.mu.Lock()
+	sent := append([]string(nil), d.sent[h]...)
+	d.mu.Unlock()
+	text := func(role, s string, usage *TokenUsage) AgentMessage {
+		return AgentMessage{Role: role, Text: s, Blocks: []MessageBlock{{Kind: "TEXT", Text: s}}, TokenUsage: usage}
+	}
+	conv := Conversation{Messages: []AgentMessage{
+		text("SYSTEM", "You are a fab agent ("+h+"). Work on the branch you are given; push as you commit.", nil),
+		text("USER", "Your task, from the factory: the workstream's brief.", nil),
+	}}
+	if settled {
+		usage := &TokenUsage{InputTokens: 4210, OutputTokens: 612, CachedTokenReads: 18000, TotalTokens: 22822}
+		conv.Messages = append(conv.Messages,
+			AgentMessage{Role: "ASSISTANT", Blocks: []MessageBlock{
+				{Kind: "TOOL_CALL", ToolName: "push", Arguments: json.RawMessage(`{"branch":"fab/demo/1-change"}`)},
+			}, TokenUsage: &TokenUsage{InputTokens: 2100, OutputTokens: 80, TotalTokens: 2180}},
+			AgentMessage{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", Text: "Pushed refs/heads/fab/demo/1-change."}}},
+			text("ASSISTANT", "Done: one commit pushed to fab/demo/1-change; checks pass.", usage))
+		conv.LastReply = "Done: one commit pushed to fab/demo/1-change; checks pass."
+		conv.TokenUsage = &TokenUsage{InputTokens: 6310, OutputTokens: 692, CachedTokenReads: 18000, TotalTokens: 25002}
+	}
+	for _, s := range sent {
+		conv.Messages = append(conv.Messages, text("USER", s, nil))
+	}
+	return conv, nil
 }

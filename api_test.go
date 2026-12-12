@@ -16,6 +16,12 @@ import (
 
 func apiServer(t *testing.T) (*httptest.Server, *Runner) {
 	t.Helper()
+	srv, r, _ := apiServerWith(t)
+	return srv, r
+}
+
+func apiServerWith(t *testing.T) (*httptest.Server, *Runner, *fakeGQL) {
+	t.Helper()
 	e := newFakeGQL(t, DemoFactory{})
 	r, ctx := newTestRunner(t, e)
 	if err := r.Start(ctx); err != nil {
@@ -23,7 +29,7 @@ func apiServer(t *testing.T) (*httptest.Server, *Runner) {
 	}
 	srv := httptest.NewServer(Handler(r.Store, r))
 	t.Cleanup(srv.Close)
-	return srv, r
+	return srv, r, e
 }
 
 func call(t *testing.T, srv *httptest.Server, method, path string, body any, wantStatus int, dest any) {
@@ -63,7 +69,7 @@ type wsDetail struct {
 }
 
 func TestAPIWorkstreamLifecycle(t *testing.T) {
-	srv, _ := apiServer(t)
+	srv, _, e := apiServerWith(t)
 
 	call(t, srv, "POST", "/v1/workstreams", map[string]string{"brief": "no title"}, 400, nil)
 	var created struct{ Workstream Workstream }
@@ -143,11 +149,28 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		Agent         AgentRow
 		Live          map[string]string
 		Messages      []AgentMessage
+		LastReply     string
+		TokenUsage    *TokenUsage
 		MessagesError string
 	}
 	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
-	if agent.Live["state"] != "IDLE" || agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
-		t.Errorf("agent %+v", agent)
+	if agent.Live["state"] != "IDLE" || len(agent.Messages) != 2 || agent.MessagesError != "" {
+		t.Fatalf("agent %+v", agent)
+	}
+	m := agent.Messages[1]
+	if m.Role != "ASSISTANT" || m.Text != "pushed" || m.Blocks[0].ToolName != "push" || m.TokenUsage.TotalTokens != 15 ||
+		agent.LastReply != "pushed" || agent.TokenUsage.TotalTokens != 15 {
+		t.Errorf("conversation %+v", agent)
+	}
+
+	// On an engine without Agent.messages, the API says "not yet".
+	e.mu.Lock()
+	e.noMessages = true
+	e.mu.Unlock()
+	agent.Messages, agent.MessagesError = nil, ""
+	call(t, srv, "GET", "/v1/agents/"+h, nil, 200, &agent)
+	if agent.Messages != nil || !strings.HasPrefix(agent.MessagesError, "not yet") {
+		t.Errorf("without Agent.messages: %+v", agent)
 	}
 }
 
