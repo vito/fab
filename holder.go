@@ -247,6 +247,12 @@ func (t *tailBuffer) String() string {
 // span and log the engine streams it for its session into fab's CLI, which
 // shows them, publishes them, and records them in fab's own session: a
 // second copy of every agent's telemetry under the same trace ID.
+//
+// Every OTEL_* variable goes, not only the exporter endpoints: fab only
+// ever runs in a session it was handed (with-session, or a nested exec),
+// whose OTEL_* lead back into that parent, so holders never inherit OTel
+// configuration. The engine records each workstream session's telemetry
+// in its own trace either way.
 func SessionEnv(env []string) []string {
 	out := env[:0:0]
 	for _, kv := range env {
