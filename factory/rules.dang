@@ -981,8 +981,42 @@ let planProblems(wsid: String!, branches: [String!]!, titles: [String!]!, bodies
   if (branches.uniq.length != branches.length) {
     out += ["the branches repeat"]
   }
+  bodies.each { b, i =>
+    let imgs = imagesIn(b)
+    if (imgs.length > maxImages) {
+      out += [`pull request ${toString(i + 1)} references ${toString(imgs.length)} images: at most ${toString(maxImages)}`]
+    }
+    out += imgs.map { p => imageProblem(p) }.filter { x => x != "" }
+  }
   out
 }
+
+# The images a body references by a workspace path, as Markdown images
+# (`![alt](tmp/after.png)`), in order, each once: what fab carries and gh
+# attaches. URLs and absolute paths are left alone.
+let imagesIn(body: String!): [String!]! {
+  body.matchAll(`!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`).map { m => m.captures[0] ?? "" }.filter { p =>
+    p != "" and !p.containsMatch(`^[a-zA-Z][a-zA-Z0-9+.-]*:`) and !p.hasPrefix("/") and !p.hasPrefix("#")
+  }.uniq
+}
+
+# What is wrong with an image path, if anything ("" when nothing): a plain
+# relative path (letters, digits, . _ - /) to a .png, .jpg, .gif or .webp.
+# fab's runner checks the same, and the bytes.
+let imageProblem(path: String!): String! {
+  if (path.length > 200 or !path.containsMatch(`^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`) or path.contains("..")) {
+    return `image ${path}: give a relative path of letters, digits and . _ - /`
+  }
+  if (!path.toLower.containsMatch(`\.(png|jpe?g|gif|webp)$`)) {
+    return `image ${path}: only .png, .jpg, .gif and .webp images can be attached`
+  }
+  ""
+}
+
+# Images a pull request may carry, and one may weigh (fab's runner caps
+# the same).
+let maxImages: Int! = 20
+let maxImageBytes: Int! = 5242880
 
 # The builder's answers so far, the latest per round and finding.
 let mergeAnswers(old: [Answer!]!, fresh: [Answer!]!): [Answer!]! {
@@ -1085,6 +1119,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
     "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
     "- Do not open pull requests: fab opens them as drafts once its review gate passes, and links a stack.",
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
+    "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]

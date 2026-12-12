@@ -521,15 +521,20 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
 
 # The tools fab gives its agents check what they are handed, so a bad plan
 # or answer is the agent's tool error, not a failed step later.
-let checkFactoryTools(f: Dagger.Factory!): String! {
+let checkFactoryTools(source: Workspace!, f: Dagger.Factory!): String! {
   let d = f.deliveryTools(workstream: "typo")
-  let ok = d.planPullRequests(branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["x", "y"])
-  assert(message: ok) { ok.contains("a stack of 2 pull requests") }
+  let ok = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["x, with a [link](https://example.com) and ![a remote image](https://example.com/a.png)", "y"])
+  assert(message: ok) { ok.contains("a stack of 2 pull requests") and !ok.contains("image") }
   let refused = [
-    d.planPullRequests(branches: ["fab/typo/2-core"], titles: ["a"], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
-    d.planPullRequests(branches: ["fab/typo/1-a", "fab/typo/2-b"], titles: ["a"], bodies: ["x", "y"]) rescue { e: Error! => "refused: " + e.message },
-    d.planPullRequests(branches: ["fab/typo/1-a"], titles: [" "], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
-    d.planPullRequests(branches: ["fab/other/1-a"], titles: ["a"], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
+    d.planPullRequests(ws: source, branches: ["fab/typo/2-core"], titles: ["a"], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
+    d.planPullRequests(ws: source, branches: ["fab/typo/1-a", "fab/typo/2-b"], titles: ["a"], bodies: ["x", "y"]) rescue { e: Error! => "refused: " + e.message },
+    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: [" "], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
+    d.planPullRequests(ws: source, branches: ["fab/other/1-a"], titles: ["a"], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
+    # Images: a path out of the workspace, not an image, and (with no fab
+    # to carry it) a fine one.
+    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](../secret.png)"]) rescue { e: Error! => "refused: " + e.message },
+    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](README.md)"]) rescue { e: Error! => "refused: " + e.message },
+    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](tmp/shot.png)"]) rescue { e: Error! => "refused: " + e.message },
     d.answerFinding(round: 1, finding: 1, status: FactoryFindingStatus.FIXED) rescue { e: Error! => "refused: " + e.message },
     d.answerFinding(round: 1, finding: 2, status: FactoryFindingStatus.DECLINED) rescue { e: Error! => "refused: " + e.message },
   ]
@@ -550,9 +555,38 @@ let checkFactoryTools(f: Dagger.Factory!): String! {
   # As tools, by the names fab reads back from an agent's messages.
   let dt = d.agent(base: llm).tools
   assert { dt.contains("## planPullRequests") and dt.contains("## answerFinding") and !dt.contains("## workstream") and !dt.contains("## agent") }
+  # The workspace is filled from the agent's own, not asked of the model.
+  assert(message: dt) { dt.contains("\"branches\"") and !dt.contains("\"ws\"") }
   let rt = r.agent(base: llm).tools
   assert { rt.contains("## submitReport") and !rt.contains("## workstream") }
   "tools: planPullRequests, answerFinding and submitReport, exposed by those names, refuse bad input"
+}
+
+# Images a plan references go to fab: planPullRequests reads each from the
+# agent's workspace and uploads it to a real fab (`fab serve --demo`), which
+# keeps it by path and refuses what is not the image it claims to be.
+let checkFactoryImages(source: Workspace!, f: Dagger.Factory!): String! {
+  let svc = notesFab(source)
+  let curl = container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", svc)
+    .withEnvVariable("NONCE", Random.string)
+  let made = curl.withExec(["sh", "-c", "for i in $(seq 60); do curl -sf -H 'Host: localhost' http://fab:7070/v1/workstreams >/dev/null && break; sleep 1; done; curl -sS --fail-with-body -H 'Host: localhost' -H 'Content-Type: application/json' -d '{\"title\":\"Shots\",\"repo\":\"vito/fab\",\"brief\":\"x\"}' http://fab:7070/v1/workstreams"]).stdout
+  assert(message: made) { made.contains("\"id\":\"shots\"") }
+  let shots = container.from("alpine:3.22")
+    .withExec(["sh", "-c", "mkdir -p /out/tmp && printf '\\211PNG\\r\\n\\032\\n' > /out/tmp/shot.png && head -c 200 /dev/zero >> /out/tmp/shot.png && echo 'not an image' > /out/tmp/fake.png"])
+    .directory("/out")
+  let ws = directory.withDirectory(".", shots).asWorkspace
+  let d = f.deliveryTools(workstream: "shots", fab: svc)
+  let got = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui: the new panel"], bodies: ["The panel, after:\n\n![after](tmp/shot.png)"])
+  assert(message: got) { got.contains("with 1 image (tmp/shot.png)") }
+  let back = curl.withExec(["sh", "-c", "curl -sS --fail-with-body -H 'Host: localhost' 'http://fab:7070/v1/workstreams/shots/attachments?path=tmp/shot.png' | wc -c"]).stdout.trimSpace
+  assert(message: back) { back == "208" }
+  let fake = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui"], bodies: ["![x](tmp/fake.png)"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: fake) { fake.hasPrefix("refused: ") and fake.contains("text/plain") }
+  let missing = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui"], bodies: ["![x](tmp/none.png)"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: missing) { missing.contains("no such file") }
+  "images: carried to fab by path and read back; a fake image and a missing one refused"
 }
 
 # What fab reads back from an agent's record, on a real (unprompted) agent:

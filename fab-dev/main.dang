@@ -123,7 +123,16 @@ type FabDev {
   answers and reports.
   """
   factoryTools(source: Workspace!): Void @check {
-    print(checkFactoryTools(factory(ws: source)))
+    print(checkFactoryTools(source, factory(ws: source)))
+    null
+  }
+
+  """
+  Images a pull request plan references: carried to a real fab (`fab serve
+  --demo`) by planPullRequests, read back; fakes and missing files refused.
+  """
+  factoryImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryImages(source, factory(ws: source)))
     null
   }
 
