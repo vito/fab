@@ -329,6 +329,18 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let againDeliver = nextState(stepOf(f, again2, ev("tick"), gateSaid("h3", passReport)))
   assert { phaseOf(againDeliver) == "deliver" and plan(f, againDeliver).action == "open" }
 
+  # Merged at a head the builder never pushed (the owner updated the branch
+  # or committed a suggestion first): still done.
+  let owner = JSON.encode({{pulls: [{{repo: "vito/fab", branch: branch1, base: "main", layer: 1, number: 7, url: "u7", state: "MERGED", draft: false, head: "hOWNER"}}]}})
+  assert { parsed(stepOf(f, opened, ev("tick"), owner)).transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] }
+  # Merged in the tick that spawned the reporter: done, still waiting on it.
+  let mr = parsed(stepOf(f, inDeliver, ev("tick"), prWithReporter(7, "MERGED")))
+  assert { mr.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] and mr.state.report!.status == "writing" and mr.waits.map { w => w.agent } == [reporterH] }
+  # A reporter that could not be spawned: noted, and not tried again this
+  # round.
+  let nr = parsed(stepOf(f, inDeliver, ev("tick"), JSON.encode({{pulls: [{{repo: "vito/fab", branch: branch1, base: "main", layer: 1, number: 7, url: "u7", state: "OPEN", draft: true, head: "h1"}}], reporterError: "no model"}})))
+  assert { nr.state.report!.status == "failed" and nr.state.report!.round == 1 and nr.notes.any { n => n.contains("no model") } and nr.waits.isEmpty }
+
   # Merged: done, and the state says so (the board's chip turns purple).
   let merged = stepOf(f, opened, ev("tick"), prIn(7, "MERGED"))
   let rm = parsed(merged)
@@ -432,6 +444,47 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let cl = parsed(stepOf(f, nextState(o2), ev("tick"), stackPulls("OPEN", "CLOSED", "")))
   assert { cl.questions.length == 1 and cl.questions[0]!.kind == "pr-closed" and cl.questions[0]!.text.contains("#12") and !cl.questions[0]!.text.contains("#11") }
 
+  # The "Depends on" rewrite reads an upper layer twice: one note each.
+  let dup = JSON.encode({{
+    pulls: [
+      {{repo: "vito/fab", branch: "fab/typo/1-core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", head: "s1"}},
+      {{repo: "vito/fab", branch: "fab/typo/2-docs", base: "fab/typo/1-core", layer: 2, number: 12, url: "u12", state: "OPEN", head: "s2"}},
+      {{repo: "vito/fab", branch: "fab/typo/2-docs", base: "fab/typo/1-core", layer: 2, number: 12, url: "u12", state: "OPEN", head: "s2"}},
+    ],
+    stackLink: "unsupported",
+  }})
+  let rd = parsed(stepOf(f, inDeliver, ev("tick"), dup))
+  assert(message: rd.notes.join("; ")) { rd.notes.any { n => n.contains("draft pull requests #11, #12 are open") } and rd.state.prs.length == 2 }
+
+  # Half merged, then a steer's round changes layer 2: it is rewritten onto
+  # the base, as GitHub moved it when the layer below merged.
+  let halfState = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "OPEN", "")))
+  let resteered = nextState(stepOf(f, halfState, steerEv("Tweak the docs."), none))
+  let rebuilt = nextState(stepOf(f, resteered, settledEv(builderH), stackPlan("s1", "s3")))
+  let regated = nextState(stepOf(f, rebuilt, ev("tick"), gateSaid("s3", passReport)))
+  let rp = deliverPlanOf(f, regated, "")
+  assert(message: toString(rp.map { a => [a.branch, a.action, a.base] })) { rp.map { a => [a.action, a.base] } == [["merged", "main"], ["edit", "main"]] }
+
+  # A steer turns the single pull request into a stack: the new layers
+  # open, then the old one is closed, and done needs only the new ones.
+  let single = nextState(stepOf(f, nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport))), ev("tick"), prIn(7, "OPEN")))
+  let restacked = nextState(stepOf(f, nextState(stepOf(f, single, steerEv("Make it a stack."), none)), settledEv(builderH), stackPlan("s1", "s2")))
+  let toStack = nextState(stepOf(f, restacked, ev("tick"), gateSaid("s2", passReport)))
+  let ta = deliverPlanOf(f, toStack, "")
+  assert(message: toString(ta.map { a => [a.branch, a.action] })) { ta.map { a => [a.branch, a.action, toString(a.number ?? 0)] } == [["fab/typo/1-core", "open", "0"], ["fab/typo/2-docs", "open", "0"], [branch1, "close", "7"]] }
+  let closedOld = JSON.encode({{
+    pulls: [
+      {{repo: "vito/fab", branch: "fab/typo/1-core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", head: "s1"}},
+      {{repo: "vito/fab", branch: "fab/typo/2-docs", base: "fab/typo/1-core", layer: 2, number: 12, url: "u12", state: "OPEN", head: "s2"}},
+      {{repo: "vito/fab", branch: branch1, base: "main", layer: 1, number: 7, url: "u7", state: "CLOSED", head: "h1"}},
+    ],
+    stackLink: "linked",
+  }})
+  let rc = parsed(stepOf(f, toStack, ev("tick"), closedOld))
+  assert(message: rc.notes.join("; ")) { rc.questions.isEmpty and rc.notes.any { n => n.contains("closed #7") } }
+  let doneStack = parsed(stepOf(f, nextState(stepOf(f, toStack, ev("tick"), closedOld)), ev("tick"), stackPulls("MERGED", "MERGED", "")))
+  assert { doneStack.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] }
+
   # A kick-back on a stack asks to fix in the owning layer.
   let blocked = parsed(stepOf(f, nextState(o1), ev("tick"), gateSaid("s2", blockReport)))
   assert { blocked.sends[0]!.message.contains("layer that owns the code") and blocked.sends[0]!.message.contains("answerFinding(round: 1") }
@@ -460,6 +513,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
       {{handle: "f1", name: "r1/finder-general", role: "gate", traceId: "t1", spanId: "f1", url: "https://dagger.cloud/vito/traces/t1?span=f1"}},
       {{handle: "e1", name: "r1/editor", role: "gate", traceId: "t1", spanId: "e1", url: "https://dagger.cloud/vito/traces/t1?span=e1"}},
       {{handle: reporterH, name: "reporter-typo", role: "report", traceId: "t1", spanId: "r1", url: "https://dagger.cloud/vito/traces/t1?span=r1"}},
+      {{handle: "x1", name: "other", role: "other", traceId: "t1", spanId: "x1", url: "https://fab.example/ws/typo"}},
     ],
   }})
   let body = deliverPlanOf(f, delivering, prov)[0]!.body

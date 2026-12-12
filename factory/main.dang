@@ -599,10 +599,13 @@ type Factory {
             opened = true
           }
           pulls += [pr]
-          # Merged at a head the layer has moved past (a steer's round
-          # finished after the merge): the new commits need a new one.
-          let l = layersOf(s).find { x => x.branch == a.branch }
-          if (l != null and pr.state == "MERGED" and l.head != "" and pr.head != "" and pr.head != l.head) {
+          # Merged, while a later round delivers (a steer's round finished
+          # after the merge), at a head the branch has since moved past:
+          # the new commits need a new one. The branch as it is now, not
+          # as the builder left it: the owner may have updated it before
+          # merging.
+          let later = s.synced < s.round.gate
+          if (later and pr.state == "MERGED" and pr.head != "" and lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) != pr.head) {
             let rest = a
             rest.action = "open"
             pulls += [pullAction(s, rest)]
@@ -646,7 +649,7 @@ type Factory {
     if (needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
       let h = spawnReporter(after, pulls) rescue { err: Error => "FAILED: " + plain(err.message) }
       if (h.hasPrefix("FAILED: ")) {
-        o.notes = o.notes + ["could not spawn a reporter for the final report: " + h.trimPrefix("FAILED: ")]
+        o.reporterError = h.trimPrefix("FAILED: ")
       } else {
         o.reporter = h
       }
@@ -665,9 +668,15 @@ type Factory {
       raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
     }
     let slug = repoSlug(s.workstream.repo)
-    # The images the body references: fetched from fab, where the builder's
-    # planPullRequests carried them, for gh to attach in their place.
-    let images = imagesIn(a.body)
+    # The images the builder's own body references: fetched from fab, where
+    # its planPullRequests carried them, for gh to attach in their place.
+    # Only when gh writes the body, and only from a plan the builder gave
+    # (planProblems checked those paths): a fallback body (the builder's
+    # report) or the footer may quote Markdown images fab never carried.
+    let p = s.plan ?? Plan()
+    let mine = layersOf(s).find { l => l.branch == a.branch }
+    let writes = a.action == "open" or a.action == "edit" or a.action == "body"
+    let images = if (writes and p.byBuilder and mine != null) { imagesIn(mine.body).filter { x => imageProblem(x) == "" } } else { [] :: [String!]! }
     let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
       let f = fabSvc
       if (f == null) {
@@ -1239,6 +1248,11 @@ let pullScript: String! = """
     ;;
   reopen)
     gh pr reopen "$num" --repo "$REPO" >&2
+    ;;
+  close)
+    if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
+      gh pr close "$num" --repo "$REPO" --comment "$(cat /tmp/body.md)" >&2
+    fi
     ;;
   esac
   gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid,baseRefName --jq '[.number, .url, .state, .isDraft, .headRefOid, .baseRefName] | @tsv'

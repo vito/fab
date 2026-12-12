@@ -487,6 +487,10 @@ type Observed {
   """
   reporter: String = null
   """
+  Why a reporter could not be spawned: the round goes without a report.
+  """
+  reporterError: String = null
+  """
   A settled reporter: its state, and the report it submitted ("" when it
   submitted none).
   """

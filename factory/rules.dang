@@ -536,7 +536,16 @@ let delivering(d: Step!, o: Observed!): Step! {
   # waiting.
   let r = d
   r.state.pollErrors = 0
-  let opened = pulled.filter { p => tracked(d.state, p) == null }
+  # One entry per pull request: a stack's "Depends on" rewrite reads an
+  # upper layer twice.
+  let opened: [Pull!]! = []
+  pulled.each { p =>
+    if (tracked(d.state, p) == null and !opened.any { q => q.number == p.number }) {
+      opened += [p]
+    }
+  }
+  let layerBranches = layersOf(d.state).map { l => l.branch }
+  let superseded = pulled.filter { p => p.state == "CLOSED" and !layerBranches.contains(p.branch) }
   let rewritten = d.state.synced < d.state.round.gate and !pulled.filter { p => tracked(d.state, p) != null and p.state == "OPEN" }.isEmpty
   pulled.each { p =>
     r = withPull(r, p)
@@ -559,6 +568,9 @@ let delivering(d: Step!, o: Observed!): Step! {
   if (rewritten) {
     r = r.note(`rewrote the open pull requests' titles and bodies for gate round ${toString(r.state.round.gate)}`)
   }
+  if (!superseded.isEmpty) {
+    r = r.note("closed " + superseded.map { p => pullLabel(p) + " (" + p.branch + ")" }.join(", ") + ": the builder's plan no longer has that branch")
+  }
   let closed = currentPulls(r.state).filter { p => p.state == "CLOSED" }
   if (!closed.isEmpty) {
     let which = closed.map { p => pullLabel(p) }.join(", ")
@@ -572,13 +584,21 @@ let delivering(d: Step!, o: Observed!): Step! {
   }
   if (allMerged(r.state)) {
     let labels = currentPulls(r.state).map { p => pullLabel(p) }.join(", ")
-    return keepReporter(r.move("done", (if (layersOf(r.state).length == 1) { "pull request " } else { "pull requests " }) + labels + " merged"))
+    return keepReporter(withReporter(r.move("done", (if (layersOf(r.state).length == 1) { "pull request " } else { "pull requests " }) + labels + " merged"), o))
   }
   keepReporter(withReporter(r, o))
 }
 
-# A reporter spawned by this step: recorded, and waited on.
+# A reporter spawned by this step: recorded, and waited on. One that could
+# not be spawned is recorded as failed for this round, so ticks do not try
+# again.
 let withReporter(d: Step!, o: Observed!): Step! {
+  let failed = o.reporterError
+  if (failed != null) {
+    let r = d
+    r.state.report = ReportRun(round: r.state.round.gate, status: "failed")
+    return r.note("could not spawn a reporter for the final report: " + failed)
+  }
   let h = o.reporter
   if (h == null) {
     return d
@@ -662,11 +682,14 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
     return "open"
   }
   if (p.state == "MERGED") {
-    if (p.head == "") {
-      # Merged at an unknown head: new work if a later round passed since.
-      return if (s.synced < s.round.gate) { "open" } else { "merged" }
+    # Merged is delivered, whatever head the owner merged (GitHub's "Update
+    # branch", a suggestion committed in review). Only a later round (a
+    # steer after the merge) can bring new work: then the layer needs a new
+    # pull request unless the builder left it at the merged head.
+    if (s.synced >= s.round.gate) {
+      return "merged"
     }
-    return if (l.head != "" and l.head != p.head) { "open" } else { "merged" }
+    return if (p.head != "" and l.head == p.head) { "merged" } else { "open" }
   }
   if (p.state == "CLOSED") {
     return if (reopen) { "reopen" } else { "open" }
@@ -679,6 +702,13 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
 let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]! {
   let ls = layersOf(s)
   let foot = footer(s, p)
+  # Open pull requests on branches the plan no longer has (a steer turned
+  # one pull request into a stack, say) are closed, after the new ones
+  # open: fab opened them, and nothing would follow them any more.
+  let branches = ls.map { l => l.branch }
+  let stale = s.prs.filter { x => x.number != null and (x.state == "OPEN" or x.state == "") and !branches.contains(x.branch) }.map { x =>
+    LayerAction(layer: 0, branch: x.branch, base: x.base, action: "close", number: x.number, title: x.title, body: "Superseded: fab's plan for this work now delivers it on " + branches.join(", ") + ".")
+  }
   ls.map { l =>
     let a = layerAction(s, l, reopen)
     let pr = latestPull(s, l.branch)
@@ -692,15 +722,15 @@ let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]!
       title: layerTitle(s, l),
       body: layerBody(s, l, foot),
     )
-  }
+  } + stale
 }
 
-# The branch a layer's pull request merges into.
+# The branch a layer's pull request merges into: the nearest layer below
+# whose pull request has not merged (GitHub moves a pull request onto the
+# base when the branch below merges and goes), else the workstream's base.
 let layerBase(s: State!, layer: Int!): String! {
-  if (layer <= 1) {
-    return s.workstream.base
-  }
-  let below = layersOf(s)[layer - 2]
+  let ls = layersOf(s)
+  let below = ls.filter { l => l.layer < layer and layerAction(s, l, false) != "merged" }.takeLast[0]
   if (below != null) { below.branch } else { s.workstream.base }
 }
 
@@ -1339,13 +1369,17 @@ let link(label: String!, url: String!): String! {
 # (named "r<N>/..."; else the session's trace), and the rest. Only links
 # into Dagger Cloud: never fab, which is private.
 let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
-  let linked = p.agents.filter { a => a.url != "" }
+  # Only links under Dagger Cloud's base: the runner's other URLs (fab's
+  # own pages) must never reach a pull request.
+  let c = p.cloud
+  let cloudBase = if (c != null and c.url.hasPrefix("https://")) { c.url } else { "https://dagger.cloud/" }
+  let linked = p.agents.filter { a => a.url.hasPrefix(cloudBase) }
   let builders = linked.filter { a => a.role == "builder" or s.agents.any { x => x.role == "builder" and x.handle == a.handle } }
   let parts: [String!]! = []
   if (!builders.isEmpty) {
     parts += [(if (builders.length == 1) { "builder " } else { "builders " }) + builders.map { a => link(agentLabel(a), a.url) }.join(", ")]
   }
-  let traces = p.traces.filter { t => t.url != "" }
+  let traces = p.traces.filter { t => t.url.hasPrefix(cloudBase) }
   let sessionTrace = traces.takeLast[0]
   let usedSession = false
   let gateNames: [String!]! = []
