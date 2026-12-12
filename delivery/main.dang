@@ -328,7 +328,7 @@ let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String!
     .withServiceBinding("fab", fab)
     .withFile("/image", file)
     .withEnvVariable("IMG_PATH", path)
-    .withEnvVariable("URL", `http://fab:${fabPort(fab)}/v1/workstreams/${ws}/attachments`)
+    .withEnvVariable("URL", `http://fab:${fabPort(fab)}/v1/workstreams/${ws.replace("/", "%2F")}/attachments`)
     .withEnvVariable("NONCE", Random.string)
     .withExec(["sh", "-c", uploadScript], expect: ReturnType.ANY)
   if (out.exitCode != 0) {

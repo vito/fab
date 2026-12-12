@@ -692,7 +692,7 @@ type Factory {
       ghTools
         .withServiceBinding("fab", f)
         .withEnvVariable("ATTACH", images.join("\n"))
-        .withEnvVariable("ATTACH_URL", `http://fab:${fabPort(f)}/v1/workstreams/${s.workstream.wsid}/attachments`)
+        .withEnvVariable("ATTACH_URL", `http://fab:${fabPort(f)}/v1/workstreams/${s.workstream.wsid.replace("/", "%2F")}/attachments`)
     }
     let fake = fakeGh
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }

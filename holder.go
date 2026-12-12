@@ -320,8 +320,10 @@ func (i HolderInfo) Client() *Client {
 	return &Client{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", i.Port), Token: i.SessionToken}
 }
 
+// holderInfoPath is a holder's json: <name>.json, a workstream path's
+// slashes as "~" (wsFile).
 func holderInfoPath(stateDir, name string) string {
-	return filepath.Join(stateDir, name+".json")
+	return filepath.Join(stateDir, wsFile(name)+".json")
 }
 
 // ReadHolderInfo reads a holder's json.
@@ -339,7 +341,7 @@ func ReadHolderInfo(stateDir, name string) (HolderInfo, error) {
 
 // writeHolderInfo writes info atomically, mode 600.
 func writeHolderInfo(stateDir string, info HolderInfo) error {
-	f, err := os.CreateTemp(stateDir, "."+info.Name+".json.*") // mode 600
+	f, err := os.CreateTemp(stateDir, "."+wsFile(info.Name)+".json.*") // mode 600
 	if err != nil {
 		return err
 	}
@@ -666,7 +668,7 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 	}
 	path := holderInfoPath(h.StateDir, name)
 	os.Remove(path) // stale: adopt found no live holder behind it
-	logPath := filepath.Join(h.StateDir, name+".log")
+	logPath := filepath.Join(h.StateDir, wsFile(name)+".log")
 	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
@@ -789,6 +791,7 @@ func (h *Holder) Reattach(ctx context.Context) ([]string, error) {
 		if !ok || e.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
+		name = wsFromFile(name)
 		unlock := h.lock(name)
 		if h.get(name) == nil {
 			if p := h.adopt(ctx, name); p != nil {

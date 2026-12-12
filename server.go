@@ -54,10 +54,11 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
 	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
-	mux.HandleFunc("GET /r/{ws}/{file}", s.needRunner(s.report))
+	mux.HandleFunc("GET /r/{rest...}", s.needRunner(s.report))
 
-	// Notes ids are path-shaped ("agent-dir/parked"): escape their slashes
-	// (%2F) in these paths.
+	// Note and workstream ids are paths ("fab/notes/dogfood"): in the API,
+	// one is always a single segment, its slashes escaped (%2F), so a route
+	// like /v1/workstreams/{ws}/steer stays unambiguous.
 	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
 	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
 	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
@@ -79,7 +80,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 		}
 	}
 	mux.HandleFunc("GET /{$}", page("home.html"))
-	mux.HandleFunc("GET /ws/{ws}", page("ws.html"))
+	// A workstream's page is at its path: /ws/fab/notes/dogfood.
+	mux.HandleFunc("GET /ws/{ws...}", page("ws.html"))
 	mux.HandleFunc("GET /sessions", page("sessions.html"))
 	mux.HandleFunc("GET /memory", page("memory.html"))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
@@ -224,6 +226,11 @@ type WorkstreamSummary struct {
 	Agents        []AgentRow        `json:"agents"`
 	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
 	Round         json.RawMessage   `json:"round"` // state.round, verbatim
+	// Blocked: its TASK note is held up (derived: an open blocking
+	// question in its scope, or an unresolved blockedBy); BlockedOn says
+	// by what.
+	Blocked   bool     `json:"blocked"`
+	BlockedOn []string `json:"blockedOn"`
 }
 
 func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +260,11 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	out := make([]WorkstreamSummary, len(wss))
 	for i, ws := range wss {
 		var st struct {
@@ -266,7 +278,8 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Round == nil {
 			st.Round = json.RawMessage("{}")
 		}
-		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round}
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round,
+			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID)}
 		for _, a := range agents {
 			if a.WS == ws.ID {
 				out[i].Agents = append(out[i].Agents, a)
@@ -286,8 +299,16 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"workstreams": out})
 }
 
+// createWorkstream starts a workstream: {title, brief, repo, base, path,
+// blockedBy}. path is where its TASK note goes and its id (e.g.
+// "fab/notes/dogfood"); without one, a slug of the title. blockedBy are
+// notes in other scopes it waits on. 400: a bad path, or one a QUESTION or
+// DECISION has; 409: a workstream already there.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Title, Brief, Repo, Base string }
+	var in struct {
+		Title, Brief, Repo, Base, Path string
+		BlockedBy                      []string
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -299,8 +320,16 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	if in.Base == "" {
 		in.Base = "main"
 	}
-	ws, err := s.r.Create(r.Context(), Workstream{Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base})
-	if err != nil {
+	ws, err := s.r.Create(r.Context(), Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy})
+	var bad ErrInvalidWorkstream
+	switch {
+	case errors.As(err, &bad):
+		httpError(w, http.StatusBadRequest, err)
+		return
+	case errors.Is(err, ErrExists):
+		httpError(w, http.StatusConflict, err)
+		return
+	case err != nil:
 		storeError(w, err)
 		return
 	}
@@ -344,7 +373,27 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	// Its TASK note, with what holds it up (derived), and the workstreams
+	// enclosing it, nearest first.
+	var task *NoteView
+	if n, ok := x.Notes[id]; ok {
+		v := x.View(n)
+		task = &v
+	}
+	parents := []string{}
+	for _, a := range Ancestors(id) {
+		if _, ok := x.WS[a]; ok {
+			parents = append(parents, a)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"task":       task,
+		"parents":    parents,
 		"workstream": ws,
 		"session":    session,
 		"state":      state,
@@ -868,9 +917,17 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// report serves /r/<ws>/<file>: the workstream's path, then the report's
+// name (which has no slash).
 func (s *server) report(w http.ResponseWriter, r *http.Request) {
-	ws, file := r.PathValue("ws"), r.PathValue("file")
-	if !validReportName(file) || !validReportName(ws) {
+	rest := r.PathValue("rest")
+	i := strings.LastIndex(rest, "/")
+	if i < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	ws, file := rest[:i], rest[i+1:]
+	if !validReportName(file) || !validWSName(ws) {
 		http.NotFound(w, r)
 		return
 	}
@@ -878,5 +935,5 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated API: no scripts, no requests, no forms; inline
 	// styles and data: images only.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, ws, file))
+	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(ws), file))
 }

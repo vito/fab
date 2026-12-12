@@ -90,7 +90,7 @@ func TestLeverage(t *testing.T) {
 		t.Errorf("idle: %v (a workstream with a running agent is not idle)", x.Idle)
 	}
 	for id, want := range map[string]int{
-		"fab/intake/triage-box/shape": WeightIdleWorkstream + WeightTask, // triage-box, then fab/ui
+		"fab/intake/triage-box/shape": WeightIdleWorkstream + WeightTask,        // triage-box, then fab/ui
 		"fab/intake/naming":           WeightTask + WeightQuestion + WeightTask, // fab/intake; follow, and what it blocks: fab/notes
 		"fab/notes/follow":            WeightTask,                               // fab/notes (running: not idle)
 		"fab/notes/deep/er/q":         WeightTask,                               // fab/notes, through the namespace

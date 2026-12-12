@@ -587,7 +587,7 @@ func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string
 func (r *Runner) writeReports(ws string, specs []ReportSpec) ([]Report, error) {
 	var out []Report
 	for _, s := range specs {
-		dir := filepath.Join(r.ReportsDir, ws)
+		dir := filepath.Join(r.ReportsDir, wsFile(ws))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}

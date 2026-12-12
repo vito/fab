@@ -3,7 +3,10 @@ package fab
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"slices"
 	"strings"
@@ -86,6 +89,17 @@ func Ancestors(p string) []string {
 // reports and attachments): a path's slashes as "~", which no segment
 // has. Ids from before paths have no slash, so their files keep their names.
 func wsFile(ws string) string { return strings.ReplaceAll(ws, "/", "~") }
+
+// validWSName reports whether ws can name a workstream's files: every
+// segment a plain file name (no "..", nothing hidden).
+func validWSName(ws string) bool {
+	for _, seg := range strings.Split(ws, "/") {
+		if !validReportName(seg) || strings.Contains(seg, "~") {
+			return false
+		}
+	}
+	return true
+}
 
 // wsFromFile is wsFile's inverse.
 func wsFromFile(name string) string { return strings.ReplaceAll(name, "~", "/") }
@@ -348,11 +362,11 @@ type Need struct {
 	// Blocks are what it holds up directly; Waiting counts everything it
 	// holds up, transitively; Idle are the workstreams in that with an
 	// agent idle and waiting on it.
-	Blocks   []string `json:"blocks"`
-	Waiting  int      `json:"waiting"`
-	Idle     []string `json:"idle"`
-	Question *Question `json:"question,omitempty"`
-	Note     *NoteView `json:"note,omitempty"`
+	Blocks   []string      `json:"blocks"`
+	Waiting  int           `json:"waiting"`
+	Idle     []string      `json:"idle"`
+	Question *Question     `json:"question,omitempty"`
+	Note     *NoteView     `json:"note,omitempty"`
 	Prompt   *PromptRecord `json:"prompt,omitempty"`
 }
 
@@ -425,13 +439,13 @@ type ScopeNode struct {
 	Phase   string `json:"phase,omitempty"`
 	Blocked bool   `json:"blocked,omitempty"`
 	// Counts over the subtree, itself included.
-	Questions   int `json:"questions"`   // open questions
-	Blocking    int `json:"blocking"`    // open questions that block something
-	Tasks       int `json:"tasks"`       // open tasks
+	Questions   int `json:"questions"`    // open questions
+	Blocking    int `json:"blocking"`     // open questions that block something
+	Tasks       int `json:"tasks"`        // open tasks
 	BlockedN    int `json:"blockedTasks"` // open tasks held up
-	Done        int `json:"done"`        // tasks done
-	Decisions   int `json:"decisions"`   // decisions, not dropped
-	Workstreams int `json:"workstreams"` // workstreams, any phase
+	Done        int `json:"done"`         // tasks done
+	Decisions   int `json:"decisions"`    // decisions, not dropped
+	Workstreams int `json:"workstreams"`  // workstreams, any phase
 	// Leverage is the most any open question in the subtree unblocks.
 	Leverage int `json:"leverage"`
 }
@@ -500,6 +514,105 @@ func (x *NoteIndex) Scopes() []ScopeNode {
 		return cmp.Compare(strings.ReplaceAll(a.Path, "/", "\x00"), strings.ReplaceAll(b.Path, "/", "\x00"))
 	})
 	return out
+}
+
+// scopesVersion is fab.db's user_version once its workstreams have TASK
+// notes and their ws:-labeled notes live in their scopes.
+const scopesVersion = 1
+
+// migrateScopes brings a fab.db from before scopes in line, once:
+//   - every workstream keeps its id, now a path of one segment (so its
+//     branches, pull requests, sessions and reports stay as they are), and
+//     gets its TASK note: its title and brief, OPEN, or DONE with its pull
+//     requests as evidence if it is done;
+//   - a note labeled ws:<id> of a workstream whose id isn't under it moves
+//     into the workstream's scope, as <id>/<its old id>, with its history
+//     and a was:<old id> label. Notes already under it stay where they are.
+func migrateScopes(ctx context.Context, db *sql.DB) error {
+	var v int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v >= scopesVersion {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	type wsRow struct {
+		w     Workstream
+		state string
+	}
+	var wss []wsRow
+	rows, err := tx.QueryContext(ctx, `SELECT id, title, brief, repo, base, phase, state FROM workstreams ORDER BY created_at, id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var r wsRow
+		if err := rows.Scan(&r.w.ID, &r.w.Title, &r.w.Brief, &r.w.Repo, &r.w.Base, &r.w.Phase, &r.state); err != nil {
+			rows.Close()
+			return err
+		}
+		wss = append(wss, r)
+	}
+	rows.Close()
+	isWS := map[string]bool{}
+	for _, r := range wss {
+		isWS[r.w.ID] = true
+		status, evidence := "OPEN", []string(nil)
+		if r.w.Phase == "done" {
+			status, evidence = "DONE", workstreamEvidence(r.w.ID, State(r.state))
+		}
+		var bad ErrInvalidWorkstream
+		if err := putWorkstreamTask(ctx, tx, r.w, status, evidence); errors.As(err, &bad) {
+			log.Printf("migrate: workstream %s gets no TASK note: %v", r.w.ID, err)
+		} else if err != nil {
+			return fmt.Errorf("workstream %s: %w", r.w.ID, err)
+		}
+	}
+	var moves [][2]string
+	rows, err = tx.QueryContext(ctx, `SELECT `+noteCols+` FROM notes ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if ws := n.WS(); isWS[ws] && !InScope(n.ID, ws) {
+			moves = append(moves, [2]string{n.ID, ws + "/" + n.ID})
+		}
+	}
+	rows.Close()
+	for _, m := range moves {
+		from, to := m[0], m[1]
+		var k int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notes WHERE id = ?`, to).Scan(&k); err != nil {
+			return err
+		}
+		if k > 0 {
+			log.Printf("migrate: note %s stays: %s is taken", from, to)
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE notes SET id = ?2,
+			labels = json_insert(labels, '$[#]', 'was:' || ?1) WHERE id = ?1`, from, to); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE note_revisions SET id = ?2, record = json_set(record, '$.id', ?2) WHERE id = ?1`, from, to); err != nil {
+			return err
+		}
+		log.Printf("migrate: note %s moved into its workstream's scope: %s", from, to)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, scopesVersion))
+	return err
 }
 
 func firstLine(s string) string {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -134,6 +135,9 @@ type Workstream struct {
 	Error     string    `json:"error,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// BlockedBy, given at creation only, are notes in other scopes the
+	// workstream waits on: its TASK note's blockedBy, where they are kept.
+	BlockedBy []string `json:"blockedBy,omitempty"`
 }
 
 // Event is a step input, as recorded.
@@ -264,26 +268,60 @@ func Slug(title string) string {
 	return s
 }
 
+// ErrInvalidWorkstream is a workstream fab can't create: a bad path, or one
+// a QUESTION or DECISION already has.
+type ErrInvalidWorkstream struct{ Reason string }
+
+func (e ErrInvalidWorkstream) Error() string { return "invalid workstream: " + e.Reason }
+
+// ErrExists is a workstream path that is taken.
+var ErrExists = errors.New("already exists")
+
 // CreateWorkstream records a new workstream in phase intake, with its
-// initial factory state, and its "created" event. The ID is a slug of the
-// title, suffixed to be unique.
+// initial factory state, its TASK note and its "created" event. Its ID is
+// the path w.ID if set (ValidWorkstreamPath), or else a slug of the title,
+// suffixed to be unique. A TASK note already at the path (work split off
+// earlier) becomes the workstream's; any other note there refuses it.
 func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream, Event, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return w, Event{}, err
 	}
 	defer tx.Rollback()
-	base := Slug(w.Title)
-	w.ID = base
-	for i := 2; ; i++ {
+	taken := func(id string, notes bool) (bool, error) {
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, w.ID).Scan(&n); err != nil {
+		q := `SELECT count(*) FROM workstreams WHERE id = ?`
+		if notes {
+			q = `SELECT (SELECT count(*) FROM workstreams WHERE id = ?1) + (SELECT count(*) FROM notes WHERE id = ?1)`
+		}
+		err := tx.QueryRowContext(ctx, q, id).Scan(&n)
+		return n > 0, err
+	}
+	if w.ID = strings.Trim(strings.TrimSpace(w.ID), "/"); w.ID != "" {
+		if err := ValidWorkstreamPath(w.ID); err != nil {
+			return w, Event{}, ErrInvalidWorkstream{err.Error()}
+		}
+		if t, err := taken(w.ID, false); err != nil {
 			return w, Event{}, err
+		} else if t {
+			return w, Event{}, fmt.Errorf("workstream %s: %w", w.ID, ErrExists)
 		}
-		if n == 0 {
-			break
+	} else {
+		base := Slug(w.Title)
+		if branchSegmentRE.MatchString(base) {
+			base = "ws-" + base
 		}
-		w.ID = fmt.Sprintf("%s-%d", base, i)
+		w.ID = base
+		for i := 2; ; i++ {
+			t, err := taken(w.ID, true)
+			if err != nil {
+				return w, Event{}, err
+			}
+			if !t {
+				break
+			}
+			w.ID = fmt.Sprintf("%s-%d", base, i)
+		}
 	}
 	w.Phase = "intake"
 	t := now()
@@ -299,11 +337,118 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err := addFeed(ctx, tx, w.ID, "workstream.created", w); err != nil {
 		return w, Event{}, err
 	}
+	if err := putWorkstreamTask(ctx, tx, w, "OPEN", nil); err != nil {
+		return w, Event{}, err
+	}
 	ev, err := appendEvent(ctx, tx, w.ID, map[string]any{"kind": "created"})
 	if err != nil {
 		return w, Event{}, err
 	}
 	return w, ev, tx.Commit()
+}
+
+// workstreamTaskText is a workstream's TASK note's text: its title, the
+// first line, then its brief.
+func workstreamTaskText(w Workstream) string {
+	text := strings.TrimSpace(w.Title)
+	if b := strings.TrimSpace(w.Brief); b != "" {
+		text += "\n\n" + b
+	}
+	return text
+}
+
+// putWorkstreamTask writes w's TASK note, by you, at its path: a new one,
+// or a revision of the TASK already there (adopted). status is OPEN, or
+// DONE with evidence.
+func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status string, evidence []string) error {
+	labels := []string{}
+	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, w.ID))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	case old.Kind != "TASK":
+		return ErrInvalidWorkstream{fmt.Sprintf("%s is a %s note; a workstream is a TASK", w.ID, old.Kind)}
+	default:
+		labels = old.Labels
+	}
+	if repo := repoName(w.Repo); repo != "" && !slices.Contains(labels, "repo:"+repo) {
+		labels = append(labels, "repo:"+repo)
+	}
+	blockedBy := old.BlockedBy
+	if w.BlockedBy != nil {
+		blockedBy = w.BlockedBy
+	}
+	for _, b := range blockedBy {
+		var k int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notes WHERE id = ?`, b).Scan(&k); err != nil {
+			return err
+		}
+		if k == 0 || b == w.ID {
+			return ErrInvalidWorkstream{fmt.Sprintf("blockedBy %s: no such note", b)}
+		}
+	}
+	n := Note{ID: w.ID, Kind: "TASK", Text: workstreamTaskText(w), By: "USER", Status: status,
+		Evidence: evidence, Labels: labels, BlockedBy: blockedBy}
+	if old.ID != "" && old.Text == n.Text && old.Status == n.Status && slices.Equal(old.Labels, n.Labels) &&
+		slices.Equal(old.Evidence, nonNil(n.Evidence)) && slices.Equal(old.BlockedBy, nonNil(n.BlockedBy)) {
+		return nil
+	}
+	_, err = putNote(ctx, tx, n, "note.recorded")
+	return err
+}
+
+// syncWorkstreamTask keeps ws's TASK note's status with its phase: DONE,
+// with the pull requests as evidence, once it is done; OPEN again if it is
+// reopened. Nothing else of it changes; nothing is written if its status
+// is already right.
+func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state State) error {
+	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, ws))
+	if errors.Is(err, sql.ErrNoRows) || err == nil && old.Kind != "TASK" {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	want, evidence := "OPEN", []string{}
+	if phase == "done" {
+		want, evidence = "DONE", workstreamEvidence(ws, state)
+	}
+	if old.Status == want {
+		return nil
+	}
+	old.Status, old.Evidence = want, evidence
+	_, err = putNote(ctx, tx, old, "note.recorded")
+	return err
+}
+
+// workstreamEvidence is what shows a workstream done: its merged pull
+// requests' URLs (state.prs), or any it opened, or else fab's word for it.
+func workstreamEvidence(ws string, state State) []string {
+	var f struct {
+		PRs []struct {
+			URL    string `json:"url"`
+			State  string `json:"state"`
+			Merged bool   `json:"merged"`
+		} `json:"prs"`
+	}
+	json.Unmarshal(state, &f)
+	var merged, any []string
+	for _, p := range f.PRs {
+		if p.URL == "" || slices.Contains(any, p.URL) {
+			continue
+		}
+		any = append(any, p.URL)
+		if p.Merged || strings.EqualFold(p.State, "MERGED") {
+			merged = append(merged, p.URL)
+		}
+	}
+	switch {
+	case len(merged) > 0:
+		return merged
+	case len(any) > 0:
+		return any
+	}
+	return []string{"fab: workstream " + ws + " done"}
 }
 
 // AppendEvent records a step input for ws. body must have a "kind".
@@ -566,6 +711,9 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', updated_at = ? WHERE id = ?`,
 		phase, string(res.State), t, ev.WS); err != nil {
+		return err
+	}
+	if err := syncWorkstreamTask(ctx, tx, ev.WS, phase, res.State); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,

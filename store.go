@@ -70,6 +70,11 @@ func OpenStore(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate %s: %s: %w", path, m, err)
 		}
 	}
+	// Data from before scopes: workstreams become TASK notes (scopes.go).
+	if err := migrateScopes(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s to scopes: %w", path, err)
+	}
 	return &Store{db: db}, nil
 }
 

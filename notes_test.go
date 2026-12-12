@@ -54,8 +54,9 @@ func TestNotesAPI(t *testing.T) {
 	}
 	var labeled struct{ Notes []Note }
 	call(t, srv, "GET", "/v1/notes?label=ws:"+ws, nil, 200, &labeled)
-	if len(labeled.Notes) != 4 {
-		t.Errorf("%d notes labeled ws:%s, want 4", len(labeled.Notes), ws)
+	// ws:<id> is the workstream's scope: its TASK note and the four in it.
+	if len(labeled.Notes) != 5 || labeled.Notes[0].ID != ws || labeled.Notes[0].Kind != "TASK" {
+		t.Errorf("%d notes in ws:%s, want its TASK and 4: %+v", len(labeled.Notes), ws, labeled.Notes)
 	}
 
 	// The brief, in order.

@@ -68,7 +68,8 @@
 import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, questionCardFor, noteCardFor, promptCardFor, keepFocus, promptLine, live, describe, cloudURL, cloudLink, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
-const id = decodeURIComponent(location.pathname.split("/").pop());
+// The workstream's path: /ws/fab/notes/dogfood (or, escaped, /ws/fab%2Fnotes%2Fdogfood).
+const id = decodeURIComponent(location.pathname.replace(/^\/ws\//, "").replace(/\/+$/, ""));
 document.title = id + " · fab";
 $("crumb").textContent = id;
 $("brief-link").href = "/memory?ws=" + encodeURIComponent(id);
