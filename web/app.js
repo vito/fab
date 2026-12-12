@@ -479,12 +479,17 @@ export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
 // Cards you can type into are built once and reused on every reload while
 // they are pending, so what you are typing into them survives the page's
 // live updates. A card's key changes when what it shows does (a note's new
-// revision, a question answered), which builds it anew.
+// revision, a question answered), which builds it anew. Answering a card
+// forgets it too: a question reopened when its answer's step fails comes
+// back under its old key, and must ask again, not say "answered".
 const cards = new Map();
-function cardFor(key, build) {
+function cardFor(key, opts, build) {
   let card = cards.get(key);
   if (!card) {
-    card = build();
+    card = build({ ...opts, onAnswered: () => {
+      cards.delete(key);
+      opts && opts.onAnswered && opts.onAnswered();
+    } });
     cards.set(key, card);
   }
   return card;
@@ -493,19 +498,19 @@ function cardFor(key, build) {
 // promptCardFor is p's card, the same one on every reload while it is
 // pending.
 export function promptCardFor(p, opts) {
-  return cardFor("prompt:" + p.ws + "/" + p.id, () => promptCard(p, opts));
+  return cardFor("prompt:" + p.ws + "/" + p.id, opts, (o) => promptCard(p, o));
 }
 
 // questionCardFor is q's card, the same one on every reload while it is
 // open.
 export function questionCardFor(q, opts) {
-  return cardFor(["question", q.id, q.answer ?? "", q.closedAt || ""].join(":"), () => questionCard(q, opts));
+  return cardFor(["question", q.id, q.answer ?? "", q.closedAt || ""].join(":"), opts, (o) => questionCard(q, o));
 }
 
 // noteCardFor is n's card, the same one on every reload until the note is
 // revised.
 export function noteCardFor(n, opts) {
-  return cardFor("note:" + n.id + "@" + n.rev, () => noteCard(n, opts));
+  return cardFor("note:" + n.id + "@" + n.rev, opts, (o) => noteCard(n, o));
 }
 
 // keepFocus runs render, which may move the field you are typing in (a
