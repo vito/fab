@@ -25,6 +25,9 @@
   <div class="panel"><h5><span>Held workstream sessions · prompt queues</span><span id="queues-count"></span></h5>
     <div id="queues"></div>
   </div>
+  <div class="panel"><h5><span>Prompt rules · <span id="rules-path" class="mono" style="text-transform:none;letter-spacing:0"></span></span><span id="rules-count"></span></h5>
+    <div id="rules"></div>
+  </div>
   <form id="filters">
     <input name="q" type="search" placeholder="title contains…">
     <select name="state">
@@ -131,6 +134,46 @@ async function loadQueues() {
 }
 loadQueues();
 setInterval(loadQueues, 5000);
+
+// fab.toml's rules, which answer prompts before they reach you.
+async function loadRules() {
+  const box = document.getElementById("rules");
+  const div = (cls, text) => Object.assign(document.createElement("div"), { className: cls, textContent: text });
+  let d;
+  try {
+    const resp = await fetch("/v1/prompt-rules");
+    if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
+    d = await resp.json();
+  } catch (err) {
+    box.replaceChildren(div("empty", "Failed to load: " + err.message));
+    return;
+  }
+  document.getElementById("rules-path").textContent = d.path || "no fab.toml";
+  document.getElementById("rules-count").textContent = d.rules.length;
+  const parts = [];
+  if (d.error) parts.push(div("err-banner", d.error + " — no prompt is answered by a rule until it is fixed."));
+  if (!d.rules.length) {
+    parts.push(div("empty", "No rules: every prompt but those you allowed forever is yours to answer."));
+  } else {
+    const table = document.createElement("table");
+    table.className = "t";
+    table.createTHead().insertRow().append(...["Rule", "Type", "Kind", "Subject", "Requester", "Answer"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+    const body = table.createTBody();
+    for (const r of d.rules) {
+      const row = body.insertRow();
+      cell(row, r.name);
+      cell(row, r.type);
+      cell(row, r.kind, "mono");
+      cell(row, r.subject || "any", "mono");
+      cell(row, [r.module && "module " + r.module, r.moduleRef && "ref " + r.moduleRef, r.function && "function " + r.function].filter(Boolean).join(" · ") || "any", "small");
+      cell(row, String(r.answer));
+    }
+    parts.push(table);
+  }
+  box.replaceChildren(...parts);
+}
+loadRules();
+setInterval(loadRules, 10000);
 </script>
 </body>
 </html>

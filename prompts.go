@@ -425,6 +425,9 @@ func (r *Runner) AlwaysAllow(ctx context.Context, ws, id, scope string, save boo
 	log.Printf("%s: wrote rule %q to %s", ws, rule.Name, r.Rules.Path)
 	session := "session"
 	rec, err = r.answerPrompt(context.WithoutCancel(ctx), ws, id, PromptAnswer{Approval: &session}, "you", "and wrote rule "+rule.Name+" to fab.toml")
+	if err != nil {
+		err = fmt.Errorf("wrote rule %s to %s, but answering this prompt: %w", rule.Name, r.Rules.Path, err)
+	}
 	r.applyAutoAnswers(context.WithoutCancel(r.ctxOr(ctx)), PromptQuery{})
 	return rule, block, rec, err
 }

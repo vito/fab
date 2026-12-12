@@ -257,8 +257,59 @@ const decisionLabels = {
   deny: "Deny",
   once: "Allow once",
   session: "Allow for this session",
-  forever: "Always allow",
+  forever: "Allow forever",
 };
+
+const ruleScopes = [
+  { scope: "module", label: "this kind, subject and module", need: () => true },
+  { scope: "function", label: "… and only its function", need: (r) => r.function },
+  { scope: "moduleRef", label: "… and only this exact module ref", need: (r) => r.moduleRef },
+];
+
+// alwaysAllowEl is an approval card's "Always allow this": it shows the
+// rule it would append to fab.toml (scoped as you pick) and, once you
+// save it, answers "session"; prompts like it are answered by the rule
+// from then on.
+function alwaysAllowEl(p, card, status, onAnswered) {
+  const url = `/v1/prompts/${encodeURIComponent(p.ws)}/${encodeURIComponent(p.id)}/rule`;
+  const r = p.requester || {};
+  const box = el("div.rulebox", { hidden: true });
+  let scope = "module";
+  async function preview() {
+    try {
+      const d = await api(url, { body: { scope } });
+      box.replaceChildren(
+        el("div.small", "Append to ", el("span.mono", d.path || "fab.toml"), ", and allow this for the session:"),
+        el("div.scopes", ruleScopes.filter((s) => s.need(r)).map((s) => el("label.small",
+          el("input", { type: "radio", name: "scope-" + p.ws + "-" + p.id, value: s.scope, checked: s.scope === scope,
+            onchange: () => { scope = s.scope; preview(); } }), " ", s.label))),
+        el("pre.toml", d.toml),
+        el("div.opts",
+          el("button.btn.pri", { onclick: save, "data-save-rule": "" }, "Save rule and allow"),
+          el("button.btn", { onclick: () => { box.hidden = true; } }, "Cancel")));
+      box.hidden = false;
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  }
+  async function save() {
+    status.textContent = "saving the rule…";
+    card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      const d = await api(url, { body: { scope, save: true } });
+      status.textContent = "rule “" + d.rule.name + "” saved; allowed for the session";
+      card.classList.add("answered");
+      onAnswered && onAnswered();
+    } catch (e) {
+      status.textContent = e.message;
+      card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    }
+  }
+  return el("div.col-opts",
+    el("div", el("a.small", { href: "#", "data-always-allow": "", title: "write a rule to fab.toml that answers prompts like this one",
+      onclick: (e) => { e.preventDefault(); if (box.hidden) preview(); else box.hidden = true; } }, "Always allow this…")),
+    box);
+}
 
 // requesterEl names who asks: the agent (a link to its transcript, via
 // onAgent or the workstream page), its module and function.
@@ -359,12 +410,16 @@ export function promptCard(p, { showWS = false, onAnswered, onAgent } = {}) {
     }
     case "approval": {
       const a = p.approval || { decisions: [] };
-      controls = el("div.opts", (a.decisions || []).map((d) =>
-        el("button.btn" + (d === "deny" ? "" : a.danger ? ".dangerous" : d === "session" ? ".pri" : ""), {
-          onclick: () => answer({ approval: d }, decisionLabels[d] || d),
-          title: d === "forever" ? "fab remembers this, and allows the same request for this module in every session from now on" : null,
-          "data-decision": d,
-        }, decisionLabels[d] || d, d === "forever" ? el("span.k", " · remembered by fab") : null)));
+      const r = p.requester || {};
+      const ruleable = !a.danger && r.module && (a.decisions || []).includes("session");
+      controls = el("div.col-opts",
+        el("div.opts", (a.decisions || []).map((d) =>
+          el("button.btn" + (d === "deny" ? "" : a.danger ? ".dangerous" : d === "session" ? ".pri" : ""), {
+            onclick: () => answer({ approval: d }, decisionLabels[d] || d),
+            title: d === "forever" ? "fab remembers this grant (in fab.db) and allows the same request by this module in every session from now on" : null,
+            "data-decision": d,
+          }, decisionLabels[d] || d, d === "forever" ? el("span.k", " · remembered by fab") : null))),
+        ruleable ? alwaysAllowEl(p, card, status, onAnswered) : null);
       break;
     }
     default:

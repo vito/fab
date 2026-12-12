@@ -43,6 +43,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/prompts", s.needRunner(s.listPrompts))
 	mux.HandleFunc("POST /v1/prompts/{ws}/{id}", s.needRunner(s.answerPrompt))
 	mux.HandleFunc("GET /v1/prompt-queues", s.needRunner(s.promptQueues))
+	mux.HandleFunc("POST /v1/prompts/{ws}/{id}/rule", s.needRunner(s.alwaysAllow))
+	mux.HandleFunc("GET /v1/prompt-rules", s.needRunner(s.promptRules))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
@@ -451,6 +453,58 @@ func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
 		log.Printf("api: answer prompt %s/%s: %v", r.PathValue("ws"), r.PathValue("id"), err)
 		httpError(w, http.StatusBadGateway, err)
 	}
+}
+
+// alwaysAllow is an approval card's "Always allow this": {"scope":
+// "module" (default) | "function" | "moduleRef"} previews the rule it would
+// append to fab.toml; with "save": true, it appends it and answers the
+// prompt "session".
+func (s *server) alwaysAllow(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Scope string `json:"scope"`
+		Save  bool   `json:"save"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	rule, block, p, err := s.r.AlwaysAllow(r.Context(), r.PathValue("ws"), r.PathValue("id"), in.Scope, in.Save)
+	path := ""
+	if s.r.Rules != nil {
+		path = s.r.Rules.Path
+	}
+	out := map[string]any{"rule": rule, "toml": block, "path": path, "saved": in.Save && err == nil}
+	switch {
+	case err == nil:
+		if in.Save {
+			out["prompt"] = p
+		}
+		writeJSON(w, http.StatusOK, out)
+	case errors.Is(err, ErrNotFound):
+		httpError(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrPromptResolved):
+		httpError(w, http.StatusConflict, err)
+	case errors.Is(err, ErrBadAnswer):
+		httpError(w, http.StatusBadRequest, err)
+	default:
+		log.Printf("api: always allow %s/%s: %v", r.PathValue("ws"), r.PathValue("id"), err)
+		httpError(w, http.StatusInternalServerError, err)
+	}
+}
+
+// promptRules lists fab.toml's rules, or why there are none.
+func (s *server) promptRules(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"path": "", "rules": []PromptRule{}}
+	if s.r.Rules != nil {
+		out["path"] = s.r.Rules.Path
+		rules, err := s.r.Rules.Rules()
+		if rules != nil {
+			out["rules"] = rules
+		}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // promptQueues says how each held session's prompt queue is followed.

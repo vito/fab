@@ -2,8 +2,71 @@ package fab
 
 import (
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// The card-to-rule round trip over the API: preview, save, listed, and
+// the next prompt like it answered by the rule.
+func TestAPIAlwaysAllow(t *testing.T) {
+	e := promptEngine(t)
+	st := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "fab.toml")
+	rules := &PromptRules{Path: path}
+	if err := rules.WriteDefault(); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, ws := startPromptRunner(t, e, st, "api rules", func(r *Runner) { r.Rules = rules })
+	srv := httptest.NewServer(Handler(st, r))
+	t.Cleanup(srv.Close)
+
+	id := e.ask(ws, pushApproval("https://github.com/vito/fab @ refs/tags/v1", ""))
+	force := e.ask(ws, approvalBy("git-force-push", "r @ refs/heads/x", "committer", "", "", true))
+	waitRecorded(t, st, ws, force)
+	rulePath := "/v1/prompts/" + ws + "/" + id + "/rule"
+
+	var preview struct {
+		Rule  PromptRule
+		TOML  string
+		Path  string
+		Saved bool
+	}
+	call(t, srv, "POST", rulePath, map[string]any{}, 200, &preview)
+	if preview.Saved || preview.Path != path || !strings.Contains(preview.TOML, `subject = "https://github.com/vito/fab @ refs/tags/v1"`) {
+		t.Errorf("preview: %+v", preview)
+	}
+	call(t, srv, "POST", "/v1/prompts/"+ws+"/"+force+"/rule", map[string]any{}, 400, nil)
+	call(t, srv, "POST", rulePath, map[string]any{"scope": "function"}, 400, nil) // pushApproval names no function
+
+	var saved struct {
+		Rule   PromptRule
+		Saved  bool
+		Prompt PromptRecord
+	}
+	call(t, srv, "POST", rulePath, map[string]any{"save": true}, 200, &saved)
+	if !saved.Saved || saved.Prompt.Resolution != "answered" || saved.Prompt.Answer != "session" {
+		t.Errorf("saved: %+v", saved)
+	}
+	call(t, srv, "POST", rulePath, map[string]any{"save": true}, 409, nil)
+	data, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(data), DefaultFabTOML) || !strings.Contains(string(data), `name = "`+saved.Rule.Name+`"`) {
+		t.Errorf("fab.toml:\n%s", data)
+	}
+	var listed struct {
+		Rules []PromptRule
+		Error string
+	}
+	call(t, srv, "GET", "/v1/prompt-rules", nil, 200, &listed)
+	if len(listed.Rules) != 2 || listed.Rules[1].Name != saved.Rule.Name || listed.Error != "" {
+		t.Errorf("rules: %+v", listed)
+	}
+	next := e.ask(ws, pushApproval("https://github.com/vito/fab @ refs/tags/v1", ""))
+	if rec := waitResolved(t, st, ws, next, "answered"); rec.Why != "rule "+saved.Rule.Name {
+		t.Errorf("next: %+v", rec)
+	}
+}
 
 func TestAPIPrompts(t *testing.T) {
 	e := promptEngine(t)
