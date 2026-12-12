@@ -64,8 +64,10 @@ type Pull {
 """
 A question for the owner. Answer it with an `answered` event naming its id;
 the answer is one of `options` (its text, case-insensitive, or its letter:
-"A" for the first), or free text, which each kind reads as guidance (see
-`step`).
+"A" for the first), or free text. Free text is guidance for the builder
+where a builder acts on the answer (gate-cap: kick back with it; a failed
+build: retry with it); elsewhere it picks the recommended option and is
+noted.
 """
 type Question {
   """
@@ -101,6 +103,11 @@ type Rounds {
   Gate rounds run.
   """
   gate: Int! = 0
+  """
+  Kick-backs since the builder last started fresh (a steer reopening a
+  delivered workstream resets it). Automatic kick-backs stop at 2.
+  """
+  kickbacks: Int! = 0
 }
 
 """
@@ -138,6 +145,10 @@ Why the workstream is in phase "failed", and the phase a retry returns to.
 type Failure {
   phase: String! = ""
   error: String! = ""
+  """
+  Messages for the builder that never reached it; a retry delivers them.
+  """
+  pending: String! = ""
 }
 
 """
