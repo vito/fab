@@ -269,8 +269,9 @@ func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 		t.Errorf("%d sends, %d notes logged", sends, notes)
 	}
 
-	// Abandon: stays failed, released.
-	if _, err := r.Answer(ctx, w.ID+":Q-2", "B"); err != nil {
+	// Abandon, with a note after the option (as the web sends a clicked
+	// option and what you wrote): stays failed, released.
+	if _, err := r.Answer(ctx, w.ID+":Q-2", "Abandon\n\nnot worth it"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "abandoned and released", func() bool {
