@@ -87,6 +87,19 @@ type FabDev {
       .stdout
   }
 
+  """
+  `fab serve --demo` on port 7070: the web UI and /v1 API over the built-in
+  demo factory and fake agents, no engine needed. E.g. `dagger call fab-dev
+  demo up`.
+  """
+  demo(source: Workspace!, settle: String! = "8s"): Service! {
+    container.from("alpine:3.22")
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withExposedPort(7070)
+      .asService(args: ["fab", "serve", "--demo", "--demo-settle", settle, "--listen", "0.0.0.0:7070"])
+  }
+
   """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""
   sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(sessionProbe(source))
