@@ -139,7 +139,8 @@ delivery fail) drives the UI with a built-in demo factory and fake agents.
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
 as builders get them), and
 `fab-dev/prompts-api` fab's prompt API over the demo. `crossSessionProbe`,
-`holderLoadsFactory`, `restartProbe` and `restartServe` build a dev engine
+`holderLoadsFactory`, `restartProbe`, `restartServe` and `provenanceProbe`
+build a dev engine
 from vito/dagger and check the real thing in a sandbox; `promptQueueProbe`
 (`fab probe --prompts`) does so for the prompt queue, on an engine from
 dagger/dagger's prompt-queue branch.

@@ -191,6 +191,29 @@ type FabDev {
   }
 
   """
+  Provenance on a dev engine: `fab serve` (under `dagger api with-session`,
+  as the README runs it) starts a workstream, records its session and the
+  session's trace in fab.db (from cloud.traceUrl, or else the engine's
+  archives: a sandbox has no Cloud org), passes the factory step its
+  provenance (falling back if the session's factory predates it), and
+  serves it. Prints what fab recorded.
+  """
+  provenanceProbe(
+    source: Workspace!,
+    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClient(source, engineRef)
+      .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withNewFile("/usr/local/bin/provenance-probe", provenanceProbeScript, permissions: 493)
+      .withExec(["sh", "/usr/local/bin/provenance-probe"])
+      .stdout
+  }
+
+  """
   Open a workstream session the way `fab serve` does (`dagger session
   --load-workspace-modules`, in a checkout of this repository, on a dev
   engine) and call `factory { machine }`, `preflight` and a canned `step` in
@@ -349,6 +372,12 @@ type FabDev {
     null
   }
 
+  """Check fab records sessions' traces and passes provenance (see provenanceProbe)."""
+  provenanceProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(provenanceProbe(source))
+    null
+  }
+
   """Check the session holder loads the factory (see holderLoadsFactory)."""
   holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(holderLoadsFactory(source))
@@ -480,6 +509,49 @@ let restartServeScript: String! = """
   echo "✔ session held; workstream and agents as they were"
   echo "--- serve log (restart)"
   grep -E "reattach|held|session|LOST" /tmp/serve.log | tail -20
+"""
+
+# provenanceProbe's script: serve, start a workstream, and check what fab
+# recorded of its session and passed its steps.
+let provenanceProbeScript: String! = """
+  #!/bin/sh
+  set -u
+  WS=provenance-probe
+  J=$FAB_HOME/sessions/$WS.json
+  API=http://127.0.0.1:7070
+  fail() { echo "✘ $*"; echo "--- serve log"; tail -40 /tmp/serve.log; echo "--- holder log"; tail -20 $FAB_HOME/sessions/$WS.log; exit 1; }
+  dagger api with-session fab serve --workspace /fab --listen 127.0.0.1:7070 --tick 0 >>/tmp/serve.log 2>&1 &
+  for i in $(seq 300); do curl -sf $API/v1/workstreams >/dev/null 2>&1 && break; sleep 1; done
+  BODY='{"title":"provenance probe","repo":"vito/fab","base":"runner","brief":"Nothing to do: this checks fab records provenance."}'
+  curl -sf -X POST -H 'Content-Type: application/json' -d "$BODY" $API/v1/workstreams >/dev/null || fail "create workstream"
+  for i in $(seq 600); do [ -f $J ] && [ "$(jq .port $J)" != 0 ] && break; sleep 1; done
+  [ -f $J ] || fail "no holder for $WS"
+  # Its first step, and the index sync that lists the engine's archives.
+  for i in $(seq 120); do [ "$(curl -sf $API/v1/workstreams/$WS | jq '.agents | length')" -gt 0 ] && break; sleep 1; done
+  sleep 35
+  echo "holder: $(jq -c '{housekeeping, traceId, cloudUrl}' $J)"
+  W=$(curl -sf $API/v1/workstreams/$WS)
+  echo "sessions: $(echo "$W" | jq -c .sessions)"
+  echo "agents: $(echo "$W" | jq -c '[.agents[] | {handle, role, traceId}]')"
+  echo "fab serve's trace: $(echo "$W" | jq -r .fabTrace)"
+  echo "log: $(echo "$W" | jq -c '[.log[] | {type, traceId}] | .[0:8]')"
+  [ "$(echo "$W" | jq '.sessions | length')" -ge 1 ] || fail "no session recorded"
+  [ "$(echo "$W" | jq -r .fabTrace)" != "" ] || fail "fab serve doesn't know its own trace"
+  grep -q 'step failed.*provenance' /tmp/serve.log && fail "a step failed over provenance"
+  echo "✔ $WS's session recorded"
+  T=$(echo "$W" | jq -r '.sessions[0].traceId')
+  if [ -n "$T" ]; then
+    echo "✔ its trace: $T"
+  else
+    echo "· its trace is unknown: no Cloud org, and the engine lists no archive titled fab: $WS"
+    echo "  holder: $(grep -E 'hold .*(trace|setSessionTitle|cloud)' $FAB_HOME/sessions/$WS.log | tail -3)"
+    echo "  archives: $(curl -sf $API/v1/sessions | jq -c '[.sessions[] | {traceID, title, state}]')"
+  fi
+  P=$(curl -sf $API/v1/workstreams/$WS/provenance) || fail "GET provenance"
+  echo "provenance: $P"
+  [ "$(echo "$P" | jq -r '.fabUrl')" = null ] || fail "fabUrl is not null"
+  echo "✔ provenance served, fabUrl null"
+  grep -E 'trace|provenance|housekeeping' /tmp/serve.log | tail -10
 """
 
 let fabBinary(source: Workspace!): File! {
