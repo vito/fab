@@ -190,6 +190,10 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 				fail("deliver", "gh: no GitHub token (dagger settings --global factory githubToken 'cmd://gh auth token')")
 				break
 			}
+			if !strings.Contains(s.Workstream.Repo, "/") {
+				fail("deliver", fmt.Sprintf("gh: %q is not a repository (want owner/name)", s.Workstream.Repo))
+				break
+			}
 			s.PRs[0]["number"] = 1000 + len(ws)
 			s.PRs[0]["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, 1000+len(ws))
 			move("done", "draft PR opened")
