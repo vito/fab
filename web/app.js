@@ -175,6 +175,24 @@ export function role(a) {
   return [a.role || "agent", a.unit].filter(Boolean).join(" ");
 }
 
+// cloudURL is the Dagger Cloud link to a trace (and a span in it, if
+// known), as the dagger CLI builds it: <url>/<org>/traces/<trace>?span=..;
+// "" without a Cloud org or a trace.
+export function cloudURL(cloud, traceId, spanId) {
+  if (!cloud || !cloud.org || !traceId) return "";
+  const base = (cloud.url || "https://dagger.cloud").replace(/\/+$/, "");
+  return `${base}/${encodeURIComponent(cloud.org)}/traces/${encodeURIComponent(traceId)}` + (spanId ? "?span=" + encodeURIComponent(spanId) : "");
+}
+
+// cloudLink is a "view in Dagger Cloud" link to a trace (or span), or null
+// if there is nowhere to link to.
+export function cloudLink(cloud, traceId, spanId, label = "☁ Cloud", what = "") {
+  const href = cloudURL(cloud, traceId, spanId);
+  if (!href) return null;
+  return el("a.cloud", { href, target: "_blank", rel: "noopener",
+    title: "view in Dagger Cloud" + (what ? ": " + what : "") + " · trace " + traceId + (spanId ? " · span " + spanId : "") }, label);
+}
+
 // questionCard renders a question with its options as answer buttons and a
 // free-text answer.
 export function questionCard(q, { showWS = false, onAnswered } = {}) {

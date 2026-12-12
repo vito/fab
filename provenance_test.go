@@ -3,6 +3,8 @@ package fab
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +156,41 @@ func TestProvenance(t *testing.T) {
 		if _, ok := a["spanId"]; ok {
 			t.Errorf("agent %v has a span the engine never gave", a)
 		}
+	}
+
+	// The API serves it: the workstream with its sessions and the Cloud
+	// org, and the provenance the next step gets.
+	srv := httptest.NewServer(Handler(r.Store, r))
+	defer srv.Close()
+	var got struct {
+		Cloud    *CloudLinks
+		Sessions []WSSession
+		FabTrace string
+		Log      []FeedEntry
+	}
+	getJSON(t, srv.URL+"/v1/workstreams/"+w.ID, &got)
+	if got.Cloud == nil || got.Cloud.Org != "acme" || len(got.Sessions) != 2 || got.FabTrace != r.ControlTrace {
+		t.Errorf("workstream provenance: %+v", got)
+	}
+	var prov Provenance
+	getJSON(t, srv.URL+"/v1/workstreams/"+w.ID+"/provenance", &prov)
+	if len(prov.Traces) != 2 || len(prov.Agents) != len(agents) || prov.FabURL != nil {
+		t.Errorf("GET provenance: %+v", prov)
+	}
+}
+
+func getJSON(t *testing.T, url string, dest any) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: %s", url, resp.Status)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(dest); err != nil {
+		t.Fatal(err)
 	}
 }
 

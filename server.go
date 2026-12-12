@@ -38,6 +38,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
 	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
 	mux.HandleFunc("GET /v1/prompts", s.needRunner(s.listPrompts))
@@ -191,9 +192,23 @@ func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
+	out := struct {
 		Sessions []Session `json:"sessions"`
-	}{sessions})
+		// Cloud is where links to traces go, if fab knows an org.
+		Cloud *CloudLinks `json:"cloud"`
+		// WSSessions are the workstreams' sessions, oldest first: which
+		// trace is which workstream's (housekeeping ones are fab's).
+		WSSessions []WSSession `json:"wsSessions"`
+		// FabTrace is fab serve's own trace.
+		FabTrace string `json:"fabTrace,omitempty"`
+	}{Sessions: sessions, WSSessions: []WSSession{}}
+	if s.r != nil {
+		out.Cloud, out.FabTrace = s.r.cloudLinks(), s.r.ControlTrace
+		if ws, err := s.st.WSSessions(r.Context(), ""); err == nil {
+			out.WSSessions = ws
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // WorkstreamSummary is a workstream as the board lists it, with the parts
@@ -320,6 +335,11 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 	if s.r.SessionHeld(ctx, id) {
 		session = "held"
 	}
+	sessions, err := s.st.WSSessions(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workstream": ws,
 		"session":    session,
@@ -328,6 +348,12 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"questions":  qs,
 		"reports":    reports,
 		"log":        feed,
+		// Provenance: where links to traces go (null without a Cloud
+		// org), the workstream's sessions and their traces, and fab's own
+		// trace (what fab did from its own session, a message you sent).
+		"cloud":    s.r.cloudLinks(),
+		"sessions": sessions,
+		"fabTrace": s.r.ControlTrace,
 	})
 }
 
@@ -355,6 +381,21 @@ func (s *server) tick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+// provenance is the workstream's provenance, as its next step gets it.
+func (s *server) provenance(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("ws")
+	if _, _, err := s.st.Workstream(r.Context(), id); err != nil {
+		storeError(w, err)
+		return
+	}
+	p, err := s.r.Provenance(r.Context(), id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
 }
 
 // preflight asks the factory what a step on the workstream's state would

@@ -25,6 +25,9 @@
   <div class="panel"><h5><span>Held workstream sessions · prompt queues</span><span id="queues-count"></span></h5>
     <div id="queues"></div>
   </div>
+  <div class="panel"><h5><span>Workstream sessions · every session fab held, newest first, and where its trace is</span><span id="ws-sessions-count"></span></h5>
+    <div id="ws-sessions"></div>
+  </div>
   <div class="panel"><h5><span>Prompt rules · <span id="rules-path" class="mono" style="text-transform:none;letter-spacing:0"></span></span><span id="rules-count"></span></h5>
     <div id="rules"></div>
   </div>
@@ -44,7 +47,7 @@
   </form>
   <div class="panel">
     <table class="t">
-      <thead><tr><th>Title</th><th>State</th><th>Started</th><th>Expires</th></tr></thead>
+      <thead><tr><th>Title</th><th>Workstream</th><th>State</th><th>Started</th><th>Expires</th><th>Dagger Cloud</th></tr></thead>
       <tbody id="sessions"></tbody>
     </table>
   </div>
@@ -67,6 +70,24 @@ function cell(row, text, cls) {
 
 let latest = 0;
 
+// Provenance, as the last /v1/sessions said: where Cloud links go, and
+// which trace is which workstream's session.
+let cloud = null, wsSessions = [], fabTrace = "";
+
+// cloudURL is as app.js builds it: <url>/<org>/traces/<trace>.
+function cloudURL(traceId) {
+  if (!cloud || !cloud.org || !traceId) return "";
+  return `${(cloud.url || "https://dagger.cloud").replace(/\/+$/, "")}/${encodeURIComponent(cloud.org)}/traces/${encodeURIComponent(traceId)}`;
+}
+
+function cloudCell(row, traceId) {
+  const td = row.insertCell();
+  td.className = "where";
+  const href = cloudURL(traceId);
+  if (href) td.append(Object.assign(document.createElement("a"), { className: "cloud", href, target: "_blank", rel: "noopener", textContent: "☁ view", title: "view trace " + traceId + " in Dagger Cloud" }));
+  return td;
+}
+
 async function load() {
   const seq = ++latest;
   const params = new URLSearchParams();
@@ -74,8 +95,12 @@ async function load() {
   try {
     const resp = await fetch("/v1/sessions?" + params);
     if (!resp.ok) throw new Error(resp.status + " " + await resp.text());
-    const { sessions } = await resp.json();
+    const d = await resp.json();
+    const { sessions } = d;
     if (seq !== latest) return; // a newer filter is in flight
+    cloud = d.cloud; wsSessions = d.wsSessions || []; fabTrace = d.fabTrace || "";
+    const wsOf = {};
+    for (const s of wsSessions) if (!s.housekeeping && s.traceId) wsOf[s.traceId] = s.ws;
     tbody.replaceChildren();
     for (const s of sessions) {
       const row = tbody.insertRow();
@@ -83,14 +108,47 @@ async function load() {
       row.title = s.traceID;
       if (s.title) cell(row, s.title);
       else cell(row, s.traceID, "untitled");
+      const ws = wsOf[s.traceID];
+      const wsCell = row.insertCell();
+      if (ws) wsCell.append(Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(ws), textContent: ws }));
+      else if (s.traceID === fabTrace) wsCell.textContent = "fab serve";
       cell(row, s.state);
       cell(row, when(s.startedAt), "when");
       cell(row, s.goneAt ? "gone from engine" : when(s.expiresAt), "when");
+      cloudCell(row, s.traceID);
     }
-    status.textContent = sessions.length + " sessions indexed";
+    status.textContent = sessions.length + " sessions indexed" + (cloud ? " · linking to Dagger Cloud org " + cloud.org : " · no Dagger Cloud org (dagger login, or [cloud] org in fab.toml): no links");
+    renderWSSessions();
+    loadQueues();
   } catch (err) {
     status.textContent = "Failed to load sessions: " + err.message;
   }
+}
+
+// Every workstream session fab.db recorded: sessions are released and
+// reopened, and the engine may not archive a short one, so this is the
+// history; housekeeping sessions are spans of fab serve's trace.
+function renderWSSessions() {
+  const box = document.getElementById("ws-sessions");
+  document.getElementById("ws-sessions-count").textContent = wsSessions.length;
+  if (!wsSessions.length) {
+    box.replaceChildren(Object.assign(document.createElement("div"), { className: "empty", textContent: "No workstream session yet." }));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "t";
+  table.createTHead().insertRow().append(...["Workstream", "Session", "Trace", "Started", "Ended", "Dagger Cloud"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  const body = table.createTBody();
+  for (const s of [...wsSessions].reverse()) {
+    const row = body.insertRow();
+    row.insertCell().append(Object.assign(document.createElement("a"), { href: "/ws/" + encodeURIComponent(s.ws), textContent: s.ws }));
+    cell(row, s.housekeeping ? "housekeeping, in fab serve's trace" : "its own", "small");
+    cell(row, s.traceId || "unknown", "mono small");
+    cell(row, when(s.startedAt), "when");
+    cell(row, s.endedAt ? when(s.endedAt) : "held", "when");
+    cloudCell(row, s.traceId);
+  }
+  box.replaceChildren(table);
 }
 
 form.addEventListener("input", load);
@@ -118,7 +176,7 @@ async function loadQueues() {
   }
   const table = document.createElement("table");
   table.className = "t";
-  table.createTHead().insertRow().append(...["Workstream", "Prompts", "Why / detail", "Since"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
+  table.createTHead().insertRow().append(...["Workstream", "Prompts", "Why / detail", "Since", "Dagger Cloud"].map((h) => Object.assign(document.createElement("th"), { textContent: h })));
   const body = table.createTBody();
   for (const q of queues) {
     const row = body.insertRow();
@@ -132,6 +190,9 @@ async function loadQueues() {
     row.insertCell().append(tag);
     cell(row, q.detail || "", "small");
     cell(row, when(q.since), "when");
+    // The session held now: the workstream's latest that hasn't ended.
+    const held = wsSessions.filter((s) => s.ws === q.ws && !s.endedAt).pop();
+    cloudCell(row, held && held.traceId);
   }
   box.replaceChildren(table);
 }

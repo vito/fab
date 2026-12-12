@@ -11,6 +11,7 @@
   <a class="logo" href="/">fab</a><span class="crumbs"><a href="/">Home</a> / <span id="crumb"></span></span>
   <span class="sp"></span>
   <span class="live" id="live">connecting</span>
+  <a class="btn" id="cloud-link" target="_blank" rel="noopener" hidden>View in Dagger Cloud</a>
   <button class="btn" id="tick" title="POST /v1/workstreams/:ws/tick">Tick</button>
   <a class="btn" id="memory-link" href="/memory">Memory</a>
   <a class="btn" href="/sessions">Sessions</a>
@@ -51,6 +52,10 @@
     <div class="small" id="notes" style="display:flex;flex-direction:column;gap:4px"></div>
     <h6 class="h"><span>Reports</span><span id="reports-count"></span></h6>
     <div class="small" id="reports"></div>
+    <h6 class="h"><span>Gate rounds</span><span id="gates-count"></span></h6>
+    <div class="small rounds" id="gates"></div>
+    <h6 class="h"><span>Sessions</span><span id="sessions-count"></span></h6>
+    <div class="small rounds" id="sessions"></div>
     <h6 class="h"><span>Answered</span></h6>
     <div id="answered" style="display:flex;flex-direction:column;gap:8px"></div>
     <h6 class="h"><span>Where it is</span></h6>
@@ -59,7 +64,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, promptCardFor, promptLine, live, describe, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, noteCard, promptCardFor, promptLine, live, describe, cloudURL, cloudLink, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
@@ -69,6 +74,7 @@ $("brief-link").href = "/memory?ws=" + encodeURIComponent(id);
 $("memory-link").href = "/memory?ws=" + encodeURIComponent(id);
 let selected = null;
 let rawLog = false;
+let cloudCfg = null; // where Dagger Cloud links go, as the last load said
 
 // Transcripts, per agent: open ones re-render on every load, i.e. on every
 // event of this workstream, agent events included.
@@ -152,6 +158,8 @@ async function showAgent(handle) {
         el("span", "handle"), el("span", el("span.mono", d.agent.handle), " ", handleEl(d.agent.handle).lastChild),
         el("span", "recorded"), el("span", stateTag(d.agent.state), " ", ago(d.agent.updatedAt)),
         el("span", "live"), el("span", d.live.error ? el("span.k", d.live.error) : stateTag(d.live.state)),
+        el("span", "lives in"), el("span", cloudLink(cloudCfg, d.agent.traceId, d.agent.spanId, "view in Dagger Cloud", "the session it lives in") ||
+          el("span.mono.k", d.agent.traceId ? "trace " + d.agent.traceId : "an unknown trace")),
         el("span", "messages"), el("span", d.messages ? d.messages.length + " messages" : el("span.k", d.messagesError))),
       d.messages ? el("table.t", d.messages.map((m) => el("tr", el("td.k", m.role), el("td", m.text)))) : "");
   } catch (e) {
@@ -184,24 +192,56 @@ async function load() {
   $("rounds").textContent = `build round ${round.build ?? 0} · gate round ${round.gate ?? 0}`;
   $("error").replaceChildren(w.error ? el("div.err-banner", w.error) : "");
 
+  // Provenance: every session's trace, the agents' and each log entry's,
+  // linked to Dagger Cloud (if fab knows the org).
+  const cloud = cloudCfg = d.cloud;
+  const sessions = d.sessions || [];
+  const own = sessions.filter((s) => !s.housekeeping && s.traceId);
+  const current = own.filter((s) => !s.endedAt).pop() || own[own.length - 1];
+  const top = $("cloud-link");
+  top.hidden = !(current && cloudURL(cloud, current.traceId));
+  if (!top.hidden) {
+    top.href = cloudURL(cloud, current.traceId);
+    top.textContent = current.endedAt ? "Last session in Dagger Cloud" : "View in Dagger Cloud";
+    top.title = "trace " + current.traceId + (current.endedAt ? " (ended " + ago(current.endedAt) + ")" : " (held now)");
+  }
+  // An input (a steer, an answer) happened in the step that took it.
+  const stepOf = {};
+  const answeredSeq = {};
+  for (const e of d.log) {
+    if (e.type === "step" && e.data) stepOf[e.data.event] = e;
+    if (e.type === "event" && e.data && e.data.body && e.data.body.kind === "answered") answeredSeq[e.data.body.question] = e.data.seq;
+  }
+  const whereOf = (e) => {
+    if (e.traceId) return e;
+    const x = e.data || {};
+    const step = e.type === "event" ? stepOf[x.seq] : e.type === "question.answered" ? stepOf[answeredSeq[x.key]] : null;
+    return step && step.traceId ? step : {};
+  };
+  const entryLink = (e) => {
+    const at = whereOf(e);
+    return cloudLink(cloud, at.traceId, at.spanId, "☁", at.traceId === d.fabTrace ? "fab serve's session" : e.type);
+  };
+
   $("agents-count").textContent = d.agents.length;
   $("agents").replaceChildren(d.agents.length
     ? el("table.t",
-        el("tr", el("th", "role"), el("th", "handle"), el("th", "state"), el("th", ""), el("th", "")),
+        el("tr", el("th", "role"), el("th", "handle"), el("th", "state"), el("th", ""), el("th", "where"), el("th", "")),
         d.agents.flatMap((a) => {
           const open = transcripts.has(a.handle);
           const row = el("tr" + (a.handle === selected ? ".sel" : ""),
-            el("td", role(a)),
+            el("td", role(a), a.name ? el("div.small.k.mono", a.name) : null),
             el("td", handleEl(a.handle)),
             el("td", stateTag(a.state), a.error ? el("div.small.k", a.error) : null),
             el("td.small.k", a.waiting ? "runner waits on it" : ago(a.updatedAt)),
+            el("td.where", cloudLink(cloud, a.traceId, a.spanId, "☁ Cloud", "the session it lives in") || el("span.small.k", { title: a.traceId || "" }, a.traceId ? "trace " + a.traceId.slice(0, 8) : "—")),
             el("td", el("div.row",
               el("button.btn", { onclick: () => toggleTranscript(a.handle), "aria-expanded": String(open), "data-transcript": a.handle }, open ? "transcript ▾" : "transcript ▸"),
               el("button.btn", { onclick: () => showAgent(a.handle) }, "open"))));
           if (!open) return [row];
           const box = el("div.transcript", { "data-transcript-for": a.handle }, el("span.small.k", "loading…"));
           renderTranscript(a.handle, box);
-          return [row, el("tr.tx", el("td", { colspan: "5" }, box))];
+          return [row, el("tr.tx", el("td", { colspan: "6" }, box))];
         }))
     : el("div.empty", "No agents yet."));
   const sendTo = $("send-to");
@@ -222,7 +262,8 @@ async function load() {
     ? el("table.t.log", rows.map(([e, ty, desc]) => el("tr",
         el("td.small.k", { title: e.at }, ago(e.at)),
         ty,
-        el("td", desc))))
+        el("td", desc),
+        el("td.where", entryLink(e)))))
     : el("div.empty", "Nothing yet."));
 
   const open = d.questions.filter((q) => q.answer == null && !q.closedAt);
@@ -246,10 +287,50 @@ async function load() {
     ? [...answered.map((q) => questionCard(q)), ...resolved.map(promptLine)]
     : [el("div.small.k", "None yet.")]));
 
+  // Each report links to the step that rendered it: the last report.added.
+  const reportAt = {};
+  for (const e of [...d.log].reverse()) if (e.type === "report.added" && e.data) reportAt[e.data.name] = e;
   $("reports-count").textContent = d.reports.length;
   $("reports").replaceChildren(...(d.reports.length
-    ? d.reports.flatMap((r, i) => [i ? " · " : "", el("a", { href: r.url, target: "_blank" }, r.name)])
+    ? d.reports.flatMap((r, i) => [i ? " · " : "", el("a", { href: r.url, target: "_blank" }, r.name),
+        ...(reportAt[r.name] && entryLink(reportAt[r.name]) ? [" ", entryLink(reportAt[r.name])] : [])])
     : [el("span.k", "None yet.")]));
+
+  // Gate rounds: each round's report and verdict, where the gate ran, and
+  // its sub-agents (named r<N>/<name>), each where it lived.
+  const gates = d.reports.map((r) => [r, /^gate-r(\d+)\.html$/.exec(r.name)]).filter(([, m]) => m)
+    .map(([r, m]) => ({ n: +m[1], report: r, at: reportAt[r.name] }))
+    .sort((a, b) => b.n - a.n);
+  const verdictOf = (n) => {
+    const t = d.log.find((e) => e.type === "transition" && e.data && e.data.from === "gate" && new RegExp(`gate round ${n}\\b`).test(e.data.reason || ""));
+    return t ? t.data.reason : "";
+  };
+  $("gates-count").textContent = gates.length;
+  $("gates").replaceChildren(...(gates.length
+    ? gates.map((g) => {
+        const agents = d.agents.filter((a) => a.role === "gate" && (a.name || "").startsWith(`r${g.n}/`));
+        return el("div",
+          el("div", el("b", "round " + g.n), " · ", el("a", { href: g.report.url, target: "_blank" }, "report"),
+            g.at ? [" · ", cloudLink(cloud, g.at.traceId, g.at.spanId, "☁ where it ran", "gate round " + g.n)] : null,
+            verdictOf(g.n) ? el("div.k", verdictOf(g.n)) : null),
+          agents.length ? el("div.agents", agents.map((a) => el("span", el("span.mono", a.name.slice(`r${g.n}/`.length)), " ",
+            cloudLink(cloud, a.traceId, a.spanId, "☁", a.name) || handleEl(a.handle)))) : null);
+      })
+    : [el("span.k", "None yet.")]));
+
+  // Sessions, newest first: the workstream's own (a trace each: they are
+  // released and reopened) and housekeeping ones, in fab serve's trace.
+  $("sessions-count").textContent = sessions.length;
+  $("sessions").replaceChildren(
+    ...(cloud ? [] : [el("div.k", "No Dagger Cloud org, so no links: dagger login, or set [cloud] org in fab.toml.")]),
+    ...(sessions.length
+      ? [...sessions].reverse().map((s) => el("div",
+          s.housekeeping ? el("span.st.nodot.q", "housekeeping") : el("span.st.nodot." + (s.endedAt ? "q" : "work"), s.endedAt ? "ended" : "held"),
+          " ", ago(s.startedAt), s.endedAt ? " – " + ago(s.endedAt) : "", " ",
+          cloudLink(cloud, s.traceId, "", "☁ Cloud", s.housekeeping ? "fab serve's trace" : "the workstream's session") ||
+            el("span.mono.k", { title: s.traceId }, s.traceId ? s.traceId.slice(0, 12) + "…" : "trace unknown")))
+      : [el("span.k", "None yet.")]),
+    d.fabTrace ? el("div.k", "fab serve: ", cloudLink(cloud, d.fabTrace, "", "☁ Cloud", "fab serve's own session") || el("span.mono", d.fabTrace)) : "");
   $("facts").replaceChildren(
     el("span", "id"), el("span.mono", w.id),
     el("span", "repo"), el("span.mono", w.repo || "—"),

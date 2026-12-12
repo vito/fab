@@ -48,10 +48,10 @@ var provenanceRoles = map[string]bool{"builder": true, "gate": true, "deliver": 
 
 // Provenance is ws's provenance as of now.
 func (r *Runner) Provenance(ctx context.Context, ws string) (Provenance, error) {
-	p := Provenance{Traces: []ProvenanceTrace{}, Agents: []ProvenanceAgent{}}
-	links := r.Cloud.Links()
-	if links.Org != "" {
-		p.Cloud = &links
+	p := Provenance{Cloud: r.cloudLinks(), Traces: []ProvenanceTrace{}, Agents: []ProvenanceAgent{}}
+	var links CloudLinks
+	if p.Cloud != nil {
+		links = *p.Cloud
 	}
 	sessions, err := r.Store.WSSessions(ctx, ws)
 	if err != nil {
@@ -83,6 +83,15 @@ func (r *Runner) Provenance(ctx context.Context, ws string) (Provenance, error) 
 		p.Agents = append(p.Agents, ProvenanceAgent{Handle: a.Handle, Name: name, Role: role, TraceID: a.TraceID, SpanID: a.SpanID, URL: links.Trace(a.TraceID, a.SpanID)})
 	}
 	return p, nil
+}
+
+// cloudLinks are the Cloud settings in force, or nil without an org.
+func (r *Runner) cloudLinks() *CloudLinks {
+	l := r.Cloud.Links()
+	if l.Org == "" {
+		return nil
+	}
+	return &l
 }
 
 // noteSession records the session ws holds now, if its Sessions can say

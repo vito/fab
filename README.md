@@ -116,6 +116,18 @@ old one to exit (`$FAB_HOME/serve.lock`).
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
   reopened (or after `--stop-holders`), not on restart.
+- **Provenance.** Each workstream session is a Dagger Cloud trace of its
+  own; fab.db keeps every one (`ws_sessions`), each agent's (the trace of
+  the session it was spawned in), and where each event-log entry happened,
+  and the UI links them all to Dagger Cloud (the workstream page, its
+  agents, gate rounds and log, and the Sessions page). Links go to the org
+  the dagger CLI uses (`dagger login`, or `DAGGER_CLOUD_TOKEN`), unless
+  `[cloud] org`/`url` in `fab.toml` say otherwise. Housekeeping stays in
+  fab serve's own trace: a merge poll reads the pull requests with the
+  host's `gh` (`--gh`) and opens no session while they are open, and a step
+  that still needs one for a released workstream opens a short-lived
+  session in fab's trace. Each step gets this as the factory's
+  `step(provenance:)` (also `GET /v1/workstreams/<ws>/provenance`).
 
 Without an engine, `fab serve --demo` (add `--demo-no-token` to see
 delivery fail) drives the UI with a built-in demo factory and fake agents.
