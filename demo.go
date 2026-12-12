@@ -354,7 +354,7 @@ func (d *DemoAgents) Conversation(_ context.Context, h string) (Conversation, er
 		return AgentMessage{Role: role, Text: s, Blocks: []MessageBlock{{Kind: "TEXT", Text: s}}, TokenUsage: usage}
 	}
 	conv := Conversation{Messages: []AgentMessage{
-		text("SYSTEM", "You are a fab agent ("+h+"). Work on the branch you are given; push as you commit.", nil),
+		text("SYSTEM", "You are a fab agent ("+h+"). Work on the branch you are given; push it when you're done.", nil),
 		text("USER", "Your task, from the factory: the workstream's brief.", nil),
 	}}
 	if settled {

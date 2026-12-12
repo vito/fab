@@ -135,7 +135,7 @@ type Factory {
   Behaviour:
   - created (intake): spawns a builder agent in a copy of the repository at
     base, with editor, committer and contributor tools. It works on
-    fab/<ws>/1-<slug> and pushes as it commits; -> build, waits on it.
+    fab/<ws>/1-<slug> and pushes it when done; -> build, waits on it.
   - agent-settled (the builder, in build): reads its reply and the branch;
     -> gate with again. Failed or nothing pushed -> failed.
   - tick in gate: runs the reviewer gate (2 finders) on the branch head

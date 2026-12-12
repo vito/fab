@@ -367,7 +367,8 @@ let building(d: Step!, o: Observed!): Step! {
   let r = d.report(`build-r${toString(n)}.html`, buildPage(d.state, n, reply, head))
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: head)
   if (head == "") {
-    return r.fail("build", `the builder finished without pushing to ${branch}`)
+    let said = excerpt(reply, 300)
+    return r.fail("build", `the builder finished without pushing to ${branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
   }
   if (head == (o.baseHead ?? "")) {
     return r.fail("build", `${branch} has no commits on top of ${d.state.workstream.base}`)
@@ -736,6 +737,15 @@ let branchOf(s: State!): String! {
   `fab/${s.workstream.wsid}/1-${slugify(title)}`
 }
 
+"""
+text on one line, its whitespace squashed, cut to at most n characters
+(ending in "…" when cut): enough of an agent's reply to show in a question.
+"""
+let excerpt(text: String!, n: Int!): String! {
+  let one = text.replaceMatches(`\s+`, with: " ").trimSpace
+  if (one.length <= n) { one } else { one.truncate(n - 1).trimSpace + "…" }
+}
+
 let short(sha: String!): String! {
   sha.truncate(7)
 }
@@ -767,7 +777,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!): String! {
     "",
     "Do the work the brief asks for:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
-    "- Commit in focused commits and push after every commit with push(branch: \"" + branch + "\"). Push nowhere else: never to " + w.base + ".",
+    "- Commit in focused commits. When you're done, push your branch with push(branch: \"" + branch + "\"); push nowhere else, never to " + w.base + ".",
     "- Do not open a pull request: fab opens it as a draft once its review gate passes.",
     "- When the change is done and pushed, reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
