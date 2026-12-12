@@ -479,6 +479,14 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   let r6 = parsed(stepOf(f, started, settledEv(builderH), idle("I could not find the typo.", "")))
   assert { r6.transitions.map { t => [t.from, t.to] } == [["build", "failed"]] }
   assert { r6.state.failure!.error.contains("without pushing") }
+  # ...and the question quotes the builder's reply, so why is visible.
+  assert { r6.state.failure!.error.contains("It said: \"I could not find the typo.\"") }
+  assert { r6.questions.length == 1 and r6.questions[0]!.text.contains("I could not find the typo.") }
+  # A long reply is squashed onto one line and cut to 300 characters.
+  let long = "The push was refused:\n\n" + "x".padRight(400).replace(" ", "y")
+  let r6l = parsed(stepOf(f, started, settledEv(builderH), idle(long, "")))
+  let said = r6l.state.failure!.error.split("It said: ")[1]!
+  assert { said.contains("The push was refused: xyy") and !said.contains("\n") and said.length <= 302 and said.contains("…") }
 
   # The gate errors: failed; Retry goes back to gate and ticks.
   let o7 = stepOf(f, inGate(f), ev("tick"), JSON.encode({{error: "review: no finder answered"}}))
