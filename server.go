@@ -63,6 +63,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
 	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
 	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
+	mux.HandleFunc("GET /v1/needs", s.needRunner(s.needs))
+	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 
 	web, _ := fs.Sub(webFS, "web")
 	page := func(name string) http.HandlerFunc {
@@ -604,20 +606,38 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"note": n, "receipt": n.Receipt()})
 }
 
-// listNotes lists the latest revision of each note: ?label=, ?kind=,
-// ?status=, and ?open=1 for open questions.
+// listNotes lists the latest revision of each note, with what the index
+// derives for it (scope, blocked, blockedOn, blocks, leverage): ?scope=
+// (a path: the notes at or under it), ?label=, ?kind=, ?status=, and
+// ?open=1 for open questions.
 func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	open := q.Get("open")
+	label := q.Get("label")
+	scope := strings.Trim(q.Get("scope"), "/")
+	if ws, ok := strings.CutPrefix(label, "ws:"); ok && scope == "" {
+		// A workstream's notes are its scope's now; older ones carry the
+		// label too, and ids under it.
+		label, scope = "", ws
+	}
 	notes, err := s.st.Notes(r.Context(), NoteQuery{
-		Label: q.Get("label"), Kind: q.Get("kind"), Status: q.Get("status"),
+		Label: label, Scope: scope, Kind: q.Get("kind"), Status: q.Get("status"),
 		Open: open == "1" || open == "true",
 	})
 	if err != nil {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := make([]NoteView, len(notes))
+	for i, n := range notes {
+		out[i] = x.View(n)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notes": out})
 }
 
 func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
@@ -626,7 +646,59 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": n, "history": hist})
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": x.View(n), "history": hist})
+}
+
+// needs is what waits on the owner, ranked: factory questions, open
+// QUESTION notes and pending prompts, by leverage (how much an answer
+// unblocks; NoteIndex.Leverage), then age, oldest first. Each says what it
+// blocks. ?scope= narrows to a path's subtree.
+func (s *server) needs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope := strings.Trim(r.URL.Query().Get("scope"), "/")
+	qs, err := s.st.Questions(ctx, "", true)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	notes, err := s.st.Notes(ctx, NoteQuery{Open: true})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	prompts, err := s.st.Prompts(ctx, PromptQuery{Pending: true})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	out := []Need{}
+	for _, nd := range x.Needs(qs, notes, prompts) {
+		if scope == "" || InScope(nd.WS, scope) && nd.WS != "" || nd.Kind == "note" && InScope(nd.ID, scope) {
+			out = append(out, nd)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"needs": out})
+}
+
+// scopes is the tree of scopes: every path with a note or a workstream,
+// and the namespaces above them, parents first, with counts.
+func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
 }
 
 // answerNote answers a QUESTION note: a DECISION by USER, sent on to the
@@ -648,9 +720,12 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "sentTo": relay.SentTo})
 }
 
-// brief is the fold agents read: text, ~1-2k tokens.
+// brief is the fold agents read: text, ~1-2k tokens. ?scope= is a path
+// ("" or "/": the root, everything); ?label= the notes carrying a label
+// (ws:<id> is the workstream's scope).
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
-	b, err := s.st.Brief(r.Context(), r.URL.Query().Get("label"))
+	q := r.URL.Query()
+	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label")})
 	if err != nil {
 		storeError(w, err)
 		return

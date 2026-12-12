@@ -118,6 +118,9 @@ var migrations = []string{
 	`ALTER TABLE agents ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE feed ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE feed ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
+	// Scopes: blocking questions, and what a note waits on elsewhere.
+	`ALTER TABLE notes ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE notes ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'`,
 }
 
 // Workstream is one thing asked of the factory.

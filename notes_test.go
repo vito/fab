@@ -66,7 +66,7 @@ func TestNotesAPI(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	brief := string(raw)
-	order := []string{"BRIEF · ws:" + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
+	order := []string{"BRIEF · " + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
 		"DECIDED, NOT DONE", "○ engine-only", "CONFIRMED", "✓ key-by-handle", "a81f0c2", "AGENT'S READING", "~ expiry", "HANDLES"}
 	at := 0
 	for _, want := range order {
@@ -81,10 +81,10 @@ func TestNotesAPI(t *testing.T) {
 	}
 
 	call(t, srv, "POST", noteURL("nope/nothing")+"/answer", map[string]string{"answer": "x"}, 404, nil)
-	// Only the owner's answer closes an open question, and one workstream's
-	// note id can't be taken over by another's.
+	// Only the owner's answer closes an open question; BLOCKED is derived,
+	// never written.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "DECISION", "by": "USER", "text": "yes", "labels": []string{"ws:" + ws}}, 400, nil)
-	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/engine-only", "kind": "DECISION", "text": "mine now", "labels": []string{"ws:other"}}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/parked", "kind": "QUESTION", "status": "BLOCKED", "text": "?"}, 400, nil)
 
 	// Answer: a DECISION by USER under the same id, steered into the
 	// workstream so the factory delivers it.
