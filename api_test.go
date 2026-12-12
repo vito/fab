@@ -73,7 +73,7 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	var d wsDetail
 	eventually(t, "a question", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
-		return d.Workstream.Phase == "deliver" && len(d.Questions) == 1
+		return d.Workstream.Phase == "gate" && len(d.Questions) == 1
 	})
 	if len(d.Agents) != 2 || len(d.Reports) != 2 || len(d.Log) == 0 {
 		t.Fatalf("detail %+v", d)
@@ -101,9 +101,13 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 
 	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
 	call(t, srv, "POST", "/v1/workstreams/nope/steer", map[string]string{"text": "x"}, 404, nil)
-	call(t, srv, "POST", "/v1/questions/Q-99/answer", map[string]string{"answer": "x"}, 404, nil)
+	call(t, srv, "POST", "/v1/questions/agent-dir:Q-99/answer", map[string]string{"answer": "x"}, 404, nil)
+	call(t, srv, "POST", "/v1/questions/Q-1/answer", map[string]string{"answer": "x"}, 404, nil)
+	if open.Questions[0].ID != "agent-dir:Q-1" {
+		t.Fatalf("question id %q", open.Questions[0].ID)
+	}
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": ""}, 400, nil)
-	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Mark ready"}, 200, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Deliver anyway"}, 200, nil)
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "again"}, 409, nil)
 	eventually(t, "done", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)

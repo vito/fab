@@ -64,10 +64,18 @@ func TestLoopEndToEnd(t *testing.T) {
 	if w.ID != "fix-the-flaky-test" {
 		t.Fatalf("id = %q", w.ID)
 	}
-	eventually(t, "deliver", func() bool { return phaseOf(t, r, w.ID) == "deliver" })
-
-	if n := e.callsTo(w.ID, "step("); n != 3 {
-		t.Errorf("%d steps in the workstream's session, want 3 (created, 2 settles)", n)
+	var qs []Question
+	eventually(t, "a question", func() bool {
+		qs, _ = r.Store.Questions(ctx, w.ID, true)
+		return len(qs) == 1
+	})
+	if p := phaseOf(t, r, w.ID); p != "gate" {
+		t.Fatalf("phase %q", p)
+	}
+	// created, the builder's settle (again → tick), the tick that starts
+	// the gate, the gate's settle.
+	if n := e.callsTo(w.ID, "step("); n != 4 {
+		t.Errorf("%d steps in the workstream's session, want 4", n)
 	}
 	if n := e.callsTo("control", "wait"); n != 2 {
 		t.Errorf("%d waits in the control session, want 2", n)
@@ -84,12 +92,11 @@ func TestLoopEndToEnd(t *testing.T) {
 			t.Errorf("agent %s: waiting=%v state=%q", a.Handle, a.Waiting, a.State)
 		}
 	}
-	qs, _ := r.Store.Questions(ctx, w.ID, true)
-	if len(qs) != 1 || qs[0].Key != "ready" || qs[0].ID != "Q-1" {
+	if qs[0].Key != "Q-1" || qs[0].ID != w.ID+":Q-1" || qs[0].Kind != "gate-incomplete" {
 		t.Fatalf("questions = %+v", qs)
 	}
 
-	if _, err := r.Answer(ctx, qs[0].ID, "Mark ready"); err != nil {
+	if _, err := r.Answer(ctx, qs[0].ID, "B"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
@@ -97,15 +104,27 @@ func TestLoopEndToEnd(t *testing.T) {
 		t.Errorf("second answer: %v", err)
 	}
 
-	// The answered event carries the module's key, not the runner's ID.
-	var last map[string]any
+	// The answered event carries the module's key; deliver (again) ran its
+	// own tick after it.
+	var kinds []string
+	var answered map[string]any
+	e.mu.Lock()
 	for _, c := range e.calls {
 		if strings.Contains(c.Query, "step(") {
-			json.Unmarshal([]byte(c.Vars["event"].(string)), &last)
+			var ev map[string]any
+			json.Unmarshal([]byte(c.Vars["event"].(string)), &ev)
+			kinds = append(kinds, ev["kind"].(string))
+			if ev["kind"] == "answered" {
+				answered = ev
+			}
 		}
 	}
-	if last["kind"] != "answered" || last["question"] != "ready" || last["answer"] != "Mark ready" {
-		t.Errorf("last event = %v", last)
+	e.mu.Unlock()
+	if got := strings.Join(kinds, " "); got != "created agent-settled tick agent-settled answered tick" {
+		t.Errorf("events stepped: %s", got)
+	}
+	if answered["question"] != "Q-1" || answered["answer"] != "B" {
+		t.Errorf("answered event = %v", answered)
 	}
 
 	reports, _ := r.Store.Reports(ctx, w.ID)
@@ -245,6 +264,103 @@ func TestWaitLostAgent(t *testing.T) {
 	if !found {
 		t.Error("no agent-settled LOST event")
 	}
+}
+
+// scriptFactory steps by event kind with canned results built on the state.
+type scriptFactory map[string]func(s map[string]any) StepResult
+
+func (scriptFactory) Machine(context.Context, string) (Machine, error) { return demoMachine, nil }
+func (f scriptFactory) Step(_ context.Context, _ string, state State, event json.RawMessage) (json.RawMessage, error) {
+	var s, ev map[string]any
+	json.Unmarshal(state, &s)
+	json.Unmarshal(event, &ev)
+	step, ok := f[ev["kind"].(string)]
+	if !ok {
+		return json.Marshal(StepResult{State: state})
+	}
+	res := step(s)
+	if res.State == nil {
+		res.State, _ = json.Marshal(s)
+	}
+	return json.Marshal(res)
+}
+
+// waits is the whole set: an agent dropped from it is no longer waited on,
+// and its settling makes no event. A question missing from the state is
+// closed.
+func TestWaitsReplaceAndQuestionsClose(t *testing.T) {
+	block := make(chan struct{})
+	e := newFakeGQL(t, scriptFactory{
+		"created": func(s map[string]any) StepResult {
+			s["agents"] = []map[string]string{{"handle": "A", "role": "builder"}}
+			s["questions"] = []map[string]any{{"id": "Q-1", "kind": "failed", "text": "retry?"}}
+			return StepResult{Waits: []Wait{{Agent: "A"}}, Questions: []QuestionSpec{{ID: "Q-1", Kind: "failed", Text: "retry?"}}}
+		},
+		"steer": func(s map[string]any) StepResult {
+			s["agents"] = []map[string]string{{"handle": "A", "role": "builder"}, {"handle": "B", "role": "builder"}}
+			s["questions"] = []any{}
+			return StepResult{Waits: []Wait{{Agent: "B"}}, Sends: []SendSpec{{Agent: "B", Message: "hello"}}}
+		},
+	})
+	r, ctx := newTestRunner(t, e)
+	agents := &blockingAgents{Agents: r.Agents, block: map[string]chan struct{}{"A": block, "B": block}}
+	r.Agents = agents
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Create(ctx, Workstream{Title: "x"})
+	eventually(t, "waiting on A", func() bool { a, err := r.Store.Agent(ctx, "A"); return err == nil && a.Waiting })
+	if _, err := r.Steer(ctx, w.ID, "go"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "waiting on B only", func() bool {
+		a, _ := r.Store.Agent(ctx, "A")
+		b, err := r.Store.Agent(ctx, "B")
+		return err == nil && b.Waiting && !a.Waiting
+	})
+	qs, _ := r.Store.Questions(ctx, w.ID, false)
+	if len(qs) != 1 || qs[0].ClosedAt == nil || qs[0].Open() {
+		t.Errorf("question not closed: %+v", qs)
+	}
+	if _, err := r.Answer(ctx, qs[0].ID, "Retry"); !errors.Is(err, ErrAnswered) {
+		t.Errorf("answering a closed question: %v", err)
+	}
+	close(block) // both settle; only B was still waited on
+	eventually(t, "B settled", func() bool { b, _ := r.Store.Agent(ctx, "B"); return b.State == "IDLE" && !b.Waiting })
+	time.Sleep(50 * time.Millisecond)
+	feed, _ := r.Store.Feed(ctx, w.ID, 0, 1000)
+	settles, sent := 0, 0
+	for _, f := range feed {
+		if f.Type == "event" && strings.Contains(string(f.Data), "agent-settled") {
+			settles++
+			if !strings.Contains(string(f.Data), `"handle":"B"`) {
+				t.Errorf("settle event for a dropped wait: %s", f.Data)
+			}
+		}
+		if f.Type == "agent.sent" && strings.Contains(string(f.Data), `"by":"factory"`) {
+			sent++
+		}
+	}
+	if settles != 1 || sent != 1 {
+		t.Errorf("%d settle events, %d sends logged; want 1 and 1", settles, sent)
+	}
+}
+
+// blockingAgents holds Wait for listed handles until their channel closes.
+type blockingAgents struct {
+	Agents
+	block map[string]chan struct{}
+}
+
+func (b *blockingAgents) Wait(ctx context.Context, h string) (string, error) {
+	if ch, ok := b.block[h]; ok {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return b.Agents.Wait(ctx, h)
 }
 
 func TestParseMachine(t *testing.T) {

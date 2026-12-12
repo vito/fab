@@ -57,11 +57,13 @@ type Runner struct {
 	// PollInterval is how often live agents' states are refreshed for the
 	// board. Default 5s; negative disables polling.
 	PollInterval time.Duration
+	// TickInterval, if positive, ticks idle active workstreams that often.
+	TickInterval time.Duration
 
 	ctx      context.Context
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
-	watching map[string]bool
+	watching map[string]*watcher
 }
 
 // Start runs the loop until ctx is done: workers for workstreams with
@@ -84,10 +86,13 @@ func (r *Runner) Start(ctx context.Context) error {
 		return err
 	}
 	for _, a := range waiting {
-		r.watch(a.Handle)
+		r.watch(a.WS, a.Handle)
 	}
 	if r.PollInterval >= 0 {
 		go r.poll()
+	}
+	if r.TickInterval > 0 {
+		go r.ticker(r.TickInterval)
 	}
 	return nil
 }
@@ -205,12 +210,21 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		return err
 	}
 	r.publish()
+	// waits is the whole set: stop watching what left it.
+	keep := map[string]bool{}
 	for _, wt := range res.Waits {
-		r.watch(wt.Agent)
+		keep[wt.Agent] = true
+	}
+	r.unwatch(ev.WS, keep)
+	for h := range keep {
+		r.watch(ev.WS, h)
 	}
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
-	if (phase == "done" || phase == "failed") && len(res.Waits) == 0 && r.Sessions != nil {
+	// A done workstream holds no agents worth keeping (a steer that reopens
+	// it gets a fresh session and builder). A failed one keeps its session:
+	// a retry resumes the builder.
+	if phase == "done" && len(res.Waits) == 0 && !res.Again && r.Sessions != nil {
 		r.Sessions.Release(ev.WS)
 	}
 	return nil
@@ -240,33 +254,43 @@ func (r *Runner) writeReports(ws string, specs []ReportSpec) ([]Report, error) {
 	return out, nil
 }
 
+type watcher struct {
+	ws     string
+	cancel context.CancelFunc
+}
+
 // watch waits on an agent from the control session and records its
 // settling as an agent-settled event.
-func (r *Runner) watch(handle string) {
+func (r *Runner) watch(ws, handle string) {
 	if r.ctx == nil {
 		return
 	}
 	r.mu.Lock()
 	if r.watching == nil {
-		r.watching = map[string]bool{}
+		r.watching = map[string]*watcher{}
 	}
-	if r.watching[handle] {
+	if _, ok := r.watching[handle]; ok {
 		r.mu.Unlock()
 		return
 	}
-	r.watching[handle] = true
+	ctx, cancel := context.WithCancel(r.ctx)
+	me := &watcher{ws: ws, cancel: cancel}
+	r.watching[handle] = me
 	r.mu.Unlock()
 	go func() {
 		defer func() {
+			cancel()
 			r.mu.Lock()
-			delete(r.watching, handle)
+			if r.watching[handle] == me {
+				delete(r.watching, handle)
+			}
 			r.mu.Unlock()
 		}()
 		backoff := time.Second
 		for {
-			state, err := r.Agents.Wait(r.ctx, handle)
-			if r.ctx.Err() != nil {
-				return
+			state, err := r.Agents.Wait(ctx, handle)
+			if ctx.Err() != nil {
+				return // unwatched, or shutting down
 			}
 			errMsg := ""
 			if err != nil {
@@ -274,7 +298,7 @@ func (r *Runner) watch(handle string) {
 				if !errors.As(err, &gqlErr) {
 					log.Printf("wait %s: %v (retrying in %s)", handle, err, backoff)
 					select {
-					case <-r.ctx.Done():
+					case <-ctx.Done():
 						return
 					case <-time.After(backoff):
 					}
@@ -285,15 +309,72 @@ func (r *Runner) watch(handle string) {
 				// ended) or can't be waited on.
 				state, errMsg = "LOST", err.Error()
 			}
-			ev, err := r.Store.AgentSettled(r.ctx, handle, state, errMsg)
+			// Done watching before the step this settle triggers, which may
+			// wait on the agent again.
+			r.mu.Lock()
+			if r.watching[handle] == me {
+				delete(r.watching, handle)
+			}
+			r.mu.Unlock()
+			ev, waited, err := r.Store.AgentSettled(r.ctx, handle, state, errMsg)
 			if err != nil {
 				log.Printf("wait %s: record settle: %v", handle, err)
 				return
 			}
-			r.Kick(ev.WS)
+			if waited {
+				r.Kick(ev.WS)
+			} else {
+				r.publish()
+			}
 			return
 		}
 	}()
+}
+
+// unwatch stops watching ws's agents that are not in keep.
+func (r *Runner) unwatch(ws string, keep map[string]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for h, w := range r.watching {
+		if w.ws == ws && !keep[h] {
+			w.cancel()
+			delete(r.watching, h)
+		}
+	}
+}
+
+// ticker steps a tick into every active workstream that is idle (no
+// pending events, no open question) every interval, so the factory can
+// re-check its phase, e.g. respawn a builder whose session is gone.
+func (r *Runner) ticker(interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-t.C:
+		}
+		wss, err := r.Store.Workstreams(r.ctx)
+		if err != nil {
+			continue
+		}
+		pending, _ := r.Store.WorkstreamsWithPending(r.ctx)
+		open, _ := r.Store.Questions(r.ctx, "", true)
+		busy := map[string]bool{}
+		for _, ws := range pending {
+			busy[ws] = true
+		}
+		for _, q := range open {
+			busy[q.WS] = true
+		}
+		for _, w := range wss {
+			if w.Phase == "done" || w.Phase == "failed" || busy[w.ID] {
+				continue
+			}
+			r.Tick(r.ctx, w.ID)
+		}
+	}
 }
 
 // poll refreshes the observed state of agents that may still be live.
@@ -390,7 +471,7 @@ func (r *Runner) Send(ctx context.Context, handle, text string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	r.Store.AddFeed(ctx, a.WS, "agent.sent", map[string]string{"handle": handle, "ref": ref, "text": text})
+	r.Store.AddFeed(ctx, a.WS, "agent.sent", map[string]any{"handle": handle, "ref": ref, "text": text, "by": "you"})
 	r.publish()
 	return ref, nil
 }

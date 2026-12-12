@@ -113,6 +113,7 @@ func serve(ctx context.Context, args []string) error {
 	workspace := fs.String("workspace", ".", "directory the workstream sessions start in; its dagger.toml serves the factory module")
 	sessionCmd := fs.String("session-cmd", strings.Join(fab.DefaultSessionCommand, " "), "command that opens a workstream session and prints its port and token")
 	module := fs.String("module", "factory", "the factory module's top-level field")
+	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0 disables)")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
 	fs.Parse(args)
@@ -142,7 +143,7 @@ func serve(ctx context.Context, args []string) error {
 		})
 	}
 
-	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports")}
+	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), TickInterval: *tick}
 	if *demo {
 		r.Factory = fab.DemoFactory{}
 		r.Agents = &fab.DemoAgents{Settle: *demoSettle}
@@ -202,7 +203,12 @@ func probe(ctx context.Context, args []string) error {
 	same := fs.Bool("same", false, "use this process's session (DAGGER_SESSION_PORT) as both A and B: a same-session baseline")
 	sessionCmd := fs.String("session-cmd", "dagger session", "command that opens a session and prints its port and token")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
+	factory := fs.Bool("factory", false, "instead, open a workstream session as `fab serve` does, in this directory, and call factory { machine } and { preflight } in it")
 	fs.Parse(args)
+
+	if *factory {
+		return probeFactory(ctx)
+	}
 
 	var a, b *fab.Client
 	if *same {
@@ -239,6 +245,64 @@ func probe(ctx context.Context, args []string) error {
 	}
 	return err
 }
+
+// probeFactory checks the session holder's view of the factory: a session
+// opened with DefaultSessionCommand in the current directory serves the
+// factory module, its machine parses, and preflight runs on a sample state.
+func probeFactory(ctx context.Context) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	held, err := fab.HoldSession(ctx, "probe-factory", fab.DefaultSessionCommand, dir, "")
+	if err != nil {
+		return err
+	}
+	defer held.Close()
+	fmt.Printf("held %v in %s at %s\n", fab.DefaultSessionCommand, dir, held.Client.BaseURL)
+	f := &fab.EngineFactory{Sessions: single{held.Client}}
+	m, err := f.Machine(ctx, "probe")
+	if err != nil {
+		return err
+	}
+	edges := 0
+	for _, tos := range m.Next {
+		edges += len(tos)
+	}
+	fmt.Printf("✔ factory { machine }: %d phases %v, %d transitions\n", len(m.Phases), m.Phases, edges)
+	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
+		"id": "probe", "title": "probe", "repo": "vito/fab", "base": "main", "phase": "intake"}})
+	pf, err := f.Preflight(ctx, "probe", fab.State(state))
+	if err != nil {
+		fmt.Printf("✘ factory { preflight }: %v\n", err)
+		return err
+	}
+	fmt.Printf("✔ factory { preflight }: %s\n", pf)
+
+	// One step as the runner takes it, but with canned observations (no
+	// spawn): the result must parse and pass the runner's validation.
+	var data map[string]map[string]string
+	if err := held.Client.Query(ctx, `query($s: String!, $e: String!, $o: String!) { factory { step(state: $s, event: $e, observed: $o) } }`,
+		map[string]any{"s": string(state), "e": `{"kind":"created"}`, "o": `{"spawned":"probe-builder"}`}, &data); err != nil {
+		return fmt.Errorf("factory { step(observed:) }: %w", err)
+	}
+	raw := data["factory"]["step"]
+	var res fab.StepResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return fmt.Errorf("step result: %w", err)
+	}
+	if err := fab.Validate(fab.State(state), res, m); err != nil {
+		return fmt.Errorf("step result refused: %w\n%s", err, raw)
+	}
+	fmt.Printf("✔ factory { step(created, observed) }: %v, waits %v, again %v\n", res.Transitions, res.Waits, res.Again)
+	return nil
+}
+
+// single is Sessions with one session for every name.
+type single struct{ c *fab.Client }
+
+func (s single) Session(context.Context, string) (*fab.Client, error) { return s.c, nil }
+func (s single) Release(string)                                        {}
 
 // hold reports the session fab runs in, as `dagger session` does, and holds
 // it until stdin closes: `dagger api with-session fab hold` is a session

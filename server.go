@@ -35,6 +35,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
 	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
@@ -250,6 +251,28 @@ func (s *server) tick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+// preflight asks the factory what a step on the workstream's state would
+// use (branch, heads, tools), with no effects.
+func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
+	pf, ok := s.r.Factory.(Preflighter)
+	if !ok {
+		httpError(w, http.StatusNotImplemented, errors.New("this factory has no preflight"))
+		return
+	}
+	id := r.PathValue("ws")
+	_, state, err := s.st.Workstream(r.Context(), id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	raw, err := pf.Preflight(r.Context(), id, State(state))
+	if err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"preflight": raw})
 }
 
 func (s *server) listQuestions(w http.ResponseWriter, r *http.Request) {

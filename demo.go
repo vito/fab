@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"strings"
 	"sync"
 	"time"
 )
@@ -15,13 +16,16 @@ import (
 // rules; factory/ is.
 type DemoFactory struct{}
 
+// demoMachine is factory.machine's table (contract v0's 14 transitions).
 var demoMachine = Machine{
 	Phases: Phases,
 	Next: map[string][]string{
 		"intake":  {"build", "failed"},
 		"build":   {"gate", "failed"},
 		"gate":    {"build", "deliver", "failed"},
-		"deliver": {"done", "failed"},
+		"deliver": {"done", "build", "failed"},
+		"done":    {"build"},
+		"failed":  {"build", "gate", "deliver"},
 	},
 }
 
@@ -41,9 +45,12 @@ type demoState struct {
 	PRs       []map[string]any `json:"prs"`
 	Questions []QuestionSpec   `json:"questions"`
 	Round     struct {
-		Build int `json:"build"`
-		Gate  int `json:"gate"`
+		Build     int `json:"build"`
+		Gate      int `json:"gate"`
+		Kickbacks int `json:"kickbacks"`
 	} `json:"round"`
+	Asked   int    `json:"asked"`
+	Waiting string `json:"waiting,omitempty"` // the agent in force, demo-only
 }
 
 func (DemoFactory) Step(_ context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
@@ -61,11 +68,22 @@ func (DemoFactory) Step(_ context.Context, ws string, state State, event json.Ra
 	move := func(to, why string) {
 		res.Transitions = append(res.Transitions, Transition{From: s.Workstream.Phase, To: to, Reason: why})
 		s.Workstream.Phase = to
+		s.Questions = nil // a transition closes every open question
 	}
 	spawn := func(role, unit string) {
 		h := fmt.Sprintf("DEMO-%s-%s-%d", ws, role, len(s.Agents)+1)
 		s.Agents = append(s.Agents, StateAgent{Handle: h, Role: role, Unit: unit})
-		res.Waits = append(res.Waits, Wait{Agent: h})
+		s.Waiting = h
+	}
+	ask := func(kind, text string, options ...string) {
+		s.Asked++
+		q := QuestionSpec{ID: fmt.Sprintf("Q-%d", s.Asked), Kind: kind, Text: text, Options: options, Recommended: options[0]}
+		s.Questions = append(s.Questions, q)
+		res.Questions = append(res.Questions, q)
+	}
+	picked := func(i int, opts ...string) bool {
+		a := strings.ToLower(strings.TrimSpace(ev.Answer))
+		return a == strings.ToLower(opts[i]) || a == strings.ToLower(string(rune('a'+i)))
 	}
 	report := func(name, title, body string) {
 		res.Reports = append(res.Reports, ReportSpec{Name: name, HTML: fmt.Sprintf(
@@ -85,6 +103,7 @@ func (DemoFactory) Step(_ context.Context, ws string, state State, event json.Ra
 		return ""
 	}
 
+	gateOpts := []string{"Rerun the gate", "Deliver anyway"}
 	switch ev.Kind {
 	case "created":
 		move("build", "trivial lane: the brief names one unit")
@@ -92,31 +111,64 @@ func (DemoFactory) Step(_ context.Context, ws string, state State, event json.Ra
 		spawn("builder", "U1")
 		report("01-brief.html", s.Workstream.Title, s.Workstream.Brief)
 	case "agent-settled":
+		if ev.Handle == s.Waiting {
+			s.Waiting = ""
+		}
 		switch roleOf(ev.Handle) {
 		case "builder":
 			if ev.State != "IDLE" {
 				move("failed", "builder "+ev.State)
 				break
 			}
-			move("gate", "U1 landed; gating the PR")
-			s.Round.Gate++
-			s.PRs = []map[string]any{{"repo": s.Workstream.Repo, "branch": "fab/" + ws + "/1"}}
-			spawn("gate", "")
+			move("gate", "U1 landed")
+			s.PRs = []map[string]any{{"repo": s.Workstream.Repo, "branch": "fab/" + ws + "/1-change", "base": s.Workstream.Base}}
+			res.Again = true // the gate runs in its own tick
 		case "gate":
+			report(fmt.Sprintf("02-gate-r%d.html", s.Round.Gate), "Gate round "+fmt.Sprint(s.Round.Gate), "No verdict on round 1; PASS after.")
+			if s.Round.Gate == 1 {
+				ask("gate-incomplete", "The gate reached no verdict. Rerun it, or deliver anyway?", gateOpts...)
+				break
+			}
 			move("deliver", "gate PASS")
-			q := QuestionSpec{ID: "ready", Text: "Mark the PR ready for review?",
-				Options: []string{"Mark ready", "Keep as draft"}, Recommended: "Mark ready"}
-			s.Questions = append(s.Questions, q)
-			res.Questions = append(res.Questions, q)
-			report(fmt.Sprintf("02-gate-r%d.html", s.Round.Gate), "Gate round "+fmt.Sprint(s.Round.Gate), "PASS: no findings.")
+			res.Again = true
+		}
+	case "tick":
+		if len(s.Questions) > 0 {
+			break // nothing to do while a question is open
+		}
+		switch s.Workstream.Phase {
+		case "gate":
+			s.Round.Gate++
+			spawn("gate", "")
+		case "deliver":
+			s.PRs[0]["number"] = 1000 + len(ws)
+			s.PRs[0]["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, 1000+len(ws))
+			move("done", "draft PR opened")
+			report("03-deliver.html", "Delivered: "+s.Workstream.Title, "Draft PR opened.")
 		}
 	case "answered":
-		if s.Workstream.Phase == "deliver" {
-			move("done", "you answered: "+ev.Answer)
-			report("03-final.html", "Done: "+s.Workstream.Title, "Answer: "+ev.Answer)
+		switch {
+		case s.Workstream.Phase != "gate":
+		case picked(1, gateOpts...):
+			move("deliver", "you: deliver anyway")
+			res.Again = true
+		default:
+			s.Questions = nil
+			s.Round.Gate++
+			spawn("gate", "")
 		}
 	case "steer":
 		note("steer noted: " + ev.Text)
+		for _, a := range s.Agents {
+			if a.Role == "builder" {
+				res.Sends = append(res.Sends, SendSpec{Agent: a.Handle, Message: ev.Text})
+			}
+		}
+	}
+	// Waits are the whole set: an event that changes nothing keeps them.
+	res.Waits = []Wait{}
+	if s.Waiting != "" {
+		res.Waits = append(res.Waits, Wait{Agent: s.Waiting})
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {

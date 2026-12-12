@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -59,7 +58,8 @@ CREATE TABLE IF NOT EXISTS agents (
 CREATE TABLE IF NOT EXISTS questions (
 	n           INTEGER PRIMARY KEY AUTOINCREMENT,
 	ws          TEXT NOT NULL,
-	key         TEXT NOT NULL,         -- the module's id for it
+	key         TEXT NOT NULL,         -- the module's id for it, e.g. "Q-1"
+	kind        TEXT NOT NULL DEFAULT '',
 	text        TEXT NOT NULL,
 	options     TEXT NOT NULL DEFAULT '[]',
 	recommended TEXT NOT NULL DEFAULT '',
@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS questions (
 	answer      TEXT,
 	asked_at    TEXT NOT NULL,
 	answered_at TEXT,
+	closed_at   TEXT,                  -- a step closed it unanswered
 	UNIQUE (ws, key)
 );
 CREATE TABLE IF NOT EXISTS reports (
@@ -120,12 +121,13 @@ type AgentRow struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// Question is something a step asked of you. ID is the runner's ("Q-7"),
-// Key the module's.
+// Question is something a step asked of you. Key is the module's id for it
+// ("Q-1", unique within the workstream); ID is "<ws>:<key>".
 type Question struct {
 	ID          string     `json:"id"`
 	WS          string     `json:"ws"`
 	Key         string     `json:"key"`
+	Kind        string     `json:"kind,omitempty"`
 	Text        string     `json:"text"`
 	Options     []string   `json:"options"`
 	Recommended string     `json:"recommended,omitempty"`
@@ -133,7 +135,11 @@ type Question struct {
 	Answer      *string    `json:"answer,omitempty"`
 	AskedAt     time.Time  `json:"askedAt"`
 	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
+	ClosedAt    *time.Time `json:"closedAt,omitempty"`
 }
+
+// Open reports whether the question still wants an answer.
+func (q Question) Open() bool { return q.Answer == nil && q.ClosedAt == nil }
 
 // Report is a rendered report, served at URL.
 type Report struct {
@@ -460,6 +466,10 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 			}
 		}
 	}
+	// waits is the whole set to wait on now: it replaces the last one.
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET waiting = 0 WHERE ws = ? AND waiting = 1`, ev.WS); err != nil {
+		return err
+	}
 	for h := range waits {
 		// A wait on an agent the state doesn't list still gets a row.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (handle, ws, waiting, created_at, updated_at) VALUES (?, ?, 1, ?, ?)
@@ -469,17 +479,51 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	}
 	for _, q := range res.Questions {
 		opts, _ := json.Marshal(nonNil(q.Options))
-		r, err := tx.ExecContext(ctx, `INSERT INTO questions (ws, key, text, options, recommended, design, asked_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ws, key) DO NOTHING`,
-			ev.WS, q.ID, q.Text, string(opts), q.Recommended, q.Design, t)
+		r, err := tx.ExecContext(ctx, `INSERT INTO questions (ws, key, kind, text, options, recommended, design, asked_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ws, key) DO NOTHING`,
+			ev.WS, q.ID, q.Kind, q.Text, string(opts), q.Recommended, q.Design, t)
 		if err != nil {
 			return err
 		}
 		if n, _ := r.RowsAffected(); n > 0 {
-			id, _ := r.LastInsertId()
-			if err := addFeed(ctx, tx, ev.WS, "question.asked", map[string]any{"id": qid(id), "key": q.ID, "text": q.Text}); err != nil {
+			if err := addFeed(ctx, tx, ev.WS, "question.asked", map[string]any{"id": questionID(ev.WS, q.ID), "key": q.ID, "kind": q.Kind, "text": q.Text}); err != nil {
 				return err
 			}
+		}
+	}
+	// The state lists the open questions; any other unanswered one was
+	// closed by the step (a transition closes them all).
+	open := map[string]bool{}
+	for _, k := range res.State.QuestionIDs() {
+		open[k] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM questions WHERE ws = ? AND answer IS NULL AND closed_at IS NULL`, ev.WS)
+	if err != nil {
+		return err
+	}
+	var closing []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return err
+		}
+		if !open[k] {
+			closing = append(closing, k)
+		}
+	}
+	rows.Close()
+	for _, k := range closing {
+		if _, err := tx.ExecContext(ctx, `UPDATE questions SET closed_at = ? WHERE ws = ? AND key = ?`, t, ev.WS, k); err != nil {
+			return err
+		}
+		if err := addFeed(ctx, tx, ev.WS, "question.closed", map[string]any{"id": questionID(ev.WS, k), "key": k}); err != nil {
+			return err
+		}
+	}
+	for _, s := range res.Sends {
+		if err := addFeed(ctx, tx, ev.WS, "agent.sent", map[string]any{"handle": s.Agent, "text": s.Message, "resume": s.Resume, "by": "factory"}); err != nil {
+			return err
 		}
 	}
 	for _, rep := range reports {
@@ -496,6 +540,12 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 			return err
 		}
 	}
+	if res.Again {
+		// Persist, then step again at once: the next step is a tick.
+		if _, err := appendEvent(ctx, tx, ev.WS, map[string]any{"kind": "tick"}); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -506,11 +556,13 @@ func nonNil(s []string) []string {
 	return s
 }
 
-func qid(n int64) string { return "Q-" + strconv.FormatInt(n, 10) }
+// questionID is a question's ID in the API, "<ws>:<key>": the module numbers
+// questions per workstream ("Q-1").
+func questionID(ws, key string) string { return ws + ":" + key }
 
-func parseQID(id string) (int64, bool) {
-	n, err := strconv.ParseInt(strings.TrimPrefix(id, "Q-"), 10, 64)
-	return n, err == nil && strings.HasPrefix(id, "Q-")
+func parseQuestionID(id string) (ws, key string, ok bool) {
+	ws, key, ok = strings.Cut(id, ":")
+	return ws, key, ok && ws != "" && key != ""
 }
 
 const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at`
@@ -595,45 +647,48 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 	return true, tx.Commit()
 }
 
-// AgentSettled records that a waited-on agent settled, and appends the
-// agent-settled event for its workstream's next step.
-func (s *Store) AgentSettled(ctx context.Context, handle, state, errMsg string) (Event, error) {
+// AgentSettled records that an agent settled. If a step is still waiting on
+// it, it appends the agent-settled event for its workstream's next step and
+// returns ok; an agent dropped from the wait set just has its state noted.
+func (s *Store) AgentSettled(ctx context.Context, handle, state, errMsg string) (ev Event, ok bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Event{}, err
+		return Event{}, false, err
 	}
 	defer tx.Rollback()
 	var ws string
-	if err := tx.QueryRowContext(ctx, `SELECT ws FROM agents WHERE handle = ?`, handle).Scan(&ws); err != nil {
-		return Event{}, err
+	var waiting bool
+	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting); err != nil {
+		return Event{}, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agents SET state = ?, error = ?, waiting = 0, updated_at = ? WHERE handle = ?`,
 		state, errMsg, now(), handle); err != nil {
-		return Event{}, err
+		return Event{}, false, err
 	}
 	if err := addFeed(ctx, tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg}); err != nil {
-		return Event{}, err
+		return Event{}, false, err
 	}
-	body := map[string]any{"kind": "agent-settled", "handle": handle, "state": state}
-	if errMsg != "" {
-		body["error"] = errMsg
+	if waiting {
+		body := map[string]any{"kind": "agent-settled", "handle": handle, "state": state}
+		if errMsg != "" {
+			body["error"] = errMsg
+		}
+		ev, err = appendEvent(ctx, tx, ws, body)
+		if err != nil {
+			return Event{}, false, err
+		}
 	}
-	ev, err := appendEvent(ctx, tx, ws, body)
-	if err != nil {
-		return Event{}, err
-	}
-	return ev, tx.Commit()
+	return ev, waiting, tx.Commit()
 }
 
-const qCols = `n, ws, key, text, options, recommended, design, answer, asked_at, answered_at`
+const qCols = `ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at`
 
 func scanQ(sc interface{ Scan(...any) error }) (Question, error) {
 	var q Question
-	var n int64
 	var opts, asked string
-	var answer, answered sql.NullString
-	err := sc.Scan(&n, &q.WS, &q.Key, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered)
-	q.ID = qid(n)
+	var answer, answered, closed sql.NullString
+	err := sc.Scan(&q.WS, &q.Key, &q.Kind, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered, &closed)
+	q.ID = questionID(q.WS, q.Key)
 	json.Unmarshal([]byte(opts), &q.Options)
 	q.Options = nonNil(q.Options)
 	if answer.Valid {
@@ -641,6 +696,7 @@ func scanQ(sc interface{ Scan(...any) error }) (Question, error) {
 	}
 	q.AskedAt = parseT(asked)
 	q.AnsweredAt = parseTime(answered)
+	q.ClosedAt = parseTime(closed)
 	return q, err
 }
 
@@ -648,7 +704,7 @@ func scanQ(sc interface{ Scan(...any) error }) (Question, error) {
 // first.
 func (s *Store) Questions(ctx context.Context, ws string, open bool) ([]Question, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+qCols+` FROM questions
-		WHERE (?1 = '' OR ws = ?1) AND (?2 = 0 OR answer IS NULL) ORDER BY n`, ws, open)
+		WHERE (?1 = '' OR ws = ?1) AND (?2 = 0 OR (answer IS NULL AND closed_at IS NULL)) ORDER BY n`, ws, open)
 	if err != nil {
 		return nil, err
 	}
@@ -664,12 +720,14 @@ func (s *Store) Questions(ctx context.Context, ws string, open bool) ([]Question
 	return out, rows.Err()
 }
 
-// ErrAnswered is an answer to a question that already has one.
-var ErrAnswered = errors.New("question already answered")
+// ErrAnswered is an answer to a question that already has one, or that a
+// step closed.
+var ErrAnswered = errors.New("question already answered or closed")
 
-// AnswerQuestion records your answer and appends the answered event.
+// AnswerQuestion records your answer and appends the answered event, which
+// names the question by the module's key.
 func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question, Event, error) {
-	n, ok := parseQID(id)
+	ws, key, ok := parseQuestionID(id)
 	if !ok {
 		return Question{}, Event{}, ErrNotFound
 	}
@@ -678,17 +736,17 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 		return Question{}, Event{}, err
 	}
 	defer tx.Rollback()
-	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE n = ?`, n))
+	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, Event{}, ErrNotFound
 	} else if err != nil {
 		return q, Event{}, err
 	}
-	if q.Answer != nil {
+	if !q.Open() {
 		return q, Event{}, ErrAnswered
 	}
 	t := now()
-	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ? WHERE n = ?`, answer, t, n); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ? WHERE ws = ? AND key = ?`, answer, t, ws, key); err != nil {
 		return q, Event{}, err
 	}
 	q.Answer = &answer

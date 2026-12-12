@@ -41,7 +41,10 @@ type stateFields struct {
 		ID    string `json:"id"`
 		Phase string `json:"phase"`
 	} `json:"workstream"`
-	Agents []StateAgent `json:"agents"`
+	Agents    []StateAgent `json:"agents"`
+	Questions []struct {
+		ID string `json:"id"`
+	} `json:"questions"`
 }
 
 // StateAgent is an agent listed in the state.
@@ -62,6 +65,16 @@ func (s State) Phase() string { f, _ := s.fields(); return f.Workstream.Phase }
 
 // Agents is state.agents.
 func (s State) Agents() []StateAgent { f, _ := s.fields(); return f.Agents }
+
+// QuestionIDs are the ids of state.questions: the open ones.
+func (s State) QuestionIDs() []string {
+	f, _ := s.fields()
+	ids := make([]string, len(f.Questions))
+	for i, q := range f.Questions {
+		ids[i] = q.ID
+	}
+	return ids
+}
 
 // InitialState is the state of a new workstream, before its first step.
 func InitialState(w Workstream) map[string]any {
@@ -90,9 +103,12 @@ type Wait struct {
 	Agent string `json:"agent,omitempty"`
 }
 
-// QuestionSpec is a question a step asks.
+// QuestionSpec is a question a step asks. ID is the module's ("Q-1"),
+// unique within the workstream; kind says what answering it does
+// ("failed", "gate-cap", "gate-incomplete").
 type QuestionSpec struct {
 	ID          string   `json:"id"`
+	Kind        string   `json:"kind,omitempty"`
 	Text        string   `json:"text"`
 	Options     []string `json:"options"`
 	Recommended string   `json:"recommended,omitempty"`
@@ -105,14 +121,28 @@ type ReportSpec struct {
 	HTML string `json:"html"`
 }
 
+// SendSpec is a message a step delivered to an agent.
+type SendSpec struct {
+	Agent   string `json:"agent"`
+	Message string `json:"message"`
+	Resume  bool   `json:"resume"`
+}
+
 // StepResult is what step returns.
 type StepResult struct {
-	State       State             `json:"state"`
-	Transitions []Transition      `json:"transitions"`
-	Waits       []Wait            `json:"waits"`
-	Questions   []QuestionSpec    `json:"questions"`
-	Reports     []ReportSpec      `json:"reports"`
-	Notes       []json.RawMessage `json:"notes"`
+	// State is stored verbatim and passed back whole: the module keeps its
+	// own fields in it.
+	State       State          `json:"state"`
+	Transitions []Transition   `json:"transitions"`
+	// Waits is the whole set of agents to wait on now, replacing the last.
+	Waits     []Wait         `json:"waits"`
+	Questions []QuestionSpec `json:"questions"`
+	Reports   []ReportSpec   `json:"reports"`
+	// Notes are history lines (strings; anything else is kept as JSON).
+	Notes []json.RawMessage `json:"notes"`
+	Sends []SendSpec        `json:"sends"`
+	// Again: persist, then step a {"kind":"tick"} at once.
+	Again bool `json:"again"`
 }
 
 // Machine is the table of phase transitions the module allows.
@@ -292,6 +322,25 @@ func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error)
 	f.machines[ws] = m
 	f.mu.Unlock()
 	return m, nil
+}
+
+// Preflighter is a Factory that can say what a step on a state would use,
+// without effects (factory.preflight), for diagnostics.
+type Preflighter interface {
+	Preflight(ctx context.Context, ws string, state State) (json.RawMessage, error)
+}
+
+func (f *EngineFactory) Preflight(ctx context.Context, ws string, state State) (json.RawMessage, error) {
+	c, err := f.Sessions.Session(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]map[string]string
+	q := fmt.Sprintf(`query($state: String!) { %s { preflight(state: $state) } }`, f.field())
+	if err := c.Query(ctx, q, map[string]any{"state": string(state)}, &data); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data[f.field()]["preflight"]), nil
 }
 
 func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
