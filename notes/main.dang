@@ -249,7 +249,8 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
   let code = out.exitCode
   let stdout = out.stdout
   if (code != 0) {
-    raise `fab ${method} ${path}: ${stdout.trimSpace}`
+    # fab's error is the body (stdout); curl's own failure is on stderr.
+    raise `fab ${method} ${path}: ` + (stdout.trimSpace + " " + out.stderr.trimSpace).trimSpace
   }
   stdout
 }

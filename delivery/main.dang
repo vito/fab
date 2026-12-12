@@ -332,7 +332,8 @@ let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String!
     .withEnvVariable("NONCE", Random.string)
     .withExec(["sh", "-c", uploadScript], expect: ReturnType.ANY)
   if (out.exitCode != 0) {
-    raise `fab refused image ${path}: ${out.stdout.trimSpace}`
+    # fab's refusal is the body (stdout); curl's own failure is on stderr.
+    raise `fab refused image ${path}: ` + (out.stdout.trimSpace + " " + out.stderr.trimSpace).trimSpace
   }
   out.stdout.trimSpace
 }
