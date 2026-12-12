@@ -97,10 +97,11 @@ old one to exit (`$FAB_HOME/serve.lock`).
   which sessions queue their prompts, and why not. The opt-in is sealed when
   a session opens, so a session held since before it stays without one
   until it is reopened. fab answers some itself: approvals you allowed
-  "Always" (it remembers those grants in `fab.db`, as the CLI does), then
+  "forever" (it remembers those grants in `fab.db`, as the CLI does), then
   `[[prompts.rules]]` in `$FAB_HOME/fab.toml` (`--config`), which fab
-  writes on first start with one rule, fab's own `fab/<ws>/*` branches
-  pushed by the committer module, and reads again whenever it changes. It
+  writes on first start with one rule, the workstream's own `fab/<ws>/*`
+  branches of its repo pushed by the committer module, and reads again
+  whenever it changes (a new rule answers what is waiting too). It
   never answers a string, secret or choice prompt: those are agents'
   questions for you. "Always allow this" on an approval card appends a rule
   to `fab.toml`, after showing it.

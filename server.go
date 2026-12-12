@@ -456,9 +456,9 @@ func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 // alwaysAllow is an approval card's "Always allow this": {"scope":
-// "module" (default) | "function" | "moduleRef"} previews the rule it would
-// append to fab.toml; with "save": true, it appends it and answers the
-// prompt "session".
+// "source" | "function" | "moduleRef" | "name" (see RuleScopes; default:
+// DefaultRuleScope)} previews the rule it would append to fab.toml; with
+// "save": true, it appends it and answers the prompt "session".
 func (s *server) alwaysAllow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Scope string `json:"scope"`
@@ -467,18 +467,15 @@ func (s *server) alwaysAllow(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
-	rule, block, p, err := s.r.AlwaysAllow(r.Context(), r.PathValue("ws"), r.PathValue("id"), in.Scope, in.Save)
-	path := ""
-	if s.r.Rules != nil {
-		path = s.r.Rules.Path
-	}
-	out := map[string]any{"rule": rule, "toml": block, "path": path, "saved": in.Save && err == nil}
+	out, err := s.r.AlwaysAllow(r.Context(), r.PathValue("ws"), r.PathValue("id"), in.Scope, in.Save)
 	switch {
 	case err == nil:
-		if in.Save {
-			out["prompt"] = p
-		}
 		writeJSON(w, http.StatusOK, out)
+	case out.Saved:
+		// The rule is in fab.toml, but the prompt wasn't answered: say so,
+		// without offering to save it again.
+		writeJSON(w, http.StatusOK, map[string]any{"rule": out.Rule, "toml": out.TOML, "path": out.Path, "scope": out.Scope,
+			"saved": true, "prompt": out.Prompt, "error": err.Error()})
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
 	case errors.Is(err, ErrPromptResolved):

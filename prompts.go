@@ -118,8 +118,15 @@ func (r *Runner) followPromptQueues(ps promptSessions) {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	rulesGen := 0
 	for {
 		r.syncPromptWatches(ps)
+		// fab.toml changed (or this is the first look): its rules may
+		// answer prompts already waiting.
+		if _, gen, _ := r.Rules.read(); gen != rulesGen {
+			rulesGen = gen
+			r.applyAutoAnswers(r.ctx, PromptQuery{})
+		}
 		select {
 		case <-r.ctx.Done():
 			return
@@ -367,8 +374,15 @@ func (r *Runner) autoAnswer(ctx context.Context, ws string, p Prompt) (PromptAns
 		}
 	}
 	rules, _ := r.Rules.Rules() // a broken fab.toml has none: every prompt is a card
+	if len(rules) == 0 {
+		return PromptAnswer{}, "", false
+	}
+	vars := ruleVars{WS: ws}
+	if w, _, err := r.Store.Workstream(ctx, ws); err == nil {
+		vars.Repo = repoName(w.Repo)
+	}
 	for _, rule := range rules {
-		if a, ok := rule.Match(ws, p); ok {
+		if a, ok := rule.Match(vars, p); ok {
 			return a, "rule " + rule.Name, true
 		}
 	}
@@ -394,42 +408,64 @@ func (r *Runner) applyAutoAnswers(ctx context.Context, q PromptQuery) {
 	}
 }
 
+// AlwaysAllowed is what "Always allow this" did, or would do.
+type AlwaysAllowed struct {
+	Rule   PromptRule   `json:"rule"`
+	TOML   string       `json:"toml"`  // the block it appends
+	Path   string       `json:"path"`  // to this fab.toml
+	Scope  string       `json:"scope"` // how it is scoped (RuleScopes)
+	Saved  bool         `json:"saved"` // it is in fab.toml now
+	Prompt PromptRecord `json:"prompt"`
+}
+
 // AlwaysAllow is "Always allow this" on an approval card: the rule it
-// would write to fab.toml (scoped per RuleFor) and the block it would
-// append; with save, it appends it, answers the prompt "session", and
-// answers the pending prompts the rule covers too.
-func (r *Runner) AlwaysAllow(ctx context.Context, ws, id, scope string, save bool) (PromptRule, string, PromptRecord, error) {
+// would write to fab.toml (scoped per RuleFor; "" for DefaultRuleScope)
+// and the block it would append; with save, it appends it (unless fab.toml
+// has the same rule already), answers the prompt "session", and answers
+// the pending prompts the rule covers too.
+func (r *Runner) AlwaysAllow(ctx context.Context, ws, id, scope string, save bool) (AlwaysAllowed, error) {
+	var out AlwaysAllowed
 	rec, err := r.Store.PromptByID(ctx, ws, id)
 	if err != nil {
-		return PromptRule{}, "", rec, err
+		return out, err
 	}
-	rule, err := RuleFor(rec.Prompt, scope)
-	if err != nil {
-		return rule, "", rec, err
+	out.Prompt = rec
+	if scope == "" {
+		scope = DefaultRuleScope(rec.Prompt)
+	}
+	out.Scope = scope
+	if out.Rule, err = RuleFor(rec.Prompt, scope); err != nil {
+		return out, err
 	}
 	comment := fmt.Sprintf("Added by fab (\"Always allow this\", %s): answered %s prompt %s in workstream %s.",
 		time.Now().UTC().Format("2006-01-02 15:04 MST"), rec.Kind, id, ws)
-	block := rule.TOML(comment)
+	out.TOML = out.Rule.TOML(comment)
+	if r.Rules != nil {
+		out.Path = r.Rules.Path
+	}
 	if !save {
-		return rule, block, rec, nil
+		return out, nil
 	}
 	if r.Rules == nil {
-		return rule, block, rec, errors.New("fab has no fab.toml to write rules to")
+		return out, errors.New("fab has no fab.toml to write rules to")
 	}
 	if !rec.Pending() {
-		return rule, block, rec, fmt.Errorf("%w: it was %s", ErrPromptResolved, rec.Resolution)
+		return out, fmt.Errorf("%w: it was %s", ErrPromptResolved, rec.Resolution)
 	}
-	if err := r.Rules.Append(rule, comment); err != nil {
-		return rule, block, rec, err
+	if rules, _ := r.Rules.Rules(); !hasRule(rules, out.Rule) {
+		if err := r.Rules.Append(out.Rule, comment); err != nil {
+			return out, err
+		}
+		log.Printf("%s: wrote rule %q to %s", ws, out.Rule.Name, r.Rules.Path)
 	}
-	log.Printf("%s: wrote rule %q to %s", ws, rule.Name, r.Rules.Path)
+	out.Saved = true
 	session := "session"
-	rec, err = r.answerPrompt(context.WithoutCancel(ctx), ws, id, PromptAnswer{Approval: &session}, "you", "and wrote rule "+rule.Name+" to fab.toml")
+	out.Prompt, err = r.answerPrompt(context.WithoutCancel(ctx), ws, id, PromptAnswer{Approval: &session}, "you", "and wrote rule "+out.Rule.Name+" to fab.toml")
 	if err != nil {
-		err = fmt.Errorf("wrote rule %s to %s, but answering this prompt: %w", rule.Name, r.Rules.Path, err)
+		err = fmt.Errorf("wrote rule %s to %s, but answering this prompt: %w", out.Rule.Name, r.Rules.Path, err)
 	}
 	r.applyAutoAnswers(context.WithoutCancel(r.ctxOr(ctx)), PromptQuery{})
-	return rule, block, rec, err
+	return out, err
 }
 
 // ctxOr is the runner's context once it started, else ctx.

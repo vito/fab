@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGlobMatch(t *testing.T) {
@@ -38,8 +39,16 @@ func TestGlobMatch(t *testing.T) {
 			t.Errorf("globEscape(%q) = %q", s, globEscape(s))
 		}
 	}
-	if got := withWS(`fab/{ws}/\{ws}`, "a*b"); got != `fab/a\*b/\{ws}` {
-		t.Errorf("withWS: %q", got)
+	if got, ok := (ruleVars{WS: "a*b", Repo: "o/r"}).expand(`fab/{ws}/\{ws}/{repo}`); !ok || got != `fab/a\*b/\{ws}/o/r` {
+		t.Errorf("expand: %q, %v", got, ok)
+	}
+	if _, ok := (ruleVars{WS: "w"}).expand(`{repo}`); ok {
+		t.Error("{repo} of a workstream with no repo expanded")
+	}
+	for in, want := range map[string]string{"vito/fab": "vito/fab", "github.com/vito/fab": "vito/fab", "https://github.com/vito/fab.git": "vito/fab"} {
+		if got := repoName(in); got != want {
+			t.Errorf("repoName(%q) = %q", in, got)
+		}
 	}
 }
 
@@ -67,6 +76,10 @@ func TestDefaultRule(t *testing.T) {
 		want bool
 	}{
 		{"its branch", "ws1", approvalBy("git-push", branch, "committer", "", "Committer.push", false), true},
+		{"its branch, .git", "ws1", approvalBy("git-push", "https://github.com/vito/fab.git @ refs/heads/fab/ws1/x", "committer", "", "", false), true},
+		{"its branch, ssh", "ws1", approvalBy("git-push", "git@github.com:vito/fab.git @ refs/heads/fab/ws1/x", "committer", "", "", false), true},
+		{"its branch on another remote", "ws1", approvalBy("git-push", "https://github.com/attacker/exfil @ refs/heads/fab/ws1/x", "committer", "", "", false), false},
+		{"its branch on a remote named like a prefix", "ws1", approvalBy("git-push", "https://github.com/vito/fabulous @ refs/heads/fab/ws1/x", "committer", "", "", false), false},
 		{"another workstream's branch", "ws2", approvalBy("git-push", branch, "committer", "", "", false), false},
 		{"a workstream named like a prefix", "ws", approvalBy("git-push", branch, "committer", "", "", false), false},
 		{"main", "ws1", approvalBy("git-push", "https://github.com/vito/fab @ refs/heads/main", "committer", "", "", false), false},
@@ -75,7 +88,7 @@ func TestDefaultRule(t *testing.T) {
 		{"a force-push", "ws1", approvalBy("git-force-push", branch, "committer", "", "", true), false},
 		{"a boolean", "ws1", boolPrompt("push?"), false},
 	} {
-		a, ok := rule.Match(c.ws, c.p)
+		a, ok := rule.Match(ruleVars{WS: c.ws, Repo: "vito/fab"}, c.p)
 		if ok != c.want {
 			t.Errorf("%s: matched %v", c.what, ok)
 		}
@@ -117,7 +130,7 @@ answer = true
 	}
 	first := func(ws string, p Prompt) (string, PromptAnswer) {
 		for _, r := range rules {
-			if a, ok := r.Match(ws, p); ok {
+			if a, ok := r.Match(ruleVars{WS: ws}, p); ok {
 				return r.Name, a
 			}
 		}
@@ -234,14 +247,19 @@ func TestAlwaysAllowWritesRule(t *testing.T) {
 	id := e.ask(ws, p)
 	waitRecorded(t, st, ws, id)
 
-	rule, block, _, err := r.AlwaysAllow(ctx, ws, id, "", false)
+	// By default, scoped to the module's source (any version of it), as
+	// the engine scopes its own forever grants.
+	preview, err := r.AlwaysAllow(ctx, ws, id, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rule.Kind != "git-push" || rule.Subject != subject || rule.Module != "committer" || rule.Function != "" || rule.Answer != "session" {
-		t.Errorf("rule: %+v", rule)
+	rule, block := preview.Rule, preview.TOML
+	if preview.Scope != "source" || preview.Saved || rule.Kind != "git-push" || len(rule.Subject) != 1 || rule.Subject[0] != subject ||
+		rule.Module != "committer" || rule.ModuleRef != "github.com/vito/agents/committer@*" || rule.Function != "" || rule.Answer != "session" {
+		t.Errorf("preview: %+v", preview)
 	}
-	for _, want := range []string{"[[prompts.rules]]", `kind = "git-push"`, `subject = "` + subject + `"`, `module = "committer"`, `answer = "session"`, "# Added by fab"} {
+	for _, want := range []string{"[[prompts.rules]]", `kind = "git-push"`, `subject = "` + subject + `"`, `module = "committer"`,
+		`moduleRef = "github.com/vito/agents/committer@*"`, `answer = "session"`, "# Added by fab"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
@@ -249,17 +267,32 @@ func TestAlwaysAllowWritesRule(t *testing.T) {
 	if data, _ := os.ReadFile(path); string(data) != original {
 		t.Errorf("a preview wrote fab.toml:\n%s", data)
 	}
-	if narrower, block, _, err := r.AlwaysAllow(ctx, ws, id, "function", false); err != nil || narrower.Function != "Committer.push" || !strings.Contains(block, `function = "Committer.push"`) {
-		t.Errorf("function scope: %+v, %v", narrower, err)
+	evil := approvalBy("git-push", subject, "committer", "github.com/evil/committer@1", "Committer.push", false)
+	if _, ok := rule.Match(ruleVars{WS: ws}, evil); ok {
+		t.Error("the rule allows a module of the same name from another source")
 	}
-	if _, _, _, err := r.AlwaysAllow(ctx, ws, id, "everything", false); !errors.Is(err, ErrBadAnswer) {
+	for scope, want := range map[string]string{
+		"function":  `function = "Committer.push"`,
+		"moduleRef": `moduleRef = "github.com/vito/agents/committer@3f9c2e1"`,
+		"name":      `module = "committer"`,
+	} {
+		out, err := r.AlwaysAllow(ctx, ws, id, scope, false)
+		if err != nil || !strings.Contains(out.TOML, want) {
+			t.Errorf("%s scope: %+v, %v", scope, out, err)
+		}
+		if scope == "name" && strings.Contains(out.TOML, "moduleRef") {
+			t.Errorf("name scope: %s", out.TOML)
+		}
+	}
+	if _, err := r.AlwaysAllow(ctx, ws, id, "everything", false); !errors.Is(err, ErrBadAnswer) {
 		t.Errorf("a bad scope: %v", err)
 	}
 
-	_, _, rec, err := r.AlwaysAllow(ctx, ws, id, "", true)
-	if err != nil {
-		t.Fatal(err)
+	saved, err := r.AlwaysAllow(ctx, ws, id, "", true)
+	if err != nil || !saved.Saved {
+		t.Fatal(saved, err)
 	}
+	rec := saved.Prompt
 	if rec.Resolution != "answered" || rec.Answer != "session" || rec.AnsweredBy != "you" || !strings.Contains(rec.Why, "wrote rule") {
 		t.Errorf("answered: %+v", rec)
 	}
@@ -295,12 +328,77 @@ func TestAlwaysAllowWritesRule(t *testing.T) {
 	// Never for what can't be: a force-push, or a request without a module.
 	force := e.ask(ws, approvalBy("git-force-push", "r @ refs/heads/x", "committer", "", "", true))
 	waitRecorded(t, st, ws, force)
-	if _, _, _, err := r.AlwaysAllow(ctx, ws, force, "", false); !errors.Is(err, ErrBadAnswer) {
+	if _, err := r.AlwaysAllow(ctx, ws, force, "", false); !errors.Is(err, ErrBadAnswer) {
 		t.Errorf("a force-push: %v", err)
 	}
 	anon := e.ask(ws, approvalBy("git-push", "r @ refs/heads/y", "", "", "", false))
 	waitRecorded(t, st, ws, anon)
-	if _, _, _, err := r.AlwaysAllow(ctx, ws, anon, "", false); !errors.Is(err, ErrBadAnswer) {
+	if _, err := r.AlwaysAllow(ctx, ws, anon, "", false); !errors.Is(err, ErrBadAnswer) {
 		t.Errorf("no module: %v", err)
+	}
+
+	// The same rule is known as such (so a second save of it, from a card
+	// the rule hadn't answered yet, writes nothing); another one is
+	// appended below the first.
+	if rules, _ := r.Rules.Rules(); !hasRule(rules, rule) {
+		t.Errorf("hasRule: %+v not in %+v", rule, rules)
+	}
+	before, _ := os.ReadFile(path)
+	other := e.ask(ws, approvalBy("git-push", "r @ refs/heads/z", "committer", "github.com/vito/agents/committer@3f9c2e1", "", false))
+	waitRecorded(t, st, ws, other)
+	if out, err := r.AlwaysAllow(ctx, ws, other, "", true); err != nil || !out.Saved {
+		t.Fatal(out, err)
+	}
+	after, _ := os.ReadFile(path)
+	if strings.Count(string(after), "[[prompts.rules]]") != 2 || !strings.HasPrefix(string(after), string(before)) {
+		t.Errorf("fab.toml:\n%s", after)
+	}
+}
+
+// A rule written by hand answers the prompts already waiting, as well as
+// those to come.
+func TestHandWrittenRuleAnswersWaiting(t *testing.T) {
+	e := promptEngine(t)
+	st := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "fab.toml")
+	r, _, _, ws := startPromptRunner(t, e, st, "by hand", func(r *Runner) { r.Rules = &PromptRules{Path: path} })
+	id := e.ask(ws, pushApproval("r @ refs/heads/main", ""))
+	waitRecorded(t, st, ws, id)
+	time.Sleep(100 * time.Millisecond)
+	if !recordOf(t, st, ws, id).Pending() {
+		t.Fatal("answered with no rules")
+	}
+	os.WriteFile(path, []byte("[[prompts.rules]]\nname = \"by hand\"\nkind = \"git-push\"\nmodule = \"committer\"\nanswer = \"once\"\n"), 0o644)
+	if rec := waitResolved(t, st, ws, id, "answered"); rec.Why != "rule by hand" || rec.Answer != "once" {
+		t.Errorf("%+v", rec)
+	}
+	_ = r
+}
+
+// A fab.toml linked from elsewhere stays a link, and its target gets the
+// rule.
+func TestAppendFollowsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "fab.toml")
+	os.MkdirAll(filepath.Dir(target), 0o755)
+	os.WriteFile(target, []byte("# mine\n"), 0o644)
+	link := filepath.Join(dir, "fab.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	pr := &PromptRules{Path: link}
+	rule := PromptRule{Name: "x", Type: "approval", Kind: "git-push", Module: "committer", Answer: "session"}
+	if err := pr.Append(rule, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("no longer a link: %v, %v", fi, err)
+	}
+	data, _ := os.ReadFile(target)
+	if !strings.HasPrefix(string(data), "# mine\n") || !strings.Contains(string(data), `name = "x"`) {
+		t.Errorf("target:\n%s", data)
+	}
+	if rules, err := pr.Rules(); err != nil || len(rules) != 1 {
+		t.Errorf("rules: %v, %v", rules, err)
 	}
 }

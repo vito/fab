@@ -164,7 +164,7 @@ async function loadRules() {
       cell(row, r.name);
       cell(row, r.type);
       cell(row, r.kind, "mono");
-      cell(row, r.subject || "any", "mono");
+      cell(row, Array.isArray(r.subject) ? r.subject.join("\n") : r.subject || "any", "mono").style.whiteSpace = "pre-line";
       cell(row, [r.module && "module " + r.module, r.moduleRef && "ref " + r.moduleRef, r.function && "function " + r.function].filter(Boolean).join(" · ") || "any", "small");
       cell(row, String(r.answer));
     }

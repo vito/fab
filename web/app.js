@@ -260,10 +260,13 @@ const decisionLabels = {
   forever: "Allow forever",
 };
 
+// How "Always allow this" may scope its rule, beyond the kind and subject
+// (see RuleScopes in rules.go).
 const ruleScopes = [
-  { scope: "module", label: "this kind, subject and module", need: () => true },
-  { scope: "function", label: "… and only its function", need: (r) => r.function },
-  { scope: "moduleRef", label: "… and only this exact module ref", need: (r) => r.moduleRef },
+  { scope: "source", label: (r) => `module ${r.module} from its source, any version`, need: (r) => r.moduleRef },
+  { scope: "function", label: (r) => `… and only its function ${r.function}`, need: (r) => r.function },
+  { scope: "moduleRef", label: () => "… and only this exact version of it", need: (r) => r.moduleRef },
+  { scope: "name", label: (r) => `any module named ${r.module}, from any source`, need: () => true },
 ];
 
 // alwaysAllowEl is an approval card's "Always allow this": it shows the
@@ -274,15 +277,16 @@ function alwaysAllowEl(p, card, status, onAnswered) {
   const url = `/v1/prompts/${encodeURIComponent(p.ws)}/${encodeURIComponent(p.id)}/rule`;
   const r = p.requester || {};
   const box = el("div.rulebox", { hidden: true });
-  let scope = "module";
+  let scope = ""; // the server's default, until you pick
   async function preview() {
     try {
       const d = await api(url, { body: { scope } });
+      scope = d.scope;
       box.replaceChildren(
-        el("div.small", "Append to ", el("span.mono", d.path || "fab.toml"), ", and allow this for the session:"),
+        el("div.small", "Append to ", el("span.mono", d.path || "fab.toml"), ", and allow this for the session. Allow this kind and subject for:"),
         el("div.scopes", ruleScopes.filter((s) => s.need(r)).map((s) => el("label.small",
           el("input", { type: "radio", name: "scope-" + p.ws + "-" + p.id, value: s.scope, checked: s.scope === scope,
-            onchange: () => { scope = s.scope; preview(); } }), " ", s.label))),
+            onchange: () => { scope = s.scope; preview(); } }), " ", s.label(r)))),
         el("pre.toml", d.toml),
         el("div.opts",
           el("button.btn.pri", { onclick: save, "data-save-rule": "" }, "Save rule and allow"),
@@ -297,7 +301,10 @@ function alwaysAllowEl(p, card, status, onAnswered) {
     card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
     try {
       const d = await api(url, { body: { scope, save: true } });
-      status.textContent = "rule “" + d.rule.name + "” saved; allowed for the session";
+      box.hidden = true;
+      status.textContent = d.error
+        ? "rule “" + d.rule.name + "” saved, but: " + d.error
+        : "rule “" + d.rule.name + "” saved; allowed for the session";
       card.classList.add("answered");
       onAnswered && onAnswered();
     } catch (e) {
