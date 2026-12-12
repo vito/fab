@@ -23,19 +23,22 @@ type FabDev {
       .stdout
   }
 
+  # The factory checks construct the factory with this workspace, as a
+  # session opened in a vito/fab checkout injects it.
+
   """
   The factory's machine: known phases, no duplicate transitions.
   """
-  factoryMachine: Void @check {
-    print(checkFactoryMachine)
+  factoryMachine(source: Workspace!): Void @check {
+    print(checkFactoryMachine(factory(ws: source)))
     null
   }
 
   """
   The factory's effects reach GitHub and find their tools (live, no model).
   """
-  factoryPreflight: Void @check @cache(policy: FunctionCachePolicy.Never) {
-    print(checkFactoryPreflight)
+  factoryPreflight(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkFactoryPreflight(factory(ws: source)))
     null
   }
 
@@ -43,8 +46,8 @@ type FabDev {
   The factory's trivial lane on canned observations: intake, build, gate,
   deliver, done. Every step is checked against the machine.
   """
-  factoryHappyPath: Void @check {
-    print(checkFactoryHappyPath)
+  factoryHappyPath(source: Workspace!): Void @check {
+    print(checkFactoryHappyPath(factory(ws: source)))
     null
   }
 
@@ -52,32 +55,32 @@ type FabDev {
   Gate BLOCKs: two automatic kick-backs, then the gate-cap question and its
   answers.
   """
-  factoryKickBacks: Void @check {
-    print(checkFactoryKickBacks)
+  factoryKickBacks(source: Workspace!): Void @check {
+    print(checkFactoryKickBacks(factory(ws: source)))
     null
   }
 
   """
   A gate round without a verdict asks, and a rerun ticks.
   """
-  factoryGateIncomplete: Void @check {
-    print(checkFactoryGateIncomplete)
+  factoryGateIncomplete(source: Workspace!): Void @check {
+    print(checkFactoryGateIncomplete(factory(ws: source)))
     null
   }
 
   """
   Failures in every phase become a question; retry and abandon.
   """
-  factoryFailures: Void @check {
-    print(checkFactoryFailures)
+  factoryFailures(source: Workspace!): Void @check {
+    print(checkFactoryFailures(factory(ws: source)))
     null
   }
 
   """
   Steers: into the brief, to the builder, reopening a finished workstream.
   """
-  factorySteer: Void @check {
-    print(checkFactorySteer)
+  factorySteer(source: Workspace!): Void @check {
+    print(checkFactorySteer(factory(ws: source)))
     null
   }
 
