@@ -346,22 +346,23 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 					s.Stack = "linked"
 					note("linked the pull requests as a stack (gh stack link)")
 				}
-				if s.Report == nil || s.Report.Round < s.Round.Gate {
-					if f.Reporter {
-						spawn("report", "")
-						s.Report = &struct {
-							Handle string `json:"handle"`
-							Round  int    `json:"round"`
-							Status string `json:"status"`
-						}{s.Waiting, s.Round.Gate, "writing"}
-						note(fmt.Sprintf("reporter %s is writing the final report for gate round %d", s.Waiting, s.Round.Gate))
-					} else {
-						keepReport()
-					}
-				}
-				break
 			}
-			if merged == len(layers()) {
+			// A delivered round without a final report gets one (the first
+			// round's, or a later round's refresh).
+			if s.Report == nil || s.Report.Round < s.Round.Gate {
+				if f.Reporter {
+					spawn("report", "")
+					s.Report = &struct {
+						Handle string `json:"handle"`
+						Round  int    `json:"round"`
+						Status string `json:"status"`
+					}{s.Waiting, s.Round.Gate, "writing"}
+					note(fmt.Sprintf("reporter %s is writing the final report for gate round %d", s.Waiting, s.Round.Gate))
+				} else {
+					keepReport()
+				}
+			}
+			if len(opened) == 0 && merged == len(layers()) {
 				labels := []string{}
 				for _, l := range layers() {
 					labels = append(labels, fmt.Sprintf("#%v", latest(l.Branch)["number"]))
