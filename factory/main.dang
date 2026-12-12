@@ -193,9 +193,10 @@ type Factory {
     "gate-incomplete" question.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
-    rewrites an open one's title, body and base after a later gate round,
-    or reads its state into state.prs (state "OPEN" | "MERGED" | "CLOSED",
-    draft, head). Each body is the builder's, then fab's footer: Dagger
+    rewrites an open one's title and body after a later gate round (and its
+    base when it differs: a stacked one keeps its base, noted), or reads
+    its state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft,
+    head). Each body is the builder's, then fab's footer: Dagger
     Cloud trace links (builders, each gate round's agents), every gate
     round's findings folded with how each was addressed, "Built by fab".
     Never the brief, never a link to fab. A stack is linked with `gh stack
@@ -664,11 +665,12 @@ type Factory {
 
   # A layer's pull request, with gh: "open" opens the draft (or finds the
   # branch's open one and rewrites it), "edit" rewrites an open one's title,
-  # body and base, "body" its body only, "reopen" reopens it, "view" reads
-  # it; each returns its number, URL, state, whether it is a draft, its head
-  # and base.
+  # body and base (a stacked one keeps its base: see pullScript), "body" its
+  # body only, "reopen" reopens it, "view" reads it; each returns its
+  # number, URL, state, whether it is a draft, its head and base. A fakeGh
+  # (pullWith's) never sees the factory's token.
   let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
-    let tok = token
+    let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
     if (tok == null) {
       raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
     }
@@ -794,7 +796,11 @@ type Factory {
       .withEnvVariable("FAB_NONCE", Random.string)
     let tok = token
     let c = if (tok != null) { base.withSecretVariable("GH_TOKEN", tok) } else { base }
-    scriptOutput(c, lsRemoteScript).trimSpace
+    let hint = if (tok != null) { " (is the factory's githubToken valid?)" } else { "" }
+    let out = scriptOutput(c, lsRemoteScript) rescue {
+      err: Error => raise `git ls-remote ${slug} ${ref}: ${plain(err.message)}${hint}`
+    }
+    out.trimSpace
   }
 }
 

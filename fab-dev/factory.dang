@@ -148,7 +148,7 @@ let checkFactoryPreflight(source: Workspace!): String! {
   let pb: {{builderGithub: String!, baseHead: String!}}! = JSON.decode(bogus.preflight(state))
   assert(message: pb.builderGithub) { pb.builderGithub.hasPrefix("none: gh api user") and pb.builderGithub.contains("Bad credentials") }
   # git with that token fails, and says why, rather than finding no base.
-  assert(message: pb.baseHead) { pb.baseHead.hasPrefix("error: fatal:") }
+  assert(message: pb.baseHead) { pb.baseHead.hasPrefix("error: git ls-remote vito/fab refs/heads/sessions-index: fatal:") and pb.baseHead.hasSuffix("(is the factory's githubToken valid?)") }
   # The gate's cap is the usual run's (a live report printed "Round 1 of at
   # most 99"), raised when rounds go past it, so the gate never escalates.
   assert { p.gateMaxRounds == 3 }
