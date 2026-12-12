@@ -233,9 +233,11 @@ let guide: String! = """
 # are only known while it runs, and the tunnel fab passes in runs only while
 # something binds it (withServiceBinding below starts it for the request).
 # endpoint reads a Host.service's port from its definition, and a container
-# service's from its exposed ports.
+# service's from its exposed ports; a container service exposing none is
+# taken to listen on fab's default port, 7070.
 let call(fab: Service!, method: String!, path: String!, body: String!): String! {
-  let port = fab.endpoint.split(":").takeLast[0] ?? "7070"
+  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let port = endpoint.split(":").takeLast[0]!
   let url = `http://fab:${port}${path}`
   let out = container
     .from("alpine:3.22")
