@@ -308,6 +308,43 @@ func TestForeverGrantAutoAnswers(t *testing.T) {
 	}
 }
 
+// The demo seeds a prompt of every type, once, and takes their answers.
+func TestDemoPrompts(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	r.Prompts = DemoPrompts{}
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedDemoPrompts(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := r.Store.Prompts(ctx, PromptQuery{Pending: true})
+	var types []string
+	for _, p := range ps {
+		types = append(types, p.Type)
+	}
+	slices.Sort(types)
+	if strings.Join(slices.Compact(types), ",") != "approval,boolean,choice,secret,string" {
+		t.Errorf("seeded %v", types)
+	}
+	if err := SeedDemoPrompts(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := r.Store.Prompts(ctx, PromptQuery{}); len(again) != len(ps) {
+		t.Errorf("seeded twice: %d, then %d", len(ps), len(again))
+	}
+	for _, p := range ps {
+		if p.Type != "boolean" {
+			continue
+		}
+		rec, err := r.AnswerPrompt(ctx, p.WS, p.ID, PromptAnswer{Boolean: ptr(true)})
+		if err != nil || rec.Resolution != "answered" {
+			t.Errorf("answer %s: %+v, %v", p.ID, rec, err)
+		}
+	}
+}
+
 // Secrets are sent, never kept.
 func TestSecretAnswersAreNotRecorded(t *testing.T) {
 	e := promptEngine(t)

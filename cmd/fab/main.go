@@ -142,6 +142,7 @@ func serve(ctx context.Context, args []string) error {
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
 	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does without a GitHub token")
+	demoPrompts := fs.Bool("demo-prompts", true, "the demo starts with a workstream whose session has a prompt of every type waiting (if fab.db has no prompts yet)")
 	stopHolders := fs.Bool("stop-holders", false, "on shutdown, end every workstream session (their agents end with them) instead of leaving them for the next serve to reattach to")
 	grace := fs.Duration("grace", 8*time.Second, "on shutdown, how long steps in flight may take to finish (under `dagger api with-session`, keep it below its --cleanup-timeout, 10s by default, after which it kills fab)")
 	fs.Parse(args)
@@ -193,6 +194,7 @@ func serve(ctx context.Context, args []string) error {
 		// No engine sessions, but released like real ones: the agents of a
 		// done workstream show RELEASED, with their transcripts kept.
 		r.Sessions = fab.NoSessions{}
+		r.Prompts = fab.DemoPrompts{}
 	} else {
 		dir, err := filepath.Abs(*workspace)
 		if err != nil {
@@ -230,6 +232,11 @@ func serve(ctx context.Context, args []string) error {
 	}
 	if err := r.Start(ctx); err != nil {
 		return err
+	}
+	if *demo && *demoPrompts {
+		if err := fab.SeedDemoPrompts(ctx, r); err != nil {
+			return fmt.Errorf("seed demo prompts: %w", err)
+		}
 	}
 
 	if host, _, err := net.SplitHostPort(*listen); err == nil && host != "" {
