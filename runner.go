@@ -8,9 +8,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -71,7 +71,7 @@ type Runner struct {
 	// say) unrecorded.
 	stepCtx     context.Context
 	cancelSteps context.CancelFunc
-	stepping    atomic.Int64
+	stepping    map[string]bool // workstreams with a step in flight (under mu)
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -129,20 +129,37 @@ func (r *Runner) Start(ctx context.Context) error {
 
 // Stop is for after Start's ctx is done: no step starts then, and Stop
 // waits up to grace for the steps in flight to finish, then cancels those
-// still running. Their events stay pending, stepped again on the next
-// Start. Sessions are left as they are.
-func (r *Runner) Stop(grace time.Duration) {
+// still running and returns their workstreams. Their events stay pending,
+// stepped again on the next Start, but what they did before the cancel (a
+// spawn, say) went unrecorded. Sessions are left as they are.
+func (r *Runner) Stop(grace time.Duration) (cancelled []string) {
 	if r.cancelSteps == nil {
-		return
+		return nil
+	}
+	busy := func() []string {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var wss []string
+		for ws := range r.stepping {
+			wss = append(wss, ws)
+		}
+		slices.Sort(wss)
+		return wss
 	}
 	deadline := time.Now().Add(grace)
-	for r.stepping.Load() > 0 && time.Now().Before(deadline) {
+	for len(busy()) > 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if n := r.stepping.Load(); n > 0 {
-		log.Printf("stop: cancelling %d steps still running after %s", n, grace)
+	cancelled = busy()
+	if len(cancelled) > 0 {
+		log.Printf("stop: cancelling steps still running after %s: %s", grace, strings.Join(cancelled, ", "))
 	}
 	r.cancelSteps()
+	// Let them return, so nothing steps once Stop has.
+	for deadline := time.Now().Add(5 * time.Second); len(busy()) > 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	return cancelled
 }
 
 func (r *Runner) publish() {
@@ -187,9 +204,7 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 		case <-kick:
 		}
 		for {
-			r.stepping.Add(1)
 			err := r.drain(r.stepCtx, r.ctx, ws)
-			r.stepping.Add(-1)
 			if err == nil {
 				// Only here, between steps on ws's own worker: a release
 				// from anywhere else could end a session a step is using.
@@ -241,6 +256,17 @@ func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 }
 
 func (r *Runner) step(ctx context.Context, ev Event) error {
+	r.mu.Lock()
+	if r.stepping == nil {
+		r.stepping = map[string]bool{}
+	}
+	r.stepping[ev.WS] = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.stepping, ev.WS)
+		r.mu.Unlock()
+	}()
 	r.sessionUsed(ev.WS)
 	w, cur, err := r.Store.Workstream(ctx, ev.WS)
 	if err != nil {

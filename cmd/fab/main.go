@@ -151,6 +151,13 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// One serve per $FAB_HOME: a new one waits for the last to finish
+	// shutting down before it touches the ledger or the holders.
+	lock, err := lockHome(ctx, home)
+	if err != nil || lock == nil {
+		return err
+	}
+	defer lock.Close()
 	st, err := fab.OpenStore(filepath.Join(home, "fab.db"))
 	if err != nil {
 		return err
@@ -172,8 +179,6 @@ func serve(ctx context.Context, args []string) error {
 		})
 	}
 
-	// Listen first: a second serve on the same address fails here, before
-	// it touches the first one's holders.
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -200,6 +205,9 @@ func serve(ctx context.Context, args []string) error {
 		// Sessions an earlier serve left held: their agents are still
 		// live, and the waits on them resume from the ledger in Start.
 		adopted, err := holder.Reattach(ctx)
+		if ctx.Err() != nil {
+			return nil // told to stop while reattaching: leave the holders be
+		}
 		if err != nil {
 			return err
 		}
@@ -238,12 +246,21 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	log.Printf("shutting down: steps in flight have %s to finish", *grace)
-	r.Stop(*grace)
+	cancelled := r.Stop(*grace)
 	if holder != nil {
 		if *stopHolders {
 			log.Print("--stop-holders: ending every workstream session")
 			holder.Close()
-		} else if held := holder.HeldNames(); len(held) > 0 {
+			return nil
+		}
+		// A cancelled step may have spawned agents it never recorded: end
+		// them with their session rather than leave them running beside the
+		// ones the next serve's re-step spawns.
+		for _, ws := range cancelled {
+			log.Printf("%s: its step was cancelled: ending its session", ws)
+			holder.Release(ws)
+		}
+		if held := holder.HeldNames(); len(held) > 0 {
 			log.Printf("leaving %d workstream sessions held for the next serve: %s", len(held), strings.Join(held, ", "))
 		}
 	}
@@ -495,6 +512,35 @@ func hold(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+// lockHome takes $FAB_HOME/serve.lock for this process's life (the caller
+// closes it), waiting while another serve holds it. It returns nil, nil if
+// ctx ends first.
+func lockHome(ctx context.Context, home string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(home, "serve.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	for waited := false; ; waited = true {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
+		}
+		if !waited {
+			log.Printf("another fab serve is using %s; waiting for it to exit", home)
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, nil
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 func fabHome() (string, error) {

@@ -72,8 +72,14 @@ is held by a detached `fab hold` process that outlives `fab serve`, so its
 agents keep working; the next `fab serve` reattaches to the holders and
 resumes waiting on the agents from the ledger. On SIGINT or SIGTERM, `fab
 serve` stops taking work, gives steps in flight `--grace` (1m) to finish,
-and exits, leaving the holders running; `--stop-holders` ends every
-workstream session instead, and their agents with them. A holder exits when
+and exits, leaving the holders running (a workstream whose step had to be
+cancelled has its session ended, since the step may have spawned agents it
+never recorded); `--stop-holders` ends every workstream session instead,
+and their agents with them. A new serve waits for the old one to exit
+(`$FAB_HOME/serve.lock`). A held session keeps the factory module and
+session command it started with: changes to `factory/` or `--session-cmd`
+reach a workstream once its session is released and reopened (or after
+`--stop-holders`), not on restart. A holder exits when
 its workstream no longer needs a session (done, abandoned, waiting on a
 merge), when its session ends, or on SIGTERM. Only if a holder is gone when
 fab comes back do its waited-on agents settle as LOST, for the factory to

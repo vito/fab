@@ -677,7 +677,10 @@ func TestStopLetsStepsFinish(t *testing.T) {
 					hold <- struct{}{}
 				}()
 			}
-			r.Stop(grace)
+			cancelled := r.Stop(grace)
+			if want := !finish; (len(cancelled) == 1 && cancelled[0] == w.ID) != want {
+				t.Errorf("cancelled %v", cancelled)
+			}
 			pending, _ := r.Store.PendingEvents(context.Background(), w.ID)
 			if finish && len(pending) != 0 {
 				t.Errorf("steer still pending after a graceful stop")

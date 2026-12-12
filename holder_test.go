@@ -11,8 +11,10 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -28,6 +30,10 @@ func TestMain(m *testing.M) {
 		case "hold":
 			os.Exit(holdMain(os.Args[2:]))
 		case "fake-session":
+			if len(os.Args) > 3 && os.Args[3] == "slow" { // never reports
+				io.Copy(io.Discard, os.Stdin)
+				os.Exit(0)
+			}
 			os.Exit(fakeSessionMain(os.Args[2]))
 		}
 	}
@@ -293,6 +299,63 @@ func TestReleaseStopsHolder(t *testing.T) {
 	other.Release("ws2")
 	if holderAlive(info.PID, "ws2") {
 		t.Error("holder alive after another fab released it")
+	}
+}
+
+// A fab told to stop while it reattaches leaves the holders be: a ^C on a
+// slow restart must not end the sessions it was keeping.
+func TestReattachCancelledLeavesHolders(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	stateDir := t.TempDir()
+	h1 := testHolder(t, e, stateDir)
+	if _, err := h1.Session(context.Background(), "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := ReadHolderInfo(stateDir, "ws1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h2 := testHolder(t, e, stateDir)
+	if adopted, err := h2.Reattach(ctx); len(adopted) != 0 || !errors.Is(err, context.Canceled) {
+		t.Errorf("reattached %v, %v", adopted, err)
+	}
+	if !holderAlive(info.PID, "ws1") {
+		t.Error("a cancelled reattach stopped the holder")
+	}
+	if _, err := ReadHolderInfo(stateDir, "ws1"); err != nil {
+		t.Errorf("json: %v", err)
+	}
+}
+
+// A holder whose fab died while its session was still starting is findable
+// (its json has its pid, port 0) and stopped by the next fab: no agent can
+// be in it, and nothing else would ever reap it.
+func TestReattachStopsStartingHolder(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	stateDir := t.TempDir()
+	h := testHolder(t, e, stateDir)
+	// As a fab that dies right after starting it would leave it.
+	cmd := exec.Command(h.HoldCommand[0], append(h.HoldCommand[1:],
+		HoldOptions{Name: "ws1", StateDir: stateDir, Command: append(slices.Clone(h.Command), "slow")}.HoldArgs()...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go cmd.Wait()
+	var info HolderInfo
+	eventually(t, "a starting json", func() bool {
+		var err error
+		info, err = ReadHolderInfo(stateDir, "ws1")
+		return err == nil
+	})
+	if info.PID != cmd.Process.Pid || info.Port != 0 {
+		t.Fatalf("starting json: %+v", info)
+	}
+	if adopted, err := h.Reattach(context.Background()); len(adopted) != 0 || err != nil {
+		t.Errorf("reattached %v, %v", adopted, err)
+	}
+	eventually(t, "starting holder stopped", func() bool { return !holderAlive(info.PID, "ws1") })
+	if _, err := ReadHolderInfo(stateDir, "ws1"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("json: %v", err)
 	}
 }
 

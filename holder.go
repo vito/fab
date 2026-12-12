@@ -165,10 +165,11 @@ outer:
 }
 
 // HolderInfo is what a holder writes to <state dir>/<name>.json (mode 600:
-// the token opens the session) once its session is up.
+// the token opens the session): its pid as it starts, then its session's
+// port and token once the session is up.
 type HolderInfo struct {
 	Name         string    `json:"name"`
-	Port         int       `json:"port"`
+	Port         int       `json:"port"` // 0 while the session starts
 	SessionToken string    `json:"session_token"`
 	PID          int       `json:"pid"` // the holder's, not its session child's
 	Started      time.Time `json:"started"`
@@ -271,11 +272,17 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	if err := os.MkdirAll(o.StateDir, 0o755); err != nil {
 		return err
 	}
-	held, err := HoldSession(ctx, o.Name, o.Command, "", "")
-	if err != nil {
+	// Findable while its session starts (port 0), so a fab that dies
+	// meanwhile doesn't leave it orphaned: the next one stops it.
+	pid := os.Getpid()
+	if err := writeHolderInfo(o.StateDir, HolderInfo{Name: o.Name, PID: pid, Started: time.Now().UTC()}); err != nil {
 		return err
 	}
-	pid := os.Getpid()
+	held, err := HoldSession(ctx, o.Name, o.Command, "", "")
+	if err != nil {
+		removeHolderInfo(o.StateDir, o.Name, pid)
+		return err
+	}
 	log.Printf("hold %s: pid %d holds %v at %s", o.Name, pid, o.Command, held.Client.BaseURL)
 	// Best effort: name the session's archive after the workstream.
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -286,6 +293,7 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	cancel()
 	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, Started: time.Now().UTC()}
 	if err := writeHolderInfo(o.StateDir, info); err != nil {
+		removeHolderInfo(o.StateDir, o.Name, pid)
 		held.Close()
 		return err
 	}
@@ -459,7 +467,7 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if info, err := ReadHolderInfo(h.StateDir, name); err == nil && info.PID == pid {
+		if info, err := ReadHolderInfo(h.StateDir, name); err == nil && info.PID == pid && info.Port != 0 {
 			p.info, p.client = info, info.Client()
 			log.Printf("session %s: holder pid %d holds it at %s", name, pid, p.client.BaseURL)
 			return p, nil
@@ -483,8 +491,13 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 
 // adopt takes over name's holder from an earlier fab, if its json names a
 // live holder whose session answers. A holder that is gone has its json
-// removed; one that is alive but whose session doesn't answer is stopped.
+// removed; one that is alive but whose session doesn't answer is stopped,
+// as is one still starting its session (its fab died before it was used,
+// so no agent can be in it). If ctx ends first, it leaves the holder be.
 func (h *Holder) adopt(ctx context.Context, name string) *holderProc {
+	if ctx.Err() != nil {
+		return nil
+	}
 	info, err := ReadHolderInfo(h.StateDir, name)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -499,11 +512,19 @@ func (h *Holder) adopt(ctx context.Context, name string) *holderProc {
 		removeHolderInfo(h.StateDir, name, info.PID)
 		return nil
 	}
+	if info.Port == 0 {
+		log.Printf("session %s: holder pid %d was still starting its session when its fab went; stopping it", name, info.PID)
+		h.stop(p)
+		return nil
+	}
 	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// Any answer will do: an error from the engine is an answer too.
 	var gqlErr GraphQLErrors
 	if err := p.client.Query(qctx, `{ version }`, nil, nil); err != nil && !errors.As(err, &gqlErr) {
+		if ctx.Err() != nil {
+			return nil // shutting down: not the holder's fault
+		}
 		log.Printf("session %s: holder pid %d is alive but its session doesn't answer (%v); stopping it", name, info.PID, err)
 		h.stop(p)
 		return nil
@@ -536,6 +557,9 @@ func (h *Holder) Reattach(ctx context.Context) ([]string, error) {
 			}
 		}
 		unlock()
+		if err := ctx.Err(); err != nil {
+			return names, err
+		}
 	}
 	return names, nil
 }
