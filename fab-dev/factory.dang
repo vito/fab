@@ -115,7 +115,7 @@ let checkFactoryPreflight(source: Workspace!): String! {
   assert { p.repo == "vito/fab" and p.branch == "fab/preflight/1-preflight-probe" }
   assert { p.baseHead.length == 40 }
   assert { p.branchHead == "" }
-  assert { p.tools.length == 7 }
+  assert(message: p.tools.join(", ")) { p.tools.length == 6 }
   # Builders' gh runs through a contributor made with the factory's own
   # githubToken: this factory has none, and says so; one given a bogus
   # token gets GitHub's 401 through the builders' gh (a real one reports

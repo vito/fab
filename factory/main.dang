@@ -71,12 +71,13 @@ type Factory {
   let jevDir: Directory = null
   let fabSvc: Service = null
 
-  # Builders' GitHub tools, with this factory's GitHub token. Composed
-  # directly rather than found in the tools workspace like the editor's and
-  # committer's: that workspace is synthetic, with no origin remote, so no
-  # user-level settings ([workspaces."<remote>"] in the Dagger config) ever
-  # reach its modules' constructors, and its contributor would have no
-  # token. One setting, factory's githubToken, serves both.
+  # Builders' GitHub tools (contributor's read-only role), with this
+  # factory's GitHub token. Composed directly rather than found in the tools
+  # workspace like the editor's and committer's: that workspace is
+  # synthetic, with no origin remote, so no user-level settings
+  # ([workspaces."<remote>"] in the Dagger config) ever reach its modules'
+  # constructors, and its contributor would have no token. One setting,
+  # factory's githubToken, serves both.
   let builderGithub: Contributor! {
     contributor(githubToken: token)
   }
@@ -239,7 +240,8 @@ type Factory {
   preflight(state: String!): String! @cache(policy: FunctionCachePolicy.Never) {
     let s: State! = JSON.decode(state)
     let tw = toolsWs.id
-    let uris = ["dag://editor/agent", "dag://committer/agent", "dag://contributor/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
+    # Builders' GitHub tools are builderGithub's, reported as builderGithub.
+    let uris = ["dag://editor/agent", "dag://committer/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
     let found = uris.filter { u => !expertiseIn(tw, u).isEmpty }
     JSON.encode({{
       repo: repoSlug(s.workstream.repo),
@@ -258,8 +260,8 @@ type Factory {
     if (token == null) {
       return "none: the factory has no githubToken (dagger settings --global factory githubToken 'cmd://gh auth token')"
     }
-    let ws = git(repoUrl(repoSlug(s.workstream.repo))).head.asWorkspace
-    let login = builderGithub.gh(source: ws, args: ["api", "user", "--jq", ".login"]) rescue {
+    let repo = git(repoUrl(repoSlug(s.workstream.repo)))
+    let login = builderGithub.gh(source: repo.head.asWorkspace, args: ["api", "user", "--jq", ".login"]) rescue {
       err: Error => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
     }
     "@" + login.trimSpace
@@ -441,7 +443,13 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent")
-    let base = builderGithub.agent(llm.withWorkspace(ws))
+    # Read-only GitHub tools: the token is the owner's, and nothing a builder
+    # does on GitHub (comment, merge, publish) is asked first, unlike its
+    # pushes. Builders read issues and pull requests; fab opens the PR.
+    let base = builderGithub.readonly(llm.withWorkspace(ws))
+    if (token == null) {
+      base = base.withSystemPrompt(noTokenPrompt)
+    }
     let f = fabSvc
     if (f != null) {
       base = notes(fab: f, labels: ["ws:" + s.workstream.wsid, "branch:" + branchOf(s)]).agent(base)
@@ -567,6 +575,15 @@ let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!): Workspace! {
     .withNewFile("dagger.toml", toolsConfig)
     .asWorkspace
 }
+
+# A builder's GitHub tools without the factory's token: contributor's own
+# error names contributor's setting, which never reaches builders.
+let noTokenPrompt: String! = """
+  Your GitHub tools have no token: fab's factory has no githubToken
+  setting, so gh calls fail. If you need GitHub, say so in your reply: the
+  owner sets it with `dagger settings --global factory githubToken
+  'cmd://gh auth token'` in fab's checkout (not contributor's setting).
+"""
 
 let toolsConfig: String! = """
   [modules.editor]
