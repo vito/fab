@@ -38,7 +38,7 @@ mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
   .resolve("cmd://…")` span right next to it is just a cancelled sibling.
   Put agent-facing tool objects in **their own module**, one without a
   Workspace constructor argument, and call that module's constructor
-  (`delivery(workstream:, fab:)`, `notes(fab:, labels:)`). Their IDs then
+  (`delivery(workstream:, fab:)`, `notes(fab:, scope:, labels:)`). Their IDs then
   chain through `Query.delivery` / `Query.notes`, never `Query.factory`.
 - **Test the real path.** Calling a tool function directly in a check misses
   failures that only happen when an agent spawned from a plain-GraphQL session
@@ -73,9 +73,14 @@ mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
   - Expertise from the tools workspace: `dag://editor/agent`,
     `dag://committer/agent`.
   - Read-only GitHub, from `builderGithub`.
-  - `notes(fab:, labels:)` and `delivery(workstream:, fab:)` tools.
+  - `notes(fab:, scope: <ws path>, labels: ["branch:…"])` (note ids
+    relative to the workstream's path) and `delivery(workstream:, fab:)`
+    tools.
   - Spawned with `name: "builder-<ws>"`. Address it by handle afterwards;
     re-evaluating the spawn chain mints another agent.
+- **Workstream ids are paths** (`fab/notes/dogfood`): branches are
+  `fab/<ws>/<n>-<slug>`, and an id in a fab URL is escaped
+  (`wsid.replace("/", "%2F")`, as the attachments calls do).
 - **Reporter** (`spawnReporter`): read-only tools plus `submitReport`.
 - **Gate:** `reviewer/`'s gate, which reports its finder and editor handles,
   which the step returns as `agents` with `r<N>/` names.
@@ -88,7 +93,7 @@ mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
 ```sh
 dagger check 'fab-dev/factory-*'          # rules on canned state, model-free
 dagger check fab-dev/holder-spawns-builder-check   # real spawn, dev engine, recorded model
-dagger check fab-dev/notes-module fab-dev/notes-host-tunnel
+dagger check fab-dev/notes-module fab-dev/notes-host-tunnel fab-dev/scopes-api
 ```
 
 Add a canned case for every new rule, a fake-`gh` case (`Factory.pullWith`)

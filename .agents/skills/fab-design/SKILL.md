@@ -37,7 +37,8 @@ factory(fab: <Host.service tunnel>) {
   (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
   base, phase}`, `agents`, `prs`, `questions`, `round {build, gate,
   kickbacks}`, `plan`, `answers` and `lastBuild`. The runner stores it
-  verbatim.
+  verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
+  see §8): ids from before paths are one segment and kept as they were.
 - **event**: `created` | `agent-settled{handle}` | `answered{question,
   answer}` | `steer{text}` | `tick`.
 - **provenance** (optional; an old factory refuses it and the runner falls
@@ -60,7 +61,10 @@ factory(fab: <Host.service tunnel>) {
 
 How a phase reacts to an event:
 
-- **created** spawns a builder on `fab/<ws>/1-<slug>` off the base.
+- **created** spawns a builder on `fab/<ws>/1-<slug>` off the base, `<ws>`
+  being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
+  ref and refs under it, so a workstream path may not have a segment like
+  `<n>-<slug>`: a child's branches then never clash with a parent's.
 - **agent-settled** (builder, in build) reads its reply, plan and branches,
   then goes to gate.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
@@ -84,8 +88,9 @@ How a phase reacts to an event:
 - **Holder.** `fab hold` is a detached (setsid) process per workstream that
   runs `dagger session --load-workspace-modules --prompt-queue` in a vito/fab
   checkout, so the workspace's `factory` module is served. It writes
-  `$FAB_HOME/sessions/<ws>.json` (port, token, pid) and `<ws>.log`, and sets
-  the session title `fab: <ws>`.
+  `$FAB_HOME/sessions/<ws>.json` (port, token, pid) and `<ws>.log`, the
+  path's slashes as `~` (`fab~notes~dogfood.json`), and sets the session
+  title `fab: <ws>` (`fab: fab/notes/dogfood`).
 - **Restarts.** `fab serve` reattaches to live holders on start, resumes its
   waits from the ledger, and drops dead holders (their agents settle LOST).
   It releases holders of done, idle or unknown workstreams.
@@ -120,8 +125,8 @@ How a phase reacts to an event:
     synthetic workspace has none. So tools that need personal settings get
     them from the factory instead. The GitHub tools are contributor's
     **read-only** role, built with the factory's `githubToken`.
-- **Also:** notes (labelled with the workstream and branch) and `delivery/`
-  (`planPullRequests`, `answerFinding`).
+- **Also:** notes (scoped to the workstream's path, labelled with the
+  branch) and `delivery/` (`planPullRequests`, `answerFinding`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.
@@ -135,7 +140,7 @@ reported back in the step result for provenance.
 
 **Reporter:** spawned when the PRs open (and after later rounds). It writes one
 self-contained HTML report through `submitReport`, served by fab at
-`/r/<ws>/report.html` (no scripts). This is the bird's-eye view of the
+`/r/<ws path>/report.html` (no scripts). This is the bird's-eye view of the
 deliverable: read-this-first caveats, headline numbers, before/after
 sections, how things were measured, what's not proven, and trade-offs for the
 owner.
@@ -191,28 +196,53 @@ owner.
 - Agents link at trace level only: the engine exposes no span per agent.
 - PRs link to Cloud traces, never to fab.
 
-## 8. Notes
+## 8. Notes, scopes and leverage
 
 - **Kinds:** QUESTION (options plus a recommendation; the owner's unless
-  marked engineering), DECISION (by USER, or AGENT as a reading), TASK.
+  marked engineering), DECISION (by USER, or AGENT as a reading), TASK
+  (its first line is its title; it may run longer).
 - **Ids:** one id for a note's whole life. A QUESTION is answered by a
   DECISION revision under the same id, and DONE needs evidence (a commit, PR,
-  check or span).
-- **`brief()`** folds the notes into ~1.5k tokens: what needs the owner,
-  what's decided but not done, what's confirmed, agents' readings, recent
-  sessions.
-- **Answering:** answering a note labelled with a workstream steers that
-  workstream through the factory, so an idle builder never pushes ungated
-  work.
-- **Direction (in progress):**
-  - Ids become scope paths, and a workstream *is* a TASK note at its path
-    (`fab/notes/dogfood`).
-  - Questions carry `blocking`, plus `blockedBy` across scopes, and BLOCKED
-    is derived.
-  - Needs-you ranks questions by **leverage**: what they block, weighted by
-    runtime facts, never by a claimed priority.
-  - `brief(scope)` shows the scope, its ancestors' decisions, and only the
-    questions in or blocking it.
+  check or span). Statuses are OPEN, DONE, DROPPED; BLOCKED is derived.
+- **Scopes are paths.** A note's id is a path, and its scope is the parent:
+  `fab/intake/repo-discovery` lives in `fab/intake`. Roots are products or
+  initiatives (`fab`, `dagger`); a repo is a label (`repo:vito/fab`). A
+  path with no note is a namespace. Segments are lowercase letters and
+  digits joined by `-`, `_` or `.` (`ValidPath`, `scopes.go`).
+- **A workstream is the TASK note at its path.** Creating one (`POST
+  /v1/workstreams {path}`, the composer prefilling `<repo name>/<slug>`)
+  writes its TASK (title, then brief; `repo:` label) or adopts a TASK
+  already there. fab keeps it: agents can't write it. It is DONE with the
+  merged PRs when the workstream is done, DROPPED if abandoned, OPEN again
+  if reopened. TASKs inside it are work split off; sizes come from nesting.
+- **Blocking without churn.** `blocking: true` on a QUESTION (set by the
+  asker, the waiting side) holds up the nearest TASK enclosing it by path.
+  `blockedBy: [ids]` on a TASK or follow-on QUESTION names what it waits on
+  in other scopes, written once at creation; never on a DECISION. The edges
+  are derived per request (`NoteIndex`); nothing rewrites a workstream's
+  TASK for them.
+- **Leverage, not priority.** Needs-you (`GET /v1/needs`) ranks by leverage,
+  then age. Leverage = the sum of the weights of everything a note holds
+  up, transitively, each counted once (cycle-safe). Weights are runtime
+  facts: a TASK whose workstream has a live agent idle and waiting
+  (IDLE/WAITING_INPUT, nothing of it running) 3, any other open TASK 1, a
+  blocked QUESTION 1. A factory question or prompt holds its workstream up
+  outright; a prompt an agent asked counts that workstream as 3.
+- **`brief(scope)`** folds ~1.5k tokens for a scope: everything in its
+  subtree; only DECISIONs from its ancestors (constraints); only questions
+  in it or holding it up; what it waits on elsewhere; nothing from
+  siblings. The root is the owner's view. Ids print as the module reads
+  them: relative inside the scope, `/`-led outside it.
+- **The module:** `notes(scope:)` is the builder's workstream path; ids are
+  relative to it unless they start with `/`; `brief()` defaults to it,
+  `brief(scope: "/")` is the root.
+- **Answering** steers the answer, through the factory, into the workstream
+  containing the question and every workstream blockedBy it, so an idle
+  builder never pushes ungated work; other notes it held up just unblock.
+- **Compat:** a fab.db from before migrates once (`user_version` 1):
+  workstreams keep their ids and get TASK notes; `ws:`-labeled notes move
+  into their workstream's scope. A notes module in a session held since
+  still posts topic ids with `ws:` labels: they land in the scope too.
 
 ## 9. Where it's headed
 

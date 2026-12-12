@@ -9,23 +9,42 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
 
 ## Pages
 
-- **Home** (`/`): the composer, phase columns, Running now, and **Needs you**.
-  Needs you holds the cards for questions, notes and prompts.
-- **Workstream** (`/ws/<ws>`):
+- **Home** (`/`): the composer (title, repo, base, brief and the **path**,
+  prefilled as `<repo name>/<slug of the title>`; a suggestion not typed is
+  sent `unique`, so fab suffixes it if taken), phase columns (cards show
+  the path and a derived **blocked** badge), Running now, and **Needs
+  you**. Needs you holds the cards for factory questions, QUESTION notes
+  and prompts, **ranked by leverage, then age**, as `GET /v1/needs` ranks
+  them (`NoteIndex` in `scopes.go`): each card says what it blocks, how
+  much waits on it, and which workstream has an agent idle on it.
+- **Workstream** (`/ws/<path>`, real slashes: `/ws/fab/notes/dogfood`;
+  link with `wsHref`):
+  - breadcrumbs of its scopes, a blocked badge, the workstream it is part
+    of;
   - the phase strip, rounds and the "View in Dagger Cloud" link;
   - the agents table, with transcripts and Cloud links;
   - the event log, readable with a raw toggle; entries link where they
     happened;
   - gate rounds with their `r<N>/` agents;
-  - a side panel: Needs you, notes plus a brief link, the final report,
-    answered questions, where it is, and the factory state.
-- **Memory** (`/memory`): notes.
+  - a side panel: Needs you (its scope's, by leverage, plus questions
+    elsewhere that hold it up), **Blocked by**, **Tasks inside**, the notes
+    in its scope plus a brief link, the final report, answered questions,
+    where it is, and the factory state.
+- **Scopes** (`/scopes?scope=<path>`): the tree of paths (workstreams with
+  their phase, notes by kind, namespaces) with counts over each subtree
+  (open and blocking questions, max leverage, tasks and blocked tasks,
+  done, decisions, workstreams); the selected scope's Needs-you and its
+  brief as an agent there gets it.
+- **Memory** (`/memory?scope=` or `?label=`): notes, with derived badges.
 - **Sessions** (`/sessions`):
   - every session and trace, with which workstream it belongs to;
   - prompt queues (and why a session has none);
   - prompt rules and forever grants (each grant can be forgotten).
-- **Report** (`/r/<ws>/report.html`): the reporter's HTML, served with a
+- **Report** (`/r/<path>/report.html`): the reporter's HTML, served with a
   policy that blocks scripts.
+
+In `/v1` calls a workstream or note id is one segment, slashes escaped
+(`encodeURIComponent(id)`); pages take the real path.
 
 ## Rules for changes
 
@@ -57,7 +76,9 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
 ## Checking a UI change
 
 - Run `fab serve --demo` (`--demo-no-token` shows delivery failing). On a
-  fresh fab.db it seeds one workstream with a prompt of every type. Create
+  fresh fab.db it seeds one workstream with a prompt of every type, and
+  scopes (blocking questions, cross-scope `blockedBy`) for Needs-you's
+  ranking and the Scopes page. Create
   workstreams from the composer to walk the phases. From a sandbox, bind
   `fab-dev`'s `demo(source)` service (it builds your workspace) as `fab`,
   and open `http://fab:7070`.
@@ -67,5 +88,6 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
   its `run`/`viewScreenshot`. Then `mountArtifacts`, and reference the images
   in the PR body by their `tmp/browser/...` paths through `planPullRequests`.
   Restore `dagger.toml` before committing, so the install isn't committed.
-- `fab-dev/prompts-api` checks the prompt endpoints over the demo, and
+- `fab-dev/prompts-api` checks the prompt endpoints over the demo,
+  `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing, and
   `web_test.go` the pages' server side.

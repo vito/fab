@@ -38,7 +38,13 @@ machine or tailnet, unauthenticated.
 - **Notes** (`notes/`): agents record QUESTION / DECISION / TASK with
   `note()` and read them back with `brief()`. They hold the project's
   decisions and open questions: **read `brief()` before deciding something
-  that may already be decided.**
+  that may already be decided.** Ids are paths, and a note's scope is its
+  id's parent (`fab/intake/repo-discovery` lives in `fab/intake`). **A
+  workstream is the TASK note at its path** (`fab/notes/dogfood`); a
+  builder's note ids are relative to it (a leading `/` is absolute), and
+  its brief shows its subtree, only DECISIONs from above, and only the
+  questions in it or holding it up. Ask with `blocking: true` when your
+  work waits on the answer; BLOCKED and leverage are derived by fab.
 
 ## Invariants
 
@@ -82,7 +88,8 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
     `[[prompts.rules]]` matcher, not to be confused with
     `factory/rules.dang`)
   - provenance: `provenance.go`, `cloud.go`
-  - notes: `notes.go`
+  - notes: `notes.go`; scopes, the derived blocking index and leverage:
+    `scopes.go`
   - PR polling: `pulls.go`
   - demo: `demo*.go`
 - `factory/`: the rules (`main.dang` effects, `rules.dang` pure decisions,
@@ -101,7 +108,8 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   observations go through the real `step` via `step(observed:)`, so a rule
   change needs a check here.
 - Notes: `fab-dev/notes-module`, `fab-dev/notes-host-tunnel`.
-- Prompts API: `fab-dev/prompts-api`.
+- Prompts API: `fab-dev/prompts-api`. Scopes, leverage and answer
+  routing: `fab-dev/scopes-api`.
 - The real path on a dev engine: `holder-spawns-builder-check` spawns a real
   builder through `factory { step }` from a held session, under a recorded
   model. Use it whenever you touch how agents or their tools are built.

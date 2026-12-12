@@ -14,6 +14,14 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   - `sessions/<ws>.json`: the held session's `port`, `session_token` and
     holder pid.
   - `sessions/<ws>.log`: the holder's and `dagger session`'s output.
+  - On disk, a workstream's path has its slashes as `~`: workstream
+    `fab/notes/dogfood` is `sessions/fab~notes~dogfood.json` and
+    `reports/fab~notes~dogfood/`. Ids from before paths (one segment) keep
+    their names.
+- **In the API** a workstream or note id is one path segment, its slashes
+  escaped: `GET /v1/workstreams/fab%2Fnotes%2Fdogfood` (`jq -r @uri`, or
+  `url.PathEscape`). Pages use the real path: `/ws/fab/notes/dogfood`,
+  `/r/fab/notes/dogfood/report.html`.
 - **The workstream page** links its session trace in Dagger Cloud ("View in
   Dagger Cloud"), and every event-log entry links where it happened. In the
   Cloud UI, step out of the "Conversation" view to see spans and logs.
@@ -28,8 +36,9 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
    ```sh
    curl -su "$DAGGER_SESSION_TOKEN:" http://127.0.0.1:$DAGGER_SESSION_PORT/v1/telemetry/archives
    ```
-   It's the entry titled `fab: <ws>`, with `state: active` while held. The
-   listing is paged (up to 100; follow `next` with `?after=`).
+   It's the entry titled `fab: <ws>` (the path: `fab: fab/notes/dogfood`),
+   with `state: active` while held. The listing is paged (up to 100; follow
+   `next` with `?after=`).
 2. Load it from Cloud (`LoadTrace <traceID>`), then search its logs for the
    tool's stderr, e.g. `ReadLogs(span: <root>, grep: "GraphQL|error|fatal")`.
    An exec's stderr is in its span's logs, even when the engine error says
@@ -73,11 +82,16 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 | A fix doesn't take effect on a running workstream | the held session kept the old factory | release the session, or restart with `--stop-holders` |
 | A builder stuck in one long DangEval (e.g. headless Chromium) | an open connection keeps it from finishing (SSE) | pause it, then steer it to a bounded approach (e.g. the browser tools) |
 | An agent's first turn failed, and the agent is now unknown | the engine seems to forget agents whose first turn fails | respawn |
+| A workstream (or note) shows BLOCKED and you can't see why | BLOCKED is derived: an open `blocking` question in its scope, or an unresolved `blockedBy` | `GET /v1/notes/<id escaped>` gives `blockedOn`; the workstream page lists "Blocked by" |
+| `invalid note: … is a workstream's TASK, which fab keeps` | an agent wrote the note at its workstream's own path | write inside it (`<ws>/<slug>`), or steer the workstream |
+| `409 … already exists` starting a workstream | the path is a workstream's, or a QUESTION's or DECISION's | pick another path (the composer's own suggestion is suffixed for you) |
 
 ## The demo
 
 `fab serve --demo` (no engine) uses a demo factory and fake agents. On a fresh
-fab.db it seeds one workstream holding a prompt of every type. Create
+fab.db it seeds one workstream (`fab/demo/prompts`) holding a prompt of every
+type, and scopes to look at (two roots, workstreams at paths, blocking
+questions, cross-scope `blockedBy`; `--demo-scopes=false` leaves them out). Create
 workstreams from the composer to walk the phases (stacks, gate rounds, a
 report).
 
