@@ -199,6 +199,47 @@ type FabDev {
     demo(source, noToken: true)
   }
 
+  """
+  The real thing, live, on the engine this runs on: `dagger api with-session
+  fab serve` in a checkout of this workspace (git-initialised, so the
+  holder's `dagger session --load-workspace-modules` finds factory/,
+  reviewer/ and jev/), on port 7070. daggerInDaggerNewSession gives it a
+  dagger CLI whose every session is a NEW one on the engine, as on a host:
+  fab's own (the control session) and one per workstream. The ledger is on
+  a cache volume, so a run's history outlives the service. E.g. bind it as
+  "fab" for the browser tools, with `--host fab`.
+
+  Agents get their model from the environment of the session that spawns
+  them, which is fab's: without llmKey they fail with "no valid LLM endpoint
+  configuration".
+  """
+  live(
+    source: Workspace!,
+    cache: String! = "fab-dev-live",
+    """
+    A model provider's API key, set as llmKeyEnv for fab and its sessions.
+    """
+    llmKey: Secret,
+    llmKeyEnv: String! = "ANTHROPIC_API_KEY",
+  ): Service! {
+    let base = container.from("alpine:3.22")
+    let ctr = if (llmKey != null) { base.withSecretVariable(llmKeyEnv, llmKey!) } else { base }
+    ctr
+      .withExec(["apk", "add", "--no-cache", "git", "ca-certificates"])
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withMountedCache("/var/lib/fab", cacheVolume(cache))
+      .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withEnvVariable("PATH", "/dev/.dagger:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+      .withExposedPort(7070)
+      .asService(
+        args: ["dagger", "api", "with-session", "fab", "serve", "--workspace", "/fab", "--listen", "0.0.0.0:7070", "--host", "fab"],
+        daggerInDaggerNewSession: true,
+      )
+  }
+
   """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""
   sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(sessionProbe(source))
