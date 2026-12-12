@@ -265,22 +265,57 @@ type ReviewRun {
   task: String!
 
   reply: String! @cache(policy: FunctionCachePolicy.Never) {
+    outcome.reply
+  }
+
+  """
+  The run, with the handle and name of the agent that did it, so a caller
+  can say which agents a gate round spawned (fab links their traces).
+  """
+  outcome: GateAgent! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): every call is a fresh agent. Not a tool, so this does
     # not make `review` sequential.
     let child = llm.withWorkspace(tip.asWorkspace).spawn(name: name, expertise: exp)
+    let h = child.handle rescue { e: Error => "" }
     let answer = child.send(task).response rescue { e: Error => failedReply + e.message }
     child.stop
-    answer
+    GateAgent(handle: h, name: name, reply: answer)
   }
 }
 
-# Every run's reply, in order, all running at once (a selection across a
+"""
+A sub-agent a gate round ran: a finder or the editor.
+"""
+type GateAgent {
+  """
+  Its runtime handle ("" if the spawn failed before minting one).
+  """
+  handle: String!
+  """
+  Its name, e.g. "finder-general" or "editor".
+  """
+  name: String!
+  """
+  Its reply.
+  """
+  reply: String! = ""
+}
+
+"""
+A gate round: the report `gate` returns, and the sub-agents it ran.
+"""
+type GateRun {
+  report: String!
+  agents: [GateAgent!]! = []
+}
+
+# Every run's outcome, in order, all running at once (a selection across a
 # list evaluates its elements in parallel; `.map` alone would not).
-let runReviewRuns(runs: [ReviewRun!]!): [String!]! {
+let runReviewRuns(runs: [ReviewRun!]!): [GateAgent!]! {
   if (runs.isEmpty) {
-    return [] :: [String!]!
+    return [] :: [GateAgent!]!
   }
-  runs.{{ reply }}.map { r => r.reply }
+  runs.{{ outcome }}.map { r => r.outcome }
 }
 
 """
@@ -289,7 +324,7 @@ and a thorough gate for a later pipeline stage.
 """
 type Reviewer {
   # Public for roles, the gate or checks; never tools.
-  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gate", "tally", "triagePayload"]
+  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gate", "gateRun", "tally", "triagePayload"]
   # The gate's triage key; see new.
   let jevKey: Secret = null
 
@@ -505,12 +540,31 @@ type Reviewer {
     """
     maxRounds: Int! = 3,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
+    gateRun(source: source, head: head, base: base, briefing: briefing, finders: finders, tools: tools, since: since, previous: previous, maxRounds: maxRounds).report
+  }
+
+  """
+  `gate`, with the sub-agents the round ran (finders and editor, by handle
+  and name) beside its report, for a pipeline that links their traces. The
+  arguments are gate's.
+  """
+  gateRun(
+    source: Workspace!,
+    head: GitRef = null,
+    base: GitRef!,
+    briefing: String! = "",
+    finders: Int! = 2,
+    tools: [String!]! = [],
+    since: GitRef = null,
+    previous: String! = "",
+    maxRounds: Int! = 3,
+  ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) {
       raise `finders must be between 1 and ${toString(maxFinders)}`
     }
     let escalated = escalation(previous, maxRounds)
     if (escalated != null) {
-      return escalated ?? ""
+      return GateRun(report: escalated ?? "")
     }
     # Independent reads, at once: a record's fields evaluate concurrently.
     let setup = {{
@@ -521,7 +575,7 @@ type Reviewer {
     let s = setup.s
     let composedFrom = (setup.finderExp + setup.editorExp).map { e => e.artifact.uri }.uniq
     if (s.files.isEmpty) {
-      return report(s, Screened(), null, composedFrom, [] :: [String!]!)
+      return GateRun(report: report(s, Screened(), null, composedFrom, [] :: [String!]!))
     }
 
     # 1. Find, in parallel, each finder in its own copy of head. A recheck
@@ -529,7 +583,8 @@ type Reviewer {
     let count = if (s.recheck) { 1 } else { finders }
     let labels = finderLabels(count)
     let tasks = labels.map { l => finderTask(angleOf(l), s) }
-    let replies = runAgents(s.tip, setup.finderExp, labels.map { l => "finder-" + l }, tasks)
+    let ran = runReviewRuns(labels.map { l, i => ReviewRun(tip: s.tip, exp: setup.finderExp, name: "finder-" + l, task: tasks[i] ?? "") })
+    let replies = ran.map { a => a.reply }
 
     # 2. Check the quoted code, then edit: one sub-agent, only when there
     # is more than one finder to merge and something held.
@@ -555,9 +610,14 @@ type Reviewer {
     } else if (count == 1) {
       null
     } else {
-      runAgents(s.tip, setup.editorExp, ["editor"], [editorTask(s, screened.kept)])[0] ?? ""
+      let ed = runReviewRuns([ReviewRun(tip: s.tip, exp: setup.editorExp, name: "editor", task: editorTask(s, screened.kept))])
+      ran += ed
+      (ed[0] ?? GateAgent(handle: "", name: "editor")).reply
     }
-    report(s, screened, editorReply, composedFrom, ranAgents(count, editorReply != null, triaged))
+    GateRun(
+      report: report(s, screened, editorReply, composedFrom, ranAgents(count, editorReply != null, triaged)),
+      agents: ran.filter { a => a.handle != "" }.map { a => GateAgent(handle: a.handle, name: a.name) },
+    )
   }
 
   """
@@ -613,12 +673,6 @@ type Reviewer {
   triagePayload(source: Workspace!, head: GitRef = null, base: GitRef!, briefing: String! = "", finderReplies: [String!]!): String! {
     let s = prepare(source, head, base, null, briefing, "", defaultMaxRounds)
     triageRequest(jev, s, screen(s, finderLabels(finderReplies.length), finderReplies).kept).payload
-  }
-
-  # Spawn one agent per task, composed from `exp`, in a copy of head
-  # (`tip`), all at once, and return their replies in order.
-  let runAgents(tip: GitRef!, exp: [Expertise!]!, names: [String!]!, tasks: [String!]!): [String!]! {
-    runReviewRuns(names.map { name, i => ReviewRun(tip: tip, exp: exp, name: name, task: tasks[i] ?? "") })
   }
 
   # The quick reviewer's composition; see subagentExpertise.
