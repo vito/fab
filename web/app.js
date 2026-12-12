@@ -286,18 +286,26 @@ export function questionCard(q, { showWS = false, onAnswered } = {}) {
       ? el("div.small", el("span.k", "answered: "), answerText(q))
       : el("div.opts",
           (q.options || []).map((o) =>
-            el("button.btn" + (o === q.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === q.recommended ? "recommended" : null }, o)),
+            el("button.btn" + (o === q.recommended ? ".pri" : ""), { onclick: () => answer(withNote(o, input)), title: o === q.recommended ? "recommended" : null }, o)),
           input),
     status);
 }
 
-// answerText is an answer as the owner meant it: a letter ("A") names an
-// option, as the factory reads it.
+// withNote is the answer an option's button sends: the option, and on the
+// lines after it what you wrote, as a note on your choice.
+export function withNote(option, input) {
+  const note = input.value.trim();
+  return note ? option + "\n\n" + note : option;
+}
+
+// answerText is an answer as the owner meant it: a letter ("A") on its
+// first line names an option, as the factory reads it.
 export function answerText(q) {
-  const a = (q.answer || "").trim();
+  const [first, ...rest] = (q.answer || "").trim().split("\n");
+  const a = first.trim();
   const i = /^[a-f]$/i.test(a) ? a.toLowerCase().charCodeAt(0) - 97 : -1;
   const opts = q.options || [];
-  return i >= 0 && i < opts.length ? `${opts[i]} (${a.toUpperCase()})` : a;
+  return (i >= 0 && i < opts.length ? `${opts[i]} (${a.toUpperCase()})` : a) + (rest.length ? "\n" + rest.join("\n") : "");
 }
 
 // noteCard renders an open QUESTION note: answering it writes a DECISION by
@@ -335,7 +343,7 @@ export function noteCard(n, { onAnswered } = {}) {
     el("div.q", n.text),
     el("div.small.k", el("span.mono", n.id), " · asked by " + n.by.toLowerCase()),
     el("div.opts",
-      n.options.map((o) => el("button.btn" + (o === n.recommended ? ".pri" : ""), { onclick: () => answer(o), title: o === n.recommended ? "recommended" : null }, o)),
+      n.options.map((o) => el("button.btn" + (o === n.recommended ? ".pri" : ""), { onclick: () => answer(withNote(o, input)), title: o === n.recommended ? "recommended" : null }, o)),
       input),
     status);
 }

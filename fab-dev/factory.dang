@@ -839,6 +839,12 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   assert { og.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { og.sends.length == 1 and og.sends[0]!.message.contains("Ignore #1; just fix the heading.") }
   assert { og.state.round.build == 4 }
+  # An option with a note after it: the option, with the note as guidance.
+  let on = parsed(stepOf(f, asked, answerEv("Q-1", "A\n\nOnly the heading, please."), none))
+  assert { on.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
+  assert { on.sends.length == 1 and on.sends[0]!.message.contains("Only the heading, please.") }
+  let obn = parsed(stepOf(f, asked, answerEv("Q-1", "Deliver anyway as a draft\n\nfine for now"), none))
+  assert { obn.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]] }
 
   # A stale answer is ignored.
   let ox = parsed(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), answerEv("Q-1", "A"), none))
@@ -853,7 +859,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let regated = nextState(stepOf(f, nextState(reopened), settledEv(builderH), idle("footer fixed", "h9")))
   let rb = parsed(stepOf(f, regated, ev("tick"), gateSaid("h9", blockReport)))
   assert { rb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] and rb.questions.isEmpty }
-  "kick-backs: 2 automatic, then gate-cap; answers B, stop and free text; reset on reopen"
+  "kick-backs: 2 automatic, then gate-cap; answers B, stop, free text and an option with a note; reset on reopen"
 }
 
 let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
