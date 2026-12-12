@@ -89,6 +89,15 @@ type FabDev {
     null
   }
 
+  """
+  Respawns: a tick in intake retries the builder's spawn; a kick-back to a
+  builder whose session ended goes to a new one.
+  """
+  factoryRespawns(source: Workspace!): Void @check {
+    print(checkFactoryRespawns(factory(ws: source)))
+    null
+  }
+
   """Check `fab index --once` lists the live engine's archives and indexes them."""
   liveIndexProbe(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(liveIndex(source))

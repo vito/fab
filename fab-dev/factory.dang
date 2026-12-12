@@ -179,6 +179,44 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   "happy path: intake -> build -> gate -> deliver -> done"
 }
 
+# A gone builder never strands the work: a tick in intake retries the spawn
+# a failed `created` never made, and a kick-back to a builder whose session
+# ended goes to a new one observe spawned on the branch head.
+let checkFactoryRespawns(f: Dagger.Factory!): String! {
+  # Intake: nothing spawned yet (the created step errored); a tick spawns.
+  let ti = parsed(stepOf(f, ws0, ev("tick"), JSON.encode({{spawned: builderH}})))
+  assert { ti.transitions.map { t => [t.from, t.to] } == [["intake", "build"]] }
+  assert { ti.waits.map { w => w.agent } == [builderH] and ti.state.round.build == 1 }
+  # A tick in intake whose spawn fails: failed, with a question.
+  let tf = parsed(stepOf(f, ws0, ev("tick"), JSON.encode({{error: "cannot find main in vito/fab"}})))
+  assert { tf.transitions.map { t => [t.from, t.to] } == [["intake", "failed"]] and tf.questions[0]!.kind == "failed" }
+
+  # Gate BLOCK with the builder gone: the new builder takes the kick-back.
+  let fresh = "builder-handle-2"
+  let kb = parsed(stepOf(f, inGate(f), ev("tick"), JSON.encode({{head: "h1", gate: blockReport, spawned: fresh}})))
+  assert { kb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
+  assert { kb.sends.isEmpty and kb.waits.map { w => w.agent } == [fresh] }
+  assert { kb.state.agents.filter { a => a.role == "builder" }.map { a => a.handle } == [fresh] }
+  assert { kb.state.round.build == 2 and kb.state.round.kickbacks == 1 and kb.state.lastGate!.verdict == "BLOCK" }
+
+  # The owner's "kick back once more" with the builder gone: the same.
+  let s = inGate(f)
+  [1, 2, 3].each { i =>
+    let out = stepOf(f, s, ev("tick"), gateSaid("h" + toString(i), blockReport))
+    s = nextState(out)
+    if (i < 3) {
+      s = nextState(stepOf(f, s, settledEv(builderH), idle("fixed", "h" + toString(i + 1))))
+    }
+  }
+  let ka = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{spawned: fresh}})))
+  assert { ka.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
+  assert { ka.sends.isEmpty and ka.waits.map { w => w.agent } == [fresh] }
+  # ... and when that spawn fails, the kick-back fails with a question.
+  let ke = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{error: "spawn failed"}})))
+  assert { ke.transitions.map { t => [t.from, t.to] } == [["gate", "failed"]] and ke.state.failure!.phase == "gate" }
+  "respawns: a tick in intake spawns; kick-backs to a gone builder go to a new one"
+}
+
 # A state in gate, as after the builder's first settle.
 let inGate(f: Dagger.Factory!): String! {
   let o1 = stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}}))

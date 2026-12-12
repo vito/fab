@@ -145,6 +145,11 @@ type Factory {
     "gate-cap" question. No verdict -> a "gate-incomplete" question.
   - tick in deliver: opens a draft pull request with gh (or finds the open
     one); -> done.
+  - tick in intake: retries the builder's spawn (a `created` step that
+    errored left the workstream in intake with none).
+  - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
+    builder that is gone or stopped spawns a new one on the branch head,
+    with the gate's report in its task.
   - tick in build: re-reads the builder (respawning it on the branch if its
     session is gone). Ticks do nothing while a question is open.
   - steer: added to the brief (the gate and the PR read it) and sent to the
@@ -239,7 +244,18 @@ type Factory {
       if (head == "") {
         raise `${branchOf(s)} does not exist in ${repoSlug(s.workstream.repo)}`
       }
-      return Observed(head: head, gate: runGate(s, head))
+      let report = runGate(s, head)
+      let o = Observed(head: head, gate: report)
+      if (verdictOf(report) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+        # A kick-back follows: it needs a live builder to take it.
+        let after = s
+        after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report)
+        return liveBuilderFor(after, o, kickBackGuidance(""))
+      }
+      return o
+    }
+    if (w == "kickback") {
+      return liveBuilderFor(s, Observed(), kickBackGuidance(guidanceOf(s, e)))
     }
     if (w == "deliver") {
       return Observed(pr: openPull(s))
@@ -273,6 +289,28 @@ type Factory {
       )
     }
     Observed(builderState: st)
+  }
+
+  # Before a kick-back: if the builder is gone (its session ended: released,
+  # or fab restarted) or stopped, spawn a new one on the branch head with
+  # `guidance`, and record it in o.spawned.
+  let liveBuilderFor(s: State!, o: Observed!, guidance: String!): Observed! {
+    let r = o
+    let b = builderOf(s)
+    if (b == null) {
+      r.spawned = spawnBuilder(s, guidance)
+      r.notes = r.notes + [`no builder to kick back to: spawned one on ${branchOf(s)}`]
+      return r
+    }
+    let h = b.handle
+    let st = toString(Dagger.agent(handle: h).state) rescue {
+      err: Error => "gone (" + plain(err.message) + ")"
+    }
+    if (st.hasPrefix("gone") or st == "STOPPED") {
+      r.spawned = spawnBuilder(s, guidance)
+      r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a new one on ${branchOf(s)} for the kick-back`]
+    }
+    r
   }
 
   # The builder: spawn one when there is none or its session is gone (or

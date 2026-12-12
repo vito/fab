@@ -182,9 +182,13 @@ let workFor(s: State!, e: Event!): String! {
     if (!s.questions.isEmpty) {
       return ""
     }
-    return if (phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
+    # A tick in intake retries the spawn a failed `created` step never made.
+    return if (phase == "intake" or phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
   }
   if (e.kind == "answered") {
+    if (kicksBack(s, e)) {
+      return "kickback"
+    }
     return if (retriesBuilder(s, e)) { "builder" } else { "" }
   }
   if (e.kind == "steer") {
@@ -210,6 +214,17 @@ let retriesBuilder(s: State!, e: Event!): Boolean! {
   let f = s.failure
   let where = if (f != null) { f.phase } else { "build" }
   where == "build" and optionIndex(q, e.answer ?? "") != 1
+}
+
+# An answer to a "gate-cap" question kicking the work back once more (any
+# answer but deliver or stop).
+let kicksBack(s: State!, e: Event!): Boolean! {
+  let q = questionOf(s, e.question ?? "")
+  if (q == null or q.kind != "gate-cap") {
+    return false
+  }
+  let i = optionIndex(q, e.answer ?? "")
+  i != 1 and i != 2
 }
 
 # Free text that answers a question with none of its options: guidance.
@@ -369,7 +384,7 @@ let gating(d: Step!, o: Observed!): Step! {
   }
   if (verdict == "BLOCK") {
     if (r.state.round.kickbacks < maxKickbacks) {
-      return kickBack(r, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
+      return kickBack(r, o, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
     return r.ask(
       "gate-cap",
@@ -389,15 +404,38 @@ let gating(d: Step!, o: Observed!): Step! {
 }
 
 # Back to the builder with the last gate report (and the owner's guidance).
-let kickBack(d: Step!, guidance: String!, reason: String!): Step! {
+# When the builder was gone (its session ended), observe spawned a new one
+# on the branch head with the report in its task, so nothing is sent.
+let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! {
+  let err = o.error
+  if (err != null) {
+    return d.fail("gate", err)
+  }
+  let r = d
+  let spawned = o.spawned
+  if (spawned != null) {
+    r = r.withBuilder(spawned)
+    r.state.round.build += 1
+    r.state.round.kickbacks += 1
+    return r.move("build", `${reason} (builder ${spawned} spawned on ${branchOf(r.state)})`).waitOn(spawned)
+  }
   let b = builderOf(d.state)
   if (b == null) {
     return d.fail("gate", "there is no builder to kick back to")
   }
-  let r = d
   r.state.round.build += 1
   r.state.round.kickbacks += 1
   r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
+}
+
+# A fresh builder's task addition for a kick-back: the gate's report is in
+# its task already (it resumes the branch).
+let kickBackGuidance(guidance: String!): String! {
+  let parts = ["fab's review gate blocked this branch; its report is above. Fix the IMPORTANT findings, and the others that are worth it; commit and push, then reply with a short report saying what you did about each finding."]
+  if (guidance != "") {
+    parts += ["", "Guidance from the owner:", quoted(guidance)]
+  }
+  parts.join("\n")
 }
 
 let delivering(d: Step!, o: Observed!): Step! {
@@ -440,7 +478,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (i == 2) {
       return r.stop("gate", "stopped by the owner")
     }
-    return kickBack(r, guidanceOf(d.state, e), "the owner kicked it back once more")
+    return kickBack(r, o, guidanceOf(d.state, e), "the owner kicked it back once more")
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {
