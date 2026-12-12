@@ -314,6 +314,32 @@ type FabDev {
     null
   }
 
+  """
+  The prompt queue end to end on a dev engine built from dagger/dagger's
+  prompt-queue branch (dagger/dagger#15488): `fab probe --prompts` holds a
+  `dagger session --prompt-queue` as `fab hold` does, follows its queue with
+  a runner, asks Query.prompt questions through its port, and answers,
+  refuses and cancels them through fab. Slow the first time (it builds the
+  engine).
+  """
+  promptQueueProbe(
+    source: Workspace!,
+    """
+    A ref of dagger/dagger with the prompt queue: prompt-queue @ca3ac6c.
+    """
+    engineRef: String! = "ca3ac6c0b365520bd2fb24d98c3fb1cd7be3e97c",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    devClientFrom(source, "https://github.com/dagger/dagger", engineRef)
+      .withExec(["fab", "probe", "--prompts"])
+      .stdout
+  }
+
+  """Check the prompt queue end to end on a dev engine (see promptQueueProbe)."""
+  promptQueueProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(promptQueueProbe(source))
+    null
+  }
+
   """Check the session holder loads the factory (see holderLoadsFactory)."""
   holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(holderLoadsFactory(source))
@@ -351,7 +377,12 @@ let goSource(source: Workspace!): Container! {
 # with that engine's dagger CLI and fab on PATH. A sandboxed client can only
 # join its own session; this one opens new ones.
 let devClient(source: Workspace!, engineRef: String!): Container! {
-  let engineSrc = git("https://github.com/vito/dagger").ref(engineRef).tree
+  devClientFrom(source, "https://github.com/vito/dagger", engineRef)
+}
+
+# devClient, of an engine built from engineRef of engineRepo.
+let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): Container! {
+  let engineSrc = git(engineRepo).ref(engineRef).tree
   let builder = container.from("golang:1.27-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))

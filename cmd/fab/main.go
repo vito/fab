@@ -309,10 +309,14 @@ func probe(ctx context.Context, args []string) error {
 	factory := fs.Bool("factory", false, "instead, open a workstream session as `fab serve` does, in this directory, and call factory { machine } and { preflight } in it")
 	restart := fs.Bool("restart", false, "instead, check a held session survives its fab: a child fab holds a session (`fab hold`, in $FAB_HOME/sessions), spawns an agent there and exits; this one reattaches, addresses the agent from a new session, then releases it")
 	restartStart := fs.Bool("restart-start", false, "the child half of --restart")
+	prompts := fs.Bool("prompts", false, "instead, check the prompt queue end to end: hold a `dagger session --prompt-queue` as fab hold does, follow its queue with a runner, ask Query.prompt questions through its port, and answer and cancel them through fab")
 	fs.Parse(args)
 
 	if *factory {
 		return probeFactory(ctx)
+	}
+	if *prompts {
+		return probePrompts(ctx)
 	}
 	if *restart || *restartStart {
 		return probeRestart(ctx, *sessionCmd, *restartStart)
@@ -507,6 +511,175 @@ func probeRestart(ctx context.Context, sessionCmd string, child bool) error {
 		fmt.Printf("· after release, agent is %s\n", state)
 	}
 	return nil
+}
+
+// probePrompts checks fab's side of the prompt queue against a real
+// engine: a session held as `fab hold` holds it, followed by a runner as
+// `fab serve` follows it, with questions asked through its port (as a
+// module's or agent's would be) answered, refused and canceled through the
+// runner.
+func probePrompts(ctx context.Context) error {
+	const ws = "probe-prompts"
+	held, argv, why, err := fab.HoldSessionQueued(ctx, ws, []string{"dagger", "session", fab.PromptQueueFlag}, "", "")
+	if err != nil {
+		return err
+	}
+	defer held.Close()
+	if why != "" {
+		return fmt.Errorf("✘ %s", why)
+	}
+	fmt.Printf("✔ held %v at %s\n", argv, held.Client.BaseURL)
+	if _, err := held.Client.Prompts(ctx); err != nil {
+		return fmt.Errorf("✘ GET /v1/prompts: %w", err)
+	}
+	fmt.Println("✔ GET /v1/prompts: the session's prompts are queued")
+
+	dir, err := os.MkdirTemp("", "fab-probe-prompts")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	st, err := fab.OpenStore(filepath.Join(dir, "fab.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sessions := heldOne{name: ws, c: held.Client, info: fab.HolderInfo{Name: ws, PromptQueue: fab.PromptQueueQueued}}
+	r := &fab.Runner{Store: st, Sessions: sessions, PollInterval: -1, PromptSyncInterval: 200 * time.Millisecond}
+	if err := r.Start(rctx); err != nil {
+		return err
+	}
+	await := func(what string, cond func([]fab.PromptRecord) (fab.PromptRecord, bool), resolved bool) (fab.PromptRecord, error) {
+		deadline := time.Now().Add(2 * time.Minute)
+		for time.Now().Before(deadline) {
+			ps, err := st.Prompts(ctx, fab.PromptQuery{WS: ws, Pending: !resolved, Resolved: resolved})
+			if err == nil {
+				if p, ok := cond(ps); ok {
+					return p, nil
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return fab.PromptRecord{}, fmt.Errorf("✘ timed out waiting for %s", what)
+	}
+	byMessage := func(msg string) func([]fab.PromptRecord) (fab.PromptRecord, bool) {
+		return func(ps []fab.PromptRecord) (fab.PromptRecord, bool) {
+			for _, p := range ps {
+				if p.Message == msg {
+					return p, true
+				}
+			}
+			return fab.PromptRecord{}, false
+		}
+	}
+	ask := func(ctx context.Context, q string, dest any) chan error {
+		done := make(chan error, 1)
+		go func() { done <- held.Client.Query(ctx, q, nil, dest) }()
+		return done
+	}
+
+	// A choice, with notes: a bad answer is refused (it stays pending),
+	// then answered.
+	var choice struct {
+		Prompt struct {
+			WithChoice struct {
+				WithChoice struct {
+					Choice struct{ Choice, Notes string }
+				}
+			}
+		}
+	}
+	asked := ask(ctx, `{ prompt(message: "Which database?") { withChoice(id: "pg", label: "Postgres") {
+		withChoice(id: "sqlite", label: "SQLite", recommended: true) { choice(allowNotes: true) { choice notes } } } } }`, &choice)
+	p, err := await("the choice prompt", byMessage("Which database?"), false)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("✔ recorded %s prompt %s (%d choices, recommended %s) via the queue's events\n", p.Type, p.ID, len(p.Choice.Choices), p.Choice.Recommended)
+	if _, err := r.AnswerPrompt(ctx, ws, p.ID, fab.PromptAnswer{Choice: &fab.ChoiceAnswer{ID: "mysql"}}); !errors.Is(err, fab.ErrBadAnswer) {
+		return fmt.Errorf("✘ a choice not offered: %v", err)
+	}
+	rec, err := r.AnswerPrompt(ctx, ws, p.ID, fab.PromptAnswer{Choice: &fab.ChoiceAnswer{ID: "pg", Notes: "we run it"}})
+	if err != nil {
+		return fmt.Errorf("✘ answer: %w", err)
+	}
+	if err := <-asked; err != nil {
+		return fmt.Errorf("✘ the asker: %w", err)
+	}
+	if got := choice.Prompt.WithChoice.WithChoice.Choice; got.Choice != "pg" || got.Notes != "we run it" {
+		return fmt.Errorf("✘ the asker got %+v", got)
+	}
+	fmt.Printf("✔ answered through fab (%s: %q); the asker got %q with notes %q\n", rec.Resolution, rec.Answer, "pg", "we run it")
+	if _, err := r.AnswerPrompt(ctx, ws, p.ID, fab.PromptAnswer{Choice: &fab.ChoiceAnswer{ID: "sqlite"}}); !errors.Is(err, fab.ErrPromptResolved) {
+		return fmt.Errorf("✘ answering again: %v", err)
+	}
+	fmt.Println("✔ answering again is refused: it is no longer pending")
+
+	// A secret: sent, and recorded as "(secret)" only.
+	var secret struct {
+		Prompt struct{ Secret struct{ Plaintext string } }
+	}
+	asked = ask(ctx, `{ prompt(message: "Token?") { secret { plaintext } } }`, &secret)
+	if p, err = await("the secret prompt", byMessage("Token?"), false); err != nil {
+		return err
+	}
+	if rec, err = r.AnswerPrompt(ctx, ws, p.ID, fab.PromptAnswer{Secret: ptr("probe-secret")}); err != nil || rec.Answer != "(secret)" {
+		return fmt.Errorf("✘ secret: %+v, %v", rec, err)
+	}
+	if err := <-asked; err != nil {
+		return fmt.Errorf("✘ the secret's asker: %w", err)
+	}
+	if secret.Prompt.Secret.Plaintext != "probe-secret" {
+		return fmt.Errorf("✘ the secret's asker got another secret")
+	}
+	fmt.Println("✔ secret answered: the asker got it; fab recorded it as (secret)")
+
+	// A yes/no whose asker gives up: canceled, and so recorded.
+	actx, stop := context.WithCancel(ctx)
+	asked = ask(actx, `{ prompt(message: "Proceed?") { boolean(default: false) } }`, nil)
+	if p, err = await("the boolean prompt", byMessage("Proceed?"), false); err != nil {
+		return err
+	}
+	stop()
+	<-asked
+	if p, err = await("the boolean prompt canceled", byMessage("Proceed?"), true); err != nil {
+		return err
+	}
+	fmt.Printf("✔ its asker gave up: the prompt was %s (%s)\n", p.Resolution, p.Why)
+
+	feed, _ := st.Feed(ctx, ws, 0, 100)
+	n := 0
+	for _, f := range feed {
+		if strings.HasPrefix(f.Type, "prompt.") {
+			n++
+			if strings.Contains(string(f.Data), "probe-secret") {
+				return fmt.Errorf("✘ the secret is in the feed: %s", f.Data)
+			}
+		}
+	}
+	fmt.Printf("✔ %d prompt entries in the feed, no secret among them\n", n)
+	return nil
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// heldOne is Sessions holding one session, whose prompt queue a runner
+// follows.
+type heldOne struct {
+	name string
+	c    *fab.Client
+	info fab.HolderInfo
+}
+
+func (h heldOne) Session(context.Context, string) (*fab.Client, error) { return h.c, nil }
+func (h heldOne) Release(string)                                        {}
+func (h heldOne) HeldSessions() []fab.HeldRef {
+	return []fab.HeldRef{{Name: h.name, Client: h.c, Info: h.info}}
+}
+func (h heldOne) HeldSession(name string) (*fab.Client, fab.HolderInfo, bool) {
+	return h.c, h.info, name == h.name
 }
 
 // single is Sessions with one session for every name.
