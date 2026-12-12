@@ -346,10 +346,15 @@ func (r *Runner) promptRemoved(ctx context.Context, ws, id, reason string) {
 	}
 }
 
-// autoAnswer is the answer fab gives p itself, if any, and why. Today it
-// answers only approvals a forever grant covers: the engine was told
-// "forever" once, and asks again in each new session.
+// autoAnswer is the answer fab gives p itself, if any, and why: for an
+// approval a forever grant covers (the engine was told "forever" once, and
+// asks again in each new session), "session"; else the answer of the first
+// of fab.toml's rules that matches (see rules.go). Never for a string,
+// secret or choice prompt: those are agents' questions for the owner.
 func (r *Runner) autoAnswer(ctx context.Context, ws string, p Prompt) (PromptAnswer, string, bool) {
+	if p.Type != "approval" && p.Type != "boolean" {
+		return PromptAnswer{}, "", false
+	}
 	if p.Type == "approval" && p.PersistentKey != "" && p.Approval != nil && slices.Contains(p.Approval.Decisions, "session") {
 		g, ok, err := r.Store.Grant(ctx, p.PersistentKey)
 		if err == nil && ok && g.Decision == "forever" {
@@ -361,7 +366,75 @@ func (r *Runner) autoAnswer(ctx context.Context, ws string, p Prompt) (PromptAns
 			return PromptAnswer{Approval: &session}, why, true
 		}
 	}
+	rules, _ := r.Rules.Rules() // a broken fab.toml has none: every prompt is a card
+	for _, rule := range rules {
+		if a, ok := rule.Match(ws, p); ok {
+			return a, "rule " + rule.Name, true
+		}
+	}
 	return PromptAnswer{}, "", false
+}
+
+// applyAutoAnswers answers the pending prompts fab may answer now (after a
+// rule was added, say), in every workstream.
+func (r *Runner) applyAutoAnswers(ctx context.Context, q PromptQuery) {
+	q.Pending = true
+	ps, err := r.Store.Prompts(ctx, q)
+	if err != nil {
+		return
+	}
+	for _, p := range ps {
+		if a, why, ok := r.autoAnswer(ctx, p.WS, p.Prompt); ok {
+			go func() {
+				if _, err := r.answerPrompt(ctx, p.WS, p.ID, a, "fab", why); err != nil {
+					log.Printf("%s: auto-answer prompt %s (%s): %v", p.WS, p.ID, why, err)
+				}
+			}()
+		}
+	}
+}
+
+// AlwaysAllow is "Always allow this" on an approval card: the rule it
+// would write to fab.toml (scoped per RuleFor) and the block it would
+// append; with save, it appends it, answers the prompt "session", and
+// answers the pending prompts the rule covers too.
+func (r *Runner) AlwaysAllow(ctx context.Context, ws, id, scope string, save bool) (PromptRule, string, PromptRecord, error) {
+	rec, err := r.Store.PromptByID(ctx, ws, id)
+	if err != nil {
+		return PromptRule{}, "", rec, err
+	}
+	rule, err := RuleFor(rec.Prompt, scope)
+	if err != nil {
+		return rule, "", rec, err
+	}
+	comment := fmt.Sprintf("Added by fab (\"Always allow this\", %s): answered %s prompt %s in workstream %s.",
+		time.Now().UTC().Format("2006-01-02 15:04 MST"), rec.Kind, id, ws)
+	block := rule.TOML(comment)
+	if !save {
+		return rule, block, rec, nil
+	}
+	if r.Rules == nil {
+		return rule, block, rec, errors.New("fab has no fab.toml to write rules to")
+	}
+	if !rec.Pending() {
+		return rule, block, rec, fmt.Errorf("%w: it was %s", ErrPromptResolved, rec.Resolution)
+	}
+	if err := r.Rules.Append(rule, comment); err != nil {
+		return rule, block, rec, err
+	}
+	log.Printf("%s: wrote rule %q to %s", ws, rule.Name, r.Rules.Path)
+	session := "session"
+	rec, err = r.answerPrompt(context.WithoutCancel(ctx), ws, id, PromptAnswer{Approval: &session}, "you", "and wrote rule "+rule.Name+" to fab.toml")
+	r.applyAutoAnswers(context.WithoutCancel(r.ctxOr(ctx)), PromptQuery{})
+	return rule, block, rec, err
+}
+
+// ctxOr is the runner's context once it started, else ctx.
+func (r *Runner) ctxOr(ctx context.Context) context.Context {
+	if r.ctx != nil {
+		return r.ctx
+	}
+	return ctx
 }
 
 // AnswerPrompt is your answer to ws's prompt id: sent to the engine and
@@ -490,17 +563,5 @@ func (r *Runner) sendAnswer(ctx context.Context, ws, id string, a PromptAnswer) 
 // applyGrant answers the pending prompts a new forever grant covers, in
 // every workstream.
 func (r *Runner) applyGrant(ctx context.Context, key string) {
-	ps, err := r.Store.Prompts(ctx, PromptQuery{Pending: true, Key: key})
-	if err != nil {
-		return
-	}
-	for _, p := range ps {
-		if a, why, ok := r.autoAnswer(ctx, p.WS, p.Prompt); ok {
-			go func() {
-				if _, err := r.answerPrompt(ctx, p.WS, p.ID, a, "fab", why); err != nil {
-					log.Printf("%s: auto-answer prompt %s (%s): %v", p.WS, p.ID, why, err)
-				}
-			}()
-		}
-	}
+	r.applyAutoAnswers(ctx, PromptQuery{Key: key})
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func promptEngine(t *testing.T) *fakeGQL {
 
 // startPromptRunner starts a runner over e and st with a workstream whose
 // session is held (its first step opened it), and returns them.
-func startPromptRunner(t *testing.T, e *fakeGQL, st *Store, title string) (*Runner, context.Context, context.CancelFunc, string) {
+func startPromptRunner(t *testing.T, e *fakeGQL, st *Store, title string, configure ...func(*Runner)) (*Runner, context.Context, context.CancelFunc, string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -58,6 +59,9 @@ func startPromptRunner(t *testing.T, e *fakeGQL, st *Store, title string) (*Runn
 		RetryDelay:         10 * time.Millisecond,
 		PollInterval:       -1,
 		PromptSyncInterval: 20 * time.Millisecond,
+	}
+	for _, f := range configure {
+		f(r)
 	}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -313,11 +317,20 @@ func TestDemoPrompts(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{})
 	r, ctx := newTestRunner(t, e)
 	r.Prompts = DemoPrompts{}
+	r.Rules = &PromptRules{Path: filepath.Join(t.TempDir(), "fab.toml")}
+	if err := r.Rules.WriteDefault(); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := SeedDemoPrompts(ctx, r); err != nil {
 		t.Fatal(err)
+	}
+	all, _ := r.Store.Prompts(ctx, PromptQuery{})
+	auto, _ := r.Store.Prompts(ctx, PromptQuery{Resolved: true})
+	if len(auto) != 1 || auto[0].AnsweredBy != "fab" || auto[0].Why != "rule fab-branches" {
+		t.Errorf("auto-answered by the default rule: %+v", auto)
 	}
 	ps, _ := r.Store.Prompts(ctx, PromptQuery{Pending: true})
 	var types []string
@@ -331,8 +344,8 @@ func TestDemoPrompts(t *testing.T) {
 	if err := SeedDemoPrompts(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := r.Store.Prompts(ctx, PromptQuery{}); len(again) != len(ps) {
-		t.Errorf("seeded twice: %d, then %d", len(ps), len(again))
+	if again, _ := r.Store.Prompts(ctx, PromptQuery{}); len(again) != len(all) {
+		t.Errorf("seeded twice: %d, then %d", len(all), len(again))
 	}
 	for _, p := range ps {
 		if p.Type != "boolean" {

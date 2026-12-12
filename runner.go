@@ -67,6 +67,8 @@ type Runner struct {
 	// Prompts answers queued prompts (see prompts.go); default: in the
 	// workstream's held session.
 	Prompts PromptAnswerer
+	// Rules are fab.toml's auto-answer rules (rules.go), if any.
+	Rules *PromptRules
 	// PromptSyncInterval is how often the held sessions are checked for
 	// prompt queues to follow. Default 2s; negative disables following.
 	PromptSyncInterval time.Duration

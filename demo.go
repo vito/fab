@@ -366,14 +366,27 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 			Message:   "Paste a GitHub token with read access to vito/fab's releases.",
 			Requester: by("builder", "jev", "Jev.releaseCheck"), Secret: &PromptSecret{},
 		},
+		// fab.toml's default rule answers this one: the event log shows it.
+		{
+			Type: "approval", Kind: "git-push", Message: `Allow push to ` + branch + ` (requested by agent "builder", module "committer", function "Committer.push")?`,
+			Requester: by("builder", "committer", "Committer.push"),
+			Approval:  &PromptApproval{Question: "Push to " + branch + "?", Subject: branch, Decisions: []string{"deny", "once", "session"}},
+		},
 	}
 	for i, p := range prompts {
 		p.ID = fmt.Sprintf("demo%02d%s", i+1, strings.Repeat("0", 18))[:24]
 		p.TraceID = fmt.Sprintf("4bf92f3577b34da6a3ce929d0e0e47%02d", i+1)
 		p.SpanID = fmt.Sprintf("00f067aa0ba902%02d", i+1)
 		p.CreatedAt = t0.Add(time.Duration(i) * 10 * time.Second)
+		// As the queue's added event would be: recorded, and answered if
+		// fab may (a grant or rule).
 		if _, err := r.Store.AddPrompt(ctx, w.ID, p); err != nil {
 			return err
+		}
+		if a, why, ok := r.autoAnswer(ctx, w.ID, p); ok {
+			if _, err := r.answerPrompt(ctx, w.ID, p.ID, a, "fab", why); err != nil {
+				return err
+			}
 		}
 	}
 	r.SetPromptQueueStatus(w.ID, "queued", "demo: fake prompts, no engine")

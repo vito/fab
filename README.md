@@ -96,7 +96,14 @@ old one to exit (`$FAB_HOME/serve.lock`).
   flag gets a session without the queue, as before; the Sessions page says
   which sessions queue their prompts, and why not. The opt-in is sealed when
   a session opens, so a session held since before it stays without one
-  until it is reopened.
+  until it is reopened. fab answers some itself: approvals you allowed
+  "Always" (it remembers those grants in `fab.db`, as the CLI does), then
+  `[[prompts.rules]]` in `$FAB_HOME/fab.toml` (`--config`), which fab
+  writes on first start with one rule, fab's own `fab/<ws>/*` branches
+  pushed by the committer module, and reads again whenever it changes. It
+  never answers a string, secret or choice prompt: those are agents'
+  questions for you. "Always allow this" on an approval card appends a rule
+  to `fab.toml`, after showing it.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and

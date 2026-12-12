@@ -48,12 +48,14 @@ let promptsScript: String! = """
 
   [ "$(curl -sf $API/v1/prompts | jq '.prompts | length')" = 0 ] || fail "prompts still pending"
   R=$(curl -sf "$API/v1/prompts?resolved=1")
-  [ "$(echo "$R" | jq '.prompts | length')" = 6 ] || fail "want 6 resolved: $R"
-  echo "$R" | jq -r '.prompts[] | "  " + .type + " " + (.kind // "") + ": " + .resolution + " by " + (.answeredBy // "?") + " · " + .answer'
+  [ "$(echo "$R" | jq '.prompts | length')" = 7 ] || fail "want 7 resolved: $R"
+  echo "$R" | jq -r '.prompts[] | "  " + .type + " " + (.kind // "") + ": " + .resolution + " by " + (.answeredBy // "?") + " · " + .answer + " " + (.why // "")'
+  [ "$(echo "$R" | jq -r '[.prompts[] | select(.answeredBy == "fab")][0].why')" = "rule fab-branches" ] || fail "the push of fab's own branch was not answered by fab.toml's default rule"
+  echo "✔ fab.toml's default rule answered the push of fab's own branch"
   L=$(curl -sf "$API/v1/workstreams/$WS")
-  [ "$(echo "$L" | jq '[.log[] | select(.type == "prompt.added")] | length')" = 6 ] || fail "log: prompt.added"
-  [ "$(echo "$L" | jq '[.log[] | select(.type == "prompt.removed")] | length')" = 6 ] || fail "log: prompt.removed"
-  echo "✔ the event log has 6 prompt.added and 6 prompt.removed"
+  [ "$(echo "$L" | jq '[.log[] | select(.type == "prompt.added")] | length')" = 7 ] || fail "log: prompt.added"
+  [ "$(echo "$L" | jq '[.log[] | select(.type == "prompt.removed")] | length')" = 7 ] || fail "log: prompt.removed"
+  echo "✔ the event log has 7 prompt.added and 7 prompt.removed"
   if echo "$R$L" | grep -q hunter2; then fail "the secret was kept"; fi
   echo "✔ the secret is in neither the prompts nor the log"
 """
