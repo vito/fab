@@ -5,6 +5,10 @@
 # on fab's pages at once, and brief() is fab's fold of the latest revision of
 # every note. The call's own span stays in the trace as provenance; without
 # fab, the span is the only record.
+#
+# Ids are paths, and a note's scope is its id's parent: fab/intake/x lives
+# in fab/intake. A session fab starts has its workstream's path as its
+# scope, and ids are relative to it unless they start with "/".
 
 """
 What a note is: a QUESTION (an ask with options and a recommendation), a
@@ -20,18 +24,22 @@ enum Author { USER AGENT }
 
 """
 Where a note stands. DONE needs evidence: a commit, PR, check or span.
+BLOCKED is derived by fab (a blocking question, an unresolved blockedBy),
+never written.
 """
-enum Status { OPEN BLOCKED DONE DROPPED }
+enum Status { OPEN DONE DROPPED }
 
 """
 Notes on the work: questions for the owner, decisions and tasks, written on
 purpose and read back as a brief. One id names a note for its whole life: a
 QUESTION is answered by a DECISION under the same id, which is DONE once
-there is evidence.
+there is evidence. Ids are paths: a note lives in the scope its id's parent
+names, and a workstream is the TASK at its path.
 """
 type Notes {
   let fab: Service = null
   let defaultLabels: [String!]! = []
+  let home: String! = ""
 
   new(
     """
@@ -41,7 +49,13 @@ type Notes {
     """
     fab: Service = null,
     """
-    Labels added to every note, e.g. ["ws:agent-dir", "branch:fab/agent-dir/1-x"]
+    This session's scope: its workstream's path, e.g. "fab/notes/dogfood".
+    Note ids are relative to it, and brief() reads it by default. Without
+    one, a "ws:<id>" label names it (as fab passed it before scopes).
+    """
+    scope: String = null,
+    """
+    Labels added to every note, e.g. ["branch:fab/fab/notes/dogfood/1-x"]
     for a session fab starts.
     """
     labels: [String!] = null,
@@ -51,6 +65,12 @@ type Notes {
     if (ls != null) {
       self.defaultLabels = ls
     }
+    let fromLabel = (self.defaultLabels.find { l => l.hasPrefix("ws:") } ?? "").trimPrefix("ws:")
+    let sc = (scope ?? fromLabel).trimSpace.trimPrefix("/").trimSuffix("/")
+    if (sc != "") {
+      checkPath(sc, "scope")
+    }
+    self.home = sc
     self
   }
 
@@ -58,25 +78,30 @@ type Notes {
   The notes tools: note and brief.
   """
   agent(base: LLM!): LLM! @agent {
-    base.withTools(currentNode).withSystemPrompt(guide)
+    let where = if (home != "") { `Your scope is ${home}: note ids are relative to it ("parked" is ${home}/parked), and "/" starts an absolute one.` } else { "" }
+    base.withTools(currentNode).withSystemPrompt(guide + where)
   }
 
   """
   Record a note: a QUESTION for the owner, a DECISION (the current answer, by
   the owner or as your reading), or a TASK. Write the decision and its
-  reason in a sentence or two, not a summary of the session. One id names a
-  note for its whole life (e.g. "agent-dir/parked-in-directory"): writing
-  the same id again records a new revision.
+  reason in a sentence or two, not a summary of the session. A TASK's first
+  line is its title; it may run longer. One id names a note for its whole
+  life: writing the same id again records a new revision.
 
   A QUESTION offers options and a recommendation. It is the owner's to
   answer unless you set design: false for a purely engineering question
-  with fixed options. DONE needs evidence: a commit, PR, check or span.
+  with fixed options. Set blocking: true when your work waits on the answer:
+  the TASK enclosing it shows BLOCKED, and the question ranks by what it
+  holds up. DONE needs evidence: a commit, PR, check or span.
 
   Returns a one-line receipt.
   """
   note(
     """
-    The note's id, path-shaped: "<workstream or topic>/<slug>".
+    The note's id, a path: relative to your scope ("parked", "ui/naming"),
+    or absolute with a leading "/" ("/fab/intake/repo-discovery"). Segments
+    are lowercase letters and digits joined by "-", "_" or ".".
     """
     id: String!,
     kind: Kind!,
@@ -110,15 +135,26 @@ type Notes {
     """
     design: Boolean = null,
     """
-    More labels, e.g. "pr:dagger#15372". ws: and branch: are added for
-    sessions fab starts.
+    QUESTION only: your scope's work waits on the answer. Unset keeps what
+    the last revision said (no, for a new question).
+    """
+    blocking: Boolean = null,
+    """
+    Notes in other scopes this TASK (or follow-on QUESTION) waits on, ids
+    as for id; written when it is created. Never on a DECISION. Unset keeps
+    what the last revision said.
+    """
+    blockedBy: [String!] = null,
+    """
+    More labels, e.g. "pr:dagger#15372" or "repo:vito/fab". branch: is
+    added for sessions fab starts.
     """
     labels: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
-    let rec = record(id, kind, text, by, status, evidence, options, recommended, design, labels)
+    let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, labels)
     let f = fab
     if (f == null) {
-      return `noted ${id}: ${rec.kind} ${rec.status} (no fab: the trace is the record)`
+      return `noted ${rec.noteId}: ${rec.kind} ${rec.status} (no fab: the trace is the record)`
     }
     let res = call(f, "POST", "/v1/notes", JSON.encode(rec))
     let receipt: {{receipt: String!}}! = JSON.decode(res)
@@ -126,15 +162,18 @@ type Notes {
   }
 
   """
-  What matters for a scope, ~1-2k tokens, in this order: what needs the
-  owner's answer, decided but not done, confirmed, agents' readings, recent
-  sessions, live agents. Read it before deciding something that may already
-  be decided.
+  What matters for a scope, ~1-2k tokens, so the rest doesn't distract
+  you: everything in the scope's subtree; only DECISIONs from the scopes
+  above it (constraints); only questions in it or holding it up; what it
+  waits on elsewhere; nothing from sibling scopes. In order: what needs the
+  owner's answer (most leverage first), what it waits on, constraints,
+  decided but not done, confirmed, agents' readings, recent sessions, live
+  agents. Read it before deciding something that may already be decided.
   """
   brief(
     """
-    A label, e.g. "ws:agent-dir". Defaults to this session's workstream, if
-    fab started it; "*" for everything.
+    A path, relative to your scope unless it starts with "/"; "/" alone is
+    the root, everything (the owner's view). Defaults to your scope.
     """
     scope: String = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
@@ -142,10 +181,18 @@ type Notes {
     if (f == null) {
       return "No brief: this session has no fab to read notes from."
     }
-    let mine = defaultLabels.find { l => l.hasPrefix("ws:") } ?? ""
-    let asked = scope ?? mine
-    let label = if (asked == "*") { "" } else { asked }
-    call(f, "GET", "/v1/brief?label=" + escapeQuery(label), "")
+    let asked = scope ?? ""
+    let path = if (asked == "*" or asked.trimSpace == "/") { "" } else if (asked == "") { home } else { resolve(asked, "scope") }
+    call(f, "GET", "/v1/brief?scope=" + escapeQuery(path), "")
+  }
+
+  # An id as given, made absolute: relative to the scope unless it starts
+  # with "/"; each segment checked.
+  let resolve(id: String!, what: String!): String! {
+    let given = id.trimSpace
+    let abs = if (given.hasPrefix("/") or home == "") { given.trimPrefix("/") } else { home + "/" + given }
+    checkPath(abs, what)
+    abs
   }
 
   # The record posted to fab, validated here so an agent learns what is
@@ -160,12 +207,14 @@ type Notes {
     options: [String!],
     recommended: String,
     design: Boolean,
+    blocking: Boolean,
+    blockedBy: [String!],
     labels: [String!],
   ): NoteRecord! {
-    let nid = id.trimSpace
-    if (nid == "") {
+    if (id.trimSpace == "") {
       raise "note: id must not be empty"
     }
+    let nid = resolve(id, "id")
     if (text.trimSpace == "") {
       raise "note: text must not be empty"
     }
@@ -176,13 +225,21 @@ type Notes {
     }
     let opts = options ?? []
     if (kind != Kind.QUESTION) {
-      if (!opts.isEmpty or recommended != null or design != null) {
-        raise "note: options, recommended and design are for QUESTIONs only"
+      if (!opts.isEmpty or recommended != null or design != null or blocking != null) {
+        raise "note: options, recommended, design and blocking are for QUESTIONs only"
       }
+    }
+    if (kind == Kind.DECISION and blockedBy != null) {
+      raise "note: a DECISION is never blocked"
     }
     let rec = recommended ?? ""
     if (rec != "" and !opts.isEmpty and !opts.contains(rec)) {
       raise `note: recommended "${rec}" is not one of the options`
+    }
+    let deps = blockedBy
+    let resolved = if (deps != null) { deps.map { b => resolve(b, "blockedBy") } } else { null }
+    if (resolved != null and resolved.contains(nid)) {
+      raise `note: ${nid} can't be blocked by itself`
     }
     NoteRecord(
       noteId: nid,
@@ -195,6 +252,8 @@ type Notes {
       recommended: rec,
       # An unflagged question is the owner's.
       design: kind == Kind.QUESTION and (design ?? true),
+      blocking: blocking,
+      blockedBy: resolved,
       labels: (defaultLabels + (labels ?? [])).uniq,
     )
   }
@@ -216,16 +275,42 @@ type NoteRecord {
   options: [String!]!
   recommended: String!
   design: Boolean!
+  """
+  null keeps the last revision's.
+  """
+  blocking: Boolean
+  """
+  null keeps the last revision's.
+  """
+  blockedBy: [String!]
   labels: [String!]!
 }
 
 let guide: String! = """
   You have notes tools. Call brief() before a decision that may already be
   made. Record with note() only what should outlive this conversation: a
-  QUESTION the owner must answer (with options and your recommendation), a
-  DECISION and its reason (by AGENT when it is your reading), or a TASK.
-  Keep each note to a sentence or two. Mark a note DONE only with evidence.
+  QUESTION the owner must answer (with options and your recommendation;
+  blocking: true if your work waits on it), a DECISION and its reason (by
+  AGENT when it is your reading), or a TASK (work split off, which may wait
+  on notes elsewhere with blockedBy). Keep each note to a sentence or two.
+  Mark a note DONE only with evidence.
 """
+
+# A path's segments: lowercase letters and digits, runs joined by single
+# dots, dashes or underscores (as fab checks them).
+let segment: Regexp! = `^[a-z0-9]+([._-][a-z0-9]+)*$`
+
+let checkPath(p: String!, what: String!): Void {
+  if (p == "") {
+    raise `note: ${what} is empty`
+  }
+  p.split("/").each { seg =>
+    if (!seg.containsMatch(segment)) {
+      raise `note: ${what} "${p}": segment "${seg}" is not lowercase letters and digits joined by "-", "_" or "."`
+    }
+  }
+  null
+}
 
 # A request to fab: the response body, or an error with fab's message.
 #
