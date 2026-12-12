@@ -37,8 +37,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 input, textarea, select { background: var(--panel); }
 ::selection { background: var(--l2); }
 
-.top { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel); color: var(--ink); border-bottom: 1px solid var(--l2); position: sticky; top: 0; z-index: 5; }
-.top .logo { font-weight: 800; letter-spacing: .02em; color: var(--strong); }
+.top { display: flex; align-items: center; gap: 12px; padding: 4px 14px; background: var(--panel); color: var(--ink); border-bottom: 1px solid var(--l2); position: sticky; top: 0; z-index: 5; }
+.top .logo { display: inline-flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 800; letter-spacing: .02em; color: var(--strong); }
+.top .logo:hover { text-decoration: none; }
+.top .logo svg { width: 32px; height: 32px; flex: none; }
 .top .crumbs { font-size: 13px; }
 .top .crumbs a { color: var(--sub); }
 .top .meta { color: var(--sub); font-size: 12px; }
@@ -53,7 +55,7 @@ input, textarea, select { background: var(--panel); }
 .btn.pri { background: var(--strong); color: var(--panel); border-color: var(--strong); }
 .btn:disabled { color: var(--sub); background: var(--l1); cursor: default; }
 
-.split { display: grid; grid-template-columns: minmax(0, 1fr) 330px; min-height: calc(100% - 39px); }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 330px; min-height: calc(100% - 41px); }
 @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
 .main { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .side { background: var(--panel); border-left: 1px solid var(--l2); padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; font-size: 12.5px; min-width: 0; }

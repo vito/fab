@@ -3,6 +3,7 @@ package fab
 import (
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,29 @@ func TestUIPages(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
 			t.Errorf("GET %s: %s", p, resp.Status)
+		}
+	}
+}
+
+// The logo and favicon are a 16×16 grid of pixels in theme.js, each a
+// colour theme.js knows (b body, d door, s smoke) or see-through.
+func TestLogoPixels(t *testing.T) {
+	src, err := webFS.ReadFile("web/theme.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, art, ok := strings.Cut(string(src), "const FACTORY = [")
+	art, _, ok2 := strings.Cut(art, "];")
+	if !ok || !ok2 {
+		t.Fatal("no FACTORY pixel grid in theme.js")
+	}
+	rows := regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(art, -1)
+	if len(rows) != 16 {
+		t.Fatalf("FACTORY has %d rows, want 16", len(rows))
+	}
+	for i, r := range rows {
+		if !regexp.MustCompile(`^[.bds]{16}$`).MatchString(r[1]) {
+			t.Errorf("FACTORY row %d %q: want 16 of . b d s", i, r[1])
 		}
 	}
 }
