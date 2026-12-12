@@ -39,7 +39,8 @@ import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, questionCard, 
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
-const settledStates = new Set(["STOPPED", "LOST"]);
+// Agents done for good: stopped, lost, or ended with a released session.
+const settledStates = new Set(["STOPPED", "LOST", "RELEASED"]);
 
 function card(w) {
   const running = w.agents.filter((a) => a.state === "RUNNING").length;

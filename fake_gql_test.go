@@ -32,6 +32,10 @@ type fakeGQL struct {
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
 	noMessages bool
+	// holdSteer, if set, holds steps of steer events until it closes; held
+	// says one is being held.
+	holdSteer chan struct{}
+	held      bool
 }
 
 type fakeCall struct {
@@ -157,8 +161,16 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		return map[string]any{"factory": map[string]any{"preflight": `{"repo":"o/r"}`}}, nil
 	case strings.Contains(q, "step("):
 		e.mu.Lock()
-		fail := e.failStep
+		fail, hold := e.failStep, e.holdSteer
+		if hold != nil && strings.Contains(str("event"), `"steer"`) {
+			e.held = true
+		} else {
+			hold = nil
+		}
 		e.mu.Unlock()
+		if hold != nil {
+			<-hold
+		}
 		if fail != "" {
 			return nil, fmt.Errorf("%s", fail)
 		}

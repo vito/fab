@@ -282,12 +282,48 @@ func TestReleaseKeepsTranscriptsAndPreflightReleases(t *testing.T) {
 	}
 
 	call(t, srv, "GET", "/v1/workstreams/"+w.ID+"/preflight", nil, 200, nil)
-	e.mu.Lock()
-	open := e.open[w.ID]
-	e.mu.Unlock()
-	if open || e.count(&e.released, w.ID) != 2 {
-		t.Errorf("preflight left the session held (open %v, released %d)", open, e.count(&e.released, w.ID))
+	eventually(t, "preflight's session released by the worker", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return !e.open[w.ID]
+	})
+	if n := e.count(&e.released, w.ID); n != 2 {
+		t.Errorf("released %d times, want 2", n)
 	}
+}
+
+// A preflight while a step is using the session (a steer reopening a done
+// workstream) must not release it under the step.
+func TestPreflightDoesNotReleaseUnderAStep(t *testing.T) {
+	srv, r, e := apiServerWith(t)
+	ctx := t.Context()
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	eventually(t, "done and released", func() bool { return e.count(&e.released, w.ID) == 1 })
+
+	gate := make(chan struct{})
+	e.mu.Lock()
+	e.holdSteer = gate
+	e.mu.Unlock()
+	if _, err := r.Steer(ctx, w.ID, "one more thing"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the steer's step holding the reopened session", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.open[w.ID] && e.held
+	})
+	call(t, srv, "GET", "/v1/workstreams/"+w.ID+"/preflight", nil, 200, nil)
+	time.Sleep(100 * time.Millisecond)
+	if n := e.count(&e.released, w.ID); n != 1 {
+		t.Errorf("released %d times during the step, want 1 (the earlier release)", n)
+	}
+	close(gate)
+	eventually(t, "the steer stepped", func() bool {
+		agents, _ := r.Store.Agents(ctx, w.ID)
+		return len(agents) > 2
+	})
 }
 
 // With FabPort, step gets factory(fab:) a Host.service tunnel to fab, made

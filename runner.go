@@ -64,6 +64,7 @@ type Runner struct {
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
 	watching map[string]*watcher
+	released map[string]bool // released sessions nothing has reopened
 }
 
 // Start runs the loop until ctx is done: workers for workstreams with
@@ -140,6 +141,11 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 		}
 		for {
 			err := r.Drain(r.ctx, ws)
+			if err == nil {
+				// Only here, between steps on ws's own worker: a release
+				// from anywhere else could end a session a step is using.
+				r.releaseIfIdle(r.ctx, ws)
+			}
 			if err == nil || r.ctx.Err() != nil {
 				backoff = delay
 				break
@@ -178,6 +184,7 @@ func (r *Runner) Drain(ctx context.Context, ws string) error {
 }
 
 func (r *Runner) step(ctx context.Context, ev Event) error {
+	r.sessionUsed(ev.WS)
 	w, cur, err := r.Store.Workstream(ctx, ev.WS)
 	if err != nil {
 		return err
@@ -221,13 +228,12 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
-	if len(res.Waits) == 0 && !res.Again {
-		r.releaseIfIdle(ctx, ev.WS)
-	}
 	return nil
 }
 
-// releaseIfIdle releases ws's session if nothing needs it: the workstream
+// releaseIfIdle releases ws's session if nothing needs it. It runs only on
+// ws's worker, after its pending events are stepped (Kick it from
+// elsewhere). It releases when the workstream
 // is done, or failed with no question open (abandoned, or stopped by the
 // owner), and no agent is waited on. A failed workstream asking to retry
 // keeps its session, so the retry finds its builder with its context. The
@@ -236,6 +242,12 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 	if r.Sessions == nil {
 		return
+	}
+	r.mu.Lock()
+	already := r.released[ws]
+	r.mu.Unlock()
+	if already {
+		return // nothing has opened it since
 	}
 	w, state, err := r.Store.Workstream(ctx, ws)
 	if err != nil {
@@ -263,11 +275,25 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 			r.Store.SaveConversation(ctx, a.Handle, conv)
 		}
 		cancel()
-		r.Store.SetAgentState(ctx, a.Handle, "RELEASED", "")
+		r.Store.SetAgentState(ctx, a.Handle, "RELEASED", a.Error) // keep why a FAILED one failed
 	}
 	log.Printf("%s: %s, nothing to wait on: releasing its session", ws, w.Phase)
 	r.Sessions.Release(ws)
+	r.mu.Lock()
+	if r.released == nil {
+		r.released = map[string]bool{}
+	}
+	r.released[ws] = true
+	r.mu.Unlock()
 	r.publish()
+}
+
+// sessionUsed notes that ws's session may be open again (a step or a
+// preflight asked for it), so the worker's next releaseIfIdle looks again.
+func (r *Runner) sessionUsed(ws string) {
+	r.mu.Lock()
+	delete(r.released, ws)
+	r.mu.Unlock()
 }
 
 func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string) error {
