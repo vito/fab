@@ -84,28 +84,30 @@ let checkChief(fabSvc: Service!): String! {
   let ap = f.answerPrompt(prompt: approval, approval: FabApproval.DENY)
   assert(message: ap) { ap.contains("answered prompt") and ap.contains("deny") }
 
-  # A factory question: the demo's first gate round reaches no verdict and
-  # asks; wait for it, then answer it.
+  # The 'later' workstream has never been steered, so its first gate
+  # question stays open even if the note checks above took a while.
   let tries = 0
   let qid = loop {
-    let detail = f.workstream(id: "fab/chief/check")
+    let detail = f.workstream(id: "fab/chief/later")
     let m = detail.match(`answerQuestion\(id: "([^"]+)"`)
     if (m != null) {
       break m.captures[0]!
     }
     tries += 1
     if (tries > 60) {
-      raise "no factory question in fab/chief/check after 2 minutes:\n" + detail
+      raise "no factory question in fab/chief/later after 2 minutes:\n" + detail
     }
     container.from("alpine:3.22").withEnvVariable("NONCE", Random.string).withExec(["sleep", "2"]).sync
   }
-  let status = f.agentStatus(handle: "DEMO-fab/chief/check-builder-1")
-  assert(message: status) { status.contains("workstream fab/chief/check") and status.contains("now IDLE") and status.contains(" messages") and status.contains("Done: one commit pushed") }
+  let status = f.agentStatus(handle: "DEMO-fab/chief/later-builder-1")
+  assert(message: status) { status.contains("workstream fab/chief/later") and status.contains("now IDLE") and status.contains(" messages") and status.contains("Done: one commit pushed") }
   let rejected = f.answerQuestion(id: qid, answer: "ship") rescue { err: Error => err.message }
   assert(message: rejected) { rejected.contains("Use an offered option") }
+  let qualified = f.answerQuestion(id: qid, answer: "Deliver anyway\nOnly after tests pass") rescue { err: Error => err.message }
+  assert(message: qualified) { qualified.contains("doesn't take builder guidance") }
   let fq = f.answerQuestion(id: qid, answer: "Deliver anyway")
   assert(message: fq) { fq.contains("answered " + qid + ": Deliver anyway") }
-  let after = f.workstream(id: "fab/chief/check")
+  let after = f.workstream(id: "fab/chief/later")
   assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Deliver anyway") and !after.contains("{\"") }
 
   checkChiefHistory()

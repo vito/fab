@@ -78,7 +78,7 @@ let needsText(body: String!, scope: String!, limit: Int!, compact: Boolean!): St
     return `NEEDS YOU${where}: nothing.`
   }
   let shown = all.takeFirst(limit)
-  let more = if (all.length > shown.length) { [`… and ${toString(all.length - shown.length)} more: needs() lists them`] } else { [] }
+  let more = if (all.length > shown.length) { [`… and ${toString(all.length - shown.length)} more: needs(scope: "${scope}", limit: ${all.length})`] } else { [] }
   let items = shown.map { nd, i => if (compact) { needSummary(nd, i + 1) } else { needLines(nd, i + 1).join("\n") } }
   let hint = if (compact) { ["(needs() shows each one's options and how to answer it)"] } else { [] }
   ([`NEEDS YOU${where} · ${toString(all.length)}, most leverage first`] + items + more + hint).join("\n")

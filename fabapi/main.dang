@@ -363,6 +363,9 @@ type Fab {
     """
     labels: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
+    if ((labels ?? []).any { l => l.trimSpace.hasPrefix("ws:") }) {
+      raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
+    }
     let deps = blockedBy
     let body = JSON.encode({{
       id: clean(id),
@@ -398,7 +401,7 @@ type Fab {
     let r = decode(post("/v1/notes/" + esc(nid) + "/answer", JSON.encode({{answer: answer}})))
     let parts = [`answered ${nid}`]
       + routed("steered", strs(r, "steered"))
-      + routed("unblocked", strs(r, "unblocked"))
+      + routed("removed this blocker from", strs(r, "unblocked"))
       + routed("now ready", strs(r, "ready"))
     parts.join(" · ")
   }
@@ -426,6 +429,18 @@ type Fab {
     let first = answer.trimSpace.split("\n")[0]!.trimSpace
     if (!options.contains(first)) {
       raise "Use an offered option verbatim on line one: " + options.join(" | ")
+    }
+    if (answer.trimSpace.contains("\n")) {
+      let kind = str(asked, "kind")
+      let acceptsGuidance = kind == "gate-cap"
+      if (kind == "failed") {
+        let ws = decode(get("/v1/workstreams/" + esc(str(asked, "ws"))))
+        let failure = obj(obj(ws, "state") ?? [:], "failure") ?? [:]
+        acceptsGuidance = str(failure, "phase") == "build"
+      }
+      if (!acceptsGuidance or first != options[0]) {
+        raise "This option doesn't take builder guidance. Confirm an unconditional answer with the owner."
+      }
     }
     let q = postFor("/v1/questions/" + esc(id.trimSpace) + "/answer", JSON.encode({{answer: answer}}), "question")
     `answered ${str(q, "id")}: ${str(q, "answer")}`
