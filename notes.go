@@ -14,8 +14,8 @@ import (
 // Notes: the ./context successor (design v4 §5). Agents write short records
 // on purpose with the notes module's note(), which posts here; fab keeps the
 // latest revision of each id plus its history, and folds them into a brief.
-// One id names a note for its whole life: a QUESTION is answered by a
-// DECISION under the same id, which becomes DONE with evidence.
+// A QUESTION is answered by a DECISION under the same id, which becomes
+// DONE with evidence. Only an owner move changes the id of all revisions.
 //
 // Ids are paths, and a note's scope is its id's parent (scopes.go): a
 // workstream is the TASK note at its path. A QUESTION may be blocking (its

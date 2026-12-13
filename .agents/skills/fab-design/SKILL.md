@@ -201,9 +201,12 @@ owner.
 - **Kinds:** QUESTION (options plus a recommendation; the owner's unless
   marked engineering), DECISION (by USER, or AGENT as a reading), TASK
   (its first line is its title; it may run longer).
-- **Ids:** one id for a note's whole life. A QUESTION is answered by a
-  DECISION revision under the same id, and DONE needs evidence (a commit, PR,
-  check or span). Statuses are OPEN, DONE, DROPPED; BLOCKED is derived.
+- **Ids:** revisions keep the id. A QUESTION is answered by a DECISION
+  revision under the same id, and DONE needs evidence (a commit, PR, check
+  or span). Statuses are OPEN, DONE, DROPPED; BLOCKED is derived. Only an
+  owner move rekeys the whole history. Use the new path afterwards; the
+  former id is reserved, not a redirect. A moved workstream keeps its
+  original Git namespace (`workstream.branchScope`), even when reopened.
 - **Scopes are paths.** A note's id is a path, and its scope is the parent:
   `fab/intake/repo-discovery` lives in `fab/intake`. Roots are products or
   initiatives (`fab`, `dagger`); a repo is a label (`repo:vito/fab`). A

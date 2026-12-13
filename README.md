@@ -166,9 +166,10 @@ and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 ## Notes, scopes and leverage
 
 Agents write notes on purpose with the `notes/` module's `note()` (a
-QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
-a DECISION under its id, and DONE needs evidence) and read them back with
-`brief()`.
+QUESTION, a DECISION or a TASK) and read them back with `brief()`. Revisions
+keep the same id: a QUESTION is answered by a DECISION under its id, and
+DONE needs evidence. Only an owner move rekeys the whole history; use the
+new path afterwards.
 
 - **Scopes are paths.** A note's id is a path and its scope is the
   parent: `fab/intake/repo-discovery` lives in `fab/intake`. Roots are

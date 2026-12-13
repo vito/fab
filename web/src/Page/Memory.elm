@@ -62,7 +62,7 @@ init _ f =
         model =
             { filters = f, notes = Nothing, scopes = [], history = Nothing, brief = "", error = "", cards = Needs.init, delete = Nothing }
     in
-    ( model, Cmd.batch [ reload model, Api.getScopes GotScopes ] )
+    ( model, reload model )
 
 
 {-| what a view is of: a scope (a path; its subtree), else a label.
@@ -98,7 +98,8 @@ reload model =
             subject f
     in
     Cmd.batch
-        [ Api.getNotes [ ( k, v ), ( "kind", f.kind ), ( "status", f.status ) ] GotNotes
+        [ Api.getScopes GotScopes
+        , Api.getNotes [ ( k, v ), ( "kind", f.kind ), ( "status", f.status ) ] GotNotes
         , Api.getBrief [ ( k, v ) ] GotBrief
         , if f.note == "" then
             Cmd.none

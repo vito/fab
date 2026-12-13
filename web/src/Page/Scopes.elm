@@ -36,7 +36,8 @@ type alias Model =
 
 
 type Msg
-    = GotScopes String (Result Api.Error (List Scope))
+    = ForSelection String Msg
+    | GotScopes (Result Api.Error (List Scope))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
     | GotDecided (Result Api.Error (List Decided))
@@ -81,23 +82,28 @@ follow sel model =
 reload : Model -> Cmd Msg
 reload model =
     Cmd.batch
-        [ Api.getScopes (GotScopes model.selected)
+        [ Api.getScopes GotScopes
         , Api.getNeeds model.selected GotNeeds
         , Api.getReady model.selected GotReady
         , Api.getDecided model.selected GotDecided
         , Api.getBrief [ ( "scope", model.selected ) ] GotBrief
         ]
+        |> Cmd.map (ForSelection model.selected)
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     case msg of
-        GotScopes selection (Ok ss) ->
-            -- A scope deleted (here or elsewhere): select what is left above it.
-            if selection /= model.selected || (Maybe.map .saving model.move == Just True) then
+        ForSelection selection response ->
+            if selection /= model.selected || Maybe.map .saving model.move == Just True then
                 ( model, Cmd.none )
 
-            else if model.selected /= "" && not (List.any (\s -> s.path == model.selected) ss) then
+            else
+                update shared response model
+
+        GotScopes (Ok ss) ->
+            -- A scope deleted (here or elsewhere): select what is left above it.
+            if model.selected /= "" && not (List.any (\s -> s.path == model.selected) ss) then
                 let
                     up =
                         nearest ss model.selected
@@ -107,7 +113,7 @@ update shared msg model =
             else
                 ( { model | scopes = Just ss, error = "" }, Cmd.none )
 
-        GotScopes _ (Err e) ->
+        GotScopes (Err e) ->
             ( { model | error = e.message }, Cmd.none )
 
         GotNeeds (Ok ns) ->
@@ -183,7 +189,13 @@ update shared msg model =
             else
                 case result of
                     Ok path ->
-                        update shared (Select path) { model | collapsed = Set.filter (\p -> not (String.startsWith (p ++ "/") path)) model.collapsed, scopes = Nothing }
+                        let
+                            ( fresh, cmd ) =
+                                init shared path
+                        in
+                        ( { fresh | collapsed = Set.filter (\p -> not (String.startsWith (p ++ "/") path)) model.collapsed }
+                        , Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), cmd ]
+                        )
 
                     Err e ->
                         ( { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }, Cmd.none )
