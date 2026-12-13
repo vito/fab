@@ -840,6 +840,11 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed") {
+    # Retain only what the owner added, not the replay of a failed send.
+    let guidance = guidanceOf(d.state, e)
+    if (guidance != "" and retriesBuilder(d.state, e)) {
+      r.state.workstream.brief = (r.state.workstream.brief + "\n\nOwner guidance on build retry: " + guidance).trimSpace
+    }
     return retrying(r, o, i, retryGuidance(d.state, e))
   }
   if (q.kind == "gate-cap") {
@@ -970,29 +975,27 @@ let retryGuidance(s: State!, e: Event!): String! {
     return ""
   }
   let parts: [String!]! = []
+  let f = s.failure
+  if (f != null and f.pending.trimSpace != "") {
+    # Legacy kick-backs began with one paragraph of instructions, followed
+    # by owner guidance (if any) and the report. Replace that paragraph as
+    # a unit, even inside a failed Retry. Keep the rest in order.
+    let pending = f.pending
+    let gate = s.lastGate
+    if (gate != null) {
+      let round = toString(gate.round)
+      let legacy = `fab's review gate blocked ${branchOf(s)} (gate round ${round}). Fix the IMPORTANT findings below, and the others that are worth it; commit and push.`
+      let pieces = pending.split(legacy)
+      if (pieces.length > 1 and (pieces[0]! == "" or pieces[0]!.hasSuffix("Messages from fab that never reached the builder; act on them too:\n\n"))) {
+        let tail = pieces.dropFirst.join(legacy).split("\n\n").dropFirst.join("\n\n")
+        pending = pieces[0]! + kickBackHeader(s, round) + "\n\n" + tail
+      }
+    }
+    parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + pending]
+  }
   let g = guidanceOf(s, e)
   if (g != "") {
-    parts += ["Guidance from the owner:\n" + quoted(g)]
-  }
-  let f = s.failure
-  if (f != null) {
-    if (f.pending.trimSpace != "") {
-      # An undelivered kick-back can outlive the factory that wrote it,
-      # even nested inside a failed Retry. Replace just the old directive
-      # in its header, leaving owner guidance and the report intact.
-      let pending = f.pending
-      let gate = s.lastGate
-      if (gate != null) {
-        let round = toString(gate.round)
-        let header = `fab's review gate blocked ${branchOf(s)} (gate round ${round}).`
-        let legacy = header + " Fix the IMPORTANT findings below, and the others that are worth it; commit and push."
-        let pieces = pending.split(legacy)
-        if (pieces.length > 1) {
-          pending = pieces[0]! + header + "\n" + findingGuidance(s, round) + "\n" + pieces.dropFirst.join(legacy)
-        }
-      }
-      parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + pending]
-    }
+    parts += ["Latest guidance from the owner (supersedes earlier instructions):\n" + quoted(g)]
   }
   parts.join("\n\n")
 }
@@ -1143,14 +1146,17 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   ]
   let g = s.lastGate
   if (g != null and g.verdict == "BLOCK" and g.round == assignedReview(s)) {
-    parts += [
-      "",
-      findingGuidance(s, toString(g.round)),
-      "",
-      `fab's review gate last reviewed this work at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Recheck what still applies; keep existing answers unless something changed. Its report:`,
-      "",
-      g.report.trimSpace,
-    ]
+    # A retried send can already carry the whole kick-back in guidance.
+    if (!guidance.contains(kickBackHeader(s, toString(g.round))) or !guidance.contains(g.report.trimSpace)) {
+      parts += [
+        "",
+        findingGuidance(s, toString(g.round)),
+        "",
+        `fab's review gate last reviewed this work at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Recheck what still applies; keep existing answers unless something changed. Its report:`,
+        "",
+        g.report.trimSpace,
+      ]
+    }
   } else if (resuming and g != null) {
     parts += [
       "",
@@ -1197,15 +1203,19 @@ let findingGuidance(s: State!, round: String!): String! {
   parts.join("\n")
 }
 
+let kickBackHeader(s: State!, round: String!): String! {
+  [
+    `fab's review gate blocked ${branchOf(s)} (gate round ${round}).`,
+    findingGuidance(s, round),
+    "Call planPullRequests again if the pull requests' text should change. Then reply with a short report.",
+  ].join("\n")
+}
+
 let kickBackMessage(s: State!, guidance: String!): String! {
   let g = s.lastGate
   let report = if (g != null) { g.report } else { "(no gate report)" }
   let round = if (g != null) { toString(g.round) } else { "?" }
-  let parts = [
-    `fab's review gate blocked ${branchOf(s)} (gate round ${round}).`,
-    findingGuidance(s, round),
-    "Call planPullRequests again if the pull requests' text should change. Then reply with a short report.",
-  ]
+  let parts = [kickBackHeader(s, round)]
   if (guidance != "") {
     parts += ["", "Guidance from the owner:", quoted(guidance)]
   }

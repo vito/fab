@@ -231,7 +231,8 @@ type Factory {
     review is context only, not a new assignment. The runner may release
     the sessions of done and failed workstreams.
   - answered: "failed" Retry returns to the failed phase (resuming the
-    builder, or respawning it if it is gone or stopped); Abandon stays
+    builder, or respawning it if it is gone or stopped; owner guidance
+    on a build retry joins the brief in order); Abandon stays
     failed. "gate-cap": kick back (free text: kick back with it as
     guidance, also kept in the brief for replacement builders), deliver
     anyway, or stop. "gate-incomplete": rerun or deliver

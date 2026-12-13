@@ -886,6 +886,14 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let resumed = parsed(stepOf(f, stopped, retry, JSON.encode({{spawned: "replacement"}})))
   assert { resumed.waits[0]!.agent == "replacement" and resumed.state.workstream.brief.contains(request) }
 
+  # A later replacement must see the owner's reversal, not just the
+  # original gate-cap exception. Replayed messages aren't owner guidance.
+  let reversal = "On second thought, defer the receipt bug."
+  let reversed = stepOf(f, stopped, answerEv("Q-2", "Retry\n\n" + reversal), JSON.encode({{spawned: "replacement"}}))
+  let stoppedAgain = nextState(stepOf(f, nextState(reversed), settledEv("replacement"), JSON.encode({{builderState: "STOPPED"}})))
+  let next = f.replacementTask(state: stoppedAgain, event: answerEv("Q-3", "Retry"))
+  assert(message: next) { next.contains(request) and next.split(request).dropFirst.join("").contains(reversal) and next.contains("answerFinding(round: 3") }
+
   # A stale answer is ignored.
   let ox = parsed(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), answerEv("Q-1", "A"), none))
   assert { ox.transitions.isEmpty and ox.notes.any { n => n.contains("not an open question") } }
@@ -1032,16 +1040,27 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
 
   # An old undelivered kick-back survives a session upgrade. Keep its
   # owner instruction and report, not its blanket mandate to fix everything.
-  let old = "fab's review gate blocked " + branch1 + " (gate round 1). Fix the IMPORTANT findings below, and the others that are worth it; commit and push.\n\nGuidance from the owner:\n> Keep the old spelling in quotes.\n\nThe gate's report:\n\n" + blockReport
+  let old = [
+    "fab's review gate blocked " + branch1 + " (gate round 1). Fix the IMPORTANT findings below, and the others that are worth it; commit and push.",
+    "Answer each finding with answerFinding(round: 1, finding: <its #number>, ...): FIXED with the commit, or DECLINED / DEFERRED with why. Call planPullRequests again if the pull requests' text should change. Then reply with a short report.",
+    "If a finding is wrong, decline it and say why instead of changing code: the next gate round reads your answers as the author's.",
+    "", "Guidance from the owner:", "> Keep the old spelling in quotes.",
+    "", "The gate's report:", "", blockReport,
+  ].join("\n")
   let kicked = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", blockReport)))
   let failed = nextState(stepOf(f, kicked, settledEv(builderH), JSON.encode({{builderState: "FAILED"}})))
-  let pending = failed.replace("\"pending\":\"\"", "\"pending\":" + JSON.encode(old))
-  let retry = answerEv("Q-1", "Retry")
-  let live = parsed(stepOf(f, pending, retry, none)).sends[0]!.message
+  let legacyState = failed.replace("\"builderReview\":1", "\"builderReview\":null")
+  let pending = legacyState.replace("\"pending\":\"\"", "\"pending\":" + JSON.encode(old))
+  let retry = answerEv("Q-1", "Retry\n\nCorrect all quotes after all.")
+  let replayed = parsed(stepOf(f, pending, retry, none))
+  assert { replayed.state.workstream.brief.contains("Correct all quotes after all.") and !replayed.state.workstream.brief.contains("Keep the old spelling in quotes.") }
+  let live = replayed.sends[0]!.message
   let fresh = f.replacementTask(state: pending, event: retry)
   [live, fresh].each { prompt =>
     assert(message: prompt) { prompt.contains("Keep the old spelling in quotes.") and prompt.contains(blockReport) }
-    assert(message: prompt) { !prompt.contains("Fix the IMPORTANT findings") and prompt.contains("origin separately from severity") }
+    assert(message: prompt) { !prompt.contains("Fix the IMPORTANT findings") and !prompt.contains("If a finding is wrong, decline it") }
+    assert(message: prompt) { prompt.split("origin separately from severity").length == 2 and prompt.split("answerFinding(round: 1").length == 2 }
+    assert(message: prompt) { prompt.split(blockReport).length == 2 and prompt.split(blockReport)[1]!.contains("Correct all quotes after all.") }
   }
 
   # Abandon: stays failed, question closed.
