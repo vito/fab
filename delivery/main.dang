@@ -332,18 +332,46 @@ let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String!
     .withEnvVariable("NONCE", Random.string)
     .withExec(["sh", "-c", uploadScript], expect: ReturnType.ANY)
   if (out.exitCode != 0) {
-    # fab's refusal is the body (stdout); with none, curl itself failed (a
-    # refused connection, say), and says so on stderr.
+    # fab's refusal is the body (stdout); with none, fab stayed away (or
+    # curl itself failed), and the last line on stderr says so.
     let body = out.stdout.trimSpace
     if (body == "") {
-      raise `could not carry image ${path} to fab: ${out.stderr.trimSpace}`
+      raise `could not carry image ${path} to fab: ${out.stderr.trimSpace.split("\n").takeLast[0] ?? ""}`
     }
     raise `fab refused image ${path}: ${body}`
   }
   out.stdout.trimSpace
 }
 
+# fab restarts (to upgrade) while agents work, so the upload waits it out in
+# place rather than failing planPullRequests: while nothing answers (a
+# refused or dropped connection) or fab says 503 (no runner yet), it tries
+# again, backing off to every 10s, for up to 10 minutes. An upload is
+# idempotent (fab keeps the image by its path). notes/'s requests do the
+# same.
 let uploadScript: String! = """
   { printf '{"path":"%s","data":"' "$IMG_PATH"; base64 -w0 /image; printf '"}'; } > /body.json
-  curl -sS --fail-with-body -X POST -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$URL"
+  patience=600
+  deadline=$(( $(date +%s) + patience ))
+  delay=1
+  while :; do
+    : > /tmp/out
+    status=$(curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -X POST -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$URL" 2>/tmp/err)
+    code=$?
+    case "$code:$status" in
+      0:*) cat /tmp/out; exit 0 ;;
+      22:503|6:*|7:*|28:*|52:*|55:*|56:*) ;;
+      *) cat /tmp/out; cat /tmp/err >&2; exit "$code" ;;
+    esac
+    why=$(tail -n1 /tmp/err)
+    [ "$status" = 503 ] && why="503 $(cat /tmp/out)"
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "fab was away for ${patience}s: $why" >&2
+      exit "$code"
+    fi
+    echo "fab is away ($why); trying again in ${delay}s" >&2
+    sleep "$delay"
+    delay=$(( delay * 2 ))
+    [ "$delay" -gt 10 ] && delay=10
+  done
 """
