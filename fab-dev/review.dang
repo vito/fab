@@ -38,6 +38,15 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let triage: {{complete: Boolean!, findings: [{{sources: [Int!]!}}!]!, body: String!}}! = JSON.decode(jevResult)
   assert(message: jevResult) { triage.complete and triage.findings.length == 1 and triage.findings[0]!.sources == [1, 5] and triage.body.contains("70%") }
   let state = inGate(f)
+  let decision = {{actor: "one", kind: "finding", finding: {{claim: "choice", worth: "impact", severity: "CONCERN", fix: "record", fixKind: "decision", causedByChange: true, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}}
+  let defect = {{actor: "two", kind: "finding", finding: {{claim: "bug", worth: "impact", severity: "IMPORTANT", fix: "fix", fixKind: "change", causedByChange: true, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}}
+  [[decision, defect], [defect, decision]].each { pair =>
+    let mixed = JSON.encode({{run: "mixed", labels: ["one", "two"], entries: pair}}).trimSuffix("]}") + ", {\"actor\":\"one\",\"kind\":\"complete\"},{\"actor\":\"two\",\"kind\":\"complete\"}]}"
+    let grouped = reviewer.tally(source: source, base: source.git.head, journal: mixed, mode: "jev", triageResponse: """
+      {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},"reproduced_0":{"type":"noul","noul":1},"reproduced_1":{"type":"noul","noul":1}}}
+    """)
+    assert(message: grouped) { grouped.contains("\"finders\":[\"two\",\"one\"]") and grouped.contains("1 important") }
+  }
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
   assert(message: blocked) { phaseOf(blocked) == "build" }
   let partial = reviewer.tally(source: source, base: source.git.head, journal: frozen)
@@ -79,6 +88,8 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert(message: body) { body.contains("fixed in abc1234; restated in round 2") and body.contains("PRE-EXISTING #3") and !body.contains("#99") and !body.contains("private") }
   let changed = nextState(stepOf(f, state, steerEv("again"), none))
   let regate = nextState(stepOf(f, changed, settledEv(builderH), builder.replace("abc1234", " abcdef0 ")))
+  let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
+  assert { phaseOf(advisory) == "deliver" and deliverPlanOf(f, advisory, "")[0]!.body.contains("PRE-EXISTING #1") }
   let historical = deliverPlanOf(f, regate, "")[0]!.body
   assert(message: historical) { historical.contains("fixed in abc1234; restated in round 2; later answer: fixed in abcdef0") }
   let legacy = """

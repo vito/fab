@@ -385,7 +385,7 @@ type Factory {
       let run = runGate(s, head).{{ review, agents.{{ handle, name }} }}
       let review: Review! = JSON.decode(run.review)
       let o = Observed(head: head, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
-      if (reviewVerdict(review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+      if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
         let report = "BLOCK · " + review.body
         # A kick-back follows: it needs a live builder to take it.
         let after = s
@@ -604,6 +604,7 @@ type Factory {
     reviewer.gateRun(
       source: toolsWs, fab: api, workstream: s.workstream.wsid,
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
+      preexistingNumbers: priorExisting(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,

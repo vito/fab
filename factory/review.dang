@@ -74,16 +74,22 @@ type Verification {
   restatedAs: [Int!]!
 }
 
-let category(f: Problem!): String! {
+let priorExisting(prior: LastGate): [Int!]! {
+  if (prior == null) { return [] }
+  gateFindings(prior).filter { f => f.section == "PRE-EXISTING" }.map { f => f.number }
+}
+
+let category(prior: LastGate, f: Problem!): String! {
   if (f.fixKind == "decision") { return "DECISION" }
-  if (!f.anchored and !f.causedByChange and f.restates.isEmpty) { return "PRE-EXISTING" }
+  if (!f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) }) { return "PRE-EXISTING" }
   f.severity
 }
 
-let reviewVerdict(r: Review!): String! {
+let reviewVerdict(prior: LastGate, r: Review!): String! {
+  if (r.findings.any { f => !f.restates.isEmpty and !f.regressions.isEmpty }) { return "INCOMPLETE" }
   if (r.answered == 0) { return "FAILED" }
   if (!r.complete) { return "INCOMPLETE" }
-  if (r.findings.any { f => category(f) == "IMPORTANT" }) { "BLOCK" } else { "PASS" }
+  if (r.findings.any { f => category(prior, f) == "IMPORTANT" }) { "BLOCK" } else { "PASS" }
 }
 
 let reference(round: Int!, number: Int!): String! { `${round}:${number}` }
@@ -106,7 +112,7 @@ let verify(s: State!, n: Int!, r: Review!): Review! {
   out.findings = r.findings.map { p, i =>
     let f = p
     f.number = i + 1
-    f.section = category(p)
+    f.section = category(prior, p)
     f.identities = if (prior != null and !p.restates.isEmpty) {
       p.restates.flatMap { k => identities(prior, k) }.uniq
     } else { [reference(n, i + 1)] }

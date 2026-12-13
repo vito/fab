@@ -444,7 +444,7 @@ let gating(d: Step!, o: Observed!): Step! {
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
   # Only old canned observations have a report without records.
-  let verdict = if (review != null) { reviewVerdict(review) } else { o.legacyVerdict ?? "INCOMPLETE" }
+  let verdict = if (review != null) { reviewVerdict(d.state.lastGate, review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let g = LastGate(round: n, head: head, verdict: verdict, report: report,
     review: if (review != null) { verify(d.state, n, review) } else { null })

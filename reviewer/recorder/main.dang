@@ -9,14 +9,16 @@ type Recorder {
   let prior: [Int!]!
   let fixes: [String!]!
   let size: Int!
+  let origins: [String!]!
 
-  new(fab: Service!, endpoint: String!, token: String!, previous: [Int!]! = [], fixed: [String!]! = [], count: Int! = 0) {
+  new(fab: Service!, endpoint: String!, token: String!, previous: [Int!]! = [], fixed: [String!]! = [], count: Int! = 0, lineage: [String!]! = []) {
     self.api = fab
     self.path = endpoint
     self.grant = token
     self.prior = previous
     self.fixes = fixed
     self.size = count
+    self.origins = lineage
     self
   }
 
@@ -60,6 +62,10 @@ type Recorder {
   """
   classifyFinding(findings: [Int!]!, lead: Int!, severity: Severity!, causedByChange: Boolean!, why: String!, decision: String! = ""): String! @cache(policy: FunctionCachePolicy.Never) {
     if (!findings.contains(lead) or findings.any { n => n < 1 or n > size } or why.trimSpace == "") { raise "give valid members, lead and reason" }
+    let kinds = findings.map { n => origins[n - 1] ?? "" }
+    if (kinds.contains("old") and kinds.contains("regression")) {
+      raise "Keep restatements and regressions separate or dismiss the mistaken one with a reason"
+    }
     let r = {{findings: findings.uniq, lead, severity: toString(severity), causedByChange, why, decision}}
     post(api, path, JSON.encode({{token: grant, kind: "ruling", ruling: r}}))
   }
