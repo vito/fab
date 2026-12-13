@@ -831,7 +831,12 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (i == 2) {
       return r.stop("gate", "stopped by the owner")
     }
-    return kickBack(r, o, guidanceOf(d.state, e), "the owner kicked it back once more")
+    # Like a steer, a scope exception must outlive the builder that heard it.
+    let guidance = guidanceOf(d.state, e)
+    if (guidance != "") {
+      r.state.workstream.brief = (r.state.workstream.brief + "\n\nOwner guidance for gate round " + toString(r.state.round.gate) + ": " + guidance).trimSpace
+    }
+    return kickBack(r, o, guidance, "the owner kicked it back once more")
   }
   if (q.kind == "pr-closed") {
     if (i == 2) {
@@ -953,7 +958,21 @@ let retryGuidance(s: State!, e: Event!): String! {
   let f = s.failure
   if (f != null) {
     if (f.pending.trimSpace != "") {
-      parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
+      # An undelivered kick-back can outlive the factory that wrote it,
+      # even nested inside a failed Retry. Replace just the old directive
+      # in its header, leaving owner guidance and the report intact.
+      let pending = f.pending
+      let gate = s.lastGate
+      if (gate != null) {
+        let round = toString(gate.round)
+        let header = `fab's review gate blocked ${branchOf(s)} (gate round ${round}).`
+        let legacy = header + " Fix the IMPORTANT findings below, and the others that are worth it; commit and push."
+        let pieces = pending.split(legacy)
+        if (pieces.length > 1) {
+          pending = pieces[0]! + header + "\n" + findingGuidance(s, round) + "\n" + pieces.dropFirst.join(legacy)
+        }
+      }
+      parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + pending]
     }
   }
   parts.join("\n\n")
@@ -1103,8 +1122,12 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
+  # The initial kick-back is observed in gate before the counter advances.
+  # A replacement mid-build (including Retry) inherits that assignment,
+  # not a PASS or an old BLOCK the owner already delivered despite.
   let g = s.lastGate
-  if (g != null) {
+  let continuing = (w.phase == "build" or w.phase == "failed") and s.round.kickbacks > 0
+  if (g != null and g.verdict == "BLOCK" and g.round > s.synced and (w.phase == "gate" or continuing)) {
     parts += [
       "",
       findingGuidance(s, toString(g.round)),

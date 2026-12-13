@@ -226,12 +226,13 @@ type Factory {
     round), and reopening deliver or done resets the kick-back count. If
     the builder is gone (its session released) or stopped, a new one
     starts on the top of the stack with the brief, the steer, its earlier
-    plan and the last gate report, so the runner may release the sessions
+    plan and any active kick-back, so the runner may release the sessions
     of done and failed workstreams.
   - answered: "failed" Retry returns to the failed phase (resuming the
     builder, or respawning it if it is gone or stopped); Abandon stays
     failed. "gate-cap": kick back (free text: kick back with it as
-    guidance), deliver anyway, or stop. "gate-incomplete": rerun or deliver
+    guidance, also kept in the brief for replacement builders), deliver
+    anyway, or stop. "gate-incomplete": rerun or deliver
     anyway. "pr-closed": Reopen (also any free text) reopens the closed
     ones with gh; "Open a new PR" opens new ones for their branches;
     Abandon -> failed, without a question.
@@ -323,13 +324,21 @@ type Factory {
   }
 
   """
-  Preview the opening task for a replacement builder on a blocked branch,
-  without spawning it or fetching scope decisions. For fab-dev's checks:
-  unlike a live builder's kick-back, this message isn't in step.sends.
+  Preview a replacement builder's task without spawning it or fetching
+  scope decisions. For fab-dev's checks: unlike a live builder's message,
+  this isn't in step.sends. Pass the state at spawn (including lastGate).
   """
-  kickBackTask(state: String!, guidance: String! = ""): String! {
+  replacementTask(state: String!, event: String!, resuming: Boolean! = true): String! {
     let s: State! = JSON.decode(state)
-    builderTask(s, true, kickBackGuidance(guidance), "")
+    let e: Event! = JSON.decode(event)
+    let guidance = if (e.kind == "steer") {
+      steerGuidance(e.text ?? "")
+    } else if (kicksBack(s, e) or (e.kind == "tick" and s.workstream.phase == "gate")) {
+      kickBackGuidance(guidanceOf(s, e))
+    } else {
+      retryGuidance(s, e)
+    }
+    builderTask(s, resuming, guidance, "")
   }
 
   """

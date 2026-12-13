@@ -855,6 +855,21 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let obn = parsed(stepOf(f, asked, answerEv("Q-1", "Deliver anyway as a draft\n\nfine for now"), none))
   assert { obn.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]] }
 
+  # The owner's scope exception must reach a replacement even after the
+  # builder received the guided kick-back and then stopped.
+  let request = "Fix the unrelated receipt bug this time."
+  let guided = answerEv("Q-1", "A\n\n" + request)
+  let direct = f.replacementTask(state: asked, event: guided)
+  assert { direct.contains(request) and direct.contains("answerFinding(round: 3") }
+  let sent = stepOf(f, asked, guided, none)
+  assert { parsed(sent).sends[0]!.message.contains(request) }
+  let stopped = nextState(stepOf(f, nextState(sent), settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
+  let retry = answerEv("Q-2", "Retry")
+  let replacement = f.replacementTask(state: stopped, event: retry)
+  assert(message: replacement) { replacement.contains(request) and replacement.contains("answerFinding(round: 3") }
+  let resumed = parsed(stepOf(f, stopped, retry, JSON.encode({{spawned: "replacement"}})))
+  assert { resumed.waits[0]!.agent == "replacement" and resumed.state.workstream.brief.contains(request) }
+
   # A stale answer is ignored.
   let ox = parsed(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), answerEv("Q-1", "A"), none))
   assert { ox.transitions.isEmpty and ox.notes.any { n => n.contains("not an open question") } }
@@ -862,6 +877,8 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   # Delivered anyway, then reopened by a steer: the kick-back budget starts
   # over, so the next BLOCK kicks back on its own.
   let delivered = nextState(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), ev("tick"), prIn(9, "MERGED")))
+  let historical = f.replacementTask(state: delivered, event: steerEv("Also the footer."))
+  assert(message: historical) { !historical.contains("answerFinding") and !historical.contains(blockReport) }
   let reopened = stepOf(f, delivered, steerEv("Also the footer."), none)
   let rr = parsed(reopened)
   assert { rr.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and rr.state.round.kickbacks == 0 }
@@ -910,8 +927,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   """
   let again = stepOf(f, back, ev("tick"), gateSaid("h2", second))
   let live = parsed(again).sends[0]!.message
-  let fresh = f.kickBackTask(state: nextState(again), guidance: "Keep legacy answers working.")
-  assert { fresh.contains("Keep legacy answers working.") }
+  let fresh = f.replacementTask(state: nextState(again), event: ev("tick"))
   let required = [
     second.trimSpace, "answerFinding(round: 2", "Round 1 #2: deferred: " + why,
     "origin separately from severity", "including earlier gate fixes", "FIXED with the pushed SHA",
@@ -996,6 +1012,20 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   let r3p = parsed(stepOf(f, lostState, answerEv("Q-1", "Retry"), JSON.encode({{builderState: "IDLE"}})))
   assert { r3p.sends.length == 1 and r3p.sends[0]!.message.contains("Use British spelling.") }
 
+  # An old undelivered kick-back survives a session upgrade. Keep its
+  # owner instruction and report, not its blanket mandate to fix everything.
+  let old = "fab's review gate blocked " + branch1 + " (gate round 1). Fix the IMPORTANT findings below, and the others that are worth it; commit and push.\n\nGuidance from the owner:\n> Keep the old spelling in quotes.\n\nThe gate's report:\n\n" + blockReport
+  let kicked = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", blockReport)))
+  let failed = nextState(stepOf(f, kicked, settledEv(builderH), JSON.encode({{builderState: "FAILED"}})))
+  let pending = failed.replace("\"pending\":\"\"", "\"pending\":" + JSON.encode(old))
+  let retry = answerEv("Q-1", "Retry")
+  let live = parsed(stepOf(f, pending, retry, none)).sends[0]!.message
+  let fresh = f.replacementTask(state: pending, event: retry)
+  [live, fresh].each { prompt =>
+    assert(message: prompt) { prompt.contains("Keep the old spelling in quotes.") and prompt.contains(blockReport) }
+    assert(message: prompt) { !prompt.contains("Fix the IMPORTANT findings") and prompt.contains("origin separately from severity") }
+  }
+
   # Abandon: stays failed, question closed.
   let r5 = parsed(stepOf(f, nextState(o3), answerEv("Q-1", "Abandon"), none))
   assert { r5.transitions.isEmpty and r5.state.questions.isEmpty and r5.state.workstream.phase == "failed" }
@@ -1058,6 +1088,12 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   let done = nextState(stepOf(f, inDeliver, ev("tick"), prIn(7, "MERGED")))
   let r3 = parsed(stepOf(f, done, steerEv("One more: the footer."), none))
   assert { r3.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and r3.sends.length == 1 }
+  # A delivered review isn't a new assignment even if the branch remains.
+  assert { !r3.sends[0]!.message.contains("answerFinding") }
+  [true, false].each { exists =>
+    let task = f.replacementTask(state: done, event: steerEv("One more: the footer."), resuming: exists)
+    assert(message: task) { task.contains("One more: the footer.") and !task.contains("answerFinding") and !task.contains(passReport.trimSpace) }
+  }
 
   # After done with the builder's session released: a new builder, no send.
   let r3g = parsed(stepOf(f, done, steerEv("One more: the footer."), JSON.encode({{spawned: "builder-handle-9", notes: ["builder builder-handle-1 is gone"]}})))
