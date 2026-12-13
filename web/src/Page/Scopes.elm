@@ -22,6 +22,7 @@ import Url.Builder as B
 
 type alias Model =
     { selected : String
+    , generation : Int
     , scopes : Maybe (List Scope)
     , needs : List Need
     , ready : List Ready
@@ -36,7 +37,7 @@ type alias Model =
 
 
 type Msg
-    = ForSelection String Msg
+    = ForSelection String Int Msg
     | GotScopes (Result Api.Error (List Scope))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
@@ -58,9 +59,9 @@ init : Shared -> String -> ( Model, Cmd Msg )
 init _ sel =
     let
         model =
-            { selected = sel, scopes = Nothing, needs = [], ready = [], decided = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing, move = Nothing }
+            { selected = sel, generation = 0, scopes = Nothing, needs = [], ready = [], decided = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing, move = Nothing }
     in
-    ( model, reload model )
+    reload model
 
 
 {-| follow selects the scope the URL names: a link to another scope within
@@ -72,15 +73,32 @@ follow sel model =
         ( model, Cmd.none )
 
     else
-        let
-            m =
-                { model | selected = sel, move = Nothing }
-        in
-        ( m, reload m )
+        reload (selectScope sel model)
 
 
-reload : Model -> Cmd Msg
+selectScope : String -> Model -> Model
+selectScope path model =
+    { model | selected = path, move = Nothing, needs = [], ready = [], decided = [], brief = "", error = "" }
+
+
+reload : Model -> ( Model, Cmd Msg )
 reload model =
+    reloadWith Cmd.none model
+
+
+reloadWith : Cmd Msg -> Model -> ( Model, Cmd Msg )
+reloadWith cmd model =
+    let
+        generation =
+            model.generation + 1
+    in
+    ( { model | generation = generation }
+    , Cmd.batch [ cmd, Cmd.map (ForSelection model.selected generation) (fetch model) ]
+    )
+
+
+fetch : Model -> Cmd Msg
+fetch model =
     Cmd.batch
         [ Api.getScopes GotScopes
         , Api.getNeeds model.selected GotNeeds
@@ -88,14 +106,13 @@ reload model =
         , Api.getDecided model.selected GotDecided
         , Api.getBrief [ ( "scope", model.selected ) ] GotBrief
         ]
-        |> Cmd.map (ForSelection model.selected)
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     case msg of
-        ForSelection selection response ->
-            if selection /= model.selected || Maybe.map .saving model.move == Just True then
+        ForSelection selection generation response ->
+            if selection /= model.selected || generation /= model.generation || Maybe.map .saving model.move == Just True then
                 ( model, Cmd.none )
 
             else
@@ -108,7 +125,7 @@ update shared msg model =
                     up =
                         nearest ss model.selected
                 in
-                ( { model | scopes = Just ss, selected = up, move = Nothing }, Cmd.batch [ Ui.replace shared.key (Api.scopeHref up), reload { model | selected = up } ] )
+                update shared (Select up) { model | scopes = Just ss }
 
             else
                 ( { model | scopes = Just ss, error = "" }, Cmd.none )
@@ -141,11 +158,7 @@ update shared msg model =
             ( { model | brief = e.message }, Cmd.none )
 
         Select path ->
-            let
-                m =
-                    { model | selected = path, move = Nothing }
-            in
-            ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
+            reloadWith (Ui.replace shared.key (Api.scopeHref path)) (selectScope path model)
 
         Toggle path ->
             ( { model
@@ -183,22 +196,27 @@ update shared msg model =
                     ( model, Cmd.none )
 
         Moved from result ->
-            if from /= model.selected then
-                ( model, reload model )
+            case result of
+                Ok path ->
+                    let
+                        moved =
+                            { model
+                                | cards = Needs.moveDrafts from path model.cards
+                                , collapsed = Set.filter (\p -> not (String.startsWith (p ++ "/") path)) model.collapsed
+                            }
+                    in
+                    if from == model.selected then
+                        update shared (Select path) { moved | scopes = Nothing }
 
-            else
-                case result of
-                    Ok path ->
-                        let
-                            ( fresh, cmd ) =
-                                init shared path
-                        in
-                        ( { fresh | collapsed = Set.filter (\p -> not (String.startsWith (p ++ "/") path)) model.collapsed }
-                        , Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), cmd ]
-                        )
+                    else
+                        reload moved
 
-                    Err e ->
-                        ( { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }, Cmd.none )
+                Err e ->
+                    if from == model.selected then
+                        reload { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }
+
+                    else
+                        reload model
 
         OpenDelete ->
             let
@@ -216,7 +234,7 @@ update shared msg model =
                 (\out ( mm, c ) ->
                     case out of
                         Needs.Reload ->
-                            ( mm, Cmd.batch [ c, reload mm ] )
+                            reloadWith c mm
 
                         Needs.ShowAgent ws h ->
                             ( mm, Cmd.batch [ c, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ h) ] )
@@ -240,7 +258,7 @@ update shared msg model =
                     in
                     case out of
                         Just _ ->
-                            ( { model | delete = Nothing }, reload model )
+                            reload { model | delete = Nothing }
 
                         Nothing ->
                             ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )

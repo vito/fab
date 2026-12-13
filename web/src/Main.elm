@@ -312,26 +312,26 @@ follow ( model, cmd ) =
         ( { model | stream = Just want }, Cmd.batch [ cmd, listen want ] )
 
 
-reload : Page -> Cmd Msg
-reload page =
-    case page of
+reload : Model -> ( Model, Cmd Msg )
+reload model =
+    case model.page of
         Home m ->
-            Cmd.map HomeMsg (Home.reload m)
+            ( model, Cmd.map HomeMsg (Home.reload m) )
 
         Workstream m ->
-            Cmd.map WorkstreamMsg (Workstream.reload m)
+            ( model, Cmd.map WorkstreamMsg (Workstream.reload m) )
 
         Scopes m ->
-            Cmd.map ScopesMsg (Scopes.reload m)
+            Scopes.reload m |> Tuple.mapBoth (\x -> { model | page = Scopes x }) (Cmd.map ScopesMsg)
 
         Memory m ->
-            Cmd.map MemoryMsg (Memory.reload m)
+            ( model, Cmd.map MemoryMsg (Memory.reload m) )
 
         Sessions m ->
-            Cmd.map SessionsMsg (Sessions.reload m)
+            ( model, Cmd.map SessionsMsg (Sessions.reload m) )
 
         NotFound ->
-            Cmd.none
+            ( model, Cmd.none )
 
 
 
@@ -377,14 +377,14 @@ update msg model =
             ( { model | shared = { shared | clock = { clock | now = Time.posixToMillis t } } }, Cmd.none )
 
         Refresh _ ->
-            ( model, reload model.page )
+            reload model
 
         Feed _ ->
             ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
 
         Debounced gen ->
             if gen == model.gen then
-                ( model, reload model.page )
+                reload model
 
             else
                 ( model, Cmd.none )

@@ -90,6 +90,11 @@ trimSlashes s =
 
 reload : Model -> Cmd Msg
 reload model =
+    Cmd.batch [ Api.getScopes GotScopes, filtered model ]
+
+
+filtered : Model -> Cmd Msg
+filtered model =
     let
         f =
             model.filters
@@ -98,8 +103,7 @@ reload model =
             subject f
     in
     Cmd.batch
-        [ Api.getScopes GotScopes
-        , Api.getNotes [ ( k, v ), ( "kind", f.kind ), ( "status", f.status ) ] GotNotes
+        [ Api.getNotes [ ( k, v ), ( "kind", f.kind ), ( "status", f.status ) ] GotNotes
         , Api.getBrief [ ( k, v ) ] GotBrief
         , if f.note == "" then
             Cmd.none
@@ -122,7 +126,7 @@ follow f model =
             m =
                 { model | filters = f, history = if f.note == model.filters.note then model.history else Nothing }
         in
-        ( m, reload m )
+        ( m, filtered m )
 
 
 href_ : Filters -> String
@@ -136,7 +140,7 @@ refilter shared f model =
         m =
             { model | filters = f, history = if f.note == "" then Nothing else model.history }
     in
-    ( m, Cmd.batch [ Ui.replace shared.key (href_ f), reload m ] )
+    ( m, Cmd.batch [ Ui.replace shared.key (href_ f), filtered m ] )
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )

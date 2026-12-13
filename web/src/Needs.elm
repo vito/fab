@@ -4,6 +4,7 @@ module Needs exposing
     , Out(..)
     , init
     , justReady
+    , moveDrafts
     , sync
     , update
     , view
@@ -134,6 +135,28 @@ sync needs model =
             Set.fromList (List.map cardKey needs)
     in
     { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
+
+
+{-| Only note questions can move while open. Keep the revision in the
+key so a draft never answers a subsequent revision.
+-}
+moveDrafts : String -> String -> Model -> Model
+moveDrafts from to model =
+    let
+        prefix =
+            "n:" ++ from
+
+        rename key =
+            if String.startsWith (prefix ++ "@") key || String.startsWith (prefix ++ "/") key then
+                "n:" ++ to ++ String.dropLeft (String.length prefix) key
+
+            else
+                key
+
+        rekey =
+            Dict.foldl (\k v -> Dict.insert (rename k) v) Dict.empty
+    in
+    { model | drafts = rekey model.drafts, notes = rekey model.notes }
 
 
 draft : String -> Model -> String
