@@ -52,8 +52,8 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 - **What an agent is doing:** `agent(handle: "<H>") { state transcript }` from
   any session on the engine. `messages` gives structured tool calls; the
   workstream page shows the transcript too.
-- **Interrupt it** (it parks PAUSED, and fab keeps waiting; a Steer then
-  delivers the message and resumes it): the workstream page's **pause**
+- **Interrupt it** (it parks PAUSED, and fab keeps waiting): the
+  workstream page's **Pause**
   button, `POST /v1/agents/<H>/pause` (**stop**: `/stop`), or straight to
   the engine:
   ```sh
@@ -65,6 +65,11 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   builder is stopped": Retry respawns a builder on the branch, or Steer
   respawns one carrying the steer. `$PORT`/`$TOKEN` can come from
   `sessions/<ws>.json`, or from any session, since lookup is engine-wide.
+- **Resume** (`POST /v1/agents/<H>/resume`) continues a paused agent.
+  For new guidance use **Send & resume** in its transcript. `QUEUED` is
+  not consumption. If the message went through but resume failed, use
+  Resume alone to avoid duplicates. Don't use raw engine `resume` on a
+  failed or stopped agent: that retries or relaunches it.
 - **Message vs Steer:** a message goes straight to one agent's mailbox, and
   the factory never sees it. Outside build, work it triggers isn't gated. A
   steer goes through the factory: it's added to the brief, reopens build, and

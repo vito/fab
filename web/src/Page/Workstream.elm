@@ -1,7 +1,7 @@
 module Page.Workstream exposing (Model, Msg, init, reload, update, view)
 
 {-| A workstream: where it is, its agents (with their transcripts, and
-your pause, stop and messages), what happened, what needs you, and what
+your pause, resume, stop and messages), what happened, what needs you, and what
 it delivered.
 -}
 
@@ -40,6 +40,7 @@ type alias Model =
     , transcripts : Dict String (Result String AgentDetail)
     , messages : Dict String String
     , agentStatus : Dict String String
+    , pending : Set String
     , confirmStop : Maybe String
     , steer : String
     , steerStatus : String
@@ -58,9 +59,10 @@ type Msg
     | ToggleTranscript String
     | GotTranscript String (Result Api.Error AgentDetail)
     | SetMessage String String
-    | SendMessage String
-    | Sent String (Result Api.Error String)
+    | SendMessage String Bool
+    | Sent String (Result Api.Error Api.SendResult)
     | Pause Agent
+    | Resume Agent
     | Stop Agent
     | CancelStop
     | Verbed Agent String (Result Api.Error String)
@@ -95,6 +97,7 @@ init _ wsId agent =
             , transcripts = Dict.empty
             , messages = Dict.empty
             , agentStatus = Dict.empty
+            , pending = Set.empty
             , confirmStop = Nothing
             , steer = ""
             , steerStatus = ""
@@ -191,7 +194,7 @@ update shared msg model =
         SetMessage h s ->
             ( { model | messages = Dict.insert h s model.messages }, Cmd.none )
 
-        SendMessage h ->
+        SendMessage h resume ->
             let
                 t =
                     String.trim (Dict.get h model.messages |> Maybe.withDefault "")
@@ -200,20 +203,24 @@ update shared msg model =
                 ( model, Cmd.none )
 
             else
-                ( { model | agentStatus = Dict.insert h "Sending…" model.agentStatus }, Api.sendToAgent h t (Sent h) )
+                startAction model h (if resume then "Sending and resuming…" else "Sending…") (Api.sendToAgent h t resume (Sent h))
 
-        Sent h (Ok ref) ->
-            ( { model | messages = Dict.remove h model.messages, agentStatus = Dict.insert h ("Delivered" ++ (if ref == "" then "" else " as " ++ ref)) model.agentStatus }, reload model )
+        Sent h (Ok result) ->
+            -- Even on a partial failure the message is already in the mailbox.
+            finishAction { model | messages = Dict.remove h model.messages } h (sendStatus result)
 
         Sent h (Err e) ->
-            ( { model | agentStatus = Dict.insert h e.message model.agentStatus }, Cmd.none )
+            finishAction model h e.message
 
         Pause ag ->
-            ( { model | agentStatus = Dict.insert ag.handle "Pausing…" model.agentStatus }, Api.agentVerb "pause" ag.handle (Verbed ag "pause") )
+            startAction model ag.handle "Pausing…" (Api.agentVerb "pause" ag.handle (Verbed ag "pause"))
+
+        Resume ag ->
+            startAction model ag.handle "Resuming…" (Api.agentVerb "resume" ag.handle (Verbed ag "resume"))
 
         Stop ag ->
             if model.confirmStop == Just ag.handle then
-                ( { model | confirmStop = Nothing, agentStatus = Dict.insert ag.handle "Stopping…" model.agentStatus }, Api.agentVerb "stop" ag.handle (Verbed ag "stop") )
+                startAction model ag.handle "Stopping…" (Api.agentVerb "stop" ag.handle (Verbed ag "stop"))
 
             else
                 ( { model | confirmStop = Just ag.handle }, Cmd.none )
@@ -222,25 +229,20 @@ update shared msg model =
             ( { model | confirmStop = Nothing }, Cmd.none )
 
         Verbed ag verb (Ok _) ->
-            ( { model
-                | agentStatus =
-                    Dict.insert ag.handle
-                        (if verb == "pause" && ag.role == "builder" then
-                            "Paused. Steer the workstream to redirect it: a steer resumes it."
+            finishAction model ag.handle
+                (case verb of
+                    "pause" ->
+                        "Paused. Resume as is, or open the transcript to send guidance and resume."
 
-                         else if verb == "pause" then
-                            "Paused."
+                    "resume" ->
+                        "Resumed without sending a new message."
 
-                         else
-                            "Stopped."
-                        )
-                        model.agentStatus
-              }
-            , reload model
-            )
+                    _ ->
+                        "Stopped."
+                )
 
         Verbed ag verb (Err e) ->
-            ( { model | agentStatus = Dict.insert ag.handle ("Could not " ++ verb ++ ": " ++ e.message) model.agentStatus }, Cmd.none )
+            finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
 
         SetSteer s ->
             ( { model | steer = s }, Cmd.none )
@@ -618,6 +620,70 @@ steerBox model =
 -- AGENTS
 
 
+startAction : Model -> String -> String -> Cmd Msg -> ( Model, Cmd Msg )
+startAction model h status cmd =
+    if Set.member h model.pending then
+        ( model, Cmd.none )
+
+    else
+        ( { model
+            | pending = Set.insert h model.pending
+            , confirmStop = Nothing
+            , agentStatus = Dict.insert h status model.agentStatus
+          }
+        , cmd
+        )
+
+
+finishAction : Model -> String -> String -> ( Model, Cmd Msg )
+finishAction model h status =
+    ( { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }, reload model )
+
+
+deliveryLabel : String -> String -> String
+deliveryLabel ref outcome =
+    let
+        label =
+            case outcome of
+                "QUEUED" ->
+                    "Queued"
+
+                "STARTED" ->
+                    "Started a new turn"
+
+                "STEERED" ->
+                    "Steered the running turn"
+
+                "" ->
+                    "Accepted, delivery unknown"
+
+                other ->
+                    other
+    in
+    if ref == "" then
+        label
+
+    else
+        label ++ " (" ++ ref ++ ")"
+
+
+sendStatus : Api.SendResult -> String
+sendStatus result =
+    deliveryLabel result.ref result.delivery
+        ++ (if result.resumeError /= "" then
+                ". " ++ result.resumeError
+
+            else if result.resumed then
+                ". Agent resumed."
+
+            else if result.delivery == "QUEUED" then
+                ". If paused, use Resume to continue without sending again."
+
+            else
+                "."
+           )
+
+
 pausable : String -> Bool
 pausable s =
     List.member s [ "", "RUNNING", "WAITING_INPUT", "IDLE" ]
@@ -647,6 +713,9 @@ agentRow shared model d ag =
 
         confirming =
             model.confirmStop == Just ag.handle
+
+        busy =
+            Set.member ag.handle model.pending
     in
     div [ class "agent", classList [ ( "open", isOpen ) ], id ("agent-" ++ ag.handle) ]
         [ div [ class "agent-row" ]
@@ -664,7 +733,9 @@ agentRow shared model d ag =
             , Ui.timeAgo shared.clock ag.updatedAt
             , Ui.cloudLink d.cloud ag.traceId ag.spanId "the session it lives in" |> Maybe.withDefault Ui.none
             , Ui.when (pausable ag.state)
-                (Ui.btn "ghost" [ class "btn-icon", onClick (Pause ag), title "Pause: suspend its turn. Steer the workstream to redirect it (a steer resumes it)." ] [ Ui.icon Icon.pause ])
+                (Ui.btn "ghost" [ class "btn-icon", disabled busy, onClick (Pause ag), title "Pause: interrupt this agent until you resume it." ] [ Ui.icon Icon.pause ])
+            , Ui.when (ag.state == "PAUSED")
+                (Ui.btn "" [ class "btn-sm", disabled busy, onClick (Resume ag), title "Resume this agent with any queued messages. Sends nothing new." ] [ Ui.icon Icon.play, text "Resume" ])
             , Ui.when (not (gone ag.state))
                 (if confirming then
                     span [ class "confirm" ]
@@ -673,7 +744,7 @@ agentRow shared model d ag =
                         ]
 
                  else
-                    Ui.btn "ghost" [ class "btn-icon stop", onClick (Stop ag), title "Stop: kill its turn and release it. A builder fab waits on fails the workstream, which asks you to retry or abandon." ] [ Ui.icon Icon.square ]
+                    Ui.btn "ghost" [ class "btn-icon stop", disabled busy, onClick (Stop ag), title "Stop: kill its turn and release it. A builder fab waits on fails the workstream, which asks you to retry or abandon." ] [ Ui.icon Icon.square ]
                 )
             ]
         , Ui.when (ag.error /= "") (div [ class "agent-error" ] [ text ag.error ])
@@ -702,6 +773,16 @@ agentRow shared model d ag =
 
 transcriptView : Shared -> Model -> Agent -> Html Msg
 transcriptView shared model ag =
+    let
+        paused =
+            ag.state == "PAUSED"
+
+        busy =
+            Set.member ag.handle model.pending
+
+        draft =
+            Dict.get ag.handle model.messages |> Maybe.withDefault ""
+    in
     div [ class "transcript", attribute "data-transcript-for" ag.handle ]
         [ case Dict.get ag.handle model.transcripts of
             Nothing ->
@@ -729,17 +810,24 @@ transcriptView shared model ag =
                                 ]
                             , div [ class "messages" ] (List.map message ms)
                             ]
-        , Html.form [ class "reply", onSubmit (SendMessage ag.handle) ]
-            [ input
-                [ class "input"
-                , placeholder ("Message " ++ Api.role ag ++ " directly (the factory won't see it)…")
-                , value (Dict.get ag.handle model.messages |> Maybe.withDefault "")
-                , onInput (SetMessage ag.handle)
-                , attribute "aria-label" ("message " ++ ag.handle)
+        , Ui.when (not (gone ag.state))
+            (Html.form [ class "reply", onSubmit (SendMessage ag.handle paused) ]
+                [ input
+                    [ class "input"
+                    , placeholder ("Message " ++ Api.role ag ++ " directly (the factory won't see it)…")
+                    , value draft
+                    , disabled busy
+                    , onInput (SetMessage ag.handle)
+                    , attribute "aria-label" ("message " ++ ag.handle)
+                    ]
+                    []
+                , if paused then
+                    Ui.btn "primary" [ type_ "submit", disabled (busy || String.trim draft == "") ] [ Ui.icon Icon.send, text "Send & resume" ]
+
+                  else
+                    button [ type_ "submit", class "reply-send", title "Send", disabled (busy || String.trim draft == "") ] [ Ui.icon Icon.send ]
                 ]
-                []
-            , button [ type_ "submit", class "reply-send", title "Send" ] [ Ui.icon Icon.send ]
-            ]
+            )
         ]
 
 
@@ -979,8 +1067,25 @@ story roles questions e =
 
                         _ ->
                             "You"
+
+                outcome =
+                    fieldStr "delivery" d
             in
-            Just ( Icon.messageSquareText, "tone-muted", [ text (from ++ " → "), who (fieldStr "handle" d), text ": ", quote 200 (fieldStr "text" d), Ui.when (fieldBool "resume" d) (span [ class "faint" ] [ text " (resumed)" ]) ] )
+            Just
+                ( Icon.messageSquareText
+                , "tone-muted"
+                , [ text (from ++ " → "), who (fieldStr "handle" d)
+                  , Ui.when (outcome /= "" || fieldStr "by" d /= "factory") (span [ class "muted" ] [ text (" · " ++ deliveryLabel (fieldStr "ref" d) outcome) ])
+                  , Ui.when (fieldBool "resume" d) (span [ class "faint" ] [ text " (resume requested)" ])
+                  , text ": ", quote 200 (fieldStr "text" d)
+                  ]
+                )
+
+        "agent.resumed" ->
+            Just ( Icon.play, "tone-green", [ text "You resumed ", who (fieldStr "handle" d) ] )
+
+        "agent.resume-failed" ->
+            Just ( Icon.circleX, "tone-red", [ who (fieldStr "handle" d), text (" · " ++ fieldStr "error" d) ] )
 
         "agent.paused" ->
             Just ( Icon.pause, "tone-yellow", [ text "You paused ", who (fieldStr "handle" d) ] )

@@ -64,7 +64,7 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   - the phase stepper with rounds, the Dagger Cloud trace link, and a
     menu with Tick, its scope, its notes and Delete;
   - Steer, then the agents (each unfolds its transcript and a message
-    box; pause and stop, a stop confirmed in place);
+    box; pause, resume and stop, a stop confirmed in place);
   - Activity: one line per thing that happened, or raw; entries link
     where they happened;
   - a side panel: Needs you (its scope's, by leverage, plus questions
@@ -126,14 +126,16 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   ungated work.
 - **Steer this workstream:** goes through the factory. It's added to the
   brief, sent to the builder (or a respawned one), and reopens build.
-- **pause / stop** (on each agent's row, by its recorded state): `POST
-  /v1/agents/<handle>/pause` and `/stop`, the engine's `agent(handle:) {
-  pause(interrupt: true) }` and `{ stop(kill: true) }` (`EngineAgents`; over
-  plain GraphQL they return IDs, so there's no subselection). Each is logged
-  as yours (`agent.paused`, `agent.stopped`). Pause + Steer is interrupt and
-  redirect: the steer's send resumes the builder. Stop asks first; a
-  builder fab waits on then settles STOPPED, and the factory fails the
-  workstream with Retry (a new builder) / Abandon.
+- **Pause / Resume / Stop** (on each agent's row, by its recorded state):
+  `POST /v1/agents/<handle>/pause`, `/resume` and `/stop`. Resume checks
+  for live PAUSED and adds no message. **Send & resume** (`/send` with
+  `resume: true`) queues one message and resumes the same paused agent,
+  including a reporter or gate agent. A plain send leaves pauses alone.
+  `delivery` is the engine's receipt (QUEUED, STARTED or STEERED), separate
+  from `resumed`. On `resumeError` the send succeeded: clear the draft,
+  retry only Resume. Activity logs the send and resume separately.
+  Stop asks first; a builder fab waits on then settles STOPPED, and
+  the factory fails the workstream with Retry (a new builder) / Abandon.
 - **Delete…:** for a workstream that should never have existed (see
   above); Abandon is the way to retire real work.
 

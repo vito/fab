@@ -421,7 +421,8 @@ pre.code {
 .agent-name { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
 .agent-name .mono { font-size: 11px; }
 .agent-error { padding: 0 12px 10px 74px; color: var(--red); font-size: 12.5px; }
-.agent > .hint { padding: 0 12px 10px 74px; }
+.agent > .hint { padding: 0 12px 10px 74px; overflow-wrap: anywhere; }
+.agent .reply .input { min-width: 0; }
 .agent .stop:hover { color: var(--red); }
 .confirm { display: inline-flex; gap: 4px; }
 .avatar { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; font-size: 15px; flex: none; color: var(--tone, var(--blue)); background: color-mix(in srgb, var(--tone, var(--blue)) 14%, transparent); }

@@ -134,14 +134,26 @@ old one to exit (`$FAB_HOME/serve.lock`).
   approval card appends a rule to `fab.toml`, after showing it. The
   Sessions page lists the rules and the grants, each grant with a way to
   forget it.
-- **Pause and Stop.** The workstream page's agents table pauses an agent
-  (`POST /v1/agents/<handle>/pause`, the engine's `pause(interrupt:
-  true)`) or stops it (`.../stop`, `stop(kill: true)`), and logs it as
-  yours. A pause suspends the agent's turn; steer the workstream to
-  redirect it, since the factory's send resumes it. Stopping the builder a
-  workstream waits on fails the workstream with a question: Retry starts a
-  new builder on its branch, Abandon leaves it failed. A builder nothing
-  waits on just stops; the next steer replaces it.
+- **Pause and Resume.** On the workstream page, Pause interrupts one
+  agent (`POST /v1/agents/<handle>/pause`). If the factory was waiting on
+  it, it keeps waiting. **Resume** (`.../resume`) continues that same
+  paused agent with any queued messages, without adding one. To correct
+  a paused builder, gate agent or reporter, open its transcript and use
+  **Send & resume** (`.../send` with `{"text":"…","resume":true}`).
+  This queues one message, then resumes just that agent. Neither action
+  changes the brief or reopens build. Use **Steer** instead to change the
+  workstream through the factory.
+- **Message receipts.** A plain `.../send` never resumes a paused agent.
+  The response and Activity distinguish `QUEUED` from `STARTED` (a new
+  turn) and `STEERED` (input to the running turn). A `ref` alone doesn't
+  prove consumption. Check `delivery` and `resumed` separately: if the
+  send succeeded but Resume failed, the response is still 200 with a
+  `resumeError`. If still paused, click **Resume**, don't send again.
+- **Stop** (`.../stop`, `stop(kill: true)`) ends the agent's turn and
+  releases its runtime. If the workstream is waiting on that builder,
+  it fails with a question: Retry starts a new builder on its branch,
+  Abandon leaves it failed. A builder nothing waits on just stops; the
+  next steer replaces it.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
