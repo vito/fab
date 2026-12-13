@@ -424,6 +424,73 @@ func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) [
 	return out
 }
 
+// Ready reports whether id is a TASK ready to start: open (not DONE or
+// DROPPED), not BLOCKED, and with no workstream at its path. Like BLOCKED,
+// it is derived, never written.
+func (x *NoteIndex) Ready(id string) bool {
+	n, ok := x.Notes[id]
+	if !ok || n.Kind != "TASK" || !n.open() || x.Blocked(id) {
+		return false
+	}
+	_, ws := x.WS[id]
+	return !ws
+}
+
+// ReadyTask is a TASK the owner could start a workstream at now (Ready).
+type ReadyTask struct {
+	ID    string `json:"id"`
+	Scope string `json:"scope"`
+	// Title is the TASK's first line; Brief the rest of its text, which a
+	// workstream started there keeps.
+	Title string `json:"title"`
+	Brief string `json:"brief"`
+	// Repos are its repo: labels' repos ("owner/name"): with exactly one,
+	// a workstream started there is in it.
+	Repos []string `json:"repos"`
+	// Unblocks are what waits on it directly; Waiting counts everything
+	// that does, transitively; Leverage weighs them (NoteIndex.Leverage).
+	Unblocks []string  `json:"unblocks"`
+	Waiting  int       `json:"waiting"`
+	Leverage int       `json:"leverage"`
+	At       time.Time `json:"at"`
+}
+
+// ReadyTasks ranks the ready TASKs (Ready) by what starting them would
+// unblock, their leverage, highest first, then oldest first. With a scope,
+// only those in its subtree, and ready TASKs elsewhere that its work waits
+// on (as Needs-you narrows to a scope).
+func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
+	out := []ReadyTask{}
+	for id, n := range x.Notes {
+		if !x.Ready(id) {
+			continue
+		}
+		waiting := x.Waiting(id)
+		if !InScope(id, scope) && !slices.ContainsFunc(waiting, func(m string) bool { return InScope(m, scope) }) {
+			continue
+		}
+		_, rest, _ := strings.Cut(strings.TrimSpace(n.Text), "\n")
+		r := ReadyTask{ID: id, Scope: ScopeOf(id), Title: firstLine(n.Text), Brief: strings.TrimSpace(rest),
+			Repos: []string{}, Unblocks: x.Blocks(id), Waiting: len(waiting), Leverage: x.Leverage(id), At: n.CreatedAt}
+		for _, l := range n.Labels {
+			if repo, ok := strings.CutPrefix(l, "repo:"); ok && repo != "" && !slices.Contains(r.Repos, repo) {
+				r.Repos = append(r.Repos, repo)
+			}
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b ReadyTask) int {
+		if c := cmp.Compare(b.Leverage, a.Leverage); c != 0 {
+			return c
+		}
+		if c := a.At.Compare(b.At); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
 // idleIn are the workstreams among ids with an agent idle and waiting.
 func (x *NoteIndex) idleIn(ids []string) []string {
 	out := []string{}
@@ -447,6 +514,8 @@ type ScopeNode struct {
 	Title   string `json:"title,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Blocked bool   `json:"blocked,omitempty"`
+	// Ready: a TASK ready to start (NoteIndex.Ready).
+	Ready bool `json:"ready,omitempty"`
 	// Counts over the subtree, itself included.
 	Questions   int `json:"questions"`    // open questions
 	Blocking    int `json:"blocking"`     // open questions that block something
@@ -481,6 +550,7 @@ func (x *NoteIndex) Scopes() []ScopeNode {
 		node := get(id)
 		node.Kind, node.Status, node.Title = n.Kind, n.Status, firstLine(n.Text)
 		node.Blocked = n.Kind == "TASK" && x.Blocked(id)
+		node.Ready = x.Ready(id)
 		lev := 0
 		if n.NeedsAnswer() {
 			lev = x.Leverage(id)

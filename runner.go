@@ -888,6 +888,10 @@ type NoteRelay struct {
 	// Unblocked are the other notes it held up directly (TASKs that are
 	// not workstreams, follow-on QUESTIONs): they just unblock.
 	Unblocked []string `json:"unblocked"`
+	// Ready are the TASKs among Unblocked that are ready to start now
+	// (NoteIndex.Ready: nothing else holds them up). Each gets a note.ready
+	// feed entry: starting one is the owner's click.
+	Ready []string `json:"ready"`
 	// SentTo are agents the answer was sent to directly: the one a note
 	// outside any workstream names.
 	SentTo []string `json:"sentTo"`
@@ -897,10 +901,11 @@ type NoteRelay struct {
 // and routes it to everything blocked on it: a steer into the workstream
 // containing the question (by path, or for an older note its ws: label),
 // and one into each workstream whose TASK is blockedBy it (the factory
-// decides who gets it). Other notes it held up just unblock. A question
-// outside any workstream goes straight to the agent it names.
+// decides who gets it). Other notes it held up just unblock; a plain TASK
+// that is ready to start now is announced in the feed (note.ready). A
+// question outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
-	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, SentTo: []string{}}
+	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, Ready: []string{}, SentTo: []string{}}
 	// What it holds up, as of before the answer resolves it.
 	x, err := r.Store.NoteIndex(ctx)
 	if err != nil {
@@ -933,6 +938,9 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 			relay.Unblocked = append(relay.Unblocked, b)
 		}
 	}
+	if err := r.announceReady(ctx, id, relay.Unblocked, &relay); err != nil {
+		log.Printf("answer %s: what it readied: %v", id, err)
+	}
 	for _, t := range targets {
 		if _, err := r.Steer(ctx, t.ws, t.msg); err != nil {
 			return d, relay, err
@@ -953,6 +961,37 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	}
 	r.publish()
 	return d, relay, nil
+}
+
+// announceReady records, for each of unblocked that the answer to question
+// left ready to start (NoteIndex.Ready, as of now), a note.ready feed
+// entry naming it, in the feed of the workstream enclosing it if any, and
+// adds it to relay.Ready. Pages reload on it, so the Ready list updates.
+func (r *Runner) announceReady(ctx context.Context, question string, unblocked []string, relay *NoteRelay) error {
+	if len(unblocked) == 0 {
+		return nil
+	}
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range unblocked {
+		if !x.Ready(id) {
+			continue
+		}
+		relay.Ready = append(relay.Ready, id)
+		ws := ""
+		if w, ok := x.EnclosingWorkstream(id); ok {
+			ws = w.ID
+		}
+		n := x.Notes[id]
+		if err := r.Store.AddFeed(r.controlCtx(ctx), ws, "note.ready", map[string]any{
+			"id": id, "title": firstLine(n.Text), "by": question, "leverage": x.Leverage(id),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Send messages an agent, wherever it lives, and records it in the feed.

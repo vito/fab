@@ -174,6 +174,97 @@ func TestLeverage(t *testing.T) {
 	}
 }
 
+func TestReady(t *testing.T) {
+	old := func(n Note, m int, labels ...string) Note {
+		n.CreatedAt, n.Labels = at(m), labels
+		return n
+	}
+	notes := []Note{
+		// Ready: fab/plain holds up fab/after; fab/titled nothing.
+		old(task("fab/plain"), 1, "repo:vito/fab"),
+		old(Note{ID: "fab/titled", Kind: "TASK", Status: "OPEN", Text: "Titled work\n\nThe body,\nkept."}, 0, "repo:vito/fab", "repo:vito/agents", "repo:vito/fab"),
+		// Blocked: by a blocking question inside it, and by an open TASK.
+		old(task("fab/held"), 2),
+		q("fab/held/why", true, 3),
+		old(task("fab/after", "fab/plain"), 4),
+		// Ready, and what waits on it: fab/later (a TASK, 1), the
+		// follow-on question (1), and through it fab/deep (1).
+		old(task("fab/first"), 9),
+		old(task("fab/later", "fab/first"), 5),
+		q("fab/q-after", false, 6, "fab/first"),
+		old(task("fab/deep", "fab/q-after"), 7),
+		// A workstream at its path already: not ready, though open.
+		old(task("fab/started"), 8),
+		// Resolved: DONE and DROPPED.
+		{ID: "fab/done", Kind: "TASK", Status: "DONE", Text: "x", Evidence: []string{"#1"}},
+		{ID: "fab/dropped", Kind: "TASK", Status: "DROPPED", Text: "x"},
+		// Not TASKs.
+		q("fab/open-q", false, 0),
+		{ID: "fab/decided", Kind: "DECISION", Status: "OPEN", Text: "x", By: "USER"},
+		// Elsewhere, but fab's work (blocked on it) waits on it.
+		old(task("dagger/engine"), 10),
+		old(task("fab/needs-engine", "dagger/engine"), 11),
+		old(task("dagger/unrelated"), 12),
+	}
+	x := BuildNoteIndex(notes, []Workstream{{ID: "fab/started"}}, nil)
+	for id, want := range map[string]bool{
+		"fab/plain": true, "fab/titled": true, "fab/first": true, "dagger/engine": true,
+		"fab/held": false, "fab/after": false, "fab/later": false, "fab/deep": false, "fab/needs-engine": false,
+		"fab/started": false, "fab/done": false, "fab/dropped": false,
+		"fab/open-q": false, "fab/decided": false, "fab/nope": false,
+	} {
+		if got := x.Ready(id); got != want {
+			t.Errorf("Ready(%s) = %v, want %v (blockers %v)", id, got, want, x.Blockers(id))
+		}
+	}
+	ids := func(rs []ReadyTask) []string {
+		out := []string{}
+		for _, r := range rs {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	all := x.ReadyTasks("")
+	// By leverage (fab/first 3: fab/later, fab/q-after, fab/deep; then 1
+	// each: fab/plain holds up fab/after, dagger/engine fab/needs-engine),
+	// then oldest first.
+	if want := []string{"fab/first", "fab/plain", "dagger/engine", "fab/titled", "dagger/unrelated"}; !slices.Equal(ids(all), want) {
+		t.Errorf("ready: %v, want %v", ids(all), want)
+	}
+	byID := map[string]ReadyTask{}
+	for _, r := range all {
+		byID[r.ID] = r
+	}
+	if f := byID["fab/first"]; f.Leverage != 3 || f.Waiting != 3 || !slices.Equal(f.Unblocks, []string{"fab/later", "fab/q-after"}) {
+		t.Errorf("fab/first: %+v", f)
+	}
+	if r := byID["fab/titled"]; r.Title != "Titled work" || r.Brief != "The body,\nkept." || !slices.Equal(r.Repos, []string{"vito/fab", "vito/agents"}) || r.Scope != "fab" {
+		t.Errorf("fab/titled: %+v", r)
+	}
+	if r := byID["fab/plain"]; r.Title != "fab/plain" || r.Brief != "" || r.Leverage != WeightTask || !slices.Equal(r.Unblocks, []string{"fab/after"}) || !slices.Equal(r.Repos, []string{"vito/fab"}) {
+		t.Errorf("fab/plain: %+v", r)
+	}
+	if r := byID["dagger/unrelated"]; r.Leverage != 0 || r.Unblocks == nil || len(r.Unblocks) != 0 || r.Repos == nil {
+		t.Errorf("dagger/unrelated: %+v", r)
+	}
+	// A scope: its subtree, and ready work elsewhere that it waits on.
+	if got, want := ids(x.ReadyTasks("fab")), []string{"fab/first", "fab/plain", "dagger/engine", "fab/titled"}; !slices.Equal(got, want) {
+		t.Errorf("ready in fab: %v, want %v", got, want)
+	}
+	if got := ids(x.ReadyTasks("dagger/unrelated")); !slices.Equal(got, []string{"dagger/unrelated"}) {
+		t.Errorf("ready in dagger/unrelated: %v", got)
+	}
+
+	// Answering the blocking question readies fab/held; finishing
+	// fab/plain readies fab/after.
+	notes[3] = Note{ID: "fab/held/why", Kind: "DECISION", Status: "OPEN", Text: "because", By: "USER"}
+	notes[0].Status, notes[0].Evidence = "DONE", []string{"#2"}
+	x = BuildNoteIndex(notes, []Workstream{{ID: "fab/started"}}, nil)
+	if !x.Ready("fab/held") || !x.Ready("fab/after") || x.Ready("fab/plain") {
+		t.Errorf("after the answer: held %v, after %v, plain %v", x.Ready("fab/held"), x.Ready("fab/after"), x.Ready("fab/plain"))
+	}
+}
+
 func TestNoteRules(t *testing.T) {
 	st := openTestStore(t)
 	ctx := t.Context()
@@ -281,6 +372,29 @@ func TestBriefScopes(t *testing.T) {
 			t.Errorf("brief has %q:\n%s", not, brief)
 		}
 	}
+	// The decisions fold a builder starts with: the scope's decisions and
+	// its ancestors' constraints, nothing asked, no tasks.
+	decisions, err := st.Brief(ctx, BriefQuery{Scope: "fab/intake/triage-box", Decisions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at = 0
+	for _, want := range []string{"DECISIONS · fab/intake/triage-box · 3 notes", "CONSTRAINTS", "! /fab/constraint  Engine only, no SDK · you", "! /fab/intake/decided", "AGENT'S READING", "~ reading  Rows are keyed by id"} {
+		i := strings.Index(decisions[at:], want)
+		if i < 0 {
+			t.Fatalf("decisions lack %q after offset %d:\n%s", want, at, decisions)
+		}
+		at += i
+	}
+	for _, not := range []string{"BLOCKED", "NEEDS", "WAITING", "Which", "Split off", "sibling", "Build it.", "SESSIONS", "HANDLES"} {
+		if strings.Contains(decisions, not) {
+			t.Errorf("decisions have %q:\n%s", not, decisions)
+		}
+	}
+	if none, err := st.Brief(ctx, BriefQuery{Scope: "elsewhere/nothing", Decisions: true}); err != nil || none != "" {
+		t.Errorf("decisions where there are none: %q, %v", none, err)
+	}
+
 	// The root: everything, needs by leverage.
 	root, err := st.Brief(ctx, BriefQuery{})
 	if err != nil {

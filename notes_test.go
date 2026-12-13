@@ -117,6 +117,7 @@ func TestNotesAPI(t *testing.T) {
 		Note      Note
 		Steered   []string
 		Unblocked []string
+		Ready     []string
 		SentTo    []string
 	}
 	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "Yes, as PARKED"}, 200, &ans)
@@ -150,20 +151,65 @@ func TestNotesAPI(t *testing.T) {
 	// a steer; a plain TASK just unblocks.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/shared", "kind": "QUESTION", "text": "Share the cache?", "blocking": true}, 201, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "Consumer", "path": "dep/consumer", "blockedBy": []string{ws + "/shared"}}, 201, nil)
-	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dep/plain", "kind": "TASK", "text": "Plain work", "blockedBy": []string{ws + "/shared"}}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dep/plain", "kind": "TASK", "text": "Plain work\n\nIn the plain repo.", "blockedBy": []string{ws + "/shared"}, "labels": []string{"repo:vito/plain"}}, 201, nil)
+	// Another plain TASK it holds up, which waits on more than the answer.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dep/both", "kind": "TASK", "text": "Both", "blockedBy": []string{ws + "/shared", "other/thing"}}, 201, nil)
 	var needs struct{ Needs []Need }
 	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
-	if len(needs.Needs) == 0 || needs.Needs[0].ID != ws+"/shared" || !slices.Equal(needs.Needs[0].Blocks, []string{ws, "dep/consumer", "dep/plain"}) {
+	if len(needs.Needs) == 0 || needs.Needs[0].ID != ws+"/shared" || !slices.Equal(needs.Needs[0].Blocks, []string{ws, "dep/both", "dep/consumer", "dep/plain"}) {
 		t.Errorf("needs, by leverage: %+v", needs.Needs)
 	}
+	var ready struct{ Ready []ReadyTask }
+	readyIDs := func(path string) []string {
+		call(t, srv, "GET", path, nil, 200, &ready)
+		ids := []string{}
+		for _, r := range ready.Ready {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+	// other/thing is ready (and holds up dep/both); the workstreams' TASKs
+	// never are.
+	if got := readyIDs("/v1/ready"); !slices.Equal(got, []string{"other/thing"}) {
+		t.Errorf("ready before the answer: %v", got)
+	}
+	seq, _ := r.Store.LastFeedSeq(ctx)
 	// An option with a written note after it (as a card sends a clicked
 	// option and what was typed) is routed whole.
 	call(t, srv, "POST", noteURL(ws+"/shared")+"/answer", map[string]string{"answer": "yes\n\nonly the build cache"}, 200, &ans)
-	if !slices.Equal(ans.Steered, []string{ws, "dep/consumer"}) || !slices.Equal(ans.Unblocked, []string{"dep/plain"}) {
+	if !slices.Equal(ans.Steered, []string{ws, "dep/consumer"}) || !slices.Equal(ans.Unblocked, []string{"dep/both", "dep/plain"}) {
 		t.Errorf("routed to %v, unblocked %v", ans.Steered, ans.Unblocked)
 	}
 	if ans.Note.Text != "yes\n\nonly the build cache" {
 		t.Errorf("the decision says %q", ans.Note.Text)
+	}
+	if !slices.Equal(ans.Ready, []string{"dep/plain"}) {
+		t.Errorf("ready to start after the answer: %v (dep/both still waits on other/thing)", ans.Ready)
+	}
+	if got := readyIDs("/v1/ready"); !slices.Equal(got, []string{"other/thing", "dep/plain"}) {
+		t.Errorf("ready after the answer: %v", got)
+	}
+	if p := ready.Ready[1]; p.Title != "Plain work" || p.Brief != "In the plain repo." || !slices.Equal(p.Repos, []string{"vito/plain"}) || len(p.Unblocks) != 0 {
+		t.Errorf("dep/plain, ready: %+v", p)
+	}
+	if o := ready.Ready[0]; !slices.Equal(o.Unblocks, []string{"dep/both"}) || o.Leverage != WeightTask {
+		t.Errorf("other/thing, ready: %+v", o)
+	}
+	if got := readyIDs("/v1/ready?scope=dep"); !slices.Equal(got, []string{"other/thing", "dep/plain"}) {
+		t.Errorf("ready in dep (its own, and other/thing, which dep/both waits on): %v", got)
+	}
+	if got := readyIDs("/v1/ready?scope=" + url.QueryEscape(ws)); len(got) != 0 {
+		t.Errorf("ready in %s: %v", ws, got)
+	}
+	feed, _ := r.Store.Feed(ctx, "", seq, 100)
+	announced := []string{}
+	for _, e := range feed {
+		if e.Type == "note.ready" {
+			announced = append(announced, string(e.Data))
+		}
+	}
+	if len(announced) != 1 || !strings.Contains(announced[0], `"id":"dep/plain"`) || !strings.Contains(announced[0], `"by":"`+ws+`/shared"`) {
+		t.Errorf("note.ready entries: %v", announced)
 	}
 	eventually(t, "the consumer's steer stepped", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/dep%2Fconsumer", nil, 200, &detail)

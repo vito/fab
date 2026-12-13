@@ -505,6 +505,10 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 type BriefQuery struct {
 	Scope string
 	Label string
+	// Decisions folds only what is decided: the scope's DECISIONs and its
+	// ancestors' (constraints), no questions, tasks, sessions or handles;
+	// "" if there are none. A builder's opening task carries it.
+	Decisions bool
 }
 
 // Brief folds the notes that matter for a scope into what an agent reads
@@ -593,10 +597,19 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return a.CreatedAt.Compare(b.CreatedAt)
 	})
+	if q.Decisions {
+		isDecision := func(n Note) bool { return n.Kind == "DECISION" }
+		needs, waitingOn = nil, nil
+		decided = slices.DeleteFunc(decided, func(n Note) bool { return !isDecision(n) })
+		confirmed = slices.DeleteFunc(confirmed, func(n Note) bool { return !isDecision(n) })
+		if len(constraints)+len(decided)+len(confirmed)+len(reading) == 0 {
+			return "", nil
+		}
+	}
 
 	// Workstreams in the scope, for their sessions and agents.
 	var wss []string
-	if q.Label == "" {
+	if q.Label == "" && !q.Decisions {
 		for id := range x.WS {
 			if InScope(id, scope) {
 				wss = append(wss, id)
@@ -641,7 +654,11 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	case scope == "":
 		title = "everything"
 	}
-	fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
+	if q.Decisions {
+		fmt.Fprintf(&b, "DECISIONS · %s · %d notes\n", title, len(constraints)+len(decided)+len(confirmed)+len(reading))
+	} else {
+		fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
+	}
 	if scope != "" && q.Label == "" {
 		fmt.Fprintf(&b, "(ids inside %s are relative to it; a leading / is absolute)\n", scope)
 	}
@@ -659,7 +676,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return "/" + id
 	}
-	if isNote && q.Label == "" && x.Blocked(scope) {
+	if isNote && q.Label == "" && !q.Decisions && x.Blocked(scope) {
 		on := []string{}
 		for _, id := range x.Blockers(scope) {
 			on = append(on, rel(id))
