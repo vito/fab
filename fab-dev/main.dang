@@ -100,6 +100,11 @@ type FabDev {
     null
   }
 
+  factoryWaiting(source: Workspace!): Void @check {
+    print(checkFactoryWaiting(factory(ws: source)))
+    null
+  }
+
   """
   Steers: into the brief, to the builder, reopening a finished workstream.
   """

@@ -116,6 +116,12 @@ type Step {
     self
   }
 
+  let park(ids: [String!]!): Step! {
+    state.waitingOn = ids
+    waits = []
+    note("builder waiting on you: " + ids.join(", "))
+  }
+
   let waitOn(handle: String!): Step! {
     waits = [Wait(agent: handle)]
     self
@@ -192,6 +198,11 @@ type Step {
 # "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
+  # The builder has already settled. Only a steer (normally the answer
+  # to the last blocking note) needs a live builder again.
+  if (!s.waitingOn.isEmpty and (e.kind != "steer" or !e.waitingOn.isEmpty)) {
+    return ""
+  }
   if (e.kind == "created") {
     return if (phase == "intake") { "builder" } else { "" }
   }
@@ -305,7 +316,7 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
   # `waits` is the whole set: a step that changes nothing keeps waiting on
   # a builder that is still building, and on a reporter still writing.
   let b = builderOf(s)
-  let waiting: [Wait!]! = if (s.workstream.phase == "build" and b != null) { [Wait(agent: b.handle)] } else { [] }
+  let waiting: [Wait!]! = if (s.workstream.phase == "build" and s.waitingOn.isEmpty and b != null) { [Wait(agent: b.handle)] } else { [] }
   let rep = s.report
   if (rep != null) {
     if (rep.status == "writing" and rep.handle != "" and (s.workstream.phase == "deliver" or s.workstream.phase == "done")) {
@@ -313,6 +324,9 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     }
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
+  if (!s.waitingOn.isEmpty and e.kind != "steer") {
+    return d
+  }
   if (e.kind == "created") {
     return created(d, o)
   }
@@ -349,13 +363,13 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
   if (d.state.workstream.phase != "build") {
     return d.note(`the builder settled in phase ${d.state.workstream.phase}: ignored`)
   }
-  building(d, o)
+  building(d, o, e.waitingOn)
 }
 
 let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   let w = workFor(d.state, e)
   if (w == "builder") {
-    return building(d, o)
+    return building(d, o, e.waitingOn)
   }
   if (w == "gate") {
     return gating(d, o)
@@ -367,7 +381,7 @@ let ticked(d: Step!, e: Event!, o: Observed!): Step! {
 }
 
 # Build phase work: a builder was spawned, or the live one was observed.
-let building(d: Step!, o: Observed!): Step! {
+let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let err = o.error
   if (err != null) {
     return d.fail("build", err)
@@ -395,6 +409,9 @@ let building(d: Step!, o: Observed!): Step! {
     let why = o.builderError ?? ""
     return d.fail("build", `the builder is ${st.toLower}` + (if (why == "") { "" } else { ": " + why }))
   }
+  if (st == "LOST" and !waitingOn.isEmpty) {
+    return d.park(waitingOn)
+  }
   if (st != "IDLE") {
     return d.fail("build", `the builder is in an unexpected state "${st}"`)
   }
@@ -418,6 +435,13 @@ let building(d: Step!, o: Observed!): Step! {
   r.state.prs = placeholders(r.state)
   let said = excerpt(reply, 300)
   let unpushed = plan.layers.find { l => l.head == "" }
+  # On a kick-back the branch already exists: don't send the old head
+  # straight back to the gate when the builder stopped to ask a question.
+  let previous = layersOf(d.state)
+  let unchanged = plan.layers.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
+  if (!waitingOn.isEmpty and (unpushed != null or unchanged or top.head == o.baseHead)) {
+    return r.park(waitingOn)
+  }
   if (unpushed != null) {
     return r.fail("build", `the builder finished without pushing to ${unpushed.branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
   }
@@ -889,6 +913,15 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # spawned later starts from it.
   let r = d
   r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+  if (!r.state.waitingOn.isEmpty) {
+    r.state.waitingOn = e.waitingOn
+    if (!e.waitingOn.isEmpty) {
+      r.state.pendingSteers += [text]
+      return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
+    }
+    text = (r.state.pendingSteers + [text]).join("\n\n")
+    r.state.pendingSteers = []
+  }
   let b = builderOf(r.state)
   if (b == null) {
     return r.note("no builder yet: the steer was added to the brief")
@@ -1101,7 +1134,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
-    "If something only the owner can decide blocks you, say so in your reply and stop there.",
+    "Don't guess at owner decisions (design choices, trade-offs, ambiguous scope). If you need one, call note(id: <relative path>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK, reply briefly and end your turn without pushing or planning pull requests. You'll be resumed with the answer. This applies to review rounds too.",
   ]
   let g = s.lastGate
   if (resuming and g != null) {
