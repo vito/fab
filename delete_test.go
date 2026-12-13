@@ -159,6 +159,102 @@ func TestDeleteNote(t *testing.T) {
 	}
 }
 
+// An answered note's question and answer, relayed into a workstream that
+// stays (a steer, its step, the factory's state, the log) or to an agent,
+// are redacted when the note is deleted: only which note was answered is
+// left.
+func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := context.Background()
+	if _, err := r.Create(ctx, Workstream{ID: "fab/keep", Title: "Keep", Repo: "vito/fab"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a question", func() bool {
+		qs, _ := r.Store.Questions(ctx, "fab/keep", true)
+		return len(qs) == 1
+	})
+	putNotes(t, r,
+		NoteInput{ID: "fab/keep/oops", Kind: "QUESTION", Text: "SECRET-PASTE <with> \"quotes\" & more"},
+		NoteInput{ID: "fab/keep/oops2", Kind: "QUESTION", Text: "a sibling that stays"},
+		NoteInput{ID: "solo/oops", Kind: "QUESTION", Text: "SECRET-SOLO", Agent: "H-solo"})
+	if _, relay, err := r.AnswerNote(ctx, "fab/keep/oops", "SECRET-ANSWER"); err != nil || len(relay.Steered) != 1 {
+		t.Fatalf("answer: %v %+v", err, relay)
+	}
+	if _, relay, err := r.AnswerNote(ctx, "fab/keep/oops2", "kept answer"); err != nil || len(relay.Steered) != 1 {
+		t.Fatalf("answer: %v %+v", err, relay)
+	}
+	if _, relay, err := r.AnswerNote(ctx, "solo/oops", "SECRET-SOLO-ANSWER"); err != nil || len(relay.SentTo) != 1 {
+		t.Fatalf("solo answer: %v %+v", err, relay)
+	}
+	eventually(t, "the steers stepped", func() bool {
+		evs, _ := r.Store.PendingEvents(ctx, "fab/keep")
+		return len(evs) == 0
+	})
+	// Where fab.db keeps text: is s anywhere?
+	anywhere := func(s string) []string {
+		var where []string
+		for _, c := range [][2]string{{"events", "body"}, {"steps", "result"}, {"workstreams", "state"}, {"workstreams", "brief"},
+			{"feed", "data"}, {"agents", "conversation"}, {"notes", "text"}, {"note_revisions", "record"}} {
+			n, err := r.Store.count(ctx, `SELECT count(*) FROM `+c[0]+` WHERE instr(`+c[1]+`, ?) > 0`, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n > 0 {
+				where = append(where, fmt.Sprintf("%s.%s (%d)", c[0], c[1], n))
+			}
+		}
+		return where
+	}
+	if len(anywhere("SECRET-PASTE")) == 0 || len(anywhere("SECRET-SOLO")) == 0 {
+		t.Fatal("the answers weren't relayed where this test looks")
+	}
+
+	for _, id := range []string{"fab/keep/oops", "solo/oops"} {
+		var out struct{ Preview DeletePreview }
+		call(t, srv, "DELETE", "/v1/notes/"+strings.ReplaceAll(id, "/", "%2F")+"?preview=1", map[string]any{}, 200, &out)
+		p := out.Preview
+		// The steer into fab/keep (and the demo factory's send of it to
+		// the builder, verbatim), or the send to the agent named.
+		want := []string{"steer"}
+		if id == "solo/oops" {
+			want = []string{"send"}
+		}
+		var vias []string
+		for _, q := range p.Quotes {
+			if q.Note != id {
+				t.Errorf("%s: a quote of %s", id, q.Note)
+			}
+			if !slices.Contains(vias, q.Via) {
+				vias = append(vias, q.Via)
+			}
+		}
+		if !slices.Contains(vias, want[0]) || p.Counts.Quotes != len(p.Quotes) {
+			t.Fatalf("%s: quotes %+v", id, p.Quotes)
+		}
+		res, err := r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		samePreview(t, p, res.Deleted)
+	}
+	for _, s := range []string{"SECRET-PASTE", "SECRET-ANSWER", "SECRET-SOLO", "SECRET-SOLO-ANSWER"} {
+		if where := anywhere(s); len(where) > 0 {
+			t.Errorf("%q is still in %v", s, where)
+		}
+	}
+	if len(anywhere("The owner answered note fab/keep/oops (since deleted).")) == 0 {
+		t.Error("no redacted steer left")
+	}
+	// The sibling's answer, and the state it lives in, are untouched.
+	if len(anywhere("kept answer")) < 3 {
+		t.Errorf("the kept answer: %v", anywhere("kept answer"))
+	}
+	_, st, _ := r.Store.Workstream(ctx, "fab/keep")
+	if !json.Valid(st) {
+		t.Errorf("the factory's state is no longer JSON: %s", st)
+	}
+}
+
 // A workstream's TASK note goes only with the workstream.
 func TestDeleteWorkstreamTaskNote(t *testing.T) {
 	srv, r := apiServer(t)

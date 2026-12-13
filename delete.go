@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -63,6 +64,9 @@ type DeletePreview struct {
 	// Labelled are notes outside the set labelled ws:<a workstream in
 	// it> (from before scopes): they lose the label.
 	Labelled []DeleteRef `json:"labelled"`
+	// Quotes are what fab relayed when the owner answered a note in the
+	// set, kept outside it: they lose the question and the answer.
+	Quotes []DeleteQuote `json:"quotes"`
 	// GitHub is what is there of the workstreams: listed, never touched
 	// but by opt-in.
 	GitHub DeleteGitHub `json:"github"`
@@ -135,6 +139,128 @@ type DeleteRef struct {
 	Label string   `json:"label,omitempty"`
 }
 
+// DeleteQuote is a message fab relayed when the owner answered Note
+// (Runner.AnswerNote): a steer into workstream WS, or a send to an agent
+// (WS is then the question's workstream, or ""). It quotes the question
+// and the answer; the deletion redacts it, in every row of fab.db that
+// carries it (the event, its step and the factory's state, the log, an
+// agent's saved conversation), to say only which note was answered.
+type DeleteQuote struct {
+	WS   string `json:"ws"`
+	Note string `json:"note"`
+	Via  string `json:"via"` // "steer" or "send"
+	text string
+}
+
+// answeredNotePrefix starts every message Runner.AnswerNote relays.
+const answeredNotePrefix = "The owner answered note "
+
+// answeredNote is the note in gone that msg, a message AnswerNote relayed,
+// answers.
+func answeredNote(msg string, gone map[string]bool) (string, bool) {
+	rest, ok := strings.CutPrefix(msg, answeredNotePrefix)
+	if !ok {
+		return "", false
+	}
+	for id := range gone {
+		if strings.HasPrefix(rest, id+".\n") || strings.HasPrefix(rest, id+", which") {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// redactedAnswer is what a quote of note's answer says once it is deleted.
+func redactedAnswer(note string) string {
+	return answeredNotePrefix + note + " (since deleted)."
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// answerQuotes are the messages relayed for answers to notes in gone, in
+// the workstreams not in deletedWS (theirs go with them), oldest first.
+func answerQuotes(ctx context.Context, q queryer, gone, deletedWS map[string]bool) ([]DeleteQuote, error) {
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT ws, 'steer', json_extract(body, '$.text') FROM events
+			WHERE kind = 'steer' AND instr(body, ?1) > 0
+		UNION ALL
+		SELECT ws, 'send', json_extract(data, '$.text') FROM feed
+			WHERE type = 'agent.sent' AND instr(data, ?1) > 0`, answeredNotePrefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var quotes []DeleteQuote
+	for rows.Next() {
+		var ws, via string
+		var text sql.NullString
+		if err := rows.Scan(&ws, &via, &text); err != nil {
+			return nil, err
+		}
+		if deletedWS[ws] {
+			continue
+		}
+		if id, ok := answeredNote(text.String, gone); ok {
+			quotes = append(quotes, DeleteQuote{WS: ws, Note: id, Via: via, text: text.String})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(quotes, func(a, b DeleteQuote) int {
+		return cmp.Or(strings.Compare(a.WS, b.WS), strings.Compare(a.Note, b.Note), strings.Compare(a.Via, b.Via))
+	})
+	return quotes, nil
+}
+
+// redactQuotes rewrites every row of fab.db that carries one of quotes'
+// messages to say only which note was answered: the steer event, the
+// step and factory state that took it into the brief, the log, and an
+// agent's saved conversation. The message is matched as it is stored, in
+// JSON strings, escaped as Go escapes it with or without HTML escaping.
+func redactQuotes(ctx context.Context, tx execer, quotes []DeleteQuote) error {
+	cols := []struct{ table, col string }{
+		{"events", "body"}, {"steps", "result"}, {"workstreams", "state"}, {"workstreams", "brief"},
+		{"feed", "data"}, {"agents", "conversation"},
+	}
+	seen := map[string]bool{}
+	for _, q := range quotes {
+		for _, msg := range []string{q.text, strings.TrimSpace(q.text)} {
+			to := redactedAnswer(q.Note)
+			for _, pair := range jsonForms(msg, to) {
+				if pair[0] == "" || seen[pair[0]] {
+					continue
+				}
+				seen[pair[0]] = true
+				for _, c := range cols {
+					if _, err := tx.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+` = replace(`+c.col+`, ?1, ?2) WHERE instr(`+c.col+`, ?1) > 0`, pair[0], pair[1]); err != nil {
+						return fmt.Errorf("redact %s.%s: %w", c.table, c.col, err)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// jsonForms are from and to as they appear inside a JSON string: as Go
+// escapes them, with and without HTML escaping, and raw (a plain column).
+func jsonForms(from, to string) [][2]string {
+	enc := func(s string, html bool) string {
+		var b strings.Builder
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(html)
+		e.Encode(s)
+		out := strings.TrimSuffix(b.String(), "\n")
+		return out[1 : len(out)-1]
+	}
+	return [][2]string{{enc(from, true), enc(to, true)}, {enc(from, false), enc(to, false)}, {from, to}}
+}
+
 // DeleteGitHub is what GitHub has of the workstreams.
 type DeleteGitHub struct {
 	// Checked: read from GitHub now; otherwise from what the factory's
@@ -188,6 +314,7 @@ type DeleteCounts struct {
 	Grants      int `json:"grants"`
 	Rules       int `json:"rules"`
 	References  int `json:"references"`
+	Quotes      int `json:"quotes"`
 }
 
 // DeleteOptions are a deletion's: the preview's token, and what it may do
@@ -314,7 +441,7 @@ const feedOf = `(ws IN (SELECT value FROM json_each(?1))
 func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub bool) (DeletePreview, error) {
 	root = strings.Trim(strings.TrimSpace(root), "/")
 	p := DeletePreview{Kind: kind, Root: root, Notes: []DeleteNote{}, Workstreams: []DeleteWorkstream{}, Grants: []PromptGrant{},
-		Rules: []DeleteRule{}, BlockedBy: []DeleteRef{}, Labelled: []DeleteRef{},
+		Rules: []DeleteRule{}, BlockedBy: []DeleteRef{}, Labelled: []DeleteRef{}, Quotes: []DeleteQuote{},
 		GitHub: DeleteGitHub{Pulls: []DeletePull{}, Branches: []DeleteBranch{}}}
 	notes, wss, x, err := r.Store.deleteTargets(ctx, kind, root)
 	if err != nil {
@@ -441,6 +568,12 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		}
 	}
 	p.Counts.References = len(p.BlockedBy) + len(p.Labelled)
+	quotes, err := answerQuotes(ctx, st.db, gone, deletedWS)
+	if err != nil {
+		return p, err
+	}
+	p.Quotes = append(p.Quotes, quotes...)
+	p.Counts.Quotes = len(p.Quotes)
 
 	if len(wsIDs) > 0 {
 		// Forever grants given in these workstreams, and never asked for
@@ -512,8 +645,9 @@ func deleteToken(p DeletePreview, sessionsDir string) string {
 		Rules      []DeleteRule
 		BlockedBy  []DeleteRef
 		Labelled   []DeleteRef
+		Quotes     []DeleteQuote
 		Revisions  int
-	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled, Rules: p.Rules, Revisions: p.Counts.Revisions}
+	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled, Quotes: p.Quotes, Rules: p.Rules, Revisions: p.Counts.Revisions}
 	for _, n := range p.Notes {
 		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d", n.ID, n.Rev))
 	}
@@ -965,6 +1099,9 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 		if _, err := putNote(ctx, tx, n, "note.recorded"); err != nil {
 			return fmt.Errorf("rewrite %s: %w", id, err)
 		}
+	}
+	if err := redactQuotes(ctx, tx, p.Quotes); err != nil {
+		return err
 	}
 	record := map[string]any{"kind": p.Kind, "root": p.Root, "counts": p.Counts,
 		"github": map[string]int{"closed": len(res.Closed), "deletedBranches": len(res.DeletedBranches)}}

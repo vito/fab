@@ -238,7 +238,11 @@ can't (neither the notes module nor the factory has a way to):
 
 Each takes `?preview=1` first: it lists exactly what goes, what refers to
 it from outside (notes elsewhere `blockedBy` it lose that edge; legacy
-`ws:`-labelled notes lose the label), and the workstreams' `fab/<path>/…`
+`ws:`-labelled notes lose the label; what fab relayed when the owner
+answered one of its notes, a steer into a workstream that stays or a
+message to an agent, loses the question and the answer in fab.db's
+events, steps, state, log and saved conversations, though not in a live
+agent's conversation or a trace), and the workstreams' `fab/<path>/…`
 branches and pull requests on GitHub, with a `token`. The deletion sends
 `{"token", "closeDraftPRs", "deleteBranches"}` back; without a token it is
 refused (428), and if what it names changed since (a note written or
