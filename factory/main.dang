@@ -186,10 +186,10 @@ type Factory {
   - agent-settled (the builder, in build): reads its reply, its plan and
     answers (from its tool calls) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
-    own, or an unusable plan -> failed. An idle builder with a blocked TASK
-    stays in build without an agent wait until an answer steers it.
-    No plan: ask the builder once per
-    build round and keep waiting. Still none: note the fallback to one pull
+    own, or an unusable plan -> failed. An idle builder blocked by a QUESTION
+    keeps its handoff and stays in build without an agent wait until an
+    answer steers it. No plan: ask once per build round and keep waiting.
+    Still none: note the fallback to one pull
     request on the work branch, titled after the workstream, its body the
     builder's report.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
@@ -471,11 +471,16 @@ type Factory {
     }
     let h = b.handle
     let a = Dagger.agent(handle: h)
+    let f = fabSvc
     let st = toString(a.state) rescue {
-      err: Error => return Observed(
-        spawned: spawnBuilder(s, guidance),
-        notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
-      )
+      err: Error => return if (s.workstream.phase == "build" and f != null and workBlocked(f, s.workstream.wsid)) {
+        Observed(builderState: "IDLE", blocked: true)
+      } else {
+        Observed(
+          spawned: spawnBuilder(s, guidance),
+          notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
+        )
+      }
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(builderState: st)
@@ -486,10 +491,7 @@ type Factory {
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
       )
     }
-    let f = fabSvc
-    if (st == "IDLE" and f != null and workBlocked(f, s.workstream.wsid)) {
-      return Observed(builderState: st, blocked: true)
-    }
+    let blocked = st == "IDLE" and f != null and workBlocked(f, s.workstream.wsid)
     let reply = a.snapshot.lastReply rescue { err: Error => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error => "" } } else { "" }
     let read = readToolCalls(h)
@@ -498,8 +500,8 @@ type Factory {
     # The latest plan it handed over, else the one it had (an earlier
     # builder's, or none: one pull request on the work branch).
     let planned = latestPlan(s, calls)
-    if (st == "IDLE" and reminderDue(s, planned)) {
-      return Observed(builderState: st, plan: planned, answers: answersIn(calls), notes: notes)
+    if (blocked or (st == "IDLE" and reminderDue(s, planned))) {
+      return Observed(builderState: st, blocked: blocked, plan: planned, answers: answersIn(calls), notes: notes)
     }
     let slug = repoSlug(s.workstream.repo)
     let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
@@ -1052,11 +1054,11 @@ let fabGet(f: Service!, path: String!): String! {
   scriptOutput(c, fabGetScript).trimSpace
 }
 
-# Use the index's derived blockers, not a guess from the agent's reply.
-# Older workstreams without a TASK have no blockers.
+# Only question answers steer the builder, not TASK completions. The
+# index's direct edges include questions in other scopes (blockedBy).
 let workBlocked(f: Service!, wsid: String!): Boolean! {
-  let view: {{notes: [{{id: String!, blocked: Boolean}}!]!}}! = JSON.decode(fabGet(f, `/v1/notes?scope=${wsid}&kind=TASK`))
-  view.notes.any { n => n.id == wsid and (n.blocked ?? false) }
+  let view: {{notes: [{{blocks: [String!]!}}!]!}}! = JSON.decode(fabGet(f, "/v1/notes?kind=QUESTION&open=1"))
+  view.notes.any { q => q.blocks.contains(wsid) }
 }
 
 let fabGetScript: String! = """

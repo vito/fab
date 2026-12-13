@@ -403,16 +403,21 @@ let building(d: Step!, o: Observed!): Step! {
   if (st != "IDLE") {
     return d.fail("build", `the builder is in an unexpected state "${st}"`)
   }
+  let r = d
+  r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (o.blocked) {
-    # The owner answering a blocking note steers the builder. Waiting on
-    # this already-idle agent instead would immediately settle it again.
-    d.waits = []
-    return d
+    # Preserve the handoff for a replacement builder. Only the answer
+    # should wake this one, not another wait on an already-idle agent.
+    let handed = o.plan
+    if (handed != null and handed.byBuilder) {
+      r.state.plan = handed
+      r.state.prs = placeholders(r.state)
+    }
+    r.waits = []
+    return r
   }
   let n = d.state.round.build
   let reply = o.builderReply ?? ""
-  let r = d
-  r.state.answers = mergeAnswers(r.state.answers, o.answers)
   # The builder's plan as it stands, with the heads it left: observed, or
   # (canned observations, or a builder that planned nothing) the state's
   # plan with `head` as its top layer's head.

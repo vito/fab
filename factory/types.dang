@@ -451,7 +451,7 @@ type Observed {
   """
   builderState: String = null
   """
-  The idle builder's workstream TASK still has an unresolved blocker.
+  An unanswered QUESTION blocks the builder's workstream TASK.
   """
   blocked: Boolean! = false
   """

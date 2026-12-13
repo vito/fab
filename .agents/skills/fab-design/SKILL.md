@@ -65,8 +65,11 @@ How a phase reacts to an event:
   being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
-- **agent-settled** (builder, in build) reads its reply, plan and branches,
-  then goes to gate.
+- **agent-settled** (builder, in build) saves the plan and finding answers.
+  An idle builder waiting on a blocking QUESTION stays in build without an
+  agent wait until the answer steers it. Otherwise, a missing plan gets one
+  reminder per build round, then the noted fallback (§5). Only a completed
+  build with validated branch heads advances to gate.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
   only the delta).
   - PASS → deliver.

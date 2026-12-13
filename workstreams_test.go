@@ -14,6 +14,22 @@ import (
 
 func wsURL(id string) string { return "/v1/workstreams/" + url.PathEscape(id) }
 
+// With periodic ticks off there is no wake-up for a TASK completing. Only
+// questions whose answer steers the builder may appear as parking edges.
+func TestBuilderQuestionBlockers(t *testing.T) {
+	srv, _ := apiServer(t)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dep/work", "kind": "TASK", "text": "work"}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dep/ask", "kind": "QUESTION", "text": "which?"}, 201, nil)
+	for _, name := range []string{"work", "ask"} {
+		call(t, srv, "POST", "/v1/workstreams", map[string]any{"path": "app/" + name, "title": name, "blockedBy": []string{"dep/" + name}}, 201, nil)
+	}
+	var view struct{ Notes []NoteView }
+	call(t, srv, "GET", "/v1/notes?kind=QUESTION&open=1", nil, 200, &view)
+	if len(view.Notes) != 1 || !slices.Equal(view.Notes[0].Blocks, []string{"app/ask"}) {
+		t.Fatalf("question blockers: %+v", view.Notes)
+	}
+}
+
 // A workstream IS the TASK note at its path: created with it, kept by
 // fab, DONE with its pull requests once it is done. Its id is the path,
 // through the API (one escaped segment), its pages, reports and files.

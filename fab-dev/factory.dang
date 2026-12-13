@@ -261,7 +261,14 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
 # access should be needed to leave it waiting for the answer.
 let checkBlockedBuilder(source: Workspace!): String! {
   let f = factory(ws: source, fab: notesFab(source))
-  let h = llm.withPrompt("Build").withResponse(content: [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: "Waiting for the owner.")]).spawn(name: "blocked-builder").handle
+  let top = "fab/fab/intake/triage-box/1-new"
+  let handoff = JSON.encode({{branches: [top], titles: ["new title"], bodies: ["new body"]}})
+  let answer = JSON.encode({{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}})
+  let h = llm.withPrompt("Build")
+    .withResponse(content: [toolCall("plan", "planPullRequests", handoff), toolCall("answer", "answerFinding", answer)])
+    .withToolResult(callId: "plan", content: "planned", errored: false)
+    .withToolResult(callId: "answer", content: "noted", errored: false)
+    .withResponse(content: [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: "Waiting for the owner.")]).spawn(name: "blocked-builder").handle
   let state = JSON.encode({{
     workstream: {{id: "fab/intake/triage-box", phase: "build", repo: "unused/repo"}},
     agents: [{{role: "builder", handle: h}}], round: {{build: 1}},
@@ -269,7 +276,17 @@ let checkBlockedBuilder(source: Workspace!): String! {
   let out = f.step(state: state, event: settledEv(h))
   let p = parsed(out)
   assert(message: out) { p.transitions.isEmpty and !p.again and p.waits.isEmpty and p.sends.isEmpty }
-  "idle builder waits on the demo workstream's blocking note, not a plan"
+  assert(message: out) { p.state.plan!.layers[0]!.branch == top and p.state.answers[0]!.status == "FIXED" }
+  # The engine loses the session. A tick must not even look up a branch
+  # to respawn until the answer arrives as a steer.
+  let lost = nextState(out).replace(h, "MISSING-BUILDER")
+  let tick = f.step(state: lost, event: ev("tick"))
+  let parked = parsed(tick)
+  assert(message: tick) { parked.transitions.isEmpty and parked.waits.isEmpty and parked.sends.isEmpty }
+  let respawn = stepOf(f, nextState(tick), steerEv("answer"), JSON.encode({{spawned: "replacement"}}))
+  let gated = parsed(stepOf(f, nextState(respawn), settledEv("replacement"), JSON.encode({{builderState: "IDLE", head: "h2"}})))
+  assert { gated.state.workstream.phase == "gate" and gated.state.plan!.layers[0]!.branch == top and gated.state.answers[0]!.status == "FIXED" }
+  "blocked builder: saved plan and answers survive a lost session and respawn"
 }
 
 let checkFactoryNoPlan(f: Dagger.Factory!): String! {
