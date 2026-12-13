@@ -70,7 +70,7 @@ func TestNotesAPI(t *testing.T) {
 	resp.Body.Close()
 	brief := string(raw)
 	order := []string{"BRIEF · " + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
-		"DECIDED, NOT DONE", "○ engine-only", "CONFIRMED", "✓ key-by-handle", "a81f0c2", "AGENT'S READING", "~ expiry", "HANDLES"}
+		"OWNER DECISIONS", "○ engine-only", "○ key-by-handle", "a81f0c2", "AGENT'S READING", "~ expiry", "HANDLES"}
 	at := 0
 	for _, want := range order {
 		i := strings.Index(brief[at:], want)
@@ -258,6 +258,54 @@ func TestNotesAPI(t *testing.T) {
 	call(t, srv, "GET", "/v1/notes?open=1", nil, 200, &open)
 	if len(open.Notes) != 0 {
 		t.Errorf("still open: %+v", open.Notes)
+	}
+}
+
+func TestDecisionHistoryIsKnowledge(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	put := func(in NoteInput) {
+		t.Helper()
+		if _, err := s.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "atlas/export/format"
+	yes := true
+	put(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders"})
+	put(NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?", Blocking: &yes, Labels: []string{"repo:sample/atlas"}})
+	put(NoteInput{ID: "docs/help", Kind: "TASK", Text: "Document export", BlockedBy: []string{id}})
+	x, err := s.NoteIndex(ctx)
+	if err != nil || !x.Blocked("atlas/export") || !x.Blocked("docs/help") {
+		t.Fatalf("missing blockers: %v, %v", x, err)
+	}
+	if _, _, err := s.AnswerNote(ctx, id, "CSV"); err != nil {
+		t.Fatal(err)
+	}
+	// An old writer later attached evidence by marking the answer DONE.
+	put(NoteInput{ID: id, Kind: "DECISION", By: "USER", Text: "CSV", Status: "DONE", Evidence: []string{"abc123"}})
+	put(NoteInput{ID: "atlas/locale", Kind: "DECISION", By: "USER", Text: "UTC", Evidence: []string{"check:utc"}})
+	put(NoteInput{ID: "atlas/import", Kind: "TASK", Text: "Import", Status: "DONE", Evidence: []string{"pr:42"}})
+	x, err = s.NoteIndex(ctx)
+	if err != nil || !x.Ready("atlas/export") || !x.Ready("docs/help") || len(x.ReadyTasks("")) != 2 || len(x.WS) != 0 ||
+		!slices.Equal(x.Notes["docs/help"].BlockedBy, []string{id}) {
+		t.Fatalf("only tasks ready, no starts: %v, %v", x, err)
+	}
+	for _, scope := range []string{"atlas/export", "atlas/export/ui", "docs/help"} {
+		b, err := s.Brief(ctx, BriefQuery{Scope: scope, Decisions: true})
+		if err != nil || !strings.Contains(b, "CSV · you · abc123") || strings.Contains(b, "TASKS") ||
+			strings.Contains(b, "UTC · you · check:utc") != (scope != "docs/help") {
+			t.Errorf("%s: %v\n%s", scope, err, b)
+		}
+	}
+	b, err := s.Brief(ctx, BriefQuery{Scope: "atlas"})
+	if err != nil || !strings.Contains(b, "COMPLETED TASKS\n✓ import  Import · pr:42") || strings.Contains(b, "✓ export/format") {
+		t.Errorf("task evidence: %v\n%s", err, b)
+	}
+	n, hist, err := s.Note(ctx, id)
+	if err != nil || len(hist) != 3 || !hist[0].Blocking || !hist[0].NeedsAnswer() || hist[1].Kind != "DECISION" || hist[1].By != "USER" ||
+		n.Status != "DONE" || !slices.Equal(n.Labels, []string{"repo:sample/atlas"}) || !slices.Equal(hist[2].Evidence, []string{"abc123"}) {
+		t.Fatalf("history: %+v, %v", hist, err)
 	}
 }
 

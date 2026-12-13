@@ -167,8 +167,17 @@ and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 
 Agents write notes on purpose with the `notes/` module's `note()` (a
 QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
-a DECISION under its id, and DONE needs evidence) and read them back with
-`brief()`.
+a DECISION under its id) and read them back with `brief()`. Record work as
+a TASK first, then file questions under that path. Only mark a TASK DONE,
+with evidence. A DECISION can stand alone; evidence supports it without
+making it work. Stored OPEN and legacy DONE decisions both remain current;
+the API keeps the original statuses, filters, evidence and revisions.
+
+For chief clients, use `brief(scope)` for knowledge, `note(id)` for history
+and `ready(scope)` for work. `GET /v1/decided` is retired (410). Older
+`decided(scope)` tools report unavailable; remove that tool, its formatter
+and queue assertions when integrating chief inspection (#20). Don't map it
+to an empty queue or reinterpret decisions as start suggestions.
 
 - **Scopes are paths.** A note's id is a path and its scope is the
   parent: `fab/intake/repo-discovery` lives in `fab/intake`. Roots are
@@ -221,21 +230,6 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   (the TASK's id as the path, so the workstream adopts it; its repo if it
   has exactly one `repo:` label, else you pick; base `main`); nothing
   starts until you press Start. fab never starts work on its own.
-- **Decided, not done, derived.** An open DECISION by you is listed when
-  nothing implements it yet: no workstream encloses it that is live
-  (answers there are steered into it) or finished after it was decided;
-  the TASK at its scope doesn't hold it (open and not an umbrella, as a
-  builder started there gets its scope's decisions, or DONE since); no
-  TASK anywhere waits on it (`blockedBy`); and no TASK or workstream at or
-  under its scope names it (its id, absolute, in the text or brief). A
-  DROPPED TASK (an abandoned workstream's) implements nothing; a failed
-  workstream still asking Retry or Abandon holds what it was told. `GET /v1/decided` (`?scope=`
-  narrows to a subtree) lists them newest decided first, each with a free
-  path beside it (`<id>-impl`) and a brief quoting it and the question it
-  answered; Home and the Scopes page list them, and **Start** fills the
-  composer with those. A workstream started from it names the decision, so
-  it leaves the list. Standing rules you never mean to build (constraints)
-  leave it when marked DONE; they still constrain the scopes under them.
 - **Builders start with what is decided.** A builder's first message
   carries its scope's DECISIONs, its ancestors' constraints, and the
   answers to what its TASK waited on elsewhere (blockedBy)

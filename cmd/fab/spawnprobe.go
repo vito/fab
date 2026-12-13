@@ -78,6 +78,9 @@ func probeSpawn(ctx context.Context) error {
 		if !strings.Contains(task, "Already decided") || !strings.Contains(task, probeDecision) {
 			return fmt.Errorf("builder %s's task lacks its scope's decisions (%q from fab's decisions fold): %s", h, probeDecision, truncate(task, 2000))
 		}
+		if !strings.Contains(task, "File each QUESTION under the TASK") {
+			return fmt.Errorf("builder %s lacks task-first note guidance", h)
+		}
 		fmt.Printf("✔ builder %s's task carries its scope's decisions, read from fab\n", h)
 		return nil
 	})

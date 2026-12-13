@@ -1101,7 +1101,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
-    "If something only the owner can decide blocks you, say so in your reply and stop there.",
+    "Use note() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it.",
+    "If something only the owner can decide blocks you, record that blocking QUESTION, say so in your reply and stop there.",
   ]
   let g = s.lastGate
   if (resuming and g != null) {
