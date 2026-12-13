@@ -598,14 +598,13 @@ wsCard shared w =
                     - w.ws.createdAt
                 )
     in
-    a
+    div
         [ class "ws-card"
-        , classList [ ( "needs-you", needsYou > 0 || toMerge ), ( "has-error", w.ws.error /= "" ) ]
-        , href (Api.wsHref w.ws.id)
+        , classList [ ( "needs-you", needsYou > 0 || toMerge || not (List.isEmpty w.ws.waitingOn) ), ( "has-error", w.ws.error /= "" ) ]
         , title w.ws.id
         , attribute "data-ws" w.ws.id
         ]
-        [ div [ class "ws-card-title" ] [ text w.ws.title ]
+        [ a [ class "ws-card-title", href (Api.wsHref w.ws.id) ] [ text w.ws.title ]
         , div [ class "ws-card-meta" ]
             [ Ui.when (w.ws.repo /= "") (span [] [ text w.ws.repo ])
             , span [ title ("started " ++ When.local shared.clock.zone w.ws.createdAt) ] [ Ui.icon Icon.clock, text elapsed ]
@@ -630,7 +629,8 @@ wsCard shared w =
 
                         ag :: _ ->
                             Ui.pill Blue [] [ Ui.liveDot Blue True, text (Api.role ag ++ (if List.length running > 1 then " +" ++ String.fromInt (List.length running - 1) else "") ++ " working") ]
-                    , if w.blocked then
+                    , Needs.waitingOn w.ws
+                    , if List.any (\bid -> not (List.member bid w.ws.waitingOn)) w.blockedOn then
                         Ui.pill Red [ title ("blocked on " ++ String.join ", " w.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ]
 
                       else

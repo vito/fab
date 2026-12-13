@@ -311,7 +311,15 @@ pre.code {
 .ws-card:hover { text-decoration: none; transform: translateY(-1px); box-shadow: var(--shadow); border-color: var(--border); }
 .ws-card.needs-you { box-shadow: inset 3px 0 0 var(--orange), var(--shadow-sm); }
 .ws-card.has-error { box-shadow: inset 3px 0 0 var(--red), var(--shadow-sm); }
-.ws-card-title { font-weight: 600; line-height: 1.35; }
+/* Stretch the title link over the card, leaving question links clickable. */
+.ws-card { position: relative; }
+.ws-card-title { font-weight: 600; line-height: 1.35; color: inherit; }
+.ws-card-title::after { content: ""; position: absolute; inset: 0; }
+.ws-card a.chip { position: relative; }
+.waiting-on { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.waiting-on a { position: relative; font: 12px var(--mono); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
+.need[id] { scroll-margin-top: 90px; }
+.need:target { outline: 2px solid var(--orange); outline-offset: 2px; }
 .ws-card-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--fg-faint); }
 .ws-card-meta > span { display: inline-flex; align-items: center; gap: 4px; }
 
