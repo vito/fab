@@ -82,9 +82,11 @@ type Fab {
   """
   read(source: Workspace!, filePath: String!, ref: GitRef = null, offset: Int! = 0, limit: Int! = 2000): String! {
     if (offset < 0 or limit < 1) { raise "Use offset >= 0 and limit >= 1." }
-    # Editor numbers the empty line after a trailing newline too.
-    editor.read(source: ref.asWorkspace ?? source, filePath: filePath, offset: offset, limit: limit)
-      .split("\n").takeFirst(limit).join("\n")
+    # A trailing newline makes Editor number one extra empty line, even
+    # on a short last page. Drop only that line, preserving blank lines.
+    let lines = editor.read(source: ref.asWorkspace ?? source, filePath: filePath, offset: offset, limit: limit).split("\n")
+    if (lines.takeLast[0]!.match(`^ *\d+→$`) != null) { lines = lines.dropLast }
+    lines.takeFirst(limit).join("\n")
   }
 
   """

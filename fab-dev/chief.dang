@@ -27,7 +27,11 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
     assert(message: name) { !tools.contains("## " + name) }
   }
 
-  let local = source.withNewFile("example.txt", "one\ntwo\nthree")
+  let local = source.withNewFile("example.txt", "one\ntwo\nthree\n")
+  let short = f.read(source: local, filePath: "example.txt", limit: 4)
+  assert(message: short) { short.split("\n").length == 3 and short.hasSuffix("3→three") }
+  let blank = f.read(source: local.withNewFile("blank.txt", "one\n\n"), filePath: "blank.txt")
+  assert(message: blank) { blank.split("\n").length == 2 and blank.hasSuffix("2→") }
   let lines = f.read(source: local, filePath: "example.txt", offset: 1, limit: 1)
   assert(message: lines) { lines.trimSpace == "2→two" }
   assert { f.find(source: local, pattern: "example.*") == "example.txt" }
