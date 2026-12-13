@@ -96,6 +96,9 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   `types.dang` shapes).
 - `delivery/`: builder and reporter tools.
 - `notes/`: note/brief tools.
+- `fabapi/`: the owner's chief-of-staff tools over `/v1`, installed as
+  `fab` only in dagger.toml's `chief` env (`dagger agent --env chief`), so
+  builders never get them. Checked by `fab-dev/chief-tools`.
 - `reviewer/`, `jev/`: fab's copies of the vito/agents reviewer (the gate)
   and Jev.
 - `fab-dev/`: checks.

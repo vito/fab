@@ -1,0 +1,1099 @@
+# fab, from the owner's side: tools for his own `dagger agent` sessions in a
+# vito/fab checkout, so an agent there (his chief of staff) can watch
+# everything fab is doing and act on his instructions. Thin wrappers over
+# fab's /v1 API, each returning compact text, never raw JSON.
+#
+# Installed only in dagger.toml's chief env (`dagger agent --env chief`),
+# never in the base config: fab's own builders are bound to vito/fab
+# checkouts, and their sessions run on the owner's machine, where
+# tcp://localhost:7070 is the owner's fab. In the base config they could
+# start and steer workstreams. There are no deletion tools: deleting stays
+# in fab's UI.
+
+"""
+What a note is: a QUESTION (an ask with options and a recommendation), a
+DECISION (the current answer), or a TASK (work).
+"""
+enum Kind { QUESTION DECISION TASK }
+
+"""
+Who said it: the owner (USER), or an agent's reading (AGENT).
+"""
+enum Author { USER AGENT }
+
+"""
+Where a note stands. DONE needs evidence. BLOCKED is derived by fab, never
+written.
+"""
+enum Status { OPEN DONE DROPPED }
+
+"""
+An approval prompt's answer: deny, allow once, allow for the session, or
+allow forever (fab remembers it).
+"""
+enum Approval { DENY ONCE SESSION FOREVER }
+
+"""
+The owner's fab: what needs him, the scopes, workstreams, notes and prompts,
+and the actions he asks for (start, steer, tick, note, answer).
+"""
+type Fab {
+  let api: Service = null
+
+  new(
+    """
+    fab's API, e.g. tcp://localhost:7070: the chief env's setting in
+    dagger.toml, a tunnel to fab serve on the owner's machine.
+    """
+    fab: Service!,
+  ) {
+    self.api = fab
+    self
+  }
+
+  """
+  The chief-of-staff tools: monitor fab, act on the owner's instructions.
+  """
+  agent(base: LLM!): LLM! @agent {
+    base.withTools(currentNode).withSystemPrompt(guide)
+  }
+
+  # ── Overview ──────────────────────────────────────────────────────────
+
+  """
+  At a glance: the top of Needs-you (most leverage first), the workstreams
+  that are not done, by phase, and the TASKs ready to start. Start here.
+  """
+  overview: String! @cache(policy: FunctionCachePolicy.Never) {
+    let needsOut = needsText(get("/v1/needs"), "", 10, true)
+    let wsOut = workstreamsText(get("/v1/workstreams"), false)
+    let readyOut = readyText(get("/v1/ready"), "", 5)
+    [needsOut, wsOut, readyOut].join("\n\n")
+  }
+
+  """
+  Needs-you: what waits on the owner (factory questions, open QUESTION
+  notes, pending prompts), ranked by leverage (how much an answer
+  unblocks), then age. Each says what it blocks, its options and the
+  recommendation, and which tool answers it — when the owner asks.
+  """
+  needs(
+    """
+    A path: only what is asked in its subtree, or holds its work up.
+    """
+    scope: String = null,
+    """
+    At most this many (default 30).
+    """
+    limit: Int = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let sc = clean(scope ?? "")
+    needsText(get("/v1/needs?scope=" + esc(sc)), sc, limit ?? 30, false)
+  }
+
+  """
+  The scopes tree: every path with a note or a workstream, and the
+  namespaces above them, with kinds, phases, BLOCKED/READY and counts.
+  """
+  scopes(
+    """
+    Only this path and what is under it.
+    """
+    under: String = null,
+    """
+    Levels below the top shown (default: all).
+    """
+    depth: Int = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    scopesText(get("/v1/scopes"), clean(under ?? ""), depth ?? 99)
+  }
+
+  """
+  Workstreams by phase (intake, build, gate, deliver, failed, done): repo,
+  live agents, pull requests, open questions and prompts, what blocks them.
+  """
+  workstreams(
+    """
+    List the done ones too (default: only their count).
+    """
+    includeDone: Boolean = false,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    workstreamsText(get("/v1/workstreams"), includeDone ?? false)
+  }
+
+  """
+  TASKs ready to start a workstream at (open, not blocked, no workstream or
+  pull request yet), by what starting them would unblock.
+  """
+  ready(
+    """
+    A path: ready work in its subtree, and elsewhere that it waits on.
+    """
+    scope: String = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let sc = clean(scope ?? "")
+    readyText(get("/v1/ready?scope=" + esc(sc)), sc, 50)
+  }
+
+  # ── Reading ───────────────────────────────────────────────────────────
+
+  """
+  One workstream: phase, round, brief, pull requests, agents, its factory
+  questions and pending prompts, reports, Dagger Cloud trace links, and its
+  recent events (newest first).
+  """
+  workstream(
+    """
+    Its id, a path (e.g. "fab/notes/dogfood").
+    """
+    id: String!,
+    """
+    How many recent events to show (default 15).
+    """
+    events: Int = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let wid = clean(id)
+    let detail = get("/v1/workstreams/" + esc(wid))
+    let prompts = get("/v1/prompts?ws=" + esc(wid))
+    workstreamText(detail, prompts, events ?? 15)
+  }
+
+  """
+  One note, with what fab derives for it (scope, blocked on, blocks,
+  leverage) and its history, oldest revision first.
+  """
+  note(
+    """
+    Its id, a path (e.g. "fab/intake/repo-discovery").
+    """
+    id: String!,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    noteText(get("/v1/notes/" + esc(clean(id))))
+  }
+
+  """
+  fab's brief of a scope (~1-2k tokens): what needs the owner's answer, what
+  it waits on, constraints (decisions above it), decided but not done,
+  confirmed, agents' readings, recent sessions, live agents. Read it before
+  recommending something that may already be decided.
+  """
+  brief(
+    """
+    A path; "/" or none is the root, everything (the owner's view).
+    """
+    scope: String = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    get("/v1/brief?scope=" + esc(clean(scope ?? "")))
+  }
+
+  """
+  Prompts pending in workstream sessions (git pushes, agents' questions)
+  that fab's rules didn't answer, oldest first.
+  """
+  prompts(
+    """
+    Only this workstream's.
+    """
+    workstream: String = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let p = get("/v1/prompts?ws=" + esc(clean(workstream ?? "")))
+    let ps = objs(decode(p), "prompts")
+    if (ps.isEmpty) {
+      return "No pending prompts."
+    }
+    ([`PROMPTS · ${ps.length} pending`] + ps.flatMap { pr => promptLines(pr, "  ") }).join("\n")
+  }
+
+  """
+  One of fab's agents (a builder, the gate's, a reporter): its state now,
+  and its last reply.
+  """
+  agentStatus(
+    """
+    Its handle, as workstream() lists it.
+    """
+    handle: String!,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    agentText(get("/v1/agents/" + esc(handle.trimSpace)))
+  }
+
+  # ── Acting: only when the owner asked, in this conversation ───────────
+
+  """
+  Start a workstream. Only when the owner asked for it in this
+  conversation, with his title and brief. fab writes its TASK note at path
+  (or adopts the TASK there) and spawns a builder.
+  """
+  startWorkstream(
+    """
+    A short title.
+    """
+    title: String!,
+    """
+    What to build: the owner's brief, in his words.
+    """
+    brief: String!,
+    """
+    Its path, e.g. "fab/notes/dogfood": lowercase segments, the TASK note's
+    id. Default: a slug of the title.
+    """
+    path: String = null,
+    """
+    The repository, "owner/name", e.g. "vito/fab".
+    """
+    repo: String!,
+    """
+    The base branch (default main).
+    """
+    base: String = null,
+    """
+    Notes in other scopes it waits on (ids).
+    """
+    blockedBy: [String!] = null,
+    """
+    The model its agents converse with (default: the engine's).
+    """
+    model: String = null,
+    """
+    The model's provider, if not inferred from its name.
+    """
+    provider: String = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let body = JSON.encode({{
+      title: title,
+      brief: brief,
+      path: clean(path ?? ""),
+      repo: repo.trimSpace,
+      base: base ?? "main",
+      blockedBy: (blockedBy ?? []).map { b => clean(b) },
+      model: model ?? "",
+      provider: provider ?? "",
+    }})
+    let ws = postFor("/v1/workstreams", body, "workstream")
+    `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")}`
+  }
+
+  """
+  Steer a workstream: the text goes into its brief and to its builder (a
+  done workstream reopens). Only when the owner asked for it in this
+  conversation, with his words.
+  """
+  steer(
+    """
+    The workstream's id, a path.
+    """
+    workstream: String!,
+    text: String!,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let wid = clean(workstream)
+    let ev = postFor("/v1/workstreams/" + esc(wid) + "/steer", JSON.encode({{text: text}}), "event")
+    `steered ${wid} (event ${toString(num(ev, "seq"))})`
+  }
+
+  """
+  Tick a workstream: fab takes its next step now (runs the gate, polls its
+  pull requests, retries a spawn). Only when the owner asked for it in
+  this conversation.
+  """
+  tick(
+    """
+    The workstream's id, a path.
+    """
+    workstream: String!,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let wid = clean(workstream)
+    let ev = postFor("/v1/workstreams/" + esc(wid) + "/tick", "{}", "event")
+    `ticked ${wid} (event ${toString(num(ev, "seq"))})`
+  }
+
+  """
+  Write a note: a QUESTION, DECISION or TASK. Only when the owner asked
+  for it in this conversation. Writing an existing id records a new
+  revision. To answer an open QUESTION, use answerNote instead.
+  """
+  writeNote(
+    """
+    An absolute path, e.g. "fab/intake/repo-discovery".
+    """
+    id: String!,
+    kind: Kind!,
+    """
+    Short Markdown; a TASK's first line is its title.
+    """
+    text: String!,
+    """
+    USER when it is the owner's own words or decision; AGENT for your
+    reading.
+    """
+    by: Author! = Author.USER,
+    """
+    OPEN when unset.
+    """
+    status: Status = null,
+    """
+    Commits, PRs, checks or spans; required for DONE.
+    """
+    evidence: [String!] = null,
+    """
+    QUESTION only: the answers on offer.
+    """
+    options: [String!] = null,
+    """
+    QUESTION only: the option recommended, verbatim.
+    """
+    recommended: String = null,
+    """
+    QUESTION only: the owner's to answer (default), or false for an
+    engineering question.
+    """
+    design: Boolean = null,
+    """
+    QUESTION only: its scope's work waits on the answer.
+    """
+    blocking: Boolean = null,
+    """
+    Notes in other scopes it waits on (ids). Never on a DECISION.
+    """
+    blockedBy: [String!] = null,
+    """
+    Labels, e.g. "repo:vito/fab" or "pr:vito/fab#12".
+    """
+    labels: [String!] = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let deps = blockedBy
+    let body = JSON.encode({{
+      id: clean(id),
+      kind: toString(kind),
+      text: text,
+      by: toString(by),
+      status: toString(status ?? Status.OPEN),
+      evidence: evidence ?? [],
+      options: options ?? [],
+      recommended: recommended ?? "",
+      design: design,
+      blocking: blocking,
+      blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
+      labels: labels ?? [],
+    }})
+    str(decode(post("/v1/notes", body)), "receipt")
+  }
+
+  """
+  Answer an open QUESTION note: a DECISION by the owner under its id, sent
+  on to the workstreams waiting on it. Only when the owner answered it in
+  this conversation; pass his answer faithfully (an option verbatim, or
+  his own words).
+  """
+  answerNote(
+    """
+    The QUESTION's id, a path.
+    """
+    id: String!,
+    answer: String!,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let nid = clean(id)
+    let r = decode(post("/v1/notes/" + esc(nid) + "/answer", JSON.encode({{answer: answer}})))
+    let parts = [`answered ${nid}`]
+      + routed("steered", strs(r, "steered"))
+      + routed("unblocked", strs(r, "unblocked"))
+      + routed("now ready", strs(r, "ready"))
+    parts.join(" · ")
+  }
+
+  """
+  Answer a factory question (a workstream's, e.g. a gate cap or a failure:
+  Retry or Abandon). Only when the owner answered it in this conversation;
+  pass his answer faithfully (an option verbatim, or his own words, which
+  go to the builder as guidance).
+  """
+  answerQuestion(
+    """
+    Its id, "<workstream>:<key>", e.g. "fab/notes/dogfood:Q-2".
+    """
+    id: String!,
+    answer: String!,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let q = postFor("/v1/questions/" + esc(id.trimSpace) + "/answer", JSON.encode({{answer: answer}}), "question")
+    `answered ${str(q, "id")}: ${str(q, "answer")}`
+  }
+
+  """
+  Answer a pending prompt. Only when the owner answered it in this
+  conversation. Give exactly one answer, of the prompt's type: approval,
+  yes (boolean), text (string), or choice (with other/notes if it allows
+  them). Secret prompts are answered in fab's UI, never here.
+  """
+  answerPrompt(
+    """
+    Its id, "<workstream>:<prompt id>", as needs() and prompts() list it.
+    """
+    prompt: String!,
+    """
+    An approval prompt's answer. FOREVER only when the prompt offers it and
+    the owner said so.
+    """
+    approval: Approval = null,
+    """
+    A boolean prompt's answer.
+    """
+    yes: Boolean = null,
+    """
+    A string prompt's answer.
+    """
+    text: String = null,
+    """
+    A choice prompt's answer: the choice's id.
+    """
+    choice: String = null,
+    """
+    A choice prompt's free answer instead of a choice, if it allows one.
+    """
+    other: String = null,
+    """
+    Notes with a choice, if it allows them.
+    """
+    notes: String = null,
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    let ref = prompt.trimSpace
+    let cut = ref.split(":")
+    if (cut.length < 2) {
+      raise `answerPrompt: prompt "${ref}" is not "<workstream>:<prompt id>"`
+    }
+    let pid = cut.takeLast[0]!
+    let wid = clean(cut.dropLast.join(":"))
+    let picked = [approval != null, yes != null, text != null, choice != null or other != null].filter { b => b }.length
+    if (picked != 1) {
+      raise "answerPrompt: give exactly one answer: approval, yes, text, or choice (or other)"
+    }
+    let a = approval
+    let y = yes
+    let t = text
+    let body = if (a != null) {
+      JSON.encode({{approval: toString(a).toLower}})
+    } else if (y != null) {
+      JSON.encode({{boolean: y}})
+    } else if (t != null) {
+      JSON.encode({{string: t}})
+    } else {
+      JSON.encode({{choice: {{id: choice ?? "", other: other ?? "", notes: notes ?? ""}}}})
+    }
+    let p = postFor("/v1/prompts/" + esc(wid) + "/" + esc(pid), body, "prompt")
+    let by = str(p, "answeredBy")
+    `answered prompt ${wid}:${pid}: ${str(p, "resolution")} ${str(p, "answer")}` + (if (by != "") { ` (by ${by})` } else { "" })
+  }
+
+  # The response body of a GET, or an error with fab's message.
+  let get(path: String!): String! {
+    request("GET", path, "")
+  }
+
+  let post(path: String!, body: String!): String! {
+    request("POST", path, body)
+  }
+
+  # A POST's response object under key. (fab's error is raised by post
+  # before any ??, which would prefix it with "evaluating left side".)
+  let postFor(path: String!, body: String!, key: String!): Map[Decoded!]! {
+    let res = post(path, body)
+    obj(decode(res), key) ?? [:]
+  }
+
+  let request(method: String!, path: String!, body: String!): String! {
+    let f = api
+    if (f == null) {
+      raise "fab: no fab Service (set the chief env's fab setting, e.g. tcp://localhost:7070)"
+    }
+    call(f, method, path, body)
+  }
+}
+
+let guide: String! = """
+  You are the owner's chief of staff for fab, his software factory. fab runs
+  workstreams through intake → build → gate (review) → deliver (draft pull
+  requests) → done, and asks the owner only what it must; the owner merges.
+  Your fab tools read and act on his fab.
+
+  Monitor freely: overview() first, then needs(), workstreams(),
+  workstream(id), scopes(), ready(), brief(scope), note(id), prompts() and
+  agentStatus(handle). Report what needs him, most leverage first, and say
+  what you recommend and why.
+
+  Act only when the owner asked for it in this conversation: startWorkstream,
+  steer, tick, writeNote, answerNote, answerQuestion, answerPrompt. Never
+  answer a note, question or prompt, start or steer a workstream on your own
+  initiative, and never decide his design questions: recommend, then wait
+  for his word. When he answers, pass his answer faithfully (an option
+  verbatim, or his own words). Deleting is never yours: it stays in fab's UI.
+
+  Ids are absolute paths (fab/notes/dogfood); a workstream is the TASK note
+  at its path. Read brief() before recommending something that may already
+  be decided.
+"""
+
+# ── Decoding ─────────────────────────────────────────────────────────────
+#
+# fab's JSON is walked as maps, a field at a time: these read a field, or
+# its zero value when it is missing or null.
+
+let decode(body: String!): Map[Decoded!]! {
+  JSON.decode(body)
+}
+
+let str(m: Map[Decoded!]!, k: String!): String! {
+  (m[k] :: String) ?? ""
+}
+
+let num(m: Map[Decoded!]!, k: String!): Int! {
+  (m[k] :: Int) ?? 0
+}
+
+let flag(m: Map[Decoded!]!, k: String!): Boolean! {
+  (m[k] :: Boolean) ?? false
+}
+
+let strs(m: Map[Decoded!]!, k: String!): [String!]! {
+  (m[k] :: [String!]) ?? []
+}
+
+let obj(m: Map[Decoded!]!, k: String!): Map[Decoded!] {
+  m[k] :: Map[Decoded!]
+}
+
+let objs(m: Map[Decoded!]!, k: String!): [Map[Decoded!]!]! {
+  (m[k] :: [Map[Decoded!]!]) ?? []
+}
+
+# ── Formatting ───────────────────────────────────────────────────────────
+
+# A time as "2026-12-13 05:09" (UTC).
+let when(t: String!): String! {
+  t.truncate(16).replace("T", " ")
+}
+
+# Text cut to n characters, with an ellipsis if it was longer.
+let clip(t: String!, n: Int!): String! {
+  let s = t.trimSpace
+  if (s.length > n) { s.truncate(n).trimSpace + "…" } else { s }
+}
+
+# The first line of text, cut to n characters.
+let firstLine(t: String!, n: Int!): String! {
+  clip(t.trimSpace.split("\n")[0] ?? "", n)
+}
+
+# Text with every line indented.
+let indent(t: String!, pad: String!): String! {
+  t.trimSpace.split("\n").map { l => if (l.trimSpace == "") { "" } else { pad + l } }.join("\n")
+}
+
+# "label a, b", or nothing.
+let routed(label: String!, xs: [String!]!): [String!]! {
+  if (xs.isEmpty) { [] } else { [`${label} ${xs.join(", ")}`] }
+}
+
+let plural(n: Int!, one: String!, many: String!): String! {
+  `${toString(n)} ` + (if (n == 1) { one } else { many })
+}
+
+# Options, the recommended one marked.
+let optionLines(options: [String!]!, recommended: String!, pad: String!): [String!]! {
+  options.map { o => pad + "- " + o + (if (o == recommended) { "  (recommended)" } else { "" }) }
+    + (if (recommended != "" and !options.contains(recommended)) { [pad + "recommended: " + recommended] } else { [] })
+}
+
+# Needs-you, each with its options and how to answer it; compact, each in
+# two lines.
+let needsText(body: String!, scope: String!, limit: Int!, compact: Boolean!): String! {
+  let all = objs(decode(body), "needs")
+  let where = if (scope != "") { ` in ${scope}` } else { "" }
+  if (all.isEmpty) {
+    return `NEEDS YOU${where}: nothing.`
+  }
+  let shown = all.takeFirst(limit)
+  let more = if (all.length > shown.length) { [`… and ${toString(all.length - shown.length)} more: needs() lists them`] } else { [] }
+  let items = shown.map { nd, i => if (compact) { needSummary(nd, i + 1) } else { needLines(nd, i + 1).join("\n") } }
+  let hint = if (compact) { ["(needs() shows each one's options and how to answer it)"] } else { [] }
+  ([`NEEDS YOU${where} · ${toString(all.length)}, most leverage first`] + items + more + hint).join("\n")
+}
+
+# A need's head line, and what it asks in a line.
+let needSummary(nd: Map[Decoded!]!, i: Int!): String! {
+  let kind = str(nd, "kind")
+  let q = obj(nd, "question") ?? [:]
+  let v = obj(nd, "note") ?? [:]
+  let p = obj(nd, "prompt") ?? [:]
+  let what = if (kind == "question") {
+    str(q, "text")
+  } else if (kind == "note") {
+    str(v, "text")
+  } else if (str(p, "title") != "") {
+    str(p, "type") + ": " + str(p, "title")
+  } else {
+    str(p, "type") + ": " + str(p, "message")
+  }
+  needHead(nd, i) + "\n   " + firstLine(what, 140)
+}
+
+let needHead(nd: Map[Decoded!]!, i: Int!): String! {
+  let blocks = strs(nd, "blocks")
+  let idle = strs(nd, "idle")
+  `${toString(i)}. ${str(nd, "id")} · ${str(nd, "kind")} · leverage ${toString(num(nd, "leverage"))}`
+    + (if (blocks.isEmpty) { "" } else { ` · blocks ${blocks.join(", ")}` })
+    + (if (idle.isEmpty) { "" } else { ` · agent idle in ${idle.join(", ")}` })
+}
+
+let needLines(nd: Map[Decoded!]!, i: Int!): [String!]! {
+  let kind = str(nd, "kind")
+  let head = needHead(nd, i)
+  let pad = "   "
+  let body = if (kind == "question") {
+    questionLines(obj(nd, "question") ?? [:], pad)
+  } else if (kind == "note") {
+    noteNeedLines(obj(nd, "note") ?? [:], pad)
+  } else if (kind == "prompt") {
+    promptBody(obj(nd, "prompt") ?? [:], pad)
+  } else {
+    []
+  }
+  [head] + body
+}
+
+# A factory question: its text, options, answer or how to answer.
+let questionLines(q: Map[Decoded!]!, pad: String!): [String!]! {
+  let k = str(q, "kind")
+  let answered = q["answer"] :: String
+  let tail = if (answered != null) {
+    [pad + "answered: " + answered]
+  } else if (str(q, "closedAt") != "") {
+    [pad + "closed"]
+  } else {
+    [pad + `answer (when the owner says): answerQuestion(id: "${str(q, "id")}", answer: …)`]
+  }
+  [pad + (if (k != "") { `[${k}] ` } else { "" }) + "asked " + when(str(q, "askedAt"))]
+    + [indent(clip(str(q, "text"), 700), pad)]
+    + optionLines(strs(q, "options"), str(q, "recommended"), pad)
+    + tail
+}
+
+let noteNeedLines(v: Map[Decoded!]!, pad: String!): [String!]! {
+  let tags = [str(v, "kind"), str(v, "status")]
+    + (if (flag(v, "design")) { ["the owner's"] } else { ["engineering"] })
+    + (if (flag(v, "blocking")) { ["blocking"] } else { [] })
+    + (if (flag(v, "blocked")) { [`blocked on ${strs(v, "blockedOn").join(", ")}`] } else { [] })
+  [pad + tags.join(" · ") + ` · by ${str(v, "by")} · ` + when(str(v, "createdAt"))]
+    + [indent(clip(str(v, "text"), 700), pad)]
+    + optionLines(strs(v, "options"), str(v, "recommended"), pad)
+    + [pad + `answer (when the owner says): answerNote(id: "${str(v, "id")}", answer: …)`]
+}
+
+# A prompt, with its id line.
+let promptLines(p: Map[Decoded!]!, pad: String!): [String!]! {
+  [pad + `${str(p, "ws")}:${str(p, "id")}`] + promptBody(p, pad + "   ")
+}
+
+# What a prompt asks, who asks, and how to answer it.
+let promptBody(p: Map[Decoded!]!, pad: String!): [String!]! {
+  let t = str(p, "type")
+  let req = obj(p, "requester") ?? [:]
+  let who = [str(req, "agentName"), str(req, "agentHandle"), str(req, "module"), str(req, "function")].filter { s => s != "" }.uniq
+  let ref = `${str(p, "ws")}:${str(p, "id")}`
+  let title = str(p, "title")
+  let k = str(p, "kind")
+  let head = pad + t + (if (k != "" and k != t and k != "prompt") { ` · ${k}` } else { "" })
+    + (if (who.isEmpty) { "" } else { ` · from ${who.join(" ")}` }) + " · " + when(str(p, "createdAt"))
+  let ap = obj(p, "approval") ?? [:]
+  let ch = obj(p, "choice") ?? [:]
+  let detail = if (t == "approval") {
+    (if (str(ap, "subject") != "") { [pad + "subject: " + str(ap, "subject")] } else { [] })
+      + (if (flag(ap, "danger")) { [pad + "DANGER"] } else { [] })
+      + [pad + "decisions: " + strs(ap, "decisions").join(", ")]
+      + [pad + `answer (when the owner says): answerPrompt(prompt: "${ref}", approval: …)`]
+  } else if (t == "choice") {
+    objs(ch, "choices").map { c => pad + `- ${str(c, "id")}: ${str(c, "label")}` + (if (str(c, "description") != "") { ` (${str(c, "description")})` } else { "" }) }
+      + (if (flag(ch, "allowOther")) { [pad + "(other answers allowed)"] } else { [] })
+      + [pad + `answer (when the owner says): answerPrompt(prompt: "${ref}", choice: …)`]
+  } else if (t == "boolean") {
+    [pad + `answer (when the owner says): answerPrompt(prompt: "${ref}", yes: …)`]
+  } else if (t == "string") {
+    [pad + `answer (when the owner says): answerPrompt(prompt: "${ref}", text: …)`]
+  } else if (t == "secret") {
+    [pad + "a secret: the owner answers it in fab's UI"]
+  } else {
+    []
+  }
+  let res = str(p, "resolution")
+  [head]
+    + (if (title != "") { [pad + title] } else { [] })
+    + [indent(clip(str(p, "message"), 500), pad)]
+    + (if (res != "") { [pad + `resolved: ${res} ${str(p, "answer")} by ${str(p, "answeredBy")}`] } else { detail })
+}
+
+let phaseOrder: [String!]! = ["intake", "build", "gate", "deliver", "failed", "done"]
+
+let workstreamsText(body: String!, includeDone: Boolean!): String! {
+  let all = objs(decode(body), "workstreams")
+  if (all.isEmpty) {
+    return "WORKSTREAMS: none."
+  }
+  let phases = (phaseOrder + all.map { w => str(w, "phase") }).uniq
+  let groups = phases.flatMap { ph =>
+    let in = all.filter { w => str(w, "phase") == ph }
+    if (in.isEmpty) {
+      []
+    } else if (ph == "done" and !includeDone) {
+      [`done (${toString(in.length)}): workstreams(includeDone: true) lists them`]
+    } else {
+      [`${ph} (${toString(in.length)})`] + in.map { w => workstreamLine(w) }
+    }
+  }
+  ([`WORKSTREAMS · ${toString(all.length)}`] + groups).join("\n")
+}
+
+# A workstream, as the board shows it.
+let workstreamLine(w: Map[Decoded!]!): String! {
+  let live = objs(w, "agents").filter { a => !["STOPPED", "LOST", "DONE", "RELEASED"].contains(str(a, "state")) }
+  let prs = objs(w, "prs").filter { p => num(p, "number") != 0 }
+  let qs = num(w, "openQuestions")
+  let ps = num(w, "prompts")
+  let bits = [`${str(w, "repo")}@${str(w, "base")}`]
+    + (if (live.isEmpty) { [] } else { [live.map { a => agentLabel(a) }.join(", ")] })
+    + prs.map { p => prLabel(p) }
+    + (if (qs > 0) { [plural(qs, "open question", "open questions")] } else { [] })
+    + (if (ps > 0) { [plural(ps, "prompt", "prompts")] } else { [] })
+    + (if (flag(w, "blocked")) { [`BLOCKED on ${strs(w, "blockedOn").join(", ")}`] } else { [] })
+    + (if (str(w, "error") != "") { ["error: " + firstLine(str(w, "error"), 160)] } else { [] })
+  `  ${str(w, "id")} — ${clip(str(w, "title"), 80)} · ` + bits.join(" · ")
+}
+
+# "builder RUNNING (awaited)", "gate r1/editor IDLE": awaited, fab waits
+# for it to settle.
+let agentLabel(a: Map[Decoded!]!): String! {
+  let name = str(a, "name")
+  let state = str(a, "state")
+  str(a, "role") + (if (name != "") { " " + name } else { "" }) + (if (state != "") { " " + state } else { "" })
+    + (if (flag(a, "waiting")) { " (awaited)" } else { "" })
+}
+
+# "vito/fab#16 OPEN draft", or the branch without a pull request yet.
+let prLabel(p: Map[Decoded!]!): String! {
+  let n = num(p, "number")
+  if (n == 0) {
+    return `${str(p, "branch")} (no pull request yet)`
+  }
+  `${str(p, "repo")}#${toString(n)} ${str(p, "state")}` + (if (flag(p, "draft")) { " draft" } else { "" })
+}
+
+let scopesText(body: String!, under: String!, depth: Int!): String! {
+  let all = objs(decode(body), "scopes")
+  let inside = all.filter { s => under == "" or str(s, "path") == under or str(s, "path").hasPrefix(under + "/") }
+  if (inside.isEmpty) {
+    return if (under == "") { "SCOPES: none." } else { `SCOPES: nothing at or under ${under}.` }
+  }
+  let top = num(inside[0]!, "depth")
+  let shown = inside.filter { s => num(s, "depth") - top <= depth }
+  let lines = shown.map { s =>
+    let d = num(s, "depth") - top
+    let path = str(s, "path")
+    let name = if (d == 0) { path } else { path.split("/").takeLast[0] ?? path }
+    let kind = str(s, "kind")
+    let tags = (if (kind != "") { [kind + " " + str(s, "status")] } else { [] })
+      + (if (str(s, "phase") != "") { ["workstream " + str(s, "phase")] } else { [] })
+      + (if (flag(s, "blocked")) { ["BLOCKED"] } else { [] })
+      + (if (flag(s, "ready")) { ["READY"] } else { [] })
+    let counts = scopeCounts(s, kind)
+    let title = str(s, "title")
+    "".padRight(d * 2) + name
+      + (if (tags.isEmpty) { "" } else { " [" + tags.join(", ") + "]" })
+      + (if (title != "") { " " + clip(title, 90) } else { "" })
+      + (if (counts == "") { "" } else { " · " + counts })
+  }
+  ([`SCOPES` + (if (under != "") { ` under ${under}` } else { "" }) + ` · ${toString(inside.length)} paths`] + lines).join("\n")
+}
+
+# A scope's subtree counts, for namespaces and notes with notes under them.
+let scopeCounts(s: Map[Decoded!]!, kind: String!): String! {
+  let q = num(s, "questions")
+  let bq = num(s, "blocking")
+  let t = num(s, "tasks")
+  let bt = num(s, "blockedTasks")
+  let d = num(s, "decisions")
+  let w = num(s, "workstreams")
+  let lev = num(s, "leverage")
+  # A lone note counts itself: nothing worth saying.
+  let own = (if (kind == "QUESTION" and str(s, "status") == "OPEN") { 1 } else { 0 })
+    + (if (kind == "TASK" and str(s, "status") == "OPEN") { 1 } else { 0 })
+    + (if (kind == "DECISION" and str(s, "status") != "DROPPED") { 1 } else { 0 })
+  if (q + t + d + w <= own + (if (str(s, "phase") != "") { 1 } else { 0 })) {
+    return ""
+  }
+  let parts = (if (q > 0) { [plural(q, "open question", "open questions") + (if (bq > 0) { ` (${toString(bq)} blocking)` } else { "" })] } else { [] })
+    + (if (t > 0) { [plural(t, "task", "tasks") + (if (bt > 0) { ` (${toString(bt)} blocked)` } else { "" })] } else { [] })
+    + (if (d > 0) { [plural(d, "decision", "decisions")] } else { [] })
+    + (if (w > 0) { [plural(w, "workstream", "workstreams")] } else { [] })
+    + (if (lev > 0) { [`leverage ${toString(lev)}`] } else { [] })
+  parts.join(", ")
+}
+
+let readyText(body: String!, scope: String!, limit: Int!): String! {
+  let all = objs(decode(body), "ready")
+  let where = if (scope != "") { ` in ${scope}` } else { "" }
+  if (all.isEmpty) {
+    return `READY TO START${where}: nothing.`
+  }
+  let shown = all.takeFirst(limit)
+  let lines = shown.flatMap { r =>
+    let repos = strs(r, "repos")
+    let un = strs(r, "unblocks")
+    [`  ${str(r, "id")}` + (if (repos.isEmpty) { "" } else { ` (${repos.join(", ")})` })
+      + ` · leverage ${toString(num(r, "leverage"))}`
+      + (if (un.isEmpty) { "" } else { ` · unblocks ${un.join(", ")}` }),
+     `    ${clip(str(r, "title"), 120)}`]
+  }
+  let more = if (all.length > shown.length) { [`  … and ${toString(all.length - shown.length)} more (ready() lists them all)`] } else { [] }
+  ([`READY TO START${where} · ${toString(all.length)}, by what they unblock`] + lines + more).join("\n")
+}
+
+# A Dagger Cloud link to a trace, or the bare trace ID without an org.
+let traceLink(cloud: Map[Decoded!], trace: String!): String! {
+  let c = cloud ?? [:]
+  let org = str(c, "org")
+  if (org == "" or trace == "") {
+    return if (trace == "") { "" } else { "trace " + trace }
+  }
+  let base = (if (str(c, "url") != "") { str(c, "url") } else { "https://dagger.cloud" }).trimSuffix("/")
+  `${base}/${org}/traces/${trace}`
+}
+
+let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
+  let top = decode(body)
+  let w = obj(top, "workstream") ?? [:]
+  let st = obj(top, "state") ?? [:]
+  let task = obj(top, "task") ?? [:]
+  let cloud = obj(top, "cloud")
+  let round = obj(st, "round") ?? [:]
+  let model = str(w, "model")
+  let head = [
+    `WORKSTREAM ${str(w, "id")} — ${str(w, "title")}`,
+    [`phase ${str(w, "phase")}`, `${str(w, "repo")}@${str(w, "base")}`]
+      .join(" · ")
+      + (if (model != "") { ` · model ${model}` } else { "" })
+      + ` · session ${str(top, "session")}`
+      + ` · round: build ${toString(num(round, "build"))}, gate ${toString(num(round, "gate"))}, kick-backs ${toString(num(round, "kickbacks"))}`,
+    `created ${when(str(w, "createdAt"))} · updated ${when(str(w, "updatedAt"))}`,
+  ]
+    + (if (flag(task, "blocked")) { [`BLOCKED on ${strs(task, "blockedOn").join(", ")}`] } else { [] })
+    + (if (str(w, "error") != "") { ["error: " + clip(str(w, "error"), 600)] } else { [] })
+    + (if (strs(top, "parents").isEmpty) { [] } else { ["inside " + strs(top, "parents").join(", ")] })
+  let brief = ["BRIEF", indent(clip(str(w, "brief"), 1200), "  ")]
+  let prs = objs(st, "prs")
+  let prLines = if (prs.isEmpty) { [] } else {
+    ["PULL REQUESTS"] + prs.map { p =>
+      let url = str(p, "url")
+      `  ${toString(num(p, "layer"))}. ${str(p, "branch")} → ${str(p, "base")} · ` + prLabel(p)
+        + (if (str(p, "title") != "") { ` · ${str(p, "title")}` } else { "" })
+        + (if (url != "") { ` · ${url}` } else { "" })
+    }
+  }
+  let agents = objs(top, "agents")
+  let agentLines = if (agents.isEmpty) { [] } else {
+    ["AGENTS"] + agents.map { a =>
+      let err = str(a, "error")
+      `  ${agentLabel(a)} · ${str(a, "handle")}` + (if (err != "") { " · error: " + firstLine(err, 160) } else { "" })
+    }
+  }
+  let qs = objs(top, "questions")
+  let open = qs.filter { q => q["answer"] == null and str(q, "closedAt") == "" }
+  let qLines = if (qs.isEmpty) { [] } else {
+    [`QUESTIONS · ${toString(open.length)} open of ${toString(qs.length)}`]
+      + open.flatMap { q => [`  ${str(q, "id")}`] + questionLines(q, "     ") }
+      + qs.filter { q => !open.contains(q) }.takeLast(3).map { q => `  ${str(q, "key")} ${firstLine(str(q, "text"), 80)} → ` + (if (q["answer"] != null) { str(q, "answer") } else { "closed" }) }
+  }
+  let ps = objs(decode(promptsBody), "prompts")
+  let pLines = if (ps.isEmpty) { [] } else {
+    [`PROMPTS · ${toString(ps.length)} pending`] + ps.flatMap { p => promptLines(p, "  ") }
+  }
+  let reports = objs(top, "reports")
+  let rLines = if (reports.isEmpty) { [] } else {
+    ["REPORTS (on fab)"] + reports.map { r => `  ${str(r, "name")} · ${when(str(r, "at"))} · ${str(r, "url")}` }
+  }
+  let sessions = objs(top, "sessions")
+  let traces = sessions.map { s =>
+      let ended = str(s, "endedAt")
+      let link = traceLink(cloud, str(s, "traceId"))
+      `  ` + (if (flag(s, "housekeeping")) { "housekeeping session" } else { "session" })
+        + ` ${when(str(s, "startedAt"))}` + (if (ended != "") { `–${when(ended)}` } else { " (open)" })
+        + (if (link != "") { " · " + link } else { " · trace unknown" })
+    }
+    + (if (str(top, "fabTrace") != "") { [`  fab serve · ${traceLink(cloud, str(top, "fabTrace"))}`] } else { [] })
+  let traceLines = if (traces.isEmpty) { [] } else { ["TRACES"] + traces }
+  let log = objs(top, "log").takeFirst(events)
+  let evLines = if (log.isEmpty) { [] } else {
+    [`RECENT EVENTS · newest first`] + log.map { e => `  ${when(str(e, "at"))} ${str(e, "type")}: ${eventText(e)}` }
+  }
+  [head.join("\n"), brief.join("\n"), prLines.join("\n"), agentLines.join("\n"), qLines.join("\n"), pLines.join("\n"), rLines.join("\n"), traceLines.join("\n"), evLines.join("\n")]
+    .filter { s => s != "" }
+    .join("\n\n")
+}
+
+# A feed entry's data, in a line.
+let eventText(e: Map[Decoded!]!): String! {
+  let t = str(e, "type")
+  let d = (e["data"] :: Map[Decoded!]) rescue { err: Error => null }
+  if (d == null) {
+    # A note's data is its text.
+    let s = (e["data"] :: String) rescue { err: Error => null }
+    return clip((s ?? JSON.encode(e["data"])).replace("\n", " "), 200)
+  }
+  let line = if (t == "transition") {
+    `${str(d, "from")} → ${str(d, "to")}: ${str(d, "reason")}`
+  } else if (t == "step") {
+    `${str(d, "kind")} → ${str(d, "phase")}`
+  } else if (t == "event") {
+    let b = obj(d, "body") ?? [:]
+    str(d, "kind") + (if (str(b, "text") != "") { ": " + str(b, "text") } else if (str(b, "answer") != "") { ": " + str(b, "answer") } else { "" })
+  } else if (t == "agent.state") {
+    `${str(d, "handle")} ${str(d, "state")}` + (if (str(d, "error") != "") { " " + str(d, "error") } else { "" })
+  } else if (t == "prompt.added") {
+    `${str(d, "kind")} ${str(d, "type")} from ${str(d, "agentName")}: ` + (if (str(d, "title") != "") { str(d, "title") } else { str(d, "message") })
+  } else if (t == "prompt.removed") {
+    `${str(d, "kind")} ${str(d, "reason")} ${str(d, "answer")} by ${str(d, "by")}`
+  } else if (t == "workstream.created") {
+    str(d, "title")
+  } else if (t == "agent.added") {
+    `${str(d, "role")} ${str(d, "handle")}`
+  } else if (t == "agent.sent") {
+    `${str(d, "by")} → ${str(d, "handle")}: ${str(d, "text")}`
+  } else if (t == "note.recorded") {
+    `${str(d, "id")} ${str(d, "kind")} ${str(d, "status")} by ${str(d, "by")}: ${firstLine(str(d, "text"), 100)}`
+  } else {
+    JSON.encode(d)
+  }
+  clip(line.replace("\n", " "), 200)
+}
+
+let noteText(body: String!): String! {
+  let top = decode(body)
+  let v = obj(top, "note") ?? [:]
+  let kind = str(v, "kind")
+  let tags = [kind, str(v, "status")]
+    + (if (kind == "QUESTION") { if (flag(v, "design")) { ["the owner's"] } else { ["engineering"] } } else { [] })
+    + (if (flag(v, "blocking")) { ["blocking"] } else { [] })
+    + (if (flag(v, "workstream")) { ["a workstream"] } else { [] })
+    + (if (flag(v, "blocked")) { ["BLOCKED"] } else { [] })
+  let rel = [`scope ${str(v, "scope")}`, `leverage ${toString(num(v, "leverage"))}`]
+    + routed("blocks", strs(v, "blocks"))
+    + routed("blocked on", strs(v, "blockedOn"))
+    + routed("waits on", strs(v, "blockedBy"))
+  let meta = routed("labels:", strs(v, "labels")) + routed("evidence:", strs(v, "evidence"))
+    + (if (str(v, "agent") != "") { [`agent: ${str(v, "agent")}`] } else { [] })
+  let hist = objs(top, "history")
+  let open = kind == "QUESTION" and str(v, "status") == "OPEN"
+  ([`NOTE ${str(v, "id")} · ${tags.join(" · ")} · rev ${toString(num(v, "rev"))} by ${str(v, "by")} · ${when(str(v, "updatedAt"))}`,
+    rel.join(" · ")]
+    + meta
+    + ["", indent(str(v, "text"), "  ")]
+    + optionLines(strs(v, "options"), str(v, "recommended"), "  ")
+    + (if (open) { [`  answer (when the owner says): answerNote(id: "${str(v, "id")}", answer: …)`] } else { [] })
+    + (if (hist.length > 1) {
+      ["", "HISTORY · oldest first"] + hist.map { h => `  rev ${toString(num(h, "rev"))} ${when(str(h, "createdAt"))} ${str(h, "kind")} ${str(h, "status")} by ${str(h, "by")}: ${firstLine(str(h, "text"), 120)}` }
+    } else { [] })
+  ).join("\n")
+}
+
+let agentText(body: String!): String! {
+  let top = decode(body)
+  let a = obj(top, "agent") ?? [:]
+  let live = obj(top, "live") ?? [:]
+  let now = if (str(live, "state") != "") { "now " + str(live, "state") } else { "live state unknown: " + firstLine(str(live, "error"), 160) }
+  let reply = str(top, "lastReply")
+  let msgs = (top["messages"] :: [Decoded!]) ?? []
+  let stored = str(top, "storedAt")
+  ([`AGENT ${str(a, "handle")} · ${str(a, "role")}` + (if (str(a, "name") != "") { " " + str(a, "name") } else { "" }) + ` · workstream ${str(a, "ws")}`,
+    `${str(a, "state")} as fab last saw it · ${now} · ${toString(msgs.length)} messages` + (if (stored != "") { ` (stored ${when(stored)})` } else { "" })]
+    + (if (str(a, "error") != "") { ["error: " + clip(str(a, "error"), 600)] } else { [] })
+    + (if (str(top, "messagesError") != "") { ["messages: " + firstLine(str(top, "messagesError"), 200)] } else { [] })
+    + (if (reply != "") { ["", "LAST REPLY", indent(clip(reply, 2000), "  ")] } else { [] })
+  ).join("\n")
+}
+
+# ── Requests ─────────────────────────────────────────────────────────────
+
+# A path as fab takes it: trimmed, no leading or trailing "/" ("/" alone is
+# the root, "").
+let clean(p: String!): String! {
+  p.trimSpace.trimPrefix("/").trimSuffix("/")
+}
+
+# A value escaped for a URL's path segment or query: an id is always one
+# segment in fab's API, its slashes escaped.
+let esc(s: String!): String! {
+  s.replace("%", "%25").replace("/", "%2F").replace(" ", "%20").replace("&", "%26")
+    .replace("#", "%23").replace("+", "%2B").replace("?", "%3F").replace(":", "%3A")
+}
+
+# A request to fab: the response body, or an error with fab's message.
+#
+# As notes' call(): the port comes from fab.endpoint, not fab.ports (a
+# Host.service's ports are only known while it runs); a container service
+# exposing none is taken to listen on fab's default port, 7070.
+let call(fab: Service!, method: String!, path: String!, body: String!): String! {
+  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let port = endpoint.split(":").takeLast[0]!
+  let url = `http://fab:${port}${path}`
+  let out = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", fab)
+    .withNewFile("/body.json", body)
+    .withEnvVariable("NONCE", Random.string)
+    .withExec(["sh", "-c", curlScript, "curl", method, url], expect: ReturnType.ANY)
+  let code = out.exitCode
+  let stdout = out.stdout
+  if (code != 0) {
+    # fab's error is the body's {"error"}; with none, fab stayed away (or
+    # curl itself failed), and the last line on stderr says so.
+    let said = if (stdout.trimSpace != "") {
+      let e = ((JSON.decode(stdout) :: {{error: String}}).error) rescue { err: Error => null }
+      e ?? stdout.trimSpace
+    } else {
+      out.stderr.trimSpace.split("\n").takeLast[0] ?? ""
+    }
+    raise `fab ${method} ${path}: ${said}`
+  }
+  stdout
+}
+
+# Fails (exit 22) on HTTP errors, printing fab's {"error"} body. The Host
+# is localhost: fab answers only to its own names (its DNS-rebinding guard),
+# and the tunnel lands on the host's localhost anyway. While nothing answers
+# (fab restarting) or fab says 503 (no runner yet), it tries again for up
+# to 30s: the owner is waiting on the answer.
+let curlScript: String! = """
+  attempt() {
+    if [ "$1" = GET ]; then
+      curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -H 'Host: localhost' "$2"
+    else
+      curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -X "$1" -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$2"
+    fi
+  }
+  deadline=$(( $(date +%s) + 30 ))
+  delay=1
+  while :; do
+    : > /tmp/out
+    status=$(attempt "$@" 2>/tmp/err)
+    code=$?
+    case "$code:$status" in
+      0:*) cat /tmp/out; exit 0 ;;
+      22:503|6:*|7:*|28:*|52:*|55:*|56:*) ;;
+      *) cat /tmp/out; cat /tmp/err >&2; exit "$code" ;;
+    esac
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      [ "$status" = 503 ] && cat /tmp/out
+      echo "fab is not answering: $(tail -n1 /tmp/err)" >&2
+      exit "$code"
+    fi
+    sleep "$delay"
+    delay=$(( delay * 2 ))
+    [ "$delay" -gt 5 ] && delay=5
+  done
+"""

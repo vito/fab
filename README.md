@@ -283,9 +283,45 @@ done); a `ws:<id>`-labeled note whose id isn't under `<id>/` moves there
 factory and notes module until they are reopened; fab still reads their
 `ws:` labels.
 
+## Drive fab from `dagger agent` (chief of staff)
+
+fab can be watched and driven from your own agent session, besides the
+UI. `fabapi/` is a tool module, installed as `fab` in dagger.toml's `chief`
+env: an agent that reads Needs-you, the scopes, workstreams, notes, briefs
+and prompts, and on your word starts and steers workstreams, ticks them,
+writes notes and answers notes, factory questions and prompts. With fab
+serving on this machine (`fab serve`, port 7070), in a checkout of
+vito/fab:
+
+```sh
+dagger agent --env chief
+```
+
+The env's setting `fab = "tcp://localhost:7070"` is a tunnel to your fab,
+on the machine the dagger CLI runs on. If fab listens elsewhere, change it
+there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
+
+- **Reading:** `overview` (the top of Needs-you, workstreams by phase,
+  ready TASKs), `needs(scope:)`, `scopes(under:, depth:)`,
+  `workstreams(includeDone:)`, `ready(scope:)`, `workstream(id:)` (phase,
+  brief, pull requests, agents, questions, prompts, Dagger Cloud trace
+  links, recent events), `note(id:)` with its history, `brief(scope:)`,
+  `prompts(workstream:)`, `agentStatus(handle:)`. All compact text.
+- **Acting, only when you ask:** `startWorkstream`, `steer`, `tick`,
+  `writeNote`, `answerNote`, `answerQuestion`, `answerPrompt` (not secrets:
+  those stay in the UI). The agent's instructions say so: it recommends,
+  and never decides your questions or starts work on its own. There are
+  no deletion tools; deleting stays in the UI.
+
+It is only in the `chief` env, not the base config, on purpose: fab's
+builders also work in vito/fab checkouts, in sessions on your machine,
+where `tcp://localhost:7070` is your fab. In the base config they would get
+these tools too.
+
 ## Develop
 
-`dagger check fab-dev/test` runs the Go tests; `fab-dev/factory-*` and
+`dagger check fab-dev/test` runs the Go tests; `fab-dev/chief-tools` checks
+`fabapi/`'s tools, reads and writes, against the demo; `fab-dev/factory-*` and
 `fab-dev/notes-module` check the modules model-free
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
 as builders get them),
