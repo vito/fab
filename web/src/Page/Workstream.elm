@@ -66,6 +66,8 @@ type Msg
     | Stop Agent
     | CancelStop
     | Verbed Agent String (Result Api.Error String)
+    | CheckPause String Int
+    | CheckedPause String Int (Result Api.Error AgentDetail)
     | SetSteer String
     | SendSteer
     | Steered (Result Api.Error ())
@@ -206,8 +208,13 @@ update shared msg model =
                 startAction model h (if resume then "Sending and resuming…" else "Sending…") (Api.sendToAgent h t resume (Sent h))
 
         Sent h (Ok result) ->
-            -- Even on a partial failure the message is already in the mailbox.
-            finishAction { model | messages = Dict.remove h model.messages } h (sendStatus result)
+            if result.deliveryError /= "" then
+                -- An interrupt discarded this input. Keep it for manual retry.
+                finishAction model h (deliveryFailure result.ref result.deliveryError)
+
+            else
+                -- Even on a resume failure the message is already in the mailbox.
+                finishAction { model | messages = Dict.remove h model.messages } h (sendStatus result)
 
         Sent h (Err e) ->
             finishAction model h e.message
@@ -228,18 +235,34 @@ update shared msg model =
         CancelStop ->
             ( { model | confirmStop = Nothing }, Cmd.none )
 
+        Verbed ag "pause" (Ok state) ->
+            if state == "PAUSED" then
+                confirmedPause model ag.handle
+
+            else
+                -- Interrupt can return before the running step has unwound.
+                -- Keep submission disabled until the live state catches up.
+                ( model, Api.getAgent ag.handle (CheckedPause ag.handle 12) )
+
+        CheckPause h remaining ->
+            ( model, Api.getAgent h (CheckedPause h remaining) )
+
+        CheckedPause h remaining response ->
+            let
+                state =
+                    Result.map .liveState response |> Result.withDefault ""
+            in
+            if state == "PAUSED" then
+                confirmedPause model h
+
+            else if remaining == 0 || gone state || state == "FAILED" then
+                finishAction model h "Pause not confirmed. Check the agent state before sending."
+
+            else
+                ( model, Process.sleep 500 |> Task.perform (\_ -> CheckPause h (remaining - 1)) )
+
         Verbed ag verb (Ok _) ->
-            finishAction model ag.handle
-                (case verb of
-                    "pause" ->
-                        "Paused. Resume as is, or open the transcript to send guidance and resume."
-
-                    "resume" ->
-                        "Resumed without sending a new message."
-
-                    _ ->
-                        "Stopped."
-                )
+            finishAction model ag.handle (if verb == "resume" then "Resumed without sending a new message." else "Stopped.")
 
         Verbed ag verb (Err e) ->
             finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
@@ -635,6 +658,29 @@ startAction model h status cmd =
         )
 
 
+confirmedPause : Model -> String -> ( Model, Cmd Msg )
+confirmedPause model h =
+    let
+        updateRow ag =
+            if ag.handle == h then
+                { ag | state = "PAUSED" }
+
+            else
+                ag
+    in
+    ( { model
+        | detail = Maybe.map (\d -> { d | agents = List.map updateRow d.agents }) model.detail
+        , pending = Set.remove h model.pending
+        , agentStatus = Dict.insert h "Paused. Resume as is, or open the transcript to send guidance and resume." model.agentStatus
+      }
+    , if Set.member h model.open then
+        Api.getAgent h (GotTranscript h)
+
+      else
+        Cmd.none
+    )
+
+
 finishAction : Model -> String -> String -> ( Model, Cmd Msg )
 finishAction model h status =
     ( { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }, reload model )
@@ -665,6 +711,11 @@ deliveryLabel ref outcome =
 
     else
         label ++ " (" ++ ref ++ ")"
+
+
+deliveryFailure : String -> String -> String
+deliveryFailure ref problem =
+    String.trim ("Not delivered " ++ ref) ++ ". Review before sending again. " ++ problem
 
 
 sendStatus : Api.SendResult -> String
@@ -706,10 +757,24 @@ agentsSection shared model d =
 
 
 agentRow : Shared -> Model -> WorkstreamDetail -> Agent -> Html Msg
-agentRow shared model d ag =
+agentRow shared model d recorded =
     let
         isOpen =
-            Set.member ag.handle model.open
+            Set.member recorded.handle model.open
+
+        -- A transcript can see the interrupt finish before the next ledger
+        -- poll. Don't replace a newer or terminal row with an old read.
+        ag =
+            case Dict.get recorded.handle model.transcripts of
+                Just (Ok t) ->
+                    if isOpen && pausable recorded.state && t.liveState == "PAUSED" && t.agent.updatedAt >= recorded.updatedAt then
+                        { recorded | state = "PAUSED" }
+
+                    else
+                        recorded
+
+                _ ->
+                    recorded
 
         confirming =
             model.confirmStop == Just ag.handle
@@ -1070,12 +1135,19 @@ story roles questions e =
 
                 outcome =
                     fieldStr "delivery" d
+
+                problem =
+                    fieldStr "deliveryError" d
             in
             Just
                 ( Icon.messageSquareText
                 , "tone-muted"
                 , [ text (from ++ " → "), who (fieldStr "handle" d)
-                  , Ui.when (outcome /= "" || fieldStr "by" d /= "factory") (span [ class "muted" ] [ text (" · " ++ deliveryLabel (fieldStr "ref" d) outcome) ])
+                  , if problem /= "" then
+                        span [ class "tone-red" ] [ text (" · " ++ deliveryFailure (fieldStr "ref" d) problem) ]
+
+                    else
+                        Ui.when (outcome /= "" || fieldStr "by" d /= "factory") (span [ class "muted" ] [ text (" · " ++ deliveryLabel (fieldStr "ref" d) outcome) ])
                   , Ui.when (fieldBool "resume" d) (span [ class "faint" ] [ text " (resume requested)" ])
                   , text ": ", quote 200 (fieldStr "text" d)
                   ]

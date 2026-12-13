@@ -755,14 +755,14 @@ getAgent handle =
 
 
 type alias SendResult =
-    { ref : String, delivery : String, resumed : Bool, resumeError : String }
+    { ref : String, delivery : String, deliveryError : String, resumed : Bool, resumeError : String }
 
 
 sendToAgent : String -> String -> Bool -> (Result Error SendResult -> msg) -> Cmd msg
 sendToAgent handle text resume =
     post ("/v1/agents/" ++ escape handle ++ "/send")
         (E.object [ ( "text", E.string text ), ( "resume", E.bool resume ) ])
-        (D.map4 SendResult (str "ref") (str "delivery") (bool "resumed") (str "resumeError"))
+        (D.map5 SendResult (str "ref") (str "delivery") (str "deliveryError") (bool "resumed") (str "resumeError"))
 
 
 {-| agentVerb is "pause", "resume" or "stop"; it answers the agent's state.

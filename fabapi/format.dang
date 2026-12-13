@@ -440,7 +440,7 @@ let eventText(e: Map[Decoded!]!): String! {
   } else if (t == "agent.added") {
     `${str(d, "role")} ${str(d, "handle")}`
   } else if (t == "agent.sent") {
-    let status = [str(d, "ref"), str(d, "delivery")].filter { s => s != "" }.join(" ")
+    let status = [str(d, "ref"), str(d, "delivery"), str(d, "deliveryError")].filter { s => s != "" }.join(" ")
     `${str(d, "by")} → ${str(d, "handle")}` + (if (status == "") { "" } else { " " + status }) + ": " + str(d, "text")
   } else if (t == "note.recorded" or t == "note.answered") {
     `${str(d, "id")} ${str(d, "kind")} ${str(d, "status")} by ${str(d, "by")}: ${firstLine(str(d, "text"), 100)}`

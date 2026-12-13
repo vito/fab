@@ -149,6 +149,10 @@ old one to exit (`$FAB_HOME/serve.lock`).
   prove consumption. Check `delivery` and `resumed` separately: if the
   send succeeded but Resume failed, the response is still 200 with a
   `resumeError`. If still paused, click **Resume**, don't send again.
+  A `deliveryError` instead means the engine reported non-delivery: the
+  draft stays available to review and resend. If delivery is unknown,
+  check the transcript before resending. Repeating Pause on a paused
+  agent leaves queued messages intact.
 - **Stop** (`.../stop`, `stop(kill: true)`) ends the agent's turn and
   releases its runtime. If the workstream is waiting on that builder,
   it fails with a question: Retry starts a new builder on its branch,
