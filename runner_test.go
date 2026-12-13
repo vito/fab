@@ -913,6 +913,85 @@ func TestRefusedAnswerStaysAheadOfTick(t *testing.T) {
 	}
 }
 
+// The builder has already received the answer when the result is refused.
+// A second attempt could spawn another builder on the same branch.
+type rejectedAfterSend struct {
+	DemoFactory
+	mode string
+}
+
+func (f rejectedAfterSend) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+	raw, err := f.DemoFactory.Step(ctx, ws, state, event)
+	if err != nil || !(Event{Kind: "steer", Body: event}).blockingAnswer() {
+		return raw, err
+	}
+	switch f.mode {
+	case "execution":
+		return nil, GraphQLErrors{{Message: "execution failed", Path: []any{"factory", "step"}}}
+	case "invalid JSON":
+		return json.RawMessage(`{`), nil
+	case "lost response":
+		return nil, errors.New("lost response")
+	}
+	var result StepResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	result.Reports = []ReportSpec{{Name: "../invalid"}}
+	return json.Marshal(result)
+}
+
+func TestAmbiguousAnswerRequiresRecovery(t *testing.T) {
+	for _, mode := range []string{"invalid report", "execution", "invalid JSON", "lost response"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			r, d, h := waitingDemo(t, "w/q")
+			if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+				t.Fatalf("settle: %v %v", ok, err)
+			}
+			drainDemo(t, r)
+			if err := d.Stop(ctx, h); err != nil {
+				t.Fatal(err)
+			}
+			r.Factory = rejectedAfterSend{DemoFactory{Agents: d}, mode}
+			if _, _, err := r.AnswerNote(ctx, "w/q", "use green"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Tick(ctx, "w"); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if w := drainDemo(t, r); w.relayHold == 0 || !strings.Contains(w.Error, "Answer delivery uncertain") {
+					t.Fatalf("no persistent delivery hold: %+v", w)
+				}
+			}
+			// Even a fresh worker with a functioning factory must not
+			// replay the answer or run the queued reconciliation tick.
+			r = &Runner{Store: r.Store, Factory: DemoFactory{Agents: d}, Agents: d}
+			drainDemo(t, r)
+			if len(d.sent) != 2 {
+				t.Fatalf("expected one replacement: %v", d.sent)
+			}
+			for handle, sent := range d.sent {
+				if handle != h {
+					if len(sent) != 1 || !strings.Contains(sent[0], "use green") {
+						t.Fatalf("replacement sends: %v", sent)
+					}
+					if err := d.Stop(ctx, handle); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, err := r.Steer(ctx, "w", "checked the session; continue"); err != nil {
+				t.Fatal(err)
+			}
+			if w := drainDemo(t, r); w.relayHold != 0 || w.Error != "" || len(w.WaitingOn) != 0 {
+				t.Fatalf("recovery failed: %+v", w)
+			}
+		})
+	}
+}
+
 func TestWaitingOnProjection(t *testing.T) {
 	ctx := t.Context()
 	r := &Runner{Store: openTestStore(t)}

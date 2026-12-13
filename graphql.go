@@ -19,6 +19,17 @@ type GraphQLError struct {
 // GraphQLErrors is a failed query: the errors the engine returned.
 type GraphQLErrors []GraphQLError
 
+// GraphQL request errors precede execution and have no response path.
+// A field error in the same response rules out a safe retry.
+func (es GraphQLErrors) requestRejected() bool {
+	for _, e := range es {
+		if len(e.Path) != 0 {
+			return false
+		}
+	}
+	return len(es) > 0
+}
+
 func (es GraphQLErrors) Error() string {
 	msgs := make([]string, len(es))
 	for i, e := range es {

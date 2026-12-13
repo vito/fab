@@ -82,7 +82,10 @@ How a phase reacts to an event:
   steers and last gate report), and reopens build. While blocked, steers
   queue in `pendingSteers`. Each local `blockingAnswer` steer is committed
   with its decision and counts as outstanding until processed; the last
-  delivers the batch. A refused answer stays queued for retry.
+  delivers the batch. A pre-execution refusal leaves the relay queued for
+  retry. If a result is refused after possible delivery, the ledger holds
+  automatic processing until a new manual steer: replay could send twice
+  or spawn another builder on the same branch.
 - **Retiring a blocker is not answering it.** Notes are shared, trusted
   memory, not access-controlled by scope. The owner or a notes-enabled
   agent can retire an obsolete question, even in another workstream via

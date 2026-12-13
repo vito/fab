@@ -248,6 +248,57 @@ func TestRestartKeepsSessions(t *testing.T) {
 	}
 }
 
+func TestRestartDuringAnswerBackoffKeepsHolder(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, _, builder := waitingDemo(t, "w/q")
+	ctx := t.Context()
+	if _, ok, err := r.Store.AgentSettled(ctx, builder, "IDLE", ""); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	drainDemo(t, r)
+	if _, _, err := r.AnswerNote(ctx, "w/q", "yes"); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	h := testHolder(t, e, stateDir)
+	first := holderRunner(t, e, r.Store, h, t.TempDir())
+	first.Factory = refusingRelay{}
+	first.RetryDelay = time.Minute
+	ctx1, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := first.Start(ctx1); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "backoff after request refusal", func() bool {
+		w, _, err := r.Store.Workstream(ctx, "w")
+		return err == nil && strings.Contains(w.Error, "relay unavailable")
+	})
+	cancel()
+	first.Stop(time.Second)
+	before, err := ReadHolderInfo(stateDir, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if interrupted, err := r.Store.InterruptedSteps(ctx); err != nil || len(interrupted) != 0 {
+		t.Fatalf("request refusal marked interrupted: %v %v", interrupted, err)
+	}
+	next := testHolder(t, e, stateDir)
+	if adopted, err := next.Reattach(ctx); err != nil || !slices.Equal(adopted, []string{"w"}) {
+		t.Fatalf("reattached: %v %v", adopted, err)
+	}
+	second := holderRunner(t, e, r.Store, next, t.TempDir())
+	ctx2, stop := context.WithCancel(ctx)
+	defer func() { stop(); second.Stop(time.Second) }()
+	if err := second.Start(ctx2); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "retried answer", func() bool { return e.stepsIn("w", "steer") == 1 })
+	after, err := ReadHolderInfo(stateDir, "w")
+	if err != nil || after.PID != before.PID || after.Port != before.Port {
+		t.Fatalf("holder changed: %v -> %v (%v)", before, after, err)
+	}
+}
+
 // A fab killed mid-step leaves a session that may hold agents the step
 // spawned but never recorded: the next fab ends that session (and only that
 // one), and the step runs again in a new one.

@@ -54,8 +54,14 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   workstream page shows the transcript too.
 - **Waiting on you** in build is not stuck. Check `state.waitingOn` and
   Needs you. `pendingSteers` are saved until the last blocking answer;
-  refused answer events retry ahead of ticks. Tick reconciles removed or
-  moved questions and resumes only when the last blocker is gone.
+  answer requests refused before execution retry ahead of ticks. Tick
+  reconciles removed or moved questions and resumes only when the last
+  blocker is gone.
+- **Answer delivery uncertain:** the factory may already have sent the
+  answer or spawned a replacement. Automatic processing is held. Inspect
+  the session and the refused step's result, stop any untracked builder,
+  then **Steer** with the intended guidance. The refused answer itself
+  is not replayed automatically.
 - **Interrupt it** (PAUSED; Steer resumes it unless blocked): the workstream page's **pause**
   button, `POST /v1/agents/<H>/pause` (**stop**: `/stop`), or straight to
   the engine:

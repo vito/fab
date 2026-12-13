@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS workstreams (
 	phase      TEXT NOT NULL,
 	state      TEXT NOT NULL,          -- the factory state JSON, as of the last step
 	error      TEXT NOT NULL DEFAULT '',
+	relay_hold INTEGER NOT NULL DEFAULT 0, -- only a later manual steer may resume
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL,
 	model      TEXT NOT NULL DEFAULT '', -- its agents' model ('': the engine's default)
@@ -115,6 +116,7 @@ var migrations = []string{
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
 	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,
 	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,
+	`ALTER TABLE workstreams ADD COLUMN relay_hold INTEGER NOT NULL DEFAULT 0`,
 	// Provenance: where an agent lives, and where a feed entry happened.
 	`ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
@@ -152,6 +154,8 @@ type Workstream struct {
 	// WaitingOn projects state.waitingOn: the builder has stopped for
 	// these notes, distinct from a TASK being blocked while work runs.
 	WaitingOn []string `json:"waitingOn,omitempty"`
+	// Last event queued when delivery became uncertain; zero normally.
+	relayHold int64
 }
 
 // Event is a step input, as recorded.
@@ -559,6 +563,13 @@ func (s *Store) StepStarted(ctx context.Context, seq int64) error {
 	return err
 }
 
+// StepNotRun keeps a rejected request pending, but no longer in flight.
+// Reattaching to this session is safe: the factory never executed.
+func (s *Store) StepNotRun(ctx context.Context, seq int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET step_started_at = NULL WHERE seq = ?`, seq)
+	return err
+}
+
 // InterruptedSteps lists workstreams with an event whose step began but
 // recorded nothing: fab went mid-step, and whatever the step did (a spawn,
 // say) went unrecorded.
@@ -584,14 +595,14 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider,
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider, relay_hold,
 	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END`
 
 func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error) {
 	var w Workstream
 	var c, u string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &waiting}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.relayHold, &waiting}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil && waiting.Valid {
 		// A legacy or alternate module may have used the name differently.
@@ -698,6 +709,14 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 		ev.WS, ev.Seq, string(raw), reason, now()); err != nil {
 		return err
 	}
+	if ev.blockingAnswer() {
+		// Do not trust the rejected result, or assume it had no effects.
+		// Even a steer already queued before this failure isn't recovery.
+		if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET relay_hold =
+			(SELECT MAX(seq) FROM events WHERE ws = ?) WHERE id = ?`, ev.WS, ev.WS); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET error = ?, updated_at = ? WHERE id = ?`, reason, now(), ev.WS); err != nil {
 		return err
 	}
@@ -756,7 +775,7 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', updated_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', relay_hold = 0, updated_at = ? WHERE id = ?`,
 		phase, string(res.State), t, ev.WS); err != nil {
 		return err
 	}
