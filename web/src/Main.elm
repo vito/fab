@@ -235,13 +235,7 @@ route shared url =
         Scopes.init shared (q "scope") |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
 
     else if path == "/memory" then
-        Memory.init shared
-            { scope = if q "scope" == "" then q "ws" else q "scope"
-            , label = q "label"
-            , kind = q "kind"
-            , status = q "status"
-            , note = q "note"
-            }
+        Memory.init shared (memoryFilters url)
             |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
     else if path == "/sessions" then
@@ -251,23 +245,50 @@ route shared url =
         ( NotFound, Cmd.none )
 
 
-{-| samePage: a URL change that is the page's own (a selection, a filter)
-keeps the page.
--}
-samePage : Page -> Url -> Bool
-samePage page url =
-    case page of
-        Scopes _ ->
-            url.path == "/scopes"
+memoryFilters : Url -> Memory.Filters
+memoryFilters url =
+    let
+        q =
+            query url
+    in
+    { scope = if q "scope" == "" then q "ws" else q "scope"
+    , label = q "label"
+    , kind = q "kind"
+    , status = q "status"
+    , note = q "note"
+    }
 
-        Memory _ ->
-            url.path == "/memory"
+
+{-| within keeps the page across a URL change of its own (a selection, a
+filter, a link to another scope in Scopes), and has it follow the URL;
+Nothing for a change that is another page.
+-}
+within : Page -> Url -> Maybe ( Page, Cmd Msg )
+within page url =
+    case page of
+        Scopes m ->
+            if url.path == "/scopes" then
+                Just (Scopes.follow (query url "scope") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
+
+            else
+                Nothing
+
+        Memory m ->
+            if url.path == "/memory" then
+                Just (Memory.follow (memoryFilters url) m |> Tuple.mapBoth Memory (Cmd.map MemoryMsg))
+
+            else
+                Nothing
 
         Home _ ->
-            url.path == "/" && url.query == Nothing
+            if url.path == "/" && url.query == Nothing then
+                Just ( page, Cmd.none )
+
+            else
+                Nothing
 
         _ ->
-            False
+            Nothing
 
 
 {-| follow keeps the feed on what the page shows: a workstream's own
@@ -338,15 +359,16 @@ update msg model =
             ( model, Nav.load href )
 
         UrlChanged url ->
-            if samePage model.page url then
-                ( model, Cmd.none )
+            case within model.page url of
+                Just ( page, cmd ) ->
+                    ( { model | page = page }, cmd )
 
-            else
-                let
-                    ( page, cmd ) =
-                        route shared url
-                in
-                follow ( { model | page = page, picker = False }, cmd )
+                Nothing ->
+                    let
+                        ( page, cmd ) =
+                            route shared url
+                    in
+                    follow ( { model | page = page, picker = False }, cmd )
 
         GotZone z ->
             ( { model | shared = { shared | clock = { clock | zone = z } } }, Cmd.none )

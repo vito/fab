@@ -1,4 +1,4 @@
-module Page.Memory exposing (Filters, Model, Msg, init, reload, update, view)
+module Page.Memory exposing (Filters, Model, Msg, follow, init, reload, update, view)
 
 {-| Memory: the notes, as brief() orders them (what needs your answer,
 what's decided, confirmed, and agents' readings), filtered by scope or
@@ -106,6 +106,22 @@ reload model =
           else
             Api.getNote f.note GotHistory
         ]
+
+
+{-| follow shows the view the URL names: a link to another Memory view
+from within the page changes only the URL.
+-}
+follow : Filters -> Model -> ( Model, Cmd Msg )
+follow f model =
+    if f == model.filters then
+        ( model, Cmd.none )
+
+    else
+        let
+            m =
+                { model | filters = f, history = if f.note == model.filters.note then model.history else Nothing }
+        in
+        ( m, reload m )
 
 
 href_ : Filters -> String

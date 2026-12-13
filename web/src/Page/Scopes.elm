@@ -1,4 +1,4 @@
-module Page.Scopes exposing (Model, Msg, init, reload, update, view)
+module Page.Scopes exposing (Model, Msg, follow, init, reload, update, view)
 
 {-| Scopes: the tree of paths (workstreams, notes, namespaces) with what
 waits in each subtree, and the selected scope's needs, ready work and
@@ -52,6 +52,22 @@ init _ sel =
             { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing }
     in
     ( model, reload model )
+
+
+{-| follow selects the scope the URL names: a link to another scope within
+the page (a breadcrumb, a card's scope) changes only the URL.
+-}
+follow : String -> Model -> ( Model, Cmd Msg )
+follow sel model =
+    if sel == model.selected then
+        ( model, Cmd.none )
+
+    else
+        let
+            m =
+                { model | selected = sel }
+        in
+        ( m, reload m )
 
 
 reload : Model -> Cmd Msg
