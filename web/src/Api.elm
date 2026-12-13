@@ -1,0 +1,1502 @@
+module Api exposing
+    ( Agent
+    , AgentDetail
+    , AlwaysAllowed
+    , Block
+    , Choice
+    , ChoiceOption
+    , Cloud
+    , DeleteAgent
+    , DeleteBranch
+    , DeleteCounts
+    , DeleteNote
+    , DeletePreview
+    , DeletePull
+    , DeleteResult
+    , DeleteWorkstream
+    , EngineSession
+    , Error
+    , FeedEntry
+    , Grant
+    , Need
+    , NeedItem(..)
+    , Note
+    , NoteAnswered
+    , NoteHistory
+    , Prompt
+    , PromptAnswer(..)
+    , Pull
+    , Question
+    , Queue
+    , Ready
+    , Report
+    , Requester
+    , Rounds
+    , Rule
+    , Rules
+    , Scope
+    , Sessions
+    , Summary
+    , TokenUsage
+    , Transcript
+    , Workstream
+    , WorkstreamDetail
+    , WsSession
+    , agentVerb
+    , alwaysAllow
+    , answerNote
+    , answerPrompt
+    , answerQuestion
+    , changedPreview
+    , cloudUrl
+    , createWorkstream
+    , deleteFor
+    , deletePreview
+    , escape
+    , forgetGrant
+    , getAgent
+    , getBrief
+    , getNeeds
+    , getNote
+    , getNotes
+    , getPromptQueues
+    , getReady
+    , getResolvedPrompts
+    , getRules
+    , getGrants
+    , getScopes
+    , getSessions
+    , getWorkstream
+    , getWorkstreams
+    , sendToAgent
+    , steer
+    , tick
+    , wsHref
+    , scopeHref
+    , memoryHref
+    , noteHref
+    , short
+    , role
+    )
+
+{-| fab's /v1 API: what the UI reads and writes, nothing a TUI couldn't.
+Ids that are paths ("fab/notes/dogfood") are one escaped segment in API
+URLs; pages take the real path.
+-}
+
+import Dict exposing (Dict)
+import Http
+import Json.Decode as D exposing (Decoder)
+import Json.Encode as E
+import Url
+import Url.Builder as B
+import When
+
+
+
+-- ERRORS
+
+
+{-| What a failed call says: its status, fab's "error", and the raw body
+(a 409 from a deletion carries the new preview).
+-}
+type alias Error =
+    { status : Int
+    , message : String
+    , body : String
+    }
+
+
+expect : (Result Error a -> msg) -> Decoder a -> Http.Expect msg
+expect toMsg decoder =
+    Http.expectStringResponse toMsg <|
+        \resp ->
+            case resp of
+                Http.GoodStatus_ meta body ->
+                    D.decodeString decoder body
+                        |> Result.mapError (\e -> { status = meta.statusCode, message = D.errorToString e, body = body })
+
+                Http.BadStatus_ meta body ->
+                    Err
+                        { status = meta.statusCode
+                        , message =
+                            D.decodeString (D.field "error" D.string) body
+                                |> Result.withDefault (String.fromInt meta.statusCode ++ " " ++ meta.statusText)
+                        , body = body
+                        }
+
+                Http.BadUrl_ u ->
+                    Err { status = 0, message = "bad URL: " ++ u, body = "" }
+
+                Http.Timeout_ ->
+                    Err { status = 0, message = "timed out", body = "" }
+
+                Http.NetworkError_ ->
+                    Err { status = 0, message = "fab is unreachable", body = "" }
+
+
+get : String -> Decoder a -> (Result Error a -> msg) -> Cmd msg
+get url decoder toMsg =
+    Http.get { url = url, expect = expect toMsg decoder }
+
+
+post : String -> E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
+post url body decoder toMsg =
+    Http.post { url = url, body = Http.jsonBody body, expect = expect toMsg decoder }
+
+
+getText : String -> (Result Error String -> msg) -> Cmd msg
+getText url toMsg =
+    Http.get
+        { url = url
+        , expect =
+            Http.expectStringResponse toMsg <|
+                \resp ->
+                    case resp of
+                        Http.GoodStatus_ _ body ->
+                            Ok body
+
+                        Http.BadStatus_ meta body ->
+                            Err { status = meta.statusCode, message = body, body = body }
+
+                        _ ->
+                            Err { status = 0, message = "fab is unreachable", body = "" }
+        }
+
+
+{-| escape makes an id one URL segment: its slashes escaped.
+-}
+escape : String -> String
+escape =
+    Url.percentEncode
+
+
+query : List ( String, String ) -> String
+query params =
+    B.toQuery (List.filterMap (\( k, v ) -> if v == "" then Nothing else Just (B.string k v)) params)
+
+
+
+-- LINKS
+
+
+{-| wsHref is a workstream's page, at its path: /ws/fab/notes/dogfood.
+-}
+wsHref : String -> String
+wsHref id =
+    "/ws/" ++ (String.split "/" id |> List.map Url.percentEncode |> String.join "/")
+
+
+{-| scopeHref is a scope's place in the scopes view.
+-}
+scopeHref : String -> String
+scopeHref path =
+    if path == "" then
+        "/scopes"
+
+    else
+        "/scopes" ++ query [ ( "scope", path ) ]
+
+
+memoryHref : List ( String, String ) -> String
+memoryHref params =
+    "/memory" ++ query params
+
+
+{-| noteHref is where a note leads: its workstream's page, or the scopes
+view at it.
+-}
+noteHref : String -> Bool -> String
+noteHref id isWorkstream =
+    if isWorkstream then
+        wsHref id
+
+    else
+        scopeHref id
+
+
+{-| cloudUrl is the Dagger Cloud link to a trace (and a span in it), as
+the dagger CLI builds it; Nothing without a Cloud org or a trace.
+-}
+cloudUrl : Maybe Cloud -> String -> String -> Maybe String
+cloudUrl links traceId spanId =
+    case links of
+        Just c ->
+            if c.org == "" || traceId == "" then
+                Nothing
+
+            else
+                Just
+                    ((if c.url == "" then
+                        "https://dagger.cloud"
+
+                      else
+                        stripSlashes c.url
+                     )
+                        ++ "/"
+                        ++ Url.percentEncode c.org
+                        ++ "/traces/"
+                        ++ Url.percentEncode traceId
+                        ++ (if spanId == "" then
+                                ""
+
+                            else
+                                "?span=" ++ Url.percentEncode spanId
+                           )
+                    )
+
+        Nothing ->
+            Nothing
+
+
+stripSlashes : String -> String
+stripSlashes s =
+    if String.endsWith "/" s then
+        stripSlashes (String.dropRight 1 s)
+
+    else
+        s
+
+
+short : String -> String
+short handle =
+    if String.length handle > 14 then
+        String.left 12 handle ++ "…"
+
+    else
+        handle
+
+
+role : { a | role : String, unit : String } -> String
+role a =
+    String.join " " (List.filter ((/=) "") [ withDefault "agent" a.role, a.unit ])
+
+
+withDefault : String -> String -> String
+withDefault d s =
+    if s == "" then
+        d
+
+    else
+        s
+
+
+
+-- DECODING HELPERS
+
+
+opt : String -> Decoder a -> a -> Decoder a
+opt name decoder default =
+    D.oneOf [ D.field name (D.nullable decoder) |> D.map (Maybe.withDefault default), D.succeed default ]
+
+
+str : String -> Decoder String
+str name =
+    opt name D.string ""
+
+
+int : String -> Decoder Int
+int name =
+    opt name D.int 0
+
+
+bool : String -> Decoder Bool
+bool name =
+    opt name D.bool False
+
+
+strs : String -> Decoder (List String)
+strs name =
+    opt name (D.list D.string) []
+
+
+time : String -> Decoder Int
+time name =
+    opt name (D.map When.parse D.string) 0
+
+
+maybeTime : String -> Decoder (Maybe Int)
+maybeTime name =
+    opt name (D.map (When.parse >> Just) D.string) Nothing
+
+
+{-| andMap applies a decoder to a decoder of a function: records of any
+size.
+-}
+andMap : Decoder a -> Decoder (a -> b) -> Decoder b
+andMap =
+    D.map2 (|>)
+
+
+
+-- WORKSTREAMS
+
+
+type alias Workstream =
+    { id : String
+    , title : String
+    , brief : String
+    , repo : String
+    , base : String
+    , phase : String
+    , error : String
+    , createdAt : Int
+    , updatedAt : Int
+    }
+
+
+workstream : Decoder Workstream
+workstream =
+    D.succeed Workstream
+        |> andMap (str "id")
+        |> andMap (str "title")
+        |> andMap (str "brief")
+        |> andMap (str "repo")
+        |> andMap (str "base")
+        |> andMap (str "phase")
+        |> andMap (str "error")
+        |> andMap (time "createdAt")
+        |> andMap (time "updatedAt")
+
+
+type alias Agent =
+    { handle : String
+    , ws : String
+    , role : String
+    , unit : String
+    , state : String
+    , error : String
+    , waiting : Bool
+    , name : String
+    , traceId : String
+    , spanId : String
+    , createdAt : Int
+    , updatedAt : Int
+    }
+
+
+agent : Decoder Agent
+agent =
+    D.succeed Agent
+        |> andMap (str "handle")
+        |> andMap (str "ws")
+        |> andMap (str "role")
+        |> andMap (str "unit")
+        |> andMap (str "state")
+        |> andMap (str "error")
+        |> andMap (bool "waiting")
+        |> andMap (str "name")
+        |> andMap (str "traceId")
+        |> andMap (str "spanId")
+        |> andMap (time "createdAt")
+        |> andMap (time "updatedAt")
+
+
+{-| Pull is a pull request (or the branch for one) from the factory's
+state.
+-}
+type alias Pull =
+    { repo : String
+    , branch : String
+    , base : String
+    , layer : Int
+    , title : String
+    , number : Int
+    , url : String
+    , state : String
+    , draft : Bool
+    }
+
+
+pull : Decoder Pull
+pull =
+    D.succeed Pull
+        |> andMap (str "repo")
+        |> andMap (str "branch")
+        |> andMap (str "base")
+        |> andMap (int "layer")
+        |> andMap (str "title")
+        |> andMap (int "number")
+        |> andMap (str "url")
+        |> andMap (str "state")
+        |> andMap (bool "draft")
+
+
+type alias Rounds =
+    { build : Int
+    , gate : Int
+    }
+
+
+rounds : Decoder Rounds
+rounds =
+    D.map2 Rounds (int "build") (int "gate")
+
+
+{-| Summary is a workstream as the board lists it.
+-}
+type alias Summary =
+    { ws : Workstream
+    , openQuestions : Int
+    , prompts : Int
+    , agents : List Agent
+    , prs : List Pull
+    , round : Rounds
+    , blocked : Bool
+    , blockedOn : List String
+    }
+
+
+summary : Decoder Summary
+summary =
+    D.succeed Summary
+        |> andMap workstream
+        |> andMap (int "openQuestions")
+        |> andMap (int "prompts")
+        |> andMap (opt "agents" (D.list agent) [])
+        |> andMap (opt "prs" (D.list pull) [])
+        |> andMap (opt "round" rounds { build = 0, gate = 0 })
+        |> andMap (bool "blocked")
+        |> andMap (strs "blockedOn")
+
+
+getWorkstreams : (Result Error (List Summary) -> msg) -> Cmd msg
+getWorkstreams =
+    get "/v1/workstreams" (D.field "workstreams" (D.list summary))
+
+
+createWorkstream :
+    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool }
+    -> (Result Error Workstream -> msg)
+    -> Cmd msg
+createWorkstream w =
+    post "/v1/workstreams"
+        (E.object
+            [ ( "title", E.string w.title )
+            , ( "repo", E.string w.repo )
+            , ( "base", E.string w.base )
+            , ( "path", E.string w.path )
+            , ( "brief", E.string w.brief )
+            , ( "unique", E.bool w.unique )
+            ]
+        )
+        (D.field "workstream" workstream)
+
+
+type alias Cloud =
+    { org : String
+    , url : String
+    }
+
+
+cloud : Decoder (Maybe Cloud)
+cloud =
+    D.nullable (D.map2 Cloud (str "org") (str "url"))
+
+
+type alias WsSession =
+    { ws : String
+    , traceId : String
+    , housekeeping : Bool
+    , startedAt : Int
+    , endedAt : Maybe Int
+    }
+
+
+wsSession : Decoder WsSession
+wsSession =
+    D.map5 WsSession (str "ws") (str "traceId") (bool "housekeeping") (time "startedAt") (maybeTime "endedAt")
+
+
+type alias Question =
+    { id : String
+    , ws : String
+    , key : String
+    , kind : String
+    , text : String
+    , options : List String
+    , recommended : String
+    , design : Bool
+    , answer : Maybe String
+    , askedAt : Int
+    , closedAt : Maybe Int
+    }
+
+
+question : Decoder Question
+question =
+    D.succeed Question
+        |> andMap (str "id")
+        |> andMap (str "ws")
+        |> andMap (str "key")
+        |> andMap (str "kind")
+        |> andMap (str "text")
+        |> andMap (strs "options")
+        |> andMap (str "recommended")
+        |> andMap (bool "design")
+        |> andMap (opt "answer" (D.map Just D.string) Nothing)
+        |> andMap (time "askedAt")
+        |> andMap (maybeTime "closedAt")
+
+
+type alias Report =
+    { name : String
+    , url : String
+    , at : Int
+    }
+
+
+report : Decoder Report
+report =
+    D.map3 Report (str "name") (str "url") (time "at")
+
+
+{-| FeedEntry is one change, as /v1/events streams it; data is kept as
+JSON, read by what renders it.
+-}
+type alias FeedEntry =
+    { seq : Int
+    , ws : String
+    , type_ : String
+    , data : D.Value
+    , at : Int
+    , traceId : String
+    , spanId : String
+    }
+
+
+feedEntry : Decoder FeedEntry
+feedEntry =
+    D.succeed FeedEntry
+        |> andMap (int "seq")
+        |> andMap (str "ws")
+        |> andMap (str "type")
+        |> andMap (opt "data" D.value E.null)
+        |> andMap (time "at")
+        |> andMap (str "traceId")
+        |> andMap (str "spanId")
+
+
+type alias WorkstreamDetail =
+    { ws : Workstream
+    , task : Maybe Note
+    , parents : List String
+    , session : String
+    , state : D.Value
+    , agents : List Agent
+    , questions : List Question
+    , reports : List Report
+    , log : List FeedEntry
+    , cloud : Maybe Cloud
+    , sessions : List WsSession
+    , fabTrace : String
+    }
+
+
+workstreamDetail : Decoder WorkstreamDetail
+workstreamDetail =
+    D.succeed WorkstreamDetail
+        |> andMap (D.field "workstream" workstream)
+        |> andMap (opt "task" (D.map Just note) Nothing)
+        |> andMap (strs "parents")
+        |> andMap (str "session")
+        |> andMap (opt "state" D.value E.null)
+        |> andMap (opt "agents" (D.list agent) [])
+        |> andMap (opt "questions" (D.list question) [])
+        |> andMap (opt "reports" (D.list report) [])
+        |> andMap (opt "log" (D.list feedEntry) [])
+        |> andMap (opt "cloud" cloud Nothing)
+        |> andMap (opt "sessions" (D.list wsSession) [])
+        |> andMap (str "fabTrace")
+
+
+getWorkstream : String -> (Result Error WorkstreamDetail -> msg) -> Cmd msg
+getWorkstream id =
+    get ("/v1/workstreams/" ++ escape id) workstreamDetail
+
+
+steer : String -> String -> (Result Error () -> msg) -> Cmd msg
+steer id text =
+    post ("/v1/workstreams/" ++ escape id ++ "/steer") (E.object [ ( "text", E.string text ) ]) (D.succeed ())
+
+
+tick : String -> (Result Error () -> msg) -> Cmd msg
+tick id =
+    post ("/v1/workstreams/" ++ escape id ++ "/tick") (E.object []) (D.succeed ())
+
+
+
+-- AGENTS
+
+
+type alias TokenUsage =
+    { input : Int
+    , output : Int
+    , cached : Int
+    , total : Int
+    }
+
+
+tokenUsage : Decoder TokenUsage
+tokenUsage =
+    D.map4 TokenUsage (int "inputTokens") (int "outputTokens") (int "cachedTokenReads") (int "totalTokens")
+
+
+type alias Block =
+    { kind : String
+    , text : String
+    , toolName : String
+    , arguments : String
+    , errored : Bool
+    }
+
+
+block : Decoder Block
+block =
+    D.map5 Block
+        (str "kind")
+        (str "text")
+        (str "toolName")
+        (opt "arguments"
+            (D.oneOf [ D.string, D.map (E.encode 0) D.value ])
+            ""
+        )
+        (bool "errored")
+
+
+type alias Transcript =
+    { role : String
+    , text : String
+    , blocks : List Block
+    , usage : Maybe TokenUsage
+    }
+
+
+transcript : Decoder Transcript
+transcript =
+    D.map4 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+
+
+type alias AgentDetail =
+    { agent : Agent
+    , liveState : String
+    , liveError : String
+    , messages : Maybe (List Transcript)
+    , messagesError : String
+    , lastReply : String
+    , usage : Maybe TokenUsage
+    , storedAt : Int
+    }
+
+
+agentDetail : Decoder AgentDetail
+agentDetail =
+    D.succeed AgentDetail
+        |> andMap (D.field "agent" agent)
+        |> andMap (opt "live" (str "state") "")
+        |> andMap (opt "live" (str "error") "")
+        |> andMap (opt "messages" (D.map Just (D.list transcript)) Nothing)
+        |> andMap (str "messagesError")
+        |> andMap (str "lastReply")
+        |> andMap (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+        |> andMap (time "storedAt")
+
+
+getAgent : String -> (Result Error AgentDetail -> msg) -> Cmd msg
+getAgent handle =
+    get ("/v1/agents/" ++ escape handle) agentDetail
+
+
+sendToAgent : String -> String -> (Result Error String -> msg) -> Cmd msg
+sendToAgent handle text =
+    post ("/v1/agents/" ++ escape handle ++ "/send") (E.object [ ( "text", E.string text ) ]) (str "ref")
+
+
+{-| agentVerb is "pause" or "stop"; it answers the agent's state.
+-}
+agentVerb : String -> String -> (Result Error String -> msg) -> Cmd msg
+agentVerb verb handle =
+    post ("/v1/agents/" ++ escape handle ++ "/" ++ verb) (E.object []) (str "state")
+
+
+
+-- QUESTIONS AND PROMPTS
+
+
+answerQuestion : String -> String -> (Result Error () -> msg) -> Cmd msg
+answerQuestion id answer =
+    post ("/v1/questions/" ++ escape id ++ "/answer") (E.object [ ( "answer", E.string answer ) ]) (D.succeed ())
+
+
+type alias Requester =
+    { agentName : String
+    , agentHandle : String
+    , module_ : String
+    , moduleRef : String
+    , function : String
+    }
+
+
+requester : Decoder Requester
+requester =
+    D.map5 Requester (str "agentName") (str "agentHandle") (str "module") (str "moduleRef") (str "function")
+
+
+type alias ChoiceOption =
+    { id : String
+    , label : String
+    , description : String
+    }
+
+
+type alias Choice =
+    { choices : List ChoiceOption
+    , default : String
+    , recommended : String
+    , allowOther : Bool
+    , allowNotes : Bool
+    }
+
+
+choice : Decoder Choice
+choice =
+    D.map5 Choice
+        (opt "choices" (D.list (D.map3 ChoiceOption (str "id") (str "label") (str "description"))) [])
+        (str "default")
+        (str "recommended")
+        (bool "allowOther")
+        (bool "allowNotes")
+
+
+{-| Prompt is a prompt queued in a workstream's session, pending or (with
+its resolution) resolved. Only its type's fields mean anything.
+-}
+type alias Prompt =
+    { id : String
+    , ws : String
+    , type_ : String
+    , kind : String
+    , title : String
+    , message : String
+    , requester : Requester
+    , createdAt : Int
+    , boolDefault : Maybe Bool
+    , stringDefault : String
+    , multiline : Bool
+    , choice : Choice
+    , question : String
+    , subject : String
+    , danger : Bool
+    , decisions : List String
+    , resolution : String
+    , answeredBy : String
+    , answer : String
+    , why : String
+    }
+
+
+prompt : Decoder Prompt
+prompt =
+    D.succeed Prompt
+        |> andMap (str "id")
+        |> andMap (str "ws")
+        |> andMap (str "type")
+        |> andMap (str "kind")
+        |> andMap (str "title")
+        |> andMap (str "message")
+        |> andMap (opt "requester" requester (Requester "" "" "" "" ""))
+        |> andMap (time "createdAt")
+        |> andMap (opt "boolean" (D.map Just (D.field "default" D.bool)) Nothing)
+        |> andMap (opt "string" (str "default") "")
+        |> andMap
+            (D.oneOf
+                [ D.field "string" (bool "multiline")
+                , D.field "secret" (bool "multiline")
+                , D.succeed False
+                ]
+            )
+        |> andMap (opt "choice" choice (Choice [] "" "" False False))
+        |> andMap (opt "approval" (str "question") "")
+        |> andMap (opt "approval" (str "subject") "")
+        |> andMap (opt "approval" (bool "danger") False)
+        |> andMap (opt "approval" (strs "decisions") [])
+        |> andMap (str "resolution")
+        |> andMap (str "answeredBy")
+        |> andMap (str "answer")
+        |> andMap (str "why")
+
+
+type PromptAnswer
+    = AnswerBool Bool
+    | AnswerString String
+    | AnswerSecret String
+    | AnswerChoice { id : String, other : String, notes : String }
+    | AnswerApproval String
+
+
+answerPrompt : Prompt -> PromptAnswer -> (Result Error () -> msg) -> Cmd msg
+answerPrompt p answer =
+    let
+        body =
+            case answer of
+                AnswerBool b ->
+                    [ ( "boolean", E.bool b ) ]
+
+                AnswerString s ->
+                    [ ( "string", E.string s ) ]
+
+                AnswerSecret s ->
+                    [ ( "secret", E.string s ) ]
+
+                AnswerChoice c ->
+                    [ ( "choice"
+                      , E.object
+                            (List.filter (\( _, v ) -> v /= E.string "")
+                                [ ( "id", E.string c.id ), ( "other", E.string c.other ), ( "notes", E.string c.notes ) ]
+                            )
+                      )
+                    ]
+
+                AnswerApproval d ->
+                    [ ( "approval", E.string d ) ]
+    in
+    post ("/v1/prompts/" ++ escape p.ws ++ "/" ++ escape p.id) (E.object body) (D.succeed ())
+
+
+getResolvedPrompts : String -> (Result Error (List Prompt) -> msg) -> Cmd msg
+getResolvedPrompts ws =
+    get ("/v1/prompts" ++ query [ ( "resolved", "1" ), ( "limit", "20" ), ( "ws", ws ) ]) (D.field "prompts" (D.list prompt))
+
+
+type alias AlwaysAllowed =
+    { toml : String
+    , path : String
+    , scope : String
+    , ruleName : String
+    , error : String
+    }
+
+
+{-| alwaysAllow previews (or, with save, writes) the fab.toml rule that
+would answer prompts like p.
+-}
+alwaysAllow : Prompt -> String -> Bool -> (Result Error AlwaysAllowed -> msg) -> Cmd msg
+alwaysAllow p ruleScope save =
+    post ("/v1/prompts/" ++ escape p.ws ++ "/" ++ escape p.id ++ "/rule")
+        (E.object [ ( "scope", E.string ruleScope ), ( "save", E.bool save ) ])
+        (D.map5 AlwaysAllowed (str "toml") (str "path") (str "scope") (opt "rule" (str "name") "") (str "error"))
+
+
+
+-- NOTES
+
+
+type alias Note =
+    { id : String
+    , rev : Int
+    , kind : String
+    , text : String
+    , by : String
+    , status : String
+    , evidence : List String
+    , options : List String
+    , recommended : String
+    , design : Bool
+    , labels : List String
+    , agent : String
+    , blocking : Bool
+    , createdAt : Int
+    , updatedAt : Int
+    , scope : String
+    , workstream : Bool
+    , blocked : Bool
+    , blockedOn : List String
+    , blocks : List String
+    , leverage : Int
+    }
+
+
+note : Decoder Note
+note =
+    D.succeed Note
+        |> andMap (str "id")
+        |> andMap (int "rev")
+        |> andMap (str "kind")
+        |> andMap (str "text")
+        |> andMap (str "by")
+        |> andMap (str "status")
+        |> andMap (strs "evidence")
+        |> andMap (strs "options")
+        |> andMap (str "recommended")
+        |> andMap (bool "design")
+        |> andMap (strs "labels")
+        |> andMap (str "agent")
+        |> andMap (bool "blocking")
+        |> andMap (time "createdAt")
+        |> andMap (time "updatedAt")
+        |> andMap (str "scope")
+        |> andMap (bool "workstream")
+        |> andMap (bool "blocked")
+        |> andMap (strs "blockedOn")
+        |> andMap (strs "blocks")
+        |> andMap (int "leverage")
+
+
+getNotes : List ( String, String ) -> (Result Error (List Note) -> msg) -> Cmd msg
+getNotes params =
+    get ("/v1/notes" ++ query params) (D.field "notes" (D.list note))
+
+
+type alias NoteHistory =
+    { note : Note
+    , history : List Note
+    }
+
+
+getNote : String -> (Result Error NoteHistory -> msg) -> Cmd msg
+getNote id =
+    get ("/v1/notes/" ++ escape id) (D.map2 NoteHistory (D.field "note" note) (opt "history" (D.list note) []))
+
+
+{-| NoteAnswered is where an answer to a QUESTION note went.
+-}
+type alias NoteAnswered =
+    { steered : List String
+    , unblocked : List String
+    , ready : List String
+    , sentTo : List String
+    }
+
+
+answerNote : String -> String -> (Result Error NoteAnswered -> msg) -> Cmd msg
+answerNote id answer =
+    post ("/v1/notes/" ++ escape id ++ "/answer")
+        (E.object [ ( "answer", E.string answer ) ])
+        (D.map4 NoteAnswered (strs "steered") (strs "unblocked") (strs "ready") (strs "sentTo"))
+
+
+getBrief : List ( String, String ) -> (Result Error String -> msg) -> Cmd msg
+getBrief params =
+    getText ("/v1/brief" ++ B.toQuery (List.map (\( k, v ) -> B.string k v) params))
+
+
+
+-- NEEDS, READY, SCOPES
+
+
+type NeedItem
+    = NeedQuestion Question
+    | NeedNote Note
+    | NeedPrompt Prompt
+
+
+type alias Need =
+    { id : String
+    , ws : String
+    , at : Int
+    , leverage : Int
+    , blocks : List String
+    , waiting : Int
+    , idle : List String
+    , item : NeedItem
+    }
+
+
+need : Decoder Need
+need =
+    D.succeed Need
+        |> andMap (str "id")
+        |> andMap (str "ws")
+        |> andMap (time "at")
+        |> andMap (int "leverage")
+        |> andMap (strs "blocks")
+        |> andMap (int "waiting")
+        |> andMap (strs "idle")
+        |> andMap
+            (D.field "kind" D.string
+                |> D.andThen
+                    (\k ->
+                        case k of
+                            "question" ->
+                                D.map NeedQuestion (D.field "question" question)
+
+                            "note" ->
+                                D.map NeedNote (D.field "note" note)
+
+                            "prompt" ->
+                                D.map NeedPrompt (D.field "prompt" prompt)
+
+                            _ ->
+                                D.fail ("unknown need " ++ k)
+                    )
+            )
+
+
+getNeeds : String -> (Result Error (List Need) -> msg) -> Cmd msg
+getNeeds inScope =
+    get ("/v1/needs" ++ query [ ( "scope", inScope ) ]) (D.field "needs" (D.list need))
+
+
+type alias Ready =
+    { id : String
+    , scope : String
+    , title : String
+    , brief : String
+    , repos : List String
+    , unblocks : List String
+    , waiting : Int
+    , leverage : Int
+    , at : Int
+    }
+
+
+ready : Decoder Ready
+ready =
+    D.succeed Ready
+        |> andMap (str "id")
+        |> andMap (str "scope")
+        |> andMap (str "title")
+        |> andMap (str "brief")
+        |> andMap (strs "repos")
+        |> andMap (strs "unblocks")
+        |> andMap (int "waiting")
+        |> andMap (int "leverage")
+        |> andMap (time "at")
+
+
+getReady : String -> (Result Error (List Ready) -> msg) -> Cmd msg
+getReady inScope =
+    get ("/v1/ready" ++ query [ ( "scope", inScope ) ]) (D.field "ready" (D.list ready))
+
+
+type alias Scope =
+    { path : String
+    , depth : Int
+    , kind : String
+    , status : String
+    , title : String
+    , phase : String
+    , ready : Bool
+    , blocked : Bool
+    , questions : Int
+    , blocking : Int
+    , tasks : Int
+    , blockedTasks : Int
+    , done : Int
+    , decisions : Int
+    , workstreams : Int
+    , leverage : Int
+    }
+
+
+scope : Decoder Scope
+scope =
+    D.succeed Scope
+        |> andMap (str "path")
+        |> andMap (int "depth")
+        |> andMap (str "kind")
+        |> andMap (str "status")
+        |> andMap (str "title")
+        |> andMap (str "phase")
+        |> andMap (bool "ready")
+        |> andMap (bool "blocked")
+        |> andMap (int "questions")
+        |> andMap (int "blocking")
+        |> andMap (int "tasks")
+        |> andMap (int "blockedTasks")
+        |> andMap (int "done")
+        |> andMap (int "decisions")
+        |> andMap (int "workstreams")
+        |> andMap (int "leverage")
+
+
+getScopes : (Result Error (List Scope) -> msg) -> Cmd msg
+getScopes =
+    get "/v1/scopes" (D.field "scopes" (D.list scope))
+
+
+
+-- SESSIONS, QUEUES, RULES, GRANTS
+
+
+type alias EngineSession =
+    { traceId : String
+    , title : String
+    , state : String
+    , startedAt : Int
+    , expiresAt : Int
+    , goneAt : Int
+    }
+
+
+type alias Sessions =
+    { sessions : List EngineSession
+    , cloud : Maybe Cloud
+    , wsSessions : List WsSession
+    , fabTrace : String
+    }
+
+
+getSessions : List ( String, String ) -> (Result Error Sessions -> msg) -> Cmd msg
+getSessions params =
+    get ("/v1/sessions" ++ query params)
+        (D.map4 Sessions
+            (opt "sessions"
+                (D.list
+                    (D.map6 EngineSession (str "traceID") (str "title") (str "state") (time "startedAt") (time "expiresAt") (time "goneAt"))
+                )
+                []
+            )
+            (opt "cloud" cloud Nothing)
+            (opt "wsSessions" (D.list wsSession) [])
+            (str "fabTrace")
+        )
+
+
+type alias Queue =
+    { ws : String
+    , state : String
+    , detail : String
+    , since : Int
+    }
+
+
+getPromptQueues : (Result Error (List Queue) -> msg) -> Cmd msg
+getPromptQueues =
+    get "/v1/prompt-queues" (D.field "queues" (D.list (D.map4 Queue (str "ws") (str "state") (str "detail") (time "since"))))
+
+
+type alias Rule =
+    { name : String
+    , type_ : String
+    , kind : String
+    , subject : List String
+    , module_ : String
+    , moduleRef : String
+    , function : String
+    , answer : String
+    }
+
+
+type alias Rules =
+    { path : String
+    , rules : List Rule
+    , error : String
+    }
+
+
+getRules : (Result Error Rules -> msg) -> Cmd msg
+getRules =
+    get "/v1/prompt-rules"
+        (D.map3 Rules
+            (str "path")
+            (opt "rules"
+                (D.list
+                    (D.succeed Rule
+                        |> andMap (str "name")
+                        |> andMap (str "type")
+                        |> andMap (str "kind")
+                        |> andMap (opt "subject" (D.oneOf [ D.list D.string, D.map List.singleton D.string ]) [])
+                        |> andMap (str "module")
+                        |> andMap (str "moduleRef")
+                        |> andMap (str "function")
+                        |> andMap (opt "answer" (D.oneOf [ D.string, D.map (E.encode 0) D.value ]) "")
+                    )
+                )
+                []
+            )
+            (str "error")
+        )
+
+
+type alias Grant =
+    { key : String
+    , decision : String
+    , kind : String
+    , subject : String
+    , module_ : String
+    , ws : String
+    , grantedAt : Int
+    }
+
+
+getGrants : (Result Error (List Grant) -> msg) -> Cmd msg
+getGrants =
+    get "/v1/prompt-grants"
+        (D.field "grants"
+            (D.list
+                (D.succeed Grant
+                    |> andMap (str "persistentKey")
+                    |> andMap (str "decision")
+                    |> andMap (str "kind")
+                    |> andMap (str "subject")
+                    |> andMap (str "module")
+                    |> andMap (str "ws")
+                    |> andMap (time "grantedAt")
+                )
+            )
+        )
+
+
+forgetGrant : String -> (Result Error () -> msg) -> Cmd msg
+forgetGrant key =
+    post "/v1/prompt-grants/forget" (E.object [ ( "persistentKey", E.string key ) ]) (D.succeed ())
+
+
+
+-- DELETION
+
+
+type alias DeleteCounts =
+    Dict String Int
+
+
+type alias DeleteNote =
+    { id : String
+    , kind : String
+    , status : String
+    , revisions : Int
+    , title : String
+    , workstream : Bool
+    }
+
+
+type alias DeleteAgent =
+    { handle : String
+    , role : String
+    , state : String
+    , live : Bool
+    }
+
+
+type alias DeleteWorkstream =
+    { id : String
+    , title : String
+    , phase : String
+    , held : Bool
+    , stepping : Bool
+    , agents : List DeleteAgent
+    , sessions : Int
+    , prompts : Int
+    , pendingPrompts : List String
+    , questions : Int
+    , openQuestions : Int
+    , files : List String
+    }
+
+
+type alias DeletePull =
+    { repo : String
+    , number : Int
+    , url : String
+    , branch : String
+    , state : String
+    , draft : Bool
+    , closable : Bool
+    }
+
+
+type alias DeleteBranch =
+    { name : String
+    , deletable : Bool
+    , why : String
+    }
+
+
+type alias DeletePreview =
+    { kind : String
+    , root : String
+    , token : String
+    , notes : List DeleteNote
+    , workstreams : List DeleteWorkstream
+    , grants : List Grant
+    , rules : List { name : String, kind : String }
+    , references : List String
+    , githubChecked : Bool
+    , githubError : String
+    , pulls : List DeletePull
+    , branches : List DeleteBranch
+    , counts : DeleteCounts
+    }
+
+
+deletePreviewDecoder : Decoder DeletePreview
+deletePreviewDecoder =
+    let
+        refs =
+            D.map3 (\blockedBy labelled quotes -> blockedBy ++ labelled ++ quotes)
+                (opt "blockedBy"
+                    (D.list (D.map2 (\id drops -> id ++ " stops waiting on " ++ String.join ", " drops) (str "id") (strs "drops")))
+                    []
+                )
+                (opt "labelled" (D.list (D.map2 (\id l -> id ++ " loses its label " ++ l) (str "id") (str "label"))) [])
+                (opt "quotes"
+                    (D.list
+                        (D.map3
+                            (\ws n via ->
+                                (if via == "steer" then
+                                    "the steer into " ++ ws
+
+                                 else
+                                    "a message to an agent"
+                                )
+                                    ++ " loses the question and answer of "
+                                    ++ n
+                            )
+                            (str "ws")
+                            (str "note")
+                            (str "via")
+                        )
+                    )
+                    []
+                )
+
+        gh =
+            opt "github"
+                (D.map4 (\c e p b -> { checked = c, error = e, pulls = p, branches = b })
+                    (bool "checked")
+                    (str "error")
+                    (opt "pulls"
+                        (D.list
+                            (D.succeed DeletePull
+                                |> andMap (str "repo")
+                                |> andMap (int "number")
+                                |> andMap (str "url")
+                                |> andMap (str "branch")
+                                |> andMap (str "state")
+                                |> andMap (bool "draft")
+                                |> andMap (bool "closable")
+                            )
+                        )
+                        []
+                    )
+                    (opt "branches" (D.list (D.map3 DeleteBranch (str "name") (bool "deletable") (str "why"))) [])
+                )
+                { checked = False, error = "", pulls = [], branches = [] }
+    in
+    D.map2 (\f g -> f g.checked g.error g.pulls g.branches)
+        (D.succeed DeletePreview
+            |> andMap (str "kind")
+            |> andMap (str "root")
+            |> andMap (str "token")
+            |> andMap
+                (opt "notes"
+                    (D.list (D.map6 DeleteNote (str "id") (str "kind") (str "status") (int "revisions") (str "title") (bool "workstream")))
+                    []
+                )
+            |> andMap
+                (opt "workstreams"
+                    (D.list
+                        (D.succeed DeleteWorkstream
+                            |> andMap (str "id")
+                            |> andMap (str "title")
+                            |> andMap (str "phase")
+                            |> andMap (bool "held")
+                            |> andMap (bool "stepping")
+                            |> andMap (opt "agents" (D.list (D.map4 DeleteAgent (str "handle") (str "role") (str "state") (bool "live"))) [])
+                            |> andMap (int "sessions")
+                            |> andMap (int "prompts")
+                            |> andMap (strs "pendingPrompts")
+                            |> andMap (int "questions")
+                            |> andMap (int "openQuestions")
+                            |> andMap (strs "files")
+                        )
+                    )
+                    []
+                )
+            |> andMap
+                (opt "grants"
+                    (D.list
+                        (D.succeed Grant
+                            |> andMap (str "persistentKey")
+                            |> andMap (str "decision")
+                            |> andMap (str "kind")
+                            |> andMap (str "subject")
+                            |> andMap (str "module")
+                            |> andMap (str "ws")
+                            |> andMap (time "grantedAt")
+                        )
+                    )
+                    []
+                )
+            |> andMap (opt "rules" (D.list (D.map2 (\n k -> { name = n, kind = k }) (str "name") (str "kind"))) [])
+            |> andMap refs
+        )
+        gh
+        |> andMap (opt "counts" (D.dict D.int) Dict.empty)
+
+
+type alias DeleteResult =
+    { counts : DeleteCounts
+    , closed : List String
+    , deletedBranches : List String
+    , errors : List String
+    }
+
+
+deleteUrl : String -> String -> String
+deleteUrl kind root =
+    (case kind of
+        "workstream" ->
+            "/v1/workstreams/"
+
+        "scope" ->
+            "/v1/scopes/"
+
+        _ ->
+            "/v1/notes/"
+    )
+        ++ escape root
+
+
+{-| changedPreview is the preview a refused deletion (409, the set changed)
+carries: what would go now.
+-}
+changedPreview : Error -> Maybe DeletePreview
+changedPreview e =
+    D.decodeString (D.field "preview" deletePreviewDecoder) e.body |> Result.toMaybe
+
+
+deletePreview : String -> String -> (Result Error DeletePreview -> msg) -> Cmd msg
+deletePreview kind root toMsg =
+    Http.request
+        { method = "DELETE"
+        , headers = []
+        , url = deleteUrl kind root ++ "?preview=1"
+        , body = Http.jsonBody (E.object [])
+        , expect = expect toMsg (D.field "preview" deletePreviewDecoder)
+        , timeout = Nothing
+        , tracker = Nothing
+        }
+
+
+{-| deleteFor deletes what the preview named. A 409 carries the new
+preview in the error's body: decode it with `Api.changedPreview`.
+-}
+deleteFor : DeletePreview -> { closeDraftPRs : Bool, deleteBranches : Bool } -> (Result Error DeleteResult -> msg) -> Cmd msg
+deleteFor p o toMsg =
+    Http.request
+        { method = "DELETE"
+        , headers = []
+        , url = deleteUrl p.kind p.root
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "token", E.string p.token )
+                    , ( "closeDraftPRs", E.bool o.closeDraftPRs )
+                    , ( "deleteBranches", E.bool o.deleteBranches )
+                    ]
+                )
+        , expect =
+            expect toMsg
+                (D.field "result"
+                    (D.map4 DeleteResult
+                        (opt "deleted" (opt "counts" (D.dict D.int) Dict.empty) Dict.empty)
+                        (opt "closed" (D.list (D.map2 (\r n -> r ++ "#" ++ String.fromInt n) (str "repo") (int "number"))) [])
+                        (opt "deletedBranches" (D.list (str "name")) [])
+                        (strs "errors")
+                    )
+                )
+        , timeout = Nothing
+        , tracker = Nothing
+        }

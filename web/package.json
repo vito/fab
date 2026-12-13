@@ -1,0 +1,10 @@
+{
+  "name": "fab-web",
+  "private": true,
+  "description": "fab's web UI: built by `dagger call fab-dev web-assets`, never committed",
+  "devDependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "@fontsource-variable/jetbrains-mono": "5.2.8",
+    "esbuild": "0.28.2"
+  }
+}

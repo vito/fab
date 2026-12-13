@@ -1,0 +1,5 @@
+# The web UI's build (dagger call fab-dev web-assets export --path web/dist).
+/web/dist/*
+!/web/dist/.gitkeep
+/web/node_modules/
+/web/elm-stuff/

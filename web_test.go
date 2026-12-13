@@ -2,15 +2,53 @@ package fab
 
 import (
 	"io"
+	"io/fs"
 	"net/http"
-	"regexp"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
+// testWeb stands in for a built UI (web/dist is built by fab-dev's
+// webAssets, never committed): tests serve it unless the real one is
+// there.
+var testWeb = fstest.MapFS{
+	"index.html": {Data: []byte(`<!doctype html><html><head><link rel="stylesheet" href="/static/app.css"><script src="/static/boot.js"></script></head><body><script src="/static/app.js"></script></body></html>`)},
+	"app.js":     {Data: []byte("// app")},
+	"app.css":    {Data: []byte("/* app */")},
+	"boot.js":    {Data: []byte("// boot")},
+	"themes.js":  {Data: []byte("window.FAB_THEMES=[];")},
+}
+
+func init() {
+	if _, err := fs.Stat(webDist, "index.html"); err != nil {
+		webDist = testWeb
+	}
+}
+
+// Every page is the one Elm application, which routes in the browser.
 func TestUIPages(t *testing.T) {
 	srv, _ := apiServer(t)
-	for _, p := range []string{"/", "/ws/anything", "/ws/fab/notes/dogfood", "/scopes", "/sessions", "/memory", "/static/app.js", "/static/app.css", "/static/theme.js"} {
+	index, err := fs.ReadFile(webDist, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/", "/ws/anything", "/ws/fab/notes/dogfood", "/scopes", "/scopes?scope=fab", "/sessions", "/memory?label=repo:vito/fab"} {
+		resp, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(b) != string(index) {
+			t.Errorf("GET %s: %s, want index.html", p, resp.Status)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("GET %s: Content-Type %q", p, ct)
+		}
+	}
+	for _, p := range []string{"/static/app.js", "/static/app.css", "/static/boot.js", "/static/themes.js"} {
 		resp, err := http.Get(srv.URL + p)
 		if err != nil {
 			t.Fatal(err)
@@ -20,47 +58,37 @@ func TestUIPages(t *testing.T) {
 			t.Errorf("GET %s: %s", p, resp.Status)
 		}
 	}
-}
-
-// The logo and favicon are a 16×16 grid of pixels in theme.js, each a
-// colour theme.js knows (b body, d door, s smoke) or see-through.
-func TestLogoPixels(t *testing.T) {
-	src, err := webFS.ReadFile("web/theme.js")
+	resp, err := http.Get(srv.URL + "/static/nope.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, art, ok := strings.Cut(string(src), "const FACTORY = [")
-	art, _, ok2 := strings.Cut(art, "];")
-	if !ok || !ok2 {
-		t.Fatal("no FACTORY pixel grid in theme.js")
-	}
-	rows := regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(art, -1)
-	if len(rows) != 16 {
-		t.Fatalf("FACTORY has %d rows, want 16", len(rows))
-	}
-	for i, r := range rows {
-		if !regexp.MustCompile(`^[.bds]{16}$`).MatchString(r[1]) {
-			t.Errorf("FACTORY row %d %q: want 16 of . b d s", i, r[1])
-		}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("GET /static/nope.js: %s, want 404", resp.Status)
 	}
 }
 
-// Every page sets its theme (and favicon) in its <head>, after the
-// stylesheet whose variables theme.js reads, so it paints in it.
-func TestUIPagesLoadTheme(t *testing.T) {
-	srv, _ := apiServer(t)
-	for _, p := range []string{"/", "/ws/anything", "/scopes", "/sessions", "/memory"} {
-		resp, err := http.Get(srv.URL + p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		head, _, _ := strings.Cut(string(b), "</head>")
-		css := strings.Index(head, `<link rel="stylesheet" href="/static/app.css">`)
-		theme := strings.Index(head, `<script src="/static/theme.js"></script>`)
-		if css < 0 || theme < css {
-			t.Errorf("GET %s: <head> should load app.css, then theme.js", p)
-		}
+// A fab built without its web assets says how to build them, and still
+// serves its API.
+func TestUIUnbuilt(t *testing.T) {
+	mux := http.NewServeMux()
+	webHandlers(mux, fstest.MapFS{".gitkeep": {}})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/ws/fab/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(b), "fab-dev web-assets") {
+		t.Errorf("unbuilt UI: %s %q", resp.Status, b)
+	}
+}
+
+// The embedded UI is web/dist, kept in git only as its placeholder.
+func TestUIEmbedsDist(t *testing.T) {
+	if _, err := fs.Stat(webFS, "web/dist/.gitkeep"); err != nil {
+		t.Errorf("web/dist/.gitkeep: %v", err)
 	}
 }

@@ -19,8 +19,32 @@ import (
 	"time"
 )
 
-//go:embed web
+// The web UI is built into web/dist (`dagger call fab-dev web-assets
+// export --path web/dist`), never committed; without it, fab serves a page
+// saying how to build it.
+//
+//go:embed all:web/dist
 var webFS embed.FS
+
+// webDist is the built UI: index.html, the page every route serves, and
+// the assets under /static/.
+var webDist = func() fs.FS {
+	sub, err := fs.Sub(webFS, "web/dist")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}()
+
+// webUnbuilt is served for the UI's pages when web/dist has no index.html.
+const webUnbuilt = `<!doctype html>
+<meta charset="utf-8"><title>fab</title>
+<body style="font:15px/1.5 system-ui,sans-serif;max-width:40em;margin:4em auto;padding:0 1em">
+<h1>fab's web UI isn't built</h1>
+<p>This fab was built without its web assets. From a checkout of vito/fab:</p>
+<pre>dagger call fab-dev web-assets export --path web/dist
+go build -o ~/bin/fab ./cmd/fab</pre>
+<p>The API is up meanwhile, at <a href="/v1/workstreams">/v1</a>.</p>`
 
 // Handler serves fab's public /v1 API, its reports at /r/, and the web UI,
 // a static client of the same API. Without a runner, only the session index
@@ -79,26 +103,36 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("DELETE /v1/workstreams/{ws}", s.needRunner(s.deleter(deleteKindWorkstream, "ws")))
 	mux.HandleFunc("DELETE /v1/scopes/{path}", s.needRunner(s.deleter(deleteKindScope, "path")))
 
-	web, _ := fs.Sub(webFS, "web")
-	page := func(name string) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			b, err := fs.ReadFile(web, name)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write(b)
-		}
-	}
-	mux.HandleFunc("GET /{$}", page("home.html"))
-	// A workstream's page is at its path: /ws/fab/notes/dogfood.
-	mux.HandleFunc("GET /ws/{ws...}", page("ws.html"))
-	mux.HandleFunc("GET /scopes", page("scopes.html"))
-	mux.HandleFunc("GET /sessions", page("sessions.html"))
-	mux.HandleFunc("GET /memory", page("memory.html"))
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(web)))
+	webHandlers(mux, webDist)
 	return sameOrigin(mux)
+}
+
+// webHandlers serves the UI from web: one Elm application, so every page
+// is index.html, which routes in the browser; its assets are /static/.
+func webHandlers(mux *http.ServeMux, web fs.FS) {
+	page := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		b, err := fs.ReadFile(web, "index.html")
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			io.WriteString(w, webUnbuilt)
+			return
+		}
+		w.Write(b)
+	}
+	mux.HandleFunc("GET /{$}", page)
+	// A workstream's page is at its path: /ws/fab/notes/dogfood.
+	mux.HandleFunc("GET /ws/{ws...}", page)
+	mux.HandleFunc("GET /scopes", page)
+	mux.HandleFunc("GET /sessions", page)
+	mux.HandleFunc("GET /memory", page)
+	static := http.StripPrefix("/static/", http.FileServerFS(web))
+	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The assets keep their names across builds: revalidate them.
+		w.Header().Set("Cache-Control", "no-cache")
+		static.ServeHTTP(w, r)
+	}))
 }
 
 // AllowHosts refuses every request, reads included, whose Host is not one

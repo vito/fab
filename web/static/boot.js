@@ -1,0 +1,110 @@
+// boot.js: what fab's Elm app can't do itself. Loaded in <head>, after
+// themes.js, so the page paints in its colour scheme; fab.start() runs the
+// app once app.js is loaded and wires its ports:
+//
+//   setTheme   a scheme's slug ("" follows the system: Rosé Pine, or Rosé
+//              Pine Dawn in light mode), kept in localStorage
+//   listen     follow GET /v1/events (?ws= for one workstream's); each
+//              entry's type goes to `feed`, the stream's health to `live`
+//   systemDark the system's light or dark preference, as it changes
+//   themeChanged a scheme picked in another tab
+(function () {
+  "use strict";
+  var KEY = "fab-theme";
+  var themes = window.FAB_THEMES || [];
+  var bySlug = {};
+  themes.forEach(function (t) { bySlug[t.slug] = t; });
+  var dark = window.matchMedia("(prefers-color-scheme: dark)");
+  var root = document.documentElement;
+
+  function stored() {
+    try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; }
+  }
+  var choice = stored();
+
+  function resolve(c) {
+    return bySlug[c] || bySlug[dark.matches ? "rose-pine" : "rose-pine-dawn"] || themes[0];
+  }
+
+  // The favicon is Lucide's factory, in the scheme's accent on its
+  // background, so it reads on any tab strip.
+  function favicon(t) {
+    var c = t.colors;
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' +
+      '<rect width="24" height="24" rx="6" fill="' + c[13] + '"/>' +
+      '<g transform="translate(4 4) scale(.667)" fill="none" stroke="' + c[0] + '" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M12 16h.01"/><path d="M16 16h.01"/><path d="M8 16h.01"/>' +
+      '<path d="M3 19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a.5.5 0 0 0-.769-.422l-4.462 2.844A.5.5 0 0 1 15 10.5v-2a.5.5 0 0 0-.769-.422L9.77 10.922A.5.5 0 0 1 9 10.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z"/>' +
+      "</g></svg>";
+    var link = document.querySelector("link[rel=icon]");
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "icon";
+      link.type = "image/svg+xml";
+      document.head.appendChild(link);
+    }
+    link.href = "data:image/svg+xml," + encodeURIComponent(svg);
+  }
+
+  function apply() {
+    var t = resolve(choice);
+    if (!t) return;
+    t.colors.forEach(function (hex, i) {
+      root.style.setProperty("--base0" + i.toString(16).toUpperCase(), hex);
+    });
+    root.dataset.variant = t.variant;
+    root.style.colorScheme = t.variant;
+    var meta = document.querySelector("meta[name=theme-color]");
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = "theme-color";
+      document.head.appendChild(meta);
+    }
+    meta.content = t.colors[0];
+    favicon(t);
+  }
+  apply();
+  dark.addEventListener("change", apply);
+
+  // Every feed entry type the API streams (see Broker in the runner).
+  var FEED = ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
+    "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.stopped", "question.asked",
+    "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
+    "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted"];
+
+  window.fab = {
+    start: function () {
+      var app = window.Elm.Main.init({
+        node: document.getElementById("app"),
+        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now() },
+      });
+      dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
+
+      app.ports.setTheme.subscribe(function (slug) {
+        choice = slug || "";
+        try {
+          if (choice) localStorage.setItem(KEY, choice);
+          else localStorage.removeItem(KEY);
+        } catch (e) { /* kept for this page only */ }
+        apply();
+      });
+      window.addEventListener("storage", function (e) {
+        if (e.key !== KEY) return;
+        choice = e.newValue || "";
+        apply();
+        app.ports.themeChanged.send(choice);
+      });
+
+      var source = null;
+      app.ports.listen.subscribe(function (ws) {
+        if (source) source.close();
+        source = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
+        source.onopen = function () { app.ports.live.send(true); };
+        source.onerror = function () { app.ports.live.send(false); };
+        var kick = function (e) { app.ports.feed.send(e.type || "message"); };
+        source.onmessage = kick;
+        FEED.forEach(function (t) { source.addEventListener(t, kick); });
+      });
+    },
+  };
+})();

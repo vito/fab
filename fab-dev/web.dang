@@ -1,0 +1,42 @@
+# The web UI's build: web/ (Elm, CSS, a little JS) into the assets fab
+# serves from web/dist. The assets are built, never committed: `dagger call
+# fab-dev web-assets export --path web/dist` before `go build` on a host;
+# fabBinary builds them in.
+
+# The base16 schemes the UI offers (tinted-theming/schemes, pinned).
+let webSchemesRepo: String! = "https://github.com/tinted-theming/schemes"
+let webSchemesCommit: String! = "6f92e2d42f1ecff784a7a7b2e1dc9da00a97b8b6"
+
+# A container with web/ at /web, its npm dependencies installed and the
+# Elm compiler on PATH.
+let webBuilder(source: Workspace!): Container! {
+  container.from("node:22-alpine")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withExec(["sh", "-c", "curl -fsSL https://github.com/elm/compiler/releases/download/0.19.1/binary-for-linux-64-bit.gz | gunzip > /usr/local/bin/elm && chmod +x /usr/local/bin/elm"])
+    .withMountedCache("/root/.elm", cacheVolume("fab-dev-elm"))
+    .withMountedCache("/root/.npm", cacheVolume("fab-dev-npm"))
+    .withDirectory("/web", source.directory("web", exclude: ["dist/", "node_modules/", "elm-stuff/"]))
+    .withWorkdir("/web")
+    .withExec(["npm", "ci", "--no-audit", "--no-fund"])
+    .withDirectory("/schemes", git(webSchemesRepo).commit(webSchemesCommit).tree)
+}
+
+let webBuildScript: String! = """
+  set -eu
+  mkdir -p dist
+  elm make src/Main.elm --optimize --output=/tmp/elm.js
+  npx esbuild /tmp/elm.js --minify --log-level=warning --outfile=dist/app.js
+  npx esbuild static/style.css --bundle --minify --log-level=warning \
+    --loader:.woff2=file --loader:.woff=file \
+    --asset-names='fonts/[name]-[hash]' --public-path=/static --outfile=dist/app.css
+  npx esbuild static/boot.js --minify --log-level=warning --outfile=dist/boot.js
+  node build/themes.mjs /schemes dist/themes.js
+  cp static/index.html dist/index.html
+  ls -la dist
+"""
+
+let webAssetsOf(source: Workspace!): Directory! {
+  webBuilder(source)
+    .withExec(["sh", "-c", webBuildScript])
+    .directory("/web/dist")
+}

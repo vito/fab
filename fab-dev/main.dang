@@ -12,6 +12,25 @@ type FabDev {
   }
 
   """
+  The web UI's assets, built from web/ (Elm, CSS and a little JS; the
+  base16 schemes from tinted-theming/schemes): what fab embeds from
+  web/dist. They are built, never committed: before `go build` on a host,
+  `dagger call fab-dev web-assets export --path web/dist`.
+  """
+  webAssets(source: Workspace!): Directory! {
+    webAssetsOf(source)
+  }
+
+  """
+  The web UI builds: the Elm application compiles, its CSS bundles, and the
+  colour schemes generate.
+  """
+  web(source: Workspace!): Void @check {
+    print(webAssetsOf(source).entries.join("\n"))
+    null
+  }
+
+  """
   Build fab and run `fab index --once` against the engine this Dagger session
   runs on: withExec's session environment lists the archives it retains. The
   index lives in a cache volume, so repeated runs show what is new or gone
@@ -540,7 +559,7 @@ let goSource(source: Workspace!): Container! {
   container.from("golang:1.26-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/**", "notes/*.dang", "factory/*.dang", "delivery/*.dang"], exclude: ["mnt/", "tmp/"]))
+    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang"], exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/src")
 }
 
@@ -689,6 +708,7 @@ let provenanceProbeScript: String! = """
 
 let fabBinary(source: Workspace!): File! {
   goSource(source)
+    .withDirectory("/src/web/dist", webAssetsOf(source))
     .withEnvVariable("CGO_ENABLED", "0")
     .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"])
     .file("/out/fab")
