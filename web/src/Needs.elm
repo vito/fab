@@ -5,7 +5,6 @@ module Needs exposing
     , init
     , justReady
     , sync
-    , syncNotes
     , update
     , view
     , viewNoteCard
@@ -16,7 +15,7 @@ prompts waiting in workstream sessions, as GET /v1/needs ranks them.
 
 What you type lives in the model, so a live reload never loses it. A card
 you answered says so until the next reload drops it; an answered note card
-stays (with where the answer went) until dismissed or asked again.
+stays (with where the answer went) until you dismiss it.
 
 -}
 
@@ -40,6 +39,7 @@ type alias Model =
     , errors : Dict String String
     , answered : List AnsweredNote
     , rules : Dict String RuleBox
+    , ready : Dict String String
     }
 
 
@@ -67,6 +67,7 @@ init =
     , errors = Dict.empty
     , answered = []
     , rules = Dict.empty
+    , ready = Dict.empty
     }
 
 
@@ -74,11 +75,8 @@ init =
 question it answered.
 -}
 justReady : Model -> Dict String String
-justReady model =
-    List.foldr
-        (\x acc -> List.foldl (\id -> Dict.insert id x.note.id) acc x.outcome.ready)
-        Dict.empty
-        model.answered
+justReady =
+    .ready
 
 
 type Msg
@@ -134,43 +132,8 @@ sync needs model =
     let
         keys =
             Set.fromList (List.map cardKey needs)
-
-        question nd =
-            case nd.item of
-                NeedNote n ->
-                    Just n
-
-                _ ->
-                    Nothing
     in
-    syncNotes (List.filterMap question needs)
-        { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
-
-
-{-| A delayed reload can predate the revision we answered. A deleted and
-recreated note can also reuse the path and revision, but not createdAt.
--}
-coveredBy : AnsweredNote -> Note -> Bool
-coveredBy receipt n =
-    receipt.note.id == n.id && receipt.note.createdAt == n.createdAt && n.rev <= receipt.note.rev
-
-
-{-| A later question at the same path supersedes the previous receipt.
-Keep the receipt if a reload still contains the revision we just answered.
--}
-syncNotes : List Note -> Model -> Model
-syncNotes notes model =
-    let
-        open =
-            notes
-                |> List.filter (\n -> n.kind == "QUESTION" && List.member n.status [ "OPEN", "BLOCKED" ])
-                |> List.map (\n -> ( n.id, n ))
-                |> Dict.fromList
-
-        current x =
-            Dict.get x.note.id open |> Maybe.map (coveredBy x) |> Maybe.withDefault True
-    in
-    { model | answered = List.filter current model.answered }
+    { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
 
 
 draft : String -> Model -> String
@@ -247,23 +210,12 @@ update msg model =
             let
                 key =
                     noteKey n
-
-                -- Only the latest answer can explain why a task is Ready.
-                -- Dismissing it must not restore an earlier attribution.
-                supersede x =
-                    let
-                        prior =
-                            x.outcome
-                    in
-                    { x | outcome = { prior | ready = List.filter (\id -> not (List.member id outcome.ready)) prior.ready } }
-
-                previous =
-                    model.answered |> List.filter (\x -> x.note.id /= n.id) |> List.map supersede
             in
             ( { model
                 | sending = Set.remove key model.sending
                 , drafts = Dict.remove key model.drafts
-                , answered = { note = n, answer = answer, outcome = outcome } :: previous
+                , answered = { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
+                , ready = List.foldl (\id -> Dict.insert id n.id) model.ready outcome.ready
               }
             , Cmd.none
             , [ Reload ]
@@ -357,16 +309,20 @@ waits, by leverage.
 view : Clock -> { showWs : Bool, emptyText : String } -> List Need -> Model -> Html Msg
 view clock opts needs model =
     let
-        pending nd =
-            case nd.item of
-                NeedNote n ->
-                    not (List.any (\x -> coveredBy x n) model.answered)
-
-                _ ->
-                    True
+        answeredIds =
+            Set.fromList (List.map (.note >> .id) model.answered)
 
         waiting =
-            List.filter pending needs
+            List.filter
+                (\nd ->
+                    case nd.item of
+                        NeedNote n ->
+                            not (Set.member n.id answeredIds)
+
+                        _ ->
+                            True
+                )
+                needs
     in
     Keyed.node "div"
         [ class "needs" ]
@@ -566,7 +522,7 @@ questionCard clock showWs model nd q =
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =
-    case List.filter (\x -> coveredBy x n) model.answered of
+    case List.filter (\x -> x.note.id == n.id) model.answered of
         x :: _ ->
             viewAnswered x
 

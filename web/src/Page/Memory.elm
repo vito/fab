@@ -145,7 +145,7 @@ update shared msg model =
     in
     case msg of
         GotNotes (Ok ns) ->
-            ( { model | notes = Just ns, cards = Needs.syncNotes ns model.cards, error = "" }, Cmd.none )
+            ( { model | notes = Just ns, error = "" }, Cmd.none )
 
         GotNotes (Err e) ->
             ( { model | error = e.message }, Cmd.none )
