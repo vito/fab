@@ -533,6 +533,10 @@ func demoReport(s demoState) string {
 			prs = append(prs, fmt.Sprintf(`<tr><td colspan="3"><details><summary>Draft #%v (Markdown)</summary><pre style="white-space:pre-wrap">%s</pre></details></td></tr>`, p["number"], e(body)))
 		}
 	}
+	verdict := "No verdict"
+	if n := len(s.Gates); n > 0 && s.Gates[n-1].Round == s.Round.Gate {
+		verdict = s.Gates[n-1].Verdict
+	}
 	layers := 1
 	if s.Plan != nil {
 		layers = len(s.Plan.Layers)
@@ -564,7 +568,7 @@ table{border-collapse:collapse;width:100%%;font-size:.92rem}th,td{text-align:lef
 <h2>2. Checked how</h2>
 <table><tr><th>What</th><th>Result</th><th>How it was measured</th></tr>
 <tr><td>Unit tests</td><td>pass</td><td>The builder's run of the project's tests, as it reported it</td></tr>
-<tr><td>Review gate</td><td>PASS</td><td>2 finders and an editor per round, on the whole stack's range</td></tr></table>
+<tr><td>Review gate</td><td>%[9]s</td><td>2 finders and an editor per round, on the whole stack's range</td></tr></table>
 <h2>3. Not proven / not done</h2>
 <ul><li>No run against production data.</li><li>The UI layer was checked by eye, not by a test.</li></ul>
 <h2>4. Trade-offs</h2>
@@ -575,6 +579,6 @@ table{border-collapse:collapse;width:100%%;font-size:.92rem}th,td{text-align:lef
 %[8]s</table>
 </body></html>
 `, e(s.Workstream.Title), e(s.Workstream.ID), e(s.Workstream.Repo), layers, len(s.Gates), len(s.Answers),
-		map[bool]string{true: "a stack of " + fmt.Sprint(layers), false: "one pull request"}[layers > 1], strings.Join(prs, "\n"))
+		map[bool]string{true: "a stack of " + fmt.Sprint(layers), false: "one pull request"}[layers > 1], strings.Join(prs, "\n"), e(verdict))
 	return b.String()
 }

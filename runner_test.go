@@ -195,7 +195,7 @@ func TestDemoStackAndReport(t *testing.T) {
 		t.Errorf("last agent %+v, want the reporter", a)
 	}
 	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
-	if err != nil || !strings.Contains(string(html), "Read this first") || !strings.Contains(string(html), "Your call?") {
+	if err != nil || !strings.Contains(string(html), "Read this first") || !strings.Contains(string(html), "Your call?") || !strings.Contains(string(html), "Review gate</td><td>PASS") {
 		t.Errorf("report.html: %v %.200s", err, html)
 	}
 	lower, upper := st.PRs[0].Body, st.PRs[1].Body
@@ -208,6 +208,27 @@ func TestDemoStackAndReport(t *testing.T) {
 	}
 	r.Tick(ctx, w.ID)
 	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
+}
+
+func TestDemoStackDeliverAnyway(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{Reporter: true}))
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Create(ctx, Workstream{Title: "No verdict", Brief: "Deliver a stack.", Repo: "vito/fab", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	eventually(t, "the final report", func() bool {
+		reports, _ := r.Store.Reports(ctx, w.ID)
+		return len(reports) == 1
+	})
+	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
+	if err != nil || !strings.Contains(string(html), "Review gate</td><td>No verdict") || strings.Count(string(html), "gate reached no verdict") != 2 {
+		t.Errorf("expected no verdict in the gate result and both drafts: %v %s", err, html)
+	}
 }
 
 // The live run's shape, through the demo factory: delivery fails (no token),
