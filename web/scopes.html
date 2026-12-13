@@ -30,7 +30,7 @@
     <div class="small" id="sel-facts"></div>
     <h6 class="h"><span id="needs-title">Needs you</span><span>by leverage</span></h6>
     <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
-    <h6 class="h"><span id="ready-title">Ready</span><span title="open TASKs nothing holds up, with no workstream at their path (here, or elsewhere and holding up work here), by what starting them would unblock, then oldest first; Start opens Home's composer, prefilled">by what they unblock</span></h6>
+    <h6 class="h"><span id="ready-title">Ready</span><span title="open TASKs nothing holds up, with no workstream at their path, no open work under them and no pull request (here, or elsewhere and holding up work here), by what starting them would unblock, then oldest first; Start opens Home's composer, prefilled">by what they unblock</span></h6>
     <div id="ready" style="display:flex;flex-direction:column;gap:8px"></div>
     <h6 class="h"><span>Brief, as an agent here gets it</span><span id="brief-size"></span></h6>
     <pre class="brief" id="brief">Loading…</pre>
@@ -63,7 +63,7 @@ function node(s) {
     : [];
   const counts = [
     s.blocked ? blockedTag([]) : null,
-    s.ready ? el("span.st.done.nodot", { title: "a TASK ready to start: nothing holds it up, and no workstream is at its path" }, "ready") : null,
+    s.ready ? el("span.st.done.nodot", { title: "a TASK ready to start: nothing holds it up, no workstream is at its path, no open work is under it, and it has no pull request" }, "ready") : null,
     s.questions ? el("span.st.you.nodot", { title: "open questions; blocking: their scope's work waits on them" },
       count(s.questions, "question", "questions") + (s.blocking ? ` (${s.blocking} blocking)` : "")) : null,
     s.leverage ? el("span.st.err.nodot", { title: "the most an answer in it unblocks" }, "leverage " + s.leverage) : null,

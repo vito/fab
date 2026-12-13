@@ -186,14 +186,16 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   notes it held up just unblock. A plain TASK (no workstream at its path)
   it leaves ready gets a `note.ready` feed entry, and the answered card
   says so.
-- **Ready, derived.** A TASK is ready when it is open, not BLOCKED, and no
-  workstream is at its path. `GET /v1/ready` (`?scope=` narrows to a
-  subtree, plus ready work elsewhere that it waits on) ranks them by what
-  starting them would unblock (the leverage weights), then by age; Home
-  and the Scopes page list them. **Start** fills the composer (the TASK's
-  id as the path, so the workstream adopts it; its repo if it has exactly
-  one `repo:` label, else you pick; base `main`); nothing starts until you
-  press Start. fab never starts work on its own.
+- **Ready, derived.** A TASK is ready when it is open, not BLOCKED, no
+  workstream is at its path, it is not an umbrella (no open TASK or live
+  workstream under it, like `fab` or `fab/intake`), and it has no `pr:`
+  label (its work already has a pull request). `GET /v1/ready` (`?scope=`
+  narrows to a subtree, plus ready work elsewhere that it waits on) ranks
+  them by what starting them would unblock (the leverage weights), then by
+  age; Home and the Scopes page list them. **Start** fills the composer
+  (the TASK's id as the path, so the workstream adopts it; its repo if it
+  has exactly one `repo:` label, else you pick; base `main`); nothing
+  starts until you press Start. fab never starts work on its own.
 - **Builders start with what is decided.** A builder's first message
   carries its scope's DECISIONs and its ancestors' constraints
   (`GET /v1/brief?fold=decisions&scope=<path>`); `brief()` has the rest.

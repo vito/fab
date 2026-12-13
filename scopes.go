@@ -137,6 +137,10 @@ type NoteIndex struct {
 	Idle map[string]bool
 	// blocks: blocker → what it blocks directly; blockers: the reverse.
 	blocks, blockers map[string][]string
+	// underway are the paths with an open TASK or a live workstream (one
+	// neither done nor failed) strictly under them: umbrellas, not work
+	// to start (Ready).
+	underway map[string]bool
 }
 
 // open reports whether a note still asks for work or an answer.
@@ -156,12 +160,23 @@ func (n Note) unresolved() bool {
 
 // BuildNoteIndex derives the index from notes, workstreams and agents.
 func BuildNoteIndex(notes []Note, wss []Workstream, agents []AgentRow) *NoteIndex {
-	x := &NoteIndex{Notes: map[string]Note{}, WS: map[string]Workstream{}, blocks: map[string][]string{}, blockers: map[string][]string{}}
+	x := &NoteIndex{Notes: map[string]Note{}, WS: map[string]Workstream{}, blocks: map[string][]string{}, blockers: map[string][]string{}, underway: map[string]bool{}}
+	markAbove := func(id string) {
+		for _, a := range Ancestors(id) {
+			x.underway[a] = true
+		}
+	}
 	for _, n := range notes {
 		x.Notes[n.ID] = n
+		if n.Kind == "TASK" && n.open() {
+			markAbove(n.ID)
+		}
 	}
 	for _, w := range wss {
 		x.WS[w.ID] = w
+		if w.Phase != "done" && w.Phase != "failed" {
+			markAbove(w.ID)
+		}
 	}
 	x.Idle = idleWorkstreams(agents)
 	edge := func(from, to string) {
@@ -425,11 +440,16 @@ func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) [
 }
 
 // Ready reports whether id is a TASK ready to start: open (not DONE or
-// DROPPED), not BLOCKED, and with no workstream at its path. Like BLOCKED,
-// it is derived, never written.
+// DROPPED), not BLOCKED, with no workstream at its path, no open TASK or
+// live workstream under it (an umbrella, like fab or fab/intake, whose
+// work is its children's), and no pr: label (its work is underway in a
+// pull request already). Like BLOCKED, it is derived, never written.
 func (x *NoteIndex) Ready(id string) bool {
 	n, ok := x.Notes[id]
-	if !ok || n.Kind != "TASK" || !n.open() || x.Blocked(id) {
+	if !ok || n.Kind != "TASK" || !n.open() || x.Blocked(id) || x.underway[id] {
+		return false
+	}
+	if slices.ContainsFunc(n.Labels, func(l string) bool { return strings.HasPrefix(l, "pr:") }) {
 		return false
 	}
 	_, ws := x.WS[id]

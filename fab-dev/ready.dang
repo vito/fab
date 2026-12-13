@@ -17,21 +17,21 @@ let readyScript: String! = """
 
   R=$(curl -sf $API/v1/ready) || fail "GET /v1/ready"
   echo "$R" | jq -r '.ready[] | "  " + (.leverage | tostring) + " " + .id + " · " + .title + " · repos " + (.repos | join(",")) + " · unblocks " + (.unblocks | join(","))'
-  [ "$(echo "$R" | ids)" = "dagger/engine/prompt-queue,fab,dagger,fab/ui/pause-stop,fab/tools/browser,fab/intake/one-box" ] || fail "ready, by leverage then age: $(echo "$R" | ids)"
+  [ "$(echo "$R" | ids)" = "dagger/engine/agent-events,fab/ui/pause-stop,fab/tools/browser,fab/intake/one-box" ] || fail "ready, by leverage then age: $(echo "$R" | ids)"
   [ "$(echo "$R" | jq '[.ready[].leverage] as $l | $l == ($l | sort | reverse)')" = true ] || fail "not by leverage"
   echo "✔ ready: open TASKs nothing holds up, no workstream at their path, by what they unblock, then oldest first"
-  [ "$(echo "$R" | jq -r '.ready[0].unblocks | join(",")')" = fab/ui/prompt-history ] || fail "the prompt queue unblocks fab/ui/prompt-history: $R"
+  [ "$(echo "$R" | jq -r '.ready[0].unblocks | join(",")')" = fab/ui/live-agents ] || fail "agent-events unblocks fab/ui/live-agents: $R"
   P=$(echo "$R" | jq -c '.ready[] | select(.id == "fab/ui/pause-stop")')
   [ "$(echo "$P" | jq -r '.title + "|" + (.repos | join(",")) + "|" + (.brief | startswith("The engine calls") | tostring)')" = "Pause and Stop buttons for agents|vito/fab|true" ] || fail "pause-stop: $P"
   [ "$(echo "$R" | jq -r '.ready[] | select(.id == "fab/tools/browser") | .repos | join(",")')" = "vito/fab,vito/agents" ] || fail "browser: two repos"
   echo "✔ each gives its title, the rest of its text, what it unblocks and its repo: labels"
-  for id in fab/intake/triage-box fab/notes/dogfood fab/intake fab/ui/prompt-history dagger/engine/cross-session; do
+  for id in fab/intake/triage-box fab/notes/dogfood fab/intake fab/ui/prompt-history dagger/engine/cross-session dagger/engine/prompt-queue fab dagger; do
     echo "$R" | jq -e --arg id $id '.ready[] | select(.id == $id)' >/dev/null && fail "$id is ready"
   done
-  echo "✔ not ready: workstreams, blocked TASKs, a DONE one"
+  echo "✔ not ready: workstreams, blocked TASKs, a DONE one, one with a pull request, umbrellas with open work under them"
 
-  [ "$(curl -sf "$API/v1/ready?scope=fab/ui" | ids)" = "dagger/engine/prompt-queue,fab/ui/pause-stop" ] || fail "ready in fab/ui: $(curl -sf "$API/v1/ready?scope=fab/ui")"
-  echo "✔ ?scope=fab/ui: its own, and the prompt queue elsewhere, which its work waits on"
+  [ "$(curl -sf "$API/v1/ready?scope=fab/ui" | ids)" = "dagger/engine/agent-events,fab/ui/pause-stop" ] || fail "ready in fab/ui: $(curl -sf "$API/v1/ready?scope=fab/ui")"
+  echo "✔ ?scope=fab/ui: its own, and agent-events elsewhere, which its work waits on"
   [ "$(curl -sf $API/v1/scopes | jq -r '.scopes[] | select(.path == "fab/ui/pause-stop") | .ready')" = true ] || fail "the scopes tree marks it ready"
   echo "✔ the scopes tree marks it ready"
 

@@ -19,10 +19,10 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
   much waits on it, and which workstream has an agent idle on it. An
   answered note card stays a while, saying what the answer steered and
   what it made ready. **Ready to start** lists the TASKs `GET /v1/ready`
-  ranks (open, not blocked, no workstream at the path; by what they
-  unblock, then age); a card's **Start…** fills the composer (path = the
-  TASK's id, its single `repo:` label or the owner picks, base main) and
-  never starts anything itself.
+  ranks (open, not blocked, no workstream at the path, no open work under
+  it, no `pr:` label; by what they unblock, then age); a card's
+  **Start…** fills the composer (path = the TASK's id, its single `repo:`
+  label or the owner picks, base main) and never starts anything itself.
 - **Workstream** (`/ws/<path>`, real slashes: `/ws/fab/notes/dogfood`;
   link with `wsHref`):
   - breadcrumbs of its scopes, a blocked badge, the workstream it is part

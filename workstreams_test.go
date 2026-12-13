@@ -159,15 +159,17 @@ func TestDemoScopes(t *testing.T) {
 	if len(scopes.Scopes) < 15 || scopes.Scopes[0].Path != "dagger" {
 		t.Errorf("scopes: %+v", scopes.Scopes)
 	}
-	// Ready: the prompt queue first (fab/ui/prompt-history waits on it),
-	// then oldest first; one-box readied by the seeded answer, announced.
+	// Ready: agent-events first (fab/ui/live-agents waits on it), then
+	// oldest first; one-box readied by the seeded answer, announced. Not
+	// the prompt queue (it has a pull request), nor the umbrellas fab and
+	// dagger (open work under them).
 	var ready struct{ Ready []ReadyTask }
 	call(t, srv, "GET", "/v1/ready", nil, 200, &ready)
 	got := []string{}
 	for _, r := range ready.Ready {
 		got = append(got, r.ID)
 	}
-	if want := []string{"dagger/engine/prompt-queue", "fab", "dagger", "fab/ui/pause-stop", "fab/tools/browser", "fab/intake/one-box"}; !slices.Equal(got, want) {
+	if want := []string{"dagger/engine/agent-events", "fab/ui/pause-stop", "fab/tools/browser", "fab/intake/one-box"}; !slices.Equal(got, want) {
 		t.Errorf("ready: %v, want %v", got, want)
 	}
 	feed, _ := r.Store.Feed(ctx, "", 0, 1000)

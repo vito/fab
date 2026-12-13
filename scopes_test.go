@@ -205,13 +205,28 @@ func TestReady(t *testing.T) {
 		old(task("dagger/engine"), 10),
 		old(task("fab/needs-engine", "dagger/engine"), 11),
 		old(task("dagger/unrelated"), 12),
+		// Umbrellas: an open TASK under it, or a live workstream (with
+		// no note of its own), leaves it out; its child is the work.
+		old(task("umb"), 13),
+		old(task("umb/mid/child"), 14),
+		old(task("live"), 15),
+		// A done workstream (its TASK DONE) and a question under it
+		// don't make one.
+		old(task("finished"), 16),
+		{ID: "finished/run", Kind: "TASK", Status: "DONE", Text: "x", Evidence: []string{"#3"}},
+		old(task("asks"), 17),
+		q("asks/how", false, 18),
+		// Underway in a pull request already.
+		old(task("fab/in-pr"), 19, "pr:vito/fab#7", "repo:vito/fab"),
 	}
-	x := BuildNoteIndex(notes, []Workstream{{ID: "fab/started"}}, nil)
+	wss := []Workstream{{ID: "fab/started", Phase: "build"}, {ID: "live/run", Phase: "gate"}, {ID: "finished/run", Phase: "done"}}
+	x := BuildNoteIndex(notes, wss, nil)
 	for id, want := range map[string]bool{
 		"fab/plain": true, "fab/titled": true, "fab/first": true, "dagger/engine": true,
 		"fab/held": false, "fab/after": false, "fab/later": false, "fab/deep": false, "fab/needs-engine": false,
 		"fab/started": false, "fab/done": false, "fab/dropped": false,
 		"fab/open-q": false, "fab/decided": false, "fab/nope": false,
+		"umb": false, "umb/mid/child": true, "live": false, "finished": true, "asks": true, "fab/in-pr": false,
 	} {
 		if got := x.Ready(id); got != want {
 			t.Errorf("Ready(%s) = %v, want %v (blockers %v)", id, got, want, x.Blockers(id))
@@ -228,7 +243,7 @@ func TestReady(t *testing.T) {
 	// By leverage (fab/first 3: fab/later, fab/q-after, fab/deep; then 1
 	// each: fab/plain holds up fab/after, dagger/engine fab/needs-engine),
 	// then oldest first.
-	if want := []string{"fab/first", "fab/plain", "dagger/engine", "fab/titled", "dagger/unrelated"}; !slices.Equal(ids(all), want) {
+	if want := []string{"fab/first", "fab/plain", "dagger/engine", "fab/titled", "dagger/unrelated", "umb/mid/child", "finished", "asks"}; !slices.Equal(ids(all), want) {
 		t.Errorf("ready: %v, want %v", ids(all), want)
 	}
 	byID := map[string]ReadyTask{}
@@ -259,9 +274,15 @@ func TestReady(t *testing.T) {
 	// fab/plain readies fab/after.
 	notes[3] = Note{ID: "fab/held/why", Kind: "DECISION", Status: "OPEN", Text: "because", By: "USER"}
 	notes[0].Status, notes[0].Evidence = "DONE", []string{"#2"}
-	x = BuildNoteIndex(notes, []Workstream{{ID: "fab/started"}}, nil)
+	x = BuildNoteIndex(notes, wss, nil)
 	if !x.Ready("fab/held") || !x.Ready("fab/after") || x.Ready("fab/plain") {
 		t.Errorf("after the answer: held %v, after %v, plain %v", x.Ready("fab/held"), x.Ready("fab/after"), x.Ready("fab/plain"))
+	}
+	// Once the work under an umbrella is resolved, it is ready itself.
+	notes[slices.IndexFunc(notes, func(n Note) bool { return n.ID == "umb/mid/child" })].Status = "DROPPED"
+	x = BuildNoteIndex(notes, wss, nil)
+	if !x.Ready("umb") {
+		t.Errorf("umb, its child dropped: not ready")
 	}
 }
 

@@ -124,9 +124,10 @@ export function needCardFor(nd, opts = {}) {
   return card;
 }
 
-// Ready: TASKs nothing holds up, with no workstream at their path (GET
-// /v1/ready, NoteIndex.Ready), ranked by what they would unblock. Starting
-// one is always the owner's click: Start opens the composer prefilled.
+// Ready: TASKs nothing holds up, with no workstream at their path, no open
+// work under them and no pull request (GET /v1/ready, NoteIndex.Ready),
+// ranked by what they would unblock. Starting one is always the owner's
+// click: Start opens the composer prefilled.
 
 // justReady are the TASKs an answer given in this page made ready: id →
 // the question answered. Their Ready cards say so.
@@ -158,7 +159,7 @@ export function readyCard(r, { onStart } = {}) {
     : el("div.lev.small.k", { "data-leverage": "0" }, "unblocks nothing");
   return el("div.dcard.ready" + (by ? ".fresh" : ""), { "data-ready": r.id },
     el("div.row",
-      el("span.st.done.nodot", { title: "open, nothing holds it up, and no workstream is at its path" }, "ready"),
+      el("span.st.done.nodot", { title: "open, nothing holds it up, no workstream is at its path, no open work is under it, and it has no pull request" }, "ready"),
       r.scope ? el("a.small.mono", { href: scopeHref(r.scope), title: "the scope it lives in" }, r.scope) : null,
       el("span.small.k", [...repos.map((x) => "repo:" + x), "task"].join(" · ")),
       el("span.grow"),

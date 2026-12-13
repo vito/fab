@@ -210,7 +210,18 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 				BlockedBy: []string{"dagger/engine/prompt-queue"}})
 		},
 		// Ready to start: plain TASKs nothing holds up, with no workstream
-		// at their path. One names its repo; one names two, so you pick.
+		// at their path. The first holds up other work, so it ranks first;
+		// one names its repo; one names two, so you pick. (The prompt queue
+		// is not: it has a pull request already. Nor are umbrellas like fab
+		// and dagger, with open work under them.)
+		func() error {
+			return note(NoteInput{ID: "dagger/engine/agent-events", Kind: "TASK", Labels: []string{"repo:dagger/dagger"},
+				Text: "Stream an agent's state changes to the session's clients"})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/ui/live-agents", Kind: "TASK", Labels: []string{"repo:vito/fab"},
+				Text: "Show agents' states live, without polling", BlockedBy: []string{"dagger/engine/agent-events"}})
+		},
 		func() error {
 			return note(NoteInput{ID: "fab/ui/pause-stop", Kind: "TASK", By: "USER", Labels: []string{"repo:vito/fab"},
 				Text: "Pause and Stop buttons for agents\n\nThe engine calls are agent(handle:) { pause(interrupt: true) } and { stop(kill: true) }."})
