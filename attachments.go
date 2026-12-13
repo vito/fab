@@ -68,7 +68,12 @@ func checkAttachmentPath(p string) (string, error) {
 	return typ, nil
 }
 
-func (r *Runner) attachmentFile(ws, p string) (string, error) {
+func (r *Runner) attachmentFile(ctx context.Context, ws, p string) (string, error) {
+	w, _, err := r.Store.Workstream(ctx, ws)
+	if err != nil {
+		return "", err
+	}
+	ws = w.filesID()
 	if r.AttachmentsDir == "" {
 		return "", errors.New("this fab keeps no attachments (no AttachmentsDir)")
 	}
@@ -90,10 +95,7 @@ func (r *Runner) PutAttachment(ctx context.Context, ws, p string, data []byte) (
 	if got := http.DetectContentType(data); got != typ {
 		return Attachment{}, fmt.Errorf("%w: %s is %s, not %s", ErrBadAttachment, p, got, typ)
 	}
-	if _, _, err := r.Store.Workstream(ctx, ws); err != nil {
-		return Attachment{}, err
-	}
-	file, err := r.attachmentFile(ws, p)
+	file, err := r.attachmentFile(ctx, ws, p)
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -125,7 +127,7 @@ func (r *Runner) OpenAttachment(ws, p string) (*os.File, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	file, err := r.attachmentFile(ws, p)
+	file, err := r.attachmentFile(context.Background(), ws, p)
 	if err != nil {
 		return nil, "", err
 	}

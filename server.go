@@ -96,6 +96,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/ready", s.needRunner(s.ready))
 	mux.HandleFunc("GET /v1/decided", s.needRunner(s.decided))
 	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
+	mux.HandleFunc("POST /v1/scopes/{path}/move", s.needRunner(s.moveScope))
 
 	// Deleting what should never have existed: the owner's only, never
 	// an agent's (the notes module and the factory have no way to).
@@ -874,6 +875,26 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
 }
 
+func (s *server) moveScope(w http.ResponseWriter, r *http.Request) {
+	var in struct{ To string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	from := r.PathValue("path")
+	if err := s.r.MoveScope(r.Context(), from, in.To); err != nil {
+		switch {
+		case ValidPath(from) != nil || ValidPath(in.To) != nil:
+			httpError(w, http.StatusBadRequest, err)
+		case errors.Is(err, errMoveConflict):
+			httpError(w, http.StatusConflict, err)
+		default:
+			storeError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"from": from, "to": in.To})
+}
+
 // deleter serves DELETE of a note, workstream or scope. With ?preview=1 it
 // answers {preview}: what would go, and its token. Otherwise the body is
 // {token, closeDraftPRs, deleteBranches} (DeleteOptions), and it answers
@@ -1130,9 +1151,14 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	stream, _, err := s.st.Workstream(r.Context(), ws)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	// Reports are agent-written HTML on fab's own origin, beside an
 	// unauthenticated API: no scripts, no requests, no forms; inline
 	// styles and data: images only.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(ws), file))
+	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(stream.filesID()), file))
 }

@@ -141,6 +141,7 @@ type NoteIndex struct {
 	// neither done nor failed) strictly under them, which doesn't wait on
 	// them: umbrellas, not work to start (Ready).
 	underway map[string]bool
+	former   map[string][]string // earlier ids still named in historical text
 }
 
 // open reports whether a note still asks for work or an answer.
@@ -353,7 +354,21 @@ func (s *Store) NoteIndex(ctx context.Context) (*NoteIndex, error) {
 	if err != nil {
 		return nil, err
 	}
-	return BuildNoteIndex(notes, wss, agents), nil
+	x := BuildNoteIndex(notes, wss, agents)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, old FROM former_paths`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	x.former = map[string][]string{}
+	for rows.Next() {
+		var id, old string
+		if err := rows.Scan(&id, &old); err != nil {
+			return nil, err
+		}
+		x.former[id] = append(x.former[id], old)
+	}
+	return x, rows.Err()
 }
 
 // NoteView is a note with what the index derives for it.
@@ -559,13 +574,16 @@ func (x *NoteIndex) Decided(id string) bool {
 	if t, ok := x.Notes[scope]; ok && attempt(t) && (t.open() && !x.underway[scope] || doneSince(t)) {
 		return false
 	}
+	names := func(text string) bool {
+		return mentions(text, id) || slices.ContainsFunc(x.former[id], func(old string) bool { return mentions(text, old) })
+	}
 	for _, t := range x.Notes {
-		if attempt(t) && (slices.Contains(t.BlockedBy, id) || InScope(t.ID, scope) && mentions(t.Text, id)) {
+		if attempt(t) && (slices.Contains(t.BlockedBy, id) || InScope(t.ID, scope) && names(t.Text)) {
 			return false
 		}
 	}
 	for _, w := range x.WS {
-		if x.Notes[w.ID].Status != "DROPPED" && InScope(w.ID, scope) && (mentions(w.Title, id) || mentions(w.Brief, id)) {
+		if x.Notes[w.ID].Status != "DROPPED" && InScope(w.ID, scope) && (names(w.Title) || names(w.Brief)) {
 			return false
 		}
 	}
