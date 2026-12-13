@@ -159,6 +159,23 @@ func TestDemoScopes(t *testing.T) {
 	if len(scopes.Scopes) < 15 || scopes.Scopes[0].Path != "dagger" {
 		t.Errorf("scopes: %+v", scopes.Scopes)
 	}
+	// Ready: the prompt queue first (fab/ui/prompt-history waits on it),
+	// then oldest first; one-box readied by the seeded answer, announced.
+	var ready struct{ Ready []ReadyTask }
+	call(t, srv, "GET", "/v1/ready", nil, 200, &ready)
+	got := []string{}
+	for _, r := range ready.Ready {
+		got = append(got, r.ID)
+	}
+	if want := []string{"dagger/engine/prompt-queue", "fab", "dagger", "fab/ui/pause-stop", "fab/tools/browser", "fab/intake/one-box"}; !slices.Equal(got, want) {
+		t.Errorf("ready: %v, want %v", got, want)
+	}
+	feed, _ := r.Store.Feed(ctx, "", 0, 1000)
+	if !slices.ContainsFunc(feed, func(e FeedEntry) bool {
+		return e.Type == "note.ready" && strings.Contains(string(e.Data), `"id":"fab/intake/one-box"`)
+	}) {
+		t.Error("no note.ready entry for fab/intake/one-box")
+	}
 }
 
 // A held session of a workstream at a path keeps its json and log under

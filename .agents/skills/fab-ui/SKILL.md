@@ -16,7 +16,13 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
   you**. Needs you holds the cards for factory questions, QUESTION notes
   and prompts, **ranked by leverage, then age**, as `GET /v1/needs` ranks
   them (`NoteIndex` in `scopes.go`): each card says what it blocks, how
-  much waits on it, and which workstream has an agent idle on it.
+  much waits on it, and which workstream has an agent idle on it. An
+  answered note card stays a while, saying what the answer steered and
+  what it made ready. **Ready to start** lists the TASKs `GET /v1/ready`
+  ranks (open, not blocked, no workstream at the path; by what they
+  unblock, then age); a card's **Start…** fills the composer (path = the
+  TASK's id, its single `repo:` label or the owner picks, base main) and
+  never starts anything itself.
 - **Workstream** (`/ws/<path>`, real slashes: `/ws/fab/notes/dogfood`;
   link with `wsHref`):
   - breadcrumbs of its scopes, a blocked badge, the workstream it is part
@@ -33,8 +39,9 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
 - **Scopes** (`/scopes?scope=<path>`): the tree of paths (workstreams with
   their phase, notes by kind, namespaces) with counts over each subtree
   (open and blocking questions, max leverage, tasks and blocked tasks,
-  done, decisions, workstreams); the selected scope's Needs-you and its
-  brief as an agent there gets it.
+  done, decisions, workstreams; a ready badge); the selected scope's
+  Needs-you, its Ready list (Start links to Home's composer, prefilled
+  through `/?start=<id>&title=…`), and its brief as an agent there gets it.
 - **Memory** (`/memory?scope=` or `?label=`): notes, with derived badges.
 - **Sessions** (`/sessions`):
   - every session and trace, with which workstream it belongs to;
@@ -78,7 +85,8 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
 - Run `fab serve --demo` (`--demo-no-token` shows delivery failing). On a
   fresh fab.db it seeds one workstream with a prompt of every type, and
   scopes (blocking questions, cross-scope `blockedBy`) for Needs-you's
-  ranking and the Scopes page. Create
+  ranking and the Scopes page, and TASKs ready to start (one readied by
+  a seeded answer). Create
   workstreams from the composer to walk the phases. From a sandbox, bind
   `fab-dev`'s `demo(source)` service (it builds your workspace) as `fab`,
   and open `http://fab:7070`.
@@ -89,5 +97,6 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   in the PR body by their `tmp/browser/...` paths through `planPullRequests`.
   Restore `dagger.toml` before committing, so the install isn't committed.
 - `fab-dev/prompts-api` checks the prompt endpoints over the demo,
-  `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing, and
+  `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,
+  `fab-dev/ready-api` the Ready list and starting at a ready TASK, and
   `web_test.go` the pages' server side.

@@ -183,7 +183,20 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   the owner's view.
 - **Answers are routed.** Answering a QUESTION steers the answer into the
   workstream containing it and into every workstream blockedBy it; other
-  notes it held up just unblock.
+  notes it held up just unblock. A plain TASK (no workstream at its path)
+  it leaves ready gets a `note.ready` feed entry, and the answered card
+  says so.
+- **Ready, derived.** A TASK is ready when it is open, not BLOCKED, and no
+  workstream is at its path. `GET /v1/ready` (`?scope=` narrows to a
+  subtree, plus ready work elsewhere that it waits on) ranks them by what
+  starting them would unblock (the leverage weights), then by age; Home
+  and the Scopes page list them. **Start** fills the composer (the TASK's
+  id as the path, so the workstream adopts it; its repo if it has exactly
+  one `repo:` label, else you pick; base `main`); nothing starts until you
+  press Start. fab never starts work on its own.
+- **Builders start with what is decided.** A builder's first message
+  carries its scope's DECISIONs and its ancestors' constraints
+  (`GET /v1/brief?fold=decisions&scope=<path>`); `brief()` has the rest.
 
 In the module, ids are relative to the session's scope (`note(id:
 "parked")` in `fab/notes/dogfood` is `fab/notes/dogfood/parked`); a
@@ -209,9 +222,9 @@ factory and notes module until they are reopened; fab still reads their
 `fab-dev/notes-module` check the modules model-free
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
 as builders get them),
-`fab-dev/prompts-api` fab's prompt API over the demo, and
+`fab-dev/prompts-api` fab's prompt API over the demo,
 `fab-dev/scopes-api` scopes, Needs-you's leverage and answer routing over
-the demo. `crossSessionProbe`,
+the demo, and `fab-dev/ready-api` the Ready list. `crossSessionProbe`,
 `holderLoadsFactory`, `holderSpawnsBuilder` (a real builder spawned by
 `factory { step }`, under a recorded model, calling its delivery tools),
 `restartProbe`, `restartServe` and `provenanceProbe`
