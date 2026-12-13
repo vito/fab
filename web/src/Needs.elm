@@ -147,6 +147,14 @@ sync needs model =
         { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
 
 
+{-| A delayed reload can predate the revision we answered. A deleted and
+recreated note can also reuse the path and revision, but not createdAt.
+-}
+coveredBy : AnsweredNote -> Note -> Bool
+coveredBy receipt n =
+    receipt.note.id == n.id && receipt.note.createdAt == n.createdAt && n.rev <= receipt.note.rev
+
+
 {-| A later question at the same path supersedes the previous receipt.
 Keep the receipt if a reload still contains the revision we just answered.
 -}
@@ -156,11 +164,11 @@ syncNotes notes model =
         open =
             notes
                 |> List.filter (\n -> n.kind == "QUESTION" && List.member n.status [ "OPEN", "BLOCKED" ])
-                |> List.map (\n -> ( n.id, n.rev ))
+                |> List.map (\n -> ( n.id, n ))
                 |> Dict.fromList
 
         current x =
-            Dict.get x.note.id open |> Maybe.map (\rev -> rev <= x.note.rev) |> Maybe.withDefault True
+            Dict.get x.note.id open |> Maybe.map (coveredBy x) |> Maybe.withDefault True
     in
     { model | answered = List.filter current model.answered }
 
@@ -239,11 +247,23 @@ update msg model =
             let
                 key =
                     noteKey n
+
+                -- Only the latest answer can explain why a task is Ready.
+                -- Dismissing it must not restore an earlier attribution.
+                supersede x =
+                    let
+                        prior =
+                            x.outcome
+                    in
+                    { x | outcome = { prior | ready = List.filter (\id -> not (List.member id outcome.ready)) prior.ready } }
+
+                previous =
+                    model.answered |> List.filter (\x -> x.note.id /= n.id) |> List.map supersede
             in
             ( { model
                 | sending = Set.remove key model.sending
                 , drafts = Dict.remove key model.drafts
-                , answered = { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
+                , answered = { note = n, answer = answer, outcome = outcome } :: previous
               }
             , Cmd.none
             , [ Reload ]
@@ -337,11 +357,16 @@ waits, by leverage.
 view : Clock -> { showWs : Bool, emptyText : String } -> List Need -> Model -> Html Msg
 view clock opts needs model =
     let
-        answeredKeys =
-            Set.fromList (List.map (.note >> noteKey) model.answered)
+        pending nd =
+            case nd.item of
+                NeedNote n ->
+                    not (List.any (\x -> coveredBy x n) model.answered)
+
+                _ ->
+                    True
 
         waiting =
-            List.filter (\nd -> not (Set.member (cardKey nd) answeredKeys)) needs
+            List.filter pending needs
     in
     Keyed.node "div"
         [ class "needs" ]
@@ -541,7 +566,7 @@ questionCard clock showWs model nd q =
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =
-    case List.filter (\x -> noteKey x.note == noteKey n) model.answered of
+    case List.filter (\x -> coveredBy x n) model.answered of
         x :: _ ->
             viewAnswered x
 

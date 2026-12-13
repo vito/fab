@@ -62,6 +62,18 @@ try {
   await start.waitFor({ state: 'hidden' });
   assert.equal(await page.locator(`[data-answered="${question}"]`).count(), 0);
   await card.getByText('CSV', { exact: true }).click();
+  // A second blocker makes the same task Ready again. Dismissing its
+  // receipt must not restore the attribution to the first answer.
+  const headers = `${task}/headers`;
+  const ready = page.locator(`[data-ready="${task}"]`);
+  await ready.getByText(question, { exact: true }).waitFor();
+  await note({ id: headers, kind: 'QUESTION', text: 'Include headers?', options: ['Yes'], blocking: true });
+  await start.waitFor({ state: 'hidden' });
+  await page.locator(`[data-note="${headers}"]`).getByText('Yes', { exact: true }).click();
+  await ready.getByText(headers, { exact: true }).waitFor();
+  await page.locator(`[data-answered="${headers}"] [title=dismiss]`).click();
+  await page.locator(`[data-answered="${headers}"]`).waitFor({ state: 'hidden' });
+  assert.doesNotMatch(await ready.innerText(), /Just unblocked/);
   await start.click();
   assert.equal(await page.locator('[name=path]').inputValue(), task);
   assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/atlas');
@@ -100,6 +112,22 @@ try {
   await decisions.locator(`[data-note="${first}"]`).waitFor();
   await note({ id: first, kind: 'QUESTION', text: 'Translate too?', options: ['Yes'] });
   await language.getByRole('button', { name: 'Yes', exact: true }).waitFor();
+  // Replay a stale Needs response after answering an edited revision. A
+  // sentinel on the other question proves Elm rendered the older response.
+  const stale = await (await page.request.get('/v1/needs')).json();
+  stale.needs.find(n => n.id === `${help}/length`).note.text = 'Old snapshot';
+  await nav('Home');
+  await language.getByText('Translate too?').waitFor();
+  await note({ id: first, kind: 'QUESTION', text: 'Translate to French?', options: ['Yes'] });
+  await language.getByText('Translate to French?').waitFor();
+  await language.getByRole('button', { name: 'Yes', exact: true }).click();
+  const receipt = page.locator(`[data-answered="${first}"]`);
+  await receipt.waitFor();
+  await page.route('**/v1/needs*', route => route.fulfill({ json: stale }));
+  await note({ id: `${help}/length`, kind: 'QUESTION', text: 'How long?' });
+  await page.getByText('Old snapshot', { exact: true }).waitFor();
+  assert.equal(await language.count(), 0);
+  assert.match(await receipt.innerText(), /Translate to French/);
   assert.deepEqual(errors, []);
   console.log('✔ legacy evidence and answer history in Memory');
 } finally {
