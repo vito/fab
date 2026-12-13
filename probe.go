@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ProbeStep is one observation of the cross-session probe.
@@ -40,6 +41,8 @@ func (r ProbeReport) String() string {
 // agent is paused first, and the waited-on agent is idle and never prompted.
 // Pass the same client twice for a same-session baseline.
 func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	var rep ProbeReport
 	var failed []string
 	step := func(sess string, c *Client, query string, vars map[string]any, check func(map[string]any) (string, bool)) map[string]any {
@@ -117,10 +120,13 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 		return rep, fmt.Errorf("spawn second agent in session A: %w", err)
 	}
 	// Exercise resume on the empty mailbox only, so no model runs.
-	step("B", b, pauseQuery, map[string]any{"h": idle}, expect("agent.pause", ""))
-	step("B", b, resumeQuery, map[string]any{"h": idle}, expect("agent.resume", ""))
-	step("B", b, `query($h: String!) { agent(handle: $h) { wait } }`, map[string]any{"h": idle}, expect("agent.wait", ""))
-	step("B", b, state, map[string]any{"h": idle}, expect("agent.state", "IDLE"))
+	idleVars := map[string]any{"h": idle}
+	step("B", b, pauseQuery, idleVars, expect("agent.pause", ""))
+	resumed := step("B", b, resumeQuery, idleVars, expect("agent.resume", ""))
+	observed := step("B", b, state, idleVars, expect("agent.state", "IDLE"))
+	if dig(resumed, "agent.resume") != "" && dig(observed, "agent.state") == "IDLE" {
+		step("B", b, `query($h: String!) { agent(handle: $h) { wait } }`, idleVars, expect("agent.wait", ""))
+	}
 
 	step("B", b, stopQuery, vars, expect("agent.stop", ""))
 	// Observed, not asserted: whether a stopped agent is still addressable.

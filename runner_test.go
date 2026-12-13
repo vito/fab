@@ -952,6 +952,15 @@ func TestSlug(t *testing.T) {
 	}
 }
 
+func TestProbeResumeRefused(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.failResume = true
+	_, err := Probe(context.Background(), e.client("a"), e.client("b"))
+	if err == nil || !strings.Contains(err.Error(), "resume") || e.callsTo("b", "{ wait }") != 0 {
+		t.Fatalf("probe should report resume failure without waiting: %v", err)
+	}
+}
+
 func TestProbeFake(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{})
 	rep, err := Probe(context.Background(), e.client("a"), e.client("b"))
