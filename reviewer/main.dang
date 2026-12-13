@@ -293,8 +293,20 @@ type GateAgent {
 # diagnostic line and never copy authentication details to the report.
 let failureReason(message: String!): String! {
   let line = plain(message).split("\n")[0] ?? ""
-  if (line.toLower.containsMatch(`authorization|bearer|api.?key|secret|token|password|credential|sk-`)) {
-    return "authentication or credential configuration error (details redacted)"
+  let lower = line.toLower
+  # Recognize usage limits without copying provider request details. The
+  # word "token" alone tells us to redact, not what caused the failure.
+  if (lower.containsMatch(`rate[ _-]?limit|tokens?[ _-]per[ _-]minute|tokens?/min|\btpm\b|too many requests`)) {
+    return "model rate limit exceeded"
+  }
+  if (lower.containsMatch(`context[ _-](length|window|limit)|max(imum)?[ _-]context|prompt (is )?too long|too many (input )?tokens|token[ _-]limit`)) {
+    return "model context or token limit exceeded"
+  }
+  if (lower.containsMatch(`authentication|unauthorized|invalid (api.?key|credentials?|access token)|expired (access )?token`)) {
+    return "authentication error (details redacted)"
+  }
+  if (lower.containsMatch(`authorization|bearer|api.?key|secret|token|password|credential|sk-`)) {
+    return "reviewer error (details redacted)"
   }
   clip(squash(line.replaceMatches(`https?://\S+|[A-Za-z0-9_/-]{32,}`, with: "[redacted]")), 180)
 }
@@ -332,7 +344,12 @@ and a thorough gate for a later pipeline stage.
 """
 type Reviewer {
   # Public for roles, the gate or checks; never tools.
-  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gateRun", "tally"]
+  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gateRun", "tally", "sanitizeFailure"]
+
+  # Exercise provider diagnostics without a failing model request.
+  sanitizeFailure(message: String!): String! {
+    failureReason(message)
+  }
   # The gate's triage key; see new.
   let jevKey: Secret = null
 
