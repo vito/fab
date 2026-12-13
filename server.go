@@ -840,9 +840,11 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 // decided is the owner's decisions that nothing implements yet
-// (NoteIndex.Decided: open DECISIONs by USER, with no live workstream
-// around them, no plain TASK holding them, and no TASK or workstream at or
-// under their scope naming them), newest decided first. Each gives a free
+// (NoteIndex.Decided: open DECISIONs by USER, with no workstream around
+// them live or finished since, no TASK at their scope holding them, none
+// anywhere blockedBy them, and no TASK or workstream at or under their
+// scope naming them; an abandoned attempt doesn't count), newest decided
+// first. Each gives a free
 // sibling path and a brief quoting it (and the question it answered) for a
 // workstream to implement it, and its repo: labels' repos. ?scope= narrows
 // to a path's subtree. Starting one is the owner's click.

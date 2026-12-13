@@ -222,11 +222,13 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   has exactly one `repo:` label, else you pick; base `main`); nothing
   starts until you press Start. fab never starts work on its own.
 - **Decided, not done, derived.** An open DECISION by you is listed when
-  nothing implements it yet: no live workstream encloses it (answers there
-  are steered into it), no plain open TASK holds it at its scope (not an
-  umbrella: a builder started there gets its scope's decisions), and no
-  TASK or workstream at or under its scope names it (its id, absolute, in
-  the text or brief, or in a `blockedBy`). `GET /v1/decided` (`?scope=`
+  nothing implements it yet: no workstream encloses it that is live
+  (answers there are steered into it) or finished after it was decided;
+  the TASK at its scope doesn't hold it (open and not an umbrella, as a
+  builder started there gets its scope's decisions, or DONE since); no
+  TASK anywhere waits on it (`blockedBy`); and no TASK or workstream at or
+  under its scope names it (its id, absolute, in the text or brief). A
+  DROPPED TASK or a failed workstream implements nothing. `GET /v1/decided` (`?scope=`
   narrows to a subtree) lists them newest decided first, each with a free
   path beside it (`<id>-impl`) and a brief quoting it and the question it
   answered; Home and the Scopes page list them, and **Start** fills the
