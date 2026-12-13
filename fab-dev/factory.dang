@@ -871,6 +871,64 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   "kick-backs: 2 automatic, then gate-cap; answers B, stop, free text and an option with a note; reset on reopen"
 }
 
+# A lifecycle change, not an answer-routing rewrite. Both defects are
+# important, but the misleading receipt also reproduces on the base. Test
+# the prompts and handoff, not a model's ability to follow the policy.
+let checkFactoryFindingScope(f: Dagger.Factory!): String! {
+  let start = JSON.encode({{workstream: {{id: "fab/notes/lifecycle", title: "Simplify note states", brief: "Require a parent TASK for new questions.", repo: "github.com/vito/fab", base: "main"}}}})
+  let build = nextState(stepOf(f, start, ev("created"), JSON.encode({{spawned: builderH}})))
+  let gate = nextState(stepOf(f, build, settledEv(builderH), idle("validated parents", "h1")))
+  let first = """
+    BLOCK · 2 important
+    Round 1 of at most 3.
+
+    IMPORTANT:
+    - #1 notes.go:308 — the new validation misses non-blocking questions
+    - #2 runner.go:965 — answering one of two blockers reports the TASK as unblocked
+      worth it: the receipt says unblocked while the second question still blocks it
+  """
+  let blocked = stepOf(f, gate, ev("tick"), gateSaid("h1", first))
+  let msg = parsed(blocked).sends[0]!.message
+  assert(message: msg) { msg.contains(first) and msg.contains("source fab/notes/lifecycle round 1 #") and msg.contains("repo:vito/fab") }
+
+  # The receipt is deferred. The fix to validation itself introduces a
+  # regression. A new builder must own it, not re-file the old receipt.
+  let why = "Also on main, independent of validation; /fab/notes/answer-receipt"
+  let answers = [
+    {{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: ""}},
+    {{round: 1, finding: 2, status: "DEFERRED", commit: "", note: why}},
+  ]
+  let back = nextState(stepOf(f, nextState(blocked), settledEv(builderH), JSON.encode({{builderState: "IDLE", builderReply: "validated all questions", head: "h2", baseHead: "b0", answers: answers}})))
+  let second = """
+    BLOCK · 2 important
+    Round 2 of at most 3.
+
+    IMPORTANT:
+    - #3 runner.go:965 — answer receipt still overstates which TASKs unblocked
+    - #4 notes.go:308 — abc1234 now rejects answering legacy questions without parents
+  """
+  let again = stepOf(f, back, ev("tick"), gateSaid("h2", second))
+  let live = parsed(again).sends[0]!.message
+  let fresh = f.kickBackTask(state: nextState(again), guidance: "Keep legacy answers working.")
+  assert { fresh.contains("Keep legacy answers working.") }
+  let required = [
+    second.trimSpace, "answerFinding(round: 2", "Round 1 #2: deferred: " + why,
+    "origin separately from severity", "including earlier gate fixes", "FIXED with the pushed SHA",
+    "pre-existing defects out", "essential to the brief or explicitly requested",
+    "DECLINED with a concrete reason, no TASK", "DEFERRED with why", "plain TASK id",
+    "brief(scope:", "Reuse a matching TASK", "stable unused absolute id",
+    "kind: TASK, by: AGENT", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
+    "Never start follow-ups", "notes are unavailable", "don't invent a TASK",
+  ]
+  [live, fresh].each { prompt =>
+    assert(message: prompt) { !prompt.contains("Fix the IMPORTANT findings") }
+    required.each { phrase =>
+      assert(message: `missing ${phrase} in:\n${prompt}`) { prompt.contains(phrase) }
+    }
+  }
+  "scope: both builders get the prior receipt deferral and must fix regressions from earlier rounds"
+}
+
 let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   let o = stepOf(f, inGate(f), ev("tick"), gateSaid("h1", "INCOMPLETE · 0 important\nIncomplete: a finder did not answer"))
   let r = parsed(o)

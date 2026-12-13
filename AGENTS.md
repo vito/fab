@@ -130,7 +130,11 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   when it isn't obvious.
 - Push your branch when you're done, not after every commit. Hand fab the
   PR plan with `planPullRequests`, and answer each gate finding with
-  `answerFinding`.
+  `answerFinding`. Severity isn't scope: fix important regressions from
+  this work (including earlier fixes), decline errors and noise with reasons,
+  and defer independent defects unless essential or explicitly requested.
+  Reuse or record a TASK, never start it. Give the reason and TASK id (or
+  notes limitation) in DEFERRED. See README for the follow-up policy.
 - Record decisions and questions as notes, not in code comments or PR
   prose. Questions the owner must answer get options and a recommendation.
 - Deeper guides live in `.agents/skills/`.

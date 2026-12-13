@@ -323,6 +323,16 @@ type Factory {
   }
 
   """
+  Preview the opening task for a replacement builder on a blocked branch,
+  without spawning it or fetching scope decisions. For fab-dev's checks:
+  unlike a live builder's kick-back, this message isn't in step.sends.
+  """
+  kickBackTask(state: String!, guidance: String! = ""): String! {
+    let s: State! = JSON.decode(state)
+    builderTask(s, true, kickBackGuidance(guidance), "")
+  }
+
+  """
   What a tick in deliver would do with gh, decided from the state alone (no
   effects): for each layer of the stack, bottom first, the action ("open",
   "edit", "view" or "merged"; "reopen" with `reopen`), the pull request's

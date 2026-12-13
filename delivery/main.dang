@@ -172,8 +172,9 @@ type Delivery {
     """
     commit: String = null,
     """
-    A sentence: why not (DECLINED), where it went (DEFERRED), or how
-    (FIXED, optional).
+    A sentence: why not (DECLINED), why separate and the TASK id or
+    notes limitation (DEFERRED), or how (FIXED, optional). This appears
+    on the pull request: no private links.
     """
     note: String! = "",
   ): String! @cache(policy: FunctionCachePolicy.Never) {
@@ -242,6 +243,13 @@ let deliveryGuide: String! = """
   and body for each pull request. After a review gate's report, answer each
   finding with answerFinding. These calls are how fab learns the plan:
   fab does not read it from your reply.
+
+  Review does not expand the brief. Fix important regressions introduced
+  by this work or earlier fixes. Decline errors and noise with reasons.
+  Defer independent defects, even serious ones, unless essential to the
+  brief or explicitly requested. Reuse or record a follow-up TASK if notes
+  are available; never start it. Give the reason and TASK id (or notes
+  limitation) in DEFERRED.
 """
 
 # Pull requests a plan may have.
