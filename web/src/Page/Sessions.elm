@@ -37,7 +37,7 @@ type alias Model =
 
 
 type Msg
-    = GotSessions (Result Api.Error Api.Sessions)
+    = GotSessions ( String, String ) (Result Api.Error Api.Sessions)
     | GotQueues (Result Api.Error (List Api.Queue))
     | GotRules (Result Api.Error Api.Rules)
     | GotGrants (Result Api.Error (List Api.Grant))
@@ -60,21 +60,35 @@ init _ =
 reload : Model -> Cmd Msg
 reload model =
     Cmd.batch
-        [ Api.getSessions [ ( "q", model.q ), ( "state", model.state ) ] GotSessions
+        [ getSessions model
         , Api.getPromptQueues GotQueues
         , Api.getRules GotRules
         , Api.getGrants GotGrants
         ]
 
 
+{-| getSessions asks for the archive under the filter as it is now; its
+answer names that filter, so one for a filter since changed is dropped.
+-}
+getSessions : Model -> Cmd Msg
+getSessions model =
+    Api.getSessions [ ( "q", model.q ), ( "state", model.state ) ] (GotSessions ( model.q, model.state ))
+
+
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update _ msg model =
     case msg of
-        GotSessions (Ok s) ->
-            ( { model | sessions = Just s, error = "" }, Cmd.none )
+        GotSessions filter r ->
+            if filter /= ( model.q, model.state ) then
+                ( model, Cmd.none )
 
-        GotSessions (Err e) ->
-            ( { model | error = e.message }, Cmd.none )
+            else
+                case r of
+                    Ok s ->
+                        ( { model | sessions = Just s, error = "" }, Cmd.none )
+
+                    Err e ->
+                        ( { model | error = e.message }, Cmd.none )
 
         GotQueues (Ok qs) ->
             ( { model | queues = qs }, Cmd.none )
@@ -102,14 +116,14 @@ update _ msg model =
                 m =
                     { model | q = s }
             in
-            ( m, Api.getSessions [ ( "q", m.q ), ( "state", m.state ) ] GotSessions )
+            ( m, getSessions m )
 
         SetState s ->
             let
                 m =
                     { model | state = s }
             in
-            ( m, Api.getSessions [ ( "q", m.q ), ( "state", m.state ) ] GotSessions )
+            ( m, getSessions m )
 
         Forget key ->
             ( { model | forgetting = Set.insert key model.forgetting }, Api.forgetGrant key (Forgot key) )
