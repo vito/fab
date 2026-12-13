@@ -16,14 +16,32 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   let f = fab(fab: svc)
   let base = llm.withWorkspace(source)
   let plain = f.agent(base: base).tools.split("\n").filter { l => l.hasPrefix("## ") }
-  let empty = setSecret(name: "chief-empty", plaintext: "")
-  assert { !fab(fab: svc, readOnlyGithubToken: empty).agent(base: base).tools.contains("## gh\n") }
-  let fake = setSecret(name: "chief-test", plaintext: "not-a-token")
-  let configured = fab(fab: svc, readOnlyGithubToken: fake).agent(base: base).tools
+  assert(message: plain.join(", ")) { !plain.contains("## gh") and !plain.contains("## reviewComments") and plain.contains("## overview") and plain.contains("## read") }
+
+  # Exercise the checked-in secret command in isolation, never the host's gh.
+  let auth = project.withConfigEnvironment("chief").configRead(key: "modules.fab.settings.githubToken", effective: true)
+  assert { auth.hasPrefix("cmd://") }
+  let cmd = ["sh", "-c", auth.trimPrefix("cmd://")]
+  let host = container.from("alpine:3.22")
+  assert { host.withExec(cmd).stdout == "" }
+  let gh = host.withNewFile("/bin/gh", """
+    #!/bin/sh
+    [ "$*" = 'auth token' ] && [ -n "$LOGIN" ] || exit 1
+    echo not-a-token
+  """, permissions: 493)
+  let loggedOut = gh.withExec(cmd).stdout
+  assert { loggedOut == "" }
+  let empty = setSecret(name: "chief-empty", plaintext: loggedOut)
+  let unavailable = fab(fab: svc, githubToken: empty).agent(base: base).tools.split("\n").filter { l => l.hasPrefix("## ") }
+  assert { unavailable == plain }
+  let loggedIn = gh.withEnvVariable("LOGIN", "yes").withExec(cmd).stdout
+  assert { loggedIn.trimSpace == "not-a-token" }
+  let fake = setSecret(name: "chief-test", plaintext: loggedIn)
+  let configured = fab(fab: svc, githubToken: fake).agent(base: base).tools
   let tools = configured.split("\n").filter { l => l.hasPrefix("## ") }
-  assert(message: plain.join(", ")) { !plain.contains("## gh") and plain.contains("## overview") and plain.contains("## read") }
+  assert { !configured.contains("not-a-token") }
   assert(message: tools.join(", ")) { tools.contains("## gh") and tools.contains("## reviewComments") and tools.contains("## grep") and tools.contains("## find") }
-  ["comment", "updateComment", "pushBranch", "gistSync", "edit", "write", "generate", "install", "shell", "merge"].each { name =>
+  ["comment", "updateComment", "pushBranch", "gistSync", "push", "edit", "write", "generate", "install", "shell", "merge"].each { name =>
     assert(message: name) { !tools.contains("## " + name) }
   }
 

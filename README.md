@@ -297,23 +297,14 @@ vito/fab:
 dagger --env chief agent
 ```
 
-**Optional GitHub reads.** Create a separate fine-grained token with only
-read access to the repositories you want to inspect (metadata, contents,
-issues, pull requests, checks, statuses and actions as needed). Have your
-secret manager supply `CHIEF_GITHUB_READ_TOKEN` in the CLI environment.
-Set only the reference, not the token, in the chief env:
-
-```sh
-dagger settings --global --env chief fab readOnlyGithubToken 'cmd://printenv CHIEF_GITHUB_READ_TOKEN || true'
-```
-
-Keep this setting local. Omit it to run without GitHub tools. The command
-returns empty when unset, so other chief tools still load (a failing secret
-reference would stop Dagger before composition). Never use
-`gh auth token` or a publishing token here: the CLI command restrictions
-are in addition to, not a substitute for, GitHub permissions. There is no
-fallback to Contributor's global settings or the factory token. Restart
-the chief after changing settings.
+**GitHub reads.** If `gh` is already authenticated on the machine running
+Dagger, there's nothing to configure. The `chief` environment uses
+`gh auth token` as a Dagger secret, just like the factory setup above.
+Contributor's `readonly` role restricts the tools, not the permissions of
+your GitHub account. If `gh` is missing or logged out, the chief starts
+without GitHub tools; the other tools still work. To enable GitHub reads,
+install `gh` if needed, run `gh auth login` and restart the chief. Never
+paste a token into chat or commit one to `dagger.toml`.
 
 Ask for `gh pr view 17 --repo vito/fab --json baseRefName,headRefName,headRefOid,reviewDecision`,
 `gh pr checks 17 --repo vito/fab`, `gh pr view 17 --comments --repo vito/fab`,
@@ -321,7 +312,7 @@ Ask for `gh pr view 17 --repo vito/fab --json baseRefName,headRefName,headRefOid
 in an upstream repo. Contributor's read-only role allows reads including
 `gh api` GET, not publishing, commenting or merging.
 
-**Source** works without that token. `read(filePath:, offset: 40, limit: 10)`
+**Source** works without a `gh` login. `read(filePath:, offset: 40, limit: 10)`
 shows lines 41–50; `grep(regex:, glob:)` searches content and `find(pattern:)`
 finds paths. All three default to the workspace. Pass `ref:` like
 `https://github.com/owner/repo#<full head SHA>` (use the fork for fork PRs),
