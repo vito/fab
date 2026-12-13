@@ -75,7 +75,13 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: twice) { twice.contains("refused: fab POST /v1/prompts/") }
   let both = f.answerPrompt(prompt: promptRef(ps, "approval"), approval: FabApproval.ONCE, yes: true) rescue { err: Error => "refused: " + err.message }
   assert(message: both) { both.contains("exactly one answer") }
-  let ap = f.answerPrompt(prompt: promptRef(ps, "approval"), approval: FabApproval.DENY)
+  assert(message: ps) { ps.contains("github.com/vito/agents/committer@") }
+  let approval = promptRef(ps, "approval")
+  let conditional = f.answerPrompt(prompt: approval, approval: FabApproval.ONCE, notes: "only after tests pass") rescue { err: Error => err.message }
+  assert(message: conditional) { conditional.contains("only a choice answer can carry notes") }
+  let pending = f.prompts
+  assert(message: pending) { pending.contains(approval) }
+  let ap = f.answerPrompt(prompt: approval, approval: FabApproval.DENY)
   assert(message: ap) { ap.contains("answered prompt") and ap.contains("deny") }
 
   # A factory question: the demo's first gate round reaches no verdict and

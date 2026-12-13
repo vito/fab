@@ -175,7 +175,9 @@ type Fab {
   fab's brief of a scope (~1-2k tokens): what needs the owner's answer, what
   it waits on, constraints (decisions above it), decided but not done,
   confirmed, agents' readings, recent sessions, live agents. Read it before
-  recommending something that may already be decided.
+  recommending something that may already be decided. In the result,
+  prefix relative note ids with this scope before using other tools.
+  Slash-led ids are absolute.
   """
   brief(
     """
@@ -473,7 +475,10 @@ type Fab {
     }
     let pid = cut.takeLast[0]!
     let wid = clean(cut.dropLast.join(":"))
-    let picked = [approval != null, yes != null, text != null, choice != null or other != null].filter { b => b }.length
+    if (notes != null and choice == null and other == null) {
+      raise "answerPrompt: only a choice answer can carry notes"
+    }
+    let picked = [approval != null, yes != null, text != null, choice != null, other != null].filter { b => b }.length
     if (picked != 1) {
       raise "answerPrompt: give exactly one answer: approval, yes, text, or choice (or other)"
     }
@@ -531,7 +536,7 @@ let guide: String! = """
   Only kick-backs and build retries take guidance on later lines. Keep
   secrets and deletion in the UI.
 
-  Ids are absolute paths (fab/notes/dogfood); a workstream is the TASK note
-  at its path. Read brief() before recommending something that may already
-  be decided.
+  Read brief() before recommending something that may already be decided.
+  Tools take absolute ids. In a scoped brief, expand relative ids first:
+  shape in fab/intake means fab/intake/shape. Slash-led ids are absolute.
 """

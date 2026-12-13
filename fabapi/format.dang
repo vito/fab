@@ -163,7 +163,7 @@ let promptLines(p: Map[Decoded!]!, pad: String!): [String!]! {
 let promptBody(p: Map[Decoded!]!, pad: String!): [String!]! {
   let t = str(p, "type")
   let req = obj(p, "requester") ?? [:]
-  let who = [str(req, "agentName"), str(req, "agentHandle"), str(req, "module"), str(req, "function")].filter { s => s != "" }.uniq
+  let who = [str(req, "agentName"), str(req, "agentHandle"), str(req, "module"), str(req, "moduleRef"), str(req, "function")].filter { s => s != "" }.uniq
   let ref = `${str(p, "ws")}:${str(p, "id")}`
   let title = str(p, "title")
   let k = str(p, "kind")
