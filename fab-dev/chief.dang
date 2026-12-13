@@ -186,6 +186,13 @@ let checkChiefHistory(): Void {
     .withNewFile("/v1/decided", """
       {"decided":[{"id":"test/shape","title":"box","repos":["example/project"],"path":"test/shape-impl","question":"Which shape?","brief":"Implement box"}]}
     """)
+    .withNewFile("/v1/workstreams/rerun", JSON.encode({{state: {{
+      gates: [{{round: 2, verdict: "BLOCK", report: blockReport}},
+              {{round: 3, verdict: "PASS", report: "PASS\nRound 2 of at most 3. Resolved or answered since round 1: #1."}}],
+      answers: [{{round: 2, finding: 2, status: "DECLINED", note: "intentional"}}],
+      round: {{gate: 3}}, report: {{round: 1, status: "done"}},
+    }}, reports: [{{name: "report.html"}}]}}))
+    .withNewFile("/r/rerun/report.html", "<p>Obsolete delivery</p>")
     .withNewFile("/v1/workstreams/review", """
       {"reports":[{"name":"report.html","url":"https://invalid.invalid"}],"state":{
         "gates":[{"round":1,"verdict":"BLOCK","head":"abc","report":"IMPORTANT:\n- #1 code:1 — fix this\n- #2 code:2 — also this\n- #3 code:3 — later\n- #4 code:4 — check"},
@@ -213,7 +220,12 @@ let checkChiefHistory(): Void {
   let unavailable = old.events(workstream: "test") rescue { err: Error => err.message }
   assert(message: unavailable) { unavailable.contains("Events unavailable") }
   let report = f.report(workstream: "review")
-  assert(message: report) { report.contains("One & two") and report.contains("Passed") and !report.contains("private") }
+  assert(message: report) { report.hasPrefix("FINAL REPORT review\nOne & two") and report.contains("Passed") and !report.contains("private") }
+  let stale = f.report(workstream: "rerun")
+  assert(message: stale) { stale.contains("No final report for rerun round 3") and !stale.contains("Obsolete") }
+  let rerun = f.gate(workstream: "rerun", round: 2)
+  let summary = rerun.split(blockReport)[0]!
+  assert(message: rerun) { rerun.contains(blockReport) and !summary.contains("#9") and summary.contains("resolved): #2\n") and summary.contains("#1: no answer · resolved") and summary.contains("#2: DECLINED · intentional") }
   assert { f.report(workstream: "missing").contains("unavailable") }
   let gate = f.gate(workstream: "review", round: 1)
   assert(message: gate) { gate.contains("BLOCK at abc") and gate.contains("FIXED · abc123") and gate.contains("DECLINED · by design") and gate.contains("DEFERRED · follow-up") and gate.contains("resolved): #2, #3\n") }

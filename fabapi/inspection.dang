@@ -43,6 +43,23 @@ let eventsText(page: Map[Decoded!]!, since: Int!): String! {
   }).join("\n")
 }
 
+# As in factory/rules.dang findingsOf, only the reviewer's finding
+# sections count. At the margin a footer or dropped section ends one.
+let findingNumbers(review: String!): [Int!]! {
+  let active = false
+  let numbers: [Int!]! = []
+  review.split("\n").each { line =>
+    if (line.trimSpace == "" or line.hasPrefix(" ") or line.hasPrefix("\t")) { continue }
+    let entry = line.match(`^-?\s*#(\d+)\s+\S+\s+`)
+    if (entry == null) {
+      active = line.toUpper.match(`^(IMPORTANT|CONCERN|NIT|PRE-EXISTING|DECISIONS)\b`) != null
+    } else if (active) {
+      numbers += [entry.captures[0]!.toInt]
+    }
+  }
+  numbers.uniq
+}
+
 # Keep the review verbatim, including evidence and suggested fixes. Index
 # only numbered findings, never references to them in the surrounding text.
 let gateText(state: Map[Decoded!]!, round: Int): String! {
@@ -58,12 +75,16 @@ let gateText(state: Map[Decoded!]!, round: Int): String! {
   let review = str(selected, "report")
   let answers = objs(state, "answers").filter { a => num(a, "round") == n }
   let next = gates.find { g => num(g, "round") > n }
-  let marker = `Resolved or answered since round ${n}: `
+  # Reviewer counts verdicts; factory rounds (including answers) count
+  # attempts, even an incomplete gate followed by a rerun.
+  let heading = review.match(`(?m)^Round (\d+) of at most`)
+  let prior = heading.captures[0] ?? toString(n)
+  let marker = `Resolved or answered since round ${prior}: `
   let resolved = str(next ?? [:], "report").split("\n").filter { l => l.contains(marker) }.flatMap { l =>
-    l.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
+    l.split(marker)[1]!.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
   }
   let outstanding: [String!]! = []
-  let findings = review.matchAll(`(?m)^(?:- *)?#(\d+)\s+`).map { m => m.captures[0]!.toInt }.uniq
+  let findings = findingNumbers(review)
   let responses = (findings + answers.map { a => num(a, "finding") }).uniq.map { i =>
     let answer = answers.filter { a => num(a, "finding") == i }.takeLast[0] ?? [:]
     let status = str(answer, "status")

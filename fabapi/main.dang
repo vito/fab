@@ -236,7 +236,13 @@ type Fab {
   report(workstream: String!): String! @cache(policy: FunctionCachePolicy.Never) {
     let id = requiredPath(workstream)
     let detail = decode(get("/v1/workstreams/" + esc(id)))
-    let run = obj(obj(detail, "state") ?? [:], "report") ?? [:]
+    let state = obj(detail, "state") ?? [:]
+    let run = obj(state, "report") ?? [:]
+    let current = num(obj(state, "round") ?? [:], "gate")
+    let reported = num(run, "round")
+    if (reported > 0 and reported < current) {
+      return `No final report for ${id} round ${current} yet (previous report round ${reported}).`
+    }
     let status = str(run, "status")
     if (status != "" and status != "done") {
       return `Final report for ${id}: ${status} (round ${num(run, "round")}).`
@@ -247,7 +253,7 @@ type Fab {
     # Never follow a URL supplied by a workstream or the HTML itself.
     let html = response(api, "GET", "/r/" + esc(id) + "/report.html", "") rescue { err: Error => null }
     if (html == null) { return `Final report unavailable for ${id}.` }
-    `FINAL REPORT ${id}\n` + reportText(html)
+    `FINAL REPORT ${id}` + "\n" + reportText(html)
   }
 
   """
