@@ -2,7 +2,9 @@
 # seeds TASKs ready to start (one readied by a seeded answer); check what
 # is ready and what isn't, its ranking and fields, ?scope=, the note.ready
 # feed entry, an answer that readies a TASK, starting a workstream at a
-# ready TASK (which adopts it), and the decisions fold a builder starts with.
+# ready TASK (which adopts it), the decisions fold a builder starts with,
+# and the decisions nothing implements yet (decided, not done): which, their
+# fields, ?scope=, and starting a workstream beside one.
 
 let readyScript: String! = """
   #!/bin/sh
@@ -68,6 +70,28 @@ let readyScript: String! = """
   echo "$D" | grep -qE 'NEEDS|One box that drafts|HANDLES' && fail "has questions or handles"
   [ "$(curl -sf "$API/v1/brief?fold=decisions&scope=nowhere/at-all")" = "" ] || fail "decisions where there are none"
   echo "✔ the decisions fold: the scope's decisions and its ancestors' constraints, nothing asked"
+
+  # Decided, not done: the owner's open decisions nothing implements yet.
+  dids() { jq -r '[.decided[].id] | join(",")'; }
+  DD=$(curl -sf $API/v1/decided) || fail "GET /v1/decided"
+  echo "$DD" | jq -r '.decided[] | "  " + .id + " · " + .title + " → " + .path'
+  [ "$(echo "$DD" | dids)" = "fab/ui/theme-default,fab/notes/plain-text,fab/intake/one-question-at-a-time,fab/engine-only" ] || fail "decided, newest first: $(echo "$DD" | dids)"
+  echo "✔ decided, not done, newest first: not no-polling (fab/ui/live-agents names it), path-field (under the TASK one-box), nor answers inside live workstreams (dogfood/naming)"
+  T=$(echo "$DD" | jq -c '.decided[0]')
+  [ "$(echo "$T" | jq -r '.question + "|" + .path + "|" + (.repos | join(","))')" = "Which theme does the UI start in?|fab/ui/theme-default-impl|vito/fab" ] || fail "theme-default: $T"
+  echo "$T" | jq -e '.brief | contains("/fab/ui/theme-default") and contains("> Follow the system, with a toggle") and contains("> Which theme")' >/dev/null || fail "its brief: $T"
+  echo "✔ each gives the question it answered, a free sibling path, a brief quoting it, its repo: labels"
+  [ "$(curl -sf "$API/v1/decided?scope=fab/ui" | dids)" = fab/ui/theme-default ] || fail "decided in fab/ui: $(curl -sf "$API/v1/decided?scope=fab/ui")"
+  echo "✔ ?scope=fab/ui: its own"
+
+  # Start beside it, as the composer is prefilled: it leaves the list, and
+  # its builder starts with the decision.
+  BODY=$(echo "$T" | jq -c '{title: .title, brief: .brief, repo: "vito/fab", base: "main", path: .path}')
+  expect "$(post -d "$BODY" $API/v1/workstreams)" 201 "a workstream started beside fab/ui/theme-default"
+  [ "$(jq -r .workstream.id /tmp/out)" = fab/ui/theme-default-impl ] || fail "started at $(jq -r .workstream.id /tmp/out)"
+  curl -sf $API/v1/decided | jq -e '.decided[] | select(.id == "fab/ui/theme-default")' >/dev/null && fail "still decided, not done, once started"
+  curl -sf "$API/v1/brief?fold=decisions&scope=$(esc fab/ui/theme-default-impl)" | grep -q '/fab/ui/theme-default  Follow the system' || fail "its builder would not get the decision"
+  echo "✔ it left the list, and its builder starts with the decision"
 """
 
 let checkReady(source: Workspace!): String! {

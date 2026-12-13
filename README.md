@@ -221,6 +221,18 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   (the TASK's id as the path, so the workstream adopts it; its repo if it
   has exactly one `repo:` label, else you pick; base `main`); nothing
   starts until you press Start. fab never starts work on its own.
+- **Decided, not done, derived.** An open DECISION by you is listed when
+  nothing implements it yet: no live workstream encloses it (answers there
+  are steered into it), no plain open TASK holds it at its scope (not an
+  umbrella: a builder started there gets its scope's decisions), and no
+  TASK or workstream at or under its scope names it (its id, absolute, in
+  the text or brief, or in a `blockedBy`). `GET /v1/decided` (`?scope=`
+  narrows to a subtree) lists them newest decided first, each with a free
+  path beside it (`<id>-impl`) and a brief quoting it and the question it
+  answered; Home and the Scopes page list them, and **Start** fills the
+  composer with those. A workstream started from it names the decision, so
+  it leaves the list. Standing rules you never mean to build (constraints)
+  leave it when marked DONE; they still constrain the scopes under them.
 - **Builders start with what is decided.** A builder's first message
   carries its scope's DECISIONs, its ancestors' constraints, and the
   answers to what its TASK waited on elsewhere (blockedBy)

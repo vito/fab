@@ -473,7 +473,8 @@ type FabDev {
   ready to start; check what is ready (open, not blocked, no workstream at
   its path, no open work under it, no pull request), its ranking, ?scope=,
   the note.ready entry an answer writes, starting a workstream at a ready
-  TASK, and the decisions fold a builder starts with.
+  TASK, the decisions fold a builder starts with, and the decisions nothing
+  implements yet (GET /v1/decided) and starting a workstream beside one.
   """
   readyApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
     print(checkReady(source))
