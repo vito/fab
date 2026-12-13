@@ -184,6 +184,8 @@ type Step {
   # planned branches as the workstream's pull requests (not opened yet).
   let withBuilder(handle: String!, head: String): Step! {
     state.startHead = head
+    # The replacement's task already includes all queued steers in the brief.
+    state.pendingSteers = []
     state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
     state.prs = placeholders(state)
     self
@@ -406,6 +408,9 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     return d.fail("build", "there is no builder to observe")
   }
   let st = o.builderState ?? ""
+  if (st == "PAUSED" and waitingOn.isEmpty and !d.state.pendingSteers.isEmpty) {
+    return resumeDeferred(d, b.handle)
+  }
   if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
     return d.waitOn(b.handle)
   }
@@ -443,11 +448,11 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # straight back to the gate when the builder stopped to ask a question.
   let previous = layersOf(d.state).takeLast[0]!
   let unchanged = top.branch == previous.branch and top.head == (d.state.startHead ?? previous.head)
+  # If this turn leads to another one, compare against the head it left,
+  # not the one at spawn (which may be several questions ago).
+  r.state.startHead = top.head
   if (!r.state.pendingSteers.isEmpty and waitingOn.isEmpty) {
-    # The last blocker went away without an answer before we settled.
-    let pending = r.state.pendingSteers.join("\n\n")
-    r.state.pendingSteers = []
-    return r.send(b.handle, steerMessage(pending)).waitOn(b.handle)
+    return resumeDeferred(r, b.handle)
   }
   if (!waitingOn.isEmpty and (unpushed != null or unchanged or top.head == o.baseHead or !r.state.pendingSteers.isEmpty)) {
     return r.park(waitingOn)
@@ -467,6 +472,13 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
   let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and the builder's report") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
+}
+
+# The last blocker disappeared without an answer before settlement.
+let resumeDeferred(d: Step!, handle: String!): Step! {
+  let message = reconciliationMessage(d.state.pendingSteers)
+  d.state.pendingSteers = []
+  d.send(handle, message).waitOn(handle)
 }
 
 let gating(d: Step!, o: Observed!): Step! {
@@ -903,7 +915,9 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   }
   let err = o.error
   if (err != null) {
-    return d.fail("build", err)
+    let failed = d.fail("build", err)
+    failed.state.failure = Failure(phase: "build", error: err, pending: guidance)
+    return failed
   }
   if (o.spawned != null) {
     return building(d, o)
@@ -911,6 +925,15 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   let b = builderOf(d.state)
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
+  }
+  # A failed turn can already have pushed, even on a new stack. Use
+  # the branch the retry observed, not the previous successful plan.
+  let plan = o.plan
+  if (plan != null and !plan.layers.isEmpty) {
+    d.state.plan = plan
+    d.state.startHead = plan.layers.takeLast[0]!.head
+  } else if (o.head != null) {
+    d.state.startHead = o.head
   }
   d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
@@ -942,7 +965,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     return r.note("steer saved until the remaining questions are resolved")
   }
   r.state.waitingOn = []
-  text = (r.state.pendingSteers + [text]).join("\n\n")
+  let message = if (e.reconcile) { reconciliationMessage(r.state.pendingSteers) } else { steerMessage((r.state.pendingSteers + [text]).join("\n\n")) }
   r.state.pendingSteers = []
   let b = builderOf(r.state)
   if (b == null) {
@@ -956,7 +979,9 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
       r.state.questions = []
     }
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
-    return moved.fail("build", err)
+    let failed = moved.fail("build", err)
+    failed.state.failure = Failure(phase: "build", error: err, pending: message)
+    return failed
   }
   if (phase == "deliver" or phase == "done") {
     # New work after delivery: the kick-back budget starts over.
@@ -979,7 +1004,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   if (phase != "build") {
     r.state.startHead = o.startHead ?? layersOf(r.state).takeLast[0]!.head
   }
-  r = r.send(b.handle, steerMessage(text))
+  r = r.send(b.handle, message)
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
@@ -1218,6 +1243,12 @@ let retryMessage(s: State!, guidance: String!): String! {
     parts += ["", guidance]
   }
   parts.join("\n")
+}
+
+let reconciliationNotice: String! = "Automatic update: the questions you were waiting on no longer block this task. This is not an owner decision. Check the current brief and notes before continuing; ask again if a decision is still needed."
+
+let reconciliationMessage(pending: [String!]!): String! {
+  if (pending.isEmpty) { reconciliationNotice } else { reconciliationNotice + "\n\n" + steerMessage(pending.join("\n\n")) }
 }
 
 let steerMessage(text: String!): String! {

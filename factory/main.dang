@@ -131,6 +131,7 @@ type Factory {
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
        "waitingOn": ["<blocking note id>", ...], "pendingSteers": ["..."],
+       "startHead": "<top head at start of builder turn>"?,
        "round": {"build": 0, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
@@ -152,8 +153,12 @@ type Factory {
       {"kind": "created"}
       {"kind": "agent-settled", "handle": "<agent handle>"}
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
-      {"kind": "steer", "text": "..."}
-      {"kind": "tick"}
+      {"kind": "steer", "text": "...", "answeredNote": "<id>"?, "blockingAnswer": true?}
+      {"kind": "tick", "reconcile": true?}
+
+  blockingAnswer marks an answer to this workstream's blocking note,
+  including during recovery from failed. startHead distinguishes a push
+  from the existing head at spawn, retry, kick-back or a previous wait.
 
   During build or recovery the runner may include waitingOn in the event:
   local blocking questions, including those answered by later queued steers.
@@ -193,8 +198,9 @@ type Factory {
     and body each); -> build, waits on it.
   - agent-settled (the builder, in build): reads its reply, its plan and
     answers (from its tool calls) and every planned branch's head; -> gate
-    with again. Failed, a branch not pushed, a layer with no commits of its
-    own, or an unusable plan -> failed. No plan: one pull request on the
+    with again. A builder asking instead of pushing stays in build with
+    waitingOn and no agent wait. Otherwise a failed agent, missing push,
+    empty layer or unusable plan -> failed. No plan: one pull request on the
     work branch, titled after the workstream, its body the builder's
     report.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
@@ -228,9 +234,11 @@ type Factory {
     builder that is gone or stopped spawns a new one on the top of the
     stack, with the gate's report in its task.
   - tick in build: re-reads the builder (respawning it on the branch if its
-    session is gone). Ticks do nothing while a question is open.
-  - steer: added to the brief (the gate reads it) and sent to the builder,
-    if there is one; any phase but build moves back to build (a new build
+    session is gone). Parked builds only reconcile changed blockers; if
+    the last one disappears, automatically recheck without implying an answer.
+  - steer: added to the brief (the gate reads it). During a blocking wait
+    it queues in pendingSteers until the last answer or reconciliation.
+    Otherwise it goes to the builder, if there is one; any phase but build moves back to build (a new build
     round), and reopening deliver or done resets the kick-back count. If
     the builder is gone (its session released) or stopped, a new one
     starts on the top of the stack with the brief, the steer, its earlier
@@ -261,7 +269,7 @@ type Factory {
     # A removed or reparented question sends no answer. Resume through
     # the same liveness path, without inventing an owner decision.
     if (e.kind == "tick" and e.reconcile and !s.waitingOn.isEmpty and e.waitingOn.isEmpty) {
-      e = Event(kind: "steer", text: "The questions you were waiting on no longer block this task. Check the current brief and notes before continuing.", reconcile: true)
+      e = Event(kind: "steer", text: reconciliationNotice, reconcile: true)
     }
     let canned = observed
     if (canned != null) {
@@ -432,7 +440,7 @@ type Factory {
       return Observed()
     }
     let h = b.handle
-    let guidance = steerGuidance(e.text ?? "")
+    let guidance = if (e.reconcile) { reconciliationNotice } else { steerGuidance(e.text ?? "") }
     let st = toString(Dagger.agent(handle: h).state) rescue {
       err: Error => return spawnBuilder(s, guidance, Observed(notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`]))
     }
@@ -441,7 +449,9 @@ type Factory {
     }
     if (s.workstream.phase != "build") {
       # A fresh round may start after someone else moved the branch.
-      return Observed(builderState: st, startHead: branchHead(s))
+      # A lookup failure must not prevent sending the answer to a live builder.
+      let head = branchHead(s) rescue { err: Error => return Observed(builderState: st, notes: ["could not refresh build baseline: " + plain(err.message)]) }
+      return Observed(builderState: st, startHead: head)
     }
     Observed(builderState: st)
   }

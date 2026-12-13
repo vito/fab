@@ -52,8 +52,11 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 - **What an agent is doing:** `agent(handle: "<H>") { state transcript }` from
   any session on the engine. `messages` gives structured tool calls; the
   workstream page shows the transcript too.
-- **Interrupt it** (it parks PAUSED, and fab keeps waiting; a Steer then
-  delivers the message and resumes it): the workstream page's **pause**
+- **Waiting on you** in build is not stuck. Check `state.waitingOn` and
+  Needs you. `pendingSteers` are saved until the last blocking answer;
+  refused answer events retry ahead of ticks. Tick reconciles removed or
+  moved questions and resumes only when the last blocker is gone.
+- **Interrupt it** (PAUSED; Steer resumes it unless blocked): the workstream page's **pause**
   button, `POST /v1/agents/<H>/pause` (**stop**: `/stop`), or straight to
   the engine:
   ```sh
@@ -61,7 +64,7 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
     -d '{"query":"{ agent(handle: \"<H>\") { pause(interrupt: true) } }"}'
   ```
   (Agent verbs return an ID over plain GraphQL, so there's no subselection.)
-  `{ agent(handle: "<H>") { stop(kill: true) } }` ends it instead. fab then fails the workstream with "the
+  `{ agent(handle: "<H>") { stop(kill: true) } }` ends it instead. A parked builder is replaced on resume. For an active build fab then fails the workstream with "the
   builder is stopped": Retry respawns a builder on the branch, or Steer
   respawns one carrying the steer. `$PORT`/`$TOKEN` can come from
   `sessions/<ws>.json`, or from any session, since lookup is engine-wide.

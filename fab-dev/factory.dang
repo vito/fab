@@ -989,6 +989,11 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { parsed(late).waits.isEmpty and parsed(late).state.waitingOn == ["typo/scope"] }
   let cleared = parsed(stepOf(f, nextState(late), JSON.encode({{kind: "tick", reconcile: true}}), none))
   assert { cleared.state.waitingOn.isEmpty and cleared.sends[0]!.message.contains("British spelling") }
+  let paused = parsed(stepOf(f, nextState(finishing), ev("tick"), JSON.encode({{builderState: "PAUSED"}})))
+  assert { paused.sends[0]!.resume and paused.sends[0]!.message.contains("British spelling") }
+  let replacement = nextState(stepOf(f, nextState(finishing), ev("tick"), JSON.encode({{spawned: "B2", startHead: ""}})))
+  let completed = parsed(stepOf(f, replacement, settledEv("B2"), idle("done", "h1")))
+  assert { completed.state.workstream.phase == "gate" and completed.sends.isEmpty }
   let lost = parsed(stepOf(f, started, settle, JSON.encode({{builderState: "LOST"}})))
   assert { lost.state.waitingOn == ids and lost.waits.isEmpty }
   let out = stepOf(f, started, settle, stopped)
@@ -997,9 +1002,15 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { wait.waits.isEmpty and wait.questions.isEmpty and wait.state.failure == null and !wait.again }
   let tick = parsed(stepOf(f, nextState(out), ev("tick"), none))
   assert { tick.state.waitingOn == ids and tick.waits.isEmpty and tick.transitions.isEmpty }
+  let auto = parsed(stepOf(f, nextState(out), JSON.encode({{kind: "tick", reconcile: true}}), none))
+  assert { auto.sends[0]!.message.contains("not an owner decision") and !auto.sends[0]!.message.contains("The owner steers") }
   let partial = stepOf(f, nextState(out), JSON.encode({{kind: "steer", text: "British spelling", waitingOn: ["typo/scope"]}}), none)
   assert { parsed(partial).sends.isEmpty and parsed(partial).state.waitingOn == ["typo/scope"] }
   let answer = steerEv("Question: Which files?\nAnswer: README only")
+  # A pushed turn that parked due to deferred guidance sets a new baseline.
+  let pushed = nextState(stepOf(f, nextState(finishing), settle, idle("scope?", "h1")))
+  let continued = nextState(stepOf(f, pushed, answer, none))
+  assert { parsed(stepOf(f, continued, settle, idle("another question", "h1"))).state.waitingOn == ids }
   let resumed = stepOf(f, nextState(partial), answer, none)
   let r = parsed(resumed)
   assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
@@ -1020,7 +1031,18 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { phaseOf(failed) == "failed" }
   let first = parsed(stepOf(f, failed, early, none))
   assert { first.state.waitingOn == ["typo/scope"] and first.state.questions.isEmpty and first.sends.isEmpty }
-  let broken = parsed(stepOf(f, failed, answer, JSON.encode({{error: "spawn failed"}})))
+  let brokenOut = stepOf(f, failed, answer, JSON.encode({{error: "spawn failed"}}))
+  let broken = parsed(brokenOut)
+  let retried = parsed(stepOf(f, nextState(brokenOut), answerEv("Q-2", "Retry"), none))
+  assert { retried.sends[0]!.message.contains("Answer: README only") }
+  let afterPush = JSON.encode({{builderState: "FAILED", head: "h1"}})
+  let failedPush = nextState(stepOf(f, started, settledEv(builderH), afterPush))
+  let retry = nextState(stepOf(f, failedPush, answerEv("Q-1", "Retry"), afterPush))
+  assert { parsed(stepOf(f, retry, settle, idle("scope?", "h1"))).state.waitingOn == ids }
+  let flat = stackPlan("h1", "h1")
+  let flatFailure = nextState(stepOf(f, started, settledEv(builderH), flat))
+  let flatRetry = nextState(stepOf(f, flatFailure, answerEv("Q-1", "Retry"), flat))
+  assert { parsed(stepOf(f, flatRetry, settle, flat)).state.waitingOn == ids }
   assert { broken.state.questions.map { q => q.id } == ["Q-2"] and broken.state.failure!.error == "spawn failed" }
   let recovered = parsed(stepOf(f, failed, answer, none))
   assert { recovered.state.questions.isEmpty and recovered.state.failure == null and recovered.waits[0]!.agent == builderH }

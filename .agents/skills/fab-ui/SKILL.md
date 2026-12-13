@@ -115,18 +115,22 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
 - **Tick:** step the factory now, the same as the background ticker. What it
   does depends on the phase: intake retries the spawn, build re-reads (or
   respawns) the builder, gate runs the gate, deliver opens or polls the PRs.
-  It does nothing while a question is open.
+  Factory questions pause ticks. A build parked on QUESTION notes only
+  reconciles changed blockers, resuming if the last one disappears. The
+  board and workstream's **waiting on you** links jump to Needs you.
 - **Message this agent:** goes straight to that agent's mailbox, and the
   factory never sees it. It's safe mid-build; after build, it can produce
   ungated work.
 - **Steer this workstream:** goes through the factory. It's added to the
   brief, sent to the builder (or a respawned one), and reopens build.
+  While waiting for decisions it queues instead. The last answer sends
+  the batch, resuming a paused builder or replacing a stopped one.
 - **pause / stop** (on each agent's row, by its recorded state): `POST
   /v1/agents/<handle>/pause` and `/stop`, the engine's `agent(handle:) {
   pause(interrupt: true) }` and `{ stop(kill: true) }` (`EngineAgents`; over
   plain GraphQL they return IDs, so there's no subselection). Each is logged
   as yours (`agent.paused`, `agent.stopped`). Pause + Steer is interrupt and
-  redirect: the steer's send resumes the builder. Stop asks first; a
+  redirect: the steer resumes the builder when unblocked. Stop asks first; a
   builder fab waits on then settles STOPPED, and the factory fails the
   workstream with Retry (a new builder) / Abandon.
 - **Delete…:** for a workstream that should never have existed (see

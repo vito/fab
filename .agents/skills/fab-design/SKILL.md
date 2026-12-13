@@ -66,7 +66,9 @@ How a phase reacts to an event:
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
 - **agent-settled** (builder, in build) reads its reply, plan and branches,
-  then goes to gate.
+  then goes to gate. A turn with no push against `startHead` and open
+  blocking questions under this TASK instead parks in build: `waitingOn`
+  lists their IDs, the session stays held, but there is no agent wait.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
   only the delta).
   - PASS → deliver.
@@ -77,7 +79,17 @@ How a phase reacts to an event:
   - Closed unmerged → a question.
 - **steer** appends to the brief (the gate and the reporter read it), sends
   it to the builder (or respawns one on the branch head with the brief,
-  steers and last gate report), and reopens build.
+  steers and last gate report), and reopens build. While blocked, steers
+  queue in `pendingSteers`. Each local `blockingAnswer` steer is committed
+  with its decision and counts as outstanding until processed; the last
+  delivers the batch. A refused answer stays queued for retry.
+- **Retiring a blocker is not answering it.** Notes are shared, trusted
+  memory, not access-controlled by scope. The owner or a notes-enabled
+  agent can retire an obsolete question, even in another workstream via
+  an absolute ID. Only the owner can supply the answer. Reconciliation
+  on tick automatically resumes when no blockers remain (also after
+  deletion or reparenting), explicitly as a request to recheck the work,
+  not permission to infer a choice. Ask again if a decision is still needed.
 - **Errors** in any effect → failed, with a question: Retry or Abandon.
 - **Ticks**: the runner ticks idle active workstreams (`--tick` 10m), and
   deliver more often (`--tick-deliver` 2m), using the host's `gh` so open PRs
