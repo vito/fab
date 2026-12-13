@@ -7,6 +7,7 @@ module Api exposing
     , Choice
     , ChoiceOption
     , Cloud
+    , Decided
     , DeleteAgent
     , DeleteBranch
     , DeleteCounts
@@ -57,6 +58,7 @@ module Api exposing
     , forgetGrant
     , getAgent
     , getBrief
+    , getDecided
     , getNeeds
     , getNote
     , getNotes
@@ -1111,6 +1113,41 @@ ready =
 getReady : String -> (Result Error (List Ready) -> msg) -> Cmd msg
 getReady inScope =
     get ("/v1/ready" ++ query [ ( "scope", inScope ) ]) (D.field "ready" (D.list ready))
+
+
+{-| Decided is a decision of yours that nothing implements yet: path and
+brief are what a workstream beside it, implementing it, would start with.
+-}
+type alias Decided =
+    { id : String
+    , scope : String
+    , title : String
+    , text : String
+    , question : String
+    , path : String
+    , brief : String
+    , repos : List String
+    , at : Int
+    }
+
+
+decided : Decoder Decided
+decided =
+    D.succeed Decided
+        |> andMap (str "id")
+        |> andMap (str "scope")
+        |> andMap (str "title")
+        |> andMap (str "text")
+        |> andMap (str "question")
+        |> andMap (str "path")
+        |> andMap (str "brief")
+        |> andMap (strs "repos")
+        |> andMap (time "at")
+
+
+getDecided : String -> (Result Error (List Decided) -> msg) -> Cmd msg
+getDecided inScope =
+    get ("/v1/decided" ++ query [ ( "scope", inScope ) ]) (D.field "decided" (D.list decided))
 
 
 type alias Scope =

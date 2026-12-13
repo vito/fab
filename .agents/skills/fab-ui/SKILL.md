@@ -53,6 +53,10 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   it, no `pr:` label; by what they unblock, then age); a card's
   **Start…** fills the composer (path = the TASK's id, its single `repo:`
   label or the owner picks, base main) and never starts anything itself.
+  **Decided, not done** lists the owner's open decisions nothing
+  implements yet (`GET /v1/decided`, newest first); its **Start…** fills
+  the composer with a free path beside the decision and a brief quoting
+  it (`/?start=<path>&decision=<id>&…`).
 - **Workstream** (`/ws/<path>`, real slashes: `/ws/fab/notes/dogfood`;
   link with `wsHref`):
   - breadcrumbs of its scopes, a blocked badge, the workstream it is part
@@ -73,7 +77,8 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   (open and blocking questions, max leverage, tasks and blocked tasks,
   done, decisions, workstreams; a ready badge); the selected scope's
   Needs-you, its Ready list (Start links to Home's composer, prefilled
-  through `/?start=<id>&title=…`), and its brief as an agent there gets it.
+  through `/?start=<id>&title=…`), its decided-not-done list, and its
+  brief as an agent there gets it.
 - **Memory** (`/memory?scope=` or `?label=`, `&kind=`, `&status=`,
   `&note=`): notes in brief()'s columns, with derived badges; a selected
   note's history in the side panel; the brief, folded.
@@ -137,8 +142,9 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
 - Run `fab serve --demo` (`--demo-no-token` shows delivery failing). On a
   fresh fab.db it seeds one workstream with a prompt of every type, and
   scopes (blocking questions, cross-scope `blockedBy`) for Needs-you's
-  ranking and the Scopes page, and TASKs ready to start (one readied by
-  a seeded answer). Create
+  ranking and the Scopes page, TASKs ready to start (one readied by a
+  seeded answer), and decisions nothing implements yet (one a seeded
+  answer). Create
   workstreams from the composer to walk the phases. From a sandbox, bind
   `fab-dev`'s `demo(source)` service (it builds your workspace) as `fab`,
   and open `http://fab:7070`.
@@ -151,7 +157,8 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   Restore `dagger.toml` before committing, so the install isn't committed.
 - `fab-dev/prompts-api` checks the prompt endpoints over the demo,
   `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,
-  `fab-dev/ready-api` the Ready list and starting at a ready TASK,
+  `fab-dev/ready-api` the Ready and decided-not-done lists and starting
+  from them,
   `fab-dev/delete-api` deletion, and
   `web_test.go` the pages' server side.
 - Restore `dagger.toml` and `dagger.lock` before committing if you

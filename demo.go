@@ -220,7 +220,7 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 		},
 		func() error {
 			return note(NoteInput{ID: "fab/ui/live-agents", Kind: "TASK", Labels: []string{"repo:vito/fab"},
-				Text: "Show agents' states live, without polling", BlockedBy: []string{"dagger/engine/agent-events"}})
+				Text: "Show agents' states live, without polling\n\nAs /fab/ui/no-polling says.", BlockedBy: []string{"dagger/engine/agent-events"}})
 		},
 		func() error {
 			return note(NoteInput{ID: "fab/ui/pause-stop", Kind: "TASK", By: "USER", Labels: []string{"repo:vito/fab"},
@@ -243,6 +243,27 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 		},
 		func() error {
 			_, _, err := r.AnswerNote(ctx, "fab/intake/one-box/path-field", "Suggested, editable under 'more'")
+			return err
+		},
+		// Decided, not done: the owner's decisions nothing implements yet.
+		// fab/engine-only and one-question-at-a-time above are (their
+		// scopes are umbrellas), and so are a plain one under fab/notes and
+		// an answer in fab/ui, a namespace. Not so: no-polling, which
+		// fab/ui/live-agents names, and path-field, under the TASK one-box.
+		func() error {
+			return note(NoteInput{ID: "fab/ui/no-polling", Kind: "DECISION", By: "USER", Text: "The UI never polls: every change arrives over SSE."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/notes/plain-text", Kind: "DECISION", By: "USER", Labels: []string{"repo:vito/fab"},
+				Text: "Briefs stay plain text: no Markdown rendering in agents' context."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/ui/theme-default", Kind: "QUESTION", Labels: []string{"repo:vito/fab"},
+				Text:    "Which theme does the UI start in?",
+				Options: []string{"Follow the system, with a toggle", "Always dark"}, Recommended: "Follow the system, with a toggle"})
+		},
+		func() error {
+			_, _, err := r.AnswerNote(ctx, "fab/ui/theme-default", "Follow the system, with a toggle")
 			return err
 		},
 	}

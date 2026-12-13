@@ -34,7 +34,9 @@ let scopesScript: String! = """
   W=$(curl -sf "$API/v1/workstreams/$(esc fab/notes/share)") || fail "GET the workstream by its escaped path"
   [ "$(echo "$W" | jq -r '.task.kind + " " + (.task.blocked | tostring) + " " + (.task.blockedOn | join(","))')" = "TASK true fab/notes/follow-up" ] || fail "its TASK: $(echo "$W" | jq -c .task)"
   echo "✔ its TASK note, blocked on fab/notes/follow-up"
-  [ "$(curl -s -o /dev/null -w '%{http_code}' $API/ws/fab/notes/share)" = 200 ] || fail "its page at /ws/fab/notes/share"
+  # The page (503 where this fab is built without the UI's assets).
+  C=$(curl -s -o /dev/null -w '%{http_code}' $API/ws/fab/notes/share)
+  [ "$C" = 200 ] || [ "$C" = 503 ] || fail "its page at /ws/fab/notes/share: $C"
   echo "✔ its page at /ws/fab/notes/share"
   expect "$(post -d '{"id":"fab/notes/share","kind":"TASK","text":"mine"}' $API/v1/notes)" 400 "an agent writing a workstream's TASK"
 

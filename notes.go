@@ -438,6 +438,27 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 	return n, hist, rows.Err()
 }
 
+// AnsweredQuestions maps each note that was a QUESTION and is now something
+// else (a DECISION answering it) to the question's text, as last asked.
+func (s *Store) AnsweredQuestions(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, json_extract(r.record, '$.text') FROM note_revisions r JOIN notes n ON n.id = r.id
+		WHERE json_extract(r.record, '$.kind') = 'QUESTION' AND n.kind != 'QUESTION' ORDER BY r.id, r.rev`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id string
+		var text sql.NullString
+		if err := rows.Scan(&id, &text); err != nil {
+			return nil, err
+		}
+		out[id] = text.String
+	}
+	return out, rows.Err()
+}
+
 // NoteQuery filters Notes.
 type NoteQuery struct {
 	Label  string // carries this label

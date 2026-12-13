@@ -94,6 +94,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
 	mux.HandleFunc("GET /v1/needs", s.needRunner(s.needs))
 	mux.HandleFunc("GET /v1/ready", s.needRunner(s.ready))
+	mux.HandleFunc("GET /v1/decided", s.needRunner(s.decided))
 	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 
 	// Deleting what should never have existed: the owner's only, never
@@ -824,11 +825,11 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 }
 
 // ready is the TASKs ready to start (NoteIndex.Ready: open, not blocked,
-// no workstream at their path), ranked by what they would unblock, then
-// age, oldest first. Each gives its id, title, what it unblocks and its
-// repo: labels' repos. ?scope= narrows to a path's subtree, plus ready work
-// elsewhere that it waits on. Starting one is the owner's click: POST
-// /v1/workstreams with its id as the path.
+// no workstream at their path, not an umbrella, no pr: label), ranked by
+// what they would unblock, then age, oldest first. Each gives its id,
+// title, what it unblocks and its repo: labels' repos. ?scope= narrows to a
+// path's subtree, plus ready work elsewhere that it waits on. Starting one
+// is the owner's click: POST /v1/workstreams with its id as the path.
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	x, err := s.st.NoteIndex(r.Context())
 	if err != nil {
@@ -836,6 +837,30 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ready": x.ReadyTasks(strings.Trim(r.URL.Query().Get("scope"), "/"))})
+}
+
+// decided is the owner's decisions that nothing implements yet
+// (NoteIndex.Decided: open DECISIONs by USER, with no workstream around
+// them live or finished since, no TASK at their scope holding them, none
+// anywhere blockedBy them, and no TASK or workstream at or under their
+// scope naming them; an abandoned attempt doesn't count), newest decided
+// first. Each gives a free
+// sibling path and a brief quoting it (and the question it answered) for a
+// workstream to implement it, and its repo: labels' repos. ?scope= narrows
+// to a path's subtree. Starting one is the owner's click.
+func (s *server) decided(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	asked, err := s.st.AnsweredQuestions(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"decided": x.DecidedTasks(strings.Trim(r.URL.Query().Get("scope"), "/"), asked)})
 }
 
 // scopes is the tree of scopes: every path with a note or a workstream,
@@ -927,7 +952,8 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 // brief is the fold agents read: text, ~1-2k tokens. ?scope= is a path
 // ("" or "/": the root, everything); ?label= the notes carrying a label
 // (ws:<id> is the workstream's scope). ?fold=decisions folds only the
-// decisions (the scope's, and its ancestors' constraints): empty if none.
+// decisions (the scope's, its ancestors' constraints, and the answers its
+// work waited on elsewhere, blockedBy): empty if none.
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label"), Decisions: q.Get("fold") == "decisions"})

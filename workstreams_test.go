@@ -178,6 +178,25 @@ func TestDemoScopes(t *testing.T) {
 	}) {
 		t.Error("no note.ready entry for fab/intake/one-box")
 	}
+	// Decided, not done: newest first, the seeded answer leading. Not
+	// no-polling (fab/ui/live-agents names it) nor path-field (under the
+	// TASK one-box).
+	var decided struct{ Decided []DecidedTask }
+	call(t, srv, "GET", "/v1/decided", nil, 200, &decided)
+	got = []string{}
+	for _, d := range decided.Decided {
+		got = append(got, d.ID)
+	}
+	if want := []string{"fab/ui/theme-default", "fab/notes/plain-text", "fab/intake/one-question-at-a-time", "fab/engine-only"}; !slices.Equal(got, want) {
+		t.Errorf("decided: %v, want %v", got, want)
+	}
+	if len(decided.Decided) == 0 {
+		t.Fatal("nothing decided")
+	}
+	if d := decided.Decided[0]; d.Question != "Which theme does the UI start in?" || d.Path != "fab/ui/theme-default-impl" ||
+		!strings.Contains(d.Brief, "/fab/ui/theme-default") || !slices.Equal(d.Repos, []string{"vito/fab"}) {
+		t.Errorf("theme-default: %+v", d)
+	}
 }
 
 // A held session of a workstream at a path keeps its json and log under
