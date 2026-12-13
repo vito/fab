@@ -1012,7 +1012,7 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 			return err
 		}
 	}
-	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts"} {
+	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews"} {
 		col := "ws"
 		if table == "workstreams" {
 			col = "id"
