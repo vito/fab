@@ -99,7 +99,11 @@ let post(api: Service!, path: String!, body: String!): String! {
     .withNewFile("/body", body)
     .withEnvVariable("NONCE", Random.string)
     .withExec(["curl", "-sS", "--fail-with-body", "--retry", "8", "--retry-connrefused", "--max-time", "30",
-      "-H", "Host: localhost", "--json", "@/body", `http://fab:${port}${path}`], expect: ReturnType.ANY)
-  if (out.exitCode != 0) { raise "review submission failed: " + out.stdout + out.stderr }
-  out.stdout.trimSpace
+      "-H", "Host: localhost", "--json", "@/body", "--output", "/response", `http://fab:${port}${path}`], expect: ReturnType.ANY)
+  # curl truncates a regular file on retry; stdout keeps earlier 503 bodies.
+  if (out.exitCode != 0) {
+    let reason = out.file("/response").contents rescue { err: Error => "" }
+    raise "review submission failed: " + reason + out.stderr
+  }
+  out.file("/response").contents.trimSpace
 }

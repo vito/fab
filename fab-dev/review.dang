@@ -1,6 +1,22 @@
 # Real tool writes to a fresh demo database. Replay the sealed journal
 # through citation validation, editor merge, factory verdict and delivery.
 let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! {
+  let transient = container.from("python:3.13-alpine").withExposedPort(7070).withEnvVariable("INSTANCE", Random.string)
+    .asService(args: ["python", "-c", """
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+      class Retry(BaseHTTPRequestHandler):
+          def do_POST(self):
+              self.rfile.read(int(self.headers['Content-Length']))
+              self.send_response(200 if self.server.retry else 503)
+              self.end_headers()
+              self.wfile.write(b'{"ok":true}' if self.server.retry else b'{"error":"restarting"}')
+              self.server.retry = True
+      server = HTTPServer(('', 7070), Retry)
+      server.retry = False
+      server.serve_forever()
+    """])
+  let recovered = recorder(fab: transient, endpoint: "/", token: "").request(body: "{}")
+  assert(message: recovered) { recovered == "{\"ok\":true}" }
   let root = "/v1/workstreams"
   let created = recorder(fab: svc, endpoint: root, token: "").request(body: "{\"title\":\"Review probe\",\"path\":\"test/gate\"}")
   let path = root + "/test%2Fgate/reviews"
