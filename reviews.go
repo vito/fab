@@ -26,9 +26,17 @@ CREATE TABLE IF NOT EXISTS reviews (
 );`
 
 type reviewSubject struct {
-	Round  int      `json:"round"`
-	Head   string   `json:"head"`
-	Labels []string `json:"labels"`
+	Round              int      `json:"round"`
+	Head               string   `json:"head"`
+	Labels             []string `json:"labels"`
+	Base               string   `json:"base"`
+	Since              string   `json:"since"`
+	PriorRound         int      `json:"priorRound"`
+	MaxRounds          int      `json:"maxRounds,omitempty"`
+	PreviousNumbers    []int    `json:"previousNumbers"`
+	PreexistingNumbers []int    `json:"preexistingNumbers"`
+	EmptyRange         bool     `json:"emptyRange"`
+	Jev                bool     `json:"jev"`
 }
 
 type grants struct {
@@ -45,6 +53,9 @@ type journal struct {
 	Frozen  bool         `json:"frozen"`
 	Sealed  bool         `json:"sealed"`
 	Entries []submission `json:"entries"`
+	// Coordinator-only snapshot of agent outcomes and any Jev judgments.
+	// Like step results, the runner preserves but never interprets these.
+	Outcome json.RawMessage `json:"outcome,omitempty"`
 }
 
 type submission struct {
@@ -94,11 +105,17 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
-	if len(in.Nonce) < 20 || in.Head == "" || in.Round < 1 || len(in.Labels) == 0 || len(in.Labels) > 6 {
+	if len(in.Nonce) < 20 || in.Head == "" || in.Round < 1 || (len(in.Labels) == 0) != in.EmptyRange || len(in.Labels) > 6 {
 		httpError(w, 400, errors.New("invalid review subject"))
 		return
 	}
-	g := grants{Run: rand.Text(), Coordinator: rand.Text(), Editor: rand.Text()}
+	g := grants{Run: rand.Text(), Coordinator: rand.Text(), Editor: rand.Text(), Finders: []string{}}
+	if in.PreviousNumbers == nil {
+		in.PreviousNumbers = []int{}
+	}
+	if in.PreexistingNumbers == nil {
+		in.PreexistingNumbers = []int{}
+	}
 	for i, label := range in.Labels {
 		if label == "" || label == "editor" || slices.Contains(in.Labels[:i], label) {
 			httpError(w, 400, errors.New("invalid finder labels"))
@@ -135,7 +152,8 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Token string `json:"token"`
+		Token   string          `json:"token"`
+		Outcome json.RawMessage `json:"outcome"`
 		ReviewCall
 	}
 	if !readBody(w, r, &in) {
@@ -164,6 +182,9 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		storeError(w, err)
 		return
+	}
+	if in.Kind == "seal" && in.Token == g.Coordinator && !j.Sealed {
+		j.Outcome = in.Outcome
 	}
 	if err := j.record(g, in.Token, in.ReviewCall); err != nil {
 		httpError(w, 409, err)

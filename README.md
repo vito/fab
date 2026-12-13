@@ -400,7 +400,9 @@ until released and reopened. Existing rounds need no backfill.
    (`worth`), severity, origin (`causedByChange`), reproduction if run,
    proposed fix or reason, and up to five path/line/quote citations.
    A clean review still requires `completeReview`. A reply alone never
-   counts. The quick, asynchronous `review` tool is separate and unchanged.
+   counts. With no files changed and no earlier findings to check, the
+   gate records an explicit empty range without launching any agents.
+   The quick, asynchronous `review` tool is separate and unchanged.
 2. The reviewer freezes finder writes and checks quotations against the
    tree at head. A finding needs at least one verified citation. With a
    configured key, Jev triages at the existing 70% threshold; a failed
@@ -415,7 +417,7 @@ until released and reopened. Existing rounds need no backfill.
    head. A complete review blocks only for IMPORTANT defects in the change
    (including restatements); concerns, nits, pre-existing observations and
    decisions survive a PASS. Two automatic kick-backs, then the owner
-   decides. The PR footer for structured rounds shows locations,
+   decides. The PR footer for all rounds shows locations,
    dispositions, fix commits and verification, not private free text.
 
 **Private data contract** (escape `/` in `<ws>` as `%2F`):
@@ -439,7 +441,14 @@ until released and reopened. Existing rounds need no backfill.
   `rejected[].source` index journal `entries` from 1. `verifiedSources`
   maps one-based ruling inputs to those positions. `rulings` retains the
   grouping, lead (zero for dismissal), classification and reasons.
-- Internally, POST to that collection with `{nonce, round, head, labels}`
+- Replay a sealed journal with `reviewer.tally(source:, journal:, head:,
+  base:, since:)`. Pass the exact Git refs recorded by SHA (omit `since`
+  when empty). Replay rejects other snapshots and uses the saved previous
+  numbers, prior origins, agent outcomes and Jev rulings. An unsealed run
+  cannot pass. Submissions are screened in declared finder order.
+- Internally, POST to that collection with the subject (round, head, base,
+  since, prior round and numbers, pre-existing numbers, cap, Jev and
+  empty-range flags), finder `labels` and private `nonce`. The response
   returns a run and separate writer tokens. Replay the same private nonce
   and subject to retry a start. POST to `.../reviews/<run>` with the bound
   token and kind `finding`, `ruling` or `complete`; only the coordinator

@@ -490,12 +490,17 @@ type Reviewer {
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
     s.preexistingNumbers = preexistingNumbers
-    let count = if (s.recheck) { 1 } else { finders }
+    let empty = s.files.isEmpty and previousNumbers.isEmpty
+    let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
     let labels = finderLabels(count)
-    let exp = gateExpertise(source, "finder", tools)
+    let exp = if (empty) { [] :: [Expertise!]! } else { gateExpertise(source, "finder", tools) }
+    let key = jevKey
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
     let start = recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
-      nonce: Random.string, round: round, head: s.headSha, labels: labels,
+      nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
+      base: base.commitSHA, since: if (since == null) { "" } else { since.commitSHA },
+      priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
+      maxRounds: maxRounds, jev: key != null,
     }}))
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
     let endpoint = path + "/" + seats.run
@@ -507,13 +512,9 @@ type Reviewer {
     })
     let frozen: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "freeze", token: seats.coordinator}})))
     let screened = screen(s, frozen, ran)
-    let key = jevKey
-    let mode = "none"
+    let mode = triageMode(frozen, screened)
     let composed = exp.map { e => e.artifact.uri }
-    if (!screened.kept.isEmpty and key != null) {
-      mode = "jev"
-    } else if (!screened.kept.isEmpty and count > 1) {
-      mode = "editor"
+    if (mode == "editor") {
       let editorExp = gateExpertise(source, "editor", tools)
       composed += editorExp.map { e => e.artifact.uri }
       let seat = recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
@@ -521,25 +522,37 @@ type Reviewer {
       ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(s, screened.kept),
         bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))])
     }
-    let sealed: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "seal", token: seats.coordinator}})))
-    let triage = if (mode == "jev" and key != null) {
+    let judgments = if (mode == "jev" and key != null) {
       triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send) rescue {
         e: Error => Triage(note: "Jev's triage failed; showing unedited findings: " + clip(plain(e.message), 200))
       }
-    } else { editorTriage(mode, sealed, ran) }
-    GateRun(review: project(s, sealed, screened, mode, triage, composed.uniq, ran), agents: ran.filter { a => a.handle != "" })
+    } else { Triage() }
+    let snapshot = Outcome(agents: ran, judgments: judgments, composed: composed.uniq)
+    let sealed: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "seal", token: seats.coordinator, outcome: snapshot}})))
+    GateRun(review: finishReview(s, sealed, screened), agents: ran.filter { a => a.handle != "" })
   }
 
   # Model-free replay with the same screening and projection as gateRun.
-  tally(source: Workspace!, base: GitRef!, journal: String!, mode: String! = "editor", triageResponse: String = null): String! {
+  tally(source: Workspace!, base: GitRef!, journal: String!, head: GitRef = null, since: GitRef = null, triageResponse: String = null): String! {
     let j: Journal! = JSON.decode(journal)
-    let s = prepare(source, null, base, null, "", "", defaultMaxRounds)
-    let agents: [GateAgent!]! = []
-    let screened = screen(s, j, agents)
-    let triage = if (triageResponse != null) {
-      triageReply(s, screened.kept, jev.parse(response: triageResponse))
-    } else { editorTriage(mode, j, agents) }
-    project(s, j, screened, mode, triage, [], agents)
+    let tip = head ?? source.git.head
+    let anchor = if (since == null) { "" } else { since.commitSHA }
+    if (tip.commitSHA != j.head or base.commitSHA != j.base or anchor != j.since) {
+      raise "review: supply the journal's exact head, base and comparison head"
+    }
+    let s = prepare(source, tip, base, since, "", if (since == null) { "" } else { "replay" }, j.maxRounds)
+    s.round = j.round
+    s.priorRound = j.priorRound
+    s.previousNumbers = j.previousNumbers
+    s.preexistingNumbers = j.preexistingNumbers
+    if (j.emptyRange and (!s.files.isEmpty or !j.previousNumbers.isEmpty or !j.labels.isEmpty)) { raise "invalid empty review" }
+    let screened = screen(s, j, j.outcome.agents)
+    if (triageResponse != null) {
+      # Simulate Jev judgments in model-free checks only.
+      j.jev = true
+      j.outcome.judgments = triageReply(s, screened.kept, jev.parse(response: triageResponse))
+    }
+    finishReview(s, j, screened)
   }
 
   # The quick reviewer's composition; see subagentExpertise.
@@ -916,10 +929,41 @@ type Entry {
   ruling: Ruling = null
 }
 
+type Outcome {
+  agents: [GateAgent!]! = []
+  judgments: Triage! = Triage()
+  composed: [String!]! = []
+}
+
 type Journal {
   run: String!
+  round: Int!
+  head: String!
+  base: String!
+  since: String! = ""
+  priorRound: Int! = 0
+  maxRounds: Int! = 3
+  previousNumbers: [Int!]! = []
+  preexistingNumbers: [Int!]! = []
+  emptyRange: Boolean! = false
+  jev: Boolean! = false
+  sealed: Boolean! = false
+  outcome: Outcome! = Outcome()
   labels: [String!]!
   entries: [Entry!]!
+}
+
+let triageMode(j: Journal!, screened: Screened!): String! {
+  if (screened.kept.isEmpty) { return "none" }
+  if (j.jev) { return "jev" }
+  if (j.labels.length > 1) { "editor" } else { "none" }
+}
+
+let finishReview(s: Subject!, j: Journal!, screened: Screened!): String! {
+  let mode = triageMode(j, screened)
+  let ran = j.outcome.agents
+  let triage = if (mode == "jev") { j.outcome.judgments } else { editorTriage(mode, j, ran) }
+  project(s, j, screened, mode, triage, j.outcome.composed, ran)
 }
 
 let finished(j: Journal!, label: String!, ran: [GateAgent!]!): Boolean! {
@@ -1390,8 +1434,8 @@ let toInt(s: String!): Int! {
 # the factory supplies that from the ordered findings and completion state.
 let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Triage!, composedFrom: [String!]!, agents: [GateAgent!]!): String! {
   let edited = applyEdit(s.hunks, screened.kept, t, mode)
-  let ran = ranAgents(j.labels.length, mode != "none", mode == "jev")
-  let complete = screened.complete and (mode != "editor" or edited.note == "")
+  let ran = if (j.emptyRange) { [] :: [String!]! } else { ranAgents(j.labels.length, mode != "none", mode == "jev") }
+  let complete = j.sealed and screened.complete and (j.emptyRange or !j.labels.isEmpty) and (mode != "editor" or edited.note == "")
   let all = edited.findings
   let decisions = all.filter { f => f.fixKind == "decision" }
   let defects = all.filter { f => f.fixKind != "decision" }
@@ -1433,7 +1477,7 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
   lines += renderDropped("Dropped by the evidence checks", screened.dropped.map { d => d.reason })
   if (!screened.missing.isEmpty) { lines += ["Unfinished finders: " + screened.missing.join(", ")] }
   JSON.encode({{
-    run: j.run, complete: complete, answered: screened.answered, mode: mode,
+    run: j.run, complete: complete, emptyRange: j.emptyRange, answered: screened.answered, mode: mode,
     findings: important + concerns + nits + preexisting + decisions,
     verifiedSources: screened.kept.map { f => f.sources[0]! }, rejected: screened.dropped, missing: screened.missing,
     rulings: t.rulings, note: edited.note, body: lines.join("\n"),

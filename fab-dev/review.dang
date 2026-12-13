@@ -4,7 +4,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let root = "/v1/workstreams"
   let created = recorder(fab: svc, endpoint: root, token: "").request(body: "{\"title\":\"Review probe\",\"path\":\"test/gate\"}")
   let path = root + "/test%2Fgate/reviews"
-  let raw = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string, head: source.git.head.commitSHA, round: 1, labels: ["one", "two"]}}))
+  let raw = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string, head: source.git.head.commitSHA, base: source.git.head.commitSHA, round: 1, labels: ["one", "two"]}}))
   let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(raw)
   let endpoint = path + "/" + g.run
   let control = recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
@@ -32,7 +32,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let review = reviewer.tally(source: source, base: source.git.head, journal: journal)
   let result: {{complete: Boolean!, findings: [{{finders: [String!]!, sources: [Int!]!, unverified: [String!]!}}!]!, rejected: [{{source: Int!}}!]!, body: String!}}! = JSON.decode(review)
   assert(message: review) { result.complete and result.findings.length == 1 and result.findings[0]!.finders == ["two", "one"] and result.findings[0]!.sources == [5, 1] and result.findings[0]!.unverified.length == 1 and result.rejected.length == 1 and result.rejected[0]!.source == 2 and result.body.contains("taste") }
-  let jevResult = reviewer.tally(source: source, base: source.git.head, journal: frozen, mode: "jev", triageResponse: """
+  let jevResult = reviewer.tally(source: source, base: source.git.head, journal: journal, triageResponse: """
     {"model":"test","answers":{"taste_1":{"type":"noul","noul":0.70},"same_0_2":{"type":"noul","noul":0.91}}}
   """)
   let triage: {{complete: Boolean!, findings: [{{sources: [Int!]!}}!]!, body: String!}}! = JSON.decode(jevResult)
@@ -41,8 +41,8 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let decision = {{actor: "one", kind: "finding", finding: {{claim: "choice", worth: "impact", severity: "CONCERN", fix: "record", fixKind: "decision", causedByChange: true, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}}
   let defect = {{actor: "two", kind: "finding", finding: {{claim: "bug", worth: "impact", severity: "IMPORTANT", fix: "fix", fixKind: "change", causedByChange: true, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}}
   [[decision, defect], [defect, decision]].each { pair =>
-    let mixed = JSON.encode({{run: "mixed", labels: ["one", "two"], entries: pair}}).trimSuffix("]}") + ", {\"actor\":\"one\",\"kind\":\"complete\"},{\"actor\":\"two\",\"kind\":\"complete\"}]}"
-    let grouped = reviewer.tally(source: source, base: source.git.head, journal: mixed, mode: "jev", triageResponse: """
+    let mixed = JSON.encode({{run: "mixed", sealed: true, head: source.git.head.commitSHA, base: source.git.head.commitSHA, round: 1, labels: ["one", "two"], entries: pair}}).trimSuffix("]}") + ", {\"actor\":\"one\",\"kind\":\"complete\"},{\"actor\":\"two\",\"kind\":\"complete\"}]}"
+    let grouped = reviewer.tally(source: source, base: source.git.head, journal: mixed, triageResponse: """
       {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},"reproduced_0":{"type":"noul","noul":1},"reproduced_1":{"type":"noul","noul":1}}}
     """)
     assert(message: grouped) { grouped.contains("\"finders\":[\"two\",\"one\"]") and grouped.contains("1 important") }
@@ -53,11 +53,9 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let asked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + partial + "}"))
   assert(message: asked) { asked.contains("gate-incomplete") and asked.contains("private impact") }
   # No answer from one finder: keep its work, but don't advance the baseline.
-  let unfinished = reviewer.tally(source: source, base: source.git.head, mode: "none", journal: frozen.replaceMatches(`"actor":"two","at":"[^"]+","kind":"complete"`, with: "\"actor\":\"two\",\"kind\":\"unfinished\""))
+  let unfinished = reviewer.tally(source: source, base: source.git.head, journal: frozen.replaceMatches(`"actor":"two","at":"[^"]+","kind":"complete"`, with: "\"actor\":\"two\",\"kind\":\"unfinished\""))
   assert(message: unfinished) { unfinished.contains("\"complete\":false") and unfinished.contains("\"answered\":1") and unfinished.contains("private impact") }
-  let clean = reviewer.tally(source: source, base: source.git.head, mode: "none", journal: """
-    {"run":"clean","labels":["one"],"entries":[{"actor":"one","kind":"complete"}]}
-  """)
+  let clean = checkReplay(source, svc, f, blocked)
   let retry = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
   let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
   assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !deliverPlanOf(f, passed, "")[0]!.body.contains("private impact") }
@@ -111,12 +109,64 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   null
 }
 
+let probeTip(source: Workspace!): GitRef! {
+  let delta = directory.withNewFile("new-file.txt", "probe").changes(directory)
+  source.git.head.withCommit(changes: delta, message: "probe", date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "probe@example.com")
+}
+
+let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: String!): String! {
+  let base = source.git.head
+  let tip = probeTip(source)
+  let sha = tip.commitSHA
+  let skipped = reviewer.gateRun(source: source, head: base, base: base, fab: svc, workstream: "test/gate",
+    round: 1, priorRound: 0, previousNumbers: [], fixed: []).{{ review, agents.{{handle}} }}
+  assert(message: skipped.review) { skipped.agents.isEmpty and skipped.review.contains("\"complete\":true") and skipped.review.contains("\"emptyRange\":true") }
+  let cleanJournal = JSON.encode({{run: "clean", head: sha, base: base.commitSHA, round: 1, sealed: true, labels: ["one", "two"],
+    entries: [{{actor: "one", kind: "complete"}}, {{actor: "two", kind: "complete"}}]}})
+  let clean = reviewer.tally(source: source, base: base, head: tip, journal: cleanJournal)
+  assert(message: clean) { clean.contains("\"complete\":true") and clean.contains("\"mode\":\"none\"") }
+  let mismatch = reviewer.tally(source: source, base: base, journal: cleanJournal) rescue { err: Error => err.message }
+  assert { mismatch.contains("exact head") }
+
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let start = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
+    head: sha, base: base.commitSHA, since: sha, round: 2, priorRound: 1, previousNumbers: [1], labels: ["one"]}}))
+  let g: {{run: String!, coordinator: String!, finders: [String!]!}}! = JSON.decode(start)
+  let seat = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!, previous: [1])
+  [0, 1].each { n =>
+    seat.recordFinding(claim: "old bug", severity: RecorderSeverity.IMPORTANT, worth: "impact", fix: "fix", causedByChange: false,
+      paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"], previous: n)
+  }
+  seat.completeReview
+  let journal = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.coordinator).request(body: JSON.encode({{kind: "seal", token: g.coordinator,
+    outcome: {{agents: [{{name: "finder-one", handle: "h", failed: false}}]}}}}))
+  let again = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal)
+  assert(message: again) { again.contains("Round 2") and again.contains("1 important") and again.contains("still open from round 1") and again.contains("new finding in a recheck") }
+  let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("answered", "h1")))
+  let checked = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h1\",\"review\":" + again + "}"))
+  assert { phaseOf(checked) == "build" and checked.contains("RESTATED") }
+  let failed = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("\"failed\":false", "\"failed\":true"))
+  assert(message: failed) { failed.contains("\"answered\":0") and failed.contains("\"complete\":false") }
+  let stale = journal.replace("\"preexistingNumbers\":[]", "\"preexistingNumbers\":[1]")
+  let advisory = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: stale)
+  assert { advisory.contains("PRE-EXISTING") }
+  let conflict = journal.replace("\"previous\":0,\"regression\":\"\"", "\"previous\":0,\"regression\":\"1:1\"").replace("\"causedByChange\":false", "\"causedByChange\":true").replace("\"since\":\"" + sha + "\"", "\"since\":\"" + base.commitSHA + "\"")
+  let separate = reviewer.tally(source: source, base: base, head: tip, since: base, journal: conflict, triageResponse: """
+    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1}}}
+  """)
+  assert(message: separate) { separate.contains("2 important") and separate.contains("regression from fix for 1:1") }
+  let rejected = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("module github.com/vito/fab", "wrong"))
+  assert { rejected.contains("\"complete\":true") and rejected.contains("\"findings\":[]") }
+  clean
+}
+
 let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Void {
   recorder(fab: svc, endpoint: "/v1/workstreams", token: "").request(body: "{\"title\":\"Probe\",\"path\":\"test/gate\"}")
   # Exercise real parallel spawn and failure handling under an empty recording.
   let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
     .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
-  let failed = reviewer.gateRun(source: roles, head: source.git.head, base: source.git.head, fab: svc, workstream: "test/gate",
+  let tip = probeTip(source)
+  let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
     round: 1, priorRound: 0, previousNumbers: [], fixed: [], model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")

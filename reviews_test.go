@@ -76,11 +76,12 @@ func TestReviewJournal(t *testing.T) {
 	post(g.Editor, rule, 200)
 	post(g.Editor, rule, 200)
 	post(g.Editor, strings.Replace(rule, "same", "other", 1), 409)
+	post(g.Coordinator, `"kind":"seal","outcome":{"agents":[{"failed":true}]}`, 200)
 	post(g.Coordinator, `"kind":"seal"`, 200)
 	post(g.Editor, done, 409)
 	raw := request("GET", "", "", 200)
 	var js []journal
-	if json.Unmarshal([]byte(raw), &js) != nil || len(js) != 2 || len(js[0].Entries) != 4 || js[0].Entries[2].Actor != "two" || !js[0].Sealed || len(js[1].Entries) != 0 || strings.Contains(raw, g.Editor) || strings.Contains(raw, key) {
+	if json.Unmarshal([]byte(raw), &js) != nil || len(js) != 2 || len(js[0].Entries) != 4 || js[0].Entries[2].Actor != "two" || !js[0].Sealed || !strings.Contains(string(js[0].Outcome), `"failed":true`) || len(js[1].Entries) != 0 || strings.Contains(raw, g.Editor) || strings.Contains(raw, key) {
 		t.Fatal(raw)
 	}
 }

@@ -4,6 +4,7 @@ type Review {
   run: String!
   complete: Boolean!
   answered: Int!
+  emptyRange: Boolean! = false
   mode: String! = "none"
   findings: [Problem!]!
   verifiedSources: [Int!]! = []
@@ -87,7 +88,7 @@ let category(prior: LastGate, f: Problem!): String! {
 
 let reviewVerdict(prior: LastGate, r: Review!): String! {
   if (r.findings.any { f => !f.restates.isEmpty and !f.regressions.isEmpty }) { return "INCOMPLETE" }
-  if (r.answered == 0) { return "FAILED" }
+  if (r.answered == 0 and !r.emptyRange) { return "FAILED" }
   if (!r.complete) { return "INCOMPLETE" }
   if (r.findings.any { f => category(prior, f) == "IMPORTANT" }) { "BLOCK" } else { "PASS" }
 }
