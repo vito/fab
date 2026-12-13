@@ -277,28 +277,40 @@ func (x *NoteIndex) Blockers(id string) []string { return nonNil(x.blockers[id])
 // relayIndex reads the routing graph before recording an answer in tx.
 // Routing only needs the TASKs, questions and workstream membership.
 func relayIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT n.id, n.kind, n.status, n.blocking, n.blocked_by, w.id IS NOT NULL
-		FROM notes n LEFT JOIN workstreams w ON w.id = n.id WHERE n.kind IN ('TASK','QUESTION')`)
+	// A migration collision can leave a workstream without a TASK.
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM workstreams`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var wss []Workstream
+	for rows.Next() {
+		var w Workstream
+		if err := rows.Scan(&w.ID); err != nil {
+			return nil, err
+		}
+		wss = append(wss, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT id, kind, status, blocking, blocked_by
+		FROM notes WHERE kind IN ('TASK','QUESTION')`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var notes []Note
-	var wss []Workstream
 	for rows.Next() {
 		var n Note
 		var by string
-		var ws bool
-		if err := rows.Scan(&n.ID, &n.Kind, &n.Status, &n.Blocking, &by, &ws); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Status, &n.Blocking, &by); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(by), &n.BlockedBy); err != nil {
 			return nil, err
 		}
 		notes = append(notes, n)
-		if ws {
-			wss = append(wss, Workstream{ID: n.ID})
-		}
 	}
 	return BuildNoteIndex(notes, wss, nil), rows.Err()
 }
@@ -309,16 +321,43 @@ func relayIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 // can't fall between them. The range bounds cover exactly ws + "/" and its
 // descendants ('0' follows '/' in the id index).
 func (s *Store) blockingQuestions(ctx context.Context, ws string, seq int64) ([]string, error) {
-	return s.strings(ctx, `SELECT q.id FROM notes q
-		WHERE q.id >= ?1 || '/' AND q.id < ?1 || '0'
-		AND q.kind = 'QUESTION' AND q.blocking AND q.status IN ('OPEN','BLOCKED')
-		AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.kind = 'TASK'
-			AND t.id >= ?1 || '/' AND t.id < ?1 || '0' AND q.id GLOB t.id || '/*')
-		UNION
-		SELECT json_extract(body, '$.answeredNote') FROM events e
+	rows, err := s.db.QueryContext(ctx, `SELECT id, kind FROM notes
+		WHERE id >= ?1 || '/' AND id < ?1 || '0'
+		AND (kind = 'TASK' OR (kind = 'QUESTION' AND blocking AND status IN ('OPEN','BLOCKED')))
+		UNION ALL
+		SELECT json_extract(body, '$.answeredNote'), 'RELAY' FROM events e
 		WHERE ws = ?1 AND seq > ?2 AND kind = 'steer' AND json_extract(body, '$.blockingAnswer')
-		AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq = e.seq)
-		ORDER BY 1`, ws, seq)
+		AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq = e.seq)`, ws, seq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// Resolve ancestors against a single pass over the scoped TASKs, not
+	// a correlated scan of the entire subtree for every question.
+	index := NoteIndex{Notes: map[string]Note{}}
+	var questions []string
+	ids := []string{}
+	for rows.Next() {
+		var id, kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			return nil, err
+		}
+		switch kind {
+		case "TASK":
+			index.Notes[id] = Note{ID: id, Kind: kind}
+		case "QUESTION":
+			questions = append(questions, id)
+		case "RELAY":
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range questions {
+		if _, nested := index.EnclosingTask(id); !nested {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), rows.Err()
 }
 
 // Blocked reports whether id is held up (a TASK's BLOCKED, derived).

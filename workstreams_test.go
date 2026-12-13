@@ -303,6 +303,35 @@ func TestHolderHoldsPath(t *testing.T) {
 	}
 }
 
+func TestLegacyBlockingAnswer(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/old")
+	// Migration cannot create the TASK over a decision, and a question
+	// created before path validation may still be revised.
+	if _, err := r.Store.db.Exec(`UPDATE notes SET kind='DECISION' WHERE id='w';
+		UPDATE notes SET id='w/Old' WHERE id='w/old'; PRAGMA user_version = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateScopes(ctx, r.Store.db); err != nil {
+		t.Fatal(err)
+	}
+	blocking := true
+	putNotes(t, r, NoteInput{ID: "w/Old", Kind: "QUESTION", Text: "Legacy?", Blocking: &blocking, Labels: []string{"ws:w"}})
+	if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	if w := drainDemo(t, r); !slices.Equal(w.WaitingOn, []string{"w/Old"}) {
+		t.Fatalf("legacy wait: %+v", w)
+	}
+	if _, relay, err := r.AnswerNote(ctx, "w/Old", "yes"); err != nil || !slices.Equal(relay.Steered, []string{"w"}) {
+		t.Fatalf("legacy relay: %+v %v", relay, err)
+	}
+	drainDemo(t, r)
+	if len(d.sent[h]) != 2 || !strings.Contains(d.sent[h][1], "Legacy?") {
+		t.Fatalf("missing answer: %v", d.sent)
+	}
+}
+
 // fab.db from before scopes: each workstream keeps its id (its branches,
 // PRs and sessions as they were) and gets its TASK note; ws:-labeled notes
 // outside its scope move in.

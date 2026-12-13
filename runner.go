@@ -290,7 +290,8 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 
 // Drain steps through ws's pending events in order. It returns an error only
 // when a step could not run (and should be retried); steps that fail or are
-// refused are recorded and consume their event.
+// refused normally consume their event. A blocking answer is retried in
+// place: once recorded as a decision it cannot be submitted again.
 func (r *Runner) Drain(ctx context.Context, ws string) error {
 	return r.drain(ctx, ctx, ws)
 }
@@ -648,6 +649,13 @@ func (r *Runner) sessionUsed(ws string) {
 
 func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string) error {
 	log.Printf("%s: event %d (%s): %s", ev.WS, ev.Seq, ev.Kind, reason)
+	// Do not consume an undelivered blocking answer. It must stay ahead
+	// of any reconciliation tick, including after a restart. The worker
+	// reports the error and retries with the usual bounded backoff.
+	var relay struct{ BlockingAnswer bool }
+	if ev.Kind == "steer" && json.Unmarshal(ev.Body, &relay) == nil && relay.BlockingAnswer {
+		return errors.New(reason)
+	}
 	if err := r.Store.FailStep(ctx, ev, raw, reason); err != nil {
 		return err
 	}
@@ -1025,7 +1033,8 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	task, _ := x.EnclosingTask(id)
 	for _, t := range targets {
 		body := map[string]any{"kind": "steer", "text": t.msg, "answeredNote": id}
-		if q.Blocking && task.ID == t.ws {
+		// A legacy workstream may lack its own TASK after a name collision.
+		if q.Blocking && InScope(id, t.ws) && (task.ID == t.ws || !InScope(task.ID, t.ws)) {
 			body["blockingAnswer"] = true
 		}
 		if _, err := appendEvent(ctx, tx, t.ws, body); err != nil {

@@ -877,6 +877,42 @@ func TestQuestionDuringBuildTick(t *testing.T) {
 	}
 }
 
+type refusingRelay struct{ DemoFactory }
+
+func (f refusingRelay) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+	if strings.Contains(string(event), `"blockingAnswer":true`) {
+		return nil, GraphQLErrors{{Message: "relay unavailable"}}
+	}
+	return f.DemoFactory.Step(ctx, ws, state, event)
+}
+
+func TestRefusedAnswerStaysAheadOfTick(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/q")
+	if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	drainDemo(t, r)
+	if _, _, err := r.AnswerNote(ctx, "w/q", "use green"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	r.Factory = refusingRelay{DemoFactory{Agents: d}}
+	if err := r.Drain(ctx, "w"); err == nil || !strings.Contains(err.Error(), "relay unavailable") {
+		t.Fatalf("expected retry: %v", err)
+	}
+	if evs, err := r.Store.PendingEvents(ctx, "w"); err != nil || len(evs) != 2 || evs[0].Kind != "steer" {
+		t.Fatalf("lost relay: %v %v", evs, err)
+	}
+	r.Factory = DemoFactory{Agents: d}
+	drainDemo(t, r)
+	if len(d.sent[h]) != 2 || !strings.Contains(d.sent[h][1], "Answer: use green") {
+		t.Fatalf("missing answer: %v", d.sent)
+	}
+}
+
 func TestWaitingOnProjection(t *testing.T) {
 	ctx := t.Context()
 	r := &Runner{Store: openTestStore(t)}

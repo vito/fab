@@ -298,7 +298,8 @@ func Validate(cur State, res StepResult, m Machine) error {
 		return fmt.Errorf("step state waitingOn: %w", err)
 	}
 	for _, id := range projection.WaitingOn {
-		if ValidPath(id) != nil || !strings.HasPrefix(id, was.Workstream.ID+"/") {
+		// Existing note ids predate ValidPath; only enforce containment.
+		if !strings.HasPrefix(id, was.Workstream.ID+"/") || id == was.Workstream.ID+"/" {
 			return fmt.Errorf("step state waitingOn: invalid question %q", id)
 		}
 	}
