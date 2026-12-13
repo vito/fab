@@ -130,7 +130,8 @@ type ReportSpec struct {
 	HTML string `json:"html"`
 }
 
-// SendSpec is a message a step delivered to an agent.
+// SendSpec records an accepted message. Delivery precedes any resume;
+// it is empty for planned sends in canned steps or unavailable receipts.
 type SendSpec struct {
 	Agent    string `json:"agent"`
 	Message  string `json:"message"`

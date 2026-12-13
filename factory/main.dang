@@ -171,8 +171,12 @@ type Factory {
        "reports": [{"name": "report.html", "html"}],
        "agents": [{"handle", "name", "role", "unit"}], # ran, not waited on
        "notes": ["..."],                            # history lines
-       "sends": [{"agent", "message", "resume"}],   # messages delivered (would be, with observed)
+       "sends": [{"agent", "message", "resume", "delivery"}],
        "again": false}                              # true: persist, then step {"kind": "tick"} at once
+
+  Sends are accepted messages, not proof of consumption. Delivery records
+  STARTED, STEERED or QUEUED before any requested resume; it is empty for
+  canned observations (planned sends only) or an unreadable receipt.
 
   Behaviour:
   - created (intake): spawns a builder agent in a copy of the repository at
@@ -258,20 +262,33 @@ type Factory {
     let prov = provenanceOf(provenance)
     let o = observe(s, e, prov) rescue { err: Error => Observed(error: plain(err.message)) }
     let d = decide(s, e, o)
-    let delivered: [Send!]! = []
+    let accepted: [Send!]! = []
     let undelivered: [Send!]! = []
     let failures: [String!]! = []
     d.sends.each { m =>
-      let outcome = deliverSend(m) rescue { err: Error => "FAILED: " + plain(err.message) }
-      if (outcome.hasPrefix("FAILED: ")) {
-        failures += [`${m.agent}: ${outcome.trimPrefix("FAILED: ")}`]
+      # Only a failed enqueue belongs in failure.pending. Resolve the
+      # receipt by ref so neither lookup nor resume can replay the send.
+      let ref = Dagger.agent(handle: m.agent).send(m.message).ref rescue { err: Error => "FAILED: " + plain(err.message) }
+      if (ref.hasPrefix("FAILED: ")) {
+        failures += [`${m.agent}: ${ref.trimPrefix("FAILED: ")}`]
         undelivered += [m]
       } else {
-        m.delivery = outcome
-        delivered += [m]
+        let outcome = toString(Dagger.agent(handle: m.agent).message(ref: ref).delivery) rescue { err: Error => "FAILED: " + plain(err.message) }
+        if (outcome.hasPrefix("FAILED: ")) {
+          failures += [`${m.agent} ${ref}: delivery ${outcome}`]
+        } else {
+          m.delivery = outcome
+          if (m.resume) {
+            let problem = resumeBuilder(m.agent)
+            if (problem != "") {
+              failures += [`${m.agent} ${ref}: message accepted (${outcome}), resume failed: ${problem}`]
+            }
+          }
+        }
+        accepted += [m]
       }
     }
-    d.sends = delivered
+    d.sends = accepted
     if (!failures.isEmpty) {
       d = sendFailed(d, failures, undelivered)
     }
@@ -567,14 +584,9 @@ type Factory {
     }
   }
 
-  # Send, then resume (a paused or failed agent picks the message up first).
-  let deliverSend(m: Send!): String! {
-    let a = Dagger.agent(handle: m.agent)
-    let delivery = toString(a.send(m.message).delivery)
-    if (m.resume) {
-      let resumed = a.resume.handle
-    }
-    delivery
+  let resumeBuilder(handle: String!): String! {
+    let resumed = Dagger.agent(handle: handle).resume.handle rescue { err: Error => return plain(err.message) }
+    ""
   }
 
   let runGate(s: State!, head: String!, gateKey: String!): Dagger.ReviewerGateRun! {
