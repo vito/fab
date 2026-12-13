@@ -548,8 +548,7 @@ type Factory {
   # What is decided in the workstream's scope and above it: fab's fold of
   # the scope's DECISIONs, its ancestors' constraints, and the answers its
   # work waited on elsewhere (blockedBy) (GET /v1/brief?fold=decisions),
-  # for the builder's opening task, so a builder started at a path that
-  # already holds notes works from them without having to think of brief().
+  # for the builder's opening task and refreshed for each gate attempt.
   # "" without fab, when nothing is decided, or when fab can't be reached:
   # the builder still has brief().
   let scopeDecisions(s: State!): String! {
@@ -564,7 +563,7 @@ type Factory {
       .withEnvVariable("URL", `http://fab:${fabPort(f)}/v1/brief?fold=decisions&scope=${s.workstream.wsid}`)
       .withEnvVariable("FAB_NONCE", Random.string)
     scriptOutput(c, decisionsScript).trimSpace rescue {
-      err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; its builder starts without them: ${plain(err.message)}`)
+      err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; proceeding without them: ${plain(err.message)}`)
     }
   }
 
@@ -614,6 +613,7 @@ type Factory {
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),
+      decisions: scopeDecisions(s),
       briefing: gateBriefing(s) + fixes.map { a => `\nFix ${reference(a.round, a.finding)} in ${a.commit}` }.join(""),
       finders: gateFinders,
       since: since,

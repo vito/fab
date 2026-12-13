@@ -284,7 +284,8 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
     .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
   let tip = probeTip(source)
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
-    round: 1, priorRound: 0, previousNumbers: [], fixed: [], model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+    round: 1, priorRound: 0, previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+  assert { !failed.review.contains("private constraint") }
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")
   assert(message: noAnswer) { parsed(noAnswer).state.workstream.phase == "failed" and parsed(noAnswer).state.failure!.error.contains("no more messages") }
