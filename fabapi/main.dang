@@ -367,8 +367,10 @@ type Fab {
       raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
     }
     let deps = blockedBy
+    let question = kind == Kind.QUESTION
     let body = JSON.encode({{
       id: clean(id),
+      keepAgent: question,
       kind: toString(kind),
       text: text,
       by: toString(by),

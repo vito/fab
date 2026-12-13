@@ -297,6 +297,10 @@ vito/fab:
 dagger agent --env chief
 ```
 
+Rebuild and restart `fab serve` from this checkout before revising open
+questions: older servers ignore `keepAgent` and can lose the agent waiting
+for the answer.
+
 The env's setting `fab = "tcp://localhost:7070"` is a tunnel to your fab,
 on the machine the dagger CLI runs on. If fab listens elsewhere, change it
 there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
