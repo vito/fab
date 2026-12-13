@@ -114,6 +114,7 @@ type demoState struct {
 		Phase string `json:"phase"`
 		Error string `json:"error"`
 	} `json:"failure,omitempty"`
+	PlanStack     *bool    `json:"planStack,omitempty"` // decided from the original brief, not quoted questions
 	PendingSteers []string `json:"pendingSteers,omitempty"`
 	WaitingOn     []string `json:"waitingOn,omitempty"`
 	Waiting       string   `json:"waiting,omitempty"` // the agent in force, demo-only
@@ -121,9 +122,9 @@ type demoState struct {
 
 // demoLayers is the builder's plan for the demo: a stack of two when the
 // brief asks for a stack, else one pull request.
-func demoLayers(ws, title, brief string, round int) []demoLayer {
+func demoLayers(ws, title string, stack bool, round int) []demoLayer {
 	head := func(n int) string { return fmt.Sprintf("d%02d%d%s", round, n, strings.Repeat("0", 34)) }
-	if strings.Contains(strings.ToLower(brief), "stack") {
+	if stack {
 		return []demoLayer{
 			{Layer: 1, Branch: "fab/" + ws + "/1-core", Title: "core: the change itself", Body: "The change the rest builds on.\n\nVerified with the unit tests.", Head: head(1)},
 			{Layer: 2, Branch: "fab/" + ws + "/2-ui", Title: "ui: show it", Body: "The UI for the change below.\n\nChecked in the browser.", Head: head(2)},
@@ -141,10 +142,14 @@ func demoGateReport(round int, first bool) string {
 	return fmt.Sprintf("PASS · Nothing to fix.\nRound %d of at most 3, reviewing what changed since the previous round. Resolved or answered since the previous round: #1.\n\nRan 2 finders and an editor.", round)
 }
 
-func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+func (f DemoFactory) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
 	var s demoState
 	if err := json.Unmarshal(state, &s); err != nil {
 		return nil, err
+	}
+	if s.PlanStack == nil {
+		stack := strings.Contains(strings.ToLower(s.Workstream.Brief), "stack")
+		s.PlanStack = &stack
 	}
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
@@ -162,6 +167,9 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	}
 	spawn := func(role, unit string) {
 		h := fmt.Sprintf("DEMO-%s-%s-%d", ws, role, len(s.Agents)+1)
+		if f.Agents != nil {
+			h = f.Agents.allocate(h)
+		}
 		s.Agents = append(s.Agents, StateAgent{Handle: h, Role: role, Unit: unit})
 		s.Waiting = h
 	}
@@ -194,10 +202,11 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		if s.Plan != nil && len(s.Plan.Layers) > 0 {
 			return s.Plan.Layers
 		}
-		return demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, s.Round.Build)
+		return demoLayers(ws, s.Workstream.Title, *s.PlanStack, s.Round.Build)
 	}
 	top := func() string { ls := layers(); return ls[len(ls)-1].Branch }
 	spawnBuilder := func(task string) {
+		s.PendingSteers = nil
 		spawn("builder", "U1")
 		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task, Resume: true})
 		note(fmt.Sprintf("builder %s spawned on %s (round %d)", s.Waiting, top(), s.Round.Build))
@@ -240,11 +249,17 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	if ev.Kind == "tick" && s.Workstream.Phase == "intake" && len(s.Questions) == 0 {
 		ev.Kind = "created" // a tick in intake retries the spawn
 	}
-	if ev.Kind == "tick" && ev.Reconcile && len(s.WaitingOn) > 0 {
-		if len(ev.WaitingOn) == 0 {
-			ev.Kind, ev.Text = "steer", "The questions no longer block this task. Check the current brief and notes before continuing."
-		} else {
-			s.WaitingOn = ev.WaitingOn
+	if ev.Kind == "tick" && s.Workstream.Phase == "build" {
+		if ev.Reconcile && len(s.WaitingOn) > 0 {
+			if len(ev.WaitingOn) == 0 {
+				ev.Kind, ev.Text = "steer", "Automatic update: the questions no longer block this task. Check the current brief and notes before continuing."
+			} else {
+				s.WaitingOn = ev.WaitingOn
+			}
+		} else if len(s.PendingSteers) > 0 && len(ev.WaitingOn) == 0 && s.Waiting != "" && f.Agents != nil {
+			if st, _ := f.Agents.State(ctx, s.Waiting); st == "PAUSED" {
+				ev.Kind, ev.Text, ev.Reconcile = "steer", "Automatic update: the questions no longer block this task.", true
+			}
 		}
 	}
 	switch ev.Kind {
@@ -253,12 +268,10 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		s.Round.Build = 1
 		spawnBuilder(s.Workstream.Brief)
 	case "agent-settled":
-		if len(s.WaitingOn) > 0 {
-			break
+		if ev.Handle != s.Waiting {
+			break // a replaced builder's settlement may already be queued
 		}
-		if ev.Handle == s.Waiting {
-			s.Waiting = ""
-		}
+		s.Waiting = ""
 		switch roleOf(ev.Handle) {
 		case "builder":
 			if ev.State != "IDLE" {
@@ -280,7 +293,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 			s.Plan = &struct {
 				Layers    []demoLayer `json:"layers"`
 				ByBuilder bool        `json:"byBuilder"`
-			}{demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, s.Round.Build), true}
+			}{demoLayers(ws, s.Workstream.Title, *s.PlanStack, s.Round.Build), true}
 			if len(s.Gates) > 0 {
 				// Its answer to the nit the first verdict found.
 				s.Answers = append(s.Answers, map[string]any{"round": s.Gates[0].Round, "finding": 1, "status": "FIXED", "commit": "d0c5f1a", "note": ""})
@@ -462,12 +475,6 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 					s.Waiting = a.Handle
 				}
 			}
-			if f.Agents != nil {
-				if st, err := f.Agents.State(context.Background(), s.Waiting); err != nil || st == "STOPPED" {
-					spawnBuilder(s.Workstream.Brief)
-					break
-				}
-			}
 		}
 		if s.Workstream.Phase == "build" && s.Waiting != "" && roleOf(s.Waiting) == "builder" {
 			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text, Resume: true})
@@ -486,9 +493,18 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		spawnBuilder(ev.Text)
 	}
 	if f.Agents != nil {
-		for _, m := range res.Sends {
-			if _, err := f.Agents.Send(context.Background(), m.Agent, m.Message); err != nil {
-				return nil, err
+		// DemoAgents.Send tests liveness under the same lock as delivery.
+		// A Stop can beat even an early answer, before the builder parks.
+		for i := 0; i < len(res.Sends); i++ {
+			m := res.Sends[i]
+			if _, err := f.Agents.Send(ctx, m.Agent, m.Message); err != nil {
+				if st, _ := f.Agents.State(ctx, m.Agent); st != "STOPPED" || roleOf(m.Agent) != "builder" {
+					return nil, err
+				}
+				res.Sends = res.Sends[:i]
+				spawnBuilder(s.Workstream.Brief)
+				i-- // deliver the replacement's opening task instead
+				continue
 			}
 			if m.Resume {
 				f.Agents.Resume(m.Agent)

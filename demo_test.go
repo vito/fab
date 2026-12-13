@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -100,6 +101,84 @@ func TestBuilderAnswerBatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDemoPausedBeforeSettlement(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/q")
+	if err := d.Pause(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Steer(ctx, "w", "use green"); err != nil {
+		t.Fatal(err)
+	}
+	drainDemo(t, r)
+	if st, _ := d.State(ctx, h); st != "PAUSED" {
+		t.Fatalf("resumed before unblocked: %s", st)
+	}
+	putNotes(t, r, NoteInput{ID: "w/q", Kind: "QUESTION", Status: "DROPPED", Text: "obsolete"})
+	if _, err := r.Tick(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	drainDemo(t, r)
+	if st, _ := d.State(ctx, h); st == "PAUSED" || len(d.sent[h]) != 2 || !strings.Contains(d.sent[h][1], "use green") {
+		t.Fatalf("after tick: %s %v", st, d.sent[h])
+	}
+}
+
+func TestDemoStoppedBeforeAnswerStep(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/q")
+	putNotes(t, r, NoteInput{ID: "w/q", Kind: "QUESTION", Text: "Should this be a stack?"})
+	if _, _, err := r.AnswerNote(ctx, "w/q", "No, one PR"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Stop(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := r.Store.AgentSettled(ctx, h, "STOPPED", ""); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	drainDemo(t, r)
+	waits, err := r.Store.WaitingAgents(ctx)
+	if err != nil || len(waits) != 1 || waits[0].Handle == h {
+		t.Fatalf("replacement: %v %v", waits, err)
+	}
+	fresh := waits[0].Handle
+	if msgs := d.sent[fresh]; len(msgs) != 1 || !strings.Contains(msgs[0], "No, one PR") {
+		t.Fatalf("lost answer: %v", msgs)
+	}
+	if _, ok, err := r.Store.AgentSettled(ctx, fresh, "IDLE", ""); err != nil || !ok {
+		t.Fatalf("replacement settle: %v %v", ok, err)
+	}
+	if err := r.Drain(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	_, state, err := r.Store.Workstream(ctx, "w")
+	var s demoState
+	if err != nil || json.Unmarshal(state, &s) != nil || s.Plan == nil || len(s.Plan.Layers) != 1 {
+		t.Fatalf("quoted question changed delivery: %s %v", state, err)
+	}
+}
+
+func TestDemoRecreateWorkstream(t *testing.T) {
+	ctx := t.Context()
+	r, d, old := waitingDemo(t)
+	p, err := r.PreviewDelete(ctx, "workstream", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Delete(ctx, "workstream", "w", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Create(ctx, Workstream{ID: "w", Title: "new", Brief: "new task"}); err != nil {
+		t.Fatal(err)
+	}
+	drainDemo(t, r)
+	waits, err := r.Store.WaitingAgents(ctx)
+	if err != nil || len(waits) != 1 || waits[0].Handle == old || !slices.Equal(d.sent[waits[0].Handle], []string{"new task"}) {
+		t.Fatalf("recreated: %v %v %v", waits, d.sent, err)
 	}
 }
 

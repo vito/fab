@@ -268,6 +268,23 @@ type DemoAgents struct {
 	sent    map[string][]string
 	paused  map[string]bool
 	stopped map[string]bool
+	spawned map[string]bool
+}
+
+// Keep the familiar first handle (also used by seeded prompts), but never
+// reuse a deleted workstream's agents, conversations or stop flags.
+func (d *DemoAgents) allocate(base string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.spawned == nil {
+		d.spawned = map[string]bool{}
+	}
+	h := base
+	for i := 2; d.spawned[h] || d.stopped[h] || d.paused[h] || d.sent[h] != nil || !d.since[h].IsZero(); i++ {
+		h = fmt.Sprintf("%s-r%d", base, i)
+	}
+	d.spawned[h] = true
+	return h
 }
 
 func (d *DemoAgents) settleAt(h string) time.Time {
