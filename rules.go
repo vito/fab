@@ -482,6 +482,115 @@ func (pr *PromptRules) Append(rule PromptRule, comment string) error {
 	return nil
 }
 
+// Remove takes rules out of fab.toml, each its own [[prompts.rules]] block
+// with the comment lines right above it (as Append writes them), leaving
+// the rest of the file as it was. It refuses (writing nothing) if one isn't
+// a block of its own or the file would not parse, or hold every other rule,
+// without them.
+func (pr *PromptRules) Remove(rules []PromptRule) error {
+	if pr == nil || len(rules) == 0 {
+		return nil
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	path := pr.Path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	cur, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	before, err := ParsePromptRules(cur)
+	if err != nil {
+		return err
+	}
+	lines := strings.SplitAfter(string(cur), "\n")
+	header := func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "[") }
+	comment := func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "#") }
+	blank := func(l string) bool { return strings.TrimSpace(l) == "" }
+	drop := make([]bool, len(lines))
+	found := 0
+	for i := 0; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "[[prompts.rules]]" {
+			continue
+		}
+		// The block: its header to its last setting before the next table
+		// (or the comments above that table, which are its).
+		end := i + 1
+		for j := i + 1; j < len(lines) && !header(lines[j]); j++ {
+			if !blank(lines[j]) && !comment(lines[j]) {
+				end = j + 1
+			}
+		}
+		block, err := ParsePromptRules([]byte(strings.Join(lines[i:end], "")))
+		if err != nil || len(block) != 1 {
+			continue
+		}
+		r := block[0]
+		match := slices.ContainsFunc(rules, func(o PromptRule) bool {
+			// An unnamed rule is named by its place in the file.
+			return (o.Name == r.Name || strings.HasPrefix(o.Name, "#")) && hasRule([]PromptRule{o}, r)
+		})
+		if !match {
+			continue
+		}
+		start := i
+		for start > 0 && comment(lines[start-1]) {
+			start--
+		}
+		if end < len(lines) && blank(lines[end]) {
+			end++
+		}
+		for k := start; k < end; k++ {
+			drop[k] = true
+		}
+		found++
+		i = end - 1
+	}
+	if found != len(rules) {
+		return fmt.Errorf("%s: found %d of the %d rules to remove as blocks of their own: left as it is", pr.Path, found, len(rules))
+	}
+	var b strings.Builder
+	for i, l := range lines {
+		if !drop[i] {
+			b.WriteString(l)
+		}
+	}
+	after, err := ParsePromptRules([]byte(b.String()))
+	if err != nil {
+		return fmt.Errorf("%s would not parse without the rules, so it is left as it is: %w", pr.Path, err)
+	}
+	if len(after) != len(before)-len(rules) {
+		return fmt.Errorf("%s would lose other rules too, so it is left as it is", pr.Path)
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".fab.toml.*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	pr.stamp = "" // read it again
+	return nil
+}
+
 // hasRule reports whether rules has one that is r but for its name.
 func hasRule(rules []PromptRule, r PromptRule) bool {
 	return slices.ContainsFunc(rules, func(o PromptRule) bool {

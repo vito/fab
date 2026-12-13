@@ -523,11 +523,12 @@ type FabDev {
   }
 }
 
+# The Go source, and the agents' modules (a test checks they can't delete).
 let goSource(source: Workspace!): Container! {
   container.from("golang:1.26-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/**"], exclude: ["mnt/", "tmp/"]))
+    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/**", "notes/*.dang", "factory/*.dang", "delivery/*.dang"], exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/src")
 }
 

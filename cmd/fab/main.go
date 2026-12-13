@@ -189,7 +189,8 @@ func serve(ctx context.Context, args []string) error {
 		})
 	}
 
-	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), AttachmentsDir: filepath.Join(home, "attachments"), TickInterval: *tick, DeliverTickInterval: *tickDeliver}
+	r := &fab.Runner{Store: st, ReportsDir: filepath.Join(home, "reports"), AttachmentsDir: filepath.Join(home, "attachments"),
+		SessionsDir: filepath.Join(home, "sessions"), TickInterval: *tick, DeliverTickInterval: *tickDeliver}
 	if *config == "" {
 		*config = filepath.Join(home, "fab.toml")
 		if *demo {
@@ -216,6 +217,8 @@ func serve(ctx context.Context, args []string) error {
 		// done workstream show RELEASED, with their transcripts kept.
 		r.Sessions = fab.NoSessions{}
 		r.Prompts = fab.DemoPrompts{}
+		// Its pull requests and branches, as if pushed and opened.
+		r.GitHub = &fab.DemoGitHub{Store: st}
 	} else {
 		dir, err := filepath.Abs(*workspace)
 		if err != nil {
@@ -252,6 +255,9 @@ func serve(ctx context.Context, args []string) error {
 		r.Agents = &fab.EngineAgents{Sessions: sessions}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
 			r.Pulls = fab.GHPulls{Command: gh}
+			// A deleted workstream's pull requests and branches: listed,
+			// and closed or deleted only when the owner opts in.
+			r.GitHub = fab.GHPulls{Command: gh}
 		}
 		// Links to Dagger Cloud: fab.toml's [cloud], else as the CLI's.
 		r.Cloud = &fab.CloudConfig{Path: *config}

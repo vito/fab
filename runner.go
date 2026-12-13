@@ -54,7 +54,10 @@ type Runner struct {
 	// AttachmentsDir keeps the images builders' pull request plans
 	// reference (attachments.go); empty: fab keeps none.
 	AttachmentsDir string
-	Broker         *Broker
+	// SessionsDir is where holders keep each session's <ws>.json and
+	// <ws>.log (Holder.StateDir): a workstream's deletion removes them.
+	SessionsDir string
+	Broker      *Broker
 
 	// RetryDelay is the first wait after a step fails to run (engine or
 	// session trouble), doubling up to a minute. Default 2s.
@@ -71,6 +74,9 @@ type Runner struct {
 	// merge (its session released) before its tick: while they are all
 	// still open, the tick is skipped, so merge polls open no session.
 	Pulls PullPoller
+	// GitHub, if set, reads (and, with the owner's opt-in, closes and
+	// deletes) a deleted workstream's pull requests and branches.
+	GitHub GitHub
 	// Cloud says where links to Dagger Cloud go (see CloudConfig).
 	Cloud *CloudConfig
 	// ControlTrace is the trace of fab's own (control) session: what fab
@@ -93,6 +99,11 @@ type Runner struct {
 	stepCtx     context.Context
 	cancelSteps context.CancelFunc
 	stepping    map[string]bool // workstreams with a step in flight (under mu)
+	// stepCancel cancels a workstream's step in flight (under mu), and
+	// deleting marks workstreams being deleted, which no step starts for.
+	stepCancel map[string]context.CancelFunc
+	deleting   map[string]bool
+	deleteMu   sync.Mutex // one deletion at a time
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -260,7 +271,7 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 				// from anywhere else could end a session a step is using.
 				r.releaseIfIdle(r.ctx, ws)
 			}
-			if err == nil || r.ctx.Err() != nil {
+			if err == nil || r.ctx.Err() != nil || r.isDeleting(ws) {
 				backoff = delay
 				break
 			}
@@ -298,7 +309,13 @@ func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 			if err := stop.Err(); err != nil {
 				return err
 			}
+			if r.isDeleting(ws) {
+				return nil // its events go with it
+			}
 			if err := r.step(ctx, ev); err != nil {
+				if r.isDeleting(ws) {
+					return nil // cancelled for its deletion
+				}
 				return err
 			}
 		}
@@ -307,14 +324,24 @@ func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 
 func (r *Runner) step(ctx context.Context, ev Event) error {
 	r.mu.Lock()
+	if r.deleting[ev.WS] {
+		r.mu.Unlock()
+		return fmt.Errorf("%s is being deleted", ev.WS)
+	}
 	if r.stepping == nil {
 		r.stepping = map[string]bool{}
+		r.stepCancel = map[string]context.CancelFunc{}
 	}
 	r.stepping[ev.WS] = true
+	// Its deletion cancels it.
+	ctx, cancel := context.WithCancel(ctx)
+	r.stepCancel[ev.WS] = cancel
 	r.mu.Unlock()
 	defer func() {
+		cancel()
 		r.mu.Lock()
 		delete(r.stepping, ev.WS)
+		delete(r.stepCancel, ev.WS)
 		r.mu.Unlock()
 	}()
 	r.sessionUsed(ev.WS)
@@ -403,10 +430,10 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 		return
 	}
 	r.mu.Lock()
-	already := r.released[ws]
+	already, deleting := r.released[ws], r.deleting[ws]
 	r.mu.Unlock()
-	if already {
-		return // nothing has opened it since
+	if already || deleting {
+		return // nothing has opened it since, or its deletion releases it
 	}
 	w, state, err := r.Store.Workstream(ctx, ws)
 	if err != nil {
