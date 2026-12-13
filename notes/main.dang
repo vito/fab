@@ -102,7 +102,8 @@ type Notes {
   Evidence-only decision revision: copy the full current text, original by
   and all prior evidence, plus the new evidence. Do not rely on defaults
   or a clipped brief. If you lack the full record, ask the chief to check.
-  Use OPEN even for legacy DONE: stored status changes, authority does not.
+  Preserve DROPPED unless the owner explicitly reinstates the decision.
+  Use OPEN for current decisions, including legacy DONE.
   Returns a one-line receipt.
   """
   note(
@@ -231,7 +232,7 @@ type Notes {
     let st = status ?? Status.OPEN
     let ev = evidence ?? []
     if (st == Status.DONE and kind != Kind.TASK) {
-      raise "note: DONE is for TASKs only. Use OPEN for a DECISION, even with evidence."
+      raise "note: DONE is for TASKs only. For a DECISION use OPEN if current or DROPPED if retired."
     }
     if (st == Status.DONE and ev.isEmpty) {
       raise "note: DONE needs evidence (a commit, PR, check or span)"

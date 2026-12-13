@@ -316,8 +316,9 @@ type Fab {
   QUESTION under that path (e.g. fab/export/format for TASK fab/export).
   Use answerNote to answer. A DECISION can stand alone. To add evidence,
   read note(id) first and copy the full current text, original by and all
-  prior evidence plus the new evidence. Use OPEN even for legacy DONE:
-  stored status changes, authority does not. Only TASKs take DONE.
+  prior evidence plus the new evidence. Keep DROPPED unless the owner
+  explicitly reinstates the decision. For current decisions use OPEN,
+  even for legacy DONE. Only TASKs take DONE.
   """
   writeNote(
     """
@@ -371,7 +372,7 @@ type Fab {
       raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
     }
     if (status == Status.DONE and kind != Kind.TASK) {
-      raise "DONE is for TASKs only. Use OPEN for a DECISION, even with evidence."
+      raise "DONE is for TASKs only. For a DECISION use OPEN if current or DROPPED if retired."
     }
     let deps = blockedBy
     let question = kind == Kind.QUESTION

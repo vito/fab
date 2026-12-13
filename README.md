@@ -182,8 +182,10 @@ blocking but is a closure, **not** an answer: no DECISION or steer. Use
 To add evidence to an existing decision, read the full note first. Repost
 the same ID, kind, full text, explicit original `by` and the complete
 `evidence` list including the addition. These fields are not patches:
-the builder defaults to AGENT, the chief to USER. Use OPEN in the tools,
-even for a legacy DONE decision. This changes the stored status, not its
+the builder defaults to AGENT, the chief to USER. The chief’s `note(id)`
+prints the evidence as a JSON array so commas inside a citation are safe.
+Keep DROPPED unless the owner explicitly reinstates the decision. For a
+current decision use OPEN in the tools, even for a legacy DONE decision. This changes the stored status, not its
 authority; history retains the earlier revision. To retain the literal
 DONE status as well, use the compatible HTTP write with `status: "DONE"`.
 

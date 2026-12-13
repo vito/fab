@@ -468,7 +468,9 @@ let noteText(body: String!): String! {
     + routed("blocks", strs(v, "blocks"))
     + routed("blocked on", strs(v, "blockedOn"))
     + routed("waits on", strs(v, "blockedBy"))
-  let meta = routed("labels:", strs(v, "labels")) + routed("evidence:", strs(v, "evidence"))
+  let citations = strs(v, "evidence")
+  let meta = routed("labels:", strs(v, "labels"))
+    + (if (citations.isEmpty) { [] } else { ["evidence: " + JSON.encode(citations)] })
     + (if (str(v, "agent") != "") { [`agent: ${str(v, "agent")}`] } else { [] })
   let hist = objs(top, "history")
   let open = kind == "QUESTION" and str(v, "status") == "OPEN"

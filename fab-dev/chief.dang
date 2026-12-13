@@ -49,6 +49,21 @@ let checkChief(fabSvc: Service!): String! {
   let updated = f.note(id: "fab/ui/theme-default")
   assert(message: updated) { updated.contains("rev 2 by USER") and updated.contains("DECISION DONE by USER") and updated.contains("check:themes") and updated.contains("check:dark") }
 
+  # Evidence is a list, not comma-delimited prose. Copy it from note(id)
+  # and keep a retired decision out of descendant briefs.
+  let retired = "archive/format"
+  let original = ["check:linux, macOS", "check:export"]
+  let saved = f.writeNote(id: retired, kind: FabKind.DECISION, by: FabAuthor.USER, text: "Use CSV", status: FabStatus.DROPPED, evidence: original)
+  assert(message: saved) { saved.contains("DECISION DROPPED") }
+  let record = f.note(id: retired)
+  let line = record.split("\n").find { l => l.hasPrefix("evidence: ") }!
+  let copied: [String!]! = JSON.decode(line.trimPrefix("evidence: "))
+  assert(message: record) { copied == original }
+  let more = f.writeNote(id: retired, kind: FabKind.DECISION, by: FabAuthor.USER, text: "Use CSV", status: FabStatus.DROPPED, evidence: copied + ["check:import"])
+  assert(message: more) { more.contains("DECISION DROPPED") }
+  assert { f.note(id: retired).contains(JSON.encode(original + ["check:import"])) }
+  assert { !f.brief(scope: "archive/export").contains("Use CSV") }
+
   # A note: written, in Needs-you, answered and routed to the workstream.
   let q = f.writeNote(id: "fab/chief/check/shape", kind: FabKind.QUESTION, text: "Which shape?", by: FabAuthor.AGENT, options: ["box", "list"], recommended: "box", blocking: true)
   assert(message: q) { q.contains("noted fab/chief/check/shape (rev 1): QUESTION OPEN") }
