@@ -53,6 +53,19 @@ func task(id string, blockedBy ...string) Note {
 	return Note{ID: id, Kind: "TASK", Status: "OPEN", Text: id, BlockedBy: blockedBy}
 }
 
+func TestBlockingQuestions(t *testing.T) {
+	closed := q("w/old", true, 1)
+	closed.Status = "DROPPED"
+	x := BuildNoteIndex([]Note{
+		task("w", "elsewhere/q"), q("elsewhere/q", true, 2),
+		closed, q("w/design", true, 3), q("w/nested/scope", true, 4),
+		q("w/optional", false, 5), task("w/sub"), q("w/sub/q", true, 6),
+	}, nil, nil)
+	if got := x.BlockingQuestions("w"); !slices.Equal(got, []string{"w/design", "w/nested/scope"}) {
+		t.Fatalf("blocking questions: %v", got)
+	}
+}
+
 func TestLeverage(t *testing.T) {
 	notes := []Note{
 		task("fab"),

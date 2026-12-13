@@ -469,7 +469,7 @@ type FabDev {
   answer routing, and a scoped brief.
   """
   scopesApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
-    print(checkScopes(source))
+    print(checkScopes(demo(source, settle: "200ms")))
     null
   }
 

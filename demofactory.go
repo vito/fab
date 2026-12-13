@@ -114,7 +114,8 @@ type demoState struct {
 		Phase string `json:"phase"`
 		Error string `json:"error"`
 	} `json:"failure,omitempty"`
-	Waiting string `json:"waiting,omitempty"` // the agent in force, demo-only
+	WaitingOn []string `json:"waitingOn,omitempty"`
+	Waiting   string   `json:"waiting,omitempty"` // the agent in force, demo-only
 }
 
 // demoLayers is the builder's plan for the demo: a stack of two when the
@@ -146,6 +147,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	}
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
+		WaitingOn                                   []string
 	}
 	if err := json.Unmarshal(event, &ev); err != nil {
 		return nil, err
@@ -249,6 +251,11 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		case "builder":
 			if ev.State != "IDLE" {
 				fail("build", "the builder is "+ev.State)
+				break
+			}
+			if len(ev.WaitingOn) > 0 {
+				s.WaitingOn = ev.WaitingOn
+				note("builder waiting on you: " + strings.Join(s.WaitingOn, ", "))
 				break
 			}
 			// The builder's plan, with the heads it pushed this round.
@@ -414,6 +421,17 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		}
 	case "steer":
 		note("steer: " + ev.Text)
+		if len(s.WaitingOn) > 0 {
+			s.WaitingOn = ev.WaitingOn
+			if len(s.WaitingOn) > 0 {
+				break
+			}
+			for _, a := range s.Agents {
+				if a.Role == "builder" {
+					s.Waiting = a.Handle
+				}
+			}
+		}
 		if s.Workstream.Phase == "build" && s.Waiting != "" && roleOf(s.Waiting) == "builder" {
 			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text, Resume: true})
 			break

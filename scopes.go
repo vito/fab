@@ -273,6 +273,20 @@ func (x *NoteIndex) Blocks(id string) []string { return nonNil(x.blocks[id]) }
 // Blockers are what holds id up directly: it is BLOCKED while there are any.
 func (x *NoteIndex) Blockers(id string) []string { return nonNil(x.blockers[id]) }
 
+// BlockingQuestions are the open blocking questions inside this TASK.
+// Neither explicit cross-scope dependencies nor subtasks' questions count.
+func (x *NoteIndex) BlockingQuestions(task string) []string {
+	var ids []string
+	for _, id := range x.Blockers(task) {
+		if n := x.Notes[id]; n.Kind == "QUESTION" && n.Blocking {
+			if t, ok := x.EnclosingTask(id); ok && t.ID == task {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
 // Blocked reports whether id is held up (a TASK's BLOCKED, derived).
 func (x *NoteIndex) Blocked(id string) bool { return len(x.blockers[id]) > 0 }
 
