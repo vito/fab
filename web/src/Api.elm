@@ -3,6 +3,7 @@ module Api exposing
     , AgentDetail
     , AlwaysAllowed
     , Block
+    , CatalogModel
     , Choice
     , ChoiceOption
     , Cloud
@@ -64,6 +65,7 @@ module Api exposing
     , getResolvedPrompts
     , getRules
     , getGrants
+    , getModels
     , getScopes
     , getSessions
     , getWorkstream
@@ -342,6 +344,8 @@ type alias Workstream =
     , error : String
     , createdAt : Int
     , updatedAt : Int
+    , model : String
+    , provider : String
     }
 
 
@@ -357,6 +361,8 @@ workstream =
         |> andMap (str "error")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
+        |> andMap (str "model")
+        |> andMap (str "provider")
 
 
 type alias Agent =
@@ -466,7 +472,7 @@ getWorkstreams =
 
 
 createWorkstream :
-    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool }
+    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, model : String, provider : String }
     -> (Result Error Workstream -> msg)
     -> Cmd msg
 createWorkstream w =
@@ -478,9 +484,47 @@ createWorkstream w =
             , ( "path", E.string w.path )
             , ( "brief", E.string w.brief )
             , ( "unique", E.bool w.unique )
+            , ( "model", E.string w.model )
+            , ( "provider", E.string w.provider )
             ]
         )
         (D.field "workstream" workstream)
+
+
+{-| CatalogModel is a model a workstream's agents can be given: model and
+provider are what the workstream records (provider "" when Dagger infers
+it from the name); group is the provider it is listed under.
+-}
+type alias CatalogModel =
+    { model : String
+    , provider : String
+    , group : String
+    , groupName : String
+    , name : String
+    , contextWindow : Int
+    , inputPrice : Float
+    , outputPrice : Float
+    , recommended : Bool
+    }
+
+
+catalogModel : Decoder CatalogModel
+catalogModel =
+    D.succeed CatalogModel
+        |> andMap (str "model")
+        |> andMap (str "provider")
+        |> andMap (str "group")
+        |> andMap (str "groupName")
+        |> andMap (str "name")
+        |> andMap (int "contextWindow")
+        |> andMap (opt "inputPrice" D.float 0)
+        |> andMap (opt "outputPrice" D.float 0)
+        |> andMap (bool "recommended")
+
+
+getModels : (Result Error (List CatalogModel) -> msg) -> Cmd msg
+getModels =
+    get "/v1/models" (D.field "models" (D.list catalogModel))
 
 
 type alias Cloud =
