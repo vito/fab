@@ -480,7 +480,7 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 	}
 	p.Counts.Grants, p.Counts.Rules = len(p.Grants), len(p.Rules)
 	p.Counts.Notes, p.Counts.Workstreams = len(p.Notes), len(p.Workstreams)
-	p.Token = deleteToken(p)
+	p.Token = deleteToken(p, r.SessionsDir)
 	if withGitHub && len(wss) > 0 {
 		p.GitHub = r.githubOf(ctx, wss)
 	}
@@ -492,10 +492,11 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 // reports, files, grants, rules, and the notes outside it rewritten). Not
 // the bookkeeping that always goes with a workstream and grows while it
 // runs (events, steps, sessions, its feed): an idle workstream's tick
-// would refuse every deletion of it. Nor what stopping it changes (agents'
-// and prompts' states, its session), or what GitHub has (a deletion reads
-// that again).
-func deleteToken(p DeletePreview) string {
+// would refuse every deletion of it. Nor its session's json and log in
+// sessionsDir, which come and go as a tick opens and releases its session.
+// Nor what stopping it changes (agents' and prompts' states, its session),
+// or what GitHub has (a deletion reads that again).
+func deleteToken(p DeletePreview, sessionsDir string) string {
 	type ws struct {
 		ID, Phase      string
 		Agents         []string
@@ -517,7 +518,12 @@ func deleteToken(p DeletePreview) string {
 		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d", n.ID, n.Rev))
 	}
 	for _, w := range p.Workstreams {
-		x := ws{ID: w.ID, Phase: w.Phase, Prompts: w.Prompts, Questions: w.Questions, Reports: w.Reports, Files: w.Files}
+		x := ws{ID: w.ID, Phase: w.Phase, Prompts: w.Prompts, Questions: w.Questions, Reports: w.Reports}
+		for _, f := range w.Files {
+			if sessionsDir == "" || filepath.Dir(f) != filepath.Clean(sessionsDir) {
+				x.Files = append(x.Files, f) // reports and attachments
+			}
+		}
 		for _, a := range w.Agents {
 			x.Agents = append(x.Agents, a.Handle)
 		}
@@ -609,12 +615,14 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 		}
 		for _, k := range branches {
 			var pulls []DeletePull
+			unread := false // its pull requests couldn't be read
 			if r.GitHub != nil {
 				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				prs, err := r.GitHub.Pulls(gctx, k.repo, k.branch)
 				cancel()
 				if err != nil {
 					errs = append(errs, err.Error())
+					unread = true
 				}
 				for _, pr := range prs {
 					pulls = append(pulls, DeletePull{WS: w.ID, Repo: k.repo, Number: pr.Number, URL: pr.URL, Branch: k.branch,
@@ -641,6 +649,11 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 				continue // never pushed, or deleted already
 			}
 			b := DeleteBranch{WS: w.ID, Repo: k.repo, Name: k.branch, Deletable: true}
+			if unread {
+				// It may have an open or merged pull request: never delete
+				// what can't be checked.
+				b.Deletable, b.Why = false, "couldn't read its pull requests: kept"
+			}
 			for _, pr := range pulls {
 				switch {
 				case pr.State == "MERGED":
@@ -764,16 +777,17 @@ func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions)
 		res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)
 	}
 	// The set as it is now that they are stopped: what they wrote on the
-	// way goes with them.
-	p, err := r.planDelete(ctx, kind, root, true)
+	// way goes with them. GitHub is read again only if asked to act there.
+	onGitHub := o.CloseDraftPRs || o.DeleteBranches
+	p, err := r.planDelete(ctx, kind, root, onGitHub)
 	if err != nil {
 		return res, err
 	}
 	res.Deleted = p
-	if p.GitHub.Error != "" {
+	if onGitHub && p.GitHub.Error != "" {
 		res.Errors = append(res.Errors, "GitHub: "+p.GitHub.Error)
 	}
-	if p.GitHub.Checked && (o.CloseDraftPRs || o.DeleteBranches) {
+	if onGitHub && p.GitHub.Checked {
 		r.deleteOnGitHub(ctx, p.GitHub, o, &res)
 	}
 	if err := r.Store.applyDelete(ctx, p, res); err != nil {

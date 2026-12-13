@@ -508,6 +508,30 @@ func TestDeleteRefusedWhenChanged(t *testing.T) {
 			t.Errorf("%s %s: deleted anyway: %v", c.kind, c.root, err)
 		}
 	}
+	// Nor its session opening or ending (its json comes and goes).
+	r.SessionsDir = t.TempDir()
+	for _, opens := range []bool{true, false} {
+		ws := fmt.Sprintf("fab/held-%v", opens)
+		if _, err := r.Create(ctx, Workstream{ID: ws, Title: ws, Repo: "vito/fab"}); err != nil {
+			t.Fatal(err)
+		}
+		info := filepath.Join(r.SessionsDir, wsFile(ws)+".json")
+		if !opens {
+			os.WriteFile(info, []byte("{}"), 0o600)
+		}
+		p, _ := r.PreviewDelete(ctx, "workstream", ws)
+		if opens {
+			os.WriteFile(info, []byte("{}"), 0o600)
+		} else {
+			os.Remove(info)
+		}
+		if _, err := r.Delete(ctx, "workstream", ws, DeleteOptions{Token: p.Token}); err != nil {
+			t.Fatalf("after its session opened (%v) or ended: %v", opens, err)
+		}
+		if _, err := os.Stat(info); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: %v", info, err)
+		}
+	}
 	// A tick (its bookkeeping grows) is no change to what goes.
 	p, _ := r.PreviewDelete(ctx, "workstream", "fab/junk")
 	if _, err := r.Tick(ctx, "fab/junk"); err != nil {
@@ -582,11 +606,16 @@ type fakeGitHub struct {
 	branches map[string]bool       // repo:branch
 	pulls    map[string]GitHubPull // repo#number
 	calls    []string
+	// failPulls makes Pulls fail, as gh does on a 502 or a timeout;
+	// reads counts the reads.
+	failPulls bool
+	reads     int
 }
 
 func (g *fakeGitHub) Branches(_ context.Context, repo, prefix string) ([]string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.reads++
 	out := []string{}
 	for k := range g.branches {
 		if b, ok := strings.CutPrefix(k, repo+":"); ok && strings.HasPrefix(b, prefix) {
@@ -600,6 +629,10 @@ func (g *fakeGitHub) Branches(_ context.Context, repo, prefix string) ([]string,
 func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]GitHubPull, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.reads++
+	if g.failPulls {
+		return nil, fmt.Errorf("gh pr list --head %s: HTTP 502", branch)
+	}
 	out := []GitHubPull{}
 	for k, p := range g.pulls {
 		if strings.HasPrefix(k, repo+"#") && p.Branch == branch {
@@ -645,9 +678,11 @@ func TestDeleteGitHub(t *testing.T) {
 		g.pulls["vito/fab#4"] = GitHubPull{Number: 4, State: "OPEN", Draft: true, Branch: "fab/gh/child/1-x"}
 		return g
 	}
-	run := func(o DeleteOptions) (*fakeGitHub, DeletePreview, DeleteResult) {
+	var previewReads int // what the preview read of GitHub
+	runWith := func(o DeleteOptions, failPulls bool) (*fakeGitHub, DeletePreview, DeleteResult) {
 		t.Helper()
 		g := newGitHub()
+		g.failPulls = failPulls
 		r.GitHub = g
 		// Its branches are fab/gh/<n>-<slug>.
 		if _, err := r.Create(ctx, Workstream{ID: "gh", Title: "GH", Repo: "https://github.com/vito/fab"}); err != nil {
@@ -657,6 +692,7 @@ func TestDeleteGitHub(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		previewReads = g.reads
 		o.Token = p.Token
 		res, err := r.Delete(ctx, "workstream", "gh", o)
 		if err != nil {
@@ -664,11 +700,38 @@ func TestDeleteGitHub(t *testing.T) {
 		}
 		return g, p, res
 	}
+	run := func(o DeleteOptions) (*fakeGitHub, DeletePreview, DeleteResult) {
+		t.Helper()
+		return runWith(o, false)
+	}
 
-	g, p, _ := run(DeleteOptions{})
+	g, p, res := run(DeleteOptions{})
 	if len(g.calls) != 0 {
 		t.Errorf("without opt-in: %v", g.calls)
 	}
+	// Nor is GitHub read again, or its trouble reported.
+	if g.reads != previewReads || len(res.Errors) != 0 {
+		t.Errorf("without opt-in: %d reads after the preview, errors %v", g.reads-previewReads, res.Errors)
+	}
+	g, _, res = runWith(DeleteOptions{}, true)
+	if g.reads != previewReads || len(res.Errors) != 0 {
+		t.Errorf("without opt-in, GitHub failing: %d reads after the preview, errors %v", g.reads-previewReads, res.Errors)
+	}
+
+	// A branch whose pull requests can't be read is never deleted: it may
+	// have an open or merged one.
+	g, p, res = runWith(DeleteOptions{CloseDraftPRs: true, DeleteBranches: true}, true)
+	if len(g.calls) != 0 {
+		t.Errorf("pull requests unread: %v", g.calls)
+	}
+	if p.GitHub.Error == "" || slices.ContainsFunc(p.GitHub.Branches, func(b DeleteBranch) bool { return b.Deletable }) {
+		t.Errorf("pull requests unread: %+v", p.GitHub)
+	}
+	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0], "HTTP 502") {
+		t.Errorf("pull requests unread: errors %v", res.Errors)
+	}
+
+	g, p, _ = run(DeleteOptions{})
 	var lines []string
 	for _, b := range p.GitHub.Branches {
 		lines = append(lines, fmt.Sprintf("%s %v %v", b.Name, b.Deletable, b.Drafts))
@@ -686,7 +749,7 @@ func TestDeleteGitHub(t *testing.T) {
 		t.Errorf("pulls %+v", p.GitHub.Pulls)
 	}
 
-	g, _, res := run(DeleteOptions{DeleteBranches: true})
+	g, _, res = run(DeleteOptions{DeleteBranches: true})
 	if want := []string{"delete fab/gh/4-bare"}; !slices.Equal(g.calls, want) {
 		t.Errorf("branches only: %v, want %v", g.calls, want)
 	}
