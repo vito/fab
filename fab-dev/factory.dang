@@ -75,6 +75,8 @@ let parsed(out: String!): {{
     answers: [{{round: Int!, finding: Int!, status: String!}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
     waitingOn: [String!]!,
+    startHead: String,
+    baselineUnverified: Boolean!,
     round: {{build: Int!, gate: Int!, kickbacks: Int!}}!,
     failure: {{phase: String!, error: String!, pending: String!}},
     lastGate: {{round: Int!, head: String!, verdict: String!}},
@@ -989,8 +991,17 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { parsed(late).waits.isEmpty and parsed(late).state.waitingOn == ["typo/scope"] }
   let cleared = parsed(stepOf(f, nextState(late), JSON.encode({{kind: "tick", reconcile: true}}), none))
   assert { cleared.state.waitingOn.isEmpty and cleared.sends[0]!.message.contains("British spelling") }
-  let paused = parsed(stepOf(f, nextState(finishing), ev("tick"), JSON.encode({{builderState: "PAUSED"}})))
+  # h1 may have been pushed before Pause. Neither a missing observation
+  # nor a refreshed baseline of h1 proves a push after deferred guidance.
+  let prior = nextState(stepOf(f, retained, early, none))
+  let pausedOut = stepOf(f, prior, ev("tick"), JSON.encode({{builderState: "PAUSED"}}))
+  let paused = parsed(pausedOut)
   assert { paused.sends[0]!.resume and paused.sends[0]!.message.contains("British spelling") }
+  assert { paused.state.baselineUnverified and paused.state.startHead == "retained" }
+  assert { parsed(stepOf(f, nextState(pausedOut), settle, idle("more?", "h1"))).state.waitingOn == ids }
+  let refreshed = nextState(stepOf(f, prior, ev("tick"), JSON.encode({{builderState: "PAUSED", startHead: "h1"}})))
+  assert { parsed(stepOf(f, refreshed, settle, idle("more?", "h1"))).state.waitingOn == ids }
+  assert { parsed(stepOf(f, refreshed, settle, idle("done", "h2"))).state.workstream.phase == "gate" }
   let replacement = nextState(stepOf(f, nextState(finishing), ev("tick"), JSON.encode({{spawned: "B2", startHead: ""}})))
   let completed = parsed(stepOf(f, replacement, settledEv("B2"), idle("done", "h1")))
   assert { completed.state.workstream.phase == "gate" and completed.sends.isEmpty }
@@ -1020,6 +1031,13 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let back = nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", blockReport)))
   let moved = nextState(stepOf(f, gate, ev("tick"), gateSaid("h8", blockReport)))
   assert { parsed(stepOf(f, moved, settle, idle("scope?", "h8"))).state.waitingOn == ids }
+  # The plan still says h1, but review was at h8. Failed recovery lookup
+  # cannot turn either h8 or an unobserved pre-recovery push into new work.
+  let interrupted = nextState(stepOf(f, moved, settledEv(builderH), JSON.encode({{builderState: "FAILED"}})))
+  let unverified = stepOf(f, interrupted, answer, JSON.encode({{builderState: "FAILED", notes: ["could not refresh build baseline"]}}))
+  assert { parsed(unverified).state.startHead == "h8" and parsed(unverified).state.baselineUnverified }
+  assert { parsed(stepOf(f, nextState(unverified), settle, idle("another?", "h8"))).state.waitingOn == ids }
+  assert { parsed(stepOf(f, nextState(unverified), settle, idle("another?", "h9"))).state.waitingOn == ids }
   let parked = nextState(stepOf(f, back, settle, idle("Which files?", "h1")))
   assert { phaseOf(parked) == "build" }
   let fresh = parsed(stepOf(f, parked, answer, JSON.encode({{spawned: "new"}})))
@@ -1039,6 +1057,10 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let failedPush = nextState(stepOf(f, started, settledEv(builderH), afterPush))
   let retry = nextState(stepOf(f, failedPush, answerEv("Q-1", "Retry"), afterPush))
   assert { parsed(stepOf(f, retry, settle, idle("scope?", "h1"))).state.waitingOn == ids }
+  let stackRetry = parsed(stepOf(f, failedPush, answerEv("Q-1", "Retry"), stackPlan("h1", "h2")))
+  let branches = ["fab/typo/1-core", "fab/typo/2-docs"]
+  assert { stackRetry.state.plan!.layers.map { l => l.branch } == branches }
+  assert { stackRetry.state.prs.map { p => p.branch } == branches }
   let flat = stackPlan("h1", "h1")
   let flatFailure = nextState(stepOf(f, started, settledEv(builderH), flat))
   let flatRetry = nextState(stepOf(f, flatFailure, answerEv("Q-1", "Retry"), flat))

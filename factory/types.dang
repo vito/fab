@@ -283,8 +283,10 @@ type State {
   How many questions were ever asked; numbers the next one.
   """
   asked: Int! = 0
-  # Actual top branch head at spawn or kick-back; null in older states.
+  # Last known top branch head. A missing refresh preserves that head
+  # for context, but it cannot prove a push in the new turn.
   startHead: String = null
+  baselineUnverified: Boolean! = false
   lastBuild: LastBuild = null
   lastGate: LastGate = null
   """

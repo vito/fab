@@ -131,7 +131,7 @@ type Factory {
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
        "waitingOn": ["<blocking note id>", ...], "pendingSteers": ["..."],
-       "startHead": "<top head at start of builder turn>"?,
+       "startHead": "<last known top head>"?, "baselineUnverified": false,
        "round": {"build": 0, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
@@ -159,6 +159,8 @@ type Factory {
   blockingAnswer marks an answer to this workstream's blocking note,
   including during recovery from failed. startHead distinguishes a push
   from the existing head at spawn, retry, kick-back or a previous wait.
+  If a turn starts without a verified baseline, keep the last known head
+  but set baselineUnverified: an open blocker then takes precedence.
 
   During build or recovery the runner may include waitingOn in the event:
   local blocking questions, including those answered by later queued steers.
@@ -447,7 +449,7 @@ type Factory {
     if (st == "STOPPED") {
       return spawnBuilder(s, guidance, Observed(notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`]))
     }
-    if (s.workstream.phase != "build") {
+    if (s.workstream.phase != "build" or st == "PAUSED") {
       # A fresh round may start after someone else moved the branch.
       # A lookup failure must not prevent sending the answer to a live builder.
       let head = branchHead(s) rescue { err: Error => return Observed(builderState: st, notes: ["could not refresh build baseline: " + plain(err.message)]) }

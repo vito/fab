@@ -180,15 +180,23 @@ type Step {
     d
   }
 
+  # null means no observation, unlike "" (verified branch absence).
+  let baseline(head: String): Step! {
+    state.baselineUnverified = head == null
+    if (head != null) {
+      state.startHead = head
+    }
+    self
+  }
+
   # Record `handle` as the builder, replacing any earlier one, and the
   # planned branches as the workstream's pull requests (not opened yet).
   let withBuilder(handle: String!, head: String): Step! {
-    state.startHead = head
     # The replacement's task already includes all queued steers in the brief.
     state.pendingSteers = []
     state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
     state.prs = placeholders(state)
-    self
+    baseline(head)
   }
 }
 
@@ -409,7 +417,9 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   }
   let st = o.builderState ?? ""
   if (st == "PAUSED" and waitingOn.isEmpty and !d.state.pendingSteers.isEmpty) {
-    return resumeDeferred(d, b.handle)
+    # The agent may have pushed before it was paused. Without a fresh
+    # observation its earlier baseline cannot prove another push.
+    return resumeDeferred(d.baseline(o.startHead ?? o.head), b.handle)
   }
   if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
     return d.waitOn(b.handle)
@@ -447,14 +457,14 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # On a kick-back the branch already exists: don't send the old head
   # straight back to the gate when the builder stopped to ask a question.
   let previous = layersOf(d.state).takeLast[0]!
-  let unchanged = top.branch == previous.branch and top.head == (d.state.startHead ?? previous.head)
+  let pushed = !d.state.baselineUnverified and d.state.startHead != null and (top.branch != previous.branch or top.head != d.state.startHead)
   # If this turn leads to another one, compare against the head it left,
   # not the one at spawn (which may be several questions ago).
-  r.state.startHead = top.head
+  r = r.baseline(top.head)
   if (!r.state.pendingSteers.isEmpty and waitingOn.isEmpty) {
     return resumeDeferred(r, b.handle)
   }
-  if (!waitingOn.isEmpty and (unpushed != null or unchanged or top.head == o.baseHead or !r.state.pendingSteers.isEmpty)) {
+  if (!waitingOn.isEmpty and (unpushed != null or !pushed or top.head == o.baseHead or !r.state.pendingSteers.isEmpty)) {
     return r.park(waitingOn)
   }
   if (unpushed != null) {
@@ -542,7 +552,7 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
   if (b == null) {
     return d.fail("gate", "there is no builder to kick back to")
   }
-  r.state.startHead = r.state.lastGate!.head
+  r = r.baseline(r.state.lastGate!.head)
   r.state.round.build += 1
   r.state.round.kickbacks += 1
   r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
@@ -931,9 +941,10 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   let plan = o.plan
   if (plan != null and !plan.layers.isEmpty) {
     d.state.plan = plan
-    d.state.startHead = plan.layers.takeLast[0]!.head
-  } else if (o.head != null) {
-    d.state.startHead = o.head
+    d.state.prs = placeholders(d.state)
+    d = d.baseline(plan.layers.takeLast[0]!.head)
+  } else {
+    d = d.baseline(o.head)
   }
   d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
@@ -1001,8 +1012,8 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.waitOn(spawned)
   }
-  if (phase != "build") {
-    r.state.startHead = o.startHead ?? layersOf(r.state).takeLast[0]!.head
+  if (phase != "build" or o.builderState == "PAUSED") {
+    r = r.baseline(o.startHead)
   }
   r = r.send(b.handle, message)
   if (phase != "build") {
