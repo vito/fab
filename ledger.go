@@ -735,6 +735,14 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	// push everything else out of the feed.
 	quiet := ev.Kind == "tick" && prevErr == "" && quietStep(res) && sameJSON(prev, string(res.State))
 	if quiet {
+		// Waits live outside the state JSON. A tick can see an idle agent
+		// before its watcher and park it without any other state change.
+		quiet, err = sameWaits(ctx, tx, ev.WS, res.Waits)
+		if err != nil {
+			return err
+		}
+	}
+	if quiet {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,
 			ev.WS, ev.Seq, string(raw), t); err != nil {
 			return err
@@ -879,6 +887,31 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		return err
 	}
 	return tx.Commit()
+}
+
+func sameWaits(ctx context.Context, tx *sql.Tx, ws string, waits []Wait) (bool, error) {
+	want := map[string]bool{}
+	for _, w := range waits {
+		if w.Agent != "" {
+			want[w.Agent] = true
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT handle FROM agents WHERE ws = ? AND waiting = 1`, ws)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return false, err
+		}
+		if !want[h] {
+			return false, nil
+		}
+		delete(want, h)
+	}
+	return len(want) == 0, rows.Err()
 }
 
 // quietStep reports whether a step did nothing but return its state: no

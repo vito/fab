@@ -671,6 +671,38 @@ func TestQuietTicksLeaveNoFeed(t *testing.T) {
 	}
 }
 
+// A build tick can see the idle builder before its watcher records the
+// settlement. Clearing the wait is a change even if the JSON is identical.
+func TestTickParksIdleBuilder(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	w, ev, err := st.CreateWorkstream(ctx, Workstream{Title: "waiting"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _ := json.Marshal(map[string]any{"workstream": map[string]any{"id": w.ID, "phase": "build"},
+		"agents": []map[string]string{{"handle": "H", "role": "builder"}}})
+	if err := st.ApplyStep(ctx, ev, nil, StepResult{State: state, Waits: []Wait{{Agent: "H"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetAgentState(ctx, "H", "IDLE", ""); err != nil {
+		t.Fatal(err)
+	}
+	tick, err := st.AppendEvent(ctx, w.ID, map[string]any{"kind": "tick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyStep(ctx, tick, nil, StepResult{State: state}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := st.WaitingAgents(ctx); err != nil || len(waits) != 0 {
+		t.Fatalf("persisted waits after parking: %v, %v", waits, err)
+	}
+	if index, err := st.NoteIndex(ctx); err != nil || !index.Idle[w.ID] {
+		t.Fatalf("parked builder not counted as idle: %v", err)
+	}
+}
+
 // A poll that raced a release can't bring a RELEASED agent back.
 func TestReleasedIsFinal(t *testing.T) {
 	st := openTestStore(t)
