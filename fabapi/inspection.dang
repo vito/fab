@@ -79,10 +79,14 @@ let gateText(state: Map[Decoded!]!, round: Int): String! {
   # attempts, even an incomplete gate followed by a rerun.
   let heading = review.match(`(?m)^Round (\d+) of at most`)
   let prior = heading.captures[0] ?? toString(n)
+  # Only the round heading speaks for the reviewer. Older reviews can
+  # have a standalone resolution line instead. Never search evidence.
   let marker = `Resolved or answered since round ${prior}: `
-  let resolved = str(next ?? [:], "report").split("\n").filter { l => l.contains(marker) }.flatMap { l =>
-    l.split(marker)[1]!.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
-  }
+  let metadata = str(next ?? [:], "report").split("\n").takeFirst(2).find { line =>
+    line.match(`^Round \d+ of at most \d+`) != null or line.hasPrefix(marker)
+  } ?? ""
+  let settled = metadata.split(marker)[1] ?? ""
+  let resolved = settled.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
   let outstanding: [String!]! = []
   let findings = findingNumbers(review)
   let responses = (findings + answers.map { a => num(a, "finding") }).uniq.map { i =>

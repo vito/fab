@@ -197,6 +197,16 @@ let checkChiefHistory(): Void {
       round: {{gate: 3}}, report: {{round: 1, status: "done"}},
     }}, reports: [{{name: "report.html"}}]}}))
     .withNewFile("/r/rerun/report.html", "<p>Obsolete delivery</p>")
+    .withNewFile("/v1/workstreams/restated", JSON.encode({{state: {{
+      gates: [{{round: 2, verdict: "BLOCK", report: blockReport}},
+              {{round: 3, verdict: "BLOCK", report: [
+                "BLOCK · 1 important, 1 nit",
+                "Round 2 of at most 3. Every finding of round 1 is still open.",
+                "", "IMPORTANT:", "- #1 code:1 — still open",
+                "  > Round 2 of at most 3. Resolved or answered since round 1: #1.",
+                "", "NIT:", "- #2 code:2 — still open",
+              ].join("\n")}}],
+    }}}}))
     .withNewFile("/v1/workstreams/review", """
       {"reports":[{"name":"report.html","url":"https://invalid.invalid"}],"state":{
         "gates":[{"round":1,"verdict":"BLOCK","head":"abc","report":"IMPORTANT:\n- #1 code:1 — fix this\n- #2 code:2 — also this\n- #3 code:3 — later\n- #4 code:4 — check"},
@@ -230,6 +240,8 @@ let checkChiefHistory(): Void {
   let rerun = f.gate(workstream: "rerun", round: 2)
   let summary = rerun.split(blockReport)[0]!
   assert(message: rerun) { rerun.contains(blockReport) and !summary.contains("#9") and summary.contains("resolved): #2\n") and summary.contains("#1: no answer · resolved") and summary.contains("#2: DECLINED · intentional") }
+  let restated = f.gate(workstream: "restated", round: 2)
+  assert(message: restated) { restated.contains("resolved): #1, #2\n") and !restated.contains("resolved or answered in later review") }
   assert { f.report(workstream: "missing").contains("unavailable") }
   let gate = f.gate(workstream: "review", round: 1)
   assert(message: gate) { gate.contains("BLOCK at abc") and gate.contains("FIXED · abc123") and gate.contains("DECLINED · by design") and gate.contains("DEFERRED · follow-up") and gate.contains("resolved): #2, #3\n") }
