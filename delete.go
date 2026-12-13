@@ -150,6 +150,9 @@ type DeleteQuote struct {
 	Note string `json:"note"`
 	Via  string `json:"via"` // "steer" or "send"
 	text string
+	// agentWS is the workstream of the agent a send went to, if fab
+	// knows it: its conversation is there.
+	agentWS string
 }
 
 // answeredNotePrefix starts every message Runner.AnswerNote relays.
@@ -185,27 +188,29 @@ func answerQuotes(ctx context.Context, q queryer, gone, deletedWS map[string]boo
 	if len(gone) == 0 {
 		return nil, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT ws, 'steer', json_extract(body, '$.text') FROM events
+	// A send's agent may live in another workstream than its log entry.
+	rows, err := q.QueryContext(ctx, `SELECT ws, '', 'steer', json_extract(body, '$.text') FROM events
 			WHERE kind = 'steer' AND instr(body, ?1) > 0
 		UNION ALL
-		SELECT ws, 'send', json_extract(data, '$.text') FROM feed
-			WHERE type = 'agent.sent' AND instr(data, ?1) > 0`, answeredNotePrefix)
+		SELECT f.ws, coalesce(a.ws, ''), 'send', json_extract(f.data, '$.text') FROM feed f
+			LEFT JOIN agents a ON a.handle = json_extract(f.data, '$.handle')
+			WHERE f.type = 'agent.sent' AND instr(f.data, ?1) > 0`, answeredNotePrefix)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var quotes []DeleteQuote
 	for rows.Next() {
-		var ws, via string
+		var ws, agentWS, via string
 		var text sql.NullString
-		if err := rows.Scan(&ws, &via, &text); err != nil {
+		if err := rows.Scan(&ws, &agentWS, &via, &text); err != nil {
 			return nil, err
 		}
 		if deletedWS[ws] {
 			continue
 		}
 		if id, ok := answeredNote(text.String, gone); ok {
-			quotes = append(quotes, DeleteQuote{WS: ws, Note: id, Via: via, text: text.String})
+			quotes = append(quotes, DeleteQuote{WS: ws, Note: id, Via: via, text: text.String, agentWS: agentWS})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1062,11 +1067,6 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 	}
 	if err := addRedactions(ctx, tx, rs); err != nil {
 		return err
-	}
-	if len(rs) > 0 {
-		if err := scrubRows(ctx, tx, ""); err != nil {
-			return err
-		}
 	}
 	record := map[string]any{"kind": p.Kind, "root": p.Root, "counts": p.Counts,
 		"github": map[string]int{"closed": len(res.Closed), "deletedBranches": len(res.DeletedBranches)}}

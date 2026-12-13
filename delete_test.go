@@ -222,7 +222,9 @@ func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
 	if err := r.Store.AddFeed(ctx, "fab/keep", "agent.sent", map[string]any{"handle": h, "text": steer, "by": "factory"}); err != nil {
 		t.Fatal(err)
 	}
-	conv := Conversation{Messages: []AgentMessage{{Role: "USER", Text: steer}, {Role: "USER", Text: "Steer from the owner: " + msg}}}
+	// A builder spawned after the steer starts from the quoted brief.
+	quotedBrief := "The work:\n> Keep\n> \n> Steer from the owner: " + strings.TrimPrefix(quotedMsg, "> ")
+	conv := Conversation{Messages: []AgentMessage{{Role: "USER", Text: steer}, {Role: "USER", Text: "Steer from the owner: " + msg}, {Role: "USER", Text: quotedBrief}}}
 	if err := r.Store.SaveConversation(ctx, h, conv); err != nil {
 		t.Fatal(err)
 	}

@@ -669,6 +669,10 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 		return err
 	}
 	defer tx.Rollback()
+	mark, err := markWrites(ctx, tx, ev.WS)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, error, at) VALUES (?, ?, ?, ?, ?)`,
 		ev.WS, ev.Seq, string(raw), reason, now()); err != nil {
 		return err
@@ -695,7 +699,7 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 			}
 		}
 	}
-	if err := scrubRows(ctx, tx, ev.WS); err != nil {
+	if err := mark.scrubWritten(ctx, tx, ev.Seq); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -724,10 +728,12 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 			ev.WS, ev.Seq, string(raw), t); err != nil {
 			return err
 		}
-		if err := scrubRows(ctx, tx, ev.WS); err != nil {
-			return err
-		}
+		// Its state is the stored one, which a deletion redacted.
 		return tx.Commit()
+	}
+	mark, err := markWrites(ctx, tx, ev.WS)
+	if err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', updated_at = ? WHERE id = ?`,
 		phase, string(res.State), t, ev.WS); err != nil {
@@ -858,7 +864,7 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	}
 	// A step that began before a note's deletion carries its relayed
 	// answer still.
-	if err := scrubRows(ctx, tx, ev.WS); err != nil {
+	if err := mark.scrubWritten(ctx, tx, ev.Seq); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1003,11 +1009,16 @@ func (s *Store) SaveConversation(ctx context.Context, handle string, conv Conver
 		}
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, string(raw), now(), handle); err != nil {
+	// The engine's copy keeps a deleted note's relayed answer: not ours.
+	rs, err := loadRedactions(ctx, tx, ws)
+	if err != nil {
 		return err
 	}
-	// The engine's copy keeps a deleted note's relayed answer: not ours.
-	if err := scrubRows(ctx, tx, ws); err != nil {
+	text := string(raw)
+	if len(rs) > 0 {
+		text = scrub(text, rs)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, text, now(), handle); err != nil {
 		return err
 	}
 	return tx.Commit()
