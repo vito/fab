@@ -15,3 +15,7 @@ engineVersion = "v1.0.0-0"
 [[dependencies]]
   name = "delivery"
   source = "../delivery"
+
+[[dependencies]]
+  name = "fab"
+  source = "../fabapi"

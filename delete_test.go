@@ -939,12 +939,18 @@ func TestRuleOnlyFor(t *testing.T) {
 }
 
 // Agents can't delete: the notes module and the factory, which is all of
-// fab's API an agent is given, never send a DELETE.
+// fab's API an agent is given, never send a DELETE; nor does fabapi/, the
+// owner's chief-of-staff tools (deleting stays in the UI).
 func TestAgentsCannotDelete(t *testing.T) {
 	files, _ := filepath.Glob("notes/*.dang")
 	more, _ := filepath.Glob("factory/*.dang")
 	files = append(files, more...)
 	more, _ = filepath.Glob("delivery/*.dang")
+	files = append(files, more...)
+	more, _ = filepath.Glob("fabapi/*.dang")
+	if len(more) == 0 {
+		t.Fatal("no fabapi module to read")
+	}
 	files = append(files, more...)
 	if !slices.Contains(files, filepath.Join("notes", "main.dang")) {
 		t.Fatalf("no notes module to read (%v)", files)

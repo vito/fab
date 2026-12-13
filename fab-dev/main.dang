@@ -448,6 +448,18 @@ type FabDev {
   }
 
   """
+  The owner's chief-of-staff tools (fabapi/, installed as `fab` in the
+  chief env), model-free, against `fab serve --demo`: the overview and
+  every read as compact text, and writes (start a workstream, steer, tick,
+  write and answer a note, answer a factory question and prompts), with
+  fab's refusals carried into errors.
+  """
+  chiefTools(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkChief(demo(source)))
+    null
+  }
+
+  """
   fab's prompt API, model-free: `fab serve --demo` seeds a prompt of every
   type; answer each over /v1, check the refusals (400 stays pending, 404,
   409, cross-origin 403), the event log, and that a secret is never kept.
@@ -560,7 +572,7 @@ let goSource(source: Workspace!): Container! {
   container.from("golang:1.26-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang"], exclude: ["mnt/", "tmp/"]))
+    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang", "fabapi/*.dang"], exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/src")
 }
 
