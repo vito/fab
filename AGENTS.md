@@ -129,8 +129,9 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
 - Push your branch when you're done, not after every commit. Hand fab the
-  PR plan with `planPullRequests`, and answer each gate finding with
-  `answerFinding`. Severity isn't scope: fix important regressions from
+  PR plan with `planPullRequests`. On a review kick-back, answer each
+  finding with `answerFinding`. Historical reports are context only unless
+  the owner explicitly requests action. Fix important regressions from
   this work (including earlier fixes), decline errors and noise with reasons,
   and defer independent defects unless essential or explicitly requested.
   Reuse or record a TASK, never start it. Give the reason and TASK id (or

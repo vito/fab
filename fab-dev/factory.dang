@@ -791,8 +791,14 @@ let checkFactoryRespawns(f: Dagger.Factory!): String! {
   assert { ka.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { ka.sends.isEmpty and ka.waits.map { w => w.agent } == [fresh] }
   # ... and when that spawn fails, the kick-back fails with a question.
-  let ke = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{error: "spawn failed"}})))
+  let failedSpawn = stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{error: "spawn failed"}}))
+  let ke = parsed(failedSpawn)
   assert { ke.transitions.map { t => [t.from, t.to] } == [["gate", "failed"]] and ke.state.failure!.phase == "gate" }
+  let steer = steerEv("Also fix the title.")
+  let task = f.replacementTask(state: nextState(failedSpawn), event: steer)
+  assert(message: task) { task.contains("answerFinding(round: 3") and task.contains(blockReport) }
+  let abandoned = nextState(stepOf(f, nextState(failedSpawn), answerEv("Q-2", "Abandon"), none))
+  assert { !f.replacementTask(state: abandoned, event: steer).contains("answerFinding") }
   "respawns: a tick in intake spawns; kick-backs to a gone builder go to a new one"
 }
 
@@ -855,8 +861,16 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
     assert(message: task) { task.contains("Just correct the title.") and !task.contains("answerFinding") }
     let live = stepOf(f, state, steer, none)
     assert { !parsed(live).sends[0]!.message.contains("answerFinding") }
-    let later = f.replacementTask(state: nextState(live), event: ev("tick"))
-    assert(message: later) { later.contains("Historical review") and !later.contains("answerFinding") }
+    # A pre-upgrade snapshot after the reopening steer has no assignment
+    # field, just three BLOCKs and two earlier automatic kick-backs.
+    let reopened = nextState(live)
+    let legacy = reopened.replace("\"builderReview\":0,", "")
+    assert { !legacy.contains("builderReview") }
+    let tick = nextState(stepOf(f, legacy, ev("tick"), JSON.encode({{spawned: "replacement"}})))
+    [reopened, legacy, tick].each { snapshot =>
+      let later = f.replacementTask(state: snapshot, event: ev("tick"))
+      assert(message: later) { later.contains("Historical review") and !later.contains("answerFinding") }
+    }
   }
 
   # Free text: kick back with it as guidance.
@@ -949,6 +963,17 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
       still open from round 1 (#2) · found by behavior
     - #2 notes.go:308 — abc1234 now rejects answering legacy questions without parents
   """
+  # Alternate path: the owner explicitly asks to fix the old #2 on a
+  # build retry. The exception must not follow that number into round two.
+  let stopped = nextState(stepOf(f, nextState(blocked), settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
+  let exception = "Fix #2 even though it is pre-existing."
+  let retry = nextState(stepOf(f, stopped, answerEv("Q-1", "Retry\n\n" + exception), JSON.encode({{spawned: "other"}})))
+  let fixed = [{{round: 1, finding: 2, status: "FIXED", commit: "abc1234"}}]
+  let afterFix = nextState(stepOf(f, retry, settledEv("other"), JSON.encode({{builderState: "IDLE", head: "h2", baseHead: "b0", answers: fixed}})))
+  let different = "BLOCK · 1 important, 1 nit\n\nIMPORTANT:\n- #1 notes.go:308 — new validation regression\n\nNIT:\n- #2 README.md:7 — unrelated old typo"
+  let task = f.replacementTask(state: afterFix, event: ev("tick"), blockedReport: different, head: "h2")
+  assert(message: task) { task.contains("build retry (gate round 1): " + exception) and task.contains("answerFinding(round: 2") and task.contains(different) }
+
   let again = stepOf(f, back, ev("tick"), gateSaid("h2", second))
   let live = parsed(again).sends[0]!.message
   let fresh = f.replacementTask(state: back, event: ev("tick"), blockedReport: second, head: "h2")

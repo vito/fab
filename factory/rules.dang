@@ -313,7 +313,6 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     }
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
-  d.state.builderReview = assignedReview(s)
   if (e.kind == "created") {
     return created(d, o)
   }
@@ -452,6 +451,7 @@ let gating(d: Step!, o: Observed!): Step! {
   if (verdict == "PASS" or verdict == "BLOCK") {
     let g = LastGate(round: n, head: head, verdict: verdict, report: report)
     r.state.lastGate = g
+    r.state.builderReview = 0
     r.state.gates = r.state.gates.reject { x => x.round == n } + [g]
   }
   if (verdict == "PASS") {
@@ -478,31 +478,17 @@ let gating(d: Step!, o: Observed!): Step! {
   )
 }
 
-# Keep the builder's assignment separate from the cumulative kick-back
-# budget: Stop or Deliver anyway can leave the latter nonzero. For snapshots
-# from before builderReview, infer only an in-progress build or build retry.
-let assignedReview(s: State!): Int! {
-  let assigned = s.builderReview
-  if (assigned != null) { return assigned }
-  let g = s.lastGate
-  let f = s.failure
-  let retry = s.workstream.phase == "failed" and f != null and f.phase == "build" and !s.questions.isEmpty
-  if (g != null and g.verdict == "BLOCK" and g.round > s.synced and s.round.kickbacks > 0 and (s.workstream.phase == "build" or retry)) {
-    return g.round
-  }
-  0
-}
-
 # Back to the builder with the last gate report (and the owner's guidance).
 # When the builder was gone (its session ended), observe spawned a new one
 # on the branch head with the report in its task, so nothing is sent.
 let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! {
-  let err = o.error
-  if (err != null) {
-    return d.fail("gate", err)
-  }
+  # The assignment survives a failed spawn just as it does a failed send.
   let r = d
   r.state.builderReview = r.state.round.gate
+  let err = o.error
+  if (err != null) {
+    return r.fail("gate", err)
+  }
   let spawned = o.spawned
   if (spawned != null) {
     r = r.withBuilder(spawned)
@@ -843,7 +829,9 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     # Retain only what the owner added, not the replay of a failed send.
     let guidance = guidanceOf(d.state, e)
     if (guidance != "" and retriesBuilder(d.state, e)) {
-      r.state.workstream.brief = (r.state.workstream.brief + "\n\nOwner guidance on build retry: " + guidance).trimSpace
+      let gate = d.state.lastGate
+      let when = if (gate != null) { "gate round " + toString(gate.round) } else { "before first review" }
+      r.state.workstream.brief = (r.state.workstream.brief + "\n\nOwner guidance on build retry (" + when + "): " + guidance).trimSpace
     }
     return retrying(r, o, i, retryGuidance(d.state, e))
   }
@@ -1145,19 +1133,19 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
   let g = s.lastGate
-  if (g != null and g.verdict == "BLOCK" and g.round == assignedReview(s)) {
-    # A retried send can already carry the whole kick-back in guidance.
-    if (!guidance.contains(kickBackHeader(s, toString(g.round))) or !guidance.contains(g.report.trimSpace)) {
-      parts += [
-        "",
-        findingGuidance(s, toString(g.round)),
-        "",
-        `fab's review gate last reviewed this work at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Recheck what still applies; keep existing answers unless something changed. Its report:`,
-        "",
-        g.report.trimSpace,
-      ]
-    }
-  } else if (resuming and g != null) {
+  # A retried send may already include the full kick-back. Otherwise only
+  # an explicit assignment makes a report actionable, never legacy counts.
+  let replayed = g != null and guidance.contains(kickBackHeader(s, toString(g.round))) and guidance.contains(g.report.trimSpace)
+  if (!replayed and g != null and g.verdict == "BLOCK" and g.round == s.builderReview) {
+    parts += [
+      "",
+      findingGuidance(s, toString(g.round)),
+      "",
+      `fab's review gate last reviewed this work at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Recheck what still applies; keep existing answers unless something changed. Its report:`,
+      "",
+      g.report.trimSpace,
+    ]
+  } else if (!replayed and resuming and g != null) {
     parts += [
       "",
       `Historical review at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Context only, not a kick-back. Do not revisit, answer or file tasks for these findings unless the owner explicitly asks:`,
