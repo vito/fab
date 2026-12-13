@@ -125,6 +125,8 @@ table.t tr:last-child td { border-bottom: 0; }
 .dcard.danger .subject { background: color-mix(in srgb, var(--red) var(--tint), var(--panel)); border-color: color-mix(in srgb, var(--red) 35%, var(--panel)); color: var(--red-ink); }
 .dangertext { color: var(--red-ink); font-weight: 600; }
 .btn.dangerous { background: var(--red); color: var(--panel); border-color: var(--red); }
+.btn.stop { color: var(--red-ink); }
+.btn.stop:hover:not(:disabled) { border-color: var(--red); }
 .col-opts { display: flex; flex-direction: column; gap: 6px; }
 .choices { display: flex; flex-direction: column; gap: 4px; }
 .btn.choice { text-align: left; white-space: normal; display: flex; flex-direction: column; padding: 4px 9px; }

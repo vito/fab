@@ -53,7 +53,9 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   any session on the engine. `messages` gives structured tool calls; the
   workstream page shows the transcript too.
 - **Interrupt it** (it parks PAUSED, and fab keeps waiting; a Steer then
-  delivers the message and resumes it):
+  delivers the message and resumes it): the workstream page's **pause**
+  button, `POST /v1/agents/<H>/pause` (**stop**: `/stop`), or straight to
+  the engine:
   ```sh
   curl -su "$TOKEN:" -H 'content-type: application/json' http://127.0.0.1:$PORT/query \
     -d '{"query":"{ agent(handle: \"<H>\") { pause(interrupt: true) } }"}'

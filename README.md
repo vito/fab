@@ -118,6 +118,14 @@ old one to exit (`$FAB_HOME/serve.lock`).
   approval card appends a rule to `fab.toml`, after showing it. The
   Sessions page lists the rules and the grants, each grant with a way to
   forget it.
+- **Pause and Stop.** The workstream page's agents table pauses an agent
+  (`POST /v1/agents/<handle>/pause`, the engine's `pause(interrupt:
+  true)`) or stops it (`.../stop`, `stop(kill: true)`), and logs it as
+  yours. A pause suspends the agent's turn; steer the workstream to
+  redirect it, since the factory's send resumes it. Stopping the builder a
+  workstream waits on fails the workstream with a question: Retry starts a
+  new builder on its branch, Abandon leaves it failed. A builder nothing
+  waits on just stops; the next steer replaces it.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and

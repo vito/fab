@@ -30,6 +30,9 @@ type DemoFactory struct {
 	// as the factory does, and keeps report.html when it settles. Without
 	// it, report.html comes with the step that opens them.
 	Reporter bool
+	// Agents, if set, get the step's sends, each resuming its agent, as
+	// factory/ delivers them: a steer redirects a paused builder.
+	Agents *DemoAgents
 }
 
 // NoSessions is Sessions without an engine, for the demo: releasing does
@@ -189,7 +192,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	top := func() string { ls := layers(); return ls[len(ls)-1].Branch }
 	spawnBuilder := func(task string) {
 		spawn("builder", "U1")
-		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task})
+		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task, Resume: true})
 		note(fmt.Sprintf("builder %s spawned on %s (round %d)", s.Waiting, top(), s.Round.Build))
 	}
 	fail := func(phase, why string) {
@@ -395,15 +398,21 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 				break
 			}
 			if s.Failure != nil {
-				move(s.Failure.Phase, "you: retry")
+				phase := s.Failure.Phase
+				move(phase, "you: retry")
 				s.Failure = nil
+				if phase == "build" {
+					// A new builder, as factory/ replaces a stopped one.
+					spawnBuilder(s.Workstream.Brief)
+					break
+				}
 				res.Again = true
 			}
 		}
 	case "steer":
 		note("steer: " + ev.Text)
 		if s.Workstream.Phase == "build" && s.Waiting != "" && roleOf(s.Waiting) == "builder" {
-			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text})
+			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text, Resume: true})
 			break
 		}
 		// Anywhere else, the steer reopens build with a fresh builder on the
@@ -417,6 +426,14 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 			move("build", "steered: "+ev.Text)
 		}
 		spawnBuilder(ev.Text)
+	}
+	if f.Agents != nil {
+		for _, m := range res.Sends {
+			f.Agents.Send(context.Background(), m.Agent, m.Message)
+			if m.Resume {
+				f.Agents.Resume(m.Agent)
+			}
+		}
 	}
 	// Waits are the whole set: an event that changes nothing keeps them.
 	res.Waits = []Wait{}

@@ -256,13 +256,17 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 }
 
 // DemoAgents are fake agents for DemoFactory: each runs for Settle after the
-// runner first asks about it, then goes IDLE.
+// runner first asks about it, then goes IDLE. A paused one stays PAUSED
+// until it is resumed (DemoFactory's sends resume it, as factory/'s do),
+// then runs for Settle again; a stopped one is STOPPED.
 type DemoAgents struct {
 	Settle time.Duration
 
-	mu    sync.Mutex
-	since map[string]time.Time
-	sent  map[string][]string
+	mu      sync.Mutex
+	since   map[string]time.Time
+	sent    map[string][]string
+	paused  map[string]bool
+	stopped map[string]bool
 }
 
 func (d *DemoAgents) settleAt(h string) time.Time {
@@ -279,17 +283,37 @@ func (d *DemoAgents) settleAt(h string) time.Time {
 	return t.Add(d.Settle)
 }
 
+// Wait returns once the agent settles: IDLE once it ran for Settle
+// unpaused, or STOPPED.
 func (d *DemoAgents) Wait(ctx context.Context, h string) (string, error) {
-	select {
-	case <-time.After(time.Until(d.settleAt(h))):
-		return "IDLE", nil
-	case <-ctx.Done():
-		return "", ctx.Err()
+	for {
+		st, _ := d.State(ctx, h)
+		if st == "IDLE" || st == "STOPPED" {
+			return st, nil
+		}
+		wait := 100 * time.Millisecond
+		if st == "RUNNING" {
+			wait = min(wait, time.Until(d.settleAt(h)))
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
 }
 
 func (d *DemoAgents) State(_ context.Context, h string) (string, error) {
-	if time.Now().Before(d.settleAt(h)) {
+	at := d.settleAt(h)
+	d.mu.Lock()
+	stopped, paused := d.stopped[h], d.paused[h]
+	d.mu.Unlock()
+	switch {
+	case stopped:
+		return "STOPPED", nil
+	case paused:
+		return "PAUSED", nil
+	case time.Now().Before(at):
 		return "RUNNING", nil
 	}
 	return "IDLE", nil
@@ -298,11 +322,51 @@ func (d *DemoAgents) State(_ context.Context, h string) (string, error) {
 func (d *DemoAgents) Send(_ context.Context, h, text string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.stopped[h] {
+		return "", fmt.Errorf("agent %s is stopped", h)
+	}
 	if d.sent == nil {
 		d.sent = map[string][]string{}
 	}
 	d.sent[h] = append(d.sent[h], text)
 	return fmt.Sprintf("#%d", len(d.sent[h])), nil
+}
+
+// Resume runs a paused agent for Settle again.
+func (d *DemoAgents) Resume(h string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.paused[h] && !d.stopped[h] {
+		delete(d.paused, h)
+		if d.since == nil {
+			d.since = map[string]time.Time{}
+		}
+		d.since[h] = time.Now()
+	}
+}
+
+func (d *DemoAgents) Pause(_ context.Context, h string) error {
+	d.settleAt(h)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopped[h] {
+		return fmt.Errorf("agent %s is stopped", h)
+	}
+	if d.paused == nil {
+		d.paused = map[string]bool{}
+	}
+	d.paused[h] = true
+	return nil
+}
+
+func (d *DemoAgents) Stop(_ context.Context, h string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopped == nil {
+		d.stopped = map[string]bool{}
+	}
+	d.stopped[h] = true
+	return nil
 }
 
 // Conversation makes up a plausible one: the task, a tool call and a reply

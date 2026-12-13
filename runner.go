@@ -1009,3 +1009,45 @@ func (r *Runner) Send(ctx context.Context, handle, text string) (string, error) 
 	r.publish()
 	return ref, nil
 }
+
+// PauseAgent interrupts an agent, wherever it lives: its turn is
+// suspended until something resumes it. A steer is how to redirect a
+// paused builder: the factory sends it and resumes it.
+func (r *Runner) PauseAgent(ctx context.Context, handle string) (string, error) {
+	return r.control(ctx, handle, "agent.paused", r.Agents.Pause)
+}
+
+// StopAgent stops an agent, killing its turn. The factory decides what
+// that means: a builder the workstream waits on settles STOPPED, which
+// fails the workstream with a question asking to retry (with a new
+// builder) or abandon.
+func (r *Runner) StopAgent(ctx context.Context, handle string) (string, error) {
+	return r.control(ctx, handle, "agent.stopped", r.Agents.Stop)
+}
+
+// control applies one of the owner's agent verbs, records it in the feed
+// (as done from fab's own session), and records the state it left the
+// agent in, which it returns ("" if it can't be read).
+func (r *Runner) control(ctx context.Context, handle, feedType string, verb func(context.Context, string) error) (string, error) {
+	a, err := r.Store.Agent(ctx, handle)
+	if err != nil {
+		return "", err
+	}
+	if err := verb(ctx, handle); err != nil {
+		return "", err
+	}
+	r.Store.AddFeed(r.controlCtx(ctx), a.WS, feedType, map[string]any{"handle": handle, "by": "you"})
+	state, err := r.Agents.State(ctx, handle)
+	if err != nil {
+		log.Printf("%s %s: read its state: %v", feedType, handle, err)
+		state = ""
+	} else {
+		errMsg := ""
+		if state == "FAILED" {
+			errMsg = a.Error
+		}
+		r.Store.SetAgentState(ctx, handle, state, errMsg)
+	}
+	r.publish()
+	return state, nil
+}

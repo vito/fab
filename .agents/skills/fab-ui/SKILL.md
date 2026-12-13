@@ -76,9 +76,14 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   ungated work.
 - **Steer this workstream:** goes through the factory. It's added to the
   brief, sent to the builder (or a respawned one), and reopens build.
-- **Gap:** there are no Pause or Stop buttons yet. The engine calls are
-  `agent(handle:) { pause(interrupt: true) }` and `{ stop(kill: true) }`. Over
-  plain GraphQL they return IDs, so there's no subselection.
+- **pause / stop** (on each agent's row, by its recorded state): `POST
+  /v1/agents/<handle>/pause` and `/stop`, the engine's `agent(handle:) {
+  pause(interrupt: true) }` and `{ stop(kill: true) }` (`EngineAgents`; over
+  plain GraphQL they return IDs, so there's no subselection). Each is logged
+  as yours (`agent.paused`, `agent.stopped`). Pause + Steer is interrupt and
+  redirect: the steer's send resumes the builder. Stop asks first; a
+  builder fab waits on then settles STOPPED, and the factory fails the
+  workstream with Retry (a new builder) / Abandon.
 
 ## Checking a UI change
 

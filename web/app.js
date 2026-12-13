@@ -281,6 +281,8 @@ export function story(e, roles, questions = {}) {
       const from = d.by === "factory" ? "factory" : d.by === "fab" ? "fab" : "you";
       return [from + " → ", who(d.handle), ": “" + clip(d.text, 160) + "”", d.resume ? el("span.k", " (resumed)") : null];
     }
+    case "agent.paused": return ["you paused ", who(d.handle)];
+    case "agent.stopped": return ["you stopped ", who(d.handle)];
     case "question.answered": {
       const q = questions[d.key];
       return ["you answered ", el("b", d.key), ": “" + (q ? answerText({ answer: d.answer, options: q.options }) : d.answer) + "”"];
@@ -721,7 +723,7 @@ export function live(indicator, reload, ws) {
   src.onerror = () => { indicator.className = "live"; indicator.textContent = "reconnecting"; };
   src.onmessage = kick;
   for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
-    "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
+    "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.stopped", "question.asked", "question.answered", "question.closed",
     "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.ready", "note.relay-failed",
     "prompt.added", "prompt.removed"]) {
     src.addEventListener(t, kick);
@@ -749,6 +751,8 @@ export function describe(e) {
     case "agent.added": return ["spawned ", el("b", role(d)), " ", el("span.mono.k", short(d.handle))];
     case "agent.state": return [el("span.mono", short(d.handle)), " ", stateTag(d.state), d.error ? el("span.k", " " + d.error) : null];
     case "agent.sent": return [(d.by || "you") + " → ", el("span.mono", short(d.handle)), (d.ref ? " " + d.ref : "") + (d.resume ? " (resumed)" : "") + ": “" + d.text + "”"];
+    case "agent.paused": return [(d.by || "you") + " paused ", el("span.mono", short(d.handle))];
+    case "agent.stopped": return [(d.by || "you") + " stopped ", el("span.mono", short(d.handle))];
     case "question.asked": return ["asked ", el("b", d.key), d.kind ? el("span.k", " (" + d.kind + ")") : null, ": " + d.text];
     case "question.answered": return ["answered ", el("b", d.key), ": “" + d.answer + "”"];
     case "question.closed": return ["closed ", el("b", d.key), el("span.k", " unanswered")];
