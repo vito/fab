@@ -306,7 +306,7 @@ func (s *Store) count(ctx context.Context, q string, args ...any) (int, error) {
 // feedOf is the feed entries a deletion removes: its workstreams', and
 // those telling of its notes.
 const feedOf = `(ws IN (SELECT value FROM json_each(?1))
-	OR (type IN ('note.recorded', 'note.answered') AND json_extract(data, '$.id') IN (SELECT value FROM json_each(?2)))
+	OR (type IN ('note.recorded', 'note.answered', 'note.ready') AND json_extract(data, '$.id') IN (SELECT value FROM json_each(?2)))
 	OR (type = 'note.relay-failed' AND json_extract(data, '$.note') IN (SELECT value FROM json_each(?2))))`
 
 // planDelete is the preview of a deletion of kind at root, with GitHub read

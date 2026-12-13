@@ -92,6 +92,11 @@ func TestDeleteNote(t *testing.T) {
 		NoteInput{ID: "fab/stray", Kind: "QUESTION", Text: "garbage two"},
 		NoteInput{ID: "fab/task", Kind: "TASK", Text: "real work", BlockedBy: []string{"fab/stray"}},
 		NoteInput{ID: "fab/stray/child", Kind: "DECISION", Text: "stays"})
+	// An answer once left it ready to start, and the feed said so, with
+	// its text.
+	if err := r.Store.AddFeed(ctx, "", "note.ready", map[string]any{"id": "fab/stray", "title": "garbage ready", "by": "fab/q"}); err != nil {
+		t.Fatal(err)
+	}
 	x, _ := r.Store.NoteIndex(ctx)
 	if !x.Blocked("fab/task") || !x.Blocked("fab") {
 		t.Fatal("fab/task and fab should be blocked on fab/stray")
@@ -107,7 +112,7 @@ func TestDeleteNote(t *testing.T) {
 	if len(p.BlockedBy) != 1 || p.BlockedBy[0].ID != "fab/task" || !slices.Equal(p.BlockedBy[0].Drops, []string{"fab/stray"}) {
 		t.Fatalf("blockedBy %+v", p.BlockedBy)
 	}
-	if p.Counts.Feed != 2 || p.Counts.Revisions != 2 || p.Token == "" || len(p.Workstreams) != 0 {
+	if p.Counts.Feed != 3 || p.Counts.Revisions != 2 || p.Token == "" || len(p.Workstreams) != 0 {
 		t.Fatalf("preview %+v", p)
 	}
 
