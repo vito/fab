@@ -197,7 +197,8 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   has exactly one `repo:` label, else you pick; base `main`); nothing
   starts until you press Start. fab never starts work on its own.
 - **Builders start with what is decided.** A builder's first message
-  carries its scope's DECISIONs and its ancestors' constraints
+  carries its scope's DECISIONs, its ancestors' constraints, and the
+  answers to what its TASK waited on elsewhere (blockedBy)
   (`GET /v1/brief?fold=decisions&scope=<path>`); `brief()` has the rest.
 
 In the module, ids are relative to the session's scope (`note(id:

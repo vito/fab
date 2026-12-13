@@ -505,8 +505,9 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 type BriefQuery struct {
 	Scope string
 	Label string
-	// Decisions folds only what is decided: the scope's DECISIONs and its
-	// ancestors' (constraints), no questions, tasks, sessions or handles;
+	// Decisions folds only what is decided: the scope's DECISIONs, its
+	// ancestors' (constraints), and the answers its work waited on
+	// elsewhere (blockedBy), no questions, tasks, sessions or handles;
 	// "" if there are none. A builder's opening task carries it.
 	Decisions bool
 }
@@ -516,7 +517,8 @@ type BriefQuery struct {
 //   - everything in S's subtree;
 //   - only DECISIONs from S's ancestors (the constraints it works under);
 //   - only questions in S, or (from elsewhere) blocking S's work;
-//   - what S's work waits on elsewhere (cross-scope blockedBy);
+//   - what S's work waits on elsewhere (cross-scope blockedBy), and, once
+//     resolved, what settled it (an answer, a task done);
 //   - nothing from siblings.
 //
 // Sections, in order: needs your answer (by leverage, then age) → waiting
@@ -555,6 +557,17 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			}
 			return false
 		}
+		// What the scope's open work named in blockedBy: once resolved
+		// (a question answered, a task done) it no longer blocks, but what
+		// it settled is what that work was waiting for, so it stays here.
+		waitedOn := map[string]bool{}
+		for _, n := range all {
+			if InScope(n.ID, scope) && n.open() {
+				for _, b := range n.BlockedBy {
+					waitedOn[b] = true
+				}
+			}
+		}
 		for _, n := range all {
 			switch {
 			case InScope(n.ID, scope):
@@ -564,6 +577,8 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 				constraints = append(constraints, n)
 			case n.unresolved() && blocksHere(n.ID):
 				elsewhere = append(elsewhere, n)
+			case waitedOn[n.ID] && !n.unresolved():
+				mine = append(mine, n)
 			}
 		}
 	}

@@ -416,6 +416,34 @@ func TestBriefScopes(t *testing.T) {
 		t.Errorf("decisions where there are none: %q, %v", none, err)
 	}
 
+	// A plain TASK readied by an answer in another scope (blockedBy): the
+	// answer no longer blocks it, but a builder started there still gets
+	// it, in the fold and in the brief; an unrelated answer does not.
+	for _, in := range []NoteInput{
+		{ID: "other/naming", Kind: "QUESTION", Text: "Which names?", Options: []string{"Design doc", "Agent verbs"}},
+		{ID: "other/unrelated", Kind: "QUESTION", Text: "Unrelated?"},
+		{ID: "ui/naming-pass", Kind: "TASK", Text: "Rename the sections", BlockedBy: []string{"other/naming"}},
+	} {
+		if _, err := st.PutNote(ctx, in); err != nil {
+			t.Fatalf("%s: %v", in.ID, err)
+		}
+	}
+	for id, answer := range map[string]string{"other/naming": "Agent verbs", "other/unrelated": "Nope"} {
+		if _, _, err := st.AnswerNote(ctx, id, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answered, err := st.Brief(ctx, BriefQuery{Scope: "ui/naming-pass", Decisions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(answered, "○ /other/naming  Agent verbs · you") || strings.Contains(answered, "Nope") {
+		t.Errorf("the decisions fold lacks the answer it waited on, or has an unrelated one:\n%s", answered)
+	}
+	if full, err := st.Brief(ctx, BriefQuery{Scope: "ui/naming-pass"}); err != nil || !strings.Contains(full, "/other/naming  Agent verbs") || strings.Contains(full, "Nope") {
+		t.Errorf("the brief lacks the answer it waited on, or has an unrelated one (%v):\n%s", err, full)
+	}
+
 	// The root: everything, needs by leverage.
 	root, err := st.Brief(ctx, BriefQuery{})
 	if err != nil {

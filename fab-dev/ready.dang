@@ -47,6 +47,8 @@ let readyScript: String! = """
   [ "$(jq -r '.ready | join(",")' /tmp/out)" = fab/ui/naming-pass ] || fail "the answer's ready: $(cat /tmp/out)"
   curl -sf $API/v1/ready | jq -e '.ready[] | select(.id == "fab/ui/naming-pass")' >/dev/null || fail "not ready after the answer"
   echo "✔ the answer readied fab/ui/naming-pass: in the answer's ready, and in GET /v1/ready"
+  curl -sf "$API/v1/brief?fold=decisions&scope=$(esc fab/ui/naming-pass)" | grep -q '/fab/notes/dogfood/naming  Agent verbs' || fail "a builder started there would not get the answer it waited on: $(curl -s "$API/v1/brief?fold=decisions&scope=$(esc fab/ui/naming-pass)")"
+  echo "✔ a builder started there gets the answer it waited on, from another scope"
 
   # Start: a workstream at its path adopts the TASK, text and all.
   expect "$(post -d '{"title":"Pause and Stop buttons for agents","brief":"The engine calls are agent(handle:) { pause(interrupt: true) } and { stop(kill: true) }.","repo":"vito/fab","base":"main","path":"fab/ui/pause-stop"}' $API/v1/workstreams)" 201 "a workstream started at fab/ui/pause-stop"
