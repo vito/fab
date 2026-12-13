@@ -950,7 +950,8 @@ type rejectedAfterSend struct {
 
 func (f rejectedAfterSend) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
 	raw, err := f.DemoFactory.Step(ctx, ws, state, event)
-	if err != nil || !(Event{Kind: "steer", Body: event}).blockingAnswer() {
+	var ev struct{ BlockingAnswer, Recovery bool }
+	if err != nil || json.Unmarshal(event, &ev) != nil || !(ev.BlockingAnswer || ev.Recovery) {
 		return raw, err
 	}
 	switch f.mode {
@@ -1017,6 +1018,101 @@ func TestAmbiguousAnswerRequiresRecovery(t *testing.T) {
 				t.Fatalf("recovery failed: %+v", w)
 			}
 		})
+	}
+}
+
+func TestRecoverySteerOrderAndReplay(t *testing.T) {
+	for _, loseRecovery := range []bool{false, true} {
+		t.Run(fmt.Sprintf("loseRecovery=%t", loseRecovery), func(t *testing.T) {
+			ctx := t.Context()
+			r, d, h := waitingDemo(t, "w/a", "w/b")
+			if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+				t.Fatalf("settle: %v %v", ok, err)
+			}
+			drainDemo(t, r)
+			if _, _, err := r.AnswerNote(ctx, "w/a", "do A once"); err != nil {
+				t.Fatal(err)
+			}
+			drainDemo(t, r)
+			r.Factory = rejectedAfterSend{DemoFactory{Agents: d}, "lost response"}
+			if _, _, err := r.AnswerNote(ctx, "w/b", "do B once"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Steer(ctx, "w", "choose red"); err != nil {
+				t.Fatal(err)
+			}
+			held := drainDemo(t, r)
+			if held.relayHold == 0 || len(d.sent[h]) != 2 || !strings.Contains(d.sent[h][1], "do A once") {
+				t.Fatalf("missing initial delivery: %+v %v", held, d.sent)
+			}
+			if loseRecovery {
+				// Force a spawn, then lose that response too.
+				if err := d.Stop(ctx, h); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.Factory = DemoFactory{Agents: d}
+			}
+			recovery, err := r.Steer(ctx, "w", "cancel red, choose blue")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := drainDemo(t, r)
+			if loseRecovery {
+				if w.relayHold < recovery.Seq || !strings.Contains(w.Error, "Answer delivery uncertain") {
+					t.Fatalf("missing second hold: %+v", w)
+				}
+				r.Factory = DemoFactory{Agents: d}
+				drainDemo(t, r)
+			} else if w.relayHold != 0 {
+				t.Fatalf("still held: %+v", w)
+			}
+			if evs, err := r.Store.PendingEvents(ctx, "w"); err != nil || len(evs) != 0 {
+				t.Fatalf("unconsumed batch: %v %v", evs, err)
+			}
+			var sent []string
+			for handle, msgs := range d.sent {
+				if handle == h {
+					msgs = msgs[2:]
+				}
+				sent = append(sent, msgs...)
+			}
+			if len(sent) != 1 || !strings.HasSuffix(sent[0], "choose red\n\ncancel red, choose blue") || strings.Contains(sent[0], "once") {
+				t.Fatalf("out of order or replayed: %v", sent)
+			}
+		})
+	}
+}
+
+func TestRecoverFailedWithRemainingBlocker(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/a", "w/b")
+	if _, ok, err := r.Store.AgentSettled(ctx, h, "FAILED", "no push"); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	if err := r.Drain(ctx, "w"); err != nil || phaseOf(t, r, "w") != "failed" {
+		t.Fatalf("expected failed: %v", err)
+	}
+	r.Factory = rejectedAfterSend{DemoFactory{Agents: d}, "lost response"}
+	if _, _, err := r.AnswerNote(ctx, "w/a", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	r.Factory = DemoFactory{Agents: d}
+	if _, err := r.Steer(ctx, "w", "confirmed first"); err != nil {
+		t.Fatal(err)
+	}
+	if w := drainDemo(t, r); strings.Join(w.WaitingOn, ",") != "w/b" || len(d.sent) != 1 || len(d.sent[h]) != 1 {
+		t.Fatalf("resumed too early: %+v %v", w, d.sent)
+	}
+	if _, _, err := r.AnswerNote(ctx, "w/b", "last"); err != nil {
+		t.Fatal(err)
+	}
+	drainDemo(t, r)
+	if len(d.sent[h]) != 2 || !strings.Contains(d.sent[h][1], "confirmed first") || !strings.Contains(d.sent[h][1], "Answer: last") {
+		t.Fatalf("missing guidance: %v", d.sent)
 	}
 }
 

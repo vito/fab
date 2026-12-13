@@ -1022,6 +1022,12 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let pushed = nextState(stepOf(f, nextState(finishing), settle, idle("scope?", "h1")))
   let continued = nextState(stepOf(f, pushed, answer, none))
   assert { parsed(stepOf(f, continued, settle, idle("another question", "h1"))).state.waitingOn == ids }
+  # After uncertain delivery the prior batch is history, not an instruction
+  # for the live builder or a replacement, unless the owner repeats it.
+  let recovery = JSON.encode({{kind: "steer", recovery: true, text: "checked; continue"}})
+  let confirmed = parsed(stepOf(f, nextState(partial), recovery, none))
+  assert { confirmed.sends.length == 1 and confirmed.sends[0]!.message.contains("checked; continue") }
+  assert { !confirmed.sends[0]!.message.contains("British spelling") and !confirmed.state.workstream.brief.contains("British spelling") }
   let resumed = stepOf(f, nextState(partial), answer, none)
   let r = parsed(resumed)
   assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
@@ -1047,6 +1053,10 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   # An earlier factory failed the same settle. The answer closes Retry/Abandon too.
   let failed = nextState(stepOf(f, started, settledEv(builderH), stopped))
   assert { phaseOf(failed) == "failed" }
+  let held = stepOf(f, failed, JSON.encode({{kind: "steer", recovery: true, text: "checked; resume", waitingOn: ["typo/scope"]}}), none)
+  assert { parsed(held).state.waitingOn == ["typo/scope"] and parsed(held).sends.isEmpty and parsed(held).waits.isEmpty }
+  let afterHold = parsed(stepOf(f, nextState(held), answer, none))
+  assert { afterHold.sends.length == 1 and afterHold.sends[0]!.message.contains("checked; resume") and afterHold.sends[0]!.message.contains("README only") }
   let first = parsed(stepOf(f, failed, early, none))
   assert { first.state.waitingOn == ["typo/scope"] and first.state.questions.isEmpty and first.sends.isEmpty }
   let brokenOut = stepOf(f, failed, answer, JSON.encode({{error: "spawn failed"}}))

@@ -154,7 +154,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
 		WaitingOn                                   []string
-		Reconcile, BlockingAnswer                   bool
+		Reconcile, BlockingAnswer, Recovery         bool
 	}
 	if err := json.Unmarshal(event, &ev); err != nil {
 		return nil, err
@@ -451,15 +451,23 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			}
 		}
 	case "steer":
+		if ev.Recovery {
+			// Match the factory: the previous attempt may have delivered
+			// all pending guidance, not just the last answer.
+			for i := len(s.PendingSteers) - 1; i >= 0; i-- {
+				s.Workstream.Brief = strings.TrimSuffix(s.Workstream.Brief, "\n\nSteer from the owner: "+s.PendingSteers[i])
+			}
+			s.PendingSteers = nil
+		}
 		note("steer: " + ev.Text)
 		if !ev.Reconcile {
 			s.Workstream.Brief += "\n\nSteer from the owner: " + ev.Text
 		}
-		if len(ev.WaitingOn) > 0 && (s.Workstream.Phase == "build" || (s.Workstream.Phase == "failed" && ev.BlockingAnswer)) {
+		if len(ev.WaitingOn) > 0 && (s.Workstream.Phase == "build" || (s.Workstream.Phase == "failed" && (ev.BlockingAnswer || ev.Recovery))) {
 			s.PendingSteers = append(s.PendingSteers, ev.Text)
 			if s.Workstream.Phase == "failed" {
 				s.Failure = nil
-				move("build", "owner answered a blocking question")
+				move("build", "owner guidance received; other questions remain")
 			}
 			if s.Waiting == "" {
 				s.WaitingOn = ev.WaitingOn

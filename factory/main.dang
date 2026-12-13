@@ -157,8 +157,11 @@ type Factory {
       {"kind": "tick", "reconcile": true?}
 
   blockingAnswer marks an answer to this workstream's blocking note,
-  including during recovery from failed. startHead distinguishes a push
-  from the existing head at spawn, retry, kick-back or a previous wait.
+  including during recovery from failed. A steer with recovery: true
+  replaces an uncertain batch; its text includes any never-attempted
+  guidance in order, ending with the owner's new instruction. startHead
+  distinguishes a push from the existing head at spawn, retry, kick-back
+  or a previous wait.
   If a turn starts without a verified baseline, keep the last known head
   but set baselineUnverified: an open blocker then takes precedence.
 
@@ -268,6 +271,11 @@ type Factory {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
     let e: Event! = JSON.decode(event)
+    if (e.kind == "steer" and e.recovery) {
+      # The last attempt may have delivered the entire pending batch. Don't
+      # send it again, including via a replacement's opening brief.
+      s = withoutPendingBatch(s)
+    }
     # A removed or reparented question sends no answer. Resume through
     # the same liveness path, without inventing an owner decision.
     if (e.kind == "tick" and e.reconcile and !s.waitingOn.isEmpty and e.waitingOn.isEmpty) {

@@ -336,6 +336,8 @@ type Event {
   # A tick with a fresh snapshot, even if the last question was removed.
   reconcile: Boolean! = false
   blockingAnswer: Boolean! = false
+  # Manual guidance after an uncertain delivery, not a replay of that batch.
+  recovery: Boolean! = false
   handle: String = null
   question: String = null
   answer: String = null

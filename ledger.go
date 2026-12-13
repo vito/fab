@@ -168,6 +168,9 @@ type Event struct {
 	Kind string          `json:"kind"`
 	Body json.RawMessage `json:"body"`
 	At   time.Time       `json:"at"`
+
+	// Set by the worker only for a manual steer authorizing recovery.
+	recovery bool
 }
 
 // AgentRow is an agent a step spawned, as the runner last saw it.
@@ -554,6 +557,34 @@ func (s *Store) PendingEvents(ctx context.Context, ws string) ([]Event, error) {
 	return evs, rows.Err()
 }
 
+// recoveryBatch folds never-attempted steers into one factory call in queue
+// order, ending with the owner's recovery instruction. Keep the original
+// events intact for the activity log and note redaction.
+func (s *Store) recoveryBatch(ctx context.Context, ev Event) (Event, error) {
+	texts, err := s.strings(ctx, `SELECT json_extract(body, '$.text') FROM events e
+		WHERE ws = ? AND kind = 'steer' AND seq <= ?
+		AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq = e.seq) ORDER BY seq`, ev.WS, ev.Seq)
+	if err != nil {
+		return ev, err
+	}
+	ev.recovery = true
+	ev.Body, err = json.Marshal(map[string]any{"kind": "steer", "recovery": true, "text": strings.Join(texts, "\n\n")})
+	return ev, err
+}
+
+// recordBatch consumes the earlier steers with the recovery result, even
+// when that result is ambiguous. Pre-execution failures consume nothing.
+func recordBatch(ctx context.Context, tx *sql.Tx, ev Event) error {
+	if !ev.recovery {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at)
+		SELECT ws, seq, json_object('batchedInto', ?1), ?2 FROM events e
+		WHERE ws = ?3 AND kind = 'steer' AND seq < ?1
+		AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq = e.seq) ORDER BY seq`, ev.Seq, now(), ev.WS)
+	return err
+}
+
 // WorkstreamsWithPending lists workstreams that have unstepped events.
 func (s *Store) WorkstreamsWithPending(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
@@ -708,11 +739,14 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 	if err != nil {
 		return err
 	}
+	if err := recordBatch(ctx, tx, ev); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, error, at) VALUES (?, ?, ?, ?, ?)`,
 		ev.WS, ev.Seq, string(raw), reason, now()); err != nil {
 		return err
 	}
-	if ev.blockingAnswer() {
+	if ev.protectedSteer() {
 		// Do not trust the rejected result, or assume it had no effects.
 		// Even a steer already queued before this failure isn't recovery.
 		if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET relay_hold =
@@ -776,6 +810,9 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	}
 	mark, err := markWrites(ctx, tx, ev.WS)
 	if err != nil {
+		return err
+	}
+	if err := recordBatch(ctx, tx, ev); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', relay_hold = 0, updated_at = ? WHERE id = ?`,

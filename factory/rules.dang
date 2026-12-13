@@ -949,8 +949,26 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
+let briefSteer(text: String!): String! {
+  "Steer from the owner: " + text
+}
+
+# Pending steers are also the trailing additions to the brief. On manual
+# recovery the ledger keeps the history, but only explicit new guidance
+# should be actionable. Match exact suffixes, never search the owner's text.
+let withoutPendingBatch(s: State!): State! {
+  s.pendingSteers.reverse.each { text =>
+    let suffix = briefSteer(text)
+    let brief = s.workstream.brief
+    s.workstream.brief = if (brief == suffix) { "" } else { brief.trimSuffix("\n\n" + suffix) }
+  }
+  s.pendingSteers = []
+  s
+}
+
 let deferSteer(s: State!, e: Event!): Boolean! {
-  e.kind == "steer" and !e.waitingOn.isEmpty and (s.workstream.phase == "build" or (s.workstream.phase == "failed" and e.blockingAnswer)) and builderOf(s) != null
+  let recovering = s.workstream.phase == "failed" and (e.blockingAnswer or e.recovery)
+  e.kind == "steer" and !e.waitingOn.isEmpty and (s.workstream.phase == "build" or recovering) and builderOf(s) != null
 }
 
 let steered(d: Step!, e: Event!, o: Observed!): Step! {
@@ -962,12 +980,12 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # spawned later starts from it.
   let r = d
   if (!e.reconcile) {
-    r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+    r.state.workstream.brief = (r.state.workstream.brief + "\n\n" + briefSteer(text)).trimSpace
   }
   if (deferSteer(r.state, e)) {
     r.state.pendingSteers += [text]
     if (r.current == "failed") {
-      return r.move("build", "owner answered a blocking question").park(e.waitingOn)
+      return r.move("build", "owner guidance received; other questions remain").park(e.waitingOn)
     }
     if (!r.state.waitingOn.isEmpty) {
       return r.park(e.waitingOn)

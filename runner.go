@@ -303,6 +303,8 @@ func (ev Event) blockingAnswer() bool {
 	return ev.Kind == "steer" && json.Unmarshal(ev.Body, &body) == nil && body.BlockingAnswer
 }
 
+func (ev Event) protectedSteer() bool { return ev.recovery || ev.blockingAnswer() }
+
 func (ev Event) manualSteer() bool {
 	var body struct{ AnsweredNote string }
 	return ev.Kind == "steer" && json.Unmarshal(ev.Body, &body) == nil && body.AnsweredNote == ""
@@ -374,8 +376,14 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
-	if w.relayHold != 0 && (ev.Seq <= w.relayHold || !ev.manualSteer()) {
-		return errRelayHeld
+	if w.relayHold != 0 {
+		if ev.Seq <= w.relayHold || !ev.manualSteer() {
+			return errRelayHeld
+		}
+		ev, err = r.Store.recoveryBatch(ctx, ev)
+		if err != nil {
+			return err
+		}
 	}
 	if r.housekeepingStep(ctx, ev, w, State(cur)) {
 		ctx = WithHousekeeping(ctx)
@@ -410,22 +418,17 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	if err != nil {
 		var setup stepSetupError
-		if errors.As(err, &setup) {
-			if resetErr := r.Store.StepNotRun(ctx, ev.Seq); resetErr != nil {
-				return resetErr
-			}
-			return err
-		}
 		var gqlErr GraphQLErrors
-		if !errors.As(err, &gqlErr) && !ev.blockingAnswer() {
-			return err
-		}
+		isGraphQL := errors.As(err, &gqlErr)
 		// Only pre-execution request refusals are safe to replay. A field
 		// error or a lost response could follow a successful send or spawn.
-		if ev.blockingAnswer() && len(raw) == 0 && gqlErr.requestRejected() {
+		if errors.As(err, &setup) || (ev.protectedSteer() && len(raw) == 0 && gqlErr.requestRejected()) {
 			if resetErr := r.Store.StepNotRun(ctx, ev.Seq); resetErr != nil {
 				return resetErr
 			}
+			return err
+		}
+		if !isGraphQL && !ev.protectedSteer() {
 			return err
 		}
 		return r.refuse(ctx, ev, raw, "step failed: "+err.Error())
@@ -442,7 +445,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		err = r.Store.ApplyStep(ctx, ev, raw, res, reports)
 	}
 	if err != nil {
-		if ev.blockingAnswer() {
+		if ev.protectedSteer() {
 			return r.refuse(ctx, ev, raw, "could not record step: "+err.Error())
 		}
 		return err
@@ -487,15 +490,11 @@ func (r *Runner) factoryStep(ctx context.Context, w Workstream, cur State, ev Ev
 		}
 		return r.Factory.Step(ctx, ev.WS, cur, body)
 	}
-	seq := ev.Seq
-	if w.relayHold != 0 {
-		// The recovery steer runs ahead of the held queue. Earlier
-		// unprocessed answers must still count as outstanding.
-		seq = 0
-	}
-	ids, err := r.Store.blockingQuestions(ctx, ev.WS, seq)
+	// Recovery already includes earlier queued answers; only later ones
+	// are outstanding, just as for a normal steer.
+	ids, err := r.Store.blockingQuestions(ctx, ev.WS, ev.Seq)
 	if err != nil {
-		return nil, err
+		return nil, stepSetupError{err}
 	}
 	raw, err := step(ids)
 	if err != nil || !observe || len(ids) != 0 {
@@ -699,7 +698,7 @@ func (r *Runner) sessionUsed(ws string) {
 
 func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string) error {
 	log.Printf("%s: event %d (%s): %s", ev.WS, ev.Seq, ev.Kind, reason)
-	if ev.blockingAnswer() {
+	if ev.protectedSteer() {
 		reason = fmt.Sprintf("Answer delivery uncertain (event %d). Check the session for a running builder before using Steer to recover. %s", ev.Seq, reason)
 	}
 	if err := r.Store.FailStep(ctx, ev, raw, reason); err != nil {
