@@ -12,6 +12,7 @@ module Ui exposing
     , iconLabel
     , liveDot
     , loading
+    , mainPhases
     , mono
     , navigate
     , none
@@ -299,6 +300,11 @@ agentState s =
                     ( Muted, False, String.toLower other )
     in
     pill tone [ class "pill-state" ] [ liveDot tone pulse, text label ]
+
+
+mainPhases : List String
+mainPhases =
+    [ "intake", "build", "gate", "deliver", "done" ]
 
 
 phaseIcon : String -> Icon

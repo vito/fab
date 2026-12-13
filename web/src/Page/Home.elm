@@ -116,9 +116,8 @@ reload _ =
 
 
 {-| fill prefills the composer to start a workstream at a ready TASK (its
-id is the path: starting there adopts the TASK)
-with its repo if it names
-exactly one. Nothing starts until you press Start.
+id is the path: starting there adopts the TASK), with its repo if it
+names exactly one. Nothing starts until you press Start.
 -}
 fill : Prefill -> Model -> ( Model, Cmd Msg )
 fill p model =
@@ -519,7 +518,7 @@ byGroup models =
 
 phases : List String
 phases =
-    [ "intake", "build", "gate", "deliver", "done", "failed" ]
+    Ui.mainPhases ++ [ "failed" ]
 
 
 board : Shared -> List Summary -> Html Msg
