@@ -142,6 +142,7 @@ func TestNotesAPI(t *testing.T) {
 	call(t, srv, "POST", noteURL(ws+"/parked")+"/answer", map[string]string{"answer": "again"}, 409, nil)
 
 	// A note outside any workstream goes straight to the agent it names.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo", "kind": "TASK", "text": "Solo work", "labels": []string{"pr:solo#1"}}, 201, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "ok?", "agent": "H-solo"}, 201, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "still ok?", "keepAgent": true}, 201, nil)
 	call(t, srv, "POST", noteURL("solo/q")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
@@ -261,6 +262,74 @@ func TestNotesAPI(t *testing.T) {
 	if len(open.Notes) != 0 {
 		t.Errorf("still open: %+v", open.Notes)
 	}
+}
+
+func TestQuestionOwnership(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	putNotes(t, r,
+		NoteInput{ID: "atlas/rule", Kind: "DECISION", Text: "UTC"},
+		NoteInput{ID: "shared", Kind: "TASK", Text: "Unrelated dependency"},
+		NoteInput{ID: "orders/api", Kind: "TASK", Text: "List orders"})
+	// Neither a namespace, a decision nor an explicit dependency is an owner.
+	// Include attempts to change an existing note into a root question.
+	before, _ := r.Store.LastFeedSeq(ctx)
+	for _, id := range []string{"q", "atlas/q", "atlas/rule/q", "orders/apis/q", "atlas/rule", "orders/api"} {
+		for _, blocking := range []bool{false, true} {
+			var refusal struct{ Error string }
+			call(t, srv, "POST", "/v1/notes", NoteInput{ID: id, Kind: "QUESTION", Text: "What?", Blocking: &blocking, BlockedBy: []string{"shared"}}, 400, &refusal)
+			if !strings.Contains(refusal.Error, "create the TASK first") || !strings.Contains(refusal.Error, "beneath an existing TASK") {
+				t.Errorf("%s (blocking=%v): %s", id, blocking, refusal.Error)
+			}
+		}
+	}
+	if after, _ := r.Store.LastFeedSeq(ctx); after != before {
+		t.Fatal("rejected questions wrote feed events")
+	}
+	yes := true
+	const id = "atlas/export/ui/format"
+	putNotes(t, r,
+		NoteInput{ID: "atlas", Kind: "TASK", Text: "Atlas"},
+		NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders"},
+		NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?", Blocking: &yes, BlockedBy: []string{"orders/api"}},
+		NoteInput{ID: "atlas/export/ui/hint", Kind: "QUESTION", Text: "Hint?"})
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil || !slices.Equal(x.Blockers("atlas/export"), []string{id}) || x.Blocked("atlas") || !x.Blocked(id) {
+		t.Fatalf("nearest TASK and cross-scope dependency: %v, %+v", err, x)
+	}
+	if _, err := r.Store.PutNote(ctx, NoteInput{ID: "atlas/export", Kind: "DECISION", Text: "CSV"}); err == nil {
+		t.Fatal("changing kind silently handed questions to atlas")
+	}
+}
+
+func TestHistoricalOrphan(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	const id = "legacy/format"
+	putNotes(t, r,
+		NoteInput{ID: "legacy", Kind: "TASK", Text: "Old export"},
+		NoteInput{ID: id, Kind: "QUESTION", Text: "CSV?", Labels: []string{"repo:example/old"}},
+		NoteInput{ID: "docs/export", Kind: "TASK", Text: "Document it", BlockedBy: []string{id}})
+	// Simulate an old ledger predating the ownership check.
+	if _, err := r.Store.db.ExecContext(ctx, `DELETE FROM notes WHERE id = 'legacy'`); err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		Note    Note
+		History []Note
+	}
+	call(t, srv, "GET", noteURL(id), nil, 200, &detail)
+	if !detail.Note.NeedsAnswer() {
+		t.Fatal("legacy question disappeared")
+	}
+	var answer struct{ Ready []string }
+	call(t, srv, "POST", noteURL(id)+"/answer", map[string]string{"answer": "CSV"}, 200, &answer)
+	call(t, srv, "GET", noteURL(id), nil, 200, &detail)
+	if !slices.Equal(answer.Ready, []string{"docs/export"}) || len(detail.History) != 2 || detail.History[0].Kind != "QUESTION" ||
+		detail.Note.Kind != "DECISION" || !slices.Equal(detail.Note.Labels, []string{"repo:example/old"}) {
+		t.Fatalf("answer: %+v; detail: %+v", answer, detail)
+	}
+	call(t, srv, "POST", "/v1/notes", NoteInput{ID: id, Kind: "QUESTION", Text: "Again?"}, 400, nil)
 }
 
 func TestBriefBudget(t *testing.T) {

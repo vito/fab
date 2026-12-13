@@ -318,7 +318,8 @@ func (e ErrWorkstreamTask) Error() string {
 	return fmt.Sprintf("%s is workstream %s's TASK, which fab keeps: delete the workstream instead", e.ID, e.ID)
 }
 
-// ErrInvalidDelete is a deletion of nothing: no path, or an unknown kind.
+// ErrInvalidDelete rejects an invalid target or a set that splits a TASK
+// from an open question it owns.
 type ErrInvalidDelete struct{ Reason string }
 
 func (e ErrInvalidDelete) Error() string { return "invalid deletion: " + e.Reason }
@@ -422,6 +423,9 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		p.Notes = append(p.Notes, DeleteNote{ID: n.ID, Kind: n.Kind, Status: n.Status, Rev: n.Rev, Revisions: revs,
 			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"})
 		p.Counts.Revisions += revs
+	}
+	if conflict := x.ownershipConflict(gone); conflict != "" {
+		return p, ErrInvalidDelete{conflict}
 	}
 	deletedWS := map[string]bool{}
 	for _, w := range wss {
@@ -991,8 +995,17 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 	}
 	defer tx.Rollback()
 	var noteIDs, wsIDs, grants []string
+	gone := map[string]bool{}
 	for _, n := range p.Notes {
 		noteIDs = append(noteIDs, n.ID)
+		gone[n.ID] = true
+	}
+	owners, err := questionOwners(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if conflict := owners.ownershipConflict(gone); conflict != "" {
+		return ErrInvalidDelete{conflict}
 	}
 	for _, w := range p.Workstreams {
 		wsIDs = append(wsIDs, w.ID)

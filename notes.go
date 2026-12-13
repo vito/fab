@@ -228,11 +228,7 @@ func (n Note) Receipt() string {
 			b.WriteString(", engineering")
 		}
 		if n.Blocking {
-			if s := ScopeOf(n.ID); s != "" {
-				b.WriteString(", blocking " + s)
-			} else {
-				b.WriteString(", blocking")
-			}
+			b.WriteString(", blocking the enclosing TASK if open")
 		}
 	}
 	if len(n.BlockedBy) > 0 {
@@ -346,8 +342,8 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 }
 
 // putNote writes n as the next revision of its id, with a feed entry of
-// feedType. It checks only what no writer may break: an open question is
-// closed only by the owner's answer.
+// feedType. Check ownership after legacy path resolution and in the same
+// transaction as the revision. Existing questions can still be answered.
 func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, error) {
 	t := now()
 	created := t
@@ -375,6 +371,26 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		n.Labels = mergeLabels(old.Labels, n.Labels)
 		n.Rev = old.Rev
 		created = old.CreatedAt.UTC().Format(timeFormat)
+	}
+	// A new question includes a kind change or reopening a closed question.
+	// Don't reject edits or answers to historical, already open questions.
+	if n.Kind == "QUESTION" && (old.Kind != "QUESTION" || n.NeedsAnswer() && !old.NeedsAnswer()) {
+		owner, err := taskAncestor(ctx, tx, n.ID)
+		if err != nil {
+			return n, err
+		}
+		if owner == "" {
+			return n, ErrInvalidNote{fmt.Sprintf("QUESTION %s has no enclosing TASK: create the TASK first or place the question beneath an existing TASK", n.ID)}
+		}
+	}
+	if old.Kind == "TASK" && n.Kind != "TASK" {
+		x, err := questionOwners(ctx, tx)
+		if err != nil {
+			return n, err
+		}
+		if conflict := x.ownershipConflict(map[string]bool{n.ID: true}); conflict != "" {
+			return n, ErrInvalidNote{conflict}
+		}
 	}
 	n.Rev++
 	n.CreatedAt, n.UpdatedAt = parseT(created), parseT(t)

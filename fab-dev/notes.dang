@@ -45,6 +45,8 @@ let checkNotes(source: Workspace!): String! {
 
   # With fab: note() posts, brief() reads the fold back.
   let n = notes(fab: notesFab(source), scope: "t", labels: ["branch:fab/t/1-x"])
+  let orphan = n.note(id: "nested/q", kind: NotesKind.QUESTION, text: "No task yet?", blocking: false) rescue { e: Error! => e.message }
+  assert(message: orphan) { orphan.contains("create the TASK first") }
   let t = n.note(id: "/t", kind: NotesKind.TASK, text: "The t work")
   assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }
   let invalid = n.note(id: "key", kind: NotesKind.DECISION, text: "Knowledge", status: NotesStatus.DONE, evidence: ["a81f0c2"]) rescue { e: Error! => e.message }
@@ -70,7 +72,7 @@ let checkNotes(source: Workspace!): String! {
   assert(message: twoBranches) { twoBranches.contains("refused") and twoBranches.contains("two branches") }
   # Blocking: the scope's work waits on it; a TASK elsewhere waits on it too.
   let wait = n.note(id: "shape", kind: NotesKind.QUESTION, text: "Which shape?", options: ["box", "list"], blocking: true)
-  assert(message: wait) { wait.contains("blocking t") }
+  assert(message: wait) { wait.contains("blocking the enclosing TASK") }
   let later = n.note(id: "/u/later", kind: NotesKind.TASK, text: "Later work", blockedBy: ["shape"])
   assert(message: later) { later.contains("noted u/later") and later.contains("blocked by t/shape") }
   let missing = n.note(id: "/u/other", kind: NotesKind.TASK, text: "x", blockedBy: ["nope"]) rescue { e: Error! => "refused: " + e.message }
@@ -140,6 +142,7 @@ let notesTunnelScript: String! = """
   [ -n "$ID" ] || fail "host.service: $R"
   echo "✔ a Host.service tunnel (port $FRONT) to fab on this container's localhost:7070"
   # Later requests use it, as a builder's tools do.
+  curl -fsS --json '{"id":"t","kind":"TASK","text":"Test tunnel"}' http://127.0.0.1:7070/v1/notes || fail "create TASK"
   Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { note(id: "tunnel", kind: QUESTION, text: "Through a host tunnel?", options: ["yes", "no"]) } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
   N=$(echo "$R" | jq -r '.data.notes.note // empty')

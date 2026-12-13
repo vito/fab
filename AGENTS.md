@@ -46,9 +46,11 @@ machine or tailnet, unauthenticated.
   questions in it or holding it up. Ask with `blocking: true` when your
   work waits on the answer; BLOCKED and leverage are derived by fab.
   Record or update intended work as a TASK first; file each QUESTION
-  under its TASK. Decisions can stand alone and cite evidence: they are
-  knowledge, not work. Only mark TASKs DONE, with evidence. Never rewrite
-  a workstream's own TASK; steer it. Start only at the owner's request.
+  under its TASK. The nearest TASK ancestor is required for every new
+  question, even nonblocking ones. Decisions can stand alone and cite
+  evidence: they are knowledge, not work. Only mark TASKs DONE, with evidence.
+  Never rewrite a workstream's own TASK; steer it. Start only at the
+  owner's request.
 
 ## Invariants
 

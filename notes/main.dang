@@ -91,8 +91,10 @@ type Notes {
   labels of the one before (a new branch: replaces the old one).
 
   Record or update intended work as a TASK first. File its QUESTION below
-  it (e.g. export/format for TASK export; a relative slug for this
-  workstream's own TASK). Decisions can stand alone: knowledge, not work.
+  it (e.g. export/ui/format for TASK export; a relative slug for this
+  workstream's own TASK). The nearest TASK ancestor owns the question;
+  fab rejects new questions without one, blocking or not. Decisions can
+  stand alone: knowledge, not work.
   A QUESTION offers options and a recommendation. The owner answers both
   design and engineering questions. Set design: false to classify a purely
   engineering question. Set blocking: true when work waits on the answer:
@@ -145,7 +147,7 @@ type Notes {
     """
     design: Boolean = null,
     """
-    QUESTION only: your scope's work waits on the answer. Unset keeps what
+    QUESTION only: the nearest TASK waits on the answer. Unset keeps what
     the last revision said (no, for a new question).
     """
     blocking: Boolean = null,

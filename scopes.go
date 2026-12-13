@@ -254,6 +254,52 @@ func (x *NoteIndex) EnclosingTask(id string) (Note, bool) {
 	return Note{}, false
 }
 
+// taskAncestor checks the resolved path under the write lock. Intermediate
+// namespaces are fine; neither the note itself nor a blockedBy edge counts.
+func taskAncestor(ctx context.Context, tx *sql.Tx, id string) (string, error) {
+	var owner string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM notes
+		WHERE kind = 'TASK' AND id IN (SELECT value FROM json_each(?))
+		ORDER BY length(id) DESC LIMIT 1`, jsonList(Ancestors(id))).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return owner, err
+}
+
+// questionOwners reads only the fields needed to check destructive changes.
+// A preview can race with new questions, so check again inside the write.
+func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	x := &NoteIndex{Notes: map[string]Note{}}
+	for rows.Next() {
+		var n Note
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Status); err != nil {
+			return nil, err
+		}
+		x.Notes[n.ID] = n
+	}
+	return x, rows.Err()
+}
+
+// Removing an owner alone must not silently detach an open question or
+// transfer it to a higher TASK. Existing unowned questions don't interfere.
+func (x *NoteIndex) ownershipConflict(gone map[string]bool) string {
+	for id, q := range x.Notes {
+		if !q.NeedsAnswer() || gone[id] {
+			continue
+		}
+		if owner, ok := x.EnclosingTask(id); ok && gone[owner.ID] {
+			return fmt.Sprintf("TASK %s owns open QUESTION %s: answer the question first or include it in the same scope operation", owner.ID, id)
+		}
+	}
+	return ""
+}
+
 // EnclosingWorkstream is the nearest workstream at or above id.
 func (x *NoteIndex) EnclosingWorkstream(id string) (Workstream, bool) {
 	if w, ok := x.WS[id]; ok {
@@ -648,7 +694,8 @@ const scopesVersion = 1
 //     requests as evidence if it is done;
 //   - a note labeled ws:<id> of a workstream whose id isn't under it moves
 //     into the workstream's scope, as <id>/<its old id>, with its history
-//     and a was:<old id> label. Notes already under it stay where they are.
+//     and a was:<old id> label. Notes already under it stay where they are,
+//     as do notes whose move would leave a question without an owner.
 func migrateScopes(ctx context.Context, db *sql.DB) error {
 	var v int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
@@ -692,7 +739,10 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	var moves [][2]string
-	rows, err = tx.QueryContext(ctx, `SELECT `+noteCols+` FROM notes ORDER BY id`)
+	// Process children first. If an open question must stay behind (no
+	// label or a collision), its owner must stay with it.
+	owners := &NoteIndex{Notes: map[string]Note{}}
+	rows, err = tx.QueryContext(ctx, `SELECT `+noteCols+` FROM notes ORDER BY id DESC`)
 	if err != nil {
 		return err
 	}
@@ -702,21 +752,37 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 			rows.Close()
 			return err
 		}
+		owners.Notes[n.ID] = n
 		if ws := n.WS(); isWS[ws] && !InScope(n.ID, ws) {
 			moves = append(moves, [2]string{n.ID, ws + "/" + n.ID})
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, m := range moves {
 		from, to := m[0], m[1]
-		var k int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM notes WHERE id = ?`, to).Scan(&k); err != nil {
-			return err
-		}
-		if k > 0 {
+		if _, taken := owners.Notes[to]; taken {
 			log.Printf("migrate: note %s stays: %s is taken", from, to)
 			continue
 		}
+		n := owners.Notes[from]
+		if n.Kind == "TASK" {
+			if reason := owners.ownershipConflict(map[string]bool{from: true}); reason != "" {
+				log.Printf("migrate: note %s stays: %s", from, reason)
+				continue
+			}
+		}
+		if n.NeedsAnswer() {
+			if _, ok := owners.EnclosingTask(to); !ok {
+				log.Printf("migrate: note %s stays: no TASK above %s", from, to)
+				continue
+			}
+		}
+		delete(owners.Notes, from)
+		n.ID = to
+		owners.Notes[to] = n
 		if _, err := tx.ExecContext(ctx, `UPDATE notes SET id = ?2,
 			labels = json_insert(labels, '$[#]', 'was:' || ?1) WHERE id = ?1`, from, to); err != nil {
 			return err

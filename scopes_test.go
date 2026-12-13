@@ -324,6 +324,9 @@ func TestNoteRules(t *testing.T) {
 	if err := put(NoteInput{ID: "fab/x", Kind: "DECISION", Text: "x", BlockedBy: []string{"fab/y"}}); err == nil {
 		t.Error("a DECISION blockedBy")
 	}
+	if err := put(NoteInput{ID: "fab/x", Kind: "TASK", Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := put(NoteInput{ID: "fab/x/q", Kind: "QUESTION", Text: "q?", Blocking: &yes, BlockedBy: []string{"fab/y"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +341,7 @@ func TestNoteRules(t *testing.T) {
 	if !n.Blocking || !slices.Equal(n.BlockedBy, []string{"fab/y"}) || len(hist) != 2 {
 		t.Errorf("revision lost blocking or blockedBy: %+v", n)
 	}
-	if !strings.Contains(n.Receipt(), "blocking fab/x") || !strings.Contains(n.Receipt(), "blocked by fab/y") {
+	if !strings.Contains(n.Receipt(), "blocking the enclosing TASK") || !strings.Contains(n.Receipt(), "blocked by fab/y") {
 		t.Errorf("receipt %q", n.Receipt())
 	}
 	// The owner's answer is a DECISION: never blocking, never blocked.
@@ -431,6 +434,7 @@ func TestBriefScopes(t *testing.T) {
 	// answer no longer blocks it, but a builder started there still gets
 	// it, in the fold and in the brief; an unrelated answer does not.
 	for _, in := range []NoteInput{
+		{ID: "other", Kind: "TASK", Text: "Name the sections"},
 		{ID: "other/naming", Kind: "QUESTION", Text: "Which names?", Options: []string{"Design doc", "Agent verbs"}},
 		{ID: "other/unrelated", Kind: "QUESTION", Text: "Unrelated?"},
 		{ID: "ui/naming-pass", Kind: "TASK", Text: "Rename the sections", BlockedBy: []string{"other/naming"}},

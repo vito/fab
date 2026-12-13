@@ -202,10 +202,12 @@ owner.
   both design and engineering), DECISION (by USER, or AGENT as a reading), TASK
   (its first line is its title; it may run longer).
 - **Ids:** one id for a note's whole life. A QUESTION is answered by a
-  DECISION revision under the same id. File questions under their TASK;
-  record intended work first. DONE is for TASKs and needs evidence (a
-  commit, PR, check or span). Decisions are knowledge, not work, even
-  legacy DONE decisions. DROPPED retires a note; BLOCKED is derived.
+  DECISION revision under the same id. Record work first: every new
+  question requires a TASK ancestor, even if nonblocking. The nearest
+  TASK owns it; don’t detach open questions by moving or deleting it.
+  DONE is for TASKs and needs evidence (a commit, PR, check or span).
+  Decisions are knowledge, not work, even legacy DONE decisions.
+  DROPPED retires a note; BLOCKED is derived.
 - **Scopes are paths.** A note's id is a path, and its scope is the parent:
   `fab/intake/repo-discovery` lives in `fab/intake`. Roots are products or
   initiatives (`fab`, `dagger`); a repo is a label (`repo:vito/fab`). A

@@ -42,7 +42,8 @@ view =
                     ]
                 , topic "What do OPEN, DONE and DROPPED mean?"
                     [ rule "TASK" "Intended work. For a plain task, record completion as DONE with evidence such as a commit, PR, check or trace span. Fab keeps a workstream’s TASK OPEN while work runs and marks it DONE on completion. DROPPED retires a note without claiming completion; use Memory’s status filter to find it."
-                    , rule "QUESTION" "Uncertainty about a TASK. Record the task first, then ask under its path with options and a recommendation. An OPEN question asks you for an answer, even if marked engineering rather than design. Answer it rather than marking it done. Older tools can leave a closed question with evidence instead of an answer. That clears its block but records no decision and sends no steer."
+                    , rule "QUESTION" "Something uncertain about a TASK. Record the task first: even a nonblocking question needs one above it. The nearest TASK owns it, so atlas/export/ui/format can belong to atlas/export. Both design and engineering questions go to you."
+                    , rule "Older questions" "You can still answer questions that lack a task. Older tools can also close a question with evidence instead of answering it. That clears its block but records no decision and sends no steer."
                     , rule "DECISION" "Knowledge, not a promise of work. It can stand alone. Your answer is recorded as USER; an agent’s reading is marked AGENT. Evidence can support either. Stored OPEN and older DONE decisions both count. To add evidence, ask the chief to copy the original author, text and earlier evidence. Keep retired decisions DROPPED unless you want to reinstate them. Use OPEN for current ones, including older DONE decisions. If work follows, update or add a TASK."
                     ]
                 , topic "Why isn’t a task Ready?"
@@ -68,7 +69,8 @@ view =
                 , topic "Failed: retry, abandon or delete?"
                     [ phase "failed"
                     , rule "Retry" "Return to the failed phase, not necessarily the same operation. If Reopen failed, Retry attempts to open a new PR instead. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
-                    , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays. Delete is different: for mistakes, preview what will be erased before confirming."
+                    , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays."
+                    , rule "Delete" "For mistakes, preview what will be erased before confirming. You can’t delete just a TASK while it owns open questions. Answer them first, or delete the whole scope if it’s all a mistake."
                     ]
                 , topic "How do I redirect work or interpret agent status?"
                     [ rule "Steer" "Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. Otherwise it goes to the builder or a replacement and can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count."

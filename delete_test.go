@@ -176,6 +176,7 @@ func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
 	putNotes(t, r,
 		NoteInput{ID: "fab/keep/oops", Kind: "QUESTION", Text: "SECRET-PASTE <with> \"quotes\" & more"},
 		NoteInput{ID: "fab/keep/oops2", Kind: "QUESTION", Text: "a sibling that stays"},
+		NoteInput{ID: "solo", Kind: "TASK", Text: "Solo work"},
 		NoteInput{ID: "solo/oops", Kind: "QUESTION", Text: "SECRET-SOLO", Agent: "H-solo"})
 	if _, relay, err := r.AnswerNote(ctx, "fab/keep/oops", "SECRET-ANSWER"); err != nil || len(relay.Steered) != 1 {
 		t.Fatalf("answer: %v %+v", err, relay)
@@ -694,6 +695,35 @@ func TestDeleteRefusedWhenChanged(t *testing.T) {
 	}
 	if _, err := r.Delete(ctx, "note", "fab/x/a", DeleteOptions{Token: p.Token}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeleteQuestionOwner(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	const task = "atlas/export"
+	putNotes(t, r, NoteInput{ID: task, Kind: "TASK", Text: "Export"})
+	before, err := r.PreviewDelete(ctx, "note", task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even a nonblocking question in a namespace prevents deleting its
+	// TASK alone, including if posted after the last preview.
+	const id = task + "/ui/format"
+	putNotes(t, r, NoteInput{ID: id, Kind: "QUESTION", Text: "CSV?"})
+	if _, err := r.PreviewDelete(ctx, "note", task); !errors.As(err, new(ErrInvalidDelete)) || !strings.Contains(err.Error(), id) {
+		t.Fatalf("preview: %v", err)
+	}
+	if err := r.Store.applyDelete(ctx, before, DeleteResult{}); !errors.As(err, new(ErrInvalidDelete)) {
+		t.Fatalf("stale set: %v", err)
+	}
+	if _, _, err := r.Store.Note(ctx, task); err != nil {
+		t.Fatalf("owner lost: %v", err)
+	}
+	if _, _, err := r.Store.AnswerNote(ctx, id, "CSV"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.PreviewDelete(ctx, "note", task); err != nil {
+		t.Fatalf("answered question still preventing deletion: %v", err)
 	}
 }
 

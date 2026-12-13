@@ -592,7 +592,7 @@ noteCard clock model nd n =
               else
                 Ui.none
             , Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
-            , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
+            , Ui.when n.blocking (Ui.pill Red [ title "holds up the nearest enclosing TASK if it is open" ] [ text "blocking" ])
             ]
             n.createdAt
         , p [ class "need-text" ] [ text n.text ]

@@ -313,7 +313,9 @@ type Fab {
   Write a note: a QUESTION, DECISION or TASK. Only when the owner asked
   for it in this conversation. Writing an existing id records a new
   revision. Record or update intended work as a TASK first. File its
-  QUESTION under that path (e.g. fab/export/format for TASK fab/export).
+  QUESTION under that path (e.g. fab/export/ui/format for TASK fab/export).
+  The nearest TASK ancestor owns it. New questions without one are
+  rejected, even if not blocking.
   Use answerNote to answer. A DECISION can stand alone. To add evidence,
   read note(id) first and copy the full current text, original by and all
   prior evidence plus the new evidence. Keep DROPPED unless the owner
@@ -356,7 +358,7 @@ type Fab {
     """
     design: Boolean = null,
     """
-    QUESTION only: its scope's work waits on the answer.
+    QUESTION only: the nearest TASK waits on the answer.
     """
     blocking: Boolean = null,
     """

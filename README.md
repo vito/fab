@@ -173,6 +173,16 @@ with evidence. A DECISION can stand alone; evidence supports it without
 making it work. Stored OPEN and legacy DONE decisions both remain current;
 the API keeps the original statuses, filters, evidence and revisions.
 
+**Question ownership.** `POST /v1/notes` requires a TASK ancestor for new
+questions, including nonblocking ones and reopened answers. The closest
+TASK owns the question, even through intermediate scopes. `blockedBy`
+can reference another scope but doesn’t supply an owner. The check runs
+in the write transaction, after resolving legacy labels. Existing open
+questions without a TASK remain readable and answerable. A TASK with open
+questions can’t be deleted alone or changed to another kind; deleting the
+whole scope includes its questions. The one-time scope migration leaves
+an owner in place rather than stranding a question.
+
 **Write compatibility.** The current `note` and `writeNote` tools reserve
 DONE for TASKs. For held sessions and old clients `POST /v1/notes` still
 accepts DONE with evidence on all three kinds. A DONE QUESTION stops
@@ -185,9 +195,10 @@ the same ID, kind, full text, explicit original `by` and the complete
 the builder defaults to AGENT, the chief to USER. The chief’s `note(id)`
 prints the evidence as a JSON array so commas inside a citation are safe.
 Keep DROPPED unless the owner explicitly reinstates the decision. For a
-current decision use OPEN in the tools, even for a legacy DONE decision. This changes the stored status, not its
-authority; history retains the earlier revision. To retain the literal
-DONE status as well, use the compatible HTTP write with `status: "DONE"`.
+current decision use OPEN in the tools, even for a legacy DONE decision.
+This changes the stored status, not its authority; history retains the
+earlier revision. To retain the literal DONE status as well, use the
+compatible HTTP write with `status: "DONE"`.
 
 For chief clients, use `brief(scope)` for knowledge, `note(id)` for history
 and `ready(scope)` for work. `GET /v1/decided` is retired (410). Older
