@@ -406,6 +406,10 @@ func TestDeleteWorkstream(t *testing.T) {
 	if d["kind"] != "workstream" || d["root"] != "fab/junk" {
 		t.Errorf("deleted entry %v", d)
 	}
+	// Its page's stream (?ws=) hears of it too.
+	if own, _ := r.Store.Feed(ctx, "fab/junk", 0, 100); len(own) != 1 || own[0].Type != "deleted" {
+		t.Errorf("its own feed: %+v", own)
+	}
 	// Nothing steps it again.
 	time.Sleep(100 * time.Millisecond)
 	if n := e.callsTo("fab/junk", "step("); n != steps {
@@ -504,8 +508,16 @@ func TestDeleteRefusedWhenChanged(t *testing.T) {
 			t.Errorf("%s %s: deleted anyway: %v", c.kind, c.root, err)
 		}
 	}
+	// A tick (its bookkeeping grows) is no change to what goes.
+	p, _ := r.PreviewDelete(ctx, "workstream", "fab/junk")
+	if _, err := r.Tick(ctx, "fab/junk"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Delete(ctx, "workstream", "fab/junk", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatalf("after a tick: %v", err)
+	}
 	// The new preview's token deletes it.
-	p, _ := r.PreviewDelete(ctx, "note", "fab/x/a")
+	p, _ = r.PreviewDelete(ctx, "note", "fab/x/a")
 	if len(p.BlockedBy) != 1 || p.BlockedBy[0].ID != "fab/y" {
 		t.Errorf("blockedBy %+v", p.BlockedBy)
 	}

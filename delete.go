@@ -349,9 +349,7 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 	for _, w := range wss {
 		d := DeleteWorkstream{ID: w.ID, Title: truncate(w.Title, 120), Phase: w.Phase, Repo: w.Repo, Agents: []DeleteAgent{},
 			PendingPrompts: []string{}, Reports: []string{}, Files: []string{}, Stepping: stepping[w.ID]}
-		if hs, ok := r.Sessions.(heldSessions); ok {
-			d.Held = hs.Held(w.ID)
-		}
+		d.Held = r.SessionHeld(ctx, w.ID)
 		agents, err := st.Agents(ctx, w.ID)
 		if err != nil {
 			return p, err
@@ -489,18 +487,20 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 	return p, nil
 }
 
-// deleteToken names a preview's set: what it removes and rewrites, as it
-// is (revisions, rows, files), but not what stopping a workstream changes
-// on the way (agents' and prompts' states, its session's, its feed) or
-// what GitHub has (a deletion reads that again).
+// deleteToken names a preview's set: what it names (notes at their
+// revisions, workstreams and their phases, agents, prompts and questions,
+// reports, files, grants, rules, and the notes outside it rewritten). Not
+// the bookkeeping that always goes with a workstream and grows while it
+// runs (events, steps, sessions, its feed): an idle workstream's tick
+// would refuse every deletion of it. Nor what stopping it changes (agents'
+// and prompts' states, its session), or what GitHub has (a deletion reads
+// that again).
 func deleteToken(p DeletePreview) string {
 	type ws struct {
 		ID, Phase      string
 		Agents         []string
-		Sessions       int
 		Prompts        int
 		Questions      int
-		Events, Steps  int
 		Reports, Files []string
 	}
 	t := struct {
@@ -517,8 +517,7 @@ func deleteToken(p DeletePreview) string {
 		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d", n.ID, n.Rev))
 	}
 	for _, w := range p.Workstreams {
-		x := ws{ID: w.ID, Phase: w.Phase, Sessions: w.Sessions, Prompts: w.Prompts, Questions: w.Questions,
-			Events: w.Events, Steps: w.Steps, Reports: w.Reports, Files: w.Files}
+		x := ws{ID: w.ID, Phase: w.Phase, Prompts: w.Prompts, Questions: w.Questions, Reports: w.Reports, Files: w.Files}
 		for _, a := range w.Agents {
 			x.Agents = append(x.Agents, a.Handle)
 		}

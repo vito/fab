@@ -1137,10 +1137,11 @@ func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
 
 func reportURL(ws, name string) string { return "/r/" + ws + "/" + name }
 
-// Feed returns entries after seq, of ws if set, oldest first, at most limit.
+// Feed returns entries after seq, of ws if set (and every deletion, which
+// may be of ws: its own entries go with it), oldest first, at most limit.
 func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]FeedEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
-		WHERE seq > ?1 AND (?2 = '' OR ws = ?2) ORDER BY seq LIMIT ?3`, after, ws, limit)
+		WHERE seq > ?1 AND (?2 = '' OR ws = ?2 OR type = 'deleted') ORDER BY seq LIMIT ?3`, after, ws, limit)
 	if err != nil {
 		return nil, err
 	}
