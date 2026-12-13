@@ -1,0 +1,657 @@
+port module Main exposing (main)
+
+{-| fab's web UI: one Elm application over the public /v1 API. The pages
+are Home, a workstream, Scopes, Memory and Sessions; the shell around them
+has the navigation, the live feed's health, and the colour scheme.
+-}
+
+import Browser
+import Browser.Navigation as Nav
+import Html exposing (Html, a, button, div, input, nav, span, text)
+import Html.Attributes exposing (attribute, class, classList, href, placeholder, style, title, type_, value)
+import Html.Events exposing (onClick, onInput)
+import Icon
+import Json.Decode as D
+import Page.Home as Home
+import Page.Memory as Memory
+import Page.Scopes as Scopes
+import Page.Sessions as Sessions
+import Page.Workstream as Workstream
+import Process
+import Shared exposing (Shared)
+import Task
+import Time
+import Ui
+import Url exposing (Url)
+
+
+
+-- PORTS (see static/boot.js)
+
+
+port setTheme : String -> Cmd msg
+
+
+port listen : String -> Cmd msg
+
+
+port feed : (String -> msg) -> Sub msg
+
+
+port live : (Bool -> msg) -> Sub msg
+
+
+port systemDark : (Bool -> msg) -> Sub msg
+
+
+port themeChanged : (String -> msg) -> Sub msg
+
+
+
+-- MODEL
+
+
+type alias Theme =
+    { slug : String
+    , name : String
+    , variant : String
+    , colors : List String
+    }
+
+
+type alias Flags =
+    { themes : List Theme
+    , theme : String
+    , dark : Bool
+    , now : Int
+    }
+
+
+flagsDecoder : D.Decoder Flags
+flagsDecoder =
+    D.map4 Flags
+        (D.field "themes"
+            (D.list
+                (D.map4 Theme
+                    (D.field "slug" D.string)
+                    (D.field "name" D.string)
+                    (D.field "variant" D.string)
+                    (D.field "colors" (D.list D.string))
+                )
+            )
+        )
+        (D.field "theme" D.string)
+        (D.field "dark" D.bool)
+        (D.field "now" D.int)
+
+
+type Page
+    = Home Home.Model
+    | Workstream Workstream.Model
+    | Scopes Scopes.Model
+    | Memory Memory.Model
+    | Sessions Sessions.Model
+    | NotFound
+
+
+type alias Model =
+    { shared : Shared
+    , page : Page
+    , stream : Maybe String
+    , live : Bool
+    , gen : Int
+    , themes : List Theme
+    , theme : String
+    , dark : Bool
+    , picker : Bool
+    , filter : String
+    }
+
+
+type Msg
+    = UrlRequested Browser.UrlRequest
+    | UrlChanged Url
+    | GotZone Time.Zone
+    | Tick Time.Posix
+    | Refresh Time.Posix
+    | Feed String
+    | Debounced Int
+    | Live Bool
+    | SystemDark Bool
+    | ThemeChanged String
+    | TogglePicker
+    | Filter String
+    | PickTheme String
+    | HomeMsg Home.Msg
+    | WorkstreamMsg Workstream.Msg
+    | ScopesMsg Scopes.Msg
+    | MemoryMsg Memory.Msg
+    | SessionsMsg Sessions.Msg
+
+
+main : Program D.Value Model Msg
+main =
+    Browser.application
+        { init = init
+        , update = update
+        , view = view
+        , subscriptions = subscriptions
+        , onUrlRequest = UrlRequested
+        , onUrlChange = UrlChanged
+        }
+
+
+init : D.Value -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init raw url key =
+    let
+        flags =
+            D.decodeValue flagsDecoder raw |> Result.withDefault { themes = [], theme = "", dark = False, now = 0 }
+
+        shared =
+            { key = key, clock = { now = flags.now, zone = Time.utc } }
+
+        ( page, cmd ) =
+            route shared url
+
+        model =
+            { shared = shared, page = page, stream = Nothing, live = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+    in
+    ( model, Cmd.batch [ cmd, Task.perform GotZone Time.here ] )
+        |> follow
+
+
+
+-- ROUTES
+
+
+query : Url -> String -> String
+query url k =
+    (url.query |> Maybe.withDefault "")
+        |> String.split "&"
+        |> List.filterMap
+            (\kv ->
+                case String.split "=" kv of
+                    [ key, v ] ->
+                        if key == k then
+                            Url.percentDecode (String.replace "+" " " v)
+
+                        else
+                            Nothing
+
+                    _ ->
+                        Nothing
+            )
+        |> List.head
+        |> Maybe.withDefault ""
+
+
+route : Shared -> Url -> ( Page, Cmd Msg )
+route shared url =
+    let
+        q =
+            query url
+
+        path =
+            if String.length url.path > 1 && String.endsWith "/" url.path then
+                String.dropRight 1 url.path
+
+            else
+                url.path
+    in
+    if path == "/" || path == "" then
+        let
+            prefill =
+                if q "start" == "" then
+                    Nothing
+
+                else
+                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base" }
+
+            ( m, c ) =
+                Home.init shared prefill
+        in
+        ( Home m
+        , Cmd.batch
+            [ Cmd.map HomeMsg c
+            , if prefill /= Nothing then
+                Nav.replaceUrl shared.key "/"
+
+              else
+                Cmd.none
+            ]
+        )
+
+    else if String.startsWith "/ws/" path then
+        let
+            id =
+                String.dropLeft 4 path |> Url.percentDecode |> Maybe.withDefault (String.dropLeft 4 path)
+
+            ( m, c ) =
+                Workstream.init shared id (if q "agent" == "" then Nothing else Just (q "agent"))
+        in
+        ( Workstream m, Cmd.map WorkstreamMsg c )
+
+    else if path == "/scopes" then
+        Scopes.init shared (q "scope") |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
+
+    else if path == "/memory" then
+        Memory.init shared (memoryFilters url)
+            |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
+
+    else if path == "/sessions" then
+        Sessions.init shared |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
+
+    else
+        ( NotFound, Cmd.none )
+
+
+memoryFilters : Url -> Memory.Filters
+memoryFilters url =
+    let
+        q =
+            query url
+    in
+    { scope = if q "scope" == "" then q "ws" else q "scope"
+    , label = q "label"
+    , kind = q "kind"
+    , status = q "status"
+    , note = q "note"
+    }
+
+
+{-| within keeps the page across a URL change of its own (a selection, a
+filter, a link to another scope in Scopes), and has it follow the URL;
+Nothing for a change that is another page.
+-}
+within : Page -> Url -> Maybe ( Page, Cmd Msg )
+within page url =
+    case page of
+        Scopes m ->
+            if url.path == "/scopes" then
+                Just (Scopes.follow (query url "scope") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
+
+            else
+                Nothing
+
+        Memory m ->
+            if url.path == "/memory" then
+                Just (Memory.follow (memoryFilters url) m |> Tuple.mapBoth Memory (Cmd.map MemoryMsg))
+
+            else
+                Nothing
+
+        Home _ ->
+            if url.path == "/" && url.query == Nothing then
+                Just ( page, Cmd.none )
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| follow keeps the feed on what the page shows: a workstream's own
+entries, or everything.
+-}
+follow : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+follow ( model, cmd ) =
+    let
+        want =
+            case model.page of
+                Workstream m ->
+                    m.id
+
+                _ ->
+                    ""
+    in
+    if model.stream == Just want then
+        ( model, cmd )
+
+    else
+        ( { model | stream = Just want }, Cmd.batch [ cmd, listen want ] )
+
+
+reload : Page -> Cmd Msg
+reload page =
+    case page of
+        Home m ->
+            Cmd.map HomeMsg (Home.reload m)
+
+        Workstream m ->
+            Cmd.map WorkstreamMsg (Workstream.reload m)
+
+        Scopes m ->
+            Cmd.map ScopesMsg (Scopes.reload m)
+
+        Memory m ->
+            Cmd.map MemoryMsg (Memory.reload m)
+
+        Sessions m ->
+            Cmd.map SessionsMsg (Sessions.reload m)
+
+        NotFound ->
+            Cmd.none
+
+
+
+-- UPDATE
+
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    let
+        shared =
+            model.shared
+
+        clock =
+            shared.clock
+    in
+    case msg of
+        UrlRequested (Browser.Internal url) ->
+            if String.startsWith "/v1/" url.path || String.startsWith "/r/" url.path || String.startsWith "/static/" url.path then
+                ( model, Nav.load (Url.toString url) )
+
+            else
+                ( { model | picker = False }, Nav.pushUrl shared.key (Url.toString url) )
+
+        UrlRequested (Browser.External href) ->
+            ( model, Nav.load href )
+
+        UrlChanged url ->
+            case within model.page url of
+                Just ( page, cmd ) ->
+                    ( { model | page = page }, cmd )
+
+                Nothing ->
+                    let
+                        ( page, cmd ) =
+                            route shared url
+                    in
+                    follow ( { model | page = page, picker = False }, cmd )
+
+        GotZone z ->
+            ( { model | shared = { shared | clock = { clock | zone = z } } }, Cmd.none )
+
+        Tick t ->
+            ( { model | shared = { shared | clock = { clock | now = Time.posixToMillis t } } }, Cmd.none )
+
+        Refresh _ ->
+            ( model, reload model.page )
+
+        Feed _ ->
+            ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
+
+        Debounced gen ->
+            if gen == model.gen then
+                ( model, reload model.page )
+
+            else
+                ( model, Cmd.none )
+
+        Live up ->
+            ( { model | live = up }, Cmd.none )
+
+        SystemDark d ->
+            ( { model | dark = d }, Cmd.none )
+
+        ThemeChanged slug ->
+            ( { model | theme = slug }, Cmd.none )
+
+        TogglePicker ->
+            ( { model | picker = not model.picker, filter = "" }, Cmd.none )
+
+        Filter s ->
+            ( { model | filter = s }, Cmd.none )
+
+        PickTheme slug ->
+            ( { model | theme = slug }, setTheme slug )
+
+        HomeMsg m ->
+            case model.page of
+                Home p ->
+                    Home.update shared m p |> Tuple.mapBoth (\x -> { model | page = Home x }) (Cmd.map HomeMsg)
+
+                _ ->
+                    ( model, Cmd.none )
+
+        WorkstreamMsg m ->
+            case model.page of
+                Workstream p ->
+                    Workstream.update shared m p |> Tuple.mapBoth (\x -> { model | page = Workstream x }) (Cmd.map WorkstreamMsg)
+
+                _ ->
+                    ( model, Cmd.none )
+
+        ScopesMsg m ->
+            case model.page of
+                Scopes p ->
+                    Scopes.update shared m p |> Tuple.mapBoth (\x -> { model | page = Scopes x }) (Cmd.map ScopesMsg)
+
+                _ ->
+                    ( model, Cmd.none )
+
+        MemoryMsg m ->
+            case model.page of
+                Memory p ->
+                    Memory.update shared m p |> Tuple.mapBoth (\x -> { model | page = Memory x }) (Cmd.map MemoryMsg)
+
+                _ ->
+                    ( model, Cmd.none )
+
+        SessionsMsg m ->
+            case model.page of
+                Sessions p ->
+                    Sessions.update shared m p |> Tuple.mapBoth (\x -> { model | page = Sessions x }) (Cmd.map SessionsMsg)
+
+                _ ->
+                    ( model, Cmd.none )
+
+
+subscriptions : Model -> Sub Msg
+subscriptions _ =
+    Sub.batch
+        [ feed Feed
+        , live Live
+        , systemDark SystemDark
+        , themeChanged ThemeChanged
+        , Time.every 10000 Tick
+        , Time.every 30000 Refresh
+        ]
+
+
+
+-- VIEW
+
+
+view : Model -> Browser.Document Msg
+view model =
+    let
+        doc =
+            case model.page of
+                Home m ->
+                    mapDoc HomeMsg (Home.view model.shared m)
+
+                Workstream m ->
+                    mapDoc WorkstreamMsg (Workstream.view model.shared m)
+
+                Scopes m ->
+                    mapDoc ScopesMsg (Scopes.view model.shared m)
+
+                Memory m ->
+                    mapDoc MemoryMsg (Memory.view model.shared m)
+
+                Sessions m ->
+                    mapDoc SessionsMsg (Sessions.view model.shared m)
+
+                NotFound ->
+                    { title = "Not found · fab"
+                    , body =
+                        [ div [ class "gone" ]
+                            [ Ui.icon Icon.circleQuestionMark
+                            , Html.h1 [] [ text "Nothing here" ]
+                            , a [ class "btn", href "/" ] [ Ui.icon Icon.house, text "Home" ]
+                            ]
+                        ]
+                    }
+    in
+    { title = doc.title
+    , body =
+        [ div [ class "app" ]
+            [ topbar model
+            , Html.main_ [ class "page" ] doc.body
+            ]
+        ]
+    }
+
+
+mapDoc : (a -> Msg) -> { title : String, body : List (Html a) } -> { title : String, body : List (Html Msg) }
+mapDoc f d =
+    { title = d.title, body = List.map (Html.map f) d.body }
+
+
+topbar : Model -> Html Msg
+topbar model =
+    let
+        link i label url on =
+            a [ class "nav-link", classList [ ( "on", on ) ], href url ] [ Ui.icon i, span [] [ text label ] ]
+    in
+    Html.header [ class "topbar" ]
+        [ a [ class "logo", href "/", title "fab" ] [ span [ class "logo-mark" ] [ Ui.icon Icon.factory ], span [ class "logo-word" ] [ text "fab" ] ]
+        , nav [ class "nav" ]
+            [ link Icon.house "Home" "/" (isHome model.page)
+            , link Icon.folderTree "Scopes" "/scopes" (isScopes model.page)
+            , link Icon.brain "Memory" "/memory" (isMemory model.page)
+            , link Icon.history "Sessions" "/sessions" (isSessions model.page)
+            ]
+        , span [ class "grow" ] []
+        , span
+            [ class "live"
+            , classList [ ( "up", model.live ) ]
+            , title
+                (if model.live then
+                    "Live: updates as they happen"
+
+                 else
+                    "Reconnecting to fab's feed…"
+                )
+            ]
+            [ Ui.liveDot
+                (if model.live then
+                    Ui.Green
+
+                 else
+                    Ui.Yellow
+                )
+                model.live
+            , span [] [ text (if model.live then "Live" else "Reconnecting") ]
+            ]
+        , div [ class "menu-wrap" ]
+            [ button [ type_ "button", class "btn btn-ghost btn-icon", onClick TogglePicker, title "Colour scheme", attribute "aria-label" "colour scheme" ] [ Ui.icon Icon.palette ]
+            , Ui.when model.picker (div [ class "menu-backdrop", onClick TogglePicker ] [])
+            , Ui.when model.picker (picker model)
+            ]
+        ]
+
+
+isHome : Page -> Bool
+isHome p =
+    case p of
+        Home _ ->
+            True
+
+        Workstream _ ->
+            True
+
+        _ ->
+            False
+
+
+isScopes : Page -> Bool
+isScopes p =
+    case p of
+        Scopes _ ->
+            True
+
+        _ ->
+            False
+
+
+isMemory : Page -> Bool
+isMemory p =
+    case p of
+        Memory _ ->
+            True
+
+        _ ->
+            False
+
+
+isSessions : Page -> Bool
+isSessions p =
+    case p of
+        Sessions _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| picker chooses the colour scheme: automatic (Rosé Pine, or Rosé Pine
+Dawn in light mode) or any base16 scheme, light and dark apart.
+-}
+picker : Model -> Html Msg
+picker model =
+    let
+        f =
+            String.toLower (String.trim model.filter)
+
+        matches t =
+            f == "" || String.contains f (String.toLower t.name) || String.contains f t.slug
+
+        group variant label =
+            let
+                ts =
+                    List.filter (\t -> t.variant == variant && matches t) model.themes
+            in
+            Ui.when (not (List.isEmpty ts))
+                (div [ class "picker-group" ]
+                    (div [ class "picker-label" ] [ text label ] :: List.map (option model) ts)
+                )
+
+        auto =
+            if model.dark then
+                "Rosé Pine"
+
+            else
+                "Rosé Pine Dawn"
+    in
+    div [ class "menu picker" ]
+        [ div [ class "picker-search" ]
+            [ Ui.icon Icon.search
+            , input [ class "input-bare", placeholder ("Search " ++ String.fromInt (List.length model.themes) ++ " schemes…"), value model.filter, onInput Filter, attribute "aria-label" "search schemes", Html.Attributes.autofocus True ] []
+            ]
+        , div [ class "picker-list" ]
+            [ button [ type_ "button", class "picker-item", classList [ ( "on", model.theme == "" ) ], onClick (PickTheme "") ]
+                [ span [ class "swatches auto" ] [ Ui.icon Icon.monitor ]
+                , span [ class "picker-name" ] [ text "Automatic", span [ class "faint" ] [ text (" · " ++ auto) ] ]
+                , Ui.when (model.theme == "") (Ui.icon Icon.check)
+                ]
+            , group "light" "Light"
+            , group "dark" "Dark"
+            ]
+        ]
+
+
+option : Model -> Theme -> Html Msg
+option model t =
+    let
+        pick i =
+            List.drop i t.colors |> List.head |> Maybe.withDefault "#000"
+    in
+    button [ type_ "button", class "picker-item", classList [ ( "on", model.theme == t.slug ) ], onClick (PickTheme t.slug), title t.slug ]
+        [ span [ class "swatches", style "background" (pick 0) ]
+            (List.map (\i -> span [ class "swatch", style "background" (pick i) ] []) [ 8, 11, 13, 14 ])
+        , span [ class "picker-name" ] [ text t.name ]
+        , Ui.when (model.theme == t.slug) (Ui.icon Icon.check)
+        ]

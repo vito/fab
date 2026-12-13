@@ -24,11 +24,15 @@ Dagger the way `dagger agent` uses it.
    Every `dagger` and `fab` command below needs that environment (or run it
    under `~/src/dagger/hack/with-dev`).
 
-2. **fab**, from this branch:
+2. **fab**, from this branch. Its web UI (Elm, in `web/`) is built with
+   Dagger into `web/dist`, which fab embeds; the built assets are never
+   committed, so build them first (a fab built without them serves a page
+   saying so):
 
    ```sh
    git clone -b runner https://github.com/vito/fab ~/src/fab
    cd ~/src/fab
+   dagger call fab-dev web-assets export --path web/dist
    go build -o ~/bin/fab ./cmd/fab
    ```
 

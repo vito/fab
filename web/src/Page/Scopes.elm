@@ -1,0 +1,405 @@
+module Page.Scopes exposing (Model, Msg, follow, init, reload, update, view)
+
+{-| Scopes: the tree of paths (workstreams, notes, namespaces) with what
+waits in each subtree, and the selected scope's needs, ready work and
+brief.
+-}
+
+import Api exposing (Need, Ready, Scope)
+import Delete
+import Html exposing (Html, a, b, button, details, div, h1, pre, span, summary, text)
+import Html.Attributes exposing (attribute, class, classList, href, style, title, type_)
+import Html.Events exposing (onClick)
+import Html.Keyed as Keyed
+import Icon
+import Json.Decode as Json
+import Needs
+import Set exposing (Set)
+import Shared exposing (Shared)
+import Ui exposing (Tone(..))
+import Url.Builder as B
+
+
+type alias Model =
+    { selected : String
+    , scopes : Maybe (List Scope)
+    , needs : List Need
+    , ready : List Ready
+    , brief : String
+    , error : String
+    , collapsed : Set String
+    , cards : Needs.Model
+    , delete : Maybe Delete.Model
+    }
+
+
+type Msg
+    = GotScopes (Result Api.Error (List Scope))
+    | GotNeeds (Result Api.Error (List Need))
+    | GotReady (Result Api.Error (List Ready))
+    | GotBrief (Result Api.Error String)
+    | Select String
+    | Toggle String
+    | OpenDelete
+    | NeedsMsg Needs.Msg
+    | DeleteMsg Delete.Msg
+
+
+init : Shared -> String -> ( Model, Cmd Msg )
+init _ sel =
+    let
+        model =
+            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing }
+    in
+    ( model, reload model )
+
+
+{-| follow selects the scope the URL names: a link to another scope within
+the page (a breadcrumb, a card's scope) changes only the URL.
+-}
+follow : String -> Model -> ( Model, Cmd Msg )
+follow sel model =
+    if sel == model.selected then
+        ( model, Cmd.none )
+
+    else
+        let
+            m =
+                { model | selected = sel }
+        in
+        ( m, reload m )
+
+
+reload : Model -> Cmd Msg
+reload model =
+    Cmd.batch
+        [ Api.getScopes GotScopes
+        , Api.getNeeds model.selected GotNeeds
+        , Api.getReady model.selected GotReady
+        , Api.getBrief [ ( "scope", model.selected ) ] GotBrief
+        ]
+
+
+update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
+update shared msg model =
+    case msg of
+        GotScopes (Ok ss) ->
+            -- A scope deleted (here or elsewhere): select what is left above it.
+            if model.selected /= "" && not (List.any (\s -> s.path == model.selected) ss) then
+                let
+                    up =
+                        nearest ss model.selected
+                in
+                ( { model | scopes = Just ss, selected = up }, Cmd.batch [ Ui.replace shared.key (Api.scopeHref up), reload { model | selected = up } ] )
+
+            else
+                ( { model | scopes = Just ss, error = "" }, Cmd.none )
+
+        GotScopes (Err e) ->
+            ( { model | error = e.message }, Cmd.none )
+
+        GotNeeds (Ok ns) ->
+            ( { model | needs = ns, cards = Needs.sync ns model.cards }, Cmd.none )
+
+        GotNeeds (Err _) ->
+            ( model, Cmd.none )
+
+        GotReady (Ok r) ->
+            ( { model | ready = r }, Cmd.none )
+
+        GotReady (Err _) ->
+            ( model, Cmd.none )
+
+        GotBrief (Ok t) ->
+            ( { model | brief = t }, Cmd.none )
+
+        GotBrief (Err e) ->
+            ( { model | brief = e.message }, Cmd.none )
+
+        Select path ->
+            let
+                m =
+                    { model | selected = path }
+            in
+            ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
+
+        Toggle path ->
+            ( { model
+                | collapsed =
+                    if Set.member path model.collapsed then
+                        Set.remove path model.collapsed
+
+                    else
+                        Set.insert path model.collapsed
+              }
+            , Cmd.none
+            )
+
+        OpenDelete ->
+            let
+                ( d, cmd ) =
+                    Delete.open "scope" model.selected
+            in
+            ( { model | delete = Just d }, Cmd.map DeleteMsg cmd )
+
+        NeedsMsg m ->
+            let
+                ( cards, cmd, outs ) =
+                    Needs.update m model.cards
+            in
+            List.foldl
+                (\out ( mm, c ) ->
+                    case out of
+                        Needs.Reload ->
+                            ( mm, Cmd.batch [ c, reload mm ] )
+
+                        Needs.ShowAgent ws h ->
+                            ( mm, Cmd.batch [ c, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ h) ] )
+
+                        Needs.Delete kind root ->
+                            let
+                                ( d, dc ) =
+                                    Delete.open kind root
+                            in
+                            ( { mm | delete = Just d }, Cmd.batch [ c, Cmd.map DeleteMsg dc ] )
+                )
+                ( { model | cards = cards }, Cmd.map NeedsMsg cmd )
+                outs
+
+        DeleteMsg m ->
+            case model.delete of
+                Just d ->
+                    let
+                        ( d2, cmd, out ) =
+                            Delete.update m d
+                    in
+                    case out of
+                        Just _ ->
+                            ( { model | delete = Nothing }, reload model )
+
+                        Nothing ->
+                            ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+
+nearest : List Scope -> String -> String
+nearest ss path =
+    if path == "" || List.any (\s -> s.path == path) ss then
+        path
+
+    else
+        nearest ss (String.split "/" path |> List.reverse |> List.drop 1 |> List.reverse |> String.join "/")
+
+
+
+-- VIEW
+
+
+view : Shared -> Model -> { title : String, body : List (Html Msg) }
+view shared model =
+    { title = "Scopes · fab"
+    , body =
+        [ div [ class "layout layout-wide-rail" ]
+            [ div [ class "main" ]
+                [ div [ class "page-head" ] [ h1 [ class "page-title" ] [ text "Scopes" ] ]
+                , Ui.when (model.error /= "") (Ui.errorBanner model.error)
+                , case model.scopes of
+                    Nothing ->
+                        Ui.loading
+
+                    Just ss ->
+                        tree model ss
+                ]
+            , Html.aside [ class "rail" ] (rail shared model)
+            ]
+        , case model.delete of
+            Just d ->
+                Html.map DeleteMsg (Delete.view d)
+
+            Nothing ->
+                Ui.none
+        ]
+    }
+
+
+hasChildren : List Scope -> String -> Bool
+hasChildren ss path =
+    List.any (\s -> String.startsWith (path ++ "/") s.path) ss
+
+
+hidden : Set String -> String -> Bool
+hidden collapsed path =
+    Set.toList collapsed |> List.any (\c -> String.startsWith (c ++ "/") path)
+
+
+tree : Model -> List Scope -> Html Msg
+tree model ss =
+    Keyed.node "div"
+        [ class "tree card" ]
+        (( "", rootRow model )
+            :: (if List.isEmpty ss then
+                    [ ( "empty", Ui.empty Icon.folderTree "No notes or workstreams yet." ) ]
+
+                else
+                    List.filter (\s -> not (hidden model.collapsed s.path)) ss
+                        |> List.map (\s -> ( s.path, node model ss s ))
+               )
+        )
+
+
+rootRow : Model -> Html Msg
+rootRow model =
+    a [ class "node", classList [ ( "selected", model.selected == "" ) ], href "/scopes", Html.Events.preventDefaultOn "click" (Json.succeed ( Select "", True )) ]
+        [ span [ class "node-name" ] [ span [ class "node-icon tone-muted" ] [ Ui.icon Icon.layers ], b [] [ text "Everything" ] ] ]
+
+
+node : Model -> List Scope -> Scope -> Html Msg
+node model ss s =
+    let
+        seg =
+            String.split "/" s.path |> List.reverse |> List.head |> Maybe.withDefault s.path
+
+        kids =
+            hasChildren ss s.path
+
+        isCollapsed =
+            Set.member s.path model.collapsed
+
+        ( i, tone ) =
+            if s.phase /= "" then
+                ( Ui.phaseIcon s.phase, "tone-blue" )
+
+            else
+                case s.kind of
+                    "TASK" ->
+                        if s.status == "DONE" then
+                            ( Icon.circleCheck, "tone-green" )
+
+                        else
+                            ( Icon.listTodo, "tone-blue" )
+
+                    "QUESTION" ->
+                        ( Icon.circleQuestionMark, if s.status == "OPEN" then "tone-orange" else "tone-muted" )
+
+                    "DECISION" ->
+                        ( Icon.lightbulb, "tone-purple" )
+
+                    _ ->
+                        ( if isCollapsed then Icon.folder else Icon.folderOpen, "tone-muted" )
+    in
+    div [ class "node-wrap", style "padding-left" (String.fromInt (s.depth * 18) ++ "px") ]
+        [ if kids then
+            button [ type_ "button", class "node-toggle", onClick (Toggle s.path), Html.Attributes.attribute "aria-label" "toggle" ]
+                [ Ui.icon (if isCollapsed then Icon.chevronRight else Icon.chevronDown) ]
+
+          else
+            span [ class "node-toggle" ] []
+        , a
+            [ class "node"
+            , classList [ ( "selected", s.path == model.selected ), ( "namespace", s.kind == "" && s.phase == "" ) ]
+            , href (Api.scopeHref s.path)
+            , attribute "data-scope" s.path
+            , Html.Events.preventDefaultOn "click" (Json.succeed ( Select s.path, True ))
+            ]
+            [ span [ class "node-name" ]
+                [ span [ class "node-icon", class tone ] [ Ui.icon i ]
+                , span [ class "node-seg" ] [ text seg ]
+                , Ui.when (s.title /= "") (span [ class "node-title" ] [ text s.title ])
+                ]
+            , span [ class "node-badges" ]
+                (List.filter ((/=) Ui.none)
+                    [ if s.phase /= "" then Ui.phasePill s.phase else Ui.none
+                    , if s.ready then Ui.pill Green [ title "ready to start" ] [ Ui.icon Icon.rocket, text "ready" ] else Ui.none
+                    , if s.blocked then Ui.pill Red [] [ Ui.icon Icon.ban, text "blocked" ] else Ui.none
+                    , if s.questions > 0 then
+                        Ui.pill Orange [ title (Ui.plural s.questions "open question" ++ (if s.blocking > 0 then ", " ++ String.fromInt s.blocking ++ " blocking" else "")) ] [ Ui.icon Icon.messageCircle, text (String.fromInt s.questions) ]
+
+                      else
+                        Ui.none
+                    , if s.tasks > 0 then
+                        span [ class "node-count", title (Ui.plural s.tasks "open task" ++ (if s.blockedTasks > 0 then ", " ++ String.fromInt s.blockedTasks ++ " blocked" else "")) ] [ Ui.icon Icon.listTodo, text (String.fromInt s.tasks) ]
+
+                      else
+                        Ui.none
+                    ]
+                )
+            ]
+        ]
+
+
+rail : Shared -> Model -> List (Html Msg)
+rail shared model =
+    let
+        s =
+            model.scopes |> Maybe.andThen (List.filter (\x -> x.path == model.selected) >> List.head)
+    in
+    [ div [ class "scope-head card" ]
+        [ div [ class "scope-path" ]
+            [ if model.selected == "" then text "Everything" else Ui.crumbs model.selected ]
+        , case s of
+            Just x ->
+                Ui.when (x.title /= "") (div [ class "scope-title" ] [ text x.title ])
+
+            Nothing ->
+                Ui.none
+        , div [ class "scope-actions" ]
+            (if model.selected == "" then
+                [ a [ class "btn btn-ghost btn-sm", href (Api.memoryHref []) ] [ Ui.icon Icon.brain, text "All notes" ] ]
+
+             else
+                [ case s of
+                    Just x ->
+                        Ui.when (x.phase /= "") (a [ class "btn btn-sm", href (Api.wsHref model.selected) ] [ Ui.icon Icon.arrowRight, text "Workstream" ])
+
+                    Nothing ->
+                        Ui.none
+                , a [ class "btn btn-ghost btn-sm", href (Api.memoryHref [ ( "scope", model.selected ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
+                , span [ class "grow" ] []
+                , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick OpenDelete, title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]
+                ]
+            )
+        ]
+    , Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
+        [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+    , Ui.when (not (List.isEmpty model.ready))
+        (Ui.section { icon = Icon.rocket, title = "Ready", count = Just (List.length model.ready), aside = [] }
+            [ div [ class "list" ]
+                (List.map
+                    (\r ->
+                        div [ class "list-item ready-line", attribute "data-ready" r.id ]
+                            [ span [ class "note-line-text" ]
+                                [ span [ class "ellipsis" ] [ text r.title ]
+                                , span [ class "mono faint" ] [ text r.id ]
+                                ]
+                            , a [ class "btn btn-sm", href (startHref r), attribute "data-start" r.id, title "open Home's composer, prefilled" ] [ Ui.icon Icon.play, text "Start…" ]
+                            ]
+                    )
+                    model.ready
+                )
+            ]
+        )
+    , details [ class "section more" ]
+        [ summary [ class "section-head" ]
+            [ span [ class "section-title" ] [ Ui.icon Icon.scrollText, text "Brief" ]
+            , span [ class "section-aside" ] [ text ("~" ++ String.fromInt (String.length model.brief // 4) ++ " tokens") ]
+            ]
+        , div [ class "hint" ] [ text "What an agent here gets from brief()." ]
+        , pre [ class "code brief" ] [ text model.brief ]
+        ]
+    ]
+
+
+{-| startHref is Home with the composer prefilled for a ready TASK.
+-}
+startHref : Ready -> String
+startHref r =
+    "/"
+        ++ B.toQuery
+            [ B.string "start" r.id
+            , B.string "title" r.title
+            , B.string "brief" r.brief
+            , B.string "repos" (String.join "," r.repos)
+            , B.string "base" "main"
+            ]
