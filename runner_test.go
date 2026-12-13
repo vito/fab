@@ -624,6 +624,18 @@ func TestQuietTicksLeaveNoFeed(t *testing.T) {
 		r.Store.db.QueryRow(`SELECT count(*) FROM steps WHERE ws = ?`, w.ID).Scan(&n)
 		return n
 	}
+	// The gate tick changed state and must still be discoverable by kind,
+	// even though ticks don't have a separate event entry.
+	ticks, err := r.Store.workstreamFeed(ctx, w.ID, 0, "tick", 50)
+	if err != nil || len(ticks) == 0 {
+		t.Fatalf("missing gate tick: %v", err)
+	}
+	for _, tick := range ticks {
+		var step struct{ Kind string }
+		if tick.Type != "step" || json.Unmarshal(tick.Data, &step) != nil || step.Kind != "tick" {
+			t.Fatalf("unexpected tick entry: %+v", tick)
+		}
+	}
 	before, stepsBefore := feedLen(), steps()
 	got, _, _ := r.Store.Workstream(ctx, w.ID)
 	for i := 0; i < 5; i++ {

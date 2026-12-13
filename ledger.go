@@ -1201,10 +1201,11 @@ func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]
 
 // workstreamFeed is a page of one workstream's history, not a live
 // subscription: no global deletion notices. Filter before the page cut.
+// Ticks alone have no event row; match their visible steps instead.
 func (s *Store) workstreamFeed(ctx context.Context, ws string, after int64, kind string, limit int) ([]FeedEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
 		WHERE ws = ?1 AND seq > ?2 AND (?3 = '' OR type = ?3 OR
-			(type = 'event' AND json_extract(data, '$.kind') = ?3))
+			((type = 'event' OR (type = 'step' AND ?3 = 'tick')) AND json_extract(data, '$.kind') = ?3))
 		ORDER BY seq LIMIT ?4`, ws, after, kind, limit)
 	if err != nil {
 		return nil, err
