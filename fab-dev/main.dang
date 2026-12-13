@@ -137,9 +137,9 @@ type FabDev {
   }
 
   """
-  The pull requests' footer: Dagger Cloud trace links, every gate round's
-  findings with how each was addressed, "Built by fab"; never the brief,
-  never a link to fab.
+  Every draft gets all Cloud traces and its own layer's findings and
+  answers. Unattributed findings go on top. A single PR gets everything;
+  neither the brief nor a private link goes into the footer.
   """
   factoryFooter(source: Workspace!): Void @check {
     print(checkFactoryFooter(factory(ws: source)))

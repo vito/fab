@@ -149,20 +149,28 @@ owner.
 
 - The builder decides the PR shape and writes each title and body, handed to
   fab with `planPullRequests(branches bottom-first, titles, bodies)`. fab reads
-  the tool calls back from the agent's messages, never its prose. With no
-  plan, fab falls back to one PR with the builder's report.
+  the tool calls back from the agent's messages, never its prose. An idle
+  builder blocked on an owner answer stays in build. Otherwise, with no plan,
+  fab asks once per build round. Still no plan: fab notes the fallback to one
+  PR with the workstream title and the builder's report.
 - **Stack:** `fab/<ws>/N-<slug>`, each layer based on the one below. fab opens
   the PRs bottom-up and runs `gh stack link`; exit 9 means stacks are off, and
   fab adds "Depends on #N" instead. Done when every layer is merged.
-- **Footer:** Cloud trace links, then each gate round's findings folded, each
-  with how it was handled (`answerFinding`: fixed in commit X, declined,
-  deferred), then "Built by fab".
+- **Footer:** every PR gets all builder and gate-round Cloud trace links.
+  A single PR lists all findings. A stack is gated once over base..top; each
+  PR lists only its layer's findings across rounds, with `answerFinding`
+  outcomes (fixed in commit X, declined, deferred). A `[layer N]` claim refers
+  to that round's branch order. Unattributed findings, including those with
+  no reliable branch mapping, have their own heading on the top PR.
+  Each footer ends with "Built by fab".
 - **Images:** a Markdown image whose path is in the builder's workspace is
   uploaded to fab through the plan tool (images only, ≤5 MiB) and attached
   with `gh … --attach`.
 - **Later rounds** rewrite open PRs (passing `--base` only when it changes),
-  close PRs whose branch the plan dropped, and open a new PR for commits
-  after a merge.
+  refresh a reopened PR, close PRs whose branch the plan dropped, and open
+  a new PR for commits after a merge. A merged PR's footer is frozen: later
+  findings and answers for that layer stay in the workstream's gate history
+  and traces, not on another layer's PR.
 
 ## 6. Prompts
 

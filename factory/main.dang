@@ -186,7 +186,9 @@ type Factory {
   - agent-settled (the builder, in build): reads its reply, its plan and
     answers (from its tool calls) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
-    own, or an unusable plan -> failed. No plan: ask the builder once per
+    own, or an unusable plan -> failed. An idle builder with a blocked TASK
+    stays in build without an agent wait until an answer steers it.
+    No plan: ask the builder once per
     build round and keep waiting. Still none: note the fallback to one pull
     request on the work branch, titled after the workstream, its body the
     builder's report.
