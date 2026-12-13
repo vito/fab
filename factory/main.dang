@@ -173,7 +173,9 @@ type Factory {
   Behaviour:
   - created (intake): spawns a builder agent in a copy of the repository at
     base, with editor, committer and read-only GitHub tools, and fab's
-    Delivery tools. It works on fab/<ws>/1-<slug>, or on a stack of
+    Delivery tools; its task carries what is decided in the workstream's
+    scope and above it (fab's decisions fold, when fab is tunneled in).
+    It works on fab/<ws>/1-<slug>, or on a stack of
     branches fab/<ws>/<n>-<slug> when the brief asks for one, pushes them,
     and hands fab its plan (planPullRequests: branches bottom-up, a title
     and body each); -> build, waits on it.
@@ -529,11 +531,32 @@ type Factory {
     # fab's delivery tools, from their own module (see delivery/): the
     # builder's calls to them are on its record for fab to read back.
     base = delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
+    let decided = scopeDecisions(s)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance)).ref
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided)).ref
     handle
+  }
+
+  # What is decided in the workstream's scope and above it: fab's fold of
+  # the scope's DECISIONs and its ancestors' constraints (GET
+  # /v1/brief?fold=decisions), for the builder's opening task, so a builder
+  # started at a path that already holds notes works from them without
+  # having to think of brief(). "" without fab, when nothing is decided, or
+  # when fab can't be reached: the builder still has brief().
+  let scopeDecisions(s: State!): String! {
+    let f = fabSvc
+    if (f == null) {
+      return ""
+    }
+    let c = container
+      .from("alpine:3.22")
+      .withExec(["apk", "add", "--no-cache", "curl"])
+      .withServiceBinding("fab", f)
+      .withEnvVariable("URL", `http://fab:${fabPort(f)}/v1/brief?fold=decisions&scope=${s.workstream.wsid}`)
+      .withEnvVariable("FAB_NONCE", Random.string)
+    scriptOutput(c, decisionsScript).trimSpace rescue { err: Error => "" }
   }
 
   # Send, then resume (a paused or failed agent picks the message up first).
@@ -990,6 +1013,12 @@ let fabPort(fab: Service!): String! {
   let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
   endpoint.split(":").takeLast[0] ?? "7070"
 }
+
+# The Host is localhost: fab answers only to its own names (its
+# DNS-rebinding guard), and the tunnel lands on the host's localhost.
+let decisionsScript: String! = """
+  curl -sS --fail-with-body --max-time 20 -H 'Host: localhost' "$URL"
+"""
 
 # Run a shell script (sh -e) in c: its stdout; or, if it fails, an error
 # with the end of its stderr, which an exec's own error leaves out (it says
