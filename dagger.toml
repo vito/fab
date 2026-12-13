@@ -19,6 +19,6 @@ source = "fabapi"
 
 [env.chief.modules.fab.settings]
 fab = "tcp://localhost:7070"
-# Use the owner's gh login. Missing gh or a logged-out host should only
-# disable GitHub inspection, not prevent the chief from starting.
-githubToken = "cmd://gh auth token 2>/dev/null || true"
+# Contributor reads github.com even if GH_HOST points to Enterprise.
+# A missing login disables only GitHub inspection.
+githubToken = "cmd://gh auth token --hostname github.com 2>/dev/null || true"

@@ -297,14 +297,15 @@ vito/fab:
 dagger --env chief agent
 ```
 
-**GitHub reads.** If `gh` is already authenticated on the machine running
+**GitHub reads.** If `gh` is signed in to github.com on the machine running
 Dagger, there's nothing to configure. The `chief` environment uses
-`gh auth token` as a Dagger secret, just like the factory setup above.
-Contributor's `readonly` role restricts the tools, not the permissions of
-your GitHub account. If `gh` is missing or logged out, the chief starts
-without GitHub tools; the other tools still work. To enable GitHub reads,
-install `gh` if needed, run `gh auth login` and restart the chief. Never
-paste a token into chat or commit one to `dagger.toml`.
+`gh auth token --hostname github.com` as a Dagger secret, even when
+`GH_HOST` points to a GitHub Enterprise instance. Contributor's `readonly`
+role restricts the tools, not the permissions of your GitHub account.
+If `gh` or the github.com login is missing, the chief starts without GitHub
+tools; the other tools still work. To enable GitHub reads, install `gh` if
+needed, run `gh auth login --hostname github.com` and restart the chief.
+Never paste a token into chat or commit one to `dagger.toml`.
 
 Ask for `gh pr view 17 --repo vito/fab --json baseRefName,headRefName,headRefOid,reviewDecision`,
 `gh pr checks 17 --repo vito/fab`, `gh pr view 17 --comments --repo vito/fab`,

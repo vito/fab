@@ -67,7 +67,7 @@ type Fab {
     # A configured secret command may return empty on a logged-out host.
     # Test only for presence, never read the value into Dang or its trace.
     if (configured == null or !hasToken(configured!)) {
-      return chief.withSystemPrompt("GitHub inspection is off. If needed, suggest the owner sign in with gh auth login on the Dagger CLI host and restart the chief. Never ask for a token in chat.")
+      return chief.withSystemPrompt("GitHub inspection is off. If needed, suggest the owner sign in with gh auth login --hostname github.com on the Dagger CLI host and restart the chief. Never ask for a token in chat.")
     }
     contributor(githubToken: configured).readonly(base: chief)
   }

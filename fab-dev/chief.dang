@@ -24,10 +24,14 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   let cmd = ["sh", "-c", auth.trimPrefix("cmd://")]
   let host = container.from("alpine:3.22")
   assert { host.withExec(cmd).stdout == "" }
-  let gh = host.withNewFile("/bin/gh", """
+  # An Enterprise login is the default, even without a github.com login.
+  let gh = host.withEnvVariable("GH_HOST", "ghe.example.com").withNewFile("/bin/gh", """
     #!/bin/sh
-    [ "$*" = 'auth token' ] && [ -n "$LOGIN" ] || exit 1
-    echo not-a-token
+    case "$*" in
+      'auth token') echo "login-for-$GH_HOST" ;;
+      'auth token --hostname github.com') [ -n "$LOGIN" ] || exit 1; echo not-a-token ;;
+      *) exit 1 ;;
+    esac
   """, permissions: 493)
   let loggedOut = gh.withExec(cmd).stdout
   assert { loggedOut == "" }
