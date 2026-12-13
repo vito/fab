@@ -304,7 +304,7 @@ secret manager supply `CHIEF_GITHUB_READ_TOKEN` in the CLI environment.
 Set only the reference, not the token, in the chief env:
 
 ```sh
-dagger settings --env chief fab readOnlyGithubToken 'cmd://printenv CHIEF_GITHUB_READ_TOKEN || true'
+dagger settings --global --env chief fab readOnlyGithubToken 'cmd://printenv CHIEF_GITHUB_READ_TOKEN || true'
 ```
 
 Keep this setting local. Omit it to run without GitHub tools. The command
@@ -328,8 +328,13 @@ finds paths. All three default to the workspace. Pass `ref:` like
 branch or tag to inspect another snapshot without switching checkouts or
 adopting its agents. Git access uses the engine's normal git authentication.
 With staff also installed, tool names can be qualified, e.g. `fab_read`.
-These additions leave staff, committer (including its existing push tool)
-and native engine tools in place; they don't sandbox the whole session.
+
+**Scope of read-only access:** enabling GitHub reads also exposes Contributor's
+`mount`, `unmount` and `checkout`. The chief is instructed not to use
+`checkout`, but that is guidance, not a tool restriction. Switching the
+workspace changes which repository the existing committer tools (including
+`push`) target. Prefer `ref:` for inspection. Staff, committer and native
+engine tools remain available; the session as a whole isn't read-only.
 
 Rebuild and restart `fab serve` from this checkout before revising open
 questions: older servers ignore `keepAgent` and can lose the agent waiting
