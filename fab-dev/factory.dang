@@ -203,6 +203,16 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let r1b = parsed(o1b)
   assert { r1b.transitions.isEmpty and r1b.waits.map { w => w.agent } == [builderH] }
 
+  # A note isn't a factory wait. The same blocking reply without a push
+  # fails; an answer steer clears that choice. Existing work can go to gate.
+  let blockedReply = "Blocked on the owner's answer to typo/format."
+  let blocked = stepOf(f, nextState(o1), settledEv(builderH), idle(blockedReply, ""))
+  assert { phaseOf(nextState(blocked)) == "failed" and parsed(blocked).questions[0]!.options == ["Retry", "Abandon"] }
+  let resumed = parsed(stepOf(f, nextState(blocked), steerEv("The owner answered note typo/format: CSV"), none))
+  assert { resumed.state.workstream.phase == "build" and resumed.state.questions.isEmpty and resumed.sends[0]!.agent == builderH }
+  let pushed = parsed(stepOf(f, nextState(o1), settledEv(builderH), idle(blockedReply, "h1")))
+  assert { pushed.state.workstream.phase == "gate" and pushed.again }
+
   # It settles without a plan: one pull request on the work branch. No
   # per-stage reports.
   let o2 = stepOf(f, nextState(o1), settledEv(builderH), idle("Fixed both typos in README.md; pushed h1.", "h1"))

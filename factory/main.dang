@@ -539,7 +539,7 @@ type Factory {
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided)).ref
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided, f != null)).ref
     handle
   }
 

@@ -25,7 +25,7 @@ view =
                 , step "Resolve the question"
                     [ text "Ask the chief to file “Which format?” as a blocking QUESTION at ", Ui.mono "atlas/export/format", text ". In ", link "/" "Home", text " → Needs you, answer “CSV”. That same note becomes a DECISION. Find both revisions in ", link "/memory" "Memory", text "." ]
                 , step "Start when ready"
-                    [ text "With nothing else in the way, Export orders appears in Ready to start. Click Start… to fill the form. Check the repo, base and brief. Press Start to adopt the TASK at ", Ui.mono "atlas/export", text ". Nothing starts just because you answered." ]
+                    [ text "With nothing else in the way, Export orders appears in Ready to start. Click Start… to fill the form. Check the repo, base and brief. Press Start to adopt the TASK at ", Ui.mono "atlas/export", text ". Answering never creates a workstream, but it can restart an existing one." ]
                 ]
             , h2 [] [ text "Follow the workstream" ]
             , div [ class "guide-track" ] (List.map phase Ui.mainPhases)
@@ -37,12 +37,12 @@ view =
             , div [ class "guide-answers card" ]
                 [ topic "Where do notes live? Which decisions apply?"
                     [ rule "Scopes" "A path groups everything below it. Its segments use lowercase letters and numbers joined by dots, dashes or underscores. A path without a note is just a folder. A note lives in its parent scope. Builders use relative IDs inside their workstream, or a leading / for absolute paths."
-                    , rule "Briefs" "Select a path in Scopes and expand Brief. This short view draws from the subtree, decisions in parent scopes and relevant dependencies elsewhere. For example, a decision at atlas/locale applies to atlas/export; one inside atlas/import doesn’t automatically apply. Builders start with a decisions summary when available."
+                    , rule "Briefs" "Select a path in Scopes and expand Brief. This short view draws from the subtree, decisions in parent scopes and relevant dependencies elsewhere. For example, a decision at atlas/locale applies to atlas/export; one inside atlas/import doesn’t automatically apply. Builders start with a decisions summary when available. Briefs may omit evidence to fit more notes; see Memory for the full record."
                     , rule "Revisions" "Agents write notes. To request a new note or revision yourself, use the chief of staff (dagger agent --env chief). Reusing an ID adds history. Select the note in Memory for earlier text, labels and evidence. A branch label replaces the previous branch; other labels accumulate."
                     ]
                 , topic "What do OPEN, DONE and DROPPED mean?"
                     [ rule "TASK" "Intended work. For a plain task, record completion as DONE with evidence such as a commit, PR, check or trace span. Fab keeps a workstream’s TASK OPEN while work runs and marks it DONE on completion. DROPPED retires a note without claiming completion; use Memory’s status filter to find it."
-                    , rule "QUESTION" "Uncertainty about a TASK. Record the task first, then ask under its path with options and a recommendation. An OPEN question asks you for an answer, even if marked engineering rather than design. Answer it rather than marking it done."
+                    , rule "QUESTION" "Uncertainty about a TASK. Record the task first, then ask under its path with options and a recommendation. An OPEN question asks you for an answer, even if marked engineering rather than design. Answer it rather than marking it done. Older tools can leave a closed question with evidence instead of an answer. That clears its block but records no decision and sends no steer."
                     , rule "DECISION" "Knowledge, not a promise of work. It can stand alone. Your answer is recorded as USER; an agent’s reading is marked AGENT. Evidence can support either. Stored OPEN and older DONE decisions both count until revised or dropped. If work follows, update or add a TASK."
                     ]
                 , topic "Why isn’t a task Ready?"
@@ -52,9 +52,13 @@ view =
                     ]
                 , topic "Needs you: note, factory question or prompt?"
                     [ rule "Order" "Home ranks by leverage: how much waits on an answer, including indirect dependencies. Idle workstreams can weigh more. Older requests break ties."
-                    , rule "Note" "Answering clears that blocker, not others. The answer goes as a steer to the enclosing workstream (even for nonblocking questions) and those whose tasks it directly blocked. With no such destination it can go to a named agent. A BLOCKED badge is derived from notes, not a command to pause a running builder."
+                    , rule "Note" "Answering clears that blocker, not others. The answer steers the nearest enclosing workstream (even for nonblocking questions) and any runs whose tasks it directly blocked. For example, your answer can make atlas/export Ready and send a completed atlas run back to Build. Without a workstream target it can go to a named agent."
                     , rule "Factory question" "A choice about execution, such as Retry. Pick an offered action. This directs the run; it doesn’t create a DECISION. Tick in the workstream menu asks the factory to step now; it won’t advance past an open factory question."
                     , rule "Prompt" "An engine request for input or permission, such as approval to push. Rules or remembered grants can answer approvals. Respond to pending cards to release the waiting caller. See Sessions for queues and grants."
+                    ]
+                , topic "The builder is blocked. Should I answer or retry?"
+                    [ rule "Answer the note first" "BLOCKED is a badge, not a pause. If the builder stops to ask you without pushing, the run can fail and ask Retry or Abandon too. Answering the note steers the builder and can clear that choice by returning to Build. Check the workstream before retrying."
+                    , rule "Already pushed?" "An existing branch with changes can still go to Gate and delivery despite the question. Check what’s under review before merging."
                     ]
                 , topic "What if the gate blocks or a PR closes?"
                     [ rule "BLOCK" "A kick-back sends findings to Build for fixes and another review. After two automatic kick-backs, another block asks you: kick back again (optionally with guidance), deliver a draft anyway, or Stop. Stop leaves the run failed and the task DROPPED."
@@ -63,7 +67,7 @@ view =
                     ]
                 , topic "Failed: retry, abandon or delete?"
                     [ phase "failed"
-                    , rule "Retry" "Try the failed step again. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
+                    , rule "Retry" "Return to the failed phase, not necessarily the same operation. If Reopen failed, Retry attempts to open a new PR instead. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
                     , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays. Delete is different: for mistakes, preview what will be erased before confirming."
                     ]
                 , topic "How do I redirect work or interpret agent status?"
