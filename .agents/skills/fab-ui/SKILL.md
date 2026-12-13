@@ -50,6 +50,16 @@ Plain HTML, CSS and JS in `web/`, served by `server.go`. There's no build step.
 - **Report** (`/r/<path>/report.html`): the reporter's HTML, served with a
   policy that blocks scripts.
 
+**Delete** (`deleteDialog`/`deleteLink` in `app.js`): on the workstream
+page, the selected scope on Scopes, note cards (Needs-you, Memory) and a
+note's history on Memory (a workstream's TASK note offers to delete the
+workstream). The dialog shows `DELETE …?preview=1`, sends its token back,
+and shows the new preview if the set changed. A workstream or scope is
+confirmed by typing its path; GitHub is touched only if ticked. Pages
+reload on the `deleted` feed entry (sent to every stream, `?ws=` too); a
+deleted workstream's page says so, and Scopes and Memory drop a selection
+that is gone.
+
 In `/v1` calls a workstream or note id is one segment, slashes escaped
 (`encodeURIComponent(id)`); pages take the real path.
 
@@ -84,6 +94,8 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   redirect: the steer's send resumes the builder. Stop asks first; a
   builder fab waits on then settles STOPPED, and the factory fails the
   workstream with Retry (a new builder) / Abandon.
+- **Delete…:** for a workstream that should never have existed (see
+  above); Abandon is the way to retire real work.
 
 ## Checking a UI change
 
@@ -103,5 +115,6 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   Restore `dagger.toml` before committing, so the install isn't committed.
 - `fab-dev/prompts-api` checks the prompt endpoints over the demo,
   `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,
-  `fab-dev/ready-api` the Ready list and starting at a ready TASK, and
+  `fab-dev/ready-api` the Ready list and starting at a ready TASK,
+  `fab-dev/delete-api` deletion, and
   `web_test.go` the pages' server side.
