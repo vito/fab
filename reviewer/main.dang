@@ -1270,8 +1270,8 @@ let triageYes: Int! = 70
 #   one-way door, which is worth raising before it is walked through.
 # - the rest merge where Jev calls a pair the same problem, transitively;
 #   the lead is the first reproduced member, else the most severe, else
-#   the first. Severity and causedByChange are left to applyEdit (the
-#   highest of the members'), as an editor leaving them empty would.
+#   the first. In a mixed group only defects supply the lead, severity
+#   and origin. Jev cannot reclassify a defect as a decision.
 let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): Triage! {
   # Every answer, read at once: a response that is not the answers raises
   # here, not as a "no" per question; a question left unanswered is a no.
@@ -1335,15 +1335,16 @@ let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): T
   Triage(rulings: problems + dropped)
 }
 
-# `rep` with the other members' locations and finders, anchored at the
-# first location of any member inside a hunk (the lead's own when it is),
-# else at the lead's; the editor's severity (else the highest of the
-# members'), its say on whether the change caused it (else whether any
-# member says so), and its decision to record, if any. The fix and
-# reproduction are the lead's, else the first member's that has one: a
-# merge never loses either.
+# A mixed group is a defect unless the editor explicitly records a decision.
+# Retain attribution to every submission, but take the defect's evidence,
+# severity, origin (including hunk placement) and lineage from defects only.
+# Otherwise advice could supply the missing half of a blocker.
 let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String!, caused: Boolean, decision: String!): Finding! {
-  let all = [rep] + others
+  let members = [rep] + others
+  let record = squash(decision)
+  let defects = members.reject { f => f.fixKind == "decision" }
+  let all = if (record == "" and !defects.isEmpty) { defects } else { members }
+  let lead = all[0] ?? rep
   let cites: [Citation!]! = []
   all.each { f =>
     ([Citation(path: f.path, line: f.line, evidence: f.evidence)] + f.also).each { c =>
@@ -1353,7 +1354,7 @@ let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String
     }
   }
   let inside = cites.filter { c => inHunks(hunks, c.path, c.line) }
-  let primary = inside[0] ?? Citation(path: rep.path, line: rep.line, evidence: rep.evidence)
+  let primary = inside[0] ?? Citation(path: lead.path, line: lead.line, evidence: lead.evidence)
   let said = severity.trimSpace.toUpper
   let tier = if (said == "IMPORTANT" or said == "CONCERN" or said == "NIT") {
     said
@@ -1364,22 +1365,15 @@ let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String
   } else {
     "NIT"
   }
-  let withFix = all.filter { f => f.fixKind != "" }
-  # Only an explicit decision ruling may turn a defect into advice.
-  let fixFrom = withFix.find { f => f.fixKind != "decision" } ?? withFix[0] ?? rep
-  let record = squash(decision)
+  let fixFrom = all.find { f => f.fixKind != "" } ?? lead
   let repro = all.filter { f => f.reproduction != "" }.map { f => f.reproduction }
-  let finders: [String!]! = []
-  all.each { f =>
-    finders += f.finders.filter { n => !finders.contains(n) }
-  }
   Finding(
     path: primary.path,
     line: primary.line,
-    claim: rep.claim,
+    claim: lead.claim,
     evidence: primary.evidence,
     severity: tier,
-    worth: rep.worth,
+    worth: lead.worth,
     fix: if (record != "") { record } else { fixFrom.fix },
     fixKind: if (record != "") { "decision" } else { fixFrom.fixKind },
     reproduction: repro[0] ?? "",
@@ -1387,8 +1381,8 @@ let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String
     anchored: inHunks(hunks, primary.path, primary.line),
     also: cites.filter { c => !(c.path == primary.path and c.line == primary.line) }.takeFirst(maxCitations),
     unverified: all.flatMap { f => f.unverified }.uniq,
-    finders: finders,
-    sources: all.flatMap { f => f.sources },
+    finders: members.flatMap { f => f.finders }.uniq,
+    sources: members.flatMap { f => f.sources },
     restates: all.flatMap { f => f.restates }.uniq,
     regressions: all.flatMap { f => f.regressions }.uniq,
     previous: (all.filter { f => f.previous > 0 }.map { f => f.previous })[0] ?? 0,
@@ -1988,9 +1982,11 @@ let editorPrompt: String! = """
   choice rather than a defect, and nothing records it yet, keep it as a
   decision: in "decision", say what to record and a suggested place (a
   docs page, AGENTS.md or CLAUDE.md, REVIEW.md), so future reviews stop
-  raising it. When the finder already filed it so (its fix says "a
-  defensible choice to record"), leave "decision" empty to keep the
-  finder's wording.
+  raising it. If EVERY member is already a decision, leave "decision"
+  empty to keep the lead's wording. In a MIXED group of decisions and
+  defects, you MUST give explicit "decision" text (copy the lead's wording
+  if appropriate) to record a decision. Otherwise choose a defect as lead:
+  empty "decision" keeps the defect, even if the lead was a decision.
 
   SAME PROBLEM: the same root cause with the same consequence, however it
   is worded and whichever lines it quotes: one finder may quote the cause,

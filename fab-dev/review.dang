@@ -54,15 +54,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let triage: {{complete: Boolean!, findings: [{{sources: [Int!]!}}!]!, body: String!}}! = JSON.decode(jevResult)
   assert(message: jevResult) { triage.complete and triage.findings.length == 1 and triage.findings[0]!.sources == [1, 5] and triage.body.contains("70%") }
   let state = inGate(f)
-  let decision = {{actor: "one", kind: "finding", finding: {{claim: "choice", worth: "impact", severity: "CONCERN", fix: "record", fixKind: "decision", causedByChange: true, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}}
-  let defect = {{actor: "two", kind: "finding", finding: {{claim: "bug", worth: "impact", severity: "IMPORTANT", fix: "fix", fixKind: "change", causedByChange: true, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}}
-  [[decision, defect], [defect, decision]].each { pair =>
-    let mixed = JSON.encode({{run: "mixed", sealed: true, head: source.git.head.commitSHA, base: source.git.head.commitSHA, round: 1, labels: ["one", "two"], entries: pair}}).trimSuffix("]}") + ", {\"actor\":\"one\",\"kind\":\"complete\"},{\"actor\":\"two\",\"kind\":\"complete\"}]}"
-    let grouped = reviewer.tally(source: source, base: source.git.head, journal: mixed, triageResponse: """
-      {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},"reproduced_0":{"type":"noul","noul":1},"reproduced_1":{"type":"noul","noul":1}}}
-    """)
-    assert(message: grouped) { grouped.contains("\"finders\":[\"two\",\"one\"]") and grouped.contains("1 important") }
-  }
+  checkMixedTriage(source, f)
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
   assert(message: blocked) { phaseOf(blocked) == "build" }
   let partial = reviewer.tally(source: source, base: source.git.head, journal: frozen)
@@ -128,6 +120,50 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
 let probeTip(source: Workspace!): GitRef! {
   let delta = directory.withNewFile("new-file.txt", "probe").changes(directory)
   source.git.head.withCommit(changes: delta, message: "probe", date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "probe@example.com")
+}
+
+# The decision is anchored in the new file. It cannot supply severity or
+# causation to a defect outside the diff, even when Jev groups the pair.
+let checkMixedTriage(source: Workspace!, f: Dagger.Factory!): Void {
+  let base = source.git.head
+  let tip = probeTip(source)
+  let state = inGate(f)
+  let same = """
+    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},"reproduced_0":{"type":"noul","noul":1},"reproduced_1":{"type":"noul","noul":1}}}
+  """
+  let decision(tier: String!): String! {
+    JSON.encode({{actor: "one", kind: "finding", finding: {{claim: "choice", worth: "impact", severity: tier, fix: "record", fixKind: "decision", causedByChange: true, locations: [{{path: "new-file.txt", line: 1, evidence: "probe"}}]}}}})
+  }
+  let defect(tier: String!, caused: Boolean!): String! {
+    JSON.encode({{actor: "two", kind: "finding", finding: {{claim: "bug", worth: "impact", severity: tier, fix: "fix", fixKind: "change", causedByChange: caused, locations: [{{path: "go.mod", line: 1, evidence: "module github.com/vito/fab"}}]}}}})
+  }
+  let checkPair(pair: [String!]!, record: String, section: String!, verdict: String!): Void {
+    let entries = pair + ["one", "two"].map { label => JSON.encode({{actor: label, kind: "complete"}}) }
+    if (record != null) {
+      entries += [JSON.encode({{actor: "editor", kind: "ruling", ruling: {{findings: [1, 2], lead: 1, severity: "IMPORTANT", causedByChange: true, decision: record, why: "same issue"}}}}),
+        JSON.encode({{actor: "editor", kind: "complete"}})]
+    }
+    let journal = `{"run":"mixed","head":"${tip.commitSHA}","base":"${base.commitSHA}","sealed":true,"round":1,"labels":["one","two"],"entries":[${entries.join(",")}]}`
+    let grouped = reviewer.tally(source: source, base: base, head: tip, journal: journal, triageResponse: if (record == null) { same } else { null })
+    let out = stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + grouped + "}")
+    let gate: {{state: {{lastGate: {{verdict: String!, review: {{findings: [{{section: String!, claim: String!, fix: String!, finders: [String!]!}}!]!}}!}}!}}!}}! = JSON.decode(out)
+    let fs = gate.state.lastGate.review.findings
+    assert(message: grouped) { gate.state.lastGate.verdict == verdict and fs.length == 1 and fs[0]!.section == section and fs[0]!.finders.length == 2 }
+    if (section == "DECISION") {
+      assert { fs[0]!.claim == "choice" and fs[0]!.fix == "record" }
+    } else {
+      assert { fs[0]!.claim == "bug" and fs[0]!.fix == "fix" }
+    }
+    null
+  }
+  let pair = [decision("CONCERN"), defect("IMPORTANT", true)]
+  checkPair(pair, null, "IMPORTANT", "BLOCK")
+  checkPair(pair.reverse, null, "IMPORTANT", "BLOCK")
+  checkPair([decision("IMPORTANT"), defect("NIT", true)], null, "NIT", "PASS")
+  checkPair([decision("IMPORTANT"), defect("IMPORTANT", false)], null, "PRE-EXISTING", "PASS")
+  checkPair(pair, "record", "DECISION", "PASS")
+  checkPair(pair, "", "IMPORTANT", "BLOCK")
+  null
 }
 
 let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: String!): String! {

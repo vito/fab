@@ -58,7 +58,9 @@ type Recorder {
 
   """
   Keep one finding or merge several describing a single problem. Choose
-  the strongest as lead. Give a reason and optionally a decision to record.
+  the strongest as lead. Give a reason. When merging decisions and defects,
+  supply explicit decision text to record a decision, or choose a defect as
+  lead and leave decision empty to keep the defect.
   """
   classifyFinding(findings: [Int!]!, lead: Int!, severity: Severity!, causedByChange: Boolean!, why: String!, decision: String! = ""): String! @cache(policy: FunctionCachePolicy.Never) {
     if (!findings.contains(lead) or findings.any { n => n < 1 or n > size } or why.trimSpace == "") { raise "give valid members, lead and reason" }
