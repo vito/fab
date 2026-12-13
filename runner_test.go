@@ -171,12 +171,12 @@ func TestDemoStackAndReport(t *testing.T) {
 	}
 	w, _ := r.Create(ctx, Workstream{Title: "Split it", Brief: "Deliver it as a stack of PRs.", Repo: "vito/fab", Base: "main"})
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
-	r.Answer(ctx, w.ID+":Q-1", "B")
+	r.Answer(ctx, w.ID+":Q-1", "A") // rerun so the gate has findings
 	var st struct {
 		PRs []struct {
-			Branch, Base, State string
-			Layer               int
-			Number              *int
+			Branch, Base, State, Body string
+			Layer                     int
+			Number                    *int
 		} `json:"prs"`
 		Stack string `json:"stack"`
 	}
@@ -197,6 +197,14 @@ func TestDemoStackAndReport(t *testing.T) {
 	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
 	if err != nil || !strings.Contains(string(html), "Read this first") || !strings.Contains(string(html), "Your call?") {
 		t.Errorf("report.html: %v %.200s", err, html)
+	}
+	lower, upper := st.PRs[0].Body, st.PRs[1].Body
+	if !strings.Contains(lower, demoCoreNit) || strings.Contains(lower, demoUINit) || strings.Contains(lower, demoShared) ||
+		strings.Contains(upper, demoCoreNit) || !strings.Contains(upper, demoUINit) || !strings.Contains(upper, "#### Unattributed findings\n\n- NIT "+demoShared) {
+		t.Errorf("unexpected demo PR bodies:\n%s\n%s", lower, upper)
+	}
+	if !strings.Contains(string(html), demoCoreNit) || !strings.Contains(string(html), demoShared) {
+		t.Error("report missing demo PR previews")
 	}
 	r.Tick(ctx, w.ID)
 	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })

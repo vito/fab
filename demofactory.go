@@ -130,13 +130,53 @@ func demoLayers(ws, title, brief string, round int) []demoLayer {
 	return []demoLayer{{Layer: 1, Branch: "fab/" + ws + "/1-change", Title: title, Body: "What changed, and how it was verified.", Head: head(1)}}
 }
 
-// demoGateReport is a gate report in the reviewer's format: a nit in the
-// first round with a verdict, which the builder answers, and nothing after.
-func demoGateReport(round int, first bool) string {
+// The stack fixture has one nit per layer and one across the stack. Use
+// the same examples in the gate report and the two simulated PR bodies.
+const (
+	demoCoreNit = "#1 core.go:12 — [layer 1] document the default"
+	demoUINit   = "#2 view.elm:30 — [layer 2] shorten the button label"
+	demoShared  = "#3 README.md:8 — add an end-to-end example"
+)
+
+func demoGateReport(round int, first, stack bool) string {
+	if first && stack {
+		return fmt.Sprintf("PASS · 3 nits\nRound %d of at most 3.\n\nNIT:\n- %s\n- %s\n- %s\n\nRan 2 finders and an editor.", round, demoCoreNit, demoUINit, demoShared)
+	}
 	if first {
 		return fmt.Sprintf("PASS · 1 nit\nRound %d of at most 3.\n\nNIT:\n- #1 README.md:12 — the new flag is not in the usage text\n  fix: add it\n\nRan 2 finders and an editor.", round)
 	}
 	return fmt.Sprintf("PASS · Nothing to fix.\nRound %d of at most 3, reviewing what changed since the previous round. Resolved or answered since the previous round: #1.\n\nRan 2 finders and an editor.", round)
+}
+
+// The demo has no GitHub or Cloud. Show the two canned draft bodies in
+// the report instead, leaving the builder's plan itself footer-free.
+func demoStackBody(s demoState, l demoLayer) string {
+	var b strings.Builder
+	b.WriteString(l.Body + "\n\n---\n\n")
+	if len(s.Gates) == 0 {
+		b.WriteString("The review gate reached no verdict; the owner chose to deliver anyway.\n")
+	}
+	for i, g := range s.Gates {
+		fmt.Fprintf(&b, "<details><summary>Review gate round %d: PASS · whole stack at %s</summary>\n\n", g.Round, g.Head)
+		switch {
+		case i > 0:
+			b.WriteString("No findings for this layer.\n")
+		case l.Layer == 1:
+			answer := "open"
+			if len(s.Answers) > 0 {
+				answer = "fixed in d0c5f1a"
+			}
+			fmt.Fprintf(&b, "- NIT %s → **%s**\n", demoCoreNit, answer)
+		default:
+			answer := "open"
+			if len(s.Gates) > 1 {
+				answer = "no answer recorded"
+			}
+			fmt.Fprintf(&b, "- NIT %s → **%s**\n\n#### Unattributed findings\n\n- NIT %s → **%s**\n", demoUINit, answer, demoShared, answer)
+		}
+		b.WriteString("\n</details>\n")
+	}
+	return b.String() + "\n<sub>Built by fab.</sub>"
 }
 
 func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
@@ -281,7 +321,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 				ask("gate-incomplete", "The gate reached no verdict. Rerun it, or deliver anyway?", gateOpts...)
 				break
 			}
-			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0)
+			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0, len(layers()) > 1)
 			s.Gates = append(s.Gates, demoGate{Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
 			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
 			res.Again = true // the PRs open in their own tick
@@ -318,6 +358,9 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 				if pr != nil && pr["state"] == "MERGED" && s.Synced < s.Round.Gate {
 					pr = nil // new work after a merge: a new pull request beside it
 				}
+				if pr != nil && pr["state"] == "OPEN" && s.Synced < s.Round.Gate && len(layers()) > 1 {
+					pr["body"] = demoStackBody(s, l)
+				}
 				if pr == nil {
 					for _, p := range s.PRs {
 						if p["branch"] == l.Branch && p["number"] == nil {
@@ -336,6 +379,9 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 					pr["number"] = n
 					pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, n)
 					pr["state"], pr["draft"], pr["head"] = "OPEN", true, l.Head
+					if len(layers()) > 1 {
+						pr["body"] = demoStackBody(s, l)
+					}
 					pr["openedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 					opened = append(opened, fmt.Sprintf("#%d", n))
 					continue
@@ -483,6 +529,9 @@ func demoReport(s demoState) string {
 		}
 		prs = append(prs, fmt.Sprintf(`<tr><td><code>%s</code></td><td><a href="%s">#%v</a></td><td>%s</td></tr>`,
 			e(fmt.Sprint(p["branch"])), e(fmt.Sprint(p["url"])), p["number"], e(fmt.Sprint(p["title"]))))
+		if body, ok := p["body"].(string); ok {
+			prs = append(prs, fmt.Sprintf(`<tr><td colspan="3"><details><summary>Draft #%v (Markdown)</summary><pre style="white-space:pre-wrap">%s</pre></details></td></tr>`, p["number"], e(body)))
+		}
 	}
 	layers := 1
 	if s.Plan != nil {
