@@ -291,9 +291,14 @@ type ReviewRun {
     if (h == "") {
       return GateAgent(handle: h, name: name, reply: failedReply + "spawn failed")
     }
-    # Resolve the spawn just once. Publish the handle before blocking on
-    # the reply, without giving the child itself the callback service.
+    # Send before publishing: an owner Stop must never be followed by a
+    # send (which would relaunch the child). Await only that original ref.
     let a = Dagger.agent(handle: h)
+    let ref = a.send(task).ref rescue { e: Error => failedReply + e.message }
+    if (ref.hasPrefix(failedReply)) {
+      let released = a.stop.handle
+      return GateAgent(handle: h, name: name, reply: ref)
+    }
     let f = registry
     if (f != null and gateKey != "") {
       let endpoint = f.endpoint rescue { err: Error => "fab:7070" }
@@ -306,11 +311,11 @@ type ReviewRun {
         .withExec(["curl", "--max-time", "10", "-fsS", "-H", "Host: localhost", "--json", "@/body.json", `http://fab:${port}/v1/workstreams/${workstream.replace("/", "%2F")}/gate-agents`])
         .stdout rescue { e: Error => failedReply + "register: " + e.message }
       if (registered.hasPrefix(failedReply)) {
-        let released = a.stop.handle
+        let released = a.stop(kill: true).handle
         return GateAgent(handle: h, name: name, reply: registered)
       }
     }
-    let answer = a.send(task).response rescue { e: Error => failedReply + e.message }
+    let answer = a.message(ref: ref).response rescue { e: Error => failedReply + e.message }
     let stopped = a.stop.handle
     GateAgent(handle: h, name: name, reply: answer)
   }

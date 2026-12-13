@@ -1023,7 +1023,8 @@ func (s *server) registerGateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	ws := r.PathValue("ws")
 	s.r.mu.Lock()
-	valid := in.Key != "" && s.r.gateKeys[ws] == in.Key && !s.r.deleting[ws]
+	attempt := s.r.gateKeys[ws]
+	valid := in.Key != "" && attempt.key == in.Key && !s.r.deleting[ws]
 	s.r.mu.Unlock()
 	if !valid || in.Handle == "" || !gateRoundPrefix.MatchString(in.Name) {
 		httpError(w, http.StatusConflict, errors.New("not an active gate registration"))
@@ -1031,7 +1032,10 @@ func (s *server) registerGateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	ctx = WithTrace(ctx, s.r.noteSession(ctx, ws), "")
-	a := StepAgent{Handle: in.Handle, Role: "gate", Name: in.Name}
+	// Until ApplyStep commits this handle, it belongs to the attempt,
+	// not to a verdict. A retry may still use the same round number.
+	name := fmt.Sprintf("attempt-%d/%s", attempt.event, gateRoundPrefix.ReplaceAllString(in.Name, ""))
+	a := StepAgent{Handle: in.Handle, Role: "gate", Name: name}
 	if err := s.st.registerGateAgent(ctx, ws, a); err != nil {
 		storeError(w, err)
 		return

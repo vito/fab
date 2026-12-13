@@ -135,7 +135,7 @@ func serve(ctx context.Context, args []string) error {
 	module := fs.String("module", "factory", "the factory module's top-level field")
 	var hosts stringList
 	fs.Var(&hosts, "host", "another hostname fab answers to, e.g. a tailnet name (repeatable); localhost, IP literals and the --listen host always are")
-	notesTunnel := fs.Bool("notes", true, "pass the factory factory(fab:), a tunnel to this server, so builders get notes tools (needs a factory that takes fab)")
+	notesTunnel := fs.Bool("notes", true, "pass the factory a tunnel to this server (factory(fab:)); --notes=false disables builder notes and in-flight gate controls")
 	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0: never, but deliver still ticks per --tick-deliver)")
 	tickDeliver := fs.Duration("tick-deliver", 2*time.Minute, "tick workstreams in deliver this often, to see whether their pull requests merged (0: as --tick)")
 	ghCmd := fs.String("gh", "gh", "the host's gh (logged in), which reads delivered pull requests between merge polls, so a poll that finds them all still open opens no workstream session (empty: every poll steps the factory)")

@@ -265,6 +265,11 @@ func TestControlDuringSynchronousGate(t *testing.T) {
 	call(t, srv, "POST", path, body, 409, nil)
 	body["key"] = <-g.keys
 	call(t, srv, "POST", path, body, 200, nil)
+	// A child not listed in the completed result must not be credited.
+	call(t, srv, "POST", path, map[string]string{"key": body["key"], "handle": "aborted", "name": body["name"]}, 200, nil)
+	if a, _ := r.Store.Agent(ctx, "finder"); !strings.HasPrefix(a.Name, "attempt-") {
+		t.Fatalf("premature round attribution: %+v", a)
+	}
 	call(t, srv, "POST", "/v1/agents/finder/pause", nil, 200, nil)
 	if a, _ := r.Store.Agent(ctx, "finder"); a.State != "PAUSED" || a.Waiting || a.Role != "gate" || a.WS != w.ID {
 		t.Fatalf("registered finder: %+v", a)
@@ -277,8 +282,11 @@ func TestControlDuringSynchronousGate(t *testing.T) {
 	close(g.reply)
 	eventually(t, "gate step finished", func() bool { return lenGateKeys(r) == 0 })
 	call(t, srv, "POST", path, body, 409, nil)
-	if agents, _ := r.Store.Agents(ctx, w.ID); len(agents) != 2 {
-		t.Fatalf("agents: %+v", agents)
+	if a, _ := r.Store.Agent(ctx, "finder"); a.Name != "r1/finder-general" {
+		t.Fatalf("completed finder: %+v", a)
+	}
+	if a, _ := r.Store.Agent(ctx, "aborted"); !strings.HasPrefix(a.Name, "attempt-") {
+		t.Fatalf("attributed aborted finder: %+v", a)
 	}
 }
 

@@ -1323,7 +1323,9 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   # own pages) must never reach a pull request.
   let c = p.cloud
   let cloudBase = if (c != null and c.url.hasPrefix("https://")) { c.url } else { "https://dagger.cloud/" }
-  let linked = p.agents.filter { a => a.url.hasPrefix(cloudBase) }
+  # An interrupted attempt has no verdict. Leave its children visible
+  # in history, but don't credit them in the next round's footer.
+  let linked = p.agents.filter { a => a.url.hasPrefix(cloudBase) and !(a.role == "gate" and a.name.hasPrefix("attempt-")) }
   let builders = linked.filter { a => a.role == "builder" or s.agents.any { x => x.role == "builder" and x.handle == a.handle } }
   let parts: [String!]! = []
   if (!builders.isEmpty) {

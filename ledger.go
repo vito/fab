@@ -794,8 +794,10 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 			return err
 		}
 		if known > 0 {
-			// Named now, perhaps, if it wasn't before.
-			if _, err := tx.ExecContext(ctx, `UPDATE agents SET name = ? WHERE handle = ? AND name = '' AND ? <> ''`, a.Name, a.Handle, a.Name); err != nil {
+			// Only a child returned by this gate step earns a round name.
+			attempt := fmt.Sprintf("attempt-%d/%%", ev.Seq)
+			if _, err := tx.ExecContext(ctx, `UPDATE agents SET name = ? WHERE handle = ? AND ws = ? AND ? <> ''
+				AND (name = '' OR (role = 'gate' AND name LIKE ?))`, a.Name, a.Handle, ev.WS, a.Name, attempt); err != nil {
 				return err
 			}
 			continue

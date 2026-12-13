@@ -142,7 +142,10 @@ old one to exit (`$FAB_HOME/serve.lock`).
   **Send & resume** (`.../send` with `{"text":"…","resume":true}`).
   This queues one message, then resumes just that agent. Neither action
   changes the brief or reopens build. Use **Steer** instead to change the
-  workstream through the factory.
+  workstream through the factory. In-flight gate finders and editors
+  register over the same callback tunnel as builder notes. Running with
+  `--notes=false` disables that tunnel and therefore those in-flight gate
+  controls; builders and reporters still have their controls.
 - **Message receipts.** A plain `.../send` never resumes a paused agent.
   The response and Activity distinguish `QUEUED` from `STARTED` (a new
   turn) and `STEERED` (input to the running turn). A `ref` alone doesn't

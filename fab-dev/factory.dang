@@ -521,6 +521,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
     traces: [{{traceId: "t1", title: "fab: typo", startedAt: "2026-12-12T17:00:00Z", url: "https://dagger.cloud/vito/traces/t1"}}],
     agents: [
       {{handle: builderH, name: "builder-typo", role: "builder", traceId: "t1", spanId: "b1", url: "https://dagger.cloud/vito/traces/t1?span=b1"}},
+      {{handle: "aborted", name: "attempt-7/finder-general", role: "gate", traceId: "t1", spanId: "aborted", url: "https://dagger.cloud/vito/traces/t1?span=aborted"}},
       {{handle: "f1", name: "r1/finder-general", role: "gate", traceId: "t1", spanId: "f1", url: "https://dagger.cloud/vito/traces/t1?span=f1"}},
       {{handle: "e1", name: "r1/editor", role: "gate", traceId: "t1", spanId: "e1", url: "https://dagger.cloud/vito/traces/t1?span=e1"}},
       {{handle: reporterH, name: "reporter-typo", role: "report", traceId: "t1", spanId: "r1", url: "https://dagger.cloud/vito/traces/t1?span=r1"}},
@@ -530,6 +531,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   let body = deliverPlanOf(f, delivering, prov)[0]!.body
   assert(message: body) { body.hasPrefix("fixed\n") }
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
+  assert(message: body) { !body.contains("span=aborted") }
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
   assert(message: body) { body.contains("traces [reporter-typo](") }

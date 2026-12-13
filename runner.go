@@ -42,6 +42,11 @@ func (b *Broker) Publish() {
 	b.ch = make(chan struct{})
 }
 
+type gateAttempt struct {
+	key   string
+	event int64
+}
+
 // Runner is the loop: for each event, call step in the workstream's session,
 // validate the result against the machine, persist it, and wait on the
 // agents it names, turning their settling into agent-settled events. It
@@ -104,7 +109,7 @@ type Runner struct {
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
 	deleting   map[string]bool
-	gateKeys   map[string]string       // active step's registration key, under mu
+	gateKeys   map[string]gateAttempt  // active step's registration key, under mu
 	deleteMu   sync.Mutex              // one deletion at a time
 	controls   map[string]agentControl // handle -> in-flight owner action, under mu
 
@@ -379,9 +384,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		gateKey = rand.Text()
 		r.mu.Lock()
 		if r.gateKeys == nil {
-			r.gateKeys = map[string]string{}
+			r.gateKeys = map[string]gateAttempt{}
 		}
-		r.gateKeys[ev.WS] = gateKey
+		r.gateKeys[ev.WS] = gateAttempt{key: gateKey, event: ev.Seq}
 		r.mu.Unlock()
 		defer func() {
 			r.mu.Lock()
