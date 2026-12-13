@@ -461,6 +461,18 @@ type FabDev {
   }
 
   """
+  Deletion over fab's API, model-free, against `fab serve --demo`: a
+  garbage workstream, a note and a scope, each previewed then deleted;
+  refused without the preview's token, cross-origin, or once the set
+  changed; nothing left on the board, in Needs-you, the scopes or the
+  feed, and what waited on them no longer does.
+  """
+  deleteApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    print(checkDelete(source))
+    null
+  }
+
+  """
   The prompt queue end to end on a dev engine built from dagger/dagger's
   prompt-queue branch (dagger/dagger#15488): `fab probe --prompts` holds a
   `dagger session --prompt-queue` as `fab hold` does, follows its queue with
