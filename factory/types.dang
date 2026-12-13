@@ -283,6 +283,8 @@ type State {
   How many questions were ever asked; numbers the next one.
   """
   asked: Int! = 0
+  # Actual top branch head at spawn or kick-back; null in older states.
+  startHead: String = null
   lastBuild: LastBuild = null
   lastGate: LastGate = null
   """
@@ -327,8 +329,11 @@ What happened. kind is "created", "agent-settled" (handle), "answered"
 """
 type Event {
   kind: String!
-  # Snapshot from the runner, not part of the stored event.
+  # Open blockers and answers not yet relayed at this event.
   waitingOn: [String!]! = []
+  # A tick with a fresh snapshot, even if the last question was removed.
+  reconcile: Boolean! = false
+  blockingAnswer: Boolean! = false
   handle: String = null
   question: String = null
   answer: String = null
@@ -448,6 +453,7 @@ type Observed {
   The handle of a builder spawned by this step.
   """
   spawned: String = null
+  startHead: String = null
   """
   The builder's AgentState, e.g. "IDLE", "RUNNING", "FAILED".
   """

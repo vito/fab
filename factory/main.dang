@@ -155,11 +155,12 @@ type Factory {
       {"kind": "steer", "text": "..."}
       {"kind": "tick"}
 
-  During build the runner may include waitingOn in the event: the ids of
-  open blocking QUESTION notes under this workstream's TASK. If the builder
-  settles without pushing, stay in build with those ids in state.waitingOn
-  and no agent wait. Ticks do nothing until the last answer's steer resumes
-  the builder (or starts a new one), including any earlier answers.
+  During build or recovery the runner may include waitingOn in the event:
+  local blocking questions, including those answered by later queued steers.
+  If the builder settles without pushing, stay in build with those ids and
+  no agent wait. The last answer's steer resumes or replaces the builder,
+  including earlier answers. A tick marked reconcile refreshes the ids if
+  they change without an answer, resuming when none remain.
 
   provenance (optional; an old runner passes none, and anything missing or
   unreadable means no trace links): where the work ran, for the pull
@@ -257,6 +258,11 @@ type Factory {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
     let e: Event! = JSON.decode(event)
+    # A removed or reparented question sends no answer. Resume through
+    # the same liveness path, without inventing an owner decision.
+    if (e.kind == "tick" and e.reconcile and !s.waitingOn.isEmpty and e.waitingOn.isEmpty) {
+      e = Event(kind: "steer", text: "The questions you were waiting on no longer block this task. Check the current brief and notes before continuing.", reconcile: true)
+    }
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
@@ -428,16 +434,14 @@ type Factory {
     let h = b.handle
     let guidance = steerGuidance(e.text ?? "")
     let st = toString(Dagger.agent(handle: h).state) rescue {
-      err: Error => return Observed(
-        spawned: spawnBuilder(s, guidance),
-        notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`],
-      )
+      err: Error => return spawnBuilder(s, guidance, Observed(notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`]))
     }
     if (st == "STOPPED") {
-      return Observed(
-        spawned: spawnBuilder(s, guidance),
-        notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`],
-      )
+      return spawnBuilder(s, guidance, Observed(notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`]))
+    }
+    if (s.workstream.phase != "build") {
+      # A fresh round may start after someone else moved the branch.
+      return Observed(builderState: st, startHead: branchHead(s))
     }
     Observed(builderState: st)
   }
@@ -449,7 +453,7 @@ type Factory {
     let r = o
     let b = builderOf(s)
     if (b == null) {
-      r.spawned = spawnBuilder(s, guidance)
+      r = spawnBuilder(s, guidance, r)
       r.notes = r.notes + [`no builder to kick back to: spawned one on ${branchOf(s)}`]
       return r
     }
@@ -458,7 +462,7 @@ type Factory {
       err: Error => "gone (" + plain(err.message) + ")"
     }
     if (st.hasPrefix("gone") or st == "STOPPED") {
-      r.spawned = spawnBuilder(s, guidance)
+      r = spawnBuilder(s, guidance, r)
       r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a new one on ${branchOf(s)} for the kick-back`]
     }
     r
@@ -470,7 +474,7 @@ type Factory {
   let observeBuilder(s: State!, guidance: String!, replaceStopped: Boolean!, blocked: Boolean!): Observed! {
     let b = builderOf(s)
     if (b == null) {
-      return Observed(spawned: spawnBuilder(s, guidance))
+      return spawnBuilder(s, guidance, Observed())
     }
     let h = b.handle
     let a = Dagger.agent(handle: h)
@@ -480,20 +484,14 @@ type Factory {
       err: Error => return if (blocked) {
         Observed(builderState: "LOST")
       } else {
-        Observed(
-          spawned: spawnBuilder(s, guidance),
-          notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
-        )
+        spawnBuilder(s, guidance, Observed(notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`]))
       }
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(builderState: st)
     }
     if (st == "STOPPED" and replaceStopped) {
-      return Observed(
-        spawned: spawnBuilder(s, guidance),
-        notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
-      )
+      return spawnBuilder(s, guidance, Observed(notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`]))
     }
     let reply = a.snapshot.lastReply rescue { err: Error => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error => "" } } else { "" }
@@ -518,7 +516,7 @@ type Factory {
     )
   }
 
-  let spawnBuilder(s: State!, guidance: String!): String! {
+  let spawnBuilder(s: State!, guidance: String!, o: Observed!): Observed! {
     let slug = repoSlug(s.workstream.repo)
     let head = branchHead(s)
     let start = if (head != "") { head } else { baseHead(s) }
@@ -552,8 +550,10 @@ type Factory {
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided)).ref
-    handle
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided, f != null)).ref
+    o.spawned = handle
+    o.startHead = head
+    o
   }
 
   # What is decided in the workstream's scope and above it: fab's fold of

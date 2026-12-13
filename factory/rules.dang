@@ -182,7 +182,8 @@ type Step {
 
   # Record `handle` as the builder, replacing any earlier one, and the
   # planned branches as the workstream's pull requests (not opened yet).
-  let withBuilder(handle: String!): Step! {
+  let withBuilder(handle: String!, head: String): Step! {
+    state.startHead = head
     state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
     state.prs = placeholders(state)
     self
@@ -200,7 +201,7 @@ let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
   # The builder has already settled. Only a steer (normally the answer
   # to the last blocking note) needs a live builder again.
-  if (!s.waitingOn.isEmpty and (e.kind != "steer" or !e.waitingOn.isEmpty)) {
+  if ((!s.waitingOn.isEmpty and e.kind != "steer") or deferSteer(s, e)) {
     return ""
   }
   if (e.kind == "created") {
@@ -325,6 +326,9 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   if (!s.waitingOn.isEmpty and e.kind != "steer") {
+    if (e.kind == "tick" and e.reconcile and !e.waitingOn.isEmpty) {
+      d.state.waitingOn = e.waitingOn
+    }
     return d
   }
   if (e.kind == "created") {
@@ -388,7 +392,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   }
   let spawned = o.spawned
   if (spawned != null) {
-    let r = d.withBuilder(spawned)
+    let r = d.withBuilder(spawned, o.startHead)
     if (r.state.workstream.phase != "build") {
       r = r.move("build", `builder ${spawned} spawned on ${branchOf(r.state)}`)
     }
@@ -437,9 +441,15 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let unpushed = plan.layers.find { l => l.head == "" }
   # On a kick-back the branch already exists: don't send the old head
   # straight back to the gate when the builder stopped to ask a question.
-  let previous = layersOf(d.state)
-  let unchanged = plan.layers.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
-  if (!waitingOn.isEmpty and (unpushed != null or unchanged or top.head == o.baseHead)) {
+  let previous = layersOf(d.state).takeLast[0]!
+  let unchanged = top.branch == previous.branch and top.head == (d.state.startHead ?? previous.head)
+  if (!r.state.pendingSteers.isEmpty and waitingOn.isEmpty) {
+    # The last blocker went away without an answer before we settled.
+    let pending = r.state.pendingSteers.join("\n\n")
+    r.state.pendingSteers = []
+    return r.send(b.handle, steerMessage(pending)).waitOn(b.handle)
+  }
+  if (!waitingOn.isEmpty and (unpushed != null or unchanged or top.head == o.baseHead or !r.state.pendingSteers.isEmpty)) {
     return r.park(waitingOn)
   }
   if (unpushed != null) {
@@ -511,7 +521,7 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
   let r = d
   let spawned = o.spawned
   if (spawned != null) {
-    r = r.withBuilder(spawned)
+    r = r.withBuilder(spawned, o.startHead)
     r.state.round.build += 1
     r.state.round.kickbacks += 1
     return r.move("build", `${reason} (builder ${spawned} spawned on ${branchOf(r.state)})`).waitOn(spawned)
@@ -520,6 +530,7 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
   if (b == null) {
     return d.fail("gate", "there is no builder to kick back to")
   }
+  r.state.startHead = r.state.lastGate!.head
   r.state.round.build += 1
   r.state.round.kickbacks += 1
   r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
@@ -904,6 +915,10 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
+let deferSteer(s: State!, e: Event!): Boolean! {
+  e.kind == "steer" and !e.waitingOn.isEmpty and (s.workstream.phase == "build" or (s.workstream.phase == "failed" and e.blockingAnswer)) and builderOf(s) != null
+}
+
 let steered(d: Step!, e: Event!, o: Observed!): Step! {
   let text = (e.text ?? "").trimSpace
   if (text == "") {
@@ -912,16 +927,23 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # Into the brief either way: the gate reads the brief, and a builder
   # spawned later starts from it.
   let r = d
-  r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
-  if (!r.state.waitingOn.isEmpty) {
-    r.state.waitingOn = e.waitingOn
-    if (!e.waitingOn.isEmpty) {
-      r.state.pendingSteers += [text]
-      return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
-    }
-    text = (r.state.pendingSteers + [text]).join("\n\n")
-    r.state.pendingSteers = []
+  if (!e.reconcile) {
+    r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
   }
+  if (deferSteer(r.state, e)) {
+    r.state.pendingSteers += [text]
+    if (r.current == "failed") {
+      return r.move("build", "owner answered a blocking question").park(e.waitingOn)
+    }
+    if (!r.state.waitingOn.isEmpty) {
+      return r.park(e.waitingOn)
+    }
+    # The builder hasn't settled yet. Keep its agent wait until it does.
+    return r.note("steer saved until the remaining questions are resolved")
+  }
+  r.state.waitingOn = []
+  text = (r.state.pendingSteers + [text]).join("\n\n")
+  r.state.pendingSteers = []
   let b = builderOf(r.state)
   if (b == null) {
     return r.note("no builder yet: the steer was added to the brief")
@@ -930,6 +952,9 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   let err = o.error
   if (err != null) {
     # Through build, as a failed send is: done -> failed is no transition.
+    if (phase == "failed") {
+      r.state.questions = []
+    }
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
     return moved.fail("build", err)
   }
@@ -945,11 +970,14 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   if (spawned != null) {
     # The old builder is gone (its session released, say): a new one started
     # on the branch head with the steer in its task, so nothing is sent.
-    r = r.withBuilder(spawned)
+    r = r.withBuilder(spawned, o.startHead)
     if (phase != "build") {
       r = r.move("build", `steered by the owner: builder ${spawned} spawned on ${branchOf(r.state)}`)
     }
     return r.waitOn(spawned)
+  }
+  if (phase != "build") {
+    r.state.startHead = o.startHead ?? layersOf(r.state).takeLast[0]!.head
   }
   r = r.send(b.handle, steerMessage(text))
   if (phase != "build") {
@@ -1096,7 +1124,7 @@ let verdictOf(report: String!): String! {
 # fold of the decisions in the workstream's scope, its ancestors'
 # constraints and the answers it waited on (GET /v1/brief?fold=decisions),
 # "" for none.
-let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!): String! {
+let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!, hasNotes: Boolean!): String! {
   let w = s.workstream
   let branch = branchOf(s)
   let layers = layersOf(s)
@@ -1134,7 +1162,11 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
-    "Don't guess at owner decisions (design choices, trade-offs, ambiguous scope). If you need one, call note(id: <relative path>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK, reply briefly and end your turn without pushing or planning pull requests. You'll be resumed with the answer. This applies to review rounds too.",
+    if (hasNotes) {
+      "Don't guess at owner decisions (design choices, trade-offs, ambiguous scope). If you need one, call note(id: <relative path>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK, reply briefly and end your turn without pushing or planning pull requests. You'll be resumed with the answer. This applies to review rounds too."
+    } else {
+      "Notes are disabled. Don't guess at owner decisions: if one blocks you, state the question and your recommendation in your reply and stop there."
+    },
   ]
   let g = s.lastGate
   if (resuming and g != null) {

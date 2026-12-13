@@ -980,6 +980,15 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let ids = ["typo/design", "typo/scope"]
   let settle = JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ids}})
   let stopped = idle("Which spelling?", "")
+  let retained = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH, startHead: "retained"}})))
+  assert { parsed(stepOf(f, retained, settle, idle("scope?", "retained"))).state.waitingOn == ids }
+  let early = JSON.encode({{kind: "steer", blockingAnswer: true, text: "British spelling", waitingOn: ["typo/scope"]}})
+  let finishing = stepOf(f, started, early, none)
+  assert { parsed(finishing).sends.isEmpty and parsed(finishing).waits[0]!.agent == builderH }
+  let late = stepOf(f, nextState(finishing), JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ["typo/scope"]}}), stopped)
+  assert { parsed(late).waits.isEmpty and parsed(late).state.waitingOn == ["typo/scope"] }
+  let cleared = parsed(stepOf(f, nextState(late), JSON.encode({{kind: "tick", reconcile: true}}), none))
+  assert { cleared.state.waitingOn.isEmpty and cleared.sends[0]!.message.contains("British spelling") }
   let lost = parsed(stepOf(f, started, settle, JSON.encode({{builderState: "LOST"}})))
   assert { lost.state.waitingOn == ids and lost.waits.isEmpty }
   let out = stepOf(f, started, settle, stopped)
@@ -998,6 +1007,8 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let gate = nextState(stepOf(f, nextState(resumed), settledEv(builderH), idle("fixed", "h1")))
   assert { phaseOf(gate) == "gate" }
   let back = nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", blockReport)))
+  let moved = nextState(stepOf(f, gate, ev("tick"), gateSaid("h8", blockReport)))
+  assert { parsed(stepOf(f, moved, settle, idle("scope?", "h8"))).state.waitingOn == ids }
   let parked = nextState(stepOf(f, back, settle, idle("Which files?", "h1")))
   assert { phaseOf(parked) == "build" }
   let fresh = parsed(stepOf(f, parked, answer, JSON.encode({{spawned: "new"}})))
@@ -1007,6 +1018,10 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   # An earlier factory failed the same settle. The answer closes Retry/Abandon too.
   let failed = nextState(stepOf(f, started, settledEv(builderH), stopped))
   assert { phaseOf(failed) == "failed" }
+  let first = parsed(stepOf(f, failed, early, none))
+  assert { first.state.waitingOn == ["typo/scope"] and first.state.questions.isEmpty and first.sends.isEmpty }
+  let broken = parsed(stepOf(f, failed, answer, JSON.encode({{error: "spawn failed"}})))
+  assert { broken.state.questions.map { q => q.id } == ["Q-2"] and broken.state.failure!.error == "spawn failed" }
   let recovered = parsed(stepOf(f, failed, answer, none))
   assert { recovered.state.questions.isEmpty and recovered.state.failure == null and recovered.waits[0]!.agent == builderH }
   "blocking notes park a build or kick-back until answered; a steer also recovers an old failure"
