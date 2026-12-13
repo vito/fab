@@ -27,6 +27,7 @@ import When
 
 type alias Model =
     { id : String
+    , agentQuery : String
     , detail : Maybe WorkstreamDetail
     , gone : Bool
     , error : String
@@ -82,6 +83,7 @@ init _ wsId agent =
     let
         model =
             { id = wsId
+            , agentQuery = Maybe.withDefault "" agent
             , detail = Nothing
             , gone = False
             , error = ""
@@ -143,7 +145,7 @@ update shared msg model =
             ( { model | detail = Just d, gone = False, error = "" }
             , Cmd.batch
                 (List.map (\b -> Api.getNote b (GotBlocker b))
-                    (Maybe.map .blockedOn d.task |> Maybe.withDefault [])
+                    (otherBlockers d)
                 )
             )
 
@@ -226,7 +228,7 @@ update shared msg model =
                 | agentStatus =
                     Dict.insert ag.handle
                         (if verb == "pause" && ag.role == "builder" then
-                            "Paused. Steer the workstream to redirect it: a steer resumes it."
+                            "Paused. Steer to redirect the builder. If it’s waiting on questions, the last answer sends queued steers and resumes it."
 
                          else if verb == "pause" then
                             "Paused."
@@ -495,12 +497,8 @@ header shared model d st =
             [ h1 [ class "page-title" ] [ text w.title ]
             , Ui.phasePill w.phase
             , Needs.waitingOn w
-            , case d.task of
-                Just t ->
-                    Ui.when (List.any (\bid -> not (List.member bid w.waitingOn)) t.blockedOn) (Ui.pill Red [ title ("blocked on " ++ String.join ", " t.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ])
-
-                Nothing ->
-                    Ui.none
+            , Ui.when (not (List.isEmpty (otherBlockers d)))
+                (Ui.pill Red [ title ("blocked on " ++ String.join ", " (otherBlockers d)) ] [ Ui.icon Icon.ban, text "blocked" ])
             , span [ class "grow" ] []
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
                 Just url ->
@@ -665,7 +663,7 @@ agentRow shared model d ag =
             , Ui.timeAgo shared.clock ag.updatedAt
             , Ui.cloudLink d.cloud ag.traceId ag.spanId "the session it lives in" |> Maybe.withDefault Ui.none
             , Ui.when (pausable ag.state)
-                (Ui.btn "ghost" [ class "btn-icon", onClick (Pause ag), title "Pause: suspend its turn. Steer the workstream to redirect it (a steer resumes it)." ] [ Ui.icon Icon.pause ])
+                (Ui.btn "ghost" [ class "btn-icon", onClick (Pause ag), title "Pause: suspend its turn. Steer to redirect; queued steers wait for blocking answers." ] [ Ui.icon Icon.pause ])
             , Ui.when (not (gone ag.state))
                 (if confirming then
                     span [ class "confirm" ]
@@ -674,7 +672,7 @@ agentRow shared model d ag =
                         ]
 
                  else
-                    Ui.btn "ghost" [ class "btn-icon stop", onClick (Stop ag), title "Stop: kill its turn and release it. A builder fab waits on fails the workstream, which asks you to retry or abandon." ] [ Ui.icon Icon.square ]
+                    Ui.btn "ghost" [ class "btn-icon stop", onClick (Stop ag), title "Stop: kill its turn and release it. Active builds fail with Retry or Abandon. A builder waiting on questions is replaced after the last answer." ] [ Ui.icon Icon.square ]
                 )
             ]
         , Ui.when (ag.error /= "") (div [ class "agent-error" ] [ text ag.error ])
@@ -1150,16 +1148,21 @@ phaseToneName p =
 -- RAIL
 
 
+otherBlockers : WorkstreamDetail -> List String
+otherBlockers d =
+    Maybe.map .blockedOn d.task
+        |> Maybe.withDefault []
+        |> List.filter (\bid -> not (List.member bid d.ws.waitingOn))
+
+
 blockedBy : WorkstreamDetail -> Model -> Html Msg
 blockedBy d model =
-    case d.task of
-        Just t ->
-            let
-                others =
-                    List.filter (\bid -> not (List.member bid d.ws.waitingOn)) t.blockedOn
-            in
-            Ui.when (not (List.isEmpty others))
-                (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
+    case otherBlockers d of
+        [] ->
+            Ui.none
+
+        others ->
+            Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
                     [ div [ class "list" ]
                         (List.map
                             (\bid ->
@@ -1176,10 +1179,6 @@ blockedBy d model =
                             others
                         )
                     ]
-                )
-
-        Nothing ->
-            Ui.none
 
 
 firstLine : String -> String

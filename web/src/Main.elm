@@ -186,6 +186,15 @@ query url k =
         |> Maybe.withDefault ""
 
 
+routePath : Url -> String
+routePath url =
+    if String.length url.path > 1 && String.endsWith "/" url.path then
+        String.dropRight 1 url.path
+
+    else
+        url.path
+
+
 route : Shared -> Url -> ( Page, Cmd Msg )
 route shared url =
     let
@@ -193,11 +202,7 @@ route shared url =
             query url
 
         path =
-            if String.length url.path > 1 && String.endsWith "/" url.path then
-                String.dropRight 1 url.path
-
-            else
-                url.path
+            routePath url
     in
     if path == "/" || path == "" then
         let
@@ -282,8 +287,9 @@ within page url =
                 Nothing
 
         Workstream m ->
-            -- A native jump to a question must not recreate its form.
-            if url.path == Api.wsHref m.id && String.startsWith "answer-" (Maybe.withDefault "" url.fragment) then
+            -- A question jump or Back must not recreate the forms. A new
+            -- agent selection still opens that agent's transcript.
+            if Url.percentDecode (routePath url) == Just (Api.wsHref m.id) && query url "agent" == m.agentQuery then
                 Just ( page, Cmd.none )
 
             else

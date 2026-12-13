@@ -133,8 +133,19 @@ sync needs model =
     let
         keys =
             Set.fromList (List.map cardKey needs)
+
+        reopened x nd =
+            case nd.item of
+                NeedNote n ->
+                    n.id == x.note.id && n.rev > x.note.rev
+
+                _ ->
+                    False
     in
-    { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
+    { model
+        | sent = Dict.filter (\k _ -> Set.member k keys) model.sent
+        , answered = List.filter (\x -> not (List.any (reopened x) needs)) model.answered
+    }
 
 
 draft : String -> Model -> String
@@ -310,20 +321,11 @@ waits, by leverage.
 view : Clock -> { showWs : Bool, emptyText : String } -> List Need -> Model -> Html Msg
 view clock opts needs model =
     let
-        answeredIds =
-            Set.fromList (List.map (.note >> .id) model.answered)
+        answeredKeys =
+            Set.fromList (List.map (.note >> noteKey) model.answered)
 
         waiting =
-            List.filter
-                (\nd ->
-                    case nd.item of
-                        NeedNote n ->
-                            not (Set.member n.id answeredIds)
-
-                        _ ->
-                            True
-                )
-                needs
+            List.filter (\nd -> not (Set.member (cardKey nd) answeredKeys)) needs
     in
     Keyed.node "div"
         [ class "needs" ]
@@ -523,7 +525,7 @@ questionCard clock showWs model nd q =
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =
-    case List.filter (\x -> x.note.id == n.id) model.answered of
+    case List.filter (\x -> noteKey x.note == noteKey n) model.answered of
         x :: _ ->
             viewAnswered x
 

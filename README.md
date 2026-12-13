@@ -141,7 +141,11 @@ old one to exit (`$FAB_HOME/serve.lock`).
   redirect it, since the factory's send resumes it. Stopping the builder a
   workstream waits on fails the workstream with a question: Retry starts a
   new builder on its branch, Abandon leaves it failed. A builder nothing
-  waits on just stops; the next steer replaces it.
+  waits on just stops; the next steer replaces it. While a builder is
+  waiting on blocking questions, steers are queued instead. The last
+  answer delivers them together, resuming a paused builder or replacing
+  a stopped one. If questions are removed or moved to a different TASK,
+  the next tick refreshes the wait and resumes when none remain.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
