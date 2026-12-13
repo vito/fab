@@ -356,6 +356,10 @@ type FabDev {
     Delivery fails as it does without a GitHub token.
     """
     noToken: Boolean! = false,
+    """
+    Give a check its own demo ledger instead of sharing an existing demo.
+    """
+    instance: String! = "",
   ): Service! {
     # Browsers reach it as http://fab:7070 (a service binding named fab).
     # Its owner merges a delivered PR 20s after it opens, seen within 5s.
@@ -366,6 +370,7 @@ type FabDev {
     container.from("alpine:3.22")
       .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
+      .withEnvVariable("FAB_NONCE", instance)
       .withExposedPort(7070)
       .asService(args: args)
   }
@@ -455,7 +460,7 @@ type FabDev {
   fab's refusals carried into errors.
   """
   chiefTools(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
-    print(checkChief(demo(source)))
+    print(checkChief(demo(source, settle: "3s", instance: Random.string)))
     null
   }
 

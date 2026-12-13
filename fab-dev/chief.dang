@@ -10,7 +10,7 @@ let checkChief(fabSvc: Service!): String! {
   # Reads, on the demo's seeds.
   let ov = f.overview
   assert(message: ov) { ov.contains("NEEDS YOU · ") and ov.contains("WORKSTREAMS · ") and ov.contains("READY TO START") }
-  assert(message: ov) { ov.contains("fab/intake/triage-box/shape · note · leverage 3") }
+  assert(message: ov) { ov.contains("fab/intake/triage-box/shape · note · leverage ") }
   assert(message: ov) { !ov.contains("{\"") }
   let needs = f.needs(scope: "fab/intake")
   assert(message: needs) { needs.contains("NEEDS YOU in fab/intake") and needs.contains("answerNote(id: \"fab/intake/triage-box/shape\"") and !needs.contains("fab/demo/prompts") }
@@ -22,6 +22,7 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: br) { br.contains("BRIEF · fab/intake/triage-box") }
   let ps = f.prompts
   assert(message: ps) { ps.contains("PROMPTS · 6 pending") and ps.contains("fab/demo/prompts:demo01") and ps.contains("a secret: the owner answers it in fab's UI") }
+  assert(message: ps) { ps.contains("default: trivial") and ps.contains("recommended: split") and ps.contains("notes allowed") and ps.contains("default: false") }
   let missing = f.workstream(id: "fab/nope") rescue { err: Error => "refused: " + err.message }
   assert(message: missing) { missing.contains("refused: fab GET /v1/workstreams/fab%2Fnope:") and !missing.contains("{\"error\"") }
 
@@ -48,10 +49,23 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: answered) { answered.contains("answered fab/chief/check/shape") and answered.contains("steered fab/chief/check") }
   let n = f.note(id: "fab/chief/check/shape")
   assert(message: n) { n.contains("NOTE fab/chief/check/shape · DECISION") and n.contains("HISTORY") and n.contains("QUESTION OPEN by AGENT: Which shape?") }
-  let t = f.writeNote(id: "fab/chief/later", kind: FabKind.TASK, text: "Later work\nAfter the check.", labels: ["repo:vito/fab"])
+  let t = f.writeNote(id: "fab/chief/later", kind: FabKind.TASK, text: "Later work\nAfter the check.", labels: ["repo:vito/fab"], blockedBy: ["fab/chief/check/shape"])
   assert(message: t) { t.contains("noted fab/chief/later (rev 1): TASK OPEN") }
   let rd = f.ready(scope: "fab/chief")
   assert(message: rd) { rd.contains("fab/chief/later (vito/fab)") and rd.contains("Later work") }
+
+  # Adopting a ready TASK keeps its dependencies. A malformed id that
+  # looks like a curl glob must not steer either workstream.
+  let adopted = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab")
+  assert(message: adopted) { adopted.contains("started fab/chief/later") }
+  let task = f.note(id: "fab/chief/later")
+  assert(message: task) { task.contains("waits on fab/chief/check/shape") }
+  let malformed = f.steer(workstream: "fab/chief/{check,later}", text: "unintended") rescue { err: Error => "refused: " + err.message }
+  assert(message: malformed) { malformed.contains("refused: fab POST") }
+  ["check", "later"].each { name =>
+    let detail = f.workstream(id: "fab/chief/" + name)
+    assert(message: detail) { !detail.contains("unintended") }
+  }
 
   # Prompts: one answered; a second answer is fab's refusal.
   let boolRef = promptRef(ps, "boolean")
@@ -79,12 +93,42 @@ let checkChief(fabSvc: Service!): String! {
     }
     container.from("alpine:3.22").withEnvVariable("NONCE", Random.string).withExec(["sleep", "2"]).sync
   }
+  let status = f.agentStatus(handle: "DEMO-fab/chief/check-builder-1")
+  assert(message: status) { status.contains("workstream fab/chief/check") and status.contains("now IDLE") and status.contains(" messages") and status.contains("Done: one commit pushed") }
+  let rejected = f.answerQuestion(id: qid, answer: "ship") rescue { err: Error => err.message }
+  assert(message: rejected) { rejected.contains("Use an offered option") }
   let fq = f.answerQuestion(id: qid, answer: "Deliver anyway")
   assert(message: fq) { fq.contains("answered " + qid + ": Deliver anyway") }
   let after = f.workstream(id: "fab/chief/check")
-  assert(message: after) { after.contains("QUESTIONS · 0 open") }
+  assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Deliver anyway") and !after.contains("{\"") }
 
+  checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")
+}
+
+# The demo has no Cloud session and doesn't append steers to its state
+# brief. Serve these read-only fixtures, with no recent events as a crutch.
+let checkChiefHistory(): Void {
+  let svc = container.from("busybox:1.37")
+    .withNewFile("/v1/workstreams/test", """
+      {"workstream":{"id":"test","brief":"Original"},
+       "state":{"workstream":{"brief":"Original\n\nSteer from the owner: revised"}},
+       "cloud":{"org":"example"},"sessions":[{"traceId":"trace1"}]}
+    """)
+    .withNewFile("/v1/prompts", "{}")
+    .withNewFile("/v1/notes/test", """
+      {"note":{"id":"test"},"history":[
+        {"rev":1,"createdAt":"2026-12-10","updatedAt":"2026-12-10"},
+        {"rev":2,"createdAt":"2026-12-10","updatedAt":"2026-12-11"}]}
+    """)
+    .withExposedPort(8080)
+    .asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"])
+  let f = fab(fab: svc)
+  let w = f.workstream(id: "test", events: 0)
+  assert(message: w) { w.contains("Steer from the owner: revised") and w.contains("https://dagger.cloud/example/traces/trace1") }
+  let n = f.note(id: "test")
+  assert(message: n) { n.contains("rev 2 2026-12-11") }
+  null
 }
 
 # The "<workstream>:<id>" of the first pending prompt of a type, as

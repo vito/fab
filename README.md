@@ -315,8 +315,9 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
 
 It is only in the `chief` env, not the base config, on purpose: fab's
 builders also work in vito/fab checkouts, in sessions on your machine,
-where `tcp://localhost:7070` is your fab. In the base config they would get
-these tools too.
+where `tcp://localhost:7070` is your fab. The base workspace doesn't expose
+`fab` to their DangEval. This is an opt-in, not an authorization boundary:
+keep the unauthenticated API private.
 
 ## Develop
 

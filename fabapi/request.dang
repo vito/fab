@@ -1,0 +1,42 @@
+# A path as fab takes it ("/" alone is the root, "").
+let clean(p: String!): String! {
+  p.trimSpace.trim("/")
+}
+
+# One escaped id per path segment, including slashes. Also safe in ?scope=.
+let esc(s: String!): String! {
+  URL("/").appendPath([s]).escapedPath.trimPrefix("/")
+    .replace("&", "%26").replace("+", "%2B").replace(";", "%3B")
+}
+
+# Read endpoint as notes/ does: Host.service's ports are only available
+# while bound. fab's DNS-rebinding guard expects Host: localhost.
+let call(fab: Service!, method: String!, path: String!, body: String!): String! {
+  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let port = endpoint.split(":").takeLast[0]!
+  let url = `http://fab:${port}${path}`
+  # Never retry a write: fab may have committed it before the connection
+  # broke. Disable curl's URL expansion even for malformed ids.
+  let args = ["curl", "-sS", "--globoff", "--fail-with-body", "-H", "Host: localhost"]
+  if (method == "POST") {
+    args += ["-H", "Content-Type: application/json", "--data-binary", "@/body.json"]
+  }
+  let out = container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", fab)
+    .withNewFile("/body.json", body)
+    .withEnvVariable("NONCE", Random.string)
+    .withExec(args + [url], expect: ReturnType.ANY)
+  let code = out.exitCode
+  let stdout = out.stdout
+  if (code != 0) {
+    let prefix = `fab ${method} ${path}: `
+    if (code == 22) {
+      let e = ((JSON.decode(stdout) :: {{error: String}}).error) rescue { err: Error => null }
+      raise prefix + (e ?? stdout.trimSpace)
+    }
+    let hint = if (method == "POST") { "; outcome unknown, check fab before retrying" } else { "" }
+    raise prefix + out.stderr.trimSpace + hint
+  }
+  stdout
+}
