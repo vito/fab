@@ -219,6 +219,45 @@ and `/scopes` shows the tree. `GET /v1/notes?scope=` lists a subtree with
 what is derived for each note (blocked, blockedOn, blocks, leverage), and
 `GET /v1/scopes` the tree with counts.
 
+**Deleting garbage.** DROPPED (a note) and Abandon (a workstream) retire
+real work and keep it. For what should never have existed (a workstream
+started with the wrong brief, stray notes, a whole scope tree of them),
+the owner can delete, from the UI's Delete actions or the API; agents
+can't (neither the notes module nor the factory has a way to):
+
+- `DELETE /v1/notes/{id}`: a note and every revision of it. A
+  workstream's TASK note goes only with its workstream.
+- `DELETE /v1/workstreams/{id}`: its TASK note, the notes it owns (not
+  those of a workstream inside it), and everything fab holds for it: its
+  agents, sessions, prompts, questions, events, steps and log in fab.db;
+  `sessions/<ws>.json` and `.log`, its reports and attachments under
+  `$FAB_HOME`; the forever grants given in it that no other workstream
+  asked for, and the `fab.toml` rules only its branches match.
+- `DELETE /v1/scopes/{path}`: everything at or under a path, notes and
+  workstreams alike.
+
+Each takes `?preview=1` first: it lists exactly what goes, what refers to
+it from outside (notes elsewhere `blockedBy` it lose that edge; legacy
+`ws:`-labelled notes lose the label; what fab relayed when the owner
+answered one of its notes, a steer into a workstream that stays or a
+message to an agent, loses the question and the answer in fab.db's
+events, steps, state, log and saved conversations, as relayed and as the
+factory quotes it, and for good: a step that was running, or a
+conversation saved again from the engine, is redacted as it is written.
+A live agent's conversation in the engine, a report already written and
+the traces keep it), and the workstreams' `fab/<path>/…`
+branches and pull requests on GitHub, with a `token`. The deletion sends
+`{"token", "closeDraftPRs", "deleteBranches"}` back; without a token it is
+refused (428), and if what it names changed since (a note written or
+revised, an agent spawned) it is refused with the new preview (409). A
+workstream is stopped first: its step in flight cancelled, its live agents
+stopped, its pending prompts cancelled, its session released. GitHub is
+left alone unless the owner opts in to closing its open draft pull
+requests and deleting its branches (with the host's `gh`), and a branch
+with an open non-draft or merged pull request is never deleted. All that
+is left is one `deleted` entry in the log: the kind, the path and the
+counts, not the content. There is no undo.
+
 **Upgrading a fab.db from before scopes** happens once, when fab opens it
 (`PRAGMA user_version` 1): each workstream keeps its id, now a path of one
 segment, so its branches, pull requests, sessions and reports stay as
@@ -236,7 +275,8 @@ factory and notes module until they are reopened; fab still reads their
 as builders get them),
 `fab-dev/prompts-api` fab's prompt API over the demo,
 `fab-dev/scopes-api` scopes, Needs-you's leverage and answer routing over
-the demo, and `fab-dev/ready-api` the Ready list. `crossSessionProbe`,
+the demo, `fab-dev/ready-api` the Ready list, and `fab-dev/delete-api`
+deleting a workstream, a note and a scope over the demo. `crossSessionProbe`,
 `holderLoadsFactory`, `holderSpawnsBuilder` (a real builder spawned by
 `factory { step }`, under a recorded model, calling its delivery tools),
 `restartProbe`, `restartServe` and `provenanceProbe`

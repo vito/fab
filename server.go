@@ -71,6 +71,14 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/ready", s.needRunner(s.ready))
 	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 
+	// Deleting what should never have existed: the owner's only, never
+	// an agent's (the notes module and the factory have no way to).
+	// ?preview=1 lists what would go, with a token; the deletion sends it
+	// back. A path in /v1/scopes/{path} is escaped like an id.
+	mux.HandleFunc("DELETE /v1/notes/{id}", s.needRunner(s.deleter(deleteKindNote, "id")))
+	mux.HandleFunc("DELETE /v1/workstreams/{ws}", s.needRunner(s.deleter(deleteKindWorkstream, "ws")))
+	mux.HandleFunc("DELETE /v1/scopes/{path}", s.needRunner(s.deleter(deleteKindScope, "path")))
+
 	web, _ := fs.Sub(webFS, "web")
 	page := func(name string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -789,6 +797,62 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
+}
+
+// deleter serves DELETE of a note, workstream or scope. With ?preview=1 it
+// answers {preview}: what would go, and its token. Otherwise the body is
+// {token, closeDraftPRs, deleteBranches} (DeleteOptions), and it answers
+// {result}. 404: nothing there; 409: a workstream's TASK note, or the set
+// changed since the preview, with the new {preview}; 428: no token (preview
+// first), with the {preview}; 400: no path.
+func (s *server) deleter(kind, param string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		root := r.PathValue(param)
+		var o DeleteOptions
+		if p := r.URL.Query().Get("preview"); p == "1" || p == "true" {
+			prev, err := s.r.PreviewDelete(r.Context(), kind, root)
+			if err != nil {
+				deleteError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"preview": prev})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err == nil && len(strings.TrimSpace(string(body))) > 0 {
+			err = json.Unmarshal(body, &o)
+		}
+		if err != nil {
+			httpError(w, http.StatusBadRequest, fmt.Errorf("body: %w", err))
+			return
+		}
+		res, err := s.r.Delete(r.Context(), kind, root, o)
+		if err != nil {
+			deleteError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"result": res})
+	}
+}
+
+func deleteError(w http.ResponseWriter, err error) {
+	var changed *ErrDeleteChanged
+	var task ErrWorkstreamTask
+	var bad ErrInvalidDelete
+	switch {
+	case errors.As(err, &changed):
+		status := http.StatusConflict
+		if changed.Missing {
+			status = http.StatusPreconditionRequired
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error(), "preview": changed.Preview})
+	case errors.As(err, &task):
+		httpError(w, http.StatusConflict, err)
+	case errors.As(err, &bad):
+		httpError(w, http.StatusBadRequest, err)
+	default:
+		storeError(w, err)
+	}
 }
 
 // answerNote answers a QUESTION note: a DECISION by USER, sent on to the

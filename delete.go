@@ -1,0 +1,1177 @@
+package fab
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Deleting what should never have existed: a note (with its history), a
+// workstream (its TASK note, the notes it owns, and everything fab holds
+// for it), or a whole scope (everything at or under a path). DROPPED and
+// Abandon retire real work and keep it; this is for mistakes, and keeps
+// nothing but one feed entry saying what kind of thing went, where, how
+// much, and when.
+//
+// Only the owner deletes, through /v1 (and the UI on it): neither the notes
+// module nor the factory can. Every deletion is previewed first; the
+// preview's token names exactly what it lists, and a deletion whose set
+// changed since is refused with the new preview. A workstream is stopped
+// before it goes: its step in flight cancelled, its live agents stopped,
+// its pending prompts cancelled, its session released. GitHub is left
+// alone unless the owner opts in to closing its open draft pull requests
+// and deleting its fab/<path>/... branches, and a branch with an open
+// non-draft or a merged pull request is never deleted.
+
+// Kinds of deletion.
+const (
+	deleteKindNote       = "note"
+	deleteKindWorkstream = "workstream"
+	deleteKindScope      = "scope"
+)
+
+// DeletePreview is what a deletion would remove, and what refers to it from
+// outside. Token names the set: a deletion must send it back.
+type DeletePreview struct {
+	Kind  string `json:"kind"`
+	Root  string `json:"root"`
+	Token string `json:"token"`
+	// Notes go with every revision they have.
+	Notes []DeleteNote `json:"notes"`
+	// Workstreams go with everything fab holds for them.
+	Workstreams []DeleteWorkstream `json:"workstreams"`
+	// Grants are forever grants given in these workstreams that no other
+	// workstream's prompt was asked under.
+	Grants []PromptGrant `json:"grants"`
+	// Rules are fab.toml's rules that only these workstreams' branches
+	// match (an "Always allow this" for one of them, say).
+	Rules []DeleteRule `json:"rules"`
+	// BlockedBy are notes outside the set that wait on notes in it: they
+	// lose those edges (and are BLOCKED no longer, if that was all).
+	BlockedBy []DeleteRef `json:"blockedBy"`
+	// Labelled are notes outside the set labelled ws:<a workstream in
+	// it> (from before scopes): they lose the label.
+	Labelled []DeleteRef `json:"labelled"`
+	// Quotes are what fab relayed when the owner answered a note in the
+	// set, kept outside it: they lose the question and the answer.
+	Quotes []DeleteQuote `json:"quotes"`
+	// GitHub is what is there of the workstreams: listed, never touched
+	// but by opt-in.
+	GitHub DeleteGitHub `json:"github"`
+	Counts DeleteCounts `json:"counts"`
+}
+
+// DeleteNote is a note a deletion removes.
+type DeleteNote struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	Rev        int    `json:"rev"`
+	Revisions  int    `json:"revisions"`
+	Title      string `json:"title"`
+	Workstream bool   `json:"workstream,omitempty"`
+}
+
+// DeleteWorkstream is a workstream a deletion removes, and what of it fab
+// holds.
+type DeleteWorkstream struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Phase string `json:"phase"`
+	Repo  string `json:"repo,omitempty"`
+	// Held: its session is held now (it is released first); Stepping: a
+	// step of it is in flight (it is cancelled first).
+	Held     bool          `json:"held"`
+	Stepping bool          `json:"stepping"`
+	Agents   []DeleteAgent `json:"agents"`
+	// Sessions are the engine sessions it held, as recorded.
+	Sessions int `json:"sessions"`
+	// Prompts are every prompt its sessions queued; Pending those still
+	// waiting (they are cancelled).
+	Prompts        int      `json:"prompts"`
+	PendingPrompts []string `json:"pendingPrompts"`
+	Questions      int      `json:"questions"`
+	OpenQuestions  int      `json:"openQuestions"`
+	Events         int      `json:"events"`
+	Steps          int      `json:"steps"`
+	Feed           int      `json:"feed"`
+	Reports        []string `json:"reports"`
+	// Files are under $FAB_HOME: its session's json and log, its reports
+	// and its pull requests' attachments.
+	Files []string `json:"files"`
+}
+
+// DeleteAgent is an agent of a workstream a deletion removes; Live ones
+// are stopped first.
+type DeleteAgent struct {
+	Handle string `json:"handle"`
+	Role   string `json:"role"`
+	State  string `json:"state"`
+	Live   bool   `json:"live"`
+}
+
+// DeleteRule is a fab.toml rule a deletion removes.
+type DeleteRule struct {
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Subject Patterns `json:"subject"`
+	rule    PromptRule
+}
+
+// DeleteRef is a note outside the set that refers to it: Drops are the
+// blockedBy edges it loses, Label the ws: label.
+type DeleteRef struct {
+	ID    string   `json:"id"`
+	Kind  string   `json:"kind"`
+	Drops []string `json:"drops,omitempty"`
+	Label string   `json:"label,omitempty"`
+}
+
+// DeleteQuote is a message fab relayed when the owner answered Note
+// (Runner.AnswerNote): a steer into workstream WS, or a send to an agent
+// (WS is then the question's workstream, or ""). It quotes the question
+// and the answer; the deletion redacts it, in every row of fab.db that
+// carries it (the event, its step and the factory's state, the log, an
+// agent's saved conversation), to say only which note was answered.
+type DeleteQuote struct {
+	WS   string `json:"ws"`
+	Note string `json:"note"`
+	Via  string `json:"via"` // "steer" or "send"
+	text string
+	// agentWS is the workstream of the agent a send went to, if fab
+	// knows it: its conversation is there.
+	agentWS string
+}
+
+// answeredNotePrefix starts every message Runner.AnswerNote relays.
+const answeredNotePrefix = "The owner answered note "
+
+// answeredNote is the note in gone that msg, a message AnswerNote relayed,
+// answers.
+func answeredNote(msg string, gone map[string]bool) (string, bool) {
+	rest, ok := strings.CutPrefix(msg, answeredNotePrefix)
+	if !ok {
+		return "", false
+	}
+	for id := range gone {
+		if strings.HasPrefix(rest, id+".\n") || strings.HasPrefix(rest, id+", which") {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// redactedAnswer is what a quote of note's answer says once it is deleted.
+func redactedAnswer(note string) string {
+	return answeredNotePrefix + note + " (since deleted)."
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// answerQuotes are the messages relayed for answers to notes in gone, in
+// the workstreams not in deletedWS (theirs go with them), oldest first.
+func answerQuotes(ctx context.Context, q queryer, gone, deletedWS map[string]bool) ([]DeleteQuote, error) {
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	// A send's agent may live in another workstream than its log entry.
+	rows, err := q.QueryContext(ctx, `SELECT ws, '', 'steer', json_extract(body, '$.text') FROM events
+			WHERE kind = 'steer' AND instr(body, ?1) > 0
+		UNION ALL
+		SELECT f.ws, coalesce(a.ws, ''), 'send', json_extract(f.data, '$.text') FROM feed f
+			LEFT JOIN agents a ON a.handle = json_extract(f.data, '$.handle')
+			WHERE f.type = 'agent.sent' AND instr(f.data, ?1) > 0`, answeredNotePrefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var quotes []DeleteQuote
+	for rows.Next() {
+		var ws, agentWS, via string
+		var text sql.NullString
+		if err := rows.Scan(&ws, &agentWS, &via, &text); err != nil {
+			return nil, err
+		}
+		if deletedWS[ws] {
+			continue
+		}
+		if id, ok := answeredNote(text.String, gone); ok {
+			quotes = append(quotes, DeleteQuote{WS: ws, Note: id, Via: via, text: text.String, agentWS: agentWS})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(quotes, func(a, b DeleteQuote) int {
+		return cmp.Or(strings.Compare(a.WS, b.WS), strings.Compare(a.Note, b.Note), strings.Compare(a.Via, b.Via))
+	})
+	return quotes, nil
+}
+
+// DeleteGitHub is what GitHub has of the workstreams.
+type DeleteGitHub struct {
+	// Checked: read from GitHub now; otherwise from what the factory's
+	// state recorded, and nothing can be done there.
+	Checked  bool           `json:"checked"`
+	Error    string         `json:"error,omitempty"`
+	Pulls    []DeletePull   `json:"pulls"`
+	Branches []DeleteBranch `json:"branches"`
+}
+
+// DeletePull is a pull request of a workstream a deletion removes.
+// Closable: an open draft, which closeDraftPRs closes.
+type DeletePull struct {
+	WS       string `json:"ws"`
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	URL      string `json:"url,omitempty"`
+	Branch   string `json:"branch"`
+	State    string `json:"state"`
+	Draft    bool   `json:"draft"`
+	Closable bool   `json:"closable"`
+}
+
+// DeleteBranch is a fab/<path>/... branch of a workstream a deletion
+// removes. Deletable: deleteBranches deletes it (Why says on what terms, or
+// why not).
+type DeleteBranch struct {
+	WS        string `json:"ws"`
+	Repo      string `json:"repo"`
+	Name      string `json:"name"`
+	Deletable bool   `json:"deletable"`
+	Why       string `json:"why,omitempty"`
+	// Drafts are its open draft pull requests: it is deleted only once
+	// they are closed (closeDraftPRs).
+	Drafts []int `json:"drafts,omitempty"`
+}
+
+// DeleteCounts sums a preview.
+type DeleteCounts struct {
+	Notes       int `json:"notes"`
+	Revisions   int `json:"revisions"`
+	Workstreams int `json:"workstreams"`
+	Agents      int `json:"agents"`
+	Sessions    int `json:"sessions"`
+	Prompts     int `json:"prompts"`
+	Questions   int `json:"questions"`
+	Events      int `json:"events"`
+	Steps       int `json:"steps"`
+	Feed        int `json:"feed"`
+	Files       int `json:"files"`
+	Grants      int `json:"grants"`
+	Rules       int `json:"rules"`
+	References  int `json:"references"`
+	Quotes      int `json:"quotes"`
+}
+
+// DeleteOptions are a deletion's: the preview's token, and what it may do
+// on GitHub.
+type DeleteOptions struct {
+	Token          string `json:"token"`
+	CloseDraftPRs  bool   `json:"closeDraftPRs"`
+	DeleteBranches bool   `json:"deleteBranches"`
+}
+
+// DeleteResult is what a deletion did.
+type DeleteResult struct {
+	Deleted DeletePreview `json:"deleted"`
+	// Closed and DeletedBranches are what it did on GitHub.
+	Closed          []DeletePull   `json:"closed"`
+	DeletedBranches []DeleteBranch `json:"deletedBranches"`
+	// Errors are what went wrong on the way that didn't stop it: an agent
+	// that wouldn't stop, a file, fab.toml, GitHub.
+	Errors []string `json:"errors"`
+}
+
+// ErrDeleteChanged refuses a deletion whose set changed since its preview
+// (or was never previewed): Preview is the set as it is now.
+type ErrDeleteChanged struct {
+	Preview DeletePreview
+	Missing bool // no token was sent
+}
+
+func (e *ErrDeleteChanged) Error() string {
+	if e.Missing {
+		return "preview it first (?preview=1) and send its token"
+	}
+	return "what this would delete changed since its preview: review the new one"
+}
+
+// ErrWorkstreamTask refuses deleting a workstream's TASK note on its own.
+type ErrWorkstreamTask struct{ ID string }
+
+func (e ErrWorkstreamTask) Error() string {
+	return fmt.Sprintf("%s is workstream %s's TASK, which fab keeps: delete the workstream instead", e.ID, e.ID)
+}
+
+// ErrInvalidDelete is a deletion of nothing: no path, or an unknown kind.
+type ErrInvalidDelete struct{ Reason string }
+
+func (e ErrInvalidDelete) Error() string { return "invalid deletion: " + e.Reason }
+
+// deleteTargets resolves what a deletion of kind at root removes: the notes
+// and workstreams.
+func (s *Store) deleteTargets(ctx context.Context, kind, root string) ([]Note, []Workstream, *NoteIndex, error) {
+	if root == "" {
+		return nil, nil, nil, ErrInvalidDelete{"no path: name a note, a workstream or a scope"}
+	}
+	x, err := s.NoteIndex(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var notes []Note
+	var wss []Workstream
+	switch kind {
+	case deleteKindNote:
+		n, ok := x.Notes[root]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("note %s: %w", root, ErrNotFound)
+		}
+		if _, ok := x.WS[root]; ok {
+			return nil, nil, nil, ErrWorkstreamTask{root}
+		}
+		notes = []Note{n}
+	case deleteKindWorkstream:
+		w, ok := x.WS[root]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("workstream %s: %w", root, ErrNotFound)
+		}
+		wss = []Workstream{w}
+		// Its TASK and the notes it owns: under its path, and not inside a
+		// workstream of its own (that one is kept, with what it owns).
+		for id, n := range x.Notes {
+			if w, ok := x.EnclosingWorkstream(id); ok && w.ID == root {
+				notes = append(notes, n)
+			}
+		}
+	case deleteKindScope:
+		for id, n := range x.Notes {
+			if InScope(id, root) {
+				notes = append(notes, n)
+			}
+		}
+		for id, w := range x.WS {
+			if InScope(id, root) {
+				wss = append(wss, w)
+			}
+		}
+		if len(notes) == 0 && len(wss) == 0 {
+			return nil, nil, nil, fmt.Errorf("scope %s: %w", root, ErrNotFound)
+		}
+	default:
+		return nil, nil, nil, ErrInvalidDelete{fmt.Sprintf("kind %q is not note, workstream or scope", kind)}
+	}
+	slices.SortFunc(notes, func(a, b Note) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(wss, func(a, b Workstream) int { return strings.Compare(a.ID, b.ID) })
+	return notes, wss, x, nil
+}
+
+func jsonList(ids []string) string {
+	b, _ := json.Marshal(nonNil(ids))
+	return string(b)
+}
+
+func (s *Store) count(ctx context.Context, q string, args ...any) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+// feedOf is the feed entries a deletion removes: its workstreams', and
+// those telling of its notes.
+const feedOf = `(ws IN (SELECT value FROM json_each(?1))
+	OR (type IN ('note.recorded', 'note.answered', 'note.ready') AND json_extract(data, '$.id') IN (SELECT value FROM json_each(?2)))
+	OR (type = 'note.relay-failed' AND json_extract(data, '$.note') IN (SELECT value FROM json_each(?2))))`
+
+// planDelete is the preview of a deletion of kind at root, with GitHub read
+// if withGitHub.
+func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub bool) (DeletePreview, error) {
+	root = strings.Trim(strings.TrimSpace(root), "/")
+	p := DeletePreview{Kind: kind, Root: root, Notes: []DeleteNote{}, Workstreams: []DeleteWorkstream{}, Grants: []PromptGrant{},
+		Rules: []DeleteRule{}, BlockedBy: []DeleteRef{}, Labelled: []DeleteRef{}, Quotes: []DeleteQuote{},
+		GitHub: DeleteGitHub{Pulls: []DeletePull{}, Branches: []DeleteBranch{}}}
+	notes, wss, x, err := r.Store.deleteTargets(ctx, kind, root)
+	if err != nil {
+		return p, err
+	}
+	st := r.Store
+	gone := map[string]bool{}
+	var noteIDs, wsIDs []string
+	for _, n := range notes {
+		gone[n.ID] = true
+		noteIDs = append(noteIDs, n.ID)
+		revs, err := st.count(ctx, `SELECT count(*) FROM note_revisions WHERE id = ?`, n.ID)
+		if err != nil {
+			return p, err
+		}
+		_, ws := x.WS[n.ID]
+		p.Notes = append(p.Notes, DeleteNote{ID: n.ID, Kind: n.Kind, Status: n.Status, Rev: n.Rev, Revisions: revs,
+			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"})
+		p.Counts.Revisions += revs
+	}
+	deletedWS := map[string]bool{}
+	for _, w := range wss {
+		deletedWS[w.ID] = true
+		wsIDs = append(wsIDs, w.ID)
+	}
+	r.mu.Lock()
+	stepping := map[string]bool{}
+	for ws := range r.stepping {
+		stepping[ws] = true
+	}
+	r.mu.Unlock()
+	for _, w := range wss {
+		d := DeleteWorkstream{ID: w.ID, Title: truncate(w.Title, 120), Phase: w.Phase, Repo: w.Repo, Agents: []DeleteAgent{},
+			PendingPrompts: []string{}, Reports: []string{}, Files: []string{}, Stepping: stepping[w.ID]}
+		d.Held = r.SessionHeld(ctx, w.ID)
+		agents, err := st.Agents(ctx, w.ID)
+		if err != nil {
+			return p, err
+		}
+		for _, a := range agents {
+			live := a.State != "STOPPED" && a.State != "LOST" && a.State != "RELEASED"
+			d.Agents = append(d.Agents, DeleteAgent{Handle: a.Handle, Role: strings.TrimSpace(a.Role + " " + a.Unit), State: a.State, Live: live})
+		}
+		prompts, err := st.Prompts(ctx, PromptQuery{WS: w.ID})
+		if err != nil {
+			return p, err
+		}
+		d.Prompts = len(prompts)
+		for _, pr := range prompts {
+			if pr.Pending() {
+				d.PendingPrompts = append(d.PendingPrompts, pr.ID)
+			}
+		}
+		qs, err := st.Questions(ctx, w.ID, false)
+		if err != nil {
+			return p, err
+		}
+		d.Questions = len(qs)
+		for _, q := range qs {
+			if q.Open() {
+				d.OpenQuestions++
+			}
+		}
+		for _, c := range []struct {
+			n *int
+			q string
+		}{
+			{&d.Sessions, `SELECT count(*) FROM ws_sessions WHERE ws = ?`},
+			{&d.Events, `SELECT count(*) FROM events WHERE ws = ?`},
+			{&d.Steps, `SELECT count(*) FROM steps WHERE ws = ?`},
+			{&d.Feed, `SELECT count(*) FROM feed WHERE ws = ?`},
+		} {
+			if *c.n, err = st.count(ctx, c.q, w.ID); err != nil {
+				return p, err
+			}
+		}
+		reports, err := st.Reports(ctx, w.ID)
+		if err != nil {
+			return p, err
+		}
+		for _, rep := range reports {
+			d.Reports = append(d.Reports, rep.Name)
+		}
+		d.Files = r.workstreamFiles(w.ID)
+		p.Workstreams = append(p.Workstreams, d)
+		p.Counts.Agents += len(d.Agents)
+		p.Counts.Sessions += d.Sessions
+		p.Counts.Prompts += d.Prompts
+		p.Counts.Questions += d.Questions
+		p.Counts.Events += d.Events
+		p.Counts.Steps += d.Steps
+		p.Counts.Files += len(d.Files)
+	}
+	// Every feed entry that goes: the workstreams', and those of notes in
+	// the set that landed in another workstream's (or none).
+	if p.Counts.Feed, err = st.count(ctx, `SELECT count(*) FROM feed WHERE `+feedOf, jsonList(wsIDs), jsonList(noteIDs)); err != nil {
+		return p, err
+	}
+
+	// What refers to the set from outside.
+	var ids []string
+	for id := range x.Notes {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if gone[id] {
+			continue
+		}
+		n := x.Notes[id]
+		var drops []string
+		for _, b := range n.BlockedBy {
+			if gone[b] {
+				drops = append(drops, b)
+			}
+		}
+		if len(drops) > 0 {
+			p.BlockedBy = append(p.BlockedBy, DeleteRef{ID: id, Kind: n.Kind, Drops: drops})
+		}
+		for _, l := range n.Labels {
+			if ws, ok := strings.CutPrefix(l, "ws:"); ok && deletedWS[ws] {
+				p.Labelled = append(p.Labelled, DeleteRef{ID: id, Kind: n.Kind, Label: l})
+			}
+		}
+	}
+	p.Counts.References = len(p.BlockedBy) + len(p.Labelled)
+	quotes, err := answerQuotes(ctx, st.db, gone, deletedWS)
+	if err != nil {
+		return p, err
+	}
+	p.Quotes = append(p.Quotes, quotes...)
+	p.Counts.Quotes = len(p.Quotes)
+
+	if len(wsIDs) > 0 {
+		// Forever grants given in these workstreams, and never asked for
+		// elsewhere.
+		rows, err := st.db.QueryContext(ctx, `SELECT persistent_key, decision, kind, subject, module, ws, prompt_id, granted_at FROM prompt_grants g
+			WHERE ws IN (SELECT value FROM json_each(?1))
+			AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.persistent_key = g.persistent_key AND p.ws NOT IN (SELECT value FROM json_each(?1)))
+			ORDER BY persistent_key`, jsonList(wsIDs))
+		if err != nil {
+			return p, err
+		}
+		for rows.Next() {
+			var g PromptGrant
+			var at string
+			if err := rows.Scan(&g.Key, &g.Decision, &g.Kind, &g.Subject, &g.Module, &g.WS, &g.PromptID, &at); err != nil {
+				rows.Close()
+				return p, err
+			}
+			g.GrantedAt = parseT(at)
+			p.Grants = append(p.Grants, g)
+		}
+		rows.Close()
+		// fab.toml's rules only these workstreams' branches match.
+		if rules, err := r.Rules.Rules(); err == nil {
+			var kept []string
+			for id := range x.WS {
+				if !deletedWS[id] {
+					kept = append(kept, id)
+				}
+			}
+			for _, rule := range rules {
+				if ruleOnlyFor(rule, deletedWS, kept) {
+					p.Rules = append(p.Rules, DeleteRule{Name: rule.Name, Kind: rule.Kind, Subject: rule.Subject, rule: rule})
+				}
+			}
+		}
+	}
+	p.Counts.Grants, p.Counts.Rules = len(p.Grants), len(p.Rules)
+	p.Counts.Notes, p.Counts.Workstreams = len(p.Notes), len(p.Workstreams)
+	p.Token = deleteToken(p, r.SessionsDir)
+	if withGitHub && len(wss) > 0 {
+		p.GitHub = r.githubOf(ctx, wss)
+	}
+	return p, nil
+}
+
+// deleteToken names a preview's set: what it names (notes at their
+// revisions, workstreams and their phases, agents, prompts and questions,
+// reports, files, grants, rules, and the notes outside it rewritten). Not
+// the bookkeeping that always goes with a workstream and grows while it
+// runs (events, steps, sessions, its feed): an idle workstream's tick
+// would refuse every deletion of it. Nor its session's json and log in
+// sessionsDir, which come and go as a tick opens and releases its session.
+// Nor what stopping it changes (agents' and prompts' states, its session),
+// or what GitHub has (a deletion reads that again).
+func deleteToken(p DeletePreview, sessionsDir string) string {
+	type ws struct {
+		ID, Phase      string
+		Agents         []string
+		Prompts        int
+		Questions      int
+		Reports, Files []string
+	}
+	t := struct {
+		Kind, Root string
+		Notes      []string
+		WS         []ws
+		Grants     []string
+		Rules      []DeleteRule
+		BlockedBy  []DeleteRef
+		Labelled   []DeleteRef
+		Quotes     []DeleteQuote
+		Revisions  int
+	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled, Quotes: p.Quotes, Rules: p.Rules, Revisions: p.Counts.Revisions}
+	for _, n := range p.Notes {
+		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d", n.ID, n.Rev))
+	}
+	for _, w := range p.Workstreams {
+		x := ws{ID: w.ID, Phase: w.Phase, Prompts: w.Prompts, Questions: w.Questions, Reports: w.Reports}
+		for _, f := range w.Files {
+			if sessionsDir == "" || filepath.Dir(f) != filepath.Clean(sessionsDir) {
+				x.Files = append(x.Files, f) // reports and attachments
+			}
+		}
+		for _, a := range w.Agents {
+			x.Agents = append(x.Agents, a.Handle)
+		}
+		t.WS = append(t.WS, x)
+	}
+	for _, g := range p.Grants {
+		t.Grants = append(t.Grants, g.Key)
+	}
+	raw, _ := json.Marshal(t)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+// workstreamFiles are ws's files under $FAB_HOME: its session's json and
+// log, its reports and its attachments.
+func (r *Runner) workstreamFiles(ws string) []string {
+	files := []string{}
+	if !validWSName(ws) {
+		return files
+	}
+	if r.SessionsDir != "" {
+		for _, ext := range []string{".json", ".log"} {
+			f := filepath.Join(r.SessionsDir, wsFile(ws)+ext)
+			if _, err := os.Lstat(f); err == nil {
+				files = append(files, f)
+			}
+		}
+	}
+	for _, dir := range []string{r.ReportsDir, r.AttachmentsDir} {
+		if dir == "" {
+			continue
+		}
+		root := filepath.Join(dir, wsFile(ws))
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+	slices.Sort(files)
+	return files
+}
+
+// githubOf is what GitHub has of wss: their fab/<path>/... branches and the
+// pull requests from them (and any their states name), read now if fab can
+// read GitHub, else as the states recorded them.
+func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
+	out := DeleteGitHub{Checked: r.GitHub != nil, Pulls: []DeletePull{}, Branches: []DeleteBranch{}}
+	var errs []string
+	for _, w := range wss {
+		_, raw, err := r.Store.Workstream(ctx, w.ID)
+		if err != nil {
+			continue
+		}
+		var st struct {
+			PRs []trackedPull `json:"prs"`
+		}
+		json.Unmarshal(raw, &st)
+		type key struct{ repo, branch string }
+		var branches []key
+		add := func(k key) {
+			if k.repo != "" && k.branch != "" && !slices.Contains(branches, k) {
+				branches = append(branches, k)
+			}
+		}
+		existing := map[key]bool{}
+		repo := repoName(w.Repo)
+		if r.GitHub != nil && repo != "" {
+			gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			names, err := r.GitHub.Branches(gctx, repo, "fab/"+w.ID+"/")
+			cancel()
+			if err != nil {
+				errs = append(errs, err.Error())
+			}
+			for _, b := range names {
+				if ownBranch(w.ID, b) {
+					existing[key{repo, b}] = true
+					add(key{repo, b})
+				}
+			}
+		}
+		for _, pr := range st.PRs {
+			rp := repoName(pr.Repo)
+			if rp == "" {
+				rp = repo
+			}
+			add(key{rp, pr.Branch})
+		}
+		for _, k := range branches {
+			var pulls []DeletePull
+			unread := false // its pull requests couldn't be read
+			if r.GitHub != nil {
+				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				prs, err := r.GitHub.Pulls(gctx, k.repo, k.branch)
+				cancel()
+				if err != nil {
+					errs = append(errs, err.Error())
+					unread = true
+				}
+				for _, pr := range prs {
+					pulls = append(pulls, DeletePull{WS: w.ID, Repo: k.repo, Number: pr.Number, URL: pr.URL, Branch: k.branch,
+						State: strings.ToUpper(pr.State), Draft: pr.Draft, Closable: strings.EqualFold(pr.State, "OPEN") && pr.Draft})
+				}
+			} else {
+				for _, pr := range st.PRs {
+					rp := repoName(pr.Repo)
+					if rp == "" {
+						rp = repo
+					}
+					if rp == k.repo && pr.Branch == k.branch && pr.Number != nil {
+						pulls = append(pulls, DeletePull{WS: w.ID, Repo: rp, Number: *pr.Number, URL: pr.URL, Branch: pr.Branch,
+							State: strings.ToUpper(pr.State), Draft: pr.Draft})
+					}
+				}
+			}
+			out.Pulls = append(out.Pulls, pulls...)
+			if r.GitHub == nil {
+				out.Branches = append(out.Branches, DeleteBranch{WS: w.ID, Repo: k.repo, Name: k.branch, Why: "fab can't read GitHub (no gh): nothing is done there"})
+				continue
+			}
+			if !existing[k] {
+				continue // never pushed, or deleted already
+			}
+			b := DeleteBranch{WS: w.ID, Repo: k.repo, Name: k.branch, Deletable: true}
+			if unread {
+				// It may have an open or merged pull request: never delete
+				// what can't be checked.
+				b.Deletable, b.Why = false, "couldn't read its pull requests: kept"
+			}
+			for _, pr := range pulls {
+				switch {
+				case pr.State == "MERGED":
+					b.Deletable, b.Why = false, fmt.Sprintf("#%d merged from it: kept", pr.Number)
+				case pr.State == "OPEN" && !pr.Draft:
+					b.Deletable, b.Why = false, fmt.Sprintf("#%d is open and ready for review: kept", pr.Number)
+				case pr.State == "OPEN":
+					b.Drafts = append(b.Drafts, pr.Number)
+				}
+				if !b.Deletable {
+					break
+				}
+			}
+			if b.Deletable && len(b.Drafts) > 0 {
+				b.Why = fmt.Sprintf("only once its open drafts (%s) are closed", joinNumbers(b.Drafts))
+			}
+			out.Branches = append(out.Branches, b)
+		}
+	}
+	if len(errs) > 0 {
+		out.Error = strings.Join(errs, "; ")
+	}
+	return out
+}
+
+func joinNumbers(ns []int) string {
+	var s []string
+	for _, n := range ns {
+		s = append(s, fmt.Sprintf("#%d", n))
+	}
+	return strings.Join(s, ", ")
+}
+
+// ownBranch reports whether branch is ws's own: fab/<ws>/<n>-<slug>, not a
+// workstream's inside it (fab/<ws>/<child>/...).
+func ownBranch(ws, branch string) bool {
+	rest, ok := strings.CutPrefix(branch, "fab/"+ws+"/")
+	return ok && rest != "" && !strings.Contains(rest, "/")
+}
+
+// ruleOnlyFor reports whether every subject of rule names a branch of a
+// workstream in gone (exactly, no {ws}), so that no workstream kept can
+// match it: a rule "Always allow this" wrote for one of them, say.
+func ruleOnlyFor(rule PromptRule, gone map[string]bool, kept []string) bool {
+	if len(rule.Subject) == 0 {
+		return false
+	}
+	for _, s := range rule.Subject {
+		ws, wild, ok := ruleBranchWorkstream(s)
+		if !ok || !gone[ws] {
+			return false
+		}
+		// A glob right after the path matches the branches of
+		// workstreams inside it too.
+		if wild && slices.ContainsFunc(kept, func(k string) bool { return InScope(k, ws) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// ruleBranchWorkstream is the workstream whose branch a subject pattern
+// names (".. @ refs/heads/fab/<ws>/<n>-<slug>"); wild if a glob follows the
+// path where a branch's segment would be.
+func ruleBranchWorkstream(pattern string) (ws string, wild, ok bool) {
+	if strings.Contains(pattern, "{ws}") {
+		return "", false, false
+	}
+	_, rest, found := strings.Cut(pattern, "refs/heads/fab/")
+	if !found {
+		return "", false, false
+	}
+	var segs []string
+	for _, seg := range strings.Split(rest, "/") {
+		if branchSegmentRE.MatchString(seg) {
+			break
+		}
+		if strings.ContainsAny(seg, globMeta) {
+			wild = true
+			break
+		}
+		segs = append(segs, seg)
+	}
+	if len(segs) == 0 || len(segs) == len(strings.Split(rest, "/")) {
+		return "", false, false // no branch after the path
+	}
+	return strings.Join(segs, "/"), wild, true
+}
+
+// PreviewDelete is what a deletion of kind ("note", "workstream" or
+// "scope") at root would remove, with its token.
+func (r *Runner) PreviewDelete(ctx context.Context, kind, root string) (DeletePreview, error) {
+	return r.planDelete(ctx, kind, root, true)
+}
+
+// Delete deletes what PreviewDelete listed, if o.Token is still its token:
+// it stops its workstreams (their steps, agents, prompts and sessions),
+// does on GitHub what o opts in to, removes the rows and files, rewrites
+// what refers to the set from outside, and records one feed entry.
+func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions) (DeleteResult, error) {
+	res := DeleteResult{Closed: []DeletePull{}, DeletedBranches: []DeleteBranch{}, Errors: []string{}}
+	r.deleteMu.Lock()
+	defer r.deleteMu.Unlock()
+	// Once it starts, it finishes, even if the asker goes.
+	ctx = context.WithoutCancel(ctx)
+	before, err := r.planDelete(ctx, kind, root, false)
+	if err != nil {
+		return res, err
+	}
+	if o.Token == "" || o.Token != before.Token {
+		p, _ := r.planDelete(ctx, kind, root, true)
+		return res, &ErrDeleteChanged{Preview: p, Missing: o.Token == ""}
+	}
+	var wss []string
+	for _, w := range before.Workstreams {
+		wss = append(wss, w.ID)
+	}
+	r.setDeleting(wss, true)
+	defer r.setDeleting(wss, false)
+	for _, ws := range wss {
+		res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)
+	}
+	// The set as it is now that they are stopped: what they wrote on the
+	// way goes with them. GitHub is read again only if asked to act there.
+	onGitHub := o.CloseDraftPRs || o.DeleteBranches
+	p, err := r.planDelete(ctx, kind, root, onGitHub)
+	if err != nil {
+		return res, err
+	}
+	res.Deleted = p
+	if onGitHub && p.GitHub.Error != "" {
+		res.Errors = append(res.Errors, "GitHub: "+p.GitHub.Error)
+	}
+	if onGitHub && p.GitHub.Checked {
+		r.deleteOnGitHub(ctx, p.GitHub, o, &res)
+	}
+	if err := r.Store.applyDelete(ctx, p, res); err != nil {
+		return res, err
+	}
+	for _, w := range p.Workstreams {
+		for _, f := range w.Files {
+			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+				res.Errors = append(res.Errors, err.Error())
+			}
+		}
+		for _, dir := range []string{r.ReportsDir, r.AttachmentsDir} {
+			if dir != "" && validWSName(w.ID) {
+				// What is left: the directories the files were in.
+				removeEmptyDirs(filepath.Join(dir, wsFile(w.ID)))
+			}
+		}
+		r.forgetWorkstream(w.ID)
+	}
+	if len(p.Rules) > 0 {
+		var rules []PromptRule
+		for _, rule := range p.Rules {
+			rules = append(rules, rule.rule)
+		}
+		if err := r.Rules.Remove(rules); err != nil {
+			res.Errors = append(res.Errors, "fab.toml: "+err.Error())
+		}
+	}
+	log.Printf("deleted %s %s: %d notes, %d workstreams, %d feed entries, %d files", kind, p.Root, p.Counts.Notes, p.Counts.Workstreams, p.Counts.Feed, p.Counts.Files)
+	r.publish()
+	return res, nil
+}
+
+// removeEmptyDirs removes dir and the directories under it, if they hold
+// no file.
+func removeEmptyDirs(dir string) {
+	var dirs []string
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		os.Remove(dirs[i]) // only if empty
+	}
+}
+
+// deleteOnGitHub closes the open drafts and deletes the branches o opts in
+// to. A branch with an open draft is deleted only once the draft closed; one
+// with an open non-draft or a merged pull request never is (githubOf).
+func (r *Runner) deleteOnGitHub(ctx context.Context, g DeleteGitHub, o DeleteOptions, res *DeleteResult) {
+	closed := map[string]bool{}
+	if o.CloseDraftPRs {
+		for _, pr := range g.Pulls {
+			if !pr.Closable {
+				continue
+			}
+			gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := r.GitHub.ClosePull(gctx, pr.Repo, pr.Number)
+			cancel()
+			if err != nil {
+				res.Errors = append(res.Errors, err.Error())
+				continue
+			}
+			closed[fmt.Sprintf("%s#%d", pr.Repo, pr.Number)] = true
+			res.Closed = append(res.Closed, pr)
+		}
+	}
+	if !o.DeleteBranches {
+		return
+	}
+	for _, b := range g.Branches {
+		if !b.Deletable {
+			continue
+		}
+		open := false
+		for _, n := range b.Drafts {
+			if !closed[fmt.Sprintf("%s#%d", b.Repo, n)] {
+				open = true
+			}
+		}
+		if open {
+			res.Errors = append(res.Errors, fmt.Sprintf("kept branch %s: its draft %s is still open", b.Name, joinNumbers(b.Drafts)))
+			continue
+		}
+		gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := r.GitHub.DeleteBranch(gctx, b.Repo, b.Name)
+		cancel()
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			continue
+		}
+		res.DeletedBranches = append(res.DeletedBranches, b)
+	}
+}
+
+// applyDelete removes p's set from fab.db in one transaction: its notes
+// with their revisions, its workstreams' rows, its feed entries and grants;
+// rewrites the notes outside it that refer to it (a revision each); and
+// records the deletion in the feed, without its content.
+func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResult) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var noteIDs, wsIDs, grants []string
+	for _, n := range p.Notes {
+		noteIDs = append(noteIDs, n.ID)
+	}
+	for _, w := range p.Workstreams {
+		wsIDs = append(wsIDs, w.ID)
+	}
+	for _, g := range p.Grants {
+		grants = append(grants, g.Key)
+	}
+	notes, ws := jsonList(noteIDs), jsonList(wsIDs)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM feed WHERE `+feedOf, ws, notes); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM notes WHERE id IN (SELECT value FROM json_each(?1))`,
+		`DELETE FROM note_revisions WHERE id IN (SELECT value FROM json_each(?1))`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, notes); err != nil {
+			return err
+		}
+	}
+	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts"} {
+		col := "ws"
+		if table == "workstreams" {
+			col = "id"
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+col+` IN (SELECT value FROM json_each(?1))`, ws); err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM prompt_grants WHERE persistent_key IN (SELECT value FROM json_each(?1))`, jsonList(grants)); err != nil {
+		return err
+	}
+	// The notes outside that referred to it: one revision each, without
+	// the edges and labels.
+	refs := map[string]*DeleteRef{}
+	var order []string
+	for _, list := range [][]DeleteRef{p.BlockedBy, p.Labelled} {
+		for _, ref := range list {
+			if refs[ref.ID] == nil {
+				refs[ref.ID] = &DeleteRef{ID: ref.ID}
+				order = append(order, ref.ID)
+			}
+			x := refs[ref.ID]
+			x.Drops = append(x.Drops, ref.Drops...)
+			if ref.Label != "" {
+				x.Label = strings.TrimSpace(x.Label + " " + ref.Label)
+			}
+		}
+	}
+	for _, id := range order {
+		ref := refs[id]
+		n, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		n.BlockedBy = slices.DeleteFunc(slices.Clone(n.BlockedBy), func(b string) bool { return slices.Contains(ref.Drops, b) })
+		labels := strings.Fields(ref.Label)
+		n.Labels = slices.DeleteFunc(slices.Clone(n.Labels), func(l string) bool { return slices.Contains(labels, l) })
+		// putNote keeps the labels a note had: drop them from it first.
+		raw, _ := json.Marshal(nonNil(n.Labels))
+		if _, err := tx.ExecContext(ctx, `UPDATE notes SET labels = ? WHERE id = ?`, string(raw), id); err != nil {
+			return err
+		}
+		if _, err := putNote(ctx, tx, n, "note.recorded"); err != nil {
+			return fmt.Errorf("rewrite %s: %w", id, err)
+		}
+	}
+	var rs []redaction
+	for _, q := range p.Quotes {
+		rs = append(rs, redactionsOf(q)...)
+	}
+	if err := addRedactions(ctx, tx, rs); err != nil {
+		return err
+	}
+	record := map[string]any{"kind": p.Kind, "root": p.Root, "counts": p.Counts,
+		"github": map[string]int{"closed": len(res.Closed), "deletedBranches": len(res.DeletedBranches)}}
+	if err := addFeed(ctx, tx, "", "deleted", record); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setDeleting marks wss as being deleted (or not): no step of them starts,
+// and their workers leave them be.
+func (r *Runner) setDeleting(wss []string, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.deleting == nil {
+		r.deleting = map[string]bool{}
+	}
+	for _, ws := range wss {
+		if on {
+			r.deleting[ws] = true
+		} else {
+			delete(r.deleting, ws)
+		}
+	}
+}
+
+func (r *Runner) isDeleting(ws string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deleting[ws]
+}
+
+// stopForDelete stops what ws runs, for its deletion: its step in flight is
+// cancelled (and waited for), its live agents stopped, its pending prompts
+// cancelled, and its session released. It returns what went wrong.
+func (r *Runner) stopForDelete(ctx context.Context, ws string) []string {
+	var errs []string
+	r.mu.Lock()
+	if cancel := r.stepCancel[ws]; cancel != nil {
+		cancel()
+	}
+	r.mu.Unlock()
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		r.mu.Lock()
+		busy := r.stepping[ws]
+		r.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			errs = append(errs, ws+": its step didn't stop within 30s")
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.unwatch(ws, nil)
+	agents, err := r.Store.Agents(ctx, ws)
+	if err != nil {
+		errs = append(errs, err.Error())
+	}
+	for _, a := range agents {
+		if a.State == "STOPPED" || a.State == "LOST" || a.State == "RELEASED" {
+			continue
+		}
+		if r.Agents != nil {
+			sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := r.Agents.Stop(sctx, a.Handle)
+			cancel()
+			if err != nil {
+				var gqlErr GraphQLErrors
+				if !errors.As(err, &gqlErr) {
+					errs = append(errs, fmt.Sprintf("stop %s: %v", a.Handle, err))
+				}
+				// The engine answered: it is gone already.
+			}
+		}
+		r.Store.SetAgentState(ctx, a.Handle, "STOPPED", "")
+	}
+	r.stopPromptWatch(ws)
+	if ps, err := r.Store.Prompts(ctx, PromptQuery{WS: ws, Pending: true}); err == nil {
+		for _, p := range ps {
+			r.Store.ResolvePrompt(ctx, ws, p.ID, "canceled", "", "", "its workstream was deleted")
+		}
+	}
+	if r.Sessions != nil {
+		r.release(ctx, ws)
+	}
+	return errs
+}
+
+// stopPromptWatch stops following ws's prompt queue.
+func (r *Runner) stopPromptWatch(ws string) {
+	r.prompts.mu.Lock()
+	if w := r.prompts.watches[ws]; w != nil {
+		w.cancel()
+		delete(r.prompts.watches, ws)
+	}
+	delete(r.prompts.status, ws)
+	r.prompts.mu.Unlock()
+}
+
+// forgetWorkstream drops what the runner keeps in memory of a deleted ws.
+func (r *Runner) forgetWorkstream(ws string) {
+	r.mu.Lock()
+	delete(r.released, ws)
+	delete(r.pullErrs, ws)
+	r.mu.Unlock()
+}

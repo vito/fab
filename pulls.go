@@ -49,8 +49,11 @@ func (g GHPulls) PullState(ctx context.Context, repo string, number int) (string
 // trackedPull is a pull request in the factory's state.prs.
 type trackedPull struct {
 	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
 	Number *int   `json:"number"`
+	URL    string `json:"url"`
 	State  string `json:"state"`
+	Draft  bool   `json:"draft"`
 }
 
 // mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,

@@ -125,6 +125,7 @@ table.t tr:last-child td { border-bottom: 0; }
 .dcard.danger .subject { background: color-mix(in srgb, var(--red) var(--tint), var(--panel)); border-color: color-mix(in srgb, var(--red) 35%, var(--panel)); color: var(--red-ink); }
 .dangertext { color: var(--red-ink); font-weight: 600; }
 .btn.dangerous { background: var(--red); color: var(--panel); border-color: var(--red); }
+.btn.dangerous:disabled { background: var(--l1); color: var(--sub); border-color: var(--l2); }
 .btn.stop { color: var(--red-ink); }
 .btn.stop:hover:not(:disabled) { border-color: var(--red); }
 .col-opts { display: flex; flex-direction: column; gap: 6px; }
@@ -195,4 +196,21 @@ td.where { width: 1%; white-space: nowrap; }
 .tree .ttl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .tree .counts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .kids { display: flex; flex-direction: column; gap: 3px; }
+/* Deleting: a link where a thing is shown, and the dialog with its preview. */
+a.del-link { color: var(--sub); }
+a.del-link:hover { color: var(--red-ink); }
+.btn.del { color: var(--red-ink); }
+dialog.del { width: min(760px, 94vw); max-height: 88vh; overflow: auto; padding: 0; border: 1px solid var(--l3); border-radius: 10px; background: var(--panel); color: var(--ink); box-shadow: 0 8px 30px var(--shadow); }
+dialog.del::backdrop { background: rgba(20, 22, 28, .45); }
+dialog.del .del-head { display: flex; gap: 6px; align-items: baseline; padding: 10px 14px; border-bottom: 1px solid var(--l2); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+dialog.del .del-body { padding: 10px 14px 4px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+dialog.del .del-status { padding: 0 14px 10px; }
+dialog.del .del-sec { display: flex; flex-direction: column; gap: 4px; }
+dialog.del .del-list { display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; background: var(--bg); border: 1px solid var(--l2); border-radius: 6px; padding: 5px 8px; }
+dialog.del .del-row { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog.del .del-ws { border: 1px solid var(--l2); border-radius: 6px; padding: 6px 8px; }
+dialog.del .del-ws ul { margin: 4px 0 0; padding-left: 18px; }
+dialog.del .del-confirm { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--l2); padding: 10px 0 6px; position: sticky; bottom: 0; background: var(--panel); }
+dialog.del .del-confirm input { flex: 1 1 240px; border: 1px solid var(--l3); border-radius: 6px; padding: 3px 8px; }
+dialog.del label { display: flex; gap: 6px; align-items: baseline; }
 pre.json { font-family: var(--mono); font-size: 11px; background: var(--bg); border-radius: 6px; padding: 8px; overflow: auto; max-height: 300px; margin: 0; }

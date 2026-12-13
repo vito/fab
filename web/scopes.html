@@ -37,7 +37,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, live, keepFocus, needCardFor, answeredCards, readyCard, wsHref, scopeHref, blockedTag, phaseTag } from "/static/app.js";
+import { api, el, live, keepFocus, needCardFor, answeredCards, readyCard, wsHref, scopeHref, blockedTag, phaseTag, deleteLink } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 // The selected scope ("" is the root, everything), in the URL: ?scope=.
@@ -89,6 +89,12 @@ async function load() {
     $("meta").textContent = "API error: " + e.message;
     return;
   }
+  // A scope deleted (here or elsewhere): select what is left above it.
+  if (selected && !scopes.some((x) => x.path === selected)) {
+    while (selected && !scopes.some((x) => x.path === selected)) selected = selected.split("/").slice(0, -1).join("/");
+    history.replaceState(null, "", selected ? "?scope=" + encodeURIComponent(selected) : location.pathname);
+    return load();
+  }
   const roots = scopes.filter((s) => s.depth === 0);
   $("meta").textContent = `${roots.length} roots · ${scopes.filter((s) => s.phase).length} workstreams · ${scopes.filter((s) => s.kind).length} notes`;
   $("tree").replaceChildren(
@@ -99,7 +105,8 @@ async function load() {
   const s = scopes.find((x) => x.path === selected);
   $("sel-title").textContent = selected || "Everything";
   $("sel-links").replaceChildren(...(s && s.phase ? [el("a", { href: wsHref(selected) }, "workstream")] : []),
-    ...(selected ? [" · ", el("a", { href: "/memory?scope=" + encodeURIComponent(selected) }, "notes")] : []));
+    ...(selected ? [" · ", el("a", { href: "/memory?scope=" + encodeURIComponent(selected) }, "notes"),
+      " · ", deleteLink("scope", selected, { label: "delete scope…", onDeleted: load })] : []));
   $("sel-facts").replaceChildren(s && s.title ? el("div", el("b", s.title)) : "",
     s ? el("div.k", [s.phase ? "workstream, " + s.phase : s.kind ? s.kind.toLowerCase() : "a namespace", s.blocked ? "blocked" : null].filter(Boolean).join(" · ")) : "");
   $("needs-title").textContent = "Needs you · " + needs.length;

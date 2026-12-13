@@ -1,0 +1,102 @@
+# Model-free check of deletion over fab's API: `fab serve --demo` seeds
+# scopes and workstreams; start a garbage workstream, preview and delete it
+# (refused without the preview's token, or once its set changed), then a
+# note and a whole scope, and check nothing is left behind or dangling.
+
+let deleteScript: String! = """
+  #!/bin/sh
+  set -u
+  API=http://fab:7070
+  fail() { echo "✘ $*"; exit 1; }
+  esc() { printf %s "$1" | jq -sRr @uri; }
+  post() { curl -s -o /tmp/out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
+  del() { curl -s -o /tmp/out -w '%{http_code}' -X DELETE -H 'Content-Type: application/json' "$@"; }
+  tok() { jq -nc --arg t "$1" '{token: $t}'; }
+  expect() { [ "$1" = "$2" ] || fail "$3: $1, want $2: $(cat /tmp/out)"; echo "✔ $3 ($1)"; }
+  feed() { curl -sN --max-time 3 "$API/v1/events?since=0" || true; }
+  # confirm URL: delete with the preview's token; a demo agent settling in
+  # between changes the set, so take the new preview's token (twice at most).
+  confirm() {
+    T=$(jq -r .preview.token /tmp/out)
+    for i in 1 2 3; do
+      C=$(del -d "$(tok "$T")" "$1")
+      [ "$C" = 409 ] || break
+      echo "  (it changed since the preview; confirming the new one)" >&2
+      T=$(jq -r .preview.token /tmp/out)
+    done
+    echo "$C"
+  }
+  for i in $(seq 60); do curl -sf $API/v1/scopes >/dev/null 2>&1 && break; sleep 1; done
+
+  # A workstream started with the wrong brief (a scrollback), a note in
+  # it, and a note elsewhere that waits on it.
+  BRIEF='$ make test
+  ok
+  $ fab status
+  SCROLLBACK-MARKER'
+  BODY=$(jq -nc --arg b "$BRIEF" '{title: "oops", path: "fab/oops", repo: "vito/fab", brief: $b}')
+  expect "$(post -d "$BODY" $API/v1/workstreams)" 201 "a workstream with a scrollback for a brief"
+  expect "$(post -d '{"id":"fab/oops/stray","kind":"DECISION","text":"stray"}' $API/v1/notes)" 201 "a note in it"
+  expect "$(post -d '{"id":"fab/waits","kind":"TASK","text":"waits on it","blockedBy":["fab/oops"]}' $API/v1/notes)" 201 "a task elsewhere that waits on it"
+  sleep 2 # its first step
+
+  expect "$(del -d '{}' "$API/v1/notes/$(esc fab/oops)?preview=1")" 409 "its TASK note alone"
+  expect "$(del -d '{}' "$API/v1/workstreams/$(esc fab/oops)?preview=1")" 200 "the workstream's preview"
+  P=$(cat /tmp/out)
+  [ "$(echo "$P" | jq -r '[.preview.notes[].id] | join(",")')" = "fab/oops,fab/oops/stray" ] || fail "notes: $P"
+  [ "$(echo "$P" | jq -r '.preview.blockedBy[0].id + " " + (.preview.blockedBy[0].drops | join(","))')" = "fab/waits fab/oops" ] || fail "blockedBy: $P"
+  [ "$(echo "$P" | jq -r '.preview.workstreams[0].events > 0 and .preview.github.checked')" = true ] || fail "workstream: $P"
+  echo "✔ it lists its notes, its rows ($(echo "$P" | jq -c '.preview.counts')), and fab/waits losing its edge"
+  T=$(echo "$P" | jq -r .preview.token)
+
+  expect "$(del "$API/v1/workstreams/$(esc fab/oops)")" 428 "a deletion without a preview's token"
+  expect "$(curl -s -o /tmp/out -w '%{http_code}' -X DELETE -H 'Content-Type: application/json' -H 'Origin: http://evil.example' -d "$(tok "$T")" "$API/v1/workstreams/$(esc fab/oops)")" 403 "a cross-origin deletion"
+  expect "$(post -d '{"id":"fab/oops/later","kind":"DECISION","text":"written since"}' $API/v1/notes)" 201 "a note written since the preview"
+  expect "$(del -d "$(tok "$T")" "$API/v1/workstreams/$(esc fab/oops)")" 409 "the stale token"
+  jq -e '[.preview.notes[].id] | index("fab/oops/later")' /tmp/out >/dev/null || fail "the new preview lacks fab/oops/later: $(cat /tmp/out)"
+  expect "$(curl -s -o /dev/null -w '%{http_code}' $API/v1/workstreams/$(esc fab/oops))" 200 "still there"
+  expect "$(confirm "$API/v1/workstreams/$(esc fab/oops)")" 200 "deleted with the new preview's token"
+  jq -e '.result.deleted.notes | length == 3' /tmp/out >/dev/null || fail "result: $(cat /tmp/out)"
+
+  expect "$(curl -s -o /tmp/out -w '%{http_code}' $API/v1/workstreams/$(esc fab/oops))" 404 "the workstream"
+  expect "$(curl -s -o /tmp/out -w '%{http_code}' $API/v1/notes/$(esc fab/oops/stray))" 404 "its note"
+  [ "$(curl -sf $API/v1/notes/$(esc fab/waits) | jq -r '.note.blockedBy | length')" = 0 ] || fail "fab/waits still waits"
+  curl -sf $API/v1/scopes | jq -e '[.scopes[].path | select(startswith("fab/oops"))] | length == 0' >/dev/null || fail "fab/oops is still a scope"
+  curl -sf $API/v1/needs | jq -e '[.needs[] | select(((.ws // "") | startswith("fab/oops")) or (.id | startswith("fab/oops")))] | length == 0' >/dev/null || fail "Needs-you still has fab/oops"
+  curl -sf $API/v1/workstreams | jq -e '[.workstreams[].id | select(. == "fab/oops")] | length == 0' >/dev/null || fail "the board still has fab/oops"
+  F=$(feed)
+  echo "$F" | grep -q SCROLLBACK-MARKER && fail "the brief is still in the feed"
+  echo "$F" | grep -A2 '^event: deleted' | grep -q '"root":"fab/oops"' || fail "no deleted entry in the feed"
+  echo "✔ gone from the board, notes, scopes, Needs-you and the feed; one deleted entry, without the brief"
+
+  # A note: the seeded blocking question fab/notes/dogfood waits on.
+  W=$(curl -sf $API/v1/workstreams/$(esc fab/notes/dogfood))
+  [ "$(echo "$W" | jq -r '.task.blockedOn | join(",")')" = fab/intake/repo-discovery ] || fail "dogfood: $(echo "$W" | jq -c .task)"
+  expect "$(del -d '{}' "$API/v1/notes/$(esc fab/intake/repo-discovery)?preview=1")" 200 "a note's preview"
+  jq -e '[.preview.blockedBy[].id] | index("fab/notes/dogfood")' /tmp/out >/dev/null || fail "blockedBy: $(cat /tmp/out)"
+  expect "$(confirm "$API/v1/notes/$(esc fab/intake/repo-discovery)")" 200 "the note deleted"
+  W=$(curl -sf $API/v1/workstreams/$(esc fab/notes/dogfood))
+  [ "$(echo "$W" | jq -r '.task.blocked // false')" = false ] || fail "dogfood still blocked: $(echo "$W" | jq -c .task)"
+  echo "✔ fab/notes/dogfood no longer blocked on it"
+
+  # A scope: dagger, which fab/ui/prompt-history and fab/ui/live-agents
+  # wait on.
+  expect "$(del -d '{}' "$API/v1/scopes/dagger?preview=1")" 200 "a scope's preview"
+  [ "$(jq -r '[.preview.notes[].id] | join(",")' /tmp/out)" = "dagger,dagger/engine/agent-events,dagger/engine/cross-session,dagger/engine/prompt-queue" ] || fail "notes: $(cat /tmp/out)"
+  [ "$(jq -r '[.preview.blockedBy[].id] | join(",")' /tmp/out)" = "fab/ui/live-agents,fab/ui/prompt-history" ] || fail "blockedBy: $(cat /tmp/out)"
+  expect "$(confirm "$API/v1/scopes/dagger")" 200 "the scope deleted"
+  curl -sf $API/v1/scopes | jq -e '[.scopes[] | select(.depth == 0) | .path] == ["fab"]' >/dev/null || fail "roots: $(curl -sf $API/v1/scopes | jq -c '[.scopes[] | select(.depth == 0) | .path]')"
+  [ "$(curl -sf $API/v1/notes/$(esc fab/ui/prompt-history) | jq -r '.note.blockedBy | length')" = 0 ] || fail "fab/ui/prompt-history still waits"
+  [ "$(curl -sf $API/v1/notes/$(esc fab/ui/live-agents) | jq -r '.note.blockedBy | length')" = 0 ] || fail "fab/ui/live-agents still waits"
+  echo "✔ one root left, fab; fab/ui/prompt-history and fab/ui/live-agents no longer wait on dagger"
+"""
+
+let checkDelete(source: Workspace!): String! {
+  container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl", "jq"])
+    .withServiceBinding("fab", promptsFab(source))
+    .withEnvVariable("FAB_NONCE", Random.string)
+    .withNewFile("/usr/local/bin/check-delete", deleteScript, permissions: 493)
+    .withExec(["sh", "/usr/local/bin/check-delete"])
+    .stdout
+}

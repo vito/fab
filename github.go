@@ -1,0 +1,197 @@
+package fab
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// GitHub is what a deletion may do on GitHub, with the owner's opt-in: list
+// a workstream's fab/<path>/... branches and their pull requests, close its
+// open drafts, and delete its branches. fab never does any of it by default
+// (see Runner.Delete).
+type GitHub interface {
+	// Branches are the branches of repo ("owner/name") whose names start
+	// with prefix.
+	Branches(ctx context.Context, repo, prefix string) ([]string, error)
+	// Pulls are the pull requests from branch, in any state.
+	Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error)
+	ClosePull(ctx context.Context, repo string, number int) error
+	DeleteBranch(ctx context.Context, repo, branch string) error
+}
+
+// GitHubPull is a pull request as GitHub has it now.
+type GitHubPull struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	State  string `json:"state"` // OPEN, CLOSED or MERGED
+	Draft  bool   `json:"isDraft"`
+	Branch string `json:"headRefName"`
+}
+
+// gh runs the host's gh, with what gh said on stderr in its error.
+func (g GHPulls) gh(ctx context.Context, args ...string) ([]byte, error) {
+	argv := g.Command
+	if len(argv) == 0 {
+		argv = []string{"gh"}
+	}
+	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:len(argv):len(argv)], args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+func (g GHPulls) Branches(ctx context.Context, repo, prefix string) ([]string, error) {
+	out, err := g.gh(ctx, "api", "--paginate", "repos/"+repo+"/git/matching-refs/heads/"+prefix)
+	if err != nil {
+		return nil, err
+	}
+	// --paginate concatenates the pages' arrays.
+	var refs []struct{ Ref string }
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var page []struct{ Ref string }
+		if err := dec.Decode(&page); err != nil {
+			return nil, fmt.Errorf("gh api matching-refs: unexpected output %q", truncate(string(out), 200))
+		}
+		refs = append(refs, page...)
+	}
+	names := []string{}
+	for _, r := range refs {
+		if b, ok := strings.CutPrefix(r.Ref, "refs/heads/"); ok {
+			names = append(names, b)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func (g GHPulls) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
+	out, err := g.gh(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
+		"--json", "number,url,state,isDraft,headRefName", "--limit", "100")
+	if err != nil {
+		return nil, err
+	}
+	var prs []GitHubPull
+	if err := json.Unmarshal(out, &prs); err != nil {
+		return nil, fmt.Errorf("gh pr list --head %s: unexpected output %q", branch, truncate(string(out), 200))
+	}
+	for i := range prs {
+		prs[i].State = strings.ToUpper(prs[i].State)
+	}
+	return prs, nil
+}
+
+func (g GHPulls) ClosePull(ctx context.Context, repo string, number int) error {
+	_, err := g.gh(ctx, "pr", "close", fmt.Sprint(number), "--repo", repo)
+	return err
+}
+
+func (g GHPulls) DeleteBranch(ctx context.Context, repo, branch string) error {
+	_, err := g.gh(ctx, "api", "-X", "DELETE", "repos/"+repo+"/git/refs/heads/"+branch)
+	return err
+}
+
+// DemoGitHub is GitHub for the demo: the branches and pull requests the
+// demo factory's states name, as if pushed and opened, less those a
+// deletion closed or deleted.
+type DemoGitHub struct {
+	Store *Store
+
+	mu      sync.Mutex
+	closed  map[string]bool // repo#number
+	deleted map[string]bool // repo:branch
+}
+
+// demoPRs are every pull request the workstreams' states name.
+func (d *DemoGitHub) demoPRs(ctx context.Context) ([]trackedPull, error) {
+	states, err := d.Store.States(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []trackedPull
+	for _, st := range states {
+		var f struct {
+			Workstream struct{ Repo string } `json:"workstream"`
+			PRs        []trackedPull         `json:"prs"`
+		}
+		json.Unmarshal(st, &f)
+		for _, p := range f.PRs {
+			if p.Repo == "" {
+				p.Repo = f.Workstream.Repo
+			}
+			p.Repo = repoName(p.Repo)
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]string, error) {
+	prs, err := d.demoPRs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := []string{}
+	for _, p := range prs {
+		if p.Repo == repo && strings.HasPrefix(p.Branch, prefix) && !d.deleted[repo+":"+p.Branch] && !slices.Contains(out, p.Branch) {
+			out = append(out, p.Branch)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
+	prs, err := d.demoPRs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := []GitHubPull{}
+	for _, p := range prs {
+		if p.Repo != repo || p.Branch != branch || p.Number == nil {
+			continue
+		}
+		pr := GitHubPull{Number: *p.Number, URL: p.URL, State: strings.ToUpper(p.State), Draft: p.Draft, Branch: p.Branch}
+		if d.closed[fmt.Sprintf("%s#%d", repo, pr.Number)] {
+			pr.State = "CLOSED"
+		}
+		out = append(out, pr)
+	}
+	return out, nil
+}
+
+func (d *DemoGitHub) ClosePull(_ context.Context, repo string, number int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed == nil {
+		d.closed = map[string]bool{}
+	}
+	d.closed[fmt.Sprintf("%s#%d", repo, number)] = true
+	return nil
+}
+
+func (d *DemoGitHub) DeleteBranch(_ context.Context, repo, branch string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.deleted == nil {
+		d.deleted = map[string]bool{}
+	}
+	d.deleted[repo+":"+branch] = true
+	return nil
+}

@@ -14,7 +14,12 @@ export async function api(path, opts = {}) {
   const text = await resp.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  if (!resp.ok) throw new Error((data && data.error) || resp.status + " " + text);
+  if (!resp.ok) {
+    const err = new Error((data && data.error) || resp.status + " " + text);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -431,7 +436,7 @@ export function noteCard(n, { onAnswered } = {}) {
       el("span.grow"),
       el("span.small.k", ago(n.createdAt))),
     el("div.q", n.text),
-    el("div.small.k", el("span.mono", n.id), " · asked by " + n.by.toLowerCase()),
+    el("div.small.k", el("span.mono", n.id), " · asked by " + n.by.toLowerCase(), " · ", deleteLink("note", n.id, { onDeleted: onAnswered })),
     opts,
     status);
   return card;
@@ -713,6 +718,149 @@ function resolutionText(d) {
   return (reason || "gone") + (d.why ? ": " + d.why : "");
 }
 
+// Deleting what should never have existed: a note, a workstream or a scope.
+// The dialog shows the preview (DELETE ...?preview=1): exactly what goes,
+// what refers to it from outside, and what GitHub has of it, which is
+// touched only if you tick it. A workstream or scope is confirmed by typing
+// its path. If the set changed since the preview, fab refuses and the
+// dialog shows the new one.
+const deleteURLs = { note: "/v1/notes/", workstream: "/v1/workstreams/", scope: "/v1/scopes/" };
+
+// deleteLink is a small "delete…" link that opens the dialog.
+export function deleteLink(kind, root, opts = {}) {
+  return el("a.small.del-link", { href: "#", title: `delete this ${kind}: a preview first`, "data-delete": kind + ":" + root,
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); deleteDialog(kind, root, opts); } }, opts.label || "delete…");
+}
+
+function plural(n, one, many) {
+  return n + " " + (n === 1 ? one : many || one + "s");
+}
+
+// deleteDialog opens the deletion dialog for kind ("note", "workstream" or
+// "scope") at root; onDeleted(result) runs once it is gone.
+export function deleteDialog(kind, root, { onDeleted } = {}) {
+  const url = deleteURLs[kind] + encodeURIComponent(root);
+  const dlg = el("dialog.del", { "aria-label": `delete ${kind} ${root}` });
+  const body = el("div.del-body", el("div.small.k", "Reading what would go…"));
+  const status = el("div.small.k.del-status");
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.append(
+    el("div.del-head", el("b", "Delete " + kind + " "), el("span.mono", root), el("span.grow"),
+      el("button.copy", { onclick: close, title: "close", "aria-label": "close" }, "✕")),
+    body, status);
+  dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+
+  async function preview(note) {
+    try {
+      const { preview: p } = await api(url + "?preview=1", { method: "DELETE", body: {} });
+      render(p, note);
+    } catch (e) {
+      body.replaceChildren(el("div.err-banner", e.message), el("div.opts", el("button.btn", { onclick: close }, "Close")));
+    }
+  }
+
+  function render(p, note) {
+    const c = p.counts;
+    const sec = (title, n, ...rows) => n ? el("div.del-sec", el("h6.h", el("span", title), el("span", n)), ...rows) : null;
+    const gh = p.github || { pulls: [], branches: [] };
+    const closable = gh.pulls.filter((x) => x.closable);
+    const deletable = gh.branches.filter((b) => b.deletable);
+    const closeBox = el("input", { type: "checkbox", "data-opt": "closeDraftPRs", disabled: !gh.checked || !closable.length });
+    const branchBox = el("input", { type: "checkbox", "data-opt": "deleteBranches", disabled: !gh.checked || !deletable.length });
+    const typed = kind === "note" ? null : el("input.mono", { placeholder: root, "aria-label": "type the path to confirm", autocomplete: "off", spellcheck: "false" });
+    const go = el("button.btn.dangerous", { "data-confirm-delete": "", disabled: !!typed }, "Delete " + kind);
+    if (typed) typed.addEventListener("input", () => { go.disabled = typed.value.trim() !== root; });
+    go.onclick = () => run(p, { closeDraftPRs: closeBox.checked, deleteBranches: branchBox.checked });
+
+    const summary = [
+      c.notes ? plural(c.notes, "note") + ` (${plural(c.revisions, "revision")})` : null,
+      c.workstreams ? plural(c.workstreams, "workstream") : null,
+      c.agents ? plural(c.agents, "agent") : null,
+      c.prompts ? plural(c.prompts, "prompt") : null,
+      c.questions ? plural(c.questions, "question") : null,
+      c.events || c.steps ? `${plural(c.events, "event")} · ${plural(c.steps, "step")}` : null,
+      c.feed ? plural(c.feed, "log entry", "log entries") : null,
+      c.files ? plural(c.files, "file") : null,
+      c.grants ? plural(c.grants, "grant") : null,
+      c.rules ? plural(c.rules, "fab.toml rule") : null,
+    ].filter(Boolean).join(" · ");
+    body.replaceChildren(...[
+      note ? el("div.err-banner", note) : null,
+      el("div", el("b", "This goes for good: "), summary || "nothing", el("span.k", ". No undo, no trash: only a line in the log says it happened.")),
+      sec("Notes, with every revision", p.notes.length, el("div.del-list", p.notes.map((n) => el("div.del-row",
+        el("span.mono", n.id), " ", el("span.st.nodot.q", n.kind.toLowerCase() + (n.status !== "OPEN" ? " · " + n.status.toLowerCase() : "")),
+        n.workstream ? [" ", el("span.st.nodot.work", "workstream")] : null,
+        el("span.k", ` ${plural(n.revisions, "rev")} · `), clip(n.title, 90))))),
+      sec("Workstreams, stopped first", p.workstreams.length, ...p.workstreams.map((w) => el("div.del-ws",
+        el("div", el("span.mono", w.id), " ", phaseTag(w.phase), " ", clip(w.title, 80)),
+        el("ul.small",
+          w.stepping ? el("li", el("b", "a step is running: "), "it is cancelled") : null,
+          w.held ? el("li", el("b", "its session is held: "), "it is released (the session ends)") : el("li.k", plural(w.sessions, "session") + " recorded, none held"),
+          w.agents.length ? el("li", plural(w.agents.length, "agent") + ": ", w.agents.flatMap((a, i) => [i ? ", " : "",
+            el("span.mono", { title: a.handle }, short(a.handle)), " ", el("span.k", a.role), " ", stateTag(a.state), a.live ? el("b", " stopped first") : null])) : null,
+          w.prompts ? el("li", plural(w.prompts, "prompt"), w.pendingPrompts.length ? el("b", ` (${w.pendingPrompts.length} pending: cancelled)`) : null) : null,
+          w.questions ? el("li", plural(w.questions, "question") + (w.openQuestions ? ` (${w.openQuestions} open)` : "")) : null,
+          el("li", `${plural(w.events, "event")} · ${plural(w.steps, "step")} · ${plural(w.feed, "log entry", "log entries")}`),
+          w.reports.length ? el("li", "reports: " + w.reports.join(", ")) : null,
+          w.files.length ? el("li", plural(w.files.length, "file") + " under $FAB_HOME:", el("div.del-list", w.files.map((f) => el("div.mono", f)))) : null)))),
+      sec("Forever grants only it used", p.grants.length, el("div.del-list", p.grants.map((g) => el("div.del-row",
+        el("span.mono", g.subject || g.persistentKey), el("span.k", " · " + [g.kind, g.module].filter(Boolean).join(" · ")))))),
+      sec("fab.toml rules only its branches match", p.rules.length, el("div.del-list", p.rules.map((r) => el("div.del-row",
+        el("b", r.name), el("span.k", " · " + r.kind + " · "), el("span.mono", [].concat(r.subject || []).join(", ")))))),
+      sec("Referring to it from outside", p.blockedBy.length + p.labelled.length + (p.quotes || []).length, el("div.del-list",
+        p.blockedBy.map((ref) => el("div.del-row", el("span.mono", ref.id), " waits on ", el("span.mono", ref.drops.join(", ")), el("span.k", ": loses that edge"))),
+        p.labelled.map((ref) => el("div.del-row", el("span.mono", ref.id), el("span.k", " loses its label "), el("span.mono", ref.label))),
+        (p.quotes || []).map((q) => el("div.del-row", q.via === "steer" ? ["the steer into ", el("span.mono", q.ws)] : ["the message to an agent", q.ws ? [" of ", el("span.mono", q.ws)] : ""],
+          " answering ", el("span.mono", q.note), el("span.k", ": loses the question and the answer"))))),
+      p.workstreams.length ? el("div.del-sec",
+        el("h6.h", el("span", "On GitHub"), el("span", gh.checked ? "as GitHub has it now" : "as fab recorded it")),
+        gh.error ? el("div.small.dangertext", gh.error) : null,
+        gh.pulls.length || gh.branches.length ? el("div.del-list",
+          gh.pulls.map((x) => el("div.del-row", x.url ? el("a", { href: x.url, target: "_blank", rel: "noopener" }, x.repo + "#" + x.number) : el("span", x.repo + "#" + x.number),
+            " ", el("span.st.nodot." + (x.state === "MERGED" ? "park" : x.state === "OPEN" ? "work" : "q"), x.state.toLowerCase() + (x.draft ? " · draft" : "")),
+            " ", el("span.mono.k", x.branch))),
+          gh.branches.map((b) => el("div.del-row", el("span.mono", b.name), " ",
+            b.deletable ? el("span.st.nodot.q", "can go") : el("span.st.nodot.done", "kept"), b.why ? el("span.k", " " + b.why) : null)))
+          : el("div.small.k", "No branches or pull requests."),
+        el("div.small", el("b", "Nothing changes on GitHub unless you tick it:")),
+        el("label.small", closeBox, ` Close its open draft pull requests (${closable.length})`),
+        el("label.small", branchBox, ` Delete its fab/ branches (${deletable.length}); never one with an open non-draft or merged pull request`)) : null,
+      el("div.del-confirm",
+        typed ? el("label.small", "Type ", el("span.mono", root), " to confirm:") : null,
+        el("div.opts", typed, go, el("button.btn", { onclick: close }, "Cancel")))].filter(Boolean));
+    if (typed) typed.focus();
+  }
+
+  async function run(p, o) {
+    body.querySelectorAll("button, input").forEach((b) => { b.disabled = true; });
+    status.textContent = p.workstreams.length ? "Stopping what it runs, then deleting…" : "Deleting…";
+    try {
+      const { result } = await api(url, { method: "DELETE", body: { token: p.token, ...o } });
+      const d = result.deleted.counts;
+      status.textContent = "";
+      body.replaceChildren(...[
+        el("div", el("b", "Deleted. "), [plural(d.notes, "note"), d.workstreams ? plural(d.workstreams, "workstream") : null, d.files ? plural(d.files, "file") : null,
+          d.references ? plural(d.references, "note") + " outside rewritten" : null].filter(Boolean).join(" · ")),
+        result.closed.length ? el("div.small", "Closed on GitHub: " + result.closed.map((x) => x.repo + "#" + x.number).join(", ")) : null,
+        result.deletedBranches.length ? el("div.small", "Deleted branches: " + result.deletedBranches.map((b) => b.name).join(", ")) : null,
+        result.errors.length ? el("div.err-banner", result.errors.join("\n")) : null,
+        el("div.opts", el("button.btn.pri", { onclick: () => { close(); onDeleted && onDeleted(result); }, "data-deleted": "" }, "Done"))].filter(Boolean));
+    } catch (e) {
+      status.textContent = "";
+      if (e.data && e.data.preview) {
+        render(e.data.preview, "It changed since this preview, so nothing was deleted. Here is what would go now.");
+      } else {
+        body.querySelectorAll("button, input").forEach((b) => { b.disabled = false; });
+        status.textContent = e.message;
+      }
+    }
+  }
+  preview();
+  return dlg;
+}
+
 // live keeps a page current: it reloads on every feed event (debounced) and
 // shows the stream's health in the indicator.
 export function live(indicator, reload, ws) {
@@ -725,7 +873,7 @@ export function live(indicator, reload, ws) {
   for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.stopped", "question.asked", "question.answered", "question.closed",
     "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.ready", "note.relay-failed",
-    "prompt.added", "prompt.removed"]) {
+    "prompt.added", "prompt.removed", "deleted"]) {
     src.addEventListener(t, kick);
   }
   setInterval(reload, 30000); // keep "ago" fresh
@@ -766,6 +914,7 @@ export function describe(e) {
     case "prompt.added": return [promptKindEl(d), " ", d.agent ? el("span.mono", short(d.agent)) : "the session", " asks: ",
       clip(d.subject || d.title || d.message, 160)];
     case "prompt.removed": return [promptKindEl(d), " prompt ", el("span.mono.k", d.id), ": " + resolutionText(d)];
+    case "deleted": return ["deleted ", d.kind, " ", el("span.mono", d.root), el("span.k", ` (${(d.counts && d.counts.notes) || 0} notes, ${(d.counts && d.counts.workstreams) || 0} workstreams)`)];
   }
   return JSON.stringify(d);
 }
