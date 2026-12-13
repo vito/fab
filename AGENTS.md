@@ -99,7 +99,8 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - `reviewer/`, `jev/`: fab's copies of the vito/agents reviewer (the gate)
   and Jev.
 - `fab-dev/`: checks.
-- `web/`: the UI pages.
+- `web/`: the UI, one Elm application (`web/src`), built by
+  `fab-dev/webAssets` into `web/dist` (never committed).
 
 ## Verify your change
 
@@ -114,8 +115,9 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   builder through `factory { step }` from a held session, under a recorded
   model. Use it whenever you touch how agents or their tools are built.
   Calling tools directly in a check misses session-only failures.
-- UI: `fab serve --demo` runs everything with fake agents and needs no
-  engine. Screenshot UI changes, in both themes, for the PR.
+- UI: `fab-dev/web` builds it. `fab serve --demo` runs everything with
+  fake agents and needs no engine. Screenshot UI changes, light and dark,
+  for the PR.
 - Keep `README.md` true: it is the operator's manual.
 
 ## Conventions
