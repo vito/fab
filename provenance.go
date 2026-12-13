@@ -136,13 +136,17 @@ func (r *Runner) release(ctx context.Context, ws string) {
 }
 
 // provenanceJSON is ws's provenance as step(provenance:) takes it, or nil.
-func (r *Runner) provenanceJSON(ctx context.Context, ws string) json.RawMessage {
+func (r *Runner) provenanceJSON(ctx context.Context, ws, gateKey string) json.RawMessage {
 	p, err := r.Provenance(ctx, ws)
 	if err != nil {
 		log.Printf("%s: provenance: %v", ws, err)
 		return nil
 	}
-	raw, _ := json.Marshal(p)
+	// The callback key goes only to the step, not the public provenance API.
+	raw, _ := json.Marshal(struct {
+		Provenance
+		GateKey string `json:"gateKey,omitempty"`
+	}{p, gateKey})
 	return raw
 }
 

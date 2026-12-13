@@ -915,6 +915,28 @@ func parseQuestionID(id string) (ws, key string, ok bool) {
 
 const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at, name, trace_id, span_id`
 
+func (s *Store) registerGateAgent(ctx context.Context, ws string, a StepAgent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	res, err := tx.ExecContext(ctx, `INSERT INTO agents (handle, ws, role, name, trace_id, created_at, updated_at)
+		SELECT ?, id, ?, ?, ?, ?, ? FROM workstreams WHERE id = ? AND phase = 'gate'
+		ON CONFLICT(handle) DO NOTHING`, a.Handle, a.Role, a.Name, traceOf(ctx).TraceID, t, t, ws)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if err := addFeed(ctx, tx, ws, "agent.added", a); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func scanAgent(sc interface{ Scan(...any) error }) (AgentRow, error) {
 	var a AgentRow
 	var c, u string

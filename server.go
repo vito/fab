@@ -76,6 +76,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/prompt-rules", s.needRunner(s.promptRules))
 	mux.HandleFunc("GET /v1/prompt-grants", s.needRunner(s.promptGrants))
 	mux.HandleFunc("POST /v1/prompt-grants/forget", s.needRunner(s.forgetGrant))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/gate-agents", s.needRunner(s.registerGateAgent))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
@@ -1011,6 +1012,32 @@ func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
 		out["tokenUsage"] = conv.TokenUsage
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// registerGateAgent exposes a synchronous reviewer child while Step is
+// still waiting for its response. ApplyStep later sees the same handle.
+func (s *server) registerGateAgent(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Key, Handle, Name string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	ws := r.PathValue("ws")
+	s.r.mu.Lock()
+	valid := in.Key != "" && s.r.gateKeys[ws] == in.Key && !s.r.deleting[ws]
+	s.r.mu.Unlock()
+	if !valid || in.Handle == "" || !gateRoundPrefix.MatchString(in.Name) {
+		httpError(w, http.StatusConflict, errors.New("not an active gate registration"))
+		return
+	}
+	ctx := r.Context()
+	ctx = WithTrace(ctx, s.r.noteSession(ctx, ws), "")
+	a := StepAgent{Handle: in.Handle, Role: "gate", Name: in.Name}
+	if err := s.st.registerGateAgent(ctx, ws, a); err != nil {
+		storeError(w, err)
+		return
+	}
+	s.r.publish()
+	writeJSON(w, http.StatusOK, a)
 }
 
 func (s *server) send(w http.ResponseWriter, r *http.Request) {

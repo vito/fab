@@ -382,7 +382,7 @@ type Factory {
         raise `${branchOf(s)} does not exist in ${repoSlug(s.workstream.repo)}`
       }
       # One selection: each read of gateRun would run the gate again.
-      let run = runGate(s, head).{{ report, agents.{{ handle, name }} }}
+      let run = runGate(s, head, prov.gateKey).{{ report, agents.{{ handle, name }} }}
       let report = run.report
       let o = Observed(head: head, gate: report, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
       if (verdictOf(report) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
@@ -577,7 +577,7 @@ type Factory {
     delivery
   }
 
-  let runGate(s: State!, head: String!): Dagger.ReviewerGateRun! {
+  let runGate(s: State!, head: String!, gateKey: String!): Dagger.ReviewerGateRun! {
     let repo = git(repoUrl(s.workstream.repo))
     let tip = repo.ref(head)
     let base = baseHead(s)
@@ -606,6 +606,10 @@ type Factory {
       since: since,
       previous: previous,
       maxRounds: gateMaxRounds(s),
+      registry: fabSvc,
+      gateKey: gateKey,
+      workstream: s.workstream.wsid,
+      round: s.round.gate + 1,
       model: s.workstream.model,
       provider: s.workstream.provider,
     )

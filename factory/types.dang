@@ -367,6 +367,7 @@ Where the work ran, as the runner knows it: passed to `step` as
 old runner passes nothing.
 """
 type Provenance {
+  gateKey: String! = ""
   cloud: CloudOrg = null
   """
   Ignored: fab is private, so pull requests never link to it.

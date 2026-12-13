@@ -270,6 +270,11 @@ type ReviewRun {
   model: String! = ""
   provider: String! = ""
 
+  registry: Service = null
+  gateKey: String! = ""
+  workstream: String! = ""
+  round: Int! = 0
+
   reply: String! @cache(policy: FunctionCachePolicy.Never) {
     outcome.reply
   }
@@ -283,8 +288,30 @@ type ReviewRun {
     # not make `review` sequential.
     let child = conversation(model, provider).withWorkspace(tip.asWorkspace).spawn(name: name, expertise: exp)
     let h = child.handle rescue { e: Error => "" }
-    let answer = child.send(task).response rescue { e: Error => failedReply + e.message }
-    child.stop
+    if (h == "") {
+      return GateAgent(handle: h, name: name, reply: failedReply + "spawn failed")
+    }
+    # Resolve the spawn just once. Publish the handle before blocking on
+    # the reply, without giving the child itself the callback service.
+    let a = Dagger.agent(handle: h)
+    let f = registry
+    if (f != null and gateKey != "") {
+      let endpoint = f.endpoint rescue { err: Error => "fab:7070" }
+      let port = endpoint.split(":").takeLast[0]!
+      let body = JSON.encode({{key: gateKey, handle: h, name: `r${toString(round)}/${name}`}})
+      let registered = container.from("alpine:3.22")
+        .withExec(["apk", "add", "--no-cache", "curl"])
+        .withServiceBinding("fab", f)
+        .withNewFile("/body.json", body)
+        .withExec(["curl", "--max-time", "10", "-fsS", "-H", "Host: localhost", "--json", "@/body.json", `http://fab:${port}/v1/workstreams/${workstream.replace("/", "%2F")}/gate-agents`])
+        .stdout rescue { e: Error => failedReply + "register: " + e.message }
+      if (registered.hasPrefix(failedReply)) {
+        let released = a.stop.handle
+        return GateAgent(handle: h, name: name, reply: registered)
+      }
+    }
+    let answer = a.send(task).response rescue { e: Error => failedReply + e.message }
+    let stopped = a.stop.handle
     GateAgent(handle: h, name: name, reply: answer)
   }
 }
@@ -586,6 +613,10 @@ type Reviewer {
     it from the model's name.
     """
     provider: String! = "",
+    registry: Service = null,
+    gateKey: String! = "",
+    workstream: String! = "",
+    round: Int! = 0,
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) {
       raise `finders must be between 1 and ${toString(maxFinders)}`
@@ -611,7 +642,7 @@ type Reviewer {
     let count = if (s.recheck) { 1 } else { finders }
     let labels = finderLabels(count)
     let tasks = labels.map { l => finderTask(angleOf(l), s) }
-    let ran = runReviewRuns(labels.map { l, i => ReviewRun(tip: s.tip, exp: setup.finderExp, name: "finder-" + l, task: tasks[i] ?? "", model: model, provider: provider) })
+    let ran = runReviewRuns(labels.map { l, i => ReviewRun(registry: registry, gateKey: gateKey, workstream: workstream, round: round, tip: s.tip, exp: setup.finderExp, name: "finder-" + l, task: tasks[i] ?? "", model: model, provider: provider) })
     let replies = ran.map { a => a.reply }
 
     # 2. Check the quoted code, then edit: one sub-agent, only when there
@@ -638,7 +669,7 @@ type Reviewer {
     } else if (count == 1) {
       null
     } else {
-      let ed = runReviewRuns([ReviewRun(tip: s.tip, exp: setup.editorExp, name: "editor", task: editorTask(s, screened.kept), model: model, provider: provider)])
+      let ed = runReviewRuns([ReviewRun(registry: registry, gateKey: gateKey, workstream: workstream, round: round, tip: s.tip, exp: setup.editorExp, name: "editor", task: editorTask(s, screened.kept), model: model, provider: provider)])
       ran += ed
       (ed[0] ?? GateAgent(handle: "", name: "editor")).reply
     }

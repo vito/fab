@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +104,7 @@ type Runner struct {
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
 	deleting   map[string]bool
+	gateKeys   map[string]string // active step's registration key, under mu
 	deleteMu   sync.Mutex // one deletion at a time
 	controls   sync.Map   // handle -> in-flight owner control; don't race Resume with Stop
 
@@ -370,7 +372,24 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		}
 		r.noteSession(ctx, ev.WS)
 	}
-	if prov := r.provenanceJSON(ctx, ev.WS); prov != nil {
+	// Gate children run synchronously inside Step. Allow this step alone
+	// to register them before it waits, without creating runner waits.
+	var gateKey string
+	if w.Phase == "gate" {
+		gateKey = rand.Text()
+		r.mu.Lock()
+		if r.gateKeys == nil {
+			r.gateKeys = map[string]string{}
+		}
+		r.gateKeys[ev.WS] = gateKey
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			delete(r.gateKeys, ev.WS)
+			r.mu.Unlock()
+		}()
+	}
+	if prov := r.provenanceJSON(ctx, ev.WS, gateKey); prov != nil {
 		ctx = WithProvenance(ctx, prov)
 	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {

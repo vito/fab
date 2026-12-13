@@ -221,6 +221,73 @@ func TestAPISessionHeld(t *testing.T) {
 	})
 }
 
+// A production gate waits inside Step, not via StepResult.Waits. Hold
+// its reply until the owner has controlled the registered finder.
+type synchronousGate struct {
+	DemoFactory
+	keys  chan string
+	reply chan struct{}
+}
+
+func (g synchronousGate) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+	if state.Phase() != "gate" {
+		return g.DemoFactory.Step(ctx, ws, state, event)
+	}
+	var p struct{ GateKey string }
+	raw, _ := provenanceOf(ctx)
+	json.Unmarshal(raw, &p)
+	g.keys <- p.GateKey
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-g.reply:
+		return json.Marshal(StepResult{State: state, Agents: []StepAgent{{Handle: "finder", Name: "r1/finder-general", Role: "gate"}}})
+	}
+}
+
+func TestControlDuringSynchronousGate(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	g := synchronousGate{keys: make(chan string, 1), reply: make(chan struct{})}
+	r.Factory = g
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	w, err := r.Create(ctx, Workstream{Title: "Review", Repo: "vito/fab", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "gate step running", func() bool { return len(g.keys) > 0 })
+	path := "/v1/workstreams/" + w.ID + "/gate-agents"
+	body := map[string]string{"handle": "finder", "name": "r1/finder-general"}
+	call(t, srv, "POST", path, body, 409, nil)
+	body["key"] = <-g.keys
+	call(t, srv, "POST", path, body, 200, nil)
+	call(t, srv, "POST", "/v1/agents/finder/pause", nil, 200, nil)
+	if a, _ := r.Store.Agent(ctx, "finder"); a.State != "PAUSED" || a.Waiting || a.Role != "gate" || a.WS != w.ID {
+		t.Fatalf("registered finder: %+v", a)
+	}
+	var sent SendResult
+	call(t, srv, "POST", "/v1/agents/finder/send", map[string]any{"text": "finish now", "resume": true}, 200, &sent)
+	if sent.Delivery != "QUEUED" || !sent.Resumed {
+		t.Fatalf("finder: %+v", sent)
+	}
+	close(g.reply)
+	eventually(t, "gate step finished", func() bool { return lenGateKeys(r) == 0 })
+	call(t, srv, "POST", path, body, 409, nil)
+	if agents, _ := r.Store.Agents(ctx, w.ID); len(agents) != 2 {
+		t.Fatalf("agents: %+v", agents)
+	}
+}
+
+func lenGateKeys(r *Runner) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.gateKeys)
+}
+
 // Interrupt two running agents in the real runner loop. A plain send to
 // the gate waits for Resume; the awaited reporter gets Send & resume.
 // Both must consume the guidance once and settle the original wait.
