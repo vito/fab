@@ -951,6 +951,7 @@ type alias Note =
     , labels : List String
     , agent : String
     , blocking : Bool
+    , creationStamp : String
     , createdAt : Int
     , updatedAt : Int
     , scope : String
@@ -978,6 +979,7 @@ note =
         |> andMap (strs "labels")
         |> andMap (str "agent")
         |> andMap (bool "blocking")
+        |> andMap (str "createdAt")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
         |> andMap (str "scope")

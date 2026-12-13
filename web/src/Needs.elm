@@ -122,7 +122,9 @@ cardKey nd =
 
 noteKey : Note -> String
 noteKey n =
-    "n:" ++ n.id ++ "@" ++ String.fromInt n.rev
+    -- Recreating a deleted ID starts again at revision one. Keep the
+    -- timestamp's full precision rather than the display time in millis.
+    "n:" ++ n.id ++ "@" ++ n.creationStamp ++ ":" ++ String.fromInt n.rev
 
 
 {-| sync forgets what was sent for cards no longer waiting, so one asked
@@ -137,7 +139,7 @@ sync needs model =
         reopened x nd =
             case nd.item of
                 NeedNote n ->
-                    n.id == x.note.id && n.rev > x.note.rev
+                    n.id == x.note.id && (n.creationStamp /= x.note.creationStamp || n.rev > x.note.rev)
 
                 _ ->
                     False
