@@ -170,10 +170,11 @@ owner.
   uploaded to fab through the plan tool (images only, ≤5 MiB) and attached
   with `gh … --attach`.
 - **Later rounds** rewrite open PRs (passing `--base` only when it changes),
-  refresh a reopened PR, close PRs whose branch the plan dropped, and open
-  a new PR for commits after a merge. A merged PR's footer is frozen: later
-  findings and answers for that layer stay in the workstream's gate history
-  and traces, not on another layer's PR.
+  close PRs whose branch the plan dropped, and open a new PR for commits
+  after a merge. Reopening preserves the base and only refreshes the title
+  and body if the PR missed an edit while closed. A merged PR's footer is
+  frozen: later findings and answers for that layer stay in the workstream's
+  gate history and traces, not on another layer's PR.
 
 ## 6. Prompts
 

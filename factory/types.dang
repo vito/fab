@@ -87,6 +87,11 @@ type Pull {
   state: String! = ""
   draft: Boolean! = false
   """
+  Closed before a later round could edit this PR. On reopen only these
+  PRs need fresh text; never retarget a PR on reopen.
+  """
+  missedEdit: Boolean! = false
+  """
   The commit the pull request's head pointed at when last read
   (headRefOid): a branch that moved past a merged head has unmerged work.
   """
@@ -531,7 +536,8 @@ What a tick in deliver does with gh for one layer of the stack, decided
 from the state alone: "open" a pull request (or find the branch's open one,
 or one for commits past a merged head), "edit" the open one `number` (a
 later round: its title and body are rewritten, and its base when it differs;
-a stacked one keeps its base), "view" it (a merge poll), or nothing
+a stacked one keeps its base), "reopen" ("reopen-edit" if it missed a
+round's edit: refresh its text but not its base), "view" (a poll), or nothing
 ("merged": the layer's pull request merged at its head).
 """
 type LayerAction {

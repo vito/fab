@@ -405,6 +405,11 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   assert { plan(f, asked).action == "open" }
   let reopenPlan: [{{action: String!, number: Int}}!]! = JSON.decode(f.deliverPlan(state: asked, reopen: true))
   assert { reopenPlan[0]!.action == "reopen" and reopenPlan[0]!.number == 7 }
+  # A normal poll saw this already-synced PR close. Preserve the owner's
+  # edits, including any retargeting, even outside a stack.
+  let synced = deliverPlanOf(f, asked, "", true)[0]!
+  let kept = ghEdited(f, JSON.encode(synced), fakeGh("release", false, ""))
+  assert(message: kept.url) { kept.base == "release" and kept.url.contains("pr reopen 7") and !kept.url.contains("pr edit") }
   assert { plan(f, nextState(stepOf(f, asked, answerEv("Q-1", "Open a new PR"), prIn(9, "OPEN")))).number == 9 }
   # A retry after a failed reopen: a new pull request, not pr-closed again.
   let reopenFailed = nextState(stepOf(f, asked, answerEv("Q-1", "Reopen"), JSON.encode({{error: "gh: branch was deleted"}})))
@@ -463,11 +468,11 @@ let stackPlan(h1: String!, h2: String!): String! {
   }})
 }
 
-let stackPulls(s1: String!, s2: String!, link: String!): String! {
+let stackPulls(s1: String!, s2: String!, link: String!, missed: Boolean! = false): String! {
   JSON.encode({{
     pulls: [
-      {{repo: "vito/fab", branch: "fab/typo/1-core", base: "main", layer: 1, number: 11, url: "https://github.com/vito/fab/pull/11", state: s1, head: "s1"}},
-      {{repo: "vito/fab", branch: "fab/typo/2-docs", base: "fab/typo/1-core", layer: 2, number: 12, url: "https://github.com/vito/fab/pull/12", state: s2, head: "s2"}},
+      {{repo: "vito/fab", branch: "fab/typo/1-core", base: "main", layer: 1, number: 11, url: "https://github.com/vito/fab/pull/11", state: s1, head: "s1", missedEdit: missed and s1 == "CLOSED"}},
+      {{repo: "vito/fab", branch: "fab/typo/2-docs", base: "fab/typo/1-core", layer: 2, number: 12, url: "https://github.com/vito/fab/pull/12", state: s2, head: "s2", missedEdit: missed and s2 == "CLOSED"}},
     ],
     stackLink: link,
   }})
@@ -667,11 +672,22 @@ let checkStackFooters(f: Dagger.Factory!): String! {
   assert { deliverPlanOf(f, unsupported, prov)[1]!.body == "Depends on #11\n\n" + upper }
   # A closed PR misses the later round's edit. Reopen must write the
   # current title and body, not just flip the state and start polling.
-  let closed = nextState(stepOf(f, ready, ev("tick"), stackPulls("CLOSED", "OPEN", "linked")))
+  let closedGh = directory.withNewFile("gh", "#!/bin/sh\nCUR=main\n" + fakeGhScript.replace("OPEN", "CLOSED")).file("gh")
+  let skipped = f.pullWith(state: ready, action: JSON.encode({{layer: 1, branch: acts[0]!.branch, base: "main", action: "edit", number: 11}}), gh: closedGh)
+  let missed: {{missedEdit: Boolean!, state: String!}}! = JSON.decode(skipped)
+  assert(message: skipped) { missed.missedEdit and missed.state == "CLOSED" }
+  let closed = nextState(stepOf(f, ready, ev("tick"), stackPulls("CLOSED", "OPEN", "linked", true)))
   let reopen = deliverPlanOf(f, closed, prov, true)[0]!
-  assert { reopen.action == "reopen" and reopen.body == lower }
+  assert { reopen.action == "reopen-edit" and reopen.body == lower }
   let log = ghEdited(f, JSON.encode(reopen), fakeGh("main", true, "")).url
   assert(message: log) { log.contains("pr reopen 11") and log.contains("pr edit 11 --repo vito/fab --title " + reopen.title) and log.contains(lower.replace("\n", ";")) }
+  # The lower branch merged while the question was open. GitHub now
+  # targets main even though the saved action still names the old base.
+  let upperClosed = nextState(stepOf(f, ready, ev("tick"), stackPulls("OPEN", "CLOSED", "linked", true)))
+  let upperAction = deliverPlanOf(f, upperClosed, prov, true)[1]!
+  assert { upperAction.base == acts[0]!.branch and upperAction.action == "reopen-edit" }
+  let retargeted = ghEdited(f, JSON.encode(upperAction), fakeGh("main", false, ""))
+  assert(message: retargeted.url) { retargeted.base == "main" and !retargeted.url.contains("--base") and retargeted.url.contains(upper.replace("\n", ";")) }
   # Replacing a branch doesn't give its old findings to its successor.
   let changed = nextState(stepOf(f, blocked, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
   let replaced = deliverPlanOf(f, changed, prov)

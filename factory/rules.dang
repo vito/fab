@@ -697,7 +697,8 @@ let allMerged(s: State!): Boolean! {
 #   has moved past (a steer's round after the merge: a new one for the
 #   rest); or the last one was closed and that is settled (ticks wait while
 #   its question is open);
-# - "reopen": the last one was closed and the owner asked to reopen it;
+# - "reopen": the owner asked to reopen it ("reopen-edit" if closed
+#   during the latest rewrite: catch up its text only);
 # - "edit": it is open, and a later gate round passed than its text shows;
 # - "view": it is open: read its state (a merge poll);
 # - "merged": it merged at the layer's head; nothing to do.
@@ -717,9 +718,10 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
     return if (p.head != "" and l.head == p.head) { "merged" } else { "open" }
   }
   if (p.state == "CLOSED") {
-    return if (reopen) { "reopen" } else { "open" }
+    if (!reopen) { return "open" }
+    return if (p.missedEdit) { "reopen-edit" } else { "reopen" }
   }
-  if (s.synced < s.round.gate) { "edit" } else { "view" }
+  if (s.synced < s.round.gate or p.missedEdit) { "edit" } else { "view" }
 }
 
 # What a tick in deliver does with gh, layer by layer, bottom first, with
@@ -736,7 +738,7 @@ let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]!
   ls.map { l =>
     let a = layerAction(s, l, reopen)
     let pr = latestPull(s, l.branch)
-    let n: Int = if (pr != null and (a == "edit" or a == "view" or a == "reopen")) { pr.number } else { null }
+    let n: Int = if (pr != null and (a == "edit" or a == "view" or a == "reopen" or a == "reopen-edit")) { pr.number } else { null }
     LayerAction(
       layer: l.layer,
       branch: l.branch,

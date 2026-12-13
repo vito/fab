@@ -645,7 +645,7 @@ type Factory {
           # Rewritten but left on another base: GitHub refuses to change
           # the base of a pull request in a stack (pullScript goes on with
           # its title and body).
-          if ((a.action == "open" or a.action == "edit" or a.action == "reopen") and pr.state == "OPEN" and pr.base != a.base) {
+          if ((a.action == "open" or a.action == "edit") and pr.state == "OPEN" and pr.base != a.base) {
             notes += [`${pullLabel(pr)} stays based on ${pr.base}, not ${a.base}: GitHub does not let fab change the base of a pull request in a stack; change it there if it matters`]
           }
           # Merged, while a later round delivers (a steer's round finished
@@ -707,7 +707,8 @@ type Factory {
   # A layer's pull request, with gh: "open" opens the draft (or finds the
   # branch's open one and rewrites it), "edit" rewrites an open one's title,
   # body and base (a stacked one keeps its base: see pullScript), "body" its
-  # body only, "reopen" reopens and rewrites it, "view" reads it; each returns its
+  # body only, "reopen" reopens it ("reopen-edit" also catches up missed
+  # text but never changes the base), "view" reads it; each returns its
   # number, URL, state, whether it is a draft, its head and base. A fakeGh
   # (pullWith's) never sees the factory's token.
   let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
@@ -723,7 +724,7 @@ type Factory {
     # report) or the footer may quote Markdown images fab never carried.
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
-    let writes = a.action == "open" or a.action == "edit" or a.action == "reopen" or a.action == "body"
+    let writes = a.action == "open" or a.action == "edit" or a.action == "reopen-edit" or a.action == "body"
     let images = if (writes and p.byBuilder and mine != null) { delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
     let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
       let f = fabSvc
@@ -748,9 +749,10 @@ type Factory {
       .withEnvVariable("FAB_NONCE", Random.string)
       .withSecretVariable("GH_TOKEN", tok)
     let out = scriptOutput(ctr, pullScript).trimSpace
-    let fields = out.split("\t")
+    let fields = out.trimPrefix("missed-edit\n").split("\t")
     let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
     Pull(
+      missedEdit: out.hasPrefix("missed-edit\n"),
       repo: slug,
       branch: a.branch,
       base: fields[5] ?? a.base,
@@ -1152,8 +1154,11 @@ let pullScript: String! = """
     fi
     ;;
   edit)
-    if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
+    state=$(gh pr view "$num" --repo "$REPO" --json state --jq .state)
+    if [ "$state" = OPEN ]; then
       rewrite "$num" "$@"
+    elif [ "$state" = CLOSED ]; then
+      echo missed-edit
     fi
     ;;
   body)
@@ -1161,8 +1166,11 @@ let pullScript: String! = """
     ;;
   reopen)
     gh pr reopen "$num" --repo "$REPO" >&2
-    # A later round may have skipped the edit while this PR was closed.
-    rewrite "$num" "$@"
+    ;;
+  reopen-edit)
+    # The owner or GitHub may have changed the base while it was closed.
+    gh pr reopen "$num" --repo "$REPO" >&2
+    gh pr edit "$num" --repo "$REPO" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
     ;;
   close)
     if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
