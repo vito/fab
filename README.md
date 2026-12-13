@@ -417,9 +417,24 @@ until released and reopened. Existing rounds need no backfill.
    rerun or deliver without a verdict, and don't advance the comparison
    head. A complete review blocks only for IMPORTANT defects in the change
    (including restatements); concerns, nits, pre-existing observations and
-   decisions survive a PASS. Two automatic kick-backs, then the owner
-   decides. The PR footer for all rounds shows locations,
-   dispositions, fix commits and verification, not private free text.
+   decisions survive a PASS. A clean review is normal. Each kick-back costs
+   another build, checks and review: name what breaks, for whom and why
+   that matters, against the brief, real usage or written project rules.
+4. Every attempt refreshes the builder’s scoped decisions and inherited
+   constraints for the finders and editor. First review is full. Unless
+   the merge base changes, follow-ups recheck earlier issues (`previous`
+   names the last verdict’s finding number) and review only the difference
+   between the two heads, even after a rewrite. After triage a new blocker
+   needs both `causedByChange` **by that delta** and a verified citation in
+   a changed file. A link to a fix alone isn’t enough. Use IMPORTANT for a
+   serious discovery outside that scope: it surfaces as an ADVISORY for the
+   owner, even on an unchanged head. Steer to request more work.
+5. After two automatic kick-backs, a completed third BLOCK goes straight
+   to draft delivery, still **BLOCK**. The workstream highlights open
+   blockers, prior dispositions and owner advisories. No automatic ready or
+   merge. Existing parked choices still wait for the owner. The PR footer
+   for all rounds shows locations, dispositions, fix commits and
+   verification, not private free text or notes.
 
 **Private data contract** (escape `/` in `<ws>` as `%2F`):
 
@@ -445,7 +460,7 @@ until released and reopened. Existing rounds need no backfill.
 - Replay a sealed journal with `reviewer.tally(source:, journal:, head:,
   base:, since:)`. Pass the exact Git refs recorded by SHA (omit `since`
   when empty). Replay rejects other snapshots and uses the saved previous
-  numbers, prior origins, agent outcomes and Jev rulings. An unsealed run
+  numbers, blockers, merge base, prior origins, agent outcomes and Jev rulings. An unsealed run
   cannot pass. Submissions are screened in declared finder order.
 - Internally, POST to that collection with the subject (round, head, base,
   since, prior round and numbers, pre-existing numbers, cap, Jev and

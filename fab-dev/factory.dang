@@ -787,6 +787,7 @@ let checkFactoryRespawns(f: Dagger.Factory!): String! {
       s = nextState(stepOf(f, s, settledEv(builderH), idle("fixed", "h" + toString(i + 1))))
     }
   }
+  s = parkedCap(s)
   let ka = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{spawned: fresh}})))
   assert { ka.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { ka.sends.isEmpty and ka.waits.map { w => w.agent } == [fresh] }
@@ -802,7 +803,13 @@ let inGate(f: Dagger.Factory!): String! {
   nextState(stepOf(f, nextState(o1), settledEv(builderH), idle("done", "h1")))
 }
 
-# BLOCK kicks back twice on its own, then asks.
+# Recreate a question parked before automatic draft delivery.
+let parkedCap(delivering: String!): String! {
+  delivering.replace("\"phase\":\"deliver\"", "\"phase\":\"gate\"").replace("\"questions\":[]", """
+    "questions":[{"id":"Q-1","kind":"gate-cap","text":"Still blocked", "options":["Kick back once more","Deliver anyway as a draft","Stop"],"recommended":"Deliver anyway as a draft","design":true}]
+  """)
+}
+
 let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let s = inGate(f)
   let round = 1
@@ -816,19 +823,34 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
     assert { r.waits.map { w => w.agent } == [builderH] }
     assert { r.state.lastGate!.verdict == "BLOCK" }
     round += 1
-    let back = stepOf(f, nextState(out), settledEv(builderH), idle("fixed", "h" + toString(round)))
+    let back = stepOf(f, nextState(out), settledEv(builderH), JSON.encode({{
+      builderState: "IDLE", builderReply: "fixed", head: "h" + toString(round), baseHead: "b0",
+      answers: [{{round: want - 1, finding: 1, status: "DEFERRED", note: "private rationale"}}],
+    }}))
     s = nextState(back)
   }
 
-  # Third BLOCK: a question for the owner, no transition.
-  let o = stepOf(f, s, ev("tick"), gateSaid("h3", blockReport))
+  # Third BLOCK: deliver a draft automatically. Incomplete is not BLOCK.
+  let final = """
+    {"head":"h3","review":{"run":"third","answered":2,"complete":true,"body":"private report","findings":[
+      {"path":"a","line":3,"evidence":"private quote","claim":"private issue","worth":"impact","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":false,"causedByChange":false,"restates":[1],"finders":["one"],"sources":[1]}
+    ]}}
+  """
+  let partial = parsed(stepOf(f, s, ev("tick"), final.replace("true", "false")))
+  assert { partial.questions[0]!.kind == "gate-incomplete" and partial.state.lastGate!.round == 2 }
+  let o = stepOf(f, s, ev("tick"), final)
   let r = parsed(o)
-  assert { r.transitions.isEmpty }
-  assert { r.questions.length == 1 and r.questions[0]!.kind == "gate-cap" and r.questions[0]!.id == "Q-1" }
-  assert { r.questions[0]!.design and r.questions[0]!.recommended == "Deliver anyway as a draft" }
-  assert { r.state.questions.map { q => q.id } == ["Q-1"] }
+  assert { r.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]] and r.again }
+  assert { r.sends.isEmpty and r.questions.isEmpty and r.state.lastGate!.verdict == "BLOCK" }
   assert { r.state.round.gate == 3 and r.state.gates.length == 3 }
-  let asked = nextState(o)
+  let data: {{lastGate: {{review: {{attention: String!}}!}}!}}! = JSON.decode(nextState(o))
+  let summary = data.lastGate.review.attention
+  assert(message: summary) { summary.contains("private issue") and summary.contains("Round 2 #1: deferred: private rationale — still open") }
+  let body = plan(f, nextState(o)).body
+  assert(message: body) { body.contains("Review gate round 3: BLOCK") and body.contains("IMPORTANT #1 `a:3`") and !body.contains("private") }
+
+  # A workstream parked by the previous factory still owns this choice.
+  let asked = parkedCap(nextState(o))
 
   # Ticks wait on the answer.
   assert { parsed(stepOf(f, asked, ev("tick"), none)).transitions.isEmpty }
@@ -868,7 +890,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let regated = nextState(stepOf(f, nextState(reopened), settledEv(builderH), idle("footer fixed", "h9")))
   let rb = parsed(stepOf(f, regated, ev("tick"), gateSaid("h9", blockReport)))
   assert { rb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] and rb.questions.isEmpty }
-  "kick-backs: 2 automatic, then gate-cap; answers B, stop, free text and an option with a note; reset on reopen"
+  "kick-backs: 2 automatic, then draft with BLOCK; parked answers honored; reset on reopen"
 }
 
 let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {

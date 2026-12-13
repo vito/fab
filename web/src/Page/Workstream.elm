@@ -348,7 +348,7 @@ parentOf id =
 
 
 type alias Gate =
-    { round : Int, verdict : String, report : String, head : String }
+    { round : Int, verdict : String, report : String, head : String, attention : String }
 
 
 type alias FindingAnswer =
@@ -391,7 +391,7 @@ stateOf v =
             D.map5 State
                 (listOf "prs" pullDec)
                 (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
-                (listOf "gates" (D.map4 Gate (int "round") (str "verdict") (str "report") (str "head")))
+                (listOf "gates" (D.map5 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ])))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
     in
@@ -449,6 +449,20 @@ page shared model d =
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
+                    g :: _ ->
+                        Ui.when (List.member d.ws.phase [ "deliver", "done", "failed" ])
+                            (Ui.section
+                                { icon = Icon.shieldCheck
+                                , title = if g.verdict == "BLOCK" then "Unresolved at draft delivery" else "Review advisories"
+                                , count = Nothing
+                                , aside = [ Ui.pill (if g.verdict == "BLOCK" then Red else Yellow) [] [ text ("Round " ++ String.fromInt g.round ++ " · " ++ g.verdict) ] ]
+                                }
+                                [ pre [ class "code" ] [ text g.attention ] ]
+                            )
+
+                    [] ->
+                        Ui.none
                 , steerBox model
                 , agentsSection shared model d
                 , activity shared model d

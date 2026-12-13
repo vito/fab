@@ -196,8 +196,8 @@ type Factory {
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
-    kick-backs; then a "gate-cap" question. No verdict -> a
-    "gate-incomplete" question.
+    kick-backs; then deliver as draft with BLOCK intact. Missing reviews
+    -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
     rewrites an open one's title and body after a later gate round (and its

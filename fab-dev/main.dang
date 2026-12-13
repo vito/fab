@@ -108,8 +108,8 @@ type FabDev {
   }
 
   """
-  Gate BLOCKs: two automatic kick-backs, then the gate-cap question and its
-  answers.
+  Two automatic kick-backs, then draft delivery. Parked gate-cap choices
+  still wait for and honor their answers.
   """
   factoryKickBacks(source: Workspace!): Void @check {
     print(checkFactoryKickBacks(factory(ws: source)))

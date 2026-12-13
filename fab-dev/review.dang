@@ -227,7 +227,9 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let separate = reviewer.tally(source: source, base: base, head: tip, since: base, journal: conflict, triageResponse: """
     {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1}}}
   """)
-  assert(message: separate) { separate.contains("2 important") and separate.contains("regression from fix for 1:1") }
+  # Jev cannot merge a regression into a restatement. The regression
+  # cites only unchanged go.mod; the carried blocker still blocks.
+  assert(message: separate) { separate.contains("1 flagged for owner review, 1 important") and separate.contains("regression from fix for 1:1") }
   let rejected = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("module github.com/vito/fab", "wrong"))
   assert { rejected.contains("\"complete\":true") and rejected.contains("\"findings\":[]") }
   clean
