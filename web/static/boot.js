@@ -70,7 +70,7 @@
   var FEED = ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.stopped", "question.asked",
     "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
-    "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted"];
+    "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted", "scope.moved"];
 
   window.fab = {
     start: function () {

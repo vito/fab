@@ -78,7 +78,11 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   done, decisions, workstreams; a ready badge); the selected scope's
   Needs-you, its Ready list (Start links to Home's composer, prefilled
   through `/?start=<id>&title=…`), its decided-not-done list, and its
-  brief as an agent there gets it.
+  brief as an agent there gets it. **Move…** takes a new full path and
+  follows it on success. `POST /v1/scopes/{path}/move` with `{to}` is
+  owner-only; `scope.moved` refreshes every stream. No merges, active
+  workstreams or changes of implicit blocker. `move.go` keeps former ids
+  reserved and resolves report and attachment files by the original id.
 - **Memory** (`/memory?scope=` or `?label=`, `&kind=`, `&status=`,
   `&note=`): notes in brief()'s columns, with derived badges; a selected
   note's history in the side panel; the brief, folded.

@@ -491,7 +491,7 @@ button.node-toggle:hover { background: var(--hover); color: var(--fg); }
 .scope-head { display: flex; flex-direction: column; gap: 8px; padding: 14px; }
 .scope-path .crumbs { font-size: 13px; }
 .scope-title { font-size: 16px; font-weight: 650; line-height: 1.35; }
-.scope-actions { display: flex; align-items: center; gap: 6px; }
+.scope-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ready-line { justify-content: space-between; }
 pre.brief { max-height: 560px; }
 

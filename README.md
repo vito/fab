@@ -250,6 +250,27 @@ and `/scopes` shows the tree. `GET /v1/notes?scope=` lists a subtree with
 what is derived for each note (blocked, blockedOn, blocks, leverage), and
 `GET /v1/scopes` the tree with counts.
 
+**Moving a scope.** In Scopes, select a path, choose **Move…**, enter the
+new **full path** (including the last segment) and confirm **Move scope**.
+For example, moving `design` to `product/ui/design` also moves
+`design/choices` to `product/ui/design/choices`. Missing parent namespaces
+appear automatically. This is an owner action, not an agent tool:
+`POST /v1/scopes/{path}/move` with `{"to":"product/ui/design"}` (escape
+slashes in `{path}` as `%2F`).
+
+- Move a note, a namespace or a whole completed workstream. No root moves,
+  merges, moves into the subtree itself or changes to which TASK an open
+  blocking question holds up. Workstreams inside or enclosing either path
+  must be done, with sessions released and no pending work. A refusal
+  leaves everything where it was.
+- The move is one database transaction. Revisions, `blockedBy` references
+  (even from outside), `ws:` labels, execution history, traces and reports
+  follow the new paths. Prose, recorded step results, evidence and Git
+  branches stay as written. Reports and attachments stay on disk under the
+  original name; use the new URLs. Former note and workstream ids are
+  reserved while their records exist, not redirects. You can move back if
+  the old subtree is still free.
+
 **Deleting garbage.** DROPPED (a note) and Abandon (a workstream) retire
 real work and keep it. For what should never have existed (a workstream
 started with the wrong brief, stray notes, a whole scope tree of them),

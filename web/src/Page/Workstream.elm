@@ -410,7 +410,7 @@ view shared model =
             div [ class "gone" ]
                 [ Ui.icon Icon.ban
                 , h1 [] [ text "No such workstream" ]
-                , p [ class "muted" ] [ Ui.mono model.id, text " is not here (deleted?)." ]
+                , p [ class "muted" ] [ Ui.mono model.id, text " is not here. It may have moved or been deleted." ]
                 , div [ class "row" ]
                     [ a [ class "btn", href (Api.scopeHref (parentOf model.id)) ] [ Ui.icon Icon.folderTree, text "Its scope" ]
                     , a [ class "btn", href "/" ] [ Ui.icon Icon.house, text "Home" ]
