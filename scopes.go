@@ -687,6 +687,62 @@ func (x *NoteIndex) Scopes() []ScopeNode {
 // notes and their ws:-labeled notes live in their scopes.
 const scopesVersion = 1
 
+// scopeMoves plans the one-time upgrade against the original paths. A TASK
+// and its open questions move as a unit or not at all: moving only the
+// blocking question would unblock the wrong work.
+func (x *NoteIndex) scopeMoves(workstreams map[string]bool) map[string]string {
+	moves := map[string]string{}
+	questions := map[string][]string{}
+	// Don't move a TASK into a namespace where it would take ownership
+	// of an existing open question.
+	reserved := map[string]bool{}
+	for id, n := range x.Notes {
+		if !n.NeedsAnswer() {
+			continue
+		}
+		for _, a := range Ancestors(id) {
+			if x.Notes[a].Kind == "TASK" {
+				questions[a] = append(questions[a], id)
+				break
+			}
+			reserved[a] = true
+		}
+	}
+	for id, n := range x.Notes {
+		ws := n.WS()
+		if !workstreams[ws] || InScope(id, ws) || workstreams[id] {
+			continue
+		}
+		to := ws + "/" + id
+		if _, taken := x.Notes[to]; taken || n.Kind == "TASK" && reserved[to] {
+			log.Printf("migrate: note %s stays: %s is taken", id, to)
+			continue
+		}
+		if n.NeedsAnswer() && x.Notes[ws].Kind != "TASK" {
+			continue
+		}
+		moves[id] = to
+	}
+	for task, ids := range questions {
+		to := moves[task]
+		for _, id := range ids {
+			dest := moves[id]
+			// Even with matching labels, a TASK already at an intermediate
+			// path in the destination would take over this question.
+			nearest, _ := x.EnclosingTask(dest)
+			if to != "" && dest == to+strings.TrimPrefix(id, task) && !InScope(nearest.ID, to) {
+				continue
+			}
+			delete(moves, task)
+			for _, q := range ids {
+				delete(moves, q)
+			}
+			break
+		}
+	}
+	return moves
+}
+
 // migrateScopes brings a fab.db from before scopes in line, once:
 //   - every workstream keeps its id, now a path of one segment (so its
 //     branches, pull requests, sessions and reports stay as they are), and
@@ -738,11 +794,8 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("workstream %s: %w", r.w.ID, err)
 		}
 	}
-	var moves [][2]string
-	// Process children first. If an open question must stay behind (no
-	// label or a collision), its owner must stay with it.
 	owners := &NoteIndex{Notes: map[string]Note{}}
-	rows, err = tx.QueryContext(ctx, `SELECT `+noteCols+` FROM notes ORDER BY id DESC`)
+	rows, err = tx.QueryContext(ctx, `SELECT `+noteCols+` FROM notes ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -753,36 +806,12 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 		owners.Notes[n.ID] = n
-		if ws := n.WS(); isWS[ws] && !InScope(n.ID, ws) {
-			moves = append(moves, [2]string{n.ID, ws + "/" + n.ID})
-		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, m := range moves {
-		from, to := m[0], m[1]
-		if _, taken := owners.Notes[to]; taken {
-			log.Printf("migrate: note %s stays: %s is taken", from, to)
-			continue
-		}
-		n := owners.Notes[from]
-		if n.Kind == "TASK" {
-			if reason := owners.ownershipConflict(map[string]bool{from: true}); reason != "" {
-				log.Printf("migrate: note %s stays: %s", from, reason)
-				continue
-			}
-		}
-		if n.NeedsAnswer() {
-			if _, ok := owners.EnclosingTask(to); !ok {
-				log.Printf("migrate: note %s stays: no TASK above %s", from, to)
-				continue
-			}
-		}
-		delete(owners.Notes, from)
-		n.ID = to
-		owners.Notes[to] = n
+	for from, to := range owners.scopeMoves(isWS) {
 		if _, err := tx.ExecContext(ctx, `UPDATE notes SET id = ?2,
 			labels = json_insert(labels, '$[#]', 'was:' || ?1) WHERE id = ?1`, from, to); err != nil {
 			return err

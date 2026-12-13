@@ -244,9 +244,11 @@ owner.
   containing the question and every workstream blockedBy it, so an idle
   builder never pushes ungated work; other notes it held up just unblock.
 - **Compat:** a fab.db from before migrates once (`user_version` 1):
-  workstreams keep their ids and get TASK notes; `ws:`-labeled notes move
-  into their workstream's scope. A notes module in a session held since
-  still posts topic ids with `ws:` labels: they land in the scope too.
+  workstreams keep their ids and get TASK notes. `ws:`-labeled notes
+  normally move into their workstream's scope. Occupied destinations
+  are skipped. A TASK and its open questions keep their original paths
+  if a collision, missing label or different owner prevents moving them
+  together. Held sessions can still send topic ids with `ws:` labels.
 
 ## 9. Where it's headed
 

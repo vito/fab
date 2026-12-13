@@ -245,6 +245,7 @@ func TestMigrateScopes(t *testing.T) {
 	}
 	ctx := context.Background()
 	// The notes first: with no workstream yet, they stay where they're put.
+	yes := true
 	for _, in := range []NoteInput{
 		{ID: "agent-dir", Kind: "TASK", Text: "Agent dir"},
 		{ID: "agent-dir/parked", Kind: "QUESTION", Text: "Parked?", Labels: []string{"ws:agent-dir"}},
@@ -252,6 +253,11 @@ func TestMigrateScopes(t *testing.T) {
 		{ID: "other/thing", Kind: "TASK", Text: "Unrelated"},
 		{ID: "stay", Kind: "TASK", Text: "Keep together", Labels: []string{"ws:agent-dir"}},
 		{ID: "stay/ui/q", Kind: "QUESTION", Text: "No label"},
+		{ID: "stay/csv", Kind: "QUESTION", Text: "CSV?", Blocking: &yes, Labels: []string{"ws:agent-dir"}},
+		{ID: "clash", Kind: "TASK", Text: "Destination collision", Labels: []string{"ws:agent-dir"}},
+		{ID: "clash/hint", Kind: "QUESTION", Text: "Cannot move", Labels: []string{"ws:agent-dir"}},
+		{ID: "clash/csv", Kind: "QUESTION", Text: "CSV?", Blocking: &yes, Labels: []string{"ws:agent-dir"}},
+		{ID: "agent-dir/clash/hint", Kind: "DECISION", Text: "Taken"},
 		{ID: "move", Kind: "TASK", Text: "Move together", Labels: []string{"ws:agent-dir"}},
 		{ID: "move/ui/q", Kind: "QUESTION", Text: "Move with task", Labels: []string{"ws:agent-dir"}},
 	} {
@@ -284,8 +290,21 @@ func TestMigrateScopes(t *testing.T) {
 			ids = append(ids, n.ID)
 		}
 		slices.Sort(ids)
-		if want := []string{"agent-dir", "agent-dir/directory/keyed", "agent-dir/move", "agent-dir/move/ui/q", "agent-dir/parked", "other/thing", "stay", "stay/ui/q", "typo"}; !slices.Equal(ids, want) {
+		want := []string{
+			"agent-dir", "agent-dir/clash/hint", "agent-dir/directory/keyed", "agent-dir/move", "agent-dir/move/ui/q", "agent-dir/parked",
+			"clash", "clash/csv", "clash/hint", "other/thing", "stay", "stay/csv", "stay/ui/q", "typo",
+		}
+		if !slices.Equal(ids, want) {
 			t.Fatalf("notes %v, want %v", ids, want)
+		}
+		x := BuildNoteIndex(notes, nil, nil)
+		for _, id := range []string{"stay", "clash"} {
+			if x.Ready(id) || !slices.Equal(x.Blockers(id), []string{id + "/csv"}) {
+				t.Errorf("%s lost its blocker: %v", id, x.Blockers(id))
+			}
+		}
+		if x.Blocked("agent-dir") {
+			t.Errorf("workstream inherited blockers: %v", x.Blockers("agent-dir"))
 		}
 		task, _, _ := st.Note(ctx, "agent-dir")
 		if task.Kind != "TASK" || task.Status != "OPEN" || task.Text != "Agent dir\n\nList agents" || !slices.Contains(task.Labels, "repo:vito/dagger") {

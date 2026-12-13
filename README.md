@@ -314,10 +314,12 @@ counts, not the content. There is no undo.
 (`PRAGMA user_version` 1): each workstream keeps its id, now a path of one
 segment, so its branches, pull requests, sessions and reports stay as
 they are, and gets its TASK note (DONE with its pull requests if it is
-done); a `ws:<id>`-labeled note whose id isn't under `<id>/` moves there
-(`<id>/<old id>`, labeled `was:<old id>`). Sessions held since keep their
-factory and notes module until they are reopened; fab still reads their
-`ws:` labels.
+done). A `ws:<id>`-labeled note outside that workstream normally moves to
+`<id>/<old id>` with a `was:<old id>` label. Occupied paths are never
+overwritten. A TASK and the open questions it owns move together only if
+all can move to matching paths and keep that ownership. Otherwise they
+keep their original paths. Sessions held since keep their factory and
+notes module until reopened; fab still reads their `ws:` labels.
 
 ## Drive fab from `dagger agent` (chief of staff)
 
