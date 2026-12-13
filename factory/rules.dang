@@ -408,7 +408,7 @@ let building(d: Step!, o: Observed!): Step! {
   let plan = o.plan ?? planAt(r.state, o.head ?? "")
   # The plan rules are the delivery tools' (delivery/), so the tool refuses
   # what this would.
-  let problems = delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
+  let problems = delivery(workstream: r.state.workstream.wsid, branchScope: branchScope(r.state.workstream)).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
   if (!problems.isEmpty) {
     return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
   }
@@ -1012,10 +1012,14 @@ let slugify(text: String!): String! {
   if (s == "") { "change" } else { s }
 }
 
-# The default work branch: fab/<ws>/1-<slug>.
+let branchScope(w: Workstream!): String! {
+  if (w.branchScope == "") { w.wsid } else { w.branchScope }
+}
+
+# The default work branch: fab/<original path>/1-<slug>.
 let defaultBranch(s: State!): String! {
-  let title = if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title }
-  `fab/${s.workstream.wsid}/1-${slugify(title)}`
+  let title = if (s.workstream.title.trimSpace == "") { branchScope(s.workstream) } else { s.workstream.title }
+  `fab/${branchScope(s.workstream)}/1-${slugify(title)}`
 }
 
 # The bottom branch before a plan: the one already recorded, else the
@@ -1096,7 +1100,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "Do the work the brief asks for:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
-    "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
+    "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + branchScope(w) + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
     "- Do not open pull requests: fab opens them as drafts once its review gate passes, and links a stack.",
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",

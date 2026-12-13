@@ -78,12 +78,13 @@ type demoGate struct {
 type demoState struct {
 	Schema     int `json:"schema"`
 	Workstream struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		Brief string `json:"brief"`
-		Repo  string `json:"repo"`
-		Base  string `json:"base"`
-		Phase string `json:"phase"`
+		ID          string `json:"id"`
+		BranchScope string `json:"branchScope,omitempty"`
+		Title       string `json:"title"`
+		Brief       string `json:"brief"`
+		Repo        string `json:"repo"`
+		Base        string `json:"base"`
+		Phase       string `json:"phase"`
 		// The model its agents get, kept as the factory keeps it.
 		Model    string `json:"model"`
 		Provider string `json:"provider"`
@@ -144,6 +145,10 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	if err := json.Unmarshal(state, &s); err != nil {
 		return nil, err
 	}
+	branchScope := s.Workstream.BranchScope
+	if branchScope == "" {
+		branchScope = ws
+	}
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
 	}
@@ -190,7 +195,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		if s.Plan != nil && len(s.Plan.Layers) > 0 {
 			return s.Plan.Layers
 		}
-		return demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, s.Round.Build)
+		return demoLayers(branchScope, s.Workstream.Title, s.Workstream.Brief, s.Round.Build)
 	}
 	top := func() string { ls := layers(); return ls[len(ls)-1].Branch }
 	spawnBuilder := func(task string) {
@@ -255,7 +260,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 			s.Plan = &struct {
 				Layers    []demoLayer `json:"layers"`
 				ByBuilder bool        `json:"byBuilder"`
-			}{demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, s.Round.Build), true}
+			}{demoLayers(branchScope, s.Workstream.Title, s.Workstream.Brief, s.Round.Build), true}
 			if len(s.Gates) > 0 {
 				// Its answer to the nit the first verdict found.
 				s.Answers = append(s.Answers, map[string]any{"round": s.Gates[0].Round, "finding": 1, "status": "FIXED", "commit": "d0c5f1a", "note": ""})

@@ -534,7 +534,7 @@ type Factory {
     }
     # fab's delivery tools, from their own module (see delivery/): the
     # builder's calls to them are on its record for fab to read back.
-    base = delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
+    base = delivery(workstream: s.workstream.wsid, branchScope: branchScope(s.workstream), fab: fabSvc).agent(base: base)
     let decided = scopeDecisions(s)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn

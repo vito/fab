@@ -153,7 +153,8 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 	// Only the current state's identity changes. Step results, PR branches,
 	// event bodies, transcripts and evidence remain as originally recorded.
 	for _, q := range []string{
-		`UPDATE workstreams SET id = ?2, state = json_set(state, '$.workstream.id', ?2) WHERE id = ?1`,
+		`UPDATE workstreams SET id = ?2, state = json_set(state, '$.workstream.id', ?2,
+			'$.workstream.branchScope', coalesce((SELECT old FROM former_paths WHERE id = ?2 AND files), ?2)) WHERE id = ?1`,
 		`UPDATE ws_sessions SET original = coalesce(nullif(original,''),ws), ws = ?2 WHERE ws = ?1`,
 		`UPDATE feed SET data = json_set(data, '$.ws', ?2) WHERE ws = ?1 AND type IN ('event','report.added')`,
 		`UPDATE feed SET data = json_set(data, '$.url', '/r/' || ?2 || '/' || json_extract(data, '$.name')) WHERE ws = ?1 AND type = 'report.added'`,

@@ -151,10 +151,10 @@ type Workstream struct {
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
-	original  string   // before a move; files stay there
+	original  string   // before a move; files and Git branches stay there
 }
 
-func (w Workstream) filesID() string {
+func (w Workstream) originalID() string {
 	if w.original != "" {
 		return w.original
 	}

@@ -615,7 +615,7 @@ func (r *Runner) writeReports(w Workstream, specs []ReportSpec) ([]Report, error
 	ws := w.ID
 	var out []Report
 	for _, s := range specs {
-		dir := filepath.Join(r.ReportsDir, wsFile(w.filesID()))
+		dir := filepath.Join(r.ReportsDir, wsFile(w.originalID()))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}

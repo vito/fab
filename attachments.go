@@ -73,7 +73,7 @@ func (r *Runner) attachmentFile(ctx context.Context, ws, p string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	ws = w.filesID()
+	ws = w.originalID()
 	if r.AttachmentsDir == "" {
 		return "", errors.New("this fab keeps no attachments (no AttachmentsDir)")
 	}

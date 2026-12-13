@@ -32,6 +32,7 @@ type Delivery {
   The workstream the builder works for.
   """
   workstream: String!
+  let namespace: String! = ""
   let fabSvc: Service = null
 
   # Public for the factory, never tools.
@@ -43,7 +44,10 @@ type Delivery {
     fab's API, where the images a plan references are carried.
     """
     fab: Service = null,
+    # Only branch validation uses the old path; uploads use the current one.
+    branchScope: String! = "",
   ) {
+    self.namespace = if (branchScope == "") { workstream } else { branchScope }
     self.workstream = workstream
     self.fabSvc = fab
     self
@@ -65,13 +69,13 @@ type Delivery {
 
   """
   What is wrong with a plan for this workstream, if anything: layer i on
-  fab/<workstream>/<i>-<slug>, at most 8 layers, distinct branches, and
+  fab/<original workstream path>/<i>-<slug>, at most 8 layers, distinct branches, and
   (byBuilder) a title for each pull request; at most 20 images a body, each
   a plain relative path to an image. Plumbing: the factory's rules check a
   plan with it too.
   """
   planProblems(branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!): [String!]! {
-    problemsOf(workstream, branches, titles, bodies, byBuilder)
+    problemsOf(namespace, branches, titles, bodies, byBuilder)
   }
 
   """
@@ -102,7 +106,7 @@ type Delivery {
   planPullRequests(
     ws: Workspace!,
     """
-    The branches, bottom first: layer N is fab/<workstream>/N-<slug>, pushed.
+    The branches, bottom first: layer N is fab/<original workstream path>/N-<slug>, pushed.
     """
     branches: [String!]!,
     """
@@ -114,7 +118,7 @@ type Delivery {
     """
     bodies: [String!]!,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
-    let problems = problemsOf(workstream, branches, titles, bodies, true)
+    let problems = problemsOf(namespace, branches, titles, bodies, true)
     if (!problems.isEmpty) {
       raise "planPullRequests: " + problems.join("; ")
     }

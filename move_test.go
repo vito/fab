@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -156,6 +157,59 @@ func TestMoveLegacyScope(t *testing.T) {
 	must(r.MoveScope(ctx, "fab/ui", "ui")) // a namespace, not itself a note
 	must(r.MoveScope(ctx, "ui", "fab/ui"))
 	verify()
+}
+
+func TestDeleteAfterMoves(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	r.SessionsDir = t.TempDir()
+	r.Rules = &PromptRules{Path: filepath.Join(t.TempDir(), "fab.toml")}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := &fakeGitHub{branches: map[string]bool{}}
+	r.GitHub = g
+	must(r.Rules.WriteDefault())
+	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "legacy", Title: "Legacy", Repo: "vito/fab"})
+	must(err)
+	state := State(`{"workstream":{"id":"legacy","phase":"done"}}`)
+	must(r.Store.ApplyStep(ctx, ev, state, StepResult{State: state}, nil))
+	paths := []string{"legacy", "middle", "project/ui"}
+	for i, path := range paths {
+		if i > 0 {
+			must(r.MoveScope(ctx, paths[i-1], path))
+		}
+		must(os.WriteFile(filepath.Join(r.SessionsDir, wsFile(path)+".log"), []byte(path), 0600))
+		branch := "fab/" + path + "/1-spare"
+		g.branches["vito/fab:"+branch] = true
+		must(r.Rules.Append(PromptRule{Name: path, Type: "approval", Kind: "git-push", Subject: Patterns{"repo @ refs/heads/" + branch}, Answer: "session"}, "test"))
+	}
+	_, raw, err := r.Store.Workstream(ctx, "project/ui")
+	must(err)
+	var s demoState
+	must(json.Unmarshal(raw, &s))
+	if s.Workstream.BranchScope != "legacy" {
+		t.Fatalf("lost namespace: %s", raw)
+	}
+	p, err := r.PreviewDelete(ctx, "workstream", "project/ui")
+	must(err)
+	if len(p.Rules) != 1 || p.Rules[0].Name != "legacy" || p.Counts.Files != 3 {
+		t.Fatal(p.Rules, p.Workstreams)
+	}
+	res, err := r.Delete(ctx, "workstream", "project/ui", DeleteOptions{Token: p.Token, DeleteBranches: true})
+	must(err)
+	if len(res.Errors) > 0 || !slices.Equal(g.calls, []string{"delete fab/legacy/1-spare"}) {
+		t.Fatal(res.Errors, g.calls)
+	}
+	files, err := os.ReadDir(r.SessionsDir)
+	must(err)
+	rules, err := r.Rules.Rules()
+	must(err)
+	if len(files) != 0 || len(rules) != 3 || slices.ContainsFunc(rules, func(rule PromptRule) bool { return rule.Name == "legacy" }) {
+		t.Fatal(files, rules)
+	}
 }
 
 func TestMoveRefusals(t *testing.T) {

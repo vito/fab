@@ -1160,5 +1160,5 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated API: no scripts, no requests, no forms; inline
 	// styles and data: images only.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
-	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(stream.filesID()), file))
+	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(stream.originalID()), file))
 }

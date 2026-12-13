@@ -1010,6 +1010,14 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   let r3h = parsed(stepOf(f, nextState(stepOf(f, done, steerEv("One more: the footer."), JSON.encode({{spawned: "builder-handle-9"}}))), settledEv("builder-handle-9"), idle("footer done", "h7")))
   assert { r3h.transitions.map { t => [t.from, t.to] } == [["build", "gate"]] and r3h.reports.isEmpty }
 
+  # A scope move changes the address, not the namespace of the existing
+  # plan. Resume on its branch and settle without submitting a new plan.
+  let moved = done.replace(`"id":"typo"`, `"id":"project/ui","branchScope":"typo"`)
+  assert { moved != done }
+  let resumed = nextState(stepOf(f, moved, steerEv("One more fix"), JSON.encode({{spawned: "new-builder"}})))
+  let settled = parsed(stepOf(f, resumed, settledEv("new-builder"), idle("fixed", "h8")))
+  assert { settled.state.workstream.phase == "gate" and settled.state.plan!.layers[0]!.branch == branch1 }
+
   # Failed (stopped by the owner at the gate cap), session released: the
   # steer respawns too.
   let failedState = parsed(stepOf(f, inGate(f), ev("tick"), JSON.encode({{error: "boom"}})))

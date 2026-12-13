@@ -487,8 +487,8 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		for _, rep := range reports {
 			d.Reports = append(d.Reports, rep.Name)
 		}
-		d.filesID = w.filesID()
-		d.Files = r.workstreamFiles(d.filesID)
+		d.filesID = w.originalID()
+		d.Files = r.workstreamFiles(w, x.former[w.ID])
 		p.Workstreams = append(p.Workstreams, d)
 		p.Counts.Agents += len(d.Agents)
 		p.Counts.Sessions += d.Sessions
@@ -568,13 +568,16 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		// fab.toml's rules only these workstreams' branches match.
 		if rules, err := r.Rules.Rules(); err == nil {
 			var kept []string
-			for id := range x.WS {
-				if !deletedWS[id] {
-					kept = append(kept, id)
+			goneBranches := map[string]bool{}
+			for id, w := range x.WS {
+				if deletedWS[id] {
+					goneBranches[w.originalID()] = true
+				} else {
+					kept = append(kept, w.originalID())
 				}
 			}
 			for _, rule := range rules {
-				if ruleOnlyFor(rule, deletedWS, kept) {
+				if ruleOnlyFor(rule, goneBranches, kept) {
 					p.Rules = append(p.Rules, DeleteRule{Name: rule.Name, Kind: rule.Kind, Subject: rule.Subject, rule: rule})
 				}
 			}
@@ -640,20 +643,26 @@ func deleteToken(p DeletePreview, sessionsDir string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// workstreamFiles are ws's files under $FAB_HOME: its session's json and
-// log, its reports and its attachments.
-func (r *Runner) workstreamFiles(ws string) []string {
+// Holder logs use the workstream's name at session start. Reports and
+// attachments, by contrast, always live under the original name.
+func (r *Runner) workstreamFiles(w Workstream, former []string) []string {
 	files := []string{}
-	if !validWSName(ws) {
-		return files
-	}
 	if r.SessionsDir != "" {
-		for _, ext := range []string{".json", ".log"} {
-			f := filepath.Join(r.SessionsDir, wsFile(ws)+ext)
-			if _, err := os.Lstat(f); err == nil {
-				files = append(files, f)
+		for _, name := range append([]string{w.ID}, former...) {
+			if !validWSName(name) {
+				continue
+			}
+			for _, ext := range []string{".json", ".log"} {
+				f := filepath.Join(r.SessionsDir, wsFile(name)+ext)
+				if _, err := os.Lstat(f); err == nil {
+					files = append(files, f)
+				}
 			}
 		}
+	}
+	ws := w.originalID()
+	if !validWSName(ws) {
+		return files
 	}
 	for _, dir := range []string{r.ReportsDir, r.AttachmentsDir} {
 		if dir == "" {
@@ -697,13 +706,13 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 		repo := repoName(w.Repo)
 		if r.GitHub != nil && repo != "" {
 			gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			names, err := r.GitHub.Branches(gctx, repo, "fab/"+w.ID+"/")
+			names, err := r.GitHub.Branches(gctx, repo, "fab/"+w.originalID()+"/")
 			cancel()
 			if err != nil {
 				errs = append(errs, err.Error())
 			}
 			for _, b := range names {
-				if ownBranch(w.ID, b) {
+				if ownBranch(w.originalID(), b) {
 					existing[key{repo, b}] = true
 					add(key{repo, b})
 				}

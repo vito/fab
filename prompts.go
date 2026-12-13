@@ -386,6 +386,7 @@ func (r *Runner) autoAnswer(ctx context.Context, ws string, p Prompt) (PromptAns
 	vars := ruleVars{WS: ws}
 	if w, _, err := r.Store.Workstream(ctx, ws); err == nil {
 		vars.Repo = repoName(w.Repo)
+		vars.WS = w.originalID() // {ws} names the branches, not the current scope
 	}
 	for _, rule := range rules {
 		if a, ok := rule.Match(vars, p); ok {

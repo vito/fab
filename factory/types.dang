@@ -7,11 +7,11 @@ One thing the owner asked for.
 """
 type Workstream {
   """
-  Short unique id, e.g. "agent-dir". Names the branches:
-  fab/<id>/<layer>-<slug>. JSON key "id" (an object field may not be named
-  id).
+  Current scope path. JSON key "id" (an object field may not be named id).
   """
   wsid: String! @JSON.field(name: "id")
+  # A move preserves the original namespace of the workstream's branches.
+  branchScope: String! = ""
   title: String! = ""
   """
   What to build, in the owner's words (plus any steers given before a builder
