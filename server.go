@@ -132,6 +132,7 @@ func webHandlers(mux *http.ServeMux, web fs.FS) {
 	mux.HandleFunc("GET /scopes", page)
 	mux.HandleFunc("GET /sessions", page)
 	mux.HandleFunc("GET /memory", page)
+	mux.HandleFunc("GET /how-it-works", page)
 	static := http.StripPrefix("/static/", http.FileServerFS(web))
 	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The assets keep their names across builds: revalidate them.

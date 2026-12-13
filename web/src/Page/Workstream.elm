@@ -548,7 +548,7 @@ stepper : String -> Api.Rounds -> Html msg
 stepper phase r =
     let
         order =
-            [ "intake", "build", "gate", "deliver", "done" ]
+            Ui.mainPhases
 
         at =
             List.indexedMap Tuple.pair order |> List.filter (\( _, p ) -> p == phase) |> List.head |> Maybe.map Tuple.first

@@ -51,6 +51,24 @@ type FabDev {
   # session opened in a vito/fab checkout injects it.
 
   """
+  Check How it works against the factory's phases and walk the example
+  in Chromium against the demo, including the simulated owner merge.
+  """
+  lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+    let phases = machineOf(factory(ws: source)).phases
+    let run = container.from("node:22-alpine")
+      .withExec(["apk", "add", "--no-cache", "chromium"])
+      .withWorkdir("/qa")
+      .withExec(["npm", "install", "--no-audit", "--no-fund", "playwright-core@1.56.1"])
+      .withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
+      .withEnvVariable("PHASES", JSON.encode(phases))
+      .withServiceBinding("fab", demo(source, settle: "1s", instance: Random.string))
+      .withExec(["node", "lifecycle.mjs"])
+    print(run.stdout)
+    null
+  }
+
+  """
   The factory's machine: known phases, no duplicate transitions.
   """
   factoryMachine(source: Workspace!): Void @check {

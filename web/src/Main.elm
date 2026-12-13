@@ -1,7 +1,7 @@
 port module Main exposing (main)
 
 {-| fab's web UI: one Elm application over the public /v1 API. The pages
-are Home, a workstream, Scopes, Memory and Sessions; the shell around them
+are Home, a workstream, Scopes, Memory, Sessions and How it works; the shell around them
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
@@ -13,6 +13,7 @@ import Html.Events exposing (onClick, onInput)
 import Icon
 import Json.Decode as D
 import Page.Home as Home
+import Page.HowItWorks as Guide
 import Page.Memory as Memory
 import Page.Scopes as Scopes
 import Page.Sessions as Sessions
@@ -91,6 +92,7 @@ type Page
     | Scopes Scopes.Model
     | Memory Memory.Model
     | Sessions Sessions.Model
+    | HowItWorks
     | NotFound
 
 
@@ -221,6 +223,9 @@ route shared url =
             ]
         )
 
+    else if path == "/how-it-works" then
+        ( HowItWorks, Cmd.none )
+
     else if String.startsWith "/ws/" path then
         let
             id =
@@ -329,6 +334,9 @@ reload page =
 
         Sessions m ->
             Cmd.map SessionsMsg (Sessions.reload m)
+
+        HowItWorks ->
+            Cmd.none
 
         NotFound ->
             Cmd.none
@@ -484,6 +492,9 @@ view model =
                 Sessions m ->
                     mapDoc SessionsMsg (Sessions.view model.shared m)
 
+                HowItWorks ->
+                    Guide.view
+
                 NotFound ->
                     { title = "Not found · fab"
                     , body =
@@ -514,7 +525,7 @@ topbar : Model -> Html Msg
 topbar model =
     let
         link i label url on =
-            a [ class "nav-link", classList [ ( "on", on ) ], href url ] [ Ui.icon i, span [] [ text label ] ]
+            a [ class "nav-link", classList [ ( "on", on ) ], href url, title label, attribute "aria-label" label ] [ Ui.icon i, span [] [ text label ] ]
     in
     Html.header [ class "topbar" ]
         [ a [ class "logo", href "/", title "fab" ] [ span [ class "logo-mark" ] [ Ui.icon Icon.factory ], span [ class "logo-word" ] [ text "fab" ] ]
@@ -523,6 +534,7 @@ topbar model =
             , link Icon.folderTree "Scopes" "/scopes" (isScopes model.page)
             , link Icon.brain "Memory" "/memory" (isMemory model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
+            , link Icon.circleQuestionMark "How it works" "/how-it-works" (model.page == HowItWorks)
             ]
         , span [ class "grow" ] []
         , span

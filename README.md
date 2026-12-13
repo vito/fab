@@ -334,6 +334,30 @@ keep the unauthenticated API private.
 
 ## Develop
 
+### Reviewing a lifecycle change
+
+**How it works** in the top bar (`/how-it-works`, `web/src/Page/HowItWorks.elm`)
+is the owner's guide. Update it in the same change as any lifecycle,
+state or owner action change. Reviewers should request a correction if a
+step, exception or next action doesn't match what ships.
+
+- Run `dagger check fab-dev/lifecycle`. Chromium compares the rendered
+  phase explanations to `factory.machine` and walks the example against a
+  fresh demo, including a gate rerun and a **simulated** owner merge.
+- Walk the page as an owner. In the demo, use the `atlas/export` fixtures
+  in `fab-dev/lifecycle.mjs` or substitute a fresh task and question. Can
+  you find the blocker, answer it, see both revisions, tell what became
+  ready, and adopt the same path only after pressing Start? Compare the
+  workstream activity and Memory evidence with each step.
+- Expand each exception. Compare the actions with `factory/rules.dang`
+  and the `fab-dev/factory-*` cases (especially steer, kick-backs, closed
+  PRs, retry and abandonment). Check TASK effects in `ledger.go`, routing
+  in `runner.go`, derived badges in `scopes.go` and actual UI controls.
+  The demo is not the production factory. Include walkthrough results and
+  light/dark screenshots in review.
+
+### Checks
+
 `dagger check fab-dev/test` runs the Go tests; `fab-dev/chief-tools` checks
 `fabapi/`'s tools, reads and writes, against the demo; `fab-dev/factory-*` and
 `fab-dev/notes-module` check the modules model-free
