@@ -134,9 +134,12 @@ How a phase reacts to an event:
   The direction is repos grouping them into role environments (`dev`,
   `review`), selected per stage, with fab supplying only the generic tools.
 
-**Gate:** `reviewer/` (fab's copy of vito/agents' reviewer redesign): finders
-plus an editor, converging over rounds; Jev triages. Its sub-agents are
-reported back in the step result for provenance.
+**Gate:** `reviewer/recorder` gives each finder or editor a write-only
+seat in a runner journal (`reviews.go`). Reviewers explicitly complete;
+Jev can triage instead of an editor. The factory decides from records
+(`factory/review.dang`), returns agent handles for provenance and keeps
+numbered findings, verification and incomplete attempts in state. See the
+README review gate contract; only historical rounds need text readers.
 
 **Reporter:** spawned when the PRs open (and after later rounds). It writes one
 self-contained HTML report through `submitReport`, served by fab at

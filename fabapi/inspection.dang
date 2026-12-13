@@ -75,20 +75,13 @@ let gateText(state: Map[Decoded!]!, round: Int): String! {
   let review = str(selected, "report")
   let answers = objs(state, "answers").filter { a => num(a, "round") == n }
   let next = gates.find { g => num(g, "round") > n }
-  # Reviewer counts verdicts; factory rounds (including answers) count
-  # attempts, even an incomplete gate followed by a rerun.
-  let heading = review.match(`(?m)^Round (\d+) of at most`)
-  let prior = heading.captures[0] ?? toString(n)
-  # Only the round heading speaks for the reviewer. Older reviews can
-  # have a standalone resolution line instead. Never search evidence.
-  let marker = `Resolved or answered since round ${prior}: `
-  let metadata = str(next ?? [:], "report").split("\n").takeFirst(2).find { line =>
-    line.match(`^Round \d+ of at most \d+`) != null or line.hasPrefix(marker)
-  } ?? ""
-  let settled = metadata.split(marker)[1] ?? ""
-  let resolved = settled.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
+  let structured = obj(selected, "review")
+  let verification = obj(next ?? [:], "review")
+  let resolved = if (verification != null) {
+    objs(verification, "verification").filter { v => num(v, "round") == n and str(v, "status") == "RESOLVED_OR_ANSWERED" }.map { v => num(v, "finding") }
+  } else { legacyResolutions(review, n, str(next ?? [:], "report")) }
+  let findings = if (structured == null) { findingNumbers(review) } else { objs(structured, "findings").map { f => num(f, "number") } }
   let outstanding: [String!]! = []
-  let findings = findingNumbers(review)
   let responses = (findings + answers.map { a => num(a, "finding") }).uniq.map { i =>
     let answer = answers.filter { a => num(a, "finding") == i }.takeLast[0] ?? [:]
     let status = str(answer, "status")
@@ -134,4 +127,19 @@ let reportText(html: File!): String! {
       page.feed(open('/report.html').read())
       page.close()
     """], redirectStdout: "/text").file("/text").contents.trimSpace
+}
+
+let legacyResolutions(review: String!, n: Int!, following: String!): [Int!]! {
+  # Legacy reviewer counts verdicts; factory rounds (including answers) count
+  # attempts, even an incomplete gate followed by a rerun.
+  let heading = review.match(`(?m)^Round (\d+) of at most`)
+  let prior = heading.captures[0] ?? toString(n)
+  # Only the round heading speaks for the reviewer. Older reviews can
+  # have a standalone resolution line instead. Never search evidence.
+  let marker = `Resolved or answered since round ${prior}: `
+  let metadata = following.split("\n").takeFirst(2).find { line =>
+    line.match(`^Round \d+ of at most \d+`) != null or line.hasPrefix(marker)
+  } ?? ""
+  let settled = metadata.split(marker)[1] ?? ""
+  settled.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
 }
