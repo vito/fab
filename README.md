@@ -294,8 +294,42 @@ serving on this machine (`fab serve`, port 7070), in a checkout of
 vito/fab:
 
 ```sh
-dagger agent --env chief
+dagger --env chief agent
 ```
+
+**Optional GitHub reads.** Create a separate fine-grained token with only
+read access to the repositories you want to inspect (metadata, contents,
+issues, pull requests, checks, statuses and actions as needed). Have your
+secret manager supply `CHIEF_GITHUB_READ_TOKEN` in the CLI environment.
+Set only the reference, not the token, in the chief env:
+
+```sh
+dagger settings --env chief fab readOnlyGithubToken 'cmd://printenv CHIEF_GITHUB_READ_TOKEN || true'
+```
+
+Keep this setting local. Omit it to run without GitHub tools. The command
+returns empty when unset, so other chief tools still load (a failing secret
+reference would stop Dagger before composition). Never use
+`gh auth token` or a publishing token here: the CLI command restrictions
+are in addition to, not a substitute for, GitHub permissions. There is no
+fallback to Contributor's global settings or the factory token. Restart
+the chief after changing settings.
+
+Ask for `gh pr view 17 --repo vito/fab --json baseRefName,headRefName,headRefOid,reviewDecision`,
+`gh pr checks 17 --repo vito/fab`, `gh pr view 17 --comments --repo vito/fab`,
+`reviewComments` on a full PR URL for inline threads, or `gh issue view`
+in an upstream repo. Contributor's read-only role allows reads including
+`gh api` GET, not publishing, commenting or merging.
+
+**Source** works without that token. `read(filePath:, offset: 40, limit: 10)`
+shows lines 41–50; `grep(regex:, glob:)` searches content and `find(pattern:)`
+finds paths. All three default to the workspace. Pass `ref:` like
+`https://github.com/owner/repo#<full head SHA>` (use the fork for fork PRs),
+branch or tag to inspect another snapshot without switching checkouts or
+adopting its agents. Git access uses the engine's normal git authentication.
+With staff also installed, tool names can be qualified, e.g. `fab_read`.
+These additions leave staff, committer (including its existing push tool)
+and native engine tools in place; they don't sandbox the whole session.
 
 Rebuild and restart `fab serve` from this checkout before revising open
 questions: older servers ignore `keepAgent` and can lose the agent waiting

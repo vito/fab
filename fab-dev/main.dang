@@ -460,7 +460,9 @@ type FabDev {
   fab's refusals carried into errors.
   """
   chiefTools(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
-    print(checkChief(demo(source, settle: "3s", instance: Random.string)))
+    let svc = demo(source, settle: "3s", instance: Random.string)
+    checkChiefSurface(source, svc)
+    print(checkChief(svc))
     null
   }
 

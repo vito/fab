@@ -4,6 +4,41 @@
 # note, answer a factory question and a prompt) through the same /v1 the
 # owner's fab serves.
 
+# Bind the actual tool receivers, without a model or a real token.
+let checkChiefSurface(source: Workspace!, svc: Service!): Void {
+  let project = directory.withFile("dagger.toml", source.file("dagger.toml")).asWorkspace
+  let defaults = project.modules.{{name}}.map { m => m.name }
+  let chief = project.withConfigEnvironment("chief").modules.{{name}}.map { m => m.name }
+  assert { defaults.contains("staff") and defaults.contains("committer") }
+  assert { !defaults.contains("fab") and chief.contains("fab") }
+  assert { !chief.contains("editor") and !chief.contains("contributor") }
+
+  let f = fab(fab: svc)
+  let base = llm.withWorkspace(source)
+  let plain = f.agent(base: base).tools.split("\n").filter { l => l.hasPrefix("## ") }
+  let empty = setSecret(name: "chief-empty", plaintext: "")
+  assert { !fab(fab: svc, readOnlyGithubToken: empty).agent(base: base).tools.contains("## gh\n") }
+  let fake = setSecret(name: "chief-test", plaintext: "not-a-token")
+  let configured = fab(fab: svc, readOnlyGithubToken: fake).agent(base: base).tools
+  let tools = configured.split("\n").filter { l => l.hasPrefix("## ") }
+  assert(message: plain.join(", ")) { !plain.contains("## gh") and plain.contains("## overview") and plain.contains("## read") }
+  assert(message: tools.join(", ")) { tools.contains("## gh") and tools.contains("## reviewComments") and tools.contains("## grep") and tools.contains("## find") }
+  ["comment", "updateComment", "pushBranch", "gistSync", "edit", "write", "generate", "install", "shell", "merge"].each { name =>
+    assert(message: name) { !tools.contains("## " + name) }
+  }
+
+  let local = source.withNewFile("example.txt", "one\ntwo\nthree")
+  let lines = f.read(source: local, filePath: "example.txt", offset: 1, limit: 1)
+  assert(message: lines) { lines.trimSpace == "2→two" }
+  assert { f.find(source: local, pattern: "example.*") == "example.txt" }
+  assert { f.grep(source: local, regex: "two", glob: "example.txt").contains("2:two") }
+  let ref = git("https://github.com/vito/editor").ref("9ced619d9f65ec73dbae0a8215bc1bf8fc4573d0")
+  assert { f.find(source: local, ref: ref, pattern: "*.dang") == "main.dang" }
+  assert { f.read(source: local, ref: ref, filePath: "main.dang", limit: 10).contains("7→type Editor") }
+  assert { f.grep(source: local, ref: ref, regex: "type Editor", glob: "*.dang").contains("main.dang") }
+  null
+}
+
 let checkChief(fabSvc: Service!): String! {
   let f = fab(fab: fabSvc)
 
