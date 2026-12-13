@@ -114,8 +114,9 @@ type demoState struct {
 		Phase string `json:"phase"`
 		Error string `json:"error"`
 	} `json:"failure,omitempty"`
-	WaitingOn []string `json:"waitingOn,omitempty"`
-	Waiting   string   `json:"waiting,omitempty"` // the agent in force, demo-only
+	PendingSteers []string `json:"pendingSteers,omitempty"`
+	WaitingOn     []string `json:"waitingOn,omitempty"`
+	Waiting       string   `json:"waiting,omitempty"` // the agent in force, demo-only
 }
 
 // demoLayers is the builder's plan for the demo: a stack of two when the
@@ -148,6 +149,7 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
 		WaitingOn                                   []string
+		Reconcile, BlockingAnswer                   bool
 	}
 	if err := json.Unmarshal(event, &ev); err != nil {
 		return nil, err
@@ -238,12 +240,22 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	if ev.Kind == "tick" && s.Workstream.Phase == "intake" && len(s.Questions) == 0 {
 		ev.Kind = "created" // a tick in intake retries the spawn
 	}
+	if ev.Kind == "tick" && ev.Reconcile && len(s.WaitingOn) > 0 {
+		if len(ev.WaitingOn) == 0 {
+			ev.Kind, ev.Text = "steer", "The questions no longer block this task. Check the current brief and notes before continuing."
+		} else {
+			s.WaitingOn = ev.WaitingOn
+		}
+	}
 	switch ev.Kind {
 	case "created":
 		move("build", "trivial lane: the brief names one unit")
 		s.Round.Build = 1
 		spawnBuilder(s.Workstream.Brief)
 	case "agent-settled":
+		if len(s.WaitingOn) > 0 {
+			break
+		}
 		if ev.Handle == s.Waiting {
 			s.Waiting = ""
 		}
@@ -256,6 +268,12 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 			if len(ev.WaitingOn) > 0 {
 				s.WaitingOn = ev.WaitingOn
 				note("builder waiting on you: " + strings.Join(s.WaitingOn, ", "))
+				break
+			}
+			if len(s.PendingSteers) > 0 {
+				s.Waiting = ev.Handle
+				res.Sends = append(res.Sends, SendSpec{Agent: ev.Handle, Message: strings.Join(s.PendingSteers, "\n\n"), Resume: true})
+				s.PendingSteers = nil
 				break
 			}
 			// The builder's plan, with the heads it pushed this round.
@@ -421,14 +439,33 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		}
 	case "steer":
 		note("steer: " + ev.Text)
-		if len(s.WaitingOn) > 0 {
-			s.WaitingOn = ev.WaitingOn
-			if len(s.WaitingOn) > 0 {
-				break
+		if !ev.Reconcile {
+			s.Workstream.Brief += "\n\nSteer from the owner: " + ev.Text
+		}
+		if len(ev.WaitingOn) > 0 && (s.Workstream.Phase == "build" || (s.Workstream.Phase == "failed" && ev.BlockingAnswer)) {
+			s.PendingSteers = append(s.PendingSteers, ev.Text)
+			if s.Workstream.Phase == "failed" {
+				s.Failure = nil
+				move("build", "owner answered a blocking question")
 			}
+			if s.Waiting == "" {
+				s.WaitingOn = ev.WaitingOn
+			}
+			break
+		}
+		ev.Text = strings.Join(append(s.PendingSteers, ev.Text), "\n\n")
+		s.PendingSteers = nil
+		if len(s.WaitingOn) > 0 {
+			s.WaitingOn = nil
 			for _, a := range s.Agents {
 				if a.Role == "builder" {
 					s.Waiting = a.Handle
+				}
+			}
+			if f.Agents != nil {
+				if st, err := f.Agents.State(context.Background(), s.Waiting); err != nil || st == "STOPPED" {
+					spawnBuilder(s.Workstream.Brief)
+					break
 				}
 			}
 		}
@@ -450,7 +487,9 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 	}
 	if f.Agents != nil {
 		for _, m := range res.Sends {
-			f.Agents.Send(context.Background(), m.Agent, m.Message)
+			if _, err := f.Agents.Send(context.Background(), m.Agent, m.Message); err != nil {
+				return nil, err
+			}
 			if m.Resume {
 				f.Agents.Resume(m.Agent)
 			}

@@ -2,9 +2,147 @@ package fab
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+// Drive the worker synchronously so the queue order and the instant of
+// settlement are under test control.
+func waitingDemo(t *testing.T, questions ...string) (*Runner, *DemoAgents, string) {
+	t.Helper()
+	ctx := t.Context()
+	d := &DemoAgents{}
+	r := &Runner{Store: openTestStore(t), Factory: DemoFactory{Agents: d}, Agents: d}
+	if _, err := r.Create(ctx, Workstream{ID: "w", Title: "test", Brief: "original brief"}); err != nil {
+		t.Fatal(err)
+	}
+	drainDemo(t, r)
+	blocking := true
+	for _, id := range questions {
+		putNotes(t, r, NoteInput{ID: id, Kind: "QUESTION", Text: "Which?", Blocking: &blocking})
+	}
+	agents, err := r.Store.Agents(ctx, "w")
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("builders: %v %v", agents, err)
+	}
+	return r, d, agents[0].Handle
+}
+
+func drainDemo(t *testing.T, r *Runner) Workstream {
+	t.Helper()
+	if err := r.Drain(t.Context(), "w"); err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := r.Store.Workstream(t.Context(), "w")
+	if err != nil || w.Phase != "build" {
+		t.Fatalf("expected build, got %+v %v", w, err)
+	}
+	return w
+}
+
+func TestBuilderAnswerBatch(t *testing.T) {
+	for _, mode := range []string{"rapid", "slow", "before-settle", "stopped"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			r, d, h := waitingDemo(t, "w/a", "w/b")
+			settle := func() {
+				if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+					t.Fatalf("settle: %v %v", ok, err)
+				}
+				if w := drainDemo(t, r); len(w.WaitingOn) == 0 {
+					t.Fatal("didn't park")
+				}
+			}
+			if mode != "before-settle" {
+				settle()
+			}
+			if _, err := r.Steer(ctx, "w", "guidance"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := r.AnswerNote(ctx, "w/a", "first answer"); err != nil {
+				t.Fatal(err)
+			}
+			if mode != "rapid" {
+				drainDemo(t, r)
+				if len(d.sent[h]) != 1 {
+					t.Fatal("resumed early")
+				}
+			}
+			if mode == "before-settle" {
+				settle()
+			}
+			if mode == "stopped" {
+				if err := d.Stop(ctx, h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := r.AnswerNote(ctx, "w/b", "second answer"); err != nil {
+				t.Fatal(err)
+			}
+			w := drainDemo(t, r)
+			waits, err := r.Store.WaitingAgents(ctx)
+			if err != nil || len(w.WaitingOn) != 0 || len(waits) != 1 || (waits[0].Handle == h) == (mode == "stopped") {
+				t.Fatalf("after answers: %+v %+v %v", w, waits, err)
+			}
+			count := 0
+			for _, msgs := range d.sent {
+				count += len(msgs)
+			}
+			msgs := d.sent[waits[0].Handle]
+			if count != 2 || len(msgs) == 0 {
+				t.Fatalf("expected one combined resume: %v", d.sent)
+			}
+			for _, part := range []string{"guidance", "first answer", "second answer"} {
+				if !strings.Contains(msgs[len(msgs)-1], part) {
+					t.Fatalf("missing %s: %v", part, msgs)
+				}
+			}
+		})
+	}
+}
+
+func TestReconcileWaiting(t *testing.T) {
+	for _, mode := range []string{"delete", "drop", "child"} {
+		t.Run(mode, func(t *testing.T) {
+			const id = "w/sub/q"
+			ctx := t.Context()
+			r, d, h := waitingDemo(t, id)
+			if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+				t.Fatalf("settle: %v %v", ok, err)
+			}
+			tick := func() Workstream {
+				if _, err := r.Tick(ctx, "w"); err != nil {
+					t.Fatal(err)
+				}
+				return drainDemo(t, r)
+			}
+			if w := tick(); !slices.Equal(w.WaitingOn, []string{id}) || len(d.sent[h]) != 1 {
+				t.Fatalf("tick woke builder: %+v", w)
+			}
+			switch mode {
+			case "delete":
+				p, err := r.PreviewDelete(ctx, "note", id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token}); err != nil {
+					t.Fatal(err)
+				}
+			case "drop":
+				putNotes(t, r, NoteInput{ID: id, Kind: "QUESTION", Status: "DROPPED", Text: "obsolete"})
+			case "child":
+				if _, err := r.Create(ctx, Workstream{ID: "w/sub", Title: "sub"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if w := tick(); len(w.WaitingOn) != 0 || len(d.sent[h]) != 2 {
+				t.Fatalf("still parked: %+v", w)
+			}
+		})
+	}
+}
 
 // The demo's agents stay paused until a steer's send resumes them, as
 // factory/'s does (a plain message only queues), and a stopped one settles
