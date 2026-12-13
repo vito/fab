@@ -456,7 +456,7 @@ let gating(d: Step!, o: Observed!): Step! {
     r.state.lastGate = g
   } else if (review != null) {
     r.state.incomplete = r.state.incomplete + [g]
-    if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review.") }
+    if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
   }
   if (verdict == "PASS") {
     return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
@@ -475,7 +475,7 @@ let gating(d: Step!, o: Observed!): Step! {
   }
   r.ask(
     "gate-incomplete",
-    `Gate round ${toString(n)} on ${branchOf(r.state)} reached no verdict ("${verdict}"): a reviewer did not answer. Rerun it, or deliver as a draft without one?`,
+    `Gate round ${toString(n)} on ${branchOf(r.state)} reached no verdict ("${verdict}"): the review did not finish. Rerun it, or deliver as a draft without a verdict?` + incompleteDetails(g),
     ["Rerun the gate", "Deliver anyway as a draft"],
     "Rerun the gate",
     false,

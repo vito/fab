@@ -67,6 +67,11 @@ let gateText(state: Map[Decoded!]!, round: Int): String! {
   let last = obj(state, "lastGate")
   if (gates.isEmpty and last != null) { gates = [last!] }
   let latest = gates.takeLast[0]
+  let partial = objs(state, "incomplete")
+  let attempt = if (round == null) { partial.takeLast[0] } else { partial.find { g => num(g, "round") == round } }
+  if (attempt != null and (round != null or num(attempt, "round") > num(latest ?? [:], "round"))) {
+    return `GATE round ${num(attempt, "round")} · ${str(attempt, "verdict")} at ${str(attempt, "head")} (partial, no verdict)\n` + str(attempt, "report")
+  }
   let selected = if (round == null) { latest } else { gates.find { g => num(g, "round") == round } }
   if (selected == null) {
     return if (round == null) { "No gate verdict recorded." } else { `No gate verdict recorded for round ${round}.` }

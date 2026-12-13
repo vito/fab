@@ -259,12 +259,17 @@ type ReviewRun {
   outcome: GateAgent! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): every call is a fresh agent. Not a tool, so this does
     # not make `review` sequential.
-    let h = bound.spawn(name: name, expertise: exp).handle rescue { e: Error => "" }
-    if (h == "") { return GateAgent(handle: "", name: name, failed: true) }
+    let h = bound.spawn(name: name, expertise: exp).handle rescue {
+      e: Error => return GateAgent(handle: "", name: name, failed: true, reason: "spawn: " + failureReason(e.message))
+    }
     let child = Dagger.agent(handle: h)
-    let answer: String = child.send(task).response rescue { e: Error => null }
+    let waitForReply(): String! {
+      let answer = child.send(task).response rescue { e: Error => return "response: " + failureReason(e.message) }
+      ""
+    }
+    let reason = waitForReply()
     child.stop
-    GateAgent(handle: h, name: name, failed: answer == null)
+    GateAgent(handle: h, name: name, failed: reason != "", reason: reason)
   }
 }
 
@@ -281,6 +286,17 @@ type GateAgent {
   """
   name: String!
   failed: Boolean! = false
+  reason: String! = ""
+}
+
+# Provider errors may echo a request, credentials or URLs. Keep only the
+# diagnostic line and never copy authentication details to the report.
+let failureReason(message: String!): String! {
+  let line = plain(message).split("\n")[0] ?? ""
+  if (line.toLower.containsMatch(`authorization|bearer|api.?key|secret|token|password|credential|sk-`)) {
+    return "authentication or credential configuration error (details redacted)"
+  }
+  clip(squash(line.replaceMatches(`https?://\S+|[A-Za-z0-9_/-]{32,}`, with: "[redacted]")), 180)
 }
 
 # Versioned review data serialized once across the module boundary.
@@ -1476,12 +1492,13 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
   lines += renderDropped(if (ran.contains("Jev's triage")) { "Dropped by Jev's triage" } else { "Dropped by the editor" }, edited.dropped)
   lines += renderDropped("Dropped by the evidence checks", screened.dropped.map { d => d.reason })
   if (!screened.missing.isEmpty) { lines += ["Unfinished finders: " + screened.missing.join(", ")] }
+  lines += agents.filter { a => a.failed }.map { a => a.name + ": " + a.reason }
   JSON.encode({{
     run: j.run, complete: complete, emptyRange: j.emptyRange, answered: screened.answered, mode: mode,
     findings: important + concerns + nits + preexisting + decisions,
     verifiedSources: screened.kept.map { f => f.sources[0]! }, rejected: screened.dropped, missing: screened.missing,
     rulings: t.rulings, note: edited.note, body: lines.join("\n"),
-    reviewers: agents.map { a => {{name: a.name, handle: a.handle, failed: a.failed}} },
+    reviewers: agents,
   }})
 }
 

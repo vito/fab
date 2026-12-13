@@ -67,7 +67,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   assert(message: blocked) { phaseOf(blocked) == "build" }
   let partial = reviewer.tally(source: source, base: source.git.head, journal: frozen)
   let asked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + partial + "}"))
-  assert(message: asked) { asked.contains("gate-incomplete") and asked.contains("private impact") }
+  assert(message: asked) { asked.contains("gate-incomplete") and asked.contains("private impact") and asked.contains("Known IMPORTANT findings: 2.") and asked.contains("#1 go.mod:1 — problem") }
   # No answer from one finder: keep its work, but don't advance the baseline.
   let unfinished = reviewer.tally(source: source, base: source.git.head, journal: frozen.replaceMatches(`"actor":"two","at":"[^"]+","kind":"complete"`, with: "\"actor\":\"two\",\"kind\":\"unfinished\""))
   assert(message: unfinished) { unfinished.contains("\"complete\":false") and unfinished.contains("\"answered\":1") and unfinished.contains("private impact") }
@@ -186,6 +186,6 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
     round: 1, priorRound: 0, previousNumbers: [], fixed: [], model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")
-  assert(message: noAnswer) { parsed(noAnswer).state.workstream.phase == "failed" }
+  assert(message: noAnswer) { parsed(noAnswer).state.workstream.phase == "failed" and parsed(noAnswer).state.failure!.error.contains("no more messages") }
   null
 }

@@ -370,7 +370,8 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   use a feed type or event kind (`agent.state`, `steer`, etc.). Rebuild and
   restart the server for this paged endpoint; `workstream` still shows
   recent events on older servers. `gate(workstream:, round:)` shows a
-  verdict (latest by default), review, responses and which numbered items
+  review attempt (latest by default), including incomplete reports. For
+  verdict rounds it shows responses and which numbered items
   weren't marked fixed or resolved, including declined and deferred ones.
   The verdict, not this list, says whether the gate blocked delivery.
   `report(workstream:)` reads the final report as text without loading

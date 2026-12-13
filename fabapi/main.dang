@@ -259,7 +259,7 @@ type Fab {
   }
 
   """
-  The latest gate verdict or one round: findings, builder responses and
+  The latest gate attempt or one round, including partial reports: findings, builder responses and
   outstanding objections. Earlier rounds are historical, not new verdicts.
   """
   gate(workstream: String!, round: Int = null): String! @cache(policy: FunctionCachePolicy.Never) {

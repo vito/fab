@@ -26,6 +26,21 @@ type ReviewerRun {
   name: String!
   handle: String!
   failed: Boolean!
+  reason: String! = ""
+}
+
+# Private owner-facing diagnostics only. Never sent to publicFinding.
+let incompleteDetails(g: LastGate!): String! {
+  let r = g.review
+  if (r == null) { return "" }
+  let blockers = r.findings.filter { f => f.section == "IMPORTANT" }
+  let lines = [`Known IMPORTANT findings: ${blockers.length}.`]
+  lines += blockers.takeFirst(5).map { f => `- #${f.number} ${f.path}:${f.line} — ${excerpt(f.claim, 200)}` }
+  if (!r.missing.isEmpty) { lines += ["Unfinished finders: " + r.missing.join(", ")] }
+  lines += r.reviewers.filter { a => a.failed }.map { a => a.name + ": " + a.reason }
+  if (r.mode == "editor" and r.note != "") { lines += [r.note] }
+  lines += [`Full private report: gate(workstream:, round: ${g.round}).`]
+  "\n" + lines.join("\n")
 }
 
 type ReviewRuling {

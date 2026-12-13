@@ -229,6 +229,9 @@ let checkChiefHistory(): Void {
                 "", "NIT:", "- #2 code:2 — still open",
               ].join("\n")}}],
     }}}}))
+    .withNewFile("/v1/workstreams/partial", """
+      {"state":{"gates":[{"round":1,"verdict":"PASS"}],"incomplete":[{"round":2,"verdict":"INCOMPLETE","head":"def","report":"IMPORTANT: private blocker"}]}}
+    """)
     .withNewFile("/v1/workstreams/structured", """
       {"state":{"gates":[{"round":1,"verdict":"BLOCK","report":"NIT:\n- #9 code:1 — bogus","review":{"findings":[{"number":1},{"number":2}]}},
       {"round":3,"verdict":"PASS","report":"Resolved or answered since round 1: #1.","review":{"verification":[{"round":1,"finding":2,"status":"RESOLVED_OR_ANSWERED"}]}}]}}
@@ -269,6 +272,8 @@ let checkChiefHistory(): Void {
   let restated = f.gate(workstream: "restated", round: 2)
   assert(message: restated) { restated.contains("resolved): #1, #2\n") and !restated.contains("resolved or answered in later review") }
   assert { f.report(workstream: "missing").contains("unavailable") }
+  let incomplete = f.gate(workstream: "partial")
+  assert(message: incomplete) { incomplete.contains("partial, no verdict") and incomplete.contains("private blocker") and incomplete == f.gate(workstream: "partial", round: 2) }
   let structured = f.gate(workstream: "structured", round: 1)
   assert(message: structured) { structured.contains("resolved): #1\n") and structured.contains("#2: no answer · resolved") }
   let gate = f.gate(workstream: "review", round: 1)
