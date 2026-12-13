@@ -1,0 +1,159 @@
+# Review data crossing from reviewer/, then committed with the step. Journal
+# positions are 1-based. 'verifiedSources' maps editor input numbers to positions.
+type Review {
+  run: String!
+  complete: Boolean!
+  answered: Int!
+  mode: String! = "none"
+  findings: [Problem!]!
+  verifiedSources: [Int!]! = []
+  rejected: [Rejection!]! = []
+  missing: [String!]! = []
+  rulings: [ReviewRuling!]! = []
+  note: String! = ""
+  reviewers: [ReviewerRun!]! = []
+  body: String! = ""
+  verification: [Verification!]! = []
+}
+
+type Rejection {
+  source: Int!
+  reason: String!
+}
+
+type ReviewerRun {
+  name: String!
+  handle: String!
+  failed: Boolean!
+}
+
+type ReviewRuling {
+  findings: [Int!]!
+  lead: Int!
+  severity: String! = ""
+  causedByChange: Boolean = null
+  decision: String! = ""
+  why: String!
+}
+
+type Location {
+  path: String!
+  line: Int!
+  evidence: String!
+}
+
+type Problem {
+  path: String!
+  line: Int!
+  claim: String!
+  evidence: String!
+  severity: String!
+  worth: String!
+  fix: String!
+  fixKind: String!
+  reproduction: String!
+  causedByChange: Boolean!
+  anchored: Boolean!
+  also: [Location!]! = []
+  unverified: [String!]! = []
+  finders: [String!]!
+  sources: [Int!]!
+  restates: [Int!]! = []
+  regressions: [String!]! = []
+  number: Int! = 0
+  identities: [String!]! = []
+  section: String! = ""
+}
+
+type Verification {
+  round: Int!
+  finding: Int!
+  identities: [String!]!
+  answer: Answer = null
+  status: String!
+  restatedAs: [Int!]!
+}
+
+let category(f: Problem!): String! {
+  if (f.fixKind == "decision") { return "DECISION" }
+  if (!f.anchored and !f.causedByChange and f.restates.isEmpty) { return "PRE-EXISTING" }
+  f.severity
+}
+
+let reviewVerdict(r: Review!): String! {
+  if (r.answered == 0) { return "FAILED" }
+  if (!r.complete) { return "INCOMPLETE" }
+  if (r.findings.any { f => category(f) == "IMPORTANT" }) { "BLOCK" } else { "PASS" }
+}
+
+let reference(round: Int!, number: Int!): String! { `${round}:${number}` }
+
+let identities(g: LastGate!, number: Int!): [String!]! {
+  let r = g.review
+  if (r != null) {
+    let f = r.findings.find { p => p.number == number }
+    if (f != null) { return f.identities }
+  }
+  [reference(g.round, number)]
+}
+
+# Keep every identity when two previously distinct findings merge. A new
+# regression gets its own identity and links to the specific fix occurrence.
+let verify(s: State!, n: Int!, r: Review!): Review! {
+  let prior = s.lastGate
+  let out = r
+  out.body = ""
+  out.findings = r.findings.map { p, i =>
+    let f = p
+    f.number = i + 1
+    f.section = category(p)
+    f.identities = if (prior != null and !p.restates.isEmpty) {
+      p.restates.flatMap { k => identities(prior, k) }.uniq
+    } else { [reference(n, i + 1)] }
+    f
+  }
+  if (prior != null) {
+    out.verification = gateFindings(prior).map { old =>
+      let mentions = out.findings.filter { f => f.restates.contains(old.number) }.map { f => f.number }
+      let answer = s.answers.find { a => a.round == prior.round and a.finding == old.number }
+      let status = if (!mentions.isEmpty) { "RESTATED" } else if (!r.complete) { "UNCONFIRMED" } else { "RESOLVED_OR_ANSWERED" }
+      Verification(round: prior.round, finding: old.number, identities: identities(prior, old.number), answer: answer, status: status, restatedAs: mentions)
+    }
+  }
+  out
+}
+
+let gateFindings(g: LastGate!): [GateFinding!]! {
+  let r = g.review
+  if (r == null) { return findingsOf(g.report) }
+  r.findings.map { f => GateFinding(section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim) }
+}
+
+# Public audit trail: location, disposition, commit and verification, not
+# free-form text (which can quote private context, code or internal URLs).
+let publicFinding(s: State!, g: LastGate!, f: GateFinding!): String! {
+  let a = s.answers.find { x => x.round == g.round and x.finding == f.number }
+  let answer = if (a == null) { "no answer recorded" } else if (a.status == "FIXED" and a.commit.containsMatch(`^[0-9a-f]{7,40}$`)) {
+    "fixed in " + a.commit
+  } else if (a.status == "DECLINED") { "declined" } else if (a.status == "DEFERRED") { "deferred" } else { "no answer recorded" }
+  let next = gatesOf(s).find { x => x.round > g.round }
+  let verified = if (next == null) { "" } else if (resolvedAfter(s, g.round).contains(f.number)) {
+    `; resolved or answered in round ${next.round}`
+  } else { `; restated in round ${next.round}` }
+  let place = if (f.place.containsMatch(`^[a-zA-Z0-9_./ -]+:[0-9]+$`)) { " `" + f.place + "`" } else { "" }
+  `- ${f.section} #${f.number}${place} → **${answer}${verified}**`
+}
+
+let priorContext(g: LastGate!): String! {
+  let review = g.review
+  if (review == null) { return g.report }
+  ([`Round ${g.round} (${g.verdict})`] + review.findings.map { f =>
+    `#${f.number} ${f.section} ${f.path}:${f.line} — ${f.claim}\nImpact: ${f.worth}\nReproduction: ${f.reproduction}\nSuggested ${f.fixKind}: ${f.fix}`
+  }).join("\n")
+}
+
+let previousFixes(s: State!): [Answer!]! {
+  s.answers.filter { a => a.status == "FIXED" and gatesOf(s).any { g =>
+    g.round == a.round and gateFindings(g).any { f => f.number == a.finding }
+  } }
+}

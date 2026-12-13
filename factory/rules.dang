@@ -440,17 +440,23 @@ let gating(d: Step!, o: Observed!): Step! {
   if (err != null) {
     return d.fail("gate", err)
   }
-  let report = o.gate ?? ""
+  let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
-  let verdict = verdictOf(report)
+  # Only old canned observations have a report without records.
+  let verdict = if (review != null) { reviewVerdict(review) } else { o.legacyVerdict ?? "INCOMPLETE" }
+  let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
+  let g = LastGate(round: n, head: head, verdict: verdict, report: report,
+    review: if (review != null) { verify(d.state, n, review) } else { null })
   let r = d
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
-    let g = LastGate(round: n, head: head, verdict: verdict, report: report)
+    r.state.gates = gatesOf(d.state).reject { x => x.round == n } + [g]
     r.state.lastGate = g
-    r.state.gates = r.state.gates.reject { x => x.round == n } + [g]
+  } else if (review != null) {
+    r.state.incomplete = r.state.incomplete + [g]
+    if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review.") }
   }
   if (verdict == "PASS") {
     return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
@@ -1052,11 +1058,6 @@ let firstLine(text: String!): String! {
   (text.trimSpace.split("\n")[0] ?? "").trimSpace
 }
 
-# The gate's verdict: the first word of its report.
-let verdictOf(report: String!): String! {
-  firstLine(report).split(" ")[0] ?? ""
-}
-
 # ------------------------------------------------------------------ messages
 
 # guidance: preformatted (see retryGuidance), appended as is. decided: fab's
@@ -1261,7 +1262,12 @@ let resolvedAfter(s: State!, round: Int!): [Int!]! {
   if (next == null) {
     return []
   }
-  let line = next.report.split("\n").find { l => l.contains(`since round ${toString(round)}: `) and l.contains("Resolved or answered") }
+  let review = next.review
+  if (review != null) {
+    return review.verification.filter { v => v.round == round and v.status == "RESOLVED_OR_ANSWERED" }.map { v => v.finding }
+  }
+  # Historical reports only. Never look for resolution lines in evidence.
+  let line = next.report.split("\n").takeFirst(2).find { l => l.contains(`since round ${toString(round)}: `) and l.contains("Resolved or answered") }
   if (line == null) {
     return []
   }
@@ -1369,15 +1375,19 @@ let footer(s: State!, p: Provenance!): String! {
   }
   gs.each { g, i =>
     let last = i == gs.length - 1
-    let fs = findingsOf(g.report)
-    let count = firstLine(g.report).split(" · ")[1] ?? ""
+    let fs = gateFindings(g)
+    let count = if (g.review != null) { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) } else { firstLine(g.report).split(" · ")[1] ?? "" }
     let summary = `Review gate round ${toString(g.round)}: ${g.verdict}` + (if (count == "") { "" } else { " · " + count }) + ` at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
     if (fs.isEmpty) {
       lines += ["No findings."]
     } else {
       lines += fs.map { f =>
-        "- " + f.section + " #" + toString(f.number) + " `" + f.place + "` " + excerpt(f.claim, 200) + " → **" + addressed(s, g, f, last) + "**"
+        if (g.review != null) {
+          publicFinding(s, g, f)
+        } else {
+          "- " + f.section + " #" + toString(f.number) + " `" + f.place + "` " + excerpt(f.claim, 200) + " → **" + addressed(s, g, f, last) + "**"
+        }
       }
     }
     lines += ["", "</details>"]

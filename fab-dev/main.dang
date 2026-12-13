@@ -1,5 +1,19 @@
 # Repository development checks for fab.
 type FabDev {
+  reviewSpawn(source: Workspace!): Void @check {
+    let svc = demo(source, instance: Random.string).start
+    checkReviewSpawn(source, svc, factory(ws: source))
+    svc.stop
+    null
+  }
+
+  factoryReview(source: Workspace!): Void @check {
+    let svc = demo(source, instance: Random.string).start
+    print(checkReview(source, svc, factory(ws: source)))
+    svc.stop
+    null
+  }
+
   """
   Run the Go unit tests and print go test's report. Not cached as a
   function: a cached check result replays no output, which left agents

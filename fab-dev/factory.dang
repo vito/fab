@@ -47,7 +47,7 @@ let idle(reply: String!, head: String!): String! {
 }
 
 let gateSaid(head: String!, report: String!): String! {
-  JSON.encode({{head: head, gate: report}})
+  JSON.encode({{head: head, gate: report, legacyVerdict: report.split(" ")[0]!}})
 }
 
 # Gate reports in the reviewer's format.
@@ -214,7 +214,7 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r2.notes.any { n => n.contains("planned no pull request") } }
 
   # The gate passes; its sub-agents come back as agents of round 1.
-  let o3 = stepOf(f, nextState(o2), ev("tick"), JSON.encode({{head: "h1", gate: passReport, gateAgents: [{{handle: "f1", name: "finder-general", role: "gate"}}, {{handle: "e1", name: "editor", role: "gate"}}]}}))
+  let o3 = stepOf(f, nextState(o2), ev("tick"), JSON.encode({{head: "h1", gate: passReport, legacyVerdict: "PASS", gateAgents: [{{handle: "f1", name: "finder-general", role: "gate"}}, {{handle: "e1", name: "editor", role: "gate"}}]}}))
   let r3 = parsed(o3)
   assert { r3.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]] }
   assert { r3.again and r3.reports.isEmpty }
@@ -772,7 +772,7 @@ let checkFactoryRespawns(f: Dagger.Factory!): String! {
 
   # Gate BLOCK with the builder gone: the new builder takes the kick-back.
   let fresh = "builder-handle-2"
-  let kb = parsed(stepOf(f, inGate(f), ev("tick"), JSON.encode({{head: "h1", gate: blockReport, spawned: fresh}})))
+  let kb = parsed(stepOf(f, inGate(f), ev("tick"), JSON.encode({{head: "h1", gate: blockReport, legacyVerdict: "BLOCK", spawned: fresh}})))
   assert { kb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { kb.sends.isEmpty and kb.waits.map { w => w.agent } == [fresh] }
   assert { kb.state.agents.filter { a => a.role == "builder" }.map { a => a.handle } == [fresh] }

@@ -159,8 +159,8 @@ type LastBuild {
 }
 
 """
-A gate round that reached a verdict (PASS or BLOCK). As lastGate, the
-latest one: the next round reviews only what changed since `head`,
+A gate attempt. As lastGate, the latest with a verdict (PASS or BLOCK):
+the next round reviews only what changed since `head`,
 restating what still holds.
 """
 type LastGate {
@@ -171,6 +171,7 @@ type LastGate {
   The reviewer gate's report, verbatim.
   """
   report: String! = ""
+  review: Review = null
 }
 
 """
@@ -282,6 +283,8 @@ type State {
   footer folds their findings.
   """
   gates: [LastGate!]! = []
+  # No verdict: retained privately, never the next delta's baseline.
+  incomplete: [LastGate!]! = []
   """
   The builder's delivery plan, as of its last settle.
   """
@@ -469,9 +472,11 @@ type Observed {
   """
   answers: [Answer!]! = []
   """
-  The reviewer gate's report.
+  Legacy canned observations only. Real gates always supply review.
   """
   gate: String = null
+  legacyVerdict: String = null
+  review: Review = null
   """
   The gate round's sub-agents, by handle and name (as the reviewer named
   them: "finder-general", "editor").

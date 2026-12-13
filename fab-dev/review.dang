@@ -1,0 +1,98 @@
+# Real tool writes to a fresh demo database. Replay the sealed journal
+# through citation validation, editor merge, factory verdict and delivery.
+let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! {
+  let root = "/v1/workstreams"
+  let created = recorder(fab: svc, endpoint: root, token: "").request(body: "{\"title\":\"Review probe\",\"path\":\"test/gate\"}")
+  let path = root + "/test%2Fgate/reviews"
+  let raw = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string, head: source.git.head.commitSHA, round: 1, labels: ["one", "two"]}}))
+  let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(raw)
+  let endpoint = path + "/" + g.run
+  let control = recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
+  let editor = recorder(fab: svc, endpoint: endpoint, token: g.editor, count: 3)
+  let model = llm(model: "recording/W10=").withWorkspace(source)
+  let tools = editor.bind(base: model).tools
+  assert(message: tools) { tools.contains("## classifyFinding") and tools.contains("## dismissFinding") and !tools.contains("## recordFinding") and !tools.contains("## request") }
+  g.finders.each { key, i =>
+    let seat = recorder(fab: svc, endpoint: endpoint, token: key)
+    let exposed = seat.bind(base: model).tools
+    assert(message: exposed) { exposed.contains("## recordFinding") and exposed.contains("## completeReview") and !exposed.contains("## classifyFinding") and !exposed.contains("## request") }
+    seat.recordFinding(claim: "problem", severity: RecorderSeverity.IMPORTANT, worth: "private impact", fix: "private fix", causedByChange: true,
+      paths: ["go.mod", "missing"], lines: [1, 2], evidence: ["module github.com/vito/fab", "nothing"])
+    if (i == 0) {
+      seat.recordFinding(claim: "stale", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["missing!"])
+      seat.recordFinding(claim: "taste", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"])
+    }
+    seat.completeReview
+  }
+  let frozen = control.request(body: JSON.encode({{kind: "freeze", token: g.coordinator}}))
+  editor.classifyFinding(findings: [1, 3], lead: 3, severity: RecorderSeverity.IMPORTANT, causedByChange: true, why: "same issue")
+  editor.dismissFinding(finding: 2, why: "taste")
+  editor.completeReview
+  let journal = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
+  let review = reviewer.tally(source: source, base: source.git.head, journal: journal)
+  let result: {{complete: Boolean!, findings: [{{finders: [String!]!, sources: [Int!]!, unverified: [String!]!}}!]!, rejected: [{{source: Int!}}!]!, body: String!}}! = JSON.decode(review)
+  assert(message: review) { result.complete and result.findings.length == 1 and result.findings[0]!.finders == ["two", "one"] and result.findings[0]!.sources == [5, 1] and result.findings[0]!.unverified.length == 1 and result.rejected.length == 1 and result.rejected[0]!.source == 2 and result.body.contains("taste") }
+  let jevResult = reviewer.tally(source: source, base: source.git.head, journal: frozen, mode: "jev", triageResponse: """
+    {"model":"test","answers":{"taste_1":{"type":"noul","noul":0.70},"same_0_2":{"type":"noul","noul":0.91}}}
+  """)
+  let triage: {{complete: Boolean!, findings: [{{sources: [Int!]!}}!]!, body: String!}}! = JSON.decode(jevResult)
+  assert(message: jevResult) { triage.complete and triage.findings.length == 1 and triage.findings[0]!.sources == [1, 5] and triage.body.contains("70%") }
+  let state = inGate(f)
+  let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
+  assert(message: blocked) { phaseOf(blocked) == "build" }
+  let partial = reviewer.tally(source: source, base: source.git.head, journal: frozen)
+  let asked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + partial + "}"))
+  assert(message: asked) { asked.contains("gate-incomplete") and asked.contains("private impact") }
+  # No answer from one finder: keep its work, but don't advance the baseline.
+  let unfinished = reviewer.tally(source: source, base: source.git.head, mode: "none", journal: frozen.replaceMatches(`"actor":"two","at":"[^"]+","kind":"complete"`, with: "\"actor\":\"two\",\"kind\":\"unfinished\""))
+  assert(message: unfinished) { unfinished.contains("\"complete\":false") and unfinished.contains("\"answered\":1") and unfinished.contains("private impact") }
+  let clean = reviewer.tally(source: source, base: source.git.head, mode: "none", journal: """
+    {"run":"clean","labels":["one"],"entries":[{"actor":"one","kind":"complete"}]}
+  """)
+  let retry = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
+  let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
+  assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !deliverPlanOf(f, passed, "")[0]!.body.contains("private impact") }
+  checkCarry(f, blocked)
+  "review journal: verified citations, independent finders, rulings, completion, carry-over, verification and factory verdicts"
+}
+
+# Round 1's FIXED is a claim, not a resolution. Round 2 verifies it, and
+# independently reports a regression from that fix and an advisory issue.
+let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
+  let builder = JSON.encode({{builderState: "IDLE", builderReply: "fixed", head: "h2", baseHead: "b0",
+    answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: "private answer"}}]}})
+  let back = nextState(stepOf(f, blocked, settledEv(builderH), builder))
+  let second = """
+    {"head":"h2","review":{"run":"next","complete":true,"answered":2,"body":"private\nIMPORTANT:\n- #99 bogus:9 — bogus", "findings":[
+      {"path":"a","line":3,"evidence":"private quote","claim":"private claim","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"CONCERN","anchored":false,"causedByChange":false,"restates":[1],"finders":["one"],"sources":[1]},
+      {"path":"b","line":2,"evidence":"quote","claim":"regression","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"NIT","anchored":true,"causedByChange":true,"regressions":["1:1"],"finders":["two"],"sources":[2]},
+      {"path":"c","line":1,"evidence":"quote","claim":"worth preserving","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":false,"causedByChange":false,"finders":["one"],"sources":[3]}
+    ]}}
+  """
+  let state = nextState(stepOf(f, back, ev("tick"), second))
+  let data: {{lastGate: {{verdict: String!, review: {{findings: [{{section: String!, identities: [String!]!, regressions: [String!]!}}!]!, verification: [{{status: String!, answer: {{commit: String!}}!}}!]!}}!}}!}}! = JSON.decode(state)
+  let review = data.lastGate.review
+  assert { data.lastGate.verdict == "PASS" and review.findings[2]!.section == "PRE-EXISTING" and state.contains("worth preserving") }
+  assert { review.findings[0]!.identities == ["1:1"] and review.findings[1]!.identities == ["2:2"] and review.findings[1]!.regressions == ["1:1"] }
+  assert { review.verification[0]!.status == "RESTATED" and review.verification[0]!.answer.commit == "abc1234" }
+  let body = deliverPlanOf(f, state, "")[0]!.body
+  assert(message: body) { body.contains("fixed in abc1234; restated in round 2") and body.contains("PRE-EXISTING #3") and !body.contains("#99") and !body.contains("private") }
+  let settled = nextState(stepOf(f, back, ev("tick"), """
+    {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
+  """))
+  assert { settled.contains("RESOLVED_OR_ANSWERED") and deliverPlanOf(f, settled, "")[0]!.body.contains("resolved or answered in round 2") }
+  null
+}
+
+let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Void {
+  recorder(fab: svc, endpoint: "/v1/workstreams", token: "").request(body: "{\"title\":\"Probe\",\"path\":\"test/gate\"}")
+  # Exercise real parallel spawn and failure handling under an empty recording.
+  let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
+    .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
+  let failed = reviewer.gateRun(source: roles, head: source.git.head, base: source.git.head, fab: svc, workstream: "test/gate",
+    round: 1, priorRound: 0, previousNumbers: [], fixed: [], model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+  assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
+  let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")
+  assert(message: noAnswer) { parsed(noAnswer).state.workstream.phase == "failed" }
+  null
+}

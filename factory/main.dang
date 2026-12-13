@@ -134,7 +134,8 @@ type Factory {
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": {"round", "head", "verdict", "report"}?,
-       "gates": [{"round", "head", "verdict", "report"}],   # every round with a verdict
+       "gates": [{"round", "head", "verdict", "report", "review"?}],   # every verdict
+       "incomplete": [LastGate...],  # no verdict, never a comparison head
        "synced": 0, "stack": "" | "linked" | "unsupported",
        "report": {"handle", "round", "status"}?,
        "failure": {"phase", "error", "pending"}?}
@@ -191,7 +192,7 @@ type Factory {
     report.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
-    round passes the previous report and head, so it reviews only what
+    round passes the previous findings and head, so it reviews only what
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
@@ -381,10 +382,11 @@ type Factory {
         raise `${branchOf(s)} does not exist in ${repoSlug(s.workstream.repo)}`
       }
       # One selection: each read of gateRun would run the gate again.
-      let run = runGate(s, head).{{ report, agents.{{ handle, name }} }}
-      let report = run.report
-      let o = Observed(head: head, gate: report, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
-      if (verdictOf(report) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+      let run = runGate(s, head).{{ review, agents.{{ handle, name }} }}
+      let review: Review! = JSON.decode(run.review)
+      let o = Observed(head: head, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
+      if (reviewVerdict(review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+        let report = "BLOCK · " + review.body
         # A kick-back follows: it needs a live builder to take it.
         let after = s
         after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report)
@@ -589,18 +591,24 @@ type Factory {
     if (g != null) {
       if (g.head != "") {
         since = repo.ref(g.head)
-        previous = g.report
+        previous = priorContext(g)
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
     # in copies of `tip`. A stack is reviewed as one range, base..top; the
     # briefing names each layer's own range. maxRounds: see gateMaxRounds.
     # Its finders and editor converse with the workstream's model.
+    let api = fabSvc
+    if (api == null) { raise "the review gate requires the runner's journal service" }
+    let fixes = previousFixes(s)
     reviewer.gateRun(
-      source: toolsWs,
+      source: toolsWs, fab: api, workstream: s.workstream.wsid,
+      round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
+      previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
+      fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),
-      briefing: gateBriefing(s),
+      briefing: gateBriefing(s) + fixes.map { a => `\nFix ${reference(a.round, a.finding)} in ${a.commit}` }.join(""),
       finders: gateFinders,
       since: since,
       previous: previous,
