@@ -488,7 +488,7 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 			d.Reports = append(d.Reports, rep.Name)
 		}
 		d.filesID = w.originalID()
-		d.Files = r.workstreamFiles(w, x.former[w.ID])
+		d.Files = r.workstreamFiles(w, x.formerWS[w.ID])
 		p.Workstreams = append(p.Workstreams, d)
 		p.Counts.Agents += len(d.Agents)
 		p.Counts.Sessions += d.Sessions

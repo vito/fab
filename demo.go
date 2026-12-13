@@ -125,10 +125,23 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 // TASKs ready to start, one of them readied by a seeded answer. It does
 // nothing if the root note already exists, including under a new path.
 func SeedDemoScopes(ctx context.Context, r *Runner) error {
-	var seeded bool
-	if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id = 'fab')
-		OR EXISTS(SELECT 1 FROM former_paths WHERE old = 'fab')`).Scan(&seeded); err != nil || seeded {
+	// Neither the seed root nor any particular descendant is permanent:
+	// owners can move some of them and delete the rest.
+	db := r.Store.db
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS demo_seeds (name TEXT PRIMARY KEY)`); err != nil {
 		return err
+	}
+	mark := func() error {
+		_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO demo_seeds VALUES ('scopes')`)
+		return err
+	}
+	var seeded, legacy bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM demo_seeds WHERE name = 'scopes'),
+		EXISTS(SELECT 1 FROM notes WHERE id = 'fab') OR EXISTS(SELECT 1 FROM former_paths WHERE old = 'fab')`).Scan(&seeded, &legacy); err != nil || seeded {
+		return err
+	}
+	if legacy {
+		return mark()
 	}
 	yes, no := true, false
 	note := func(in NoteInput) error {
@@ -275,7 +288,7 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 		}
 	}
 	r.publish()
-	return nil
+	return mark()
 }
 
 // DemoAgents are fake agents for DemoFactory: each runs for Settle after the

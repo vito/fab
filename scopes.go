@@ -142,6 +142,7 @@ type NoteIndex struct {
 	// them: umbrellas, not work to start (Ready).
 	underway map[string]bool
 	former   map[string][]string // earlier ids still named in historical text
+	formerWS map[string][]string // only the names used as a workstream
 }
 
 // open reports whether a note still asks for work or an answer.
@@ -355,18 +356,23 @@ func (s *Store) NoteIndex(ctx context.Context) (*NoteIndex, error) {
 		return nil, err
 	}
 	x := BuildNoteIndex(notes, wss, agents)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, old FROM former_paths`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, old, was_workstream OR files FROM former_paths`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	x.former = map[string][]string{}
+	x.formerWS = map[string][]string{}
 	for rows.Next() {
 		var id, old string
-		if err := rows.Scan(&id, &old); err != nil {
+		var stream bool
+		if err := rows.Scan(&id, &old, &stream); err != nil {
 			return nil, err
 		}
 		x.former[id] = append(x.former[id], old)
+		if stream {
+			x.formerWS[id] = append(x.formerWS[id], old)
+		}
 	}
 	return x, rows.Err()
 }

@@ -124,6 +124,8 @@ var migrations = []string{
 	// Scopes: blocking questions, and what a note waits on elsewhere.
 	`ALTER TABLE notes ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE notes ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'`,
+	// A former note name may predate adoption as a workstream.
+	`ALTER TABLE former_paths ADD COLUMN was_workstream INTEGER NOT NULL DEFAULT 0`,
 	// Archive titles use the path at session start, even after a move.
 	`ALTER TABLE ws_sessions ADD COLUMN original TEXT NOT NULL DEFAULT ''`,
 	// The model a workstream's agents converse with.

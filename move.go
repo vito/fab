@@ -66,12 +66,11 @@ func (r *Runner) MoveScope(ctx context.Context, from, to string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE feed SET ws = coalesce(
 		(SELECT w.id FROM workstreams w WHERE instr(n.id || '/', w.id || '/') = 1 ORDER BY length(w.id) DESC LIMIT 1),
 		(SELECT substr(value,4) FROM json_each(n.labels) WHERE value GLOB 'ws:*' LIMIT 1), '')
-		FROM notes n JOIN moving m ON m.dest = n.id
-		WHERE (feed.type IN ('note.recorded','note.answered','note.ready') AND json_extract(feed.data,'$.id') = n.id)
-		   OR (feed.type = 'note.relay-failed' AND json_extract(feed.data,'$.note') = n.id)`); err != nil {
+		FROM notes n JOIN moving_activity m ON m.dest = n.id
+		WHERE feed.seq = m.entry`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DROP TABLE temp.moving`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DROP TABLE temp.moving_activity; DROP TABLE temp.moving`); err != nil {
 		return err
 	}
 	if err := addFeed(ctx, tx, "", "scope.moved", map[string]string{"from": from, "to": to}); err != nil {
@@ -200,18 +199,43 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 	}
 	// Snapshot exact ids before rekeying. A dependency in an old revision
 	// may point at a deleted note; a matching prefix alone isn't enough.
-	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE moving (src TEXT PRIMARY KEY, dest TEXT UNIQUE, stream INTEGER)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE moving (
+		src TEXT PRIMARY KEY, dest TEXT UNIQUE, stream INTEGER, born TEXT NOT NULL)`); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO moving
-		SELECT id, ?2 || substr(id,length(?1)+1), EXISTS(SELECT 1 FROM workstreams WHERE workstreams.id = paths.id)
+		SELECT paths.id, ?2 || substr(paths.id,length(?1)+1), w.id IS NOT NULL, coalesce(n.created_at,w.created_at)
 		FROM (SELECT id FROM notes UNION SELECT id FROM workstreams) paths
-		WHERE id = ?1 OR id GLOB ?1 || '/*'`, from, to); err != nil {
+		LEFT JOIN notes n USING(id) LEFT JOIN workstreams w USING(id)
+		WHERE paths.id = ?1 OR paths.id GLOB ?1 || '/*'`, from, to); err != nil {
 		return err
 	}
 	for _, q := range []string{
-		`INSERT INTO former_paths (old, id, files)
-		 SELECT src, src, stream AND NOT EXISTS(SELECT 1 FROM former_paths f WHERE f.id = src AND f.files) FROM moving`,
+		// migrateScopes rekeyed revisions but not their feed entries. Reconcile
+		// those ids before matching either end of this move. A was: label alone
+		// isn't proof: require the original owner and the recorded revision.
+		`UPDATE feed AS f SET data = json_set(f.data,'$.id',n.id)
+		 FROM notes n JOIN note_revisions r ON r.id = n.id
+		 WHERE f.type IN ('note.recorded','note.answered')
+		 AND n.id = f.ws || '/' || json_extract(f.data,'$.id')
+		 AND EXISTS (SELECT 1 FROM json_each(n.labels) WHERE value = 'was:' || json_extract(f.data,'$.id'))
+		 AND r.rev = json_extract(f.data,'$.rev')
+		 AND json_extract(r.record,'$.createdAt') = json_extract(f.data,'$.createdAt')
+		 AND (n.id IN (SELECT src FROM moving) OR json_extract(f.data,'$.id') IN (SELECT src FROM moving UNION ALL SELECT dest FROM moving))`,
+		// Capture the entries before changing any ids; matching on destination
+		// afterwards could pick up unrelated activity with the same spelling.
+		`CREATE TEMP TABLE moving_activity AS
+		 SELECT f.seq AS entry, m.dest FROM feed f JOIN moving m
+		 ON m.src = CASE f.type WHEN 'note.relay-failed' THEN json_extract(f.data,'$.note') ELSE json_extract(f.data,'$.id') END
+		 WHERE f.type IN ('note.recorded','note.answered','note.ready','note.relay-failed') AND f.at >= m.born`,
+		`UPDATE feed SET data = json_set(data, CASE type WHEN 'note.relay-failed' THEN '$.note' ELSE '$.id' END, dest)
+		 FROM moving_activity WHERE seq = entry`,
+		`UPDATE feed SET data = json_set(data,'$.by',dest) FROM moving
+		 WHERE type = 'note.ready' AND json_extract(data,'$.by') = src AND at >= born`,
+		`UPDATE feed SET data = json_set(data,'$.id',dest) FROM moving
+		 WHERE type = 'workstream.created' AND stream AND json_extract(data,'$.id') = src`,
+		`INSERT INTO former_paths (old, id, was_workstream, files)
+		 SELECT src, src, stream, stream AND NOT EXISTS(SELECT 1 FROM former_paths f WHERE f.id = src AND f.files) FROM moving`,
 		`UPDATE former_paths SET id = dest FROM moving WHERE id = src`,
 		`DELETE FROM former_paths WHERE old = id`,
 		`UPDATE notes SET id = dest FROM moving WHERE id = src`,
@@ -221,24 +245,17 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	for field, types := range map[string]string{
-		"id":   "'note.recorded','note.answered','note.ready','workstream.created'",
-		"note": "'note.relay-failed'",
-		"by":   "'note.ready'",
-	} {
-		path := `json_extract(data,'$.` + field + `')`
-		if _, err := tx.ExecContext(ctx, `UPDATE feed SET data = json_set(data,'$.`+field+`',dest)
-			FROM moving WHERE type IN (`+types+`) AND `+path+` = src`); err != nil {
-			return err
-		}
-	}
 	for _, ref := range []struct{ column, field, prefix string }{{"blocked_by", "blockedBy", ""}, {"labels", "labels", "ws:"}} {
 		for _, target := range []struct{ table, column string }{{"notes", ref.column}, {"note_revisions", "record"}, {"feed", "data"}} {
 			array := target.column
 			if target.table != "notes" {
 				array = `json_extract(` + array + `,'$.` + ref.field + `')`
 			}
-			const matches = `src = substr(value,length(?1)+1) AND (?1 = '' OR (stream AND substr(value,1,3) = ?1))`
+			matches := `src = substr(value,length(?1)+1) AND (?1 = '' OR (stream AND substr(value,1,3) = ?1))`
+			if target.table != "notes" && ref.field == "blockedBy" {
+				// An older reference can belong to a deleted predecessor of src.
+				matches += ` AND born <= ` + target.table + `.at`
+			}
 			updated := `(SELECT json_group_array(coalesce(?1 || dest, value) ORDER BY key) FROM json_each(` + array + `) LEFT JOIN moving ON ` + matches + `)`
 			if target.table != "notes" {
 				updated = `json_set(` + target.column + `,'$.` + ref.field + `',json(` + updated + `))`

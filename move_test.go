@@ -172,6 +172,10 @@ func TestDeleteAfterMoves(t *testing.T) {
 	g := &fakeGitHub{branches: map[string]bool{}}
 	r.GitHub = g
 	must(r.Rules.WriteDefault())
+	putNotes(t, r, NoteInput{ID: "probe-restart", Kind: "TASK", Text: "Before adoption"})
+	probe := filepath.Join(r.SessionsDir, "probe-restart.log")
+	must(os.WriteFile(probe, []byte("unrelated"), 0600))
+	must(r.MoveScope(ctx, "probe-restart", "legacy"))
 	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "legacy", Title: "Legacy", Repo: "vito/fab"})
 	must(err)
 	state := State(`{"workstream":{"id":"legacy","phase":"done"}}`)
@@ -207,9 +211,54 @@ func TestDeleteAfterMoves(t *testing.T) {
 	must(err)
 	rules, err := r.Rules.Rules()
 	must(err)
-	if len(files) != 0 || len(rules) != 3 || slices.ContainsFunc(rules, func(rule PromptRule) bool { return rule.Name == "legacy" }) {
+	if len(files) != 1 || files[0].Name() != filepath.Base(probe) || len(rules) != 3 || slices.ContainsFunc(rules, func(rule PromptRule) bool { return rule.Name == "legacy" }) {
 		t.Fatal(files, rules)
 	}
+}
+
+func TestMoveMigratedActivity(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Before scopes, a topic and its owner were independent. Both old
+	// names are valid destinations for unrelated notes after migration.
+	for _, id := range []string{"to/q", "to/other"} {
+		putNotes(t, r, NoteInput{ID: id, Kind: "QUESTION", Text: id, Labels: []string{"ws:legacy"}})
+	}
+	for _, ws := range []string{"legacy", "to"} {
+		_, err := r.Store.db.Exec(`INSERT INTO workstreams (id,title,phase,state,created_at,updated_at) VALUES (?,?,'done','{}',?,?)`, ws, ws, now(), now())
+		must(err)
+	}
+	_, err := r.Store.db.Exec(`PRAGMA user_version = 0`)
+	must(err)
+	must(migrateScopes(ctx, r.Store.db))
+	putNotes(t, r, NoteInput{ID: "legacy/to/q", Kind: "QUESTION", Text: "Revised?"},
+		NoteInput{ID: "unrelated", Kind: "TASK", Text: "Unrelated"})
+	must(r.MoveScope(ctx, "unrelated", "to/other"))
+	check := func(owner, id string, want int) {
+		t.Helper()
+		n, err := r.Store.count(ctx, `SELECT count(*) FROM feed WHERE ws = ? AND type IN ('note.recorded','note.answered') AND json_extract(data,'$.id') = ?`, owner, id)
+		must(err)
+		if n != want {
+			t.Fatalf("%s in %s: got %d entries, want %d", id, owner, n, want)
+		}
+	}
+	check("to", "to/other", 1)
+	check("legacy", "legacy/to/other", 1)
+	must(r.MoveScope(ctx, "legacy/to/q", "to/dest"))
+	_, _, err = r.Store.AnswerNote(ctx, "to/dest", "Yes")
+	must(err)
+	check("to", "to/dest", 3)
+	p, err := r.PreviewDelete(ctx, "workstream", "legacy")
+	must(err)
+	_, err = r.Delete(ctx, "workstream", "legacy", DeleteOptions{Token: p.Token})
+	must(err)
+	check("to", "to/dest", 4) // deletion also records removal of the ws:legacy label
+	check("to", "to/other", 1)
 }
 
 func TestMoveNoteHistory(t *testing.T) {
@@ -237,6 +286,8 @@ func TestMoveNoteHistory(t *testing.T) {
 		}
 	}
 	remove("note", "from/sub/gone")
+	putNotes(t, r, NoteInput{ID: "from/sub/gone", Kind: "TASK", Text: "Replacement"},
+		NoteInput{ID: "later", Kind: "TASK", Text: "Wait on replacement", BlockedBy: []string{"from/sub/gone"}})
 	if err := r.MoveScope(ctx, "from/sub", "to/sub"); err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +295,14 @@ func TestMoveNoteHistory(t *testing.T) {
 	_, revs, err := r.Store.Note(ctx, "outside")
 	if err != nil || len(revs) != 2 || !slices.Equal(revs[0].BlockedBy, []string{"to/sub/q", "from/sub/gone"}) {
 		t.Fatal(revs, err)
+	}
+	later, _, err := r.Store.Note(ctx, "later")
+	if err != nil || !slices.Equal(later.BlockedBy, []string{"to/sub/gone"}) {
+		t.Fatal(later, err)
+	}
+	var previous string
+	if err := r.Store.db.QueryRow(`SELECT json_extract(data,'$.blockedBy[1]') FROM feed WHERE type='note.recorded' AND json_extract(data,'$.id')='outside' ORDER BY seq LIMIT 1`).Scan(&previous); err != nil || previous != "from/sub/gone" {
+		t.Fatal(previous, err)
 	}
 	if _, _, err := r.Store.AnswerNote(ctx, "to/sub/q", "This."); err != nil {
 		t.Fatal(err)
@@ -322,6 +381,25 @@ func TestMovedReservations(t *testing.T) {
 	if err := SeedDemoScopes(ctx, r); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.MoveScope(ctx, "moved/ui", "frontend"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.PreviewDelete(ctx, "scope", "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Delete(ctx, "scope", "moved", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	r.Store.Close()
+	r.Store, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Store.Close()
+	if err := SeedDemoScopes(ctx, r); err != nil {
+		t.Fatal(err)
+	}
 	putNotes(t, r, NoteInput{ID: "design/d", Kind: "DECISION", By: "USER", Text: "Decision"},
 		NoteInput{ID: "design/d-impl", Kind: "TASK", Text: "Other work"})
 	if err := r.MoveScope(ctx, "design/d-impl", "elsewhere"); err != nil {
@@ -332,7 +410,7 @@ func TestMovedReservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := x.DecidedTasks("design", nil)
-	if len(d) != 1 || d[0].Path != "design/d-impl-2" || x.Notes["fab"].ID != "" || x.Notes["moved"].ID == "" {
+	if len(d) != 1 || d[0].Path != "design/d-impl-2" || x.Notes["fab"].ID != "" || x.Notes["frontend/prompt-history"].ID == "" {
 		t.Fatal(d)
 	}
 	if _, err := r.Create(ctx, Workstream{ID: d[0].Path, Title: "Implement"}); err != nil {
