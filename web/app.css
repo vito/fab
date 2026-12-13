@@ -176,6 +176,11 @@ td.where { width: 1%; white-space: nowrap; }
 .msg .result { color: var(--sub); white-space: pre-wrap; }
 .msg .result.err { color: var(--red-ink); }
 .dcard .lev { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+.dcard.ready { box-shadow: inset 3px 0 0 var(--green); }
+.readies { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; padding: 8px; align-items: start; }
+.readies > .empty { grid-column: 1 / -1; padding: 2px 4px; }
+.dcard.ready.fresh { background: color-mix(in srgb, var(--green) 8%, var(--panel)); border-color: color-mix(in srgb, var(--green) 45%, var(--panel)); }
+.composer.prefilled { border-color: var(--green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 30%, var(--panel)); }
 .dcard .lev[data-leverage="0"] { opacity: .8; }
 .composer .path { flex: 1 1 200px; font-family: var(--mono); font-size: 12px; }
 .tree { display: flex; flex-direction: column; }

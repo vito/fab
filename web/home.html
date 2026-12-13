@@ -21,7 +21,8 @@
   <div class="main">
     <form class="composer" id="composer" autocomplete="off">
       <input class="title" name="title" placeholder="New workstream: what should the factory do?" required>
-      <input class="repo" name="repo" placeholder="repo, e.g. vito/fab">
+      <input class="repo" name="repo" placeholder="repo, e.g. vito/fab" list="repo-options">
+      <datalist id="repo-options"></datalist>
       <input class="base" name="base" placeholder="base: main">
       <button class="btn pri" type="submit">Start</button>
       <input class="path" name="path" placeholder="path, e.g. fab/notes/dogfood" aria-label="path: where its TASK note goes" title="Its path: the workstream is the TASK note there (fab/notes/dogfood). Prefilled from the title, under the repo's name.">
@@ -29,6 +30,9 @@
       <span class="small k" id="composer-status"></span>
     </form>
     <div class="board" id="board"></div>
+    <div class="panel"><h5><span id="ready-title">Ready to start</span><span title="open TASKs nothing holds up, with no workstream at their path, by what starting them would unblock (the same weights as leverage), then oldest first; Start fills the composer, and nothing starts until you press its Start">by what they unblock</span></h5>
+      <div class="readies" id="ready"></div>
+    </div>
     <div class="panel"><h5><span>Running now</span><span id="running-count"></span></h5>
       <div id="running"></div>
     </div>
@@ -39,7 +43,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, needCardFor, keepFocus, live, wsHref, blockedTag, pathSlug, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, handleEl, elapsed, prChip, role, needCardFor, answeredCards, readyCard, keepFocus, live, wsHref, blockedTag, pathSlug, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const columns = { intake: "Intake", build: "Build", gate: "Gate", deliver: "Deliver", done: "Done", failed: "Failed" };
@@ -70,9 +74,9 @@ function card(w) {
 }
 
 async function load() {
-  let wss, needList;
+  let wss, needList, readyList;
   try {
-    [{ workstreams: wss }, { needs: needList }] = await Promise.all([api("/v1/workstreams"), api("/v1/needs")]);
+    [{ workstreams: wss }, { needs: needList }, { ready: readyList }] = await Promise.all([api("/v1/workstreams"), api("/v1/needs"), api("/v1/ready")]);
   } catch (e) {
     $("meta").textContent = "API error: " + e.message;
     return;
@@ -113,9 +117,15 @@ async function load() {
   // waiting in workstream sessions, as fab ranks them: by leverage (what an
   // answer unblocks), then oldest first.
   $("needs-title").textContent = "Needs you · " + needList.length;
-  keepFocus(() => $("needs").replaceChildren(...(needList.length
+  keepFocus(() => $("needs").replaceChildren(...answeredCards(), ...(needList.length
     ? needList.map((nd) => needCardFor(nd, { onAnswered: load }))
     : [el("div.empty", "Nothing needs you.")])));
+
+  // TASKs ready to start: Start fills the composer; starting is a click.
+  $("ready-title").textContent = "Ready to start · " + readyList.length;
+  $("ready").replaceChildren(...(readyList.length
+    ? readyList.map((r) => readyCard(r, { onStart: prefill }))
+    : [el("div.empty", "No task is ready to start.")]));
 
   const live = wss.filter((w) => w.phase !== "done" && w.phase !== "failed").length;
   $("meta").textContent = `${wss.length} workstreams · ${live} active · agents: ${counts}`;
@@ -136,6 +146,34 @@ form.elements.title.addEventListener("input", prefillPath);
 form.elements.repo.addEventListener("input", prefillPath);
 form.elements.path.addEventListener("input", () => { pathEdited = form.elements.path.value.trim() !== ""; });
 
+// prefill fills the composer to start a workstream at a ready TASK
+// (startParams): its id is the path, as typed (so it adopts the TASK, never
+// a suffixed one), its repo if it names exactly one, else you pick (its
+// repos are offered). Nothing starts until you press Start.
+function prefill(p) {
+  const repos = (p.repos || "").split(",").filter(Boolean);
+  form.elements.title.value = p.title || "";
+  form.elements.path.value = p.start;
+  pathEdited = true;
+  form.elements.repo.value = repos.length === 1 ? repos[0] : "";
+  form.elements.base.value = p.base || "main";
+  form.elements.brief.value = p.brief || "";
+  $("repo-options").replaceChildren(...repos.map((r) => el("option", { value: r })));
+  form.classList.add("prefilled");
+  $("composer-status").replaceChildren("Starting at ", el("b.mono", p.start), " adopts its TASK note. ",
+    repos.length === 1 ? "" : repos.length ? "Pick its repo: " + repos.join(" or ") + ". " : "Pick its repo. ",
+    "Nothing starts until you press Start.");
+  form.scrollIntoView({ block: "nearest" });
+  (repos.length === 1 ? form.querySelector("button[type=submit]") : form.elements.repo).focus();
+}
+
+// Home?start=<id>&...: a Start from another page (startHref).
+const params = new URLSearchParams(location.search);
+if (params.get("start")) {
+  prefill(Object.fromEntries(params));
+  history.replaceState(null, "", location.pathname);
+}
+
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -147,6 +185,8 @@ form.addEventListener("submit", async (e) => {
     const { workstream } = await api("/v1/workstreams", { body });
     e.target.reset();
     pathEdited = false;
+    form.classList.remove("prefilled");
+    $("repo-options").replaceChildren();
     $("composer-status").replaceChildren("started ", el("a", { href: wsHref(workstream.id) }, workstream.id));
     load();
   } catch (err) {

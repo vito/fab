@@ -30,12 +30,14 @@
     <div class="small" id="sel-facts"></div>
     <h6 class="h"><span id="needs-title">Needs you</span><span>by leverage</span></h6>
     <div id="needs" style="display:flex;flex-direction:column;gap:8px"></div>
+    <h6 class="h"><span id="ready-title">Ready</span><span title="open TASKs nothing holds up, with no workstream at their path (here, or elsewhere and holding up work here), by what starting them would unblock, then oldest first; Start opens Home's composer, prefilled">by what they unblock</span></h6>
+    <div id="ready" style="display:flex;flex-direction:column;gap:8px"></div>
     <h6 class="h"><span>Brief, as an agent here gets it</span><span id="brief-size"></span></h6>
     <pre class="brief" id="brief">Loading…</pre>
   </div>
 </div>
 <script type="module">
-import { api, el, live, keepFocus, needCardFor, wsHref, scopeHref, blockedTag, phaseTag } from "/static/app.js";
+import { api, el, live, keepFocus, needCardFor, answeredCards, readyCard, wsHref, scopeHref, blockedTag, phaseTag } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 // The selected scope ("" is the root, everything), in the URL: ?scope=.
@@ -61,6 +63,7 @@ function node(s) {
     : [];
   const counts = [
     s.blocked ? blockedTag([]) : null,
+    s.ready ? el("span.st.done.nodot", { title: "a TASK ready to start: nothing holds it up, and no workstream is at its path" }, "ready") : null,
     s.questions ? el("span.st.you.nodot", { title: "open questions; blocking: their scope's work waits on them" },
       count(s.questions, "question", "questions") + (s.blocking ? ` (${s.blocking} blocking)` : "")) : null,
     s.leverage ? el("span.st.err.nodot", { title: "the most an answer in it unblocks" }, "leverage " + s.leverage) : null,
@@ -78,9 +81,10 @@ function node(s) {
 }
 
 async function load() {
-  let scopes, needs;
+  let scopes, needs, ready;
+  const narrow = selected ? "?scope=" + encodeURIComponent(selected) : "";
   try {
-    [{ scopes }, { needs }] = await Promise.all([api("/v1/scopes"), api("/v1/needs" + (selected ? "?scope=" + encodeURIComponent(selected) : ""))]);
+    [{ scopes }, { needs }, { ready }] = await Promise.all([api("/v1/scopes"), api("/v1/needs" + narrow), api("/v1/ready" + narrow)]);
   } catch (e) {
     $("meta").textContent = "API error: " + e.message;
     return;
@@ -99,9 +103,14 @@ async function load() {
   $("sel-facts").replaceChildren(s && s.title ? el("div", el("b", s.title)) : "",
     s ? el("div.k", [s.phase ? "workstream, " + s.phase : s.kind ? s.kind.toLowerCase() : "a namespace", s.blocked ? "blocked" : null].filter(Boolean).join(" · ")) : "");
   $("needs-title").textContent = "Needs you · " + needs.length;
-  keepFocus(() => $("needs").replaceChildren(...(needs.length
+  keepFocus(() => $("needs").replaceChildren(...answeredCards(), ...(needs.length
     ? needs.map((nd) => needCardFor(nd, { onAnswered: load }))
     : [el("div.empty", "Nothing needs you here.")])));
+  // Start opens Home's composer, prefilled: starting is a click there.
+  $("ready-title").textContent = "Ready · " + ready.length;
+  $("ready").replaceChildren(...(ready.length
+    ? ready.map((r) => readyCard(r))
+    : [el("div.empty", "No task is ready to start here.")]));
   try {
     const resp = await fetch("/v1/brief?scope=" + encodeURIComponent(selected));
     const text = await resp.text();
