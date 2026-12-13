@@ -13,7 +13,7 @@
 """
 What a note is: a QUESTION (an ask with options and a recommendation), a
 DECISION (the current answer, by the owner or as an agent's reading), or a
-TASK (work with no question behind it).
+TASK (intended work, with or without unresolved questions).
 """
 enum Kind { QUESTION DECISION TASK }
 
@@ -93,12 +93,16 @@ type Notes {
   Record or update intended work as a TASK first. File its QUESTION below
   it (e.g. export/format for TASK export; a relative slug for this
   workstream's own TASK). Decisions can stand alone: knowledge, not work.
-  A QUESTION offers options and a recommendation. It is the owner's to
-  answer unless you set design: false for a purely engineering question
-  with fixed options. Set blocking: true when your work waits on the answer:
+  A QUESTION offers options and a recommendation. The owner answers both
+  design and engineering questions. Set design: false to classify a purely
+  engineering question. Set blocking: true when work waits on the answer:
   the TASK enclosing it shows BLOCKED, and the question ranks by what it
   holds up. Only a TASK takes DONE, with evidence: a commit, PR, check or span.
 
+  Evidence-only decision revision: copy the full current text, original by
+  and all prior evidence, plus the new evidence. Do not rely on defaults
+  or a clipped brief. If you lack the full record, ask the chief to check.
+  Use OPEN even for legacy DONE: stored status changes, authority does not.
   Returns a one-line receipt.
   """
   note(
@@ -114,12 +118,13 @@ type Notes {
     """
     text: String!,
     """
-    USER only when the owner said it in this conversation; your own reading
-    is AGENT. An open QUESTION is closed only by the owner's answer on fab.
+    For new text, USER only when the owner said it in this conversation;
+    your own reading is AGENT. Copy the original author for evidence alone.
+    Only the owner answers an open QUESTION.
     """
     by: Author! = Author.AGENT,
     """
-    OPEN when unset. DONE only for a TASK. Evidence can support a DECISION without changing status.
+    OPEN when unset, including revisions of legacy DONE decisions. DONE only for a TASK.
     """
     status: Status = null,
     """
@@ -135,7 +140,7 @@ type Notes {
     """
     recommended: String = null,
     """
-    QUESTION only: the owner's to answer, never Jev's. Unset means yes.
+    QUESTION only: design (default) or engineering (false). Both go to the owner.
     """
     design: Boolean = null,
     """
@@ -172,7 +177,7 @@ type Notes {
   above it (constraints); only questions in it or holding it up; what it
   waits on elsewhere; nothing from sibling scopes. In order: what needs the
   owner's answer (most leverage first), what it waits on, constraints,
-  owner decisions, open and completed tasks, agents' readings, recent sessions, live
+  owner decisions, open and completed tasks, closed questions, agents' readings, recent sessions, live
   agents. Read it before deciding something that may already be decided.
   """
   brief(
@@ -226,7 +231,7 @@ type Notes {
     let st = status ?? Status.OPEN
     let ev = evidence ?? []
     if (st == Status.DONE and kind != Kind.TASK) {
-      raise "note: DONE is for TASKs only. Cite evidence on a DECISION without changing its status."
+      raise "note: DONE is for TASKs only. Use OPEN for a DECISION, even with evidence."
     }
     if (st == Status.DONE and ev.isEmpty) {
       raise "note: DONE needs evidence (a commit, PR, check or span)"

@@ -528,8 +528,8 @@ type BriefQuery struct {
 //   - nothing from siblings.
 //
 // Sections, in order: needs your answer (by leverage, then age) → waiting
-// on → constraints → decisions → open and completed tasks → agent's reading →
-// recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
+// on → constraints → decisions → open and completed tasks → closed questions
+// → agent's reading → recent sessions → handles. Budget: ~1.5k tokens.
 func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if ws, ok := strings.CutPrefix(q.Label, "ws:"); ok {
 		q = BriefQuery{Scope: ws}

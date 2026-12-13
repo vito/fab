@@ -198,8 +198,8 @@ owner.
 
 ## 8. Notes, scopes and leverage
 
-- **Kinds:** QUESTION (options plus a recommendation; the owner's unless
-  marked engineering), DECISION (by USER, or AGENT as a reading), TASK
+- **Kinds:** QUESTION (options plus a recommendation; the owner answers
+  both design and engineering), DECISION (by USER, or AGENT as a reading), TASK
   (its first line is its title; it may run longer).
 - **Ids:** one id for a note's whole life. A QUESTION is answered by a
   DECISION revision under the same id. File questions under their TASK;

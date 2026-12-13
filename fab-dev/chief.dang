@@ -44,6 +44,10 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: legacy) { legacy.contains("knowledge (stored DONE)") and legacy.contains("check:themes") }
   let invalid = f.writeNote(id: "fab/ui/theme-default", kind: FabKind.DECISION, text: "Dark", status: FabStatus.DONE, evidence: ["check"]) rescue { e: Error! => e.message }
   assert(message: invalid) { invalid.contains("DONE is for TASKs") }
+  let added = f.writeNote(id: "fab/ui/theme-default", kind: FabKind.DECISION, by: FabAuthor.USER, text: "Follow the system, with a toggle", status: FabStatus.OPEN, evidence: ["check:themes", "check:dark"])
+  assert(message: added) { added.contains("(rev 2): DECISION OPEN") }
+  let updated = f.note(id: "fab/ui/theme-default")
+  assert(message: updated) { updated.contains("rev 2 by USER") and updated.contains("DECISION DONE by USER") and updated.contains("check:themes") and updated.contains("check:dark") }
 
   # A note: written, in Needs-you, answered and routed to the workstream.
   let q = f.writeNote(id: "fab/chief/check/shape", kind: FabKind.QUESTION, text: "Which shape?", by: FabAuthor.AGENT, options: ["box", "list"], recommended: "box", blocking: true)

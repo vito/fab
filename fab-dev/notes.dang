@@ -49,6 +49,10 @@ let checkNotes(source: Workspace!): String! {
   assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }
   let invalid = n.note(id: "key", kind: NotesKind.DECISION, text: "Knowledge", status: NotesStatus.DONE, evidence: ["a81f0c2"]) rescue { e: Error! => e.message }
   assert(message: invalid) { invalid.contains("DONE is for TASKs") }
+  let revised = n.note(id: "/fab/ui/theme-default", kind: NotesKind.DECISION, by: NotesAuthor.USER, text: "Follow the system, with a toggle", status: NotesStatus.OPEN, evidence: ["check:themes", "check:dark"])
+  assert(message: revised) { revised.contains("(rev 2): DECISION OPEN") and revised.contains("repo:vito/fab") }
+  let theme = n.brief(scope: "/fab/ui/theme-default")
+  assert(message: theme) { theme.contains("Follow the system, with a toggle · you · check:themes, check:dark") }
   let q = n.note(id: "parked", kind: NotesKind.QUESTION, text: "Should parked agents appear in the directory?", options: ["Yes, as PARKED", "Live agents only"], recommended: "Yes, as PARKED")
   assert(message: q) { q.contains("noted t/parked (rev 1): QUESTION OPEN, the owner's to answer") and q.contains("branch:fab/t/1-x") }
   let eng = n.note(id: "retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)

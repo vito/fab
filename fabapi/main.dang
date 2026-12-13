@@ -174,7 +174,7 @@ type Fab {
   """
   fab's brief of a scope (~1-2k tokens): what needs the owner's answer, what
   it waits on, constraints (decisions above it), owner decisions, open and
-  completed tasks, agents' readings, recent sessions, live agents. Read it before
+  completed tasks, closed questions, agents' readings, recent sessions, live agents. Read it before
   recommending something that may already be decided. In the result,
   prefix relative note ids with this scope before using other tools.
   Slash-led ids are absolute.
@@ -314,8 +314,10 @@ type Fab {
   for it in this conversation. Writing an existing id records a new
   revision. Record or update intended work as a TASK first. File its
   QUESTION under that path (e.g. fab/export/format for TASK fab/export).
-  Use answerNote to answer. A DECISION can stand alone and take evidence
-  without changing status. Only TASKs take DONE.
+  Use answerNote to answer. A DECISION can stand alone. To add evidence,
+  read note(id) first and copy the full current text, original by and all
+  prior evidence plus the new evidence. Use OPEN even for legacy DONE:
+  stored status changes, authority does not. Only TASKs take DONE.
   """
   writeNote(
     """
@@ -349,8 +351,7 @@ type Fab {
     """
     recommended: String = null,
     """
-    QUESTION only: the owner's to answer (default), or false for an
-    engineering question.
+    QUESTION only: design (default) or engineering (false). Both go to the owner.
     """
     design: Boolean = null,
     """
@@ -370,7 +371,7 @@ type Fab {
       raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
     }
     if (status == Status.DONE and kind != Kind.TASK) {
-      raise "DONE is for TASKs only. Cite evidence on a DECISION without changing its status."
+      raise "DONE is for TASKs only. Use OPEN for a DECISION, even with evidence."
     }
     let deps = blockedBy
     let question = kind == Kind.QUESTION

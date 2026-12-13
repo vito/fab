@@ -173,6 +173,20 @@ with evidence. A DECISION can stand alone; evidence supports it without
 making it work. Stored OPEN and legacy DONE decisions both remain current;
 the API keeps the original statuses, filters, evidence and revisions.
 
+**Write compatibility.** The current `note` and `writeNote` tools reserve
+DONE for TASKs. For held sessions and old clients `POST /v1/notes` still
+accepts DONE with evidence on all three kinds. A DONE QUESTION stops
+blocking but is a closure, **not** an answer: no DECISION or steer. Use
+`POST /v1/notes/{id}/answer` for an owner answer.
+
+To add evidence to an existing decision, read the full note first. Repost
+the same ID, kind, full text, explicit original `by` and the complete
+`evidence` list including the addition. These fields are not patches:
+the builder defaults to AGENT, the chief to USER. Use OPEN in the tools,
+even for a legacy DONE decision. This changes the stored status, not its
+authority; history retains the earlier revision. To retain the literal
+DONE status as well, use the compatible HTTP write with `status: "DONE"`.
+
 For chief clients, use `brief(scope)` for knowledge, `note(id)` for history
 and `ready(scope)` for work. `GET /v1/decided` is retired (410). Older
 `decided(scope)` tools report unavailable; remove that tool, its formatter
