@@ -41,6 +41,8 @@ type fakeGQL struct {
 	cloudN  int
 	// oldFactory refuses step(provenance:), as a factory from before it.
 	oldFactory bool
+	// failTunnel fails the setup request before step is sent.
+	failTunnel bool
 	// failStep makes step answer with a GraphQL error.
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
@@ -218,7 +220,12 @@ func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Lock()
 	e.calls = append(e.calls, fakeCall{Session: session, Query: req.Query, Vars: req.Variables})
+	failTunnel := e.failTunnel && strings.Contains(req.Query, "host {")
 	e.mu.Unlock()
+	if failTunnel {
+		http.Error(w, "tunnel unavailable", http.StatusServiceUnavailable)
+		return
+	}
 
 	data, err := e.answer(r.Context(), session, req.Query, req.Variables)
 	w.Header().Set("Content-Type", "application/json")

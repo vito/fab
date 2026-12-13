@@ -886,6 +886,34 @@ func (f refusingRelay) Step(ctx context.Context, ws string, state State, event j
 	return f.DemoFactory.Step(ctx, ws, state, event)
 }
 
+func TestBlockingAnswerRetriesTunnelSetup(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/q")
+	if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	drainDemo(t, r)
+	e := newFakeGQL(t, DemoFactory{Agents: d})
+	e.failTunnel = true
+	r.Factory = &EngineFactory{Sessions: e, FabPort: 7070}
+	if _, _, err := r.AnswerNote(ctx, "w/q", "green"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, "w"); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected retryable tunnel error: %v", err)
+	}
+	if interrupted, err := r.Store.InterruptedSteps(ctx); err != nil || len(interrupted) != 0 || e.stepsIn("w", "steer") != 0 {
+		t.Fatalf("step started during setup: %v %v", interrupted, err)
+	}
+	e.mu.Lock()
+	e.failTunnel = false
+	e.mu.Unlock()
+	w := drainDemo(t, r)
+	if w.relayHold != 0 || e.stepsIn("w", "steer") != 1 || len(d.sent[h]) != 2 || !strings.Contains(d.sent[h][1], "green") {
+		t.Fatalf("after retry: %+v %v", w, d.sent)
+	}
+}
+
 func TestRefusedAnswerStaysAheadOfTick(t *testing.T) {
 	ctx := t.Context()
 	r, d, h := waitingDemo(t, "w/q")

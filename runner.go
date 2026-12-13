@@ -409,6 +409,13 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		ctx = WithTrace(ctx, trace, "")
 	}
 	if err != nil {
+		var setup stepSetupError
+		if errors.As(err, &setup) {
+			if resetErr := r.Store.StepNotRun(ctx, ev.Seq); resetErr != nil {
+				return resetErr
+			}
+			return err
+		}
 		var gqlErr GraphQLErrors
 		if !errors.As(err, &gqlErr) && !ev.blockingAnswer() {
 			return err

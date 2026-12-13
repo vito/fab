@@ -452,17 +452,23 @@ func (f *EngineFactory) Preflight(ctx context.Context, ws string, state State) (
 	return json.RawMessage(data[f.field()]["preflight"]), nil
 }
 
+// stepSetupError means that no step request was sent. Even a transport
+// failure here is safe to retry, unlike a lost response from step itself.
+type stepSetupError struct{ error }
+
+func (e stepSetupError) Unwrap() error { return e.error }
+
 func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
 	c, err := f.Sessions.Session(ctx, ws)
 	if err != nil {
-		return nil, err
+		return nil, stepSetupError{err}
 	}
 	vars := map[string]any{"state": string(state), "event": string(event)}
 	ctor, ctorVars := "", ""
 	if f.FabPort != 0 {
 		id, err := f.fab(ctx, c)
 		if err != nil {
-			return nil, err
+			return nil, stepSetupError{err}
 		}
 		vars["fab"] = id
 		ctor, ctorVars = "(fab: $fab)", ", $fab: ID!"
