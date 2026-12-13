@@ -51,7 +51,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, noteCardFor, keepFocus, live, blockedTag, wsHref } from "/static/app.js";
+import { api, el, ago, noteCardFor, keepFocus, live, blockedTag, wsHref, deleteLink } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("filters");
@@ -119,13 +119,26 @@ function card(n) {
     el("span.row", badges(n)),
     n.evidence.length ? el("span.small", el("span.k", "evidence: "), n.evidence.flatMap((ev, i) => [i ? ", " : "", evidenceEl(ev)])) : null,
     n.labels.length ? el("span.labels", n.labels.map((l) => el("span.chip.planned", l))) : null,
-    el("span.small.k", `rev ${n.rev} · ${ago(n.updatedAt)}`));
+    el("span.row.small.k", `rev ${n.rev} · ${ago(n.updatedAt)}`, el("span.grow"), deleteOf(n)));
+}
+
+// deleteOf is a note's delete link: a workstream's TASK goes only with its
+// workstream, so its link deletes the workstream.
+function deleteOf(n) {
+  const onDeleted = () => {
+    if (selected && (selected === n.id || selected.startsWith(n.id + "/"))) select(null);
+    else load();
+  };
+  return n.workstream
+    ? deleteLink("workstream", n.id, { label: "delete workstream…", onDeleted })
+    : deleteLink("note", n.id, { onDeleted });
 }
 
 function select(id) {
   selected = id;
   const p = new URLSearchParams(location.search);
-  p.set("note", id);
+  if (id) p.set("note", id);
+  else p.delete("note");
   history.replaceState(null, "", "?" + p);
   load();
 }
@@ -137,10 +150,11 @@ async function showHistory(id) {
     d = await api("/v1/notes/" + encodeURIComponent(id));
   } catch (e) {
     $("history-panel").hidden = true;
+    if (e.status === 404) select(null); // deleted: nothing to link to
     return;
   }
   $("history-panel").hidden = false;
-  $("history-title").replaceChildren("History of ", el("span.mono", id));
+  $("history-title").replaceChildren("History of ", el("span.mono", id), " ", deleteOf(d.note));
   $("history-count").textContent = `${d.history.length} revisions, one id`;
   $("history").replaceChildren(el("table.t.hist",
     el("tr", el("th", "rev"), el("th", "when"), el("th", "what"), el("th", "provenance")),

@@ -17,7 +17,9 @@
   <a class="btn" id="scope-link" href="/scopes">Scope</a>
   <a class="btn" id="memory-link" href="/memory">Memory</a>
   <a class="btn" href="/sessions">Sessions</a>
+  <button class="btn del" id="delete" title="delete this workstream and everything fab holds for it: a preview first">Delete…</button>
 </div>
+<div class="err-banner" id="gone" style="margin:12px 14px" hidden></div>
 <div class="split">
   <div class="main">
     <div>
@@ -71,7 +73,7 @@
   </div>
 </div>
 <script type="module">
-import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, needCardFor, keepFocus, promptLine, live, describe, cloudURL, cloudLink, wsHref, scopeHref, noteHref, blockedTag, PHASES } from "/static/app.js";
+import { api, el, ago, stateTag, short, handleEl, elapsed, prChip, story, role, questionCard, needCardFor, keepFocus, promptLine, live, describe, cloudURL, cloudLink, wsHref, scopeHref, noteHref, blockedTag, deleteDialog, PHASES } from "/static/app.js";
 
 const $ = (id) => document.getElementById(id);
 // The workstream's path: /ws/fab/notes/dogfood (or, escaped, /ws/fab%2Fnotes%2Fdogfood).
@@ -249,9 +251,21 @@ async function load() {
       api("/v1/prompts?resolved=1&limit=20&ws=" + encodeURIComponent(id)),
       api("/v1/prompt-queues")]);
   } catch (e) {
+    if (e.status === 404) {
+      // Deleted (here or elsewhere), or never was: nothing to link to.
+      const scope = id.split("/").slice(0, -1).join("/");
+      $("gone").hidden = false;
+      $("gone").replaceChildren("No workstream ", el("span.mono", id), " (deleted?). ",
+        el("a", { href: scope ? scopeHref(scope) : "/scopes" }, scope ? "Its scope, " + scope : "Scopes"), " · ", el("a", { href: "/" }, "Home"));
+      document.querySelector(".split").style.display = "none";
+      $("delete").hidden = $("tick").hidden = true;
+      return;
+    }
     $("title").textContent = e.message;
     return;
   }
+  $("gone").hidden = true;
+  document.querySelector(".split").style.display = "";
   const w = d.workstream;
   $("title").textContent = w.title;
   const task = d.task || {};
@@ -471,6 +485,11 @@ $("send").addEventListener("submit", async (e) => {
 });
 
 $("tick").onclick = () => api(`/v1/workstreams/${encodeURIComponent(id)}/tick`, { body: {} }).catch((e) => alert(e.message));
+// Deleting it: then to its scope, which is still there (or the tree).
+$("delete").onclick = () => deleteDialog("workstream", id, { onDeleted: () => {
+  const scope = id.split("/").slice(0, -1).join("/");
+  location.href = scope ? scopeHref(scope) : "/scopes";
+} });
 
 latestLoad = load;
 live($("live"), load, id);
