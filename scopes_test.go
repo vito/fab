@@ -297,6 +297,110 @@ func TestReady(t *testing.T) {
 	}
 }
 
+func TestDecided(t *testing.T) {
+	dec := func(id, by string, m int, labels ...string) Note {
+		return Note{ID: id, Kind: "DECISION", By: by, Status: "OPEN", Text: "Decided " + id + "\nand why", Labels: labels, UpdatedAt: at(m)}
+	}
+	with := func(n Note, f func(*Note)) Note { f(&n); return n }
+	notes := []Note{
+		// fab is an umbrella: it implements none of its decisions.
+		task("fab"),
+		dec("fab/orphan", "USER", 1, "repo:vito/fab"),
+		task("fab/orphan-impl"), // its first sibling path is taken
+		// Not the owner's, or not open.
+		dec("fab/agent", "AGENT", 2),
+		with(dec("fab/done-d", "USER", 3), func(n *Note) { n.Status, n.Evidence = "DONE", []string{"#1"} }),
+		with(dec("fab/dropped-d", "USER", 4), func(n *Note) { n.Status = "DROPPED" }),
+		// Inside a live workstream: answers there are steered into it.
+		// Inside a finished one: nothing will.
+		task("fab/run"),
+		dec("fab/run/answer", "USER", 5),
+		with(task("fab/over"), func(n *Note) { n.Status, n.Evidence = "DONE", []string{"#2"} }),
+		dec("fab/over/late", "USER", 6),
+		// Under a plain open TASK, which a builder starts with; not under
+		// a DONE one.
+		task("fab/plain"),
+		dec("fab/plain/how", "USER", 7),
+		// Under an umbrella: implemented only where named.
+		task("fab/umb"),
+		with(task("fab/umb/child"), func(n *Note) { n.Text = "Child\n\nPer /fab/umb/style." }),
+		dec("fab/umb/style", "USER", 8),
+		dec("fab/umb/other", "USER", 9),
+		// Named by a TASK's blockedBy in its scope.
+		task("fab/waits", "fab/edge"),
+		dec("fab/edge", "USER", 10),
+		// Named only from outside its scope, or not as a whole path.
+		dec("fab/a/far", "USER", 11),
+		with(task("dagger/t"), func(n *Note) { n.Text = "Mind fab/a/far" }),
+		with(task("fab/a/t2"), func(n *Note) { n.Text = "fab/a/far-away, other/fab/a/far, fab/a/far/sub, fab/a/far.x" }),
+		// Named by a workstream's brief.
+		dec("fab/b/dec", "USER", 12),
+		// At the root.
+		dec("toplevel", "USER", 13),
+	}
+	wss := []Workstream{{ID: "fab/run", Phase: "build"}, {ID: "fab/over", Phase: "done"}, {ID: "fab/b/impl", Phase: "intake", Brief: "Implement /fab/b/dec:\n\n> it"}}
+	x := BuildNoteIndex(notes, wss, nil)
+	for id, want := range map[string]bool{
+		"fab/orphan": true, "fab/agent": false, "fab/done-d": false, "fab/dropped-d": false,
+		"fab/run/answer": false, "fab/over/late": true, "fab/plain/how": false,
+		"fab/umb/style": false, "fab/umb/other": true, "fab/edge": false, "fab/a/far": true,
+		"fab/b/dec": false, "toplevel": true, "fab": false, "fab/nope": false,
+	} {
+		if got := x.Decided(id); got != want {
+			t.Errorf("Decided(%s) = %v, want %v", id, got, want)
+		}
+	}
+	ids := func(ds []DecidedTask) []string {
+		out := []string{}
+		for _, d := range ds {
+			out = append(out, d.ID)
+		}
+		return out
+	}
+	all := x.DecidedTasks("", map[string]string{"fab/orphan": "Orphan or not?"})
+	if want := []string{"toplevel", "fab/a/far", "fab/umb/other", "fab/over/late", "fab/orphan"}; !slices.Equal(ids(all), want) {
+		t.Errorf("decided, newest first: %v, want %v", ids(all), want)
+	}
+	o := all[len(all)-1]
+	if o.Title != "Decided fab/orphan" || o.Scope != "fab" || o.Path != "fab/orphan-impl-2" || !slices.Equal(o.Repos, []string{"vito/fab"}) || o.Question != "Orphan or not?" {
+		t.Errorf("fab/orphan: %+v", o)
+	}
+	if want := "Implement the owner's decision /fab/orphan:\n\n> Decided fab/orphan\n> and why\n\nIt answered:\n\n> Orphan or not?"; o.Brief != want {
+		t.Errorf("fab/orphan's brief:\n%s\nwant:\n%s", o.Brief, want)
+	}
+	if d := all[0]; d.Path != "toplevel-impl" || d.Scope != "" || d.Repos == nil || strings.Contains(d.Brief, "It answered") {
+		t.Errorf("toplevel: %+v", d)
+	}
+	if got := ids(x.DecidedTasks("fab/umb", nil)); !slices.Equal(got, []string{"fab/umb/other"}) {
+		t.Errorf("decided in fab/umb: %v", got)
+	}
+	// Once started beside it, with the brief it suggests, it is named.
+	wss = append(wss, Workstream{ID: o.Path, Phase: "intake", Title: o.Title, Brief: o.Brief})
+	notes = append(notes, Note{ID: o.Path, Kind: "TASK", Status: "OPEN", Text: o.Title + "\n\n" + o.Brief})
+	if x = BuildNoteIndex(notes, wss, nil); x.Decided("fab/orphan") {
+		t.Error("fab/orphan is still decided, not done, once started")
+	}
+}
+
+func TestMentions(t *testing.T) {
+	for text, want := range map[string]bool{
+		"fab/x":                  true,
+		"see /fab/x.":            true,
+		"(fab/x), then":          true,
+		"`/fab/x`":               true,
+		"fab/x-y":                false,
+		"fab/x/y":                false,
+		"a/fab/x":                false,
+		"fab/x.y":                false,
+		"xfab/x and later fab/x": true,
+		"":                       false,
+	} {
+		if got := mentions(text, "fab/x"); got != want {
+			t.Errorf("mentions(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
 func TestNoteRules(t *testing.T) {
 	st := openTestStore(t)
 	ctx := t.Context()

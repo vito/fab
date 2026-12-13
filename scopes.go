@@ -507,12 +507,7 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 		}
 		_, rest, _ := strings.Cut(strings.TrimSpace(n.Text), "\n")
 		r := ReadyTask{ID: id, Scope: ScopeOf(id), Title: firstLine(n.Text), Brief: strings.TrimSpace(rest),
-			Repos: []string{}, Unblocks: x.Blocks(id), Waiting: len(waiting), Leverage: x.Leverage(id), At: n.CreatedAt}
-		for _, l := range n.Labels {
-			if repo, ok := strings.CutPrefix(l, "repo:"); ok && repo != "" && !slices.Contains(r.Repos, repo) {
-				r.Repos = append(r.Repos, repo)
-			}
-		}
+			Repos: repoLabels(n.Labels), Unblocks: x.Blocks(id), Waiting: len(waiting), Leverage: x.Leverage(id), At: n.CreatedAt}
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b ReadyTask) int {
@@ -524,6 +519,161 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	return out
+}
+
+// Decided reports whether id is decided, not done: an open DECISION by USER
+// (not DONE or DROPPED) that nothing implements yet. Something implements
+// it when
+//   - a live workstream (neither done nor failed) encloses it: answers
+//     inside one are steered into it;
+//   - an open TASK at its scope, not an umbrella (Ready), holds it: a
+//     builder started there begins with its scope's decisions;
+//   - a TASK note (not DROPPED) or a workstream at or under its scope names
+//     it: its id (absolute) in the text, title or brief, or its blockedBy.
+//
+// Like Ready, it is derived, never written.
+func (x *NoteIndex) Decided(id string) bool {
+	n, ok := x.Notes[id]
+	if !ok || n.Kind != "DECISION" || n.By != "USER" || !n.open() {
+		return false
+	}
+	if w, ok := x.EnclosingWorkstream(id); ok && w.Phase != "done" && w.Phase != "failed" {
+		return false
+	}
+	scope := ScopeOf(id)
+	if t, ok := x.Notes[scope]; ok && t.Kind == "TASK" && t.open() && !x.underway[scope] {
+		return false
+	}
+	for _, t := range x.Notes {
+		if t.Kind == "TASK" && t.Status != "DROPPED" && InScope(t.ID, scope) &&
+			(slices.Contains(t.BlockedBy, id) || mentions(t.Text, id)) {
+			return false
+		}
+	}
+	for _, w := range x.WS {
+		if InScope(w.ID, scope) && (mentions(w.Title, id) || mentions(w.Brief, id)) {
+			return false
+		}
+	}
+	return true
+}
+
+// mentions reports whether text names the note id as a whole path: alone,
+// or with a leading "/" (absolute, as agents write it), not as part of a
+// longer path or word.
+func mentions(text, id string) bool {
+	pathChar := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '/'
+	}
+	for i := 0; ; {
+		j := strings.Index(text[i:], id)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(id)
+		before := start == 0 || !pathChar(text[start-1]) ||
+			text[start-1] == '/' && (start == 1 || !pathChar(text[start-2]))
+		// A sentence's full stop after it is fine; a longer segment isn't.
+		after := end == len(text) || !pathChar(text[end]) ||
+			text[end] == '.' && (end+1 == len(text) || !pathChar(text[end+1]))
+		if before && after {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// DecidedTask is a decision of the owner's that nothing implements yet
+// (Decided): starting a workstream beside it, at Path, would.
+type DecidedTask struct {
+	ID    string `json:"id"`
+	Scope string `json:"scope"`
+	// Title is the decision's first line, Text all of it; Question what it
+	// answered, if it was a QUESTION's answer.
+	Title    string `json:"title"`
+	Text     string `json:"text"`
+	Question string `json:"question,omitempty"`
+	// Path is a free sibling path for a workstream implementing it, and
+	// Brief that workstream's brief: the decision quoted, by its id, so
+	// once started it names (implements) the decision.
+	Path  string `json:"path"`
+	Brief string `json:"brief"`
+	// Repos are its repo: labels' repos, as ReadyTask's.
+	Repos []string `json:"repos"`
+	// At is when it was decided.
+	At time.Time `json:"at"`
+}
+
+// DecidedTasks are the decisions that nothing implements yet (Decided),
+// newest decided first, so an answer just given leads. With a scope, only
+// those in its subtree. asked maps a decision's id to the QUESTION it
+// answered, if any (Store.AnsweredQuestions), for its brief.
+func (x *NoteIndex) DecidedTasks(scope string, asked map[string]string) []DecidedTask {
+	out := []DecidedTask{}
+	for id, n := range x.Notes {
+		if !InScope(id, scope) || !x.Decided(id) {
+			continue
+		}
+		d := DecidedTask{ID: id, Scope: ScopeOf(id), Title: firstLine(n.Text), Text: n.Text, Question: asked[id],
+			Path: x.siblingPath(id), Repos: repoLabels(n.Labels), At: n.UpdatedAt}
+		d.Brief = decidedBrief(d)
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b DecidedTask) int {
+		if c := b.At.Compare(a.At); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// siblingPath is a path beside the decision id, free of notes and
+// workstreams (and of anything under it): <id>-impl, or -impl-2, ….
+func (x *NoteIndex) siblingPath(id string) string {
+	taken := func(p string) bool {
+		for n := range x.Notes {
+			if InScope(n, p) {
+				return true
+			}
+		}
+		for w := range x.WS {
+			if InScope(w, p) {
+				return true
+			}
+		}
+		return false
+	}
+	base := id + "-impl"
+	p := base
+	for i := 2; taken(p); i++ {
+		p = fmt.Sprintf("%s-%d", base, i)
+	}
+	return p
+}
+
+// decidedBrief is the brief of a workstream implementing d: the decision
+// quoted under its absolute id, and the question it answered.
+func decidedBrief(d DecidedTask) string {
+	quote := func(s string) string {
+		return "> " + strings.ReplaceAll(strings.TrimSpace(s), "\n", "\n> ")
+	}
+	b := fmt.Sprintf("Implement the owner's decision /%s:\n\n%s", d.ID, quote(d.Text))
+	if d.Question != "" {
+		b += "\n\nIt answered:\n\n" + quote(d.Question)
+	}
+	return b
+}
+
+// repoLabels are the repos ("owner/name") of labels' repo: labels, each once.
+func repoLabels(labels []string) []string {
+	out := []string{}
+	for _, l := range labels {
+		if repo, ok := strings.CutPrefix(l, "repo:"); ok && repo != "" && !slices.Contains(out, repo) {
+			out = append(out, repo)
+		}
+	}
 	return out
 }
 
