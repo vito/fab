@@ -1108,7 +1108,16 @@ func (r *Runner) stopForDelete(ctx context.Context, ws string) []string {
 	if cancel := r.stepCancel[ws]; cancel != nil {
 		cancel()
 	}
+	var controls []chan struct{}
+	for _, action := range r.controls {
+		if action.ws == ws {
+			controls = append(controls, action.done)
+		}
+	}
 	r.mu.Unlock()
+	for _, done := range controls {
+		<-done
+	}
 	for deadline := time.Now().Add(30 * time.Second); ; {
 		r.mu.Lock()
 		busy := r.stepping[ws]

@@ -50,6 +50,8 @@ type fakeGQL struct {
 	failAgents  string
 	failResume  bool
 	failReceipt bool
+	discardMail bool
+	onReceipt   func()
 	afterSend   string // change live state before the owner can resume
 	// holdSteer, if set, holds steps of steer events until it closes; held
 	// says one is being held.
@@ -303,9 +305,19 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 	case strings.Contains(q, "node(id:"):
 		if delivery, ok := strings.CutPrefix(str("id"), "MessageID:"); ok {
 			e.mu.Lock()
-			defer e.mu.Unlock()
-			if e.failReceipt {
+			fail, discard, hook := e.failReceipt, e.discardMail, e.onReceipt
+			e.mu.Unlock()
+			if !strings.Contains(q, "delivery") {
+				return map[string]any{"node": map[string]string{"ref": "#1"}}, nil
+			}
+			if hook != nil {
+				hook()
+			}
+			if fail {
 				return nil, fmt.Errorf("receipt unavailable")
+			}
+			if discard {
+				return nil, fmt.Errorf("agent interrupted before consuming this message")
 			}
 			return map[string]any{"node": MessageReceipt{Ref: "#1", Delivery: delivery}}, nil
 		}

@@ -336,6 +336,8 @@ func TestAPIResumeAwaitedAgents(t *testing.T) {
 			if a, _ := r.Store.Agent(ctx, handle); a.State != "PAUSED" || !a.Waiting || consumed() != 0 {
 				t.Fatalf("plain send disturbed the pause: %+v", a)
 			}
+			// A stale tab's second Pause must not discard the pending mail.
+			call(t, srv, "POST", path+"/pause", nil, 200, nil)
 			call(t, srv, "POST", path+"/resume", nil, 200, nil)
 		}
 		if a, _ := r.Store.Agent(ctx, handle); a.State != "RUNNING" || !a.Waiting || phaseOf(t, r, w.ID) != phase {
@@ -355,6 +357,98 @@ func TestAPIResumeAwaitedAgents(t *testing.T) {
 	eventually(t, "report saved", func() bool { reports, _ := r.Store.Reports(ctx, w.ID); return len(reports) == 1 })
 	if agents, _ := r.Store.Agents(ctx, w.ID); len(agents) != 3 || phaseOf(t, r, w.ID) != "deliver" {
 		t.Fatalf("unexpected rebuild: %+v", agents)
+	}
+}
+
+func TestControlAfterDisconnect(t *testing.T) {
+	_, r, e := apiServerWith(t)
+	ctx := context.Background()
+	w, err := r.Create(ctx, Workstream{Title: "Disconnected", Repo: "vito/fab", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "gate question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	const h = "DEMO-disconnected-gate-2"
+	for _, fail := range []bool{false, true} {
+		if _, err := r.PauseAgent(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+		req, disconnect := context.WithCancel(ctx)
+		defer disconnect()
+		e.mu.Lock()
+		e.failResume, e.onReceipt = fail, disconnect
+		e.mu.Unlock()
+		result, err := r.Send(req, h, "finish now", true)
+		if err != nil || req.Err() == nil || result.Resumed == fail || (result.ResumeError != "") != fail {
+			t.Fatalf("disconnect: %+v, %v", result, err)
+		}
+	}
+	feed, _ := r.Store.Feed(ctx, w.ID, 0, 100)
+	var events []string
+	for _, f := range feed {
+		if strings.Contains(string(f.Data), `"by":"you"`) {
+			events = append(events, f.Type)
+		}
+	}
+	if got := strings.Join(events, " "); got != "agent.paused agent.sent agent.resumed agent.paused agent.sent agent.resume-failed" {
+		t.Fatalf("disconnect feed: %s", got)
+	}
+}
+
+func TestDeleteDrainsAgentActions(t *testing.T) {
+	for _, combined := range []bool{false, true} {
+		_, r, e := apiServerWith(t)
+		ctx := context.Background()
+		w, err := r.Create(ctx, Workstream{Title: "Deleting", Repo: "vito/fab", Base: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "gate question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+		const h = "DEMO-deleting-gate-2"
+		if _, err := r.PauseAgent(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+		p, err := r.PreviewDelete(ctx, "workstream", w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold := make(chan struct{})
+		e.mu.Lock()
+		e.onReceipt = func() {
+			select {
+			case <-hold:
+			case <-time.After(4 * time.Second):
+			}
+		}
+		e.mu.Unlock()
+		sent := make(chan error, 1)
+		go func() {
+			_, err := r.Send(ctx, h, "deleted text", combined)
+			sent <- err
+		}()
+		eventually(t, "reading receipt", func() bool { return e.callsTo("control", "ref delivery") == 1 })
+		deleted := make(chan error, 1)
+		go func() {
+			_, err := r.Delete(ctx, "workstream", w.ID, DeleteOptions{Token: p.Token})
+			deleted <- err
+		}()
+		eventually(t, "deletion started", func() bool { return r.isDeleting(w.ID) })
+		if _, err := r.StopAgent(ctx, "DEMO-deleting-builder-1"); err != errAgentBusy || e.callsTo("control", "stop(kill:") != 0 {
+			t.Fatalf("control during deletion: %v", err)
+		}
+		close(hold)
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-deleted; err != nil {
+			t.Fatal(err)
+		}
+		if state, _ := r.Agents.State(ctx, h); state != "STOPPED" {
+			t.Fatalf("agent left %s", state)
+		}
+		if feed, err := r.Store.Feed(ctx, w.ID, 0, 100); err != nil || len(feed) != 1 || feed[0].Type != "deleted" {
+			t.Fatalf("feed after deletion: %+v %v", feed, err)
+		}
 	}
 }
 
@@ -409,6 +503,19 @@ func TestAPIResumeFailures(t *testing.T) {
 		t.Errorf("feed: %s", got)
 	}
 
+	// An interrupt that discarded the message is not an unknown outcome.
+	e.mu.Lock()
+	e.discardMail = true
+	e.mu.Unlock()
+	var discarded SendResult
+	call(t, srv, "POST", path+"/send", map[string]string{"text": "lost"}, 200, &discarded)
+	if discarded.Ref != "#1" || !strings.Contains(discarded.DeliveryError, "before consuming") {
+		t.Fatalf("discarded: %+v", discarded)
+	}
+	e.mu.Lock()
+	e.discardMail = false
+	e.mu.Unlock()
+
 	// An unreadable receipt doesn't undo acceptance. A state change during
 	// that read must still guard the second half of Send & resume.
 	call(t, srv, "POST", path+"/pause", nil, 200, nil)
@@ -417,7 +524,7 @@ func TestAPIResumeFailures(t *testing.T) {
 	e.mu.Unlock()
 	var changed SendResult
 	call(t, srv, "POST", path+"/send", input, 200, &changed)
-	if changed.Delivery != "" || changed.Resumed || !strings.Contains(changed.ResumeError, "STOPPED") || e.callsTo("control", "{ resume }") != 2 {
+	if changed.Ref != "#1" || changed.DeliveryError != "" || changed.Delivery != "" || changed.Resumed || !strings.Contains(changed.ResumeError, "STOPPED") || e.callsTo("control", "{ resume }") != 2 {
 		t.Errorf("stopped during send: %+v", changed)
 	}
 }

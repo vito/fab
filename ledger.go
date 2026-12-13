@@ -265,6 +265,21 @@ func addFeed(ctx context.Context, tx execer, ws, typ string, data any) error {
 	return err
 }
 
+// Only the original agent can receive this entry, even if a deleted
+// workstream's path and handle have since been reused.
+func (s *Store) addControlFeed(ctx context.Context, a AgentRow, typ string, data map[string]string) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	t := traceOf(ctx)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO feed (ws, type, data, at, trace_id, span_id)
+		SELECT a.ws, ?, ?, ?, ?, ? FROM agents a JOIN workstreams w ON w.id = a.ws
+		WHERE a.handle = ? AND a.ws = ? AND a.created_at = ?`,
+		typ, string(raw), now(), t.TraceID, t.SpanID, a.Handle, a.WS, a.CreatedAt.UTC().Format(timeFormat))
+	return err
+}
+
 var slugRE = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Slug makes a workstream ID from a title.

@@ -6,6 +6,21 @@ import (
 	"time"
 )
 
+func TestDemoHistorySurvivesControls(t *testing.T) {
+	ctx := context.Background()
+	d := &DemoAgents{}
+	before, _ := d.Conversation(ctx, "a")
+	d.Settle = time.Hour
+	d.Send(ctx, "a", "second turn")
+	d.Pause(ctx, "a")
+	d.Send(ctx, "a", "still queued")
+	d.Stop(ctx, "a")
+	after, _ := d.Conversation(ctx, "a")
+	if before.LastReply == "" || after.LastReply != before.LastReply || after.TokenUsage == nil || len(after.Messages) != len(before.Messages)+1 || after.Messages[len(before.Messages)].Text != "second turn" {
+		t.Fatalf("committed history: %+v", after)
+	}
+}
+
 // The demo's agents stay paused until a steer's send resumes them, as
 // factory/'s does (a plain message only queues), and a stopped one settles
 // STOPPED, so the demo shows what Pause and Stop do.

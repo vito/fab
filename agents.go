@@ -136,8 +136,9 @@ type agentErrors interface {
 
 // MessageReceipt describes the send, not what the agent did afterwards.
 type MessageReceipt struct {
-	Ref      string `json:"ref"`
-	Delivery string `json:"delivery"` // STARTED, STEERED, QUEUED; empty if unreadable
+	Ref           string `json:"ref"`
+	Delivery      string `json:"delivery"`                // STARTED, STEERED, QUEUED; empty if unreadable
+	DeliveryError string `json:"deliveryError,omitempty"` // explicit non-delivery, not a timeout
 }
 
 func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageReceipt, error) {
@@ -152,11 +153,31 @@ func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageRe
 	}
 	// Delivery may wait for a step boundary. Don't strand a subsequent
 	// Resume or invite a duplicate send if the receipt can't be read.
+	ctx = context.WithoutCancel(ctx)
 	read, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	vars := map[string]any{"id": d.Agent.Send}
 	var m struct{ Node MessageReceipt }
-	if err := c.Query(read, messageQuery, map[string]any{"id": d.Agent.Send}, &m); err != nil {
-		log.Printf("message to %s accepted but receipt unavailable: %v", handle, err)
+	if err := c.Query(read, messageQuery, vars, &m); err != nil {
+		// A delivery resolver error records discarded mail. A lookup or
+		// transport failure, on the other hand, proves nothing either way.
+		var gql GraphQLErrors
+		if errors.As(err, &gql) {
+			for _, e := range gql {
+				if (len(e.Path) > 0 && e.Path[len(e.Path)-1] == "delivery") || strings.Contains(e.Message, "before consuming") {
+					m.Node.DeliveryError = e.Message
+				}
+			}
+		}
+		log.Printf("message to %s: %v", handle, err)
+		// The ref is immediately available even when delivery is pending.
+		// Re-read only the returned ID, never the send expression.
+		lookup, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		var ref struct{ Node struct{ Ref string } }
+		if err := c.Query(lookup, `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref } } }`, vars, &ref); err == nil {
+			m.Node.Ref = ref.Node.Ref
+		}
 	}
 	return m.Node, nil
 }

@@ -104,9 +104,9 @@ type Runner struct {
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
 	deleting   map[string]bool
-	gateKeys   map[string]string // active step's registration key, under mu
-	deleteMu   sync.Mutex // one deletion at a time
-	controls   sync.Map   // handle -> in-flight owner control; don't race Resume with Stop
+	gateKeys   map[string]string       // active step's registration key, under mu
+	deleteMu   sync.Mutex              // one deletion at a time
+	controls   map[string]agentControl // handle -> in-flight owner action, under mu
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -1003,7 +1003,7 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
-			r.recordSend(ctx, q.WS(), q.Agent, msg, "fab", receipt)
+			r.recordSend(ctx, AgentRow{WS: q.WS(), Handle: q.Agent}, msg, "fab", receipt)
 		}
 	}
 	r.publish()
@@ -1049,25 +1049,79 @@ type SendResult struct {
 	ResumeError string `json:"resumeError,omitempty"`
 }
 
-func (r *Runner) recordSend(ctx context.Context, ws, handle, text, by string, receipt MessageReceipt) {
-	r.Store.AddFeed(r.controlCtx(ctx), ws, "agent.sent", map[string]any{
-		"handle": handle, "ref": receipt.Ref, "delivery": receipt.Delivery, "text": text, "by": by,
-	})
+type agentControl struct {
+	ws   string
+	done chan struct{}
+}
+
+// Admit one action per handle. Deletion marks the workstream under the
+// same mutex and drains admitted actions before stopping any agent.
+func (r *Runner) beginControl(ctx context.Context, handle string) (AgentRow, func(), error) {
+	a, err := r.Store.Agent(ctx, handle)
+	if err != nil {
+		return a, nil, err
+	}
+	r.mu.Lock()
+	if _, busy := r.controls[handle]; busy || r.deleting[a.WS] {
+		r.mu.Unlock()
+		return a, nil, errAgentBusy
+	}
+	if r.controls == nil {
+		r.controls = map[string]agentControl{}
+	}
+	done := make(chan struct{})
+	r.controls[handle] = agentControl{a.WS, done}
+	r.mu.Unlock()
+	finish := func() {
+		r.mu.Lock()
+		delete(r.controls, handle)
+		close(done)
+		r.mu.Unlock()
+	}
+	// A deletion may have completed between the lookup and admission.
+	current, err := r.Store.Agent(ctx, handle)
+	if err != nil || current.WS != a.WS || current.CreatedAt != a.CreatedAt {
+		finish()
+		if err == nil {
+			err = ErrNotFound
+		}
+		return a, nil, err
+	}
+	return current, finish, nil
+}
+
+func (r *Runner) recordSend(ctx context.Context, a AgentRow, text, by string, receipt MessageReceipt) {
+	data := map[string]string{"handle": a.Handle, "ref": receipt.Ref, "delivery": receipt.Delivery, "text": text, "by": by}
+	if receipt.DeliveryError != "" {
+		data["deliveryError"] = receipt.DeliveryError
+	}
+	if by == "fab" { // a standalone note's recipient need not have a ledger row
+		r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.sent", data)
+	} else {
+		r.controlFeed(ctx, a, "agent.sent", data)
+	}
+}
+
+func (r *Runner) controlFeed(ctx context.Context, a AgentRow, typ string, data map[string]string) {
+	write, cancel := context.WithTimeout(context.WithoutCancel(r.controlCtx(ctx)), 5*time.Second)
+	defer cancel()
+	if err := r.Store.addControlFeed(write, a, typ, data); err != nil {
+		log.Printf("record %s for %s: %v", typ, a.Handle, err)
+	}
 }
 
 // Send addresses only this agent. Never infer permission to resume from
 // QUEUED: even a plain send can race an intentional pause.
 func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (SendResult, error) {
 	var result SendResult
-	a, err := r.Store.Agent(ctx, handle)
+	a, finish, err := r.beginControl(ctx, handle)
 	if err != nil {
 		return result, err
 	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	if resume {
-		if _, busy := r.controls.LoadOrStore(handle, true); busy {
-			return result, errAgentBusy
-		}
-		defer r.controls.Delete(handle)
 		if err := r.requirePaused(ctx, handle); err != nil {
 			return result, err
 		}
@@ -1076,11 +1130,14 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 	if err != nil {
 		return result, err
 	}
-	r.recordSend(ctx, a.WS, handle, text, "you", result.MessageReceipt)
-	if resume {
+	// The mailbox has changed. Finish even if the browser has gone away.
+	ctx, complete := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer complete()
+	r.recordSend(ctx, a, text, "you", result.MessageReceipt)
+	if resume && result.DeliveryError == "" {
 		if _, err := r.applyControl(ctx, a, "agent.resumed", r.resumePaused); err != nil {
 			result.ResumeError = "Message accepted, but resume failed. If still paused, retry Resume without sending again. " + err.Error()
-			r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.resume-failed", map[string]string{
+			r.controlFeed(ctx, a, "agent.resume-failed", map[string]string{
 				"handle": handle, "ref": result.Ref, "by": "you", "error": result.ResumeError,
 			})
 		} else {
@@ -1137,14 +1194,25 @@ func (r *Runner) StopAgent(ctx context.Context, handle string) (string, error) {
 // (as done from fab's own session), and records the state it left the
 // agent in, which it returns ("" if it can't be read).
 func (r *Runner) control(ctx context.Context, handle, feedType string, verb func(context.Context, string) error) (string, error) {
-	a, err := r.Store.Agent(ctx, handle)
+	a, finish, err := r.beginControl(ctx, handle)
 	if err != nil {
 		return "", err
 	}
-	if _, busy := r.controls.LoadOrStore(handle, true); busy {
-		return "", errAgentBusy
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if feedType == "agent.paused" {
+		// Interrupt discards unconsumed mail, even on a paused agent.
+		state, err := r.Agents.State(ctx, handle)
+		if err != nil {
+			return "", err
+		}
+		if state == "PAUSED" {
+			r.Store.SetAgentState(ctx, handle, state, "")
+			r.publish()
+			return state, nil
+		}
 	}
-	defer r.controls.Delete(handle)
 	state, err := r.applyControl(ctx, a, feedType, verb)
 	r.publish()
 	return state, err
@@ -1155,7 +1223,7 @@ func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, 
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
-	r.Store.AddFeed(r.controlCtx(ctx), a.WS, feedType, map[string]any{"handle": handle, "by": "you"})
+	r.controlFeed(ctx, a, feedType, map[string]string{"handle": handle, "by": "you"})
 	state, err := r.Agents.State(ctx, handle)
 	if err != nil {
 		log.Printf("%s %s: read its state: %v", feedType, handle, err)
