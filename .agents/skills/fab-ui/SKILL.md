@@ -13,7 +13,8 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 
 - `web/dist` is built, never committed: `dagger call fab-dev web-assets
   export --path web/dist` before `go build` on a host. `fab-dev/web`
-  checks it builds; `fabBinary` (and so `demo`) builds it in. A fab built
+  checks it builds; `fabBinaryWithUi` (`demo`, `live`) builds it in, while
+  the API checks' `fabBinary` leaves it out. A fab built
   without it serves a page saying how to build it.
 - `fab-dev/web.dang` does the build: `elm make --optimize` and esbuild
   (minify, CSS bundling with the Inter and JetBrains Mono fonts), and
@@ -95,7 +96,7 @@ deleted workstream's page says so, and Scopes and Memory drop a selection
 that is gone.
 
 In `/v1` calls a workstream or note id is one segment, slashes escaped
-(`encodeURIComponent(id)`); pages take the real path.
+(`Api.escape`, `Url.percentEncode`); pages take the real path.
 
 ## Rules for changes
 
@@ -141,7 +142,8 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   workstreams from the composer to walk the phases. From a sandbox, bind
   `fab-dev`'s `demo(source)` service (it builds your workspace) as `fab`,
   and open `http://fab:7070`.
-- Screenshot both themes. Bound every attempt: a page holding the SSE stream
+- Screenshot light and dark (the default schemes) and one other scheme.
+  Bound every attempt: a page holding the SSE stream
   open never "finishes loading", so don't wait on network idle. If the repo
   has no browser tools, `install("github.com/vito/agents/browser")` and use
   its `run`/`viewScreenshot`. Then `mountArtifacts`, and reference the images

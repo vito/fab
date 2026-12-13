@@ -1,7 +1,8 @@
 # The web UI's build: web/ (Elm, CSS, a little JS) into the assets fab
 # serves from web/dist. The assets are built, never committed: `dagger call
 # fab-dev web-assets export --path web/dist` before `go build` on a host;
-# fabBinary builds them in.
+# fabBinaryWithUi (demo, live) builds them in. The Elm 0.19.1 compiler
+# ships linux binaries for x86-64 only, so the build needs an amd64 engine.
 
 # The base16 schemes the UI offers (tinted-theming/schemes, pinned).
 let webSchemesRepo: String! = "https://github.com/tinted-theming/schemes"

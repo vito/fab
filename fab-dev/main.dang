@@ -363,7 +363,7 @@ type FabDev {
       args += ["--demo-no-token"]
     }
     container.from("alpine:3.22")
-      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withExposedPort(7070)
       .asService(args: args)
@@ -408,7 +408,7 @@ type FabDev {
     let serve = "if [ -f /run/secrets/dagger-config.toml ]; then mkdir -p /root/.config/dagger && cp /run/secrets/dagger-config.toml /root/.config/dagger/config.toml && chmod 600 /root/.config/dagger/config.toml; fi; exec dagger api with-session fab serve --workspace /fab --listen 0.0.0.0:7070 --host fab"
     ctr
       .withExec(["apk", "add", "--no-cache", "git", "ca-certificates"])
-      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
@@ -706,7 +706,17 @@ let provenanceProbeScript: String! = """
   grep -E 'trace|provenance|housekeeping' /tmp/serve.log | tail -10
 """
 
+# fab without its web UI (it serves a page saying how to build it): what
+# the API checks run, so they don't depend on the UI's build.
 let fabBinary(source: Workspace!): File! {
+  goSource(source)
+    .withEnvVariable("CGO_ENABLED", "0")
+    .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"])
+    .file("/out/fab")
+}
+
+# fab with its web UI built in: what demo and live serve to a browser.
+let fabBinaryWithUi(source: Workspace!): File! {
   goSource(source)
     .withDirectory("/src/web/dist", webAssetsOf(source))
     .withEnvVariable("CGO_ENABLED", "0")
