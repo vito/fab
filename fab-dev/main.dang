@@ -21,6 +21,10 @@ type FabDev {
     "Both finders failed on the empty recording and the gate retained their diagnostics."
   }
 
+  factoryReviewDelta(source: Workspace!): Void @check {
+    print(checkReviewDelta(source, factory(ws: source)))
+  }
+
   factoryReview(source: Workspace!): Void @check {
     let svc = demo(source, instance: Random.string).start
     print(checkReview(source, svc, factory(ws: source)))

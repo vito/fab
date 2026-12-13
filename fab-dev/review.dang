@@ -203,7 +203,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
 
   let path = "/v1/workstreams/test%2Fgate/reviews"
   let start = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
-    head: sha, base: base.commitSHA, since: sha, round: 2, priorRound: 1, previousNumbers: [1], labels: ["one"]}}))
+    head: sha, base: base.commitSHA, since: sha, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1], labels: ["one"]}}))
   let g: {{run: String!, coordinator: String!, finders: [String!]!}}! = JSON.decode(start)
   let seat = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!, previous: [1])
   [0, 1].each { n =>
@@ -214,7 +214,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let journal = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.coordinator).request(body: JSON.encode({{kind: "seal", token: g.coordinator,
     outcome: {{agents: [{{name: "finder-one", handle: "h", failed: false}}]}}}}))
   let again = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal)
-  assert(message: again) { again.contains("Round 2") and again.contains("1 important") and again.contains("still open from round 1") and again.contains("new finding in a recheck") }
+  assert(message: again) { again.contains("Round 2") and again.contains("1 important") and again.contains("still open from round 1") and again.contains("ADVISORY") }
   let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("answered", "h1")))
   let checked = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h1\",\"review\":" + again + "}"))
   assert { phaseOf(checked) == "build" and checked.contains("RESTATED") }
@@ -231,6 +231,50 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let rejected = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("module github.com/vito/fab", "wrong"))
   assert { rejected.contains("\"complete\":true") and rejected.contains("\"findings\":[]") }
   clean
+}
+
+# Two sibling commits: a rewritten fix changed only one of the two files.
+let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
+  let base = source.git.head
+  let heads = ["before", "after"].map { value =>
+    let files = directory.withNewFile("stable", "same\n").withNewFile("changed", value + "\n")
+    base.withCommit(changes: files.changes(from: directory), message: value, date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "test@example.org")
+  }
+  let since = heads[0]!
+  let tip = heads[1]!
+  let journal = """
+    {"run":"delta","labels":["one"],"entries":[
+      {"actor":"one","kind":"finding","finding":{"claim":"private issue","worth":"impact","severity":"IMPORTANT","fixKind":"change","fix":"fix","causedByChange":true,"locations":[{"path":"stable","line":1,"evidence":"same"},{"path":"changed","line":1,"evidence":"before"}]}},
+      {"actor":"one","kind":"complete"}]}
+  """
+  let replay(head: GitRef!, from: GitRef, j: String!, fork: String!): String! {
+    let subject = if (from == null) { JSON.encode({{head: head.commitSHA, base: base.commitSHA, sealed: true, round: 1}}) } else {
+      JSON.encode({{head: head.commitSHA, base: base.commitSHA, since: from.commitSHA, previousFork: fork,
+        sealed: true, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1]}})
+    }
+    reviewer.tally(source: source, head: head, base: base, since: from, journal: subject.trimSuffix("}") + "," + j.trimSpace.trimPrefix("{"))
+  }
+  let old = replay(since, null, journal, "")
+  let blocked = nextState(stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + old + "}"))
+  let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("fixed", "h2")))
+  let changed = journal.replace("before", "after")
+  let carried = journal.replace("\"claim\"", "\"previous\":1,\"claim\"")
+  let regression = changed.replace("\"claim\"", "\"regression\":\"1:1\",\"claim\"")
+  [journal, carried, regression, changed.replace("true", "false")].each { j, i =>
+    let review = replay(tip, since, j, base.commitSHA)
+    let r = parsed(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
+    let g = r.state.lastGate!
+    if (i == 1 or i == 2) {
+      assert(message: review) { g.verdict == "BLOCK" and review.contains(if (i == 1) { "still open" } else { "regression from fix" }) }
+    } else {
+      assert(message: review) { g.verdict == "PASS" and review.contains("ADVISORY") and review.contains("private issue") }
+    }
+  }
+  let same = replay(tip, tip, changed, base.commitSHA)
+  assert(message: same) { same.contains("ADVISORY") and same.contains("no new commits") }
+  let moved = replay(tip, since, journal, since.commitSHA)
+  assert(message: moved) { moved.contains("whole change again") and moved.contains("IMPORTANT:") }
+  "delta: only carried blockers and attributed regressions with verified changes block; a moved fork resets scope"
 }
 
 let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Void {

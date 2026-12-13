@@ -588,10 +588,13 @@ type Factory {
     let g = s.lastGate
     let since: GitRef = null
     let previous = ""
+    let previousFork = ""
     if (g != null) {
       if (g.head != "") {
         since = repo.ref(g.head)
         previous = priorContext(g)
+        let review = g.review
+        if (review != null) { previousFork = review.forkSha }
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
@@ -606,6 +609,8 @@ type Factory {
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
       preexistingNumbers: priorExisting(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
+      previousFork: previousFork,
+      previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),

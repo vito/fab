@@ -2,6 +2,7 @@
 # positions are 1-based. 'verifiedSources' maps editor input numbers to positions.
 type Review {
   run: String!
+  forkSha: String! = ""
   complete: Boolean!
   answered: Int!
   emptyRange: Boolean! = false
@@ -70,6 +71,7 @@ type Problem {
   reproduction: String!
   causedByChange: Boolean!
   anchored: Boolean!
+  advisory: Boolean! = false
   also: [Location!]! = []
   unverified: [String!]! = []
   finders: [String!]!
@@ -97,6 +99,7 @@ let priorExisting(prior: LastGate): [Int!]! {
 
 let category(prior: LastGate, f: Problem!): String! {
   if (f.fixKind == "decision") { return "DECISION" }
+  if (f.advisory) { return "ADVISORY" }
   if (!f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) }) { return "PRE-EXISTING" }
   f.severity
 }
