@@ -80,6 +80,7 @@ type FabDev {
   """
   factoryNoPlan(source: Workspace!): Void @check {
     print(checkFactoryNoPlan(factory(ws: source)))
+    print(checkBlockedBuilder(source))
     null
   }
 

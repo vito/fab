@@ -366,6 +366,11 @@ let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   d
 }
 
+# Shared with observation: the reminder needs no branch heads.
+let reminderDue(s: State!, plan: Plan!): Boolean! {
+  !plan.byBuilder and s.round.planReminder != s.round.build
+}
+
 # Build phase work: a builder was spawned, or the live one was observed.
 let building(d: Step!, o: Observed!): Step! {
   let err = o.error
@@ -398,6 +403,12 @@ let building(d: Step!, o: Observed!): Step! {
   if (st != "IDLE") {
     return d.fail("build", `the builder is in an unexpected state "${st}"`)
   }
+  if (o.blocked) {
+    # The owner answering a blocking note steers the builder. Waiting on
+    # this already-idle agent instead would immediately settle it again.
+    d.waits = []
+    return d
+  }
   let n = d.state.round.build
   let reply = o.builderReply ?? ""
   let r = d
@@ -408,7 +419,7 @@ let building(d: Step!, o: Observed!): Step! {
   let plan = o.plan ?? planAt(r.state, o.head ?? "")
   # Ask before checking the default branch: the builder may have pushed
   # entirely different branches. This is another turn, not a gate kick-back.
-  if (!plan.byBuilder and r.state.round.planReminder != n) {
+  if (reminderDue(r.state, plan)) {
     r.state.round.planReminder = n
     return r.send(b.handle, "You haven't handed fab your pull request plan. Call planPullRequests with the branches bottom-first and a title and body for each, then reply with your report.").waitOn(b.handle)
   }

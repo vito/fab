@@ -257,12 +257,38 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   "happy path: intake -> build -> gate -> deliver (draft open, reporter writing) -> merged -> done -> report.html"
 }
 
+# Real idle agent, real demo TASK with a blocking note. No model or git
+# access should be needed to leave it waiting for the answer.
+let checkBlockedBuilder(source: Workspace!): String! {
+  let f = factory(ws: source, fab: notesFab(source))
+  let h = llm.withPrompt("Build").withResponse(content: [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: "Waiting for the owner.")]).spawn(name: "blocked-builder").handle
+  let state = JSON.encode({{
+    workstream: {{id: "fab/intake/triage-box", phase: "build", repo: "unused/repo"}},
+    agents: [{{role: "builder", handle: h}}], round: {{build: 1}},
+  }})
+  let out = f.step(state: state, event: settledEv(h))
+  let p = parsed(out)
+  assert(message: out) { p.transitions.isEmpty and !p.again and p.waits.isEmpty and p.sends.isEmpty }
+  "idle builder waits on the demo workstream's blocking note, not a plan"
+}
+
 let checkFactoryNoPlan(f: Dagger.Factory!): String! {
   let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
   let waiting = stepOf(f, started, ev("tick"), JSON.encode({{builderState: "WAITING_INPUT"}}))
   assert { parsed(waiting).sends.isEmpty }
+  # A note doesn't change AgentState. Don't wait again on an IDLE agent:
+  # the answer steers it, without spending the round's reminder.
+  let held = JSON.encode({{builderState: "IDLE", blocked: true}})
+  let parked = stepOf(f, nextState(waiting), settledEv(builderH), held)
+  let tick = stepOf(f, nextState(parked), ev("tick"), held)
+  [parked, tick].each { out =>
+    let p = parsed(out)
+    assert { p.transitions.isEmpty and !p.again and p.waits.isEmpty and p.sends.isEmpty }
+  }
+  let resumed = stepOf(f, nextState(tick), steerEv("Use option A"), none)
+  assert { parsed(resumed).waits.map { w => w.agent } == [builderH] }
   # The builder might not have pushed the default branch at all.
-  let asked = stepOf(f, nextState(waiting), settledEv(builderH), JSON.encode({{builderState: "IDLE", head: ""}}))
+  let asked = stepOf(f, nextState(resumed), settledEv(builderH), JSON.encode({{builderState: "IDLE", head: ""}}))
   let r = parsed(asked)
   assert { r.transitions.isEmpty and !r.again and r.waits.map { w => w.agent } == [builderH] }
   assert { r.sends.map { m => m.agent } == [builderH] and r.sends[0]!.resume and r.sends[0]!.message.contains("planPullRequests") }

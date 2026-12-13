@@ -484,6 +484,10 @@ type Factory {
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
       )
     }
+    let f = fabSvc
+    if (st == "IDLE" and f != null and workBlocked(f, s.workstream.wsid)) {
+      return Observed(builderState: st, blocked: true)
+    }
     let reply = a.snapshot.lastReply rescue { err: Error => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error => "" } } else { "" }
     let read = readToolCalls(h)
@@ -492,6 +496,9 @@ type Factory {
     # The latest plan it handed over, else the one it had (an earlier
     # builder's, or none: one pull request on the work branch).
     let planned = latestPlan(s, calls)
+    if (st == "IDLE" and reminderDue(s, planned)) {
+      return Observed(builderState: st, plan: planned, answers: answersIn(calls), notes: notes)
+    }
     let slug = repoSlug(s.workstream.repo)
     let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
     let top = layers.takeLast[0] ?? Layer(branch: "")
@@ -557,13 +564,7 @@ type Factory {
     if (f == null) {
       return ""
     }
-    let c = container
-      .from("alpine:3.22")
-      .withExec(["apk", "add", "--no-cache", "curl"])
-      .withServiceBinding("fab", f)
-      .withEnvVariable("URL", `http://fab:${fabPort(f)}/v1/brief?fold=decisions&scope=${s.workstream.wsid}`)
-      .withEnvVariable("FAB_NONCE", Random.string)
-    scriptOutput(c, decisionsScript).trimSpace rescue {
+    fabGet(f, `/v1/brief?fold=decisions&scope=${s.workstream.wsid}`) rescue {
       err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; its builder starts without them: ${plain(err.message)}`)
     }
   }
@@ -1039,7 +1040,24 @@ let fabPort(fab: Service!): String! {
 
 # The Host is localhost: fab answers only to its own names (its
 # DNS-rebinding guard), and the tunnel lands on the host's localhost.
-let decisionsScript: String! = """
+let fabGet(f: Service!, path: String!): String! {
+  let c = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", f)
+    .withEnvVariable("URL", `http://fab:${fabPort(f)}${path}`)
+    .withEnvVariable("FAB_NONCE", Random.string)
+  scriptOutput(c, fabGetScript).trimSpace
+}
+
+# Use the index's derived blockers, not a guess from the agent's reply.
+# Older workstreams without a TASK have no blockers.
+let workBlocked(f: Service!, wsid: String!): Boolean! {
+  let view: {{notes: [{{id: String!, blocked: Boolean}}!]!}}! = JSON.decode(fabGet(f, `/v1/notes?scope=${wsid}&kind=TASK`))
+  view.notes.any { n => n.id == wsid and (n.blocked ?? false) }
+}
+
+let fabGetScript: String! = """
   curl -sS --fail-with-body --max-time 20 -H 'Host: localhost' "$URL"
 """
 
