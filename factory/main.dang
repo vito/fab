@@ -120,10 +120,12 @@ type Factory {
   """
   Decide what happens next in a workstream, and do it. JSON in, JSON out.
 
-  state (FactoryState), passed back verbatim from the previous step:
+  state (FactoryState), passed back verbatim except when the owner moves
+  a scope. A move updates workstream.id to the current path and preserves
+  the original path in branchScope (absent or empty means id):
 
       {"schema": 1,
-       "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
+       "workstream": {"id", "branchScope": "", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
                       "model": "", "provider": ""},    # "": the engine's default model
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],

@@ -79,7 +79,10 @@ mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
   - Spawned with `name: "builder-<ws>"`. Address it by handle afterwards;
     re-evaluating the spawn chain mints another agent.
 - **Workstream ids are paths** (`fab/notes/dogfood`): branches are
-  `fab/<ws>/<n>-<slug>`, and an id in a fab URL is escaped
+  `fab/<original path>/<n>-<slug>`. Owner moves change `workstream.id`
+  between steps but keep `workstream.branchScope` (defaults to `id`) for
+  branch naming and validation. Use the current id for notes and uploads;
+  an id in a fab URL is escaped
   (`wsid.replace("/", "%2F")`, as the attachments calls do).
 - **Reporter** (`spawnReporter`): read-only tools plus `submitReport`.
 - **Gate:** `reviewer/`'s gate, which reports its finder and editor handles,

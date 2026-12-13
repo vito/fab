@@ -37,8 +37,9 @@ factory(fab: <Host.service tunnel>) {
   (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
   base, phase}`, `agents`, `prs`, `questions`, `round {build, gate,
   kickbacks}`, `plan`, `answers` and `lastBuild`. The runner stores it
-  verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
-  see §8): ids from before paths are one segment and kept as they were.
+  verbatim except for owner moves (§8): `workstream.id` is the current
+  scope path, `workstream.branchScope` the original branch namespace
+  (defaults to `id`).
 - **event**: `created` | `agent-settled{handle}` | `answered{question,
   answer}` | `steer{text}` | `tick`.
 - **provenance** (optional; an old factory refuses it and the runner falls
@@ -57,7 +58,10 @@ factory(fab: <Host.service tunnel>) {
   deliver is a retry.
 - `preflight(state)` reports what a workstream would need (tools found, the
   GitHub identity builders get as `builderGithub`, branch heads) without a
-  model.
+  model. The runner holds the shared path lock through preflight so a move
+  or deletion cannot orphan a session being opened. A slow diagnostic can
+  delay unrelated moves and deletions; a queued writer also delays answer
+  relays until it finishes.
 
 How a phase reacts to an event:
 
@@ -175,7 +179,9 @@ owner.
   It answers from, in order:
   1. remembered forever grants;
   2. `[[prompts.rules]]` in `$FAB_HOME/fab.toml`, matching type/kind, subject
-     glob (with `{ws}`) and requester module.
+     glob and requester filters. In every field (including module, moduleRef
+     and function), `{ws}` is the original workstream name, even for non-Git
+     prompts. A scope move must not silently change approvals.
   Anything else becomes a Needs-you card anchored to the requesting agent.
   String, secret and choice prompts are never auto-answered. "Always allow
   this" on a card appends a rule.

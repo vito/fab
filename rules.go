@@ -334,8 +334,10 @@ const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it 
 #             for a boolean
 #
 # Patterns: * matches anything (/ too), ? one character, \ escapes; {ws}
-# is the workstream and {repo} its repo, "owner/name". A pattern in kind
-# never matches a destructive prompt (a force-push): name its kind exactly.
+# is the original workstream name even after a scope move, including in
+# requester filters and for non-Git prompts. {repo} is its repo, "owner/name".
+# A pattern in kind never matches a destructive prompt (a force-push):
+# name its kind exactly.
 
 # fab's own work branches of the workstream's own repo: builders push
 # fab/<workstream>/... with the committer module. Never a force-push: that
