@@ -124,8 +124,8 @@ let checkAgainstMachine(f: Dagger.Factory!, before: String!, out: String!): Bool
 }
 
 # What a tick in deliver would do, per deliverPlan.
-let deliverPlanOf(f: Dagger.Factory!, s: String!, provenance: String!): [{{layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!}}!]! {
-  JSON.decode(f.deliverPlan(state: s, provenance: provenance))
+let deliverPlanOf(f: Dagger.Factory!, s: String!, provenance: String!, reopen: Boolean! = false): [{{layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!}}!]! {
+  JSON.decode(f.deliverPlan(state: s, provenance: provenance, reopen: reopen))
 }
 
 let plan(f: Dagger.Factory!, s: String!): {{layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!}}! {
@@ -648,6 +648,13 @@ let checkStackFooters(f: Dagger.Factory!): String! {
   }
   let unsupported = nextState(stepOf(f, ready, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported")))
   assert { deliverPlanOf(f, unsupported, prov)[1]!.body == "Depends on #11\n\n" + upper }
+  # A closed PR misses the later round's edit. Reopen must write the
+  # current title and body, not just flip the state and start polling.
+  let closed = nextState(stepOf(f, ready, ev("tick"), stackPulls("CLOSED", "OPEN", "linked")))
+  let reopen = deliverPlanOf(f, closed, prov, true)[0]!
+  assert { reopen.action == "reopen" and reopen.body == lower }
+  let log = ghEdited(f, JSON.encode(reopen), fakeGh("main", true, "")).url
+  assert(message: log) { log.contains("pr reopen 11") and log.contains("pr edit 11 --repo vito/fab --title " + reopen.title) and log.contains(lower.replace("\n", ";")) }
   # Replacing a branch doesn't give its old findings to its successor.
   let changed = nextState(stepOf(f, blocked, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
   let replaced = deliverPlanOf(f, changed, prov)
