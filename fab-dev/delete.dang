@@ -79,13 +79,16 @@ let deleteScript: String! = """
   [ "$(echo "$W" | jq -r '.task.blocked // false')" = false ] || fail "dogfood still blocked: $(echo "$W" | jq -c .task)"
   echo "✔ fab/notes/dogfood no longer blocked on it"
 
-  # A scope: dagger, which fab/ui/prompt-history waits on.
+  # A scope: dagger, which fab/ui/prompt-history and fab/ui/live-agents
+  # wait on.
   expect "$(del -d '{}' "$API/v1/scopes/dagger?preview=1")" 200 "a scope's preview"
-  [ "$(jq -r '[.preview.notes[].id] | join(",")' /tmp/out)" = "dagger,dagger/engine/cross-session,dagger/engine/prompt-queue" ] || fail "notes: $(cat /tmp/out)"
+  [ "$(jq -r '[.preview.notes[].id] | join(",")' /tmp/out)" = "dagger,dagger/engine/agent-events,dagger/engine/cross-session,dagger/engine/prompt-queue" ] || fail "notes: $(cat /tmp/out)"
+  [ "$(jq -r '[.preview.blockedBy[].id] | join(",")' /tmp/out)" = "fab/ui/live-agents,fab/ui/prompt-history" ] || fail "blockedBy: $(cat /tmp/out)"
   expect "$(confirm "$API/v1/scopes/dagger")" 200 "the scope deleted"
   curl -sf $API/v1/scopes | jq -e '[.scopes[] | select(.depth == 0) | .path] == ["fab"]' >/dev/null || fail "roots: $(curl -sf $API/v1/scopes | jq -c '[.scopes[] | select(.depth == 0) | .path]')"
   [ "$(curl -sf $API/v1/notes/$(esc fab/ui/prompt-history) | jq -r '.note.blockedBy | length')" = 0 ] || fail "fab/ui/prompt-history still waits"
-  echo "✔ one root left, fab; fab/ui/prompt-history no longer waits on dagger"
+  [ "$(curl -sf $API/v1/notes/$(esc fab/ui/live-agents) | jq -r '.note.blockedBy | length')" = 0 ] || fail "fab/ui/live-agents still waits"
+  echo "✔ one root left, fab; fab/ui/prompt-history and fab/ui/live-agents no longer wait on dagger"
 """
 
 let checkDelete(source: Workspace!): String! {
