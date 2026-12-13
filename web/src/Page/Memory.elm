@@ -1,7 +1,6 @@
 module Page.Memory exposing (Filters, Model, Msg, follow, init, reload, update, view)
 
-{-| Memory: the notes, as brief() orders them (what needs your answer,
-what's decided, confirmed, and agents' readings), filtered by scope or
+{-| Memory: questions, tasks, owner decisions and agents' readings, filtered by scope or
 label, kind and status; a note's history; the brief agents get.
 -}
 
@@ -263,21 +262,25 @@ column n =
     else if n.kind == "QUESTION" && (n.status == "OPEN" || n.status == "BLOCKED") then
         "needs"
 
-    else if n.status == "DONE" then
-        "confirmed"
+    else if n.kind == "TASK" then
+        "tasks"
 
-    else if n.kind == "DECISION" && n.by == "AGENT" then
-        "reading"
+    else if n.kind == "DECISION" then
+        if n.by == "AGENT" then
+            "reading"
+
+        else
+            "decisions"
 
     else
-        "decided"
+        "closed"
 
 
 columns : List ( String, String, Icon.Icon )
 columns =
     [ ( "needs", "Needs your answer", Icon.messageCircle )
-    , ( "decided", "Decided, not done", Icon.lightbulb )
-    , ( "confirmed", "Confirmed", Icon.circleCheck )
+    , ( "tasks", "Tasks", Icon.listTodo )
+    , ( "decisions", "Owner decisions", Icon.lightbulb )
     , ( "reading", "Agents' reading", Icon.bot )
     ]
 
@@ -291,6 +294,9 @@ view shared model =
         cols =
             if f.status == "DROPPED" then
                 columns ++ [ ( "dropped", "Dropped", Icon.circleX ) ]
+
+            else if List.any (\n -> column n == "closed") (Maybe.withDefault [] model.notes) then
+                columns ++ [ ( "closed", "Closed questions", Icon.circleCheck ) ]
 
             else
                 columns
@@ -389,7 +395,7 @@ filtersBar model =
             )
         , select [ class "select", onInput SetStatus, attribute "aria-label" "status" ]
             (List.map (\( v, l ) -> option [ value v, selected (f.status == v) ] [ text l ])
-                [ ( "", "Open, decided, confirmed" ), ( "OPEN", "Open" ), ( "DONE", "Done" ), ( "DROPPED", "Dropped" ) ]
+                [ ( "", "All except dropped" ), ( "OPEN", "Stored: open" ), ( "DONE", "Stored: done" ), ( "DROPPED", "Dropped" ) ]
             )
         ]
 
@@ -399,7 +405,7 @@ badges n =
     List.filter ((/=) Ui.none)
         [ Ui.pill Muted [] [ text (String.toLower n.kind) ]
         , if n.by == "USER" then Ui.pill Orange [] [ Ui.icon Icon.user, text "you" ] else Ui.pill Purple [] [ Ui.icon Icon.bot, text "agent" ]
-        , if n.status /= "OPEN" then Ui.pill (if n.status == "DONE" then Green else Muted) [] [ text (String.toLower n.status) ] else Ui.none
+        , if n.status /= "OPEN" && (n.kind /= "DECISION" || n.status == "DROPPED") then Ui.pill (if n.status == "DONE" then Green else Muted) [] [ text (String.toLower n.status) ] else Ui.none
         , if n.blocked then Ui.pill Red [ title ("blocked on " ++ String.join ", " n.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ] else Ui.none
         , if n.blocking && n.status == "OPEN" then Ui.pill Red [] [ text "blocking" ] else Ui.none
         , if n.workstream then a [ class "pill tone-blue", href (Api.wsHref n.id) ] [ Ui.icon Icon.factory, text "workstream" ] else Ui.none

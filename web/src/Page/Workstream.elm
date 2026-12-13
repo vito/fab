@@ -1450,7 +1450,7 @@ noteIcon : Note -> Html msg
 noteIcon n =
     let
         ( i, tone ) =
-            if n.status == "DONE" then
+            if n.kind == "TASK" && n.status == "DONE" then
                 ( Icon.circleCheck, "tone-green" )
 
             else if n.status == "DROPPED" then
@@ -1467,7 +1467,7 @@ noteIcon n =
                     _ ->
                         ( Icon.circleQuestionMark, "tone-orange" )
     in
-    span [ class "note-icon", class tone, title (String.toLower n.kind ++ " · " ++ String.toLower n.status ++ (if n.by == "USER" then " · by you" else " · by an agent")) ] [ Ui.icon i ]
+    span [ class "note-icon", class tone, title (String.toLower n.kind ++ (if n.kind == "DECISION" && n.status /= "DROPPED" then "" else " · " ++ String.toLower n.status) ++ (if n.by == "USER" then " · by you" else " · by an agent")) ] [ Ui.icon i ]
 
 
 detailsSection : Shared -> Model -> WorkstreamDetail -> Html Msg

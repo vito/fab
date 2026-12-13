@@ -1,11 +1,10 @@
 module Page.Scopes exposing (Model, Msg, follow, init, reload, update, view)
 
 {-| Scopes: the tree of paths (workstreams, notes, namespaces) with what
-waits in each subtree, and the selected scope's needs, ready work, what
-you decided there that nothing implements yet, and brief.
+waits in each subtree, and the selected scope's needs, ready work, and brief.
 -}
 
-import Api exposing (Decided, Need, Ready, Scope)
+import Api exposing (Need, Ready, Scope)
 import Delete
 import Html exposing (Html, a, b, button, details, div, h1, pre, span, summary, text)
 import Html.Attributes exposing (attribute, class, classList, href, style, title, type_)
@@ -25,7 +24,6 @@ type alias Model =
     , scopes : Maybe (List Scope)
     , needs : List Need
     , ready : List Ready
-    , decided : List Decided
     , brief : String
     , error : String
     , collapsed : Set String
@@ -38,7 +36,6 @@ type Msg
     = GotScopes (Result Api.Error (List Scope))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
-    | GotDecided (Result Api.Error (List Decided))
     | GotBrief (Result Api.Error String)
     | Select String
     | Toggle String
@@ -51,7 +48,7 @@ init : Shared -> String -> ( Model, Cmd Msg )
 init _ sel =
     let
         model =
-            { selected = sel, scopes = Nothing, needs = [], ready = [], decided = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing }
+            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing }
     in
     ( model, reload model )
 
@@ -78,7 +75,6 @@ reload model =
         [ Api.getScopes GotScopes
         , Api.getNeeds model.selected GotNeeds
         , Api.getReady model.selected GotReady
-        , Api.getDecided model.selected GotDecided
         , Api.getBrief [ ( "scope", model.selected ) ] GotBrief
         ]
 
@@ -111,12 +107,6 @@ update shared msg model =
             ( { model | ready = r }, Cmd.none )
 
         GotReady (Err _) ->
-            ( model, Cmd.none )
-
-        GotDecided (Ok d) ->
-            ( { model | decided = d }, Cmd.none )
-
-        GotDecided (Err _) ->
             ( model, Cmd.none )
 
         GotBrief (Ok t) ->
@@ -389,23 +379,6 @@ rail shared model =
                 )
             ]
         )
-    , Ui.when (not (List.isEmpty model.decided))
-        (Ui.section { icon = Icon.lightbulb, title = "Decided, not done", count = Just (List.length model.decided), aside = [] }
-            [ div [ class "list" ]
-                (List.map
-                    (\d ->
-                        div [ class "list-item ready-line", attribute "data-decided" d.id ]
-                            [ span [ class "note-line-text" ]
-                                [ span [ class "ellipsis", title d.text ] [ text d.title ]
-                                , span [ class "mono faint" ] [ text d.id ]
-                                ]
-                            , a [ class "btn btn-sm", href (decidedHref d), attribute "data-start" d.path, title ("open Home's composer, prefilled to implement it at " ++ d.path) ] [ Ui.icon Icon.play, text "Start…" ]
-                            ]
-                    )
-                    model.decided
-                )
-            ]
-        )
     , details [ class "section more" ]
         [ summary [ class "section-head" ]
             [ span [ class "section-title" ] [ Ui.icon Icon.scrollText, text "Brief" ]
@@ -427,21 +400,5 @@ startHref r =
             , B.string "title" r.title
             , B.string "brief" r.brief
             , B.string "repos" (String.join "," r.repos)
-            , B.string "base" "main"
-            ]
-
-
-{-| decidedHref is Home with the composer prefilled to implement a decision
-beside it: its sibling path, a brief quoting it.
--}
-decidedHref : Decided -> String
-decidedHref d =
-    "/"
-        ++ B.toQuery
-            [ B.string "start" d.path
-            , B.string "decision" d.id
-            , B.string "title" d.title
-            , B.string "brief" d.brief
-            , B.string "repos" (String.join "," d.repos)
             , B.string "base" "main"
             ]
