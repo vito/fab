@@ -58,6 +58,7 @@ module Api exposing
     , escape
     , forgetGrant
     , getAgent
+    , getAgentState
     , getBrief
     , getDecided
     , getNeeds
@@ -752,6 +753,19 @@ agentDetail =
 getAgent : String -> (Result Error AgentDetail -> msg) -> Cmd msg
 getAgent handle =
     get ("/v1/agents/" ++ escape handle) agentDetail
+
+
+getAgentState : String -> (Result Error String -> msg) -> Cmd msg
+getAgentState handle toMsg =
+    Http.request
+        { method = "GET"
+        , url = "/v1/agents/" ++ escape handle ++ "/state"
+        , headers = []
+        , body = Http.emptyBody
+        , expect = expect toMsg (str "state")
+        , timeout = Just 1100
+        , tracker = Nothing
+        }
 
 
 type alias SendResult =

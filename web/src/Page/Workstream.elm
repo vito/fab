@@ -41,6 +41,8 @@ type alias Model =
     , messages : Dict String String
     , agentStatus : Dict String String
     , pending : Set String
+    , generation : Int
+    , paused : Set String
     , confirmStop : Maybe String
     , steer : String
     , steerStatus : String
@@ -51,13 +53,13 @@ type alias Model =
 
 
 type Msg
-    = GotDetail (Result Api.Error WorkstreamDetail)
+    = GotDetail Int (Result Api.Error WorkstreamDetail)
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
     | GotQueues (Result Api.Error (List Api.Queue))
     | GotBlocker String (Result Api.Error Api.NoteHistory)
     | ToggleTranscript String
-    | GotTranscript String (Result Api.Error AgentDetail)
+    | GotTranscript Int String (Result Api.Error AgentDetail)
     | SetMessage String String
     | SendMessage String Bool
     | Sent String (Result Api.Error Api.SendResult)
@@ -67,7 +69,7 @@ type Msg
     | CancelStop
     | Verbed Agent String (Result Api.Error String)
     | CheckPause String Int
-    | CheckedPause String Int (Result Api.Error AgentDetail)
+    | CheckedPause String Int (Result Api.Error String)
     | SetSteer String
     | SendSteer
     | Steered (Result Api.Error ())
@@ -100,6 +102,8 @@ init _ wsId agent =
             , messages = Dict.empty
             , agentStatus = Dict.empty
             , pending = Set.empty
+            , generation = 0
+            , paused = Set.empty
             , confirmStop = Nothing
             , steer = ""
             , steerStatus = ""
@@ -132,28 +136,41 @@ scrollTo handle =
 reload : Model -> Cmd Msg
 reload model =
     Cmd.batch
-        ([ Api.getWorkstream model.id GotDetail
+        ([ Api.getWorkstream model.id (GotDetail model.generation)
          , Api.getNotes [ ( "scope", model.id ) ] GotNotes
          , Api.getNeeds model.id GotNeeds
          , Api.getPromptQueues GotQueues
          ]
-            ++ List.map (\h -> Api.getAgent h (GotTranscript h)) (Set.toList model.open)
+            ++ List.map (\h -> Api.getAgent h (GotTranscript model.generation h)) (Set.toList (Set.diff model.open model.pending))
         )
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     case msg of
-        GotDetail (Ok d) ->
-            ( { model | detail = Just d, gone = False, error = "" }
-            , Cmd.batch
-                (List.map (\b -> Api.getNote b (GotBlocker b))
-                    (Maybe.map .blockedOn d.task |> Maybe.withDefault [])
-                )
-            )
+        GotDetail generation (Ok d) ->
+            if generation /= model.generation then
+                ( model, Cmd.none )
 
-        GotDetail (Err e) ->
-            if e.status == 404 then
+            else
+                let
+                    -- Keep a live confirmation until the ledger catches up
+                    -- or a newer live read or control supersedes it.
+                    keep h =
+                        List.any (\a -> a.handle == h && pausable a.state) d.agents
+                in
+                ( { model | detail = Just d, gone = False, error = "", paused = Set.filter keep model.paused }
+                , Cmd.batch
+                    (List.map (\b -> Api.getNote b (GotBlocker b))
+                        (Maybe.map .blockedOn d.task |> Maybe.withDefault [])
+                    )
+                )
+
+        GotDetail generation (Err e) ->
+            if generation /= model.generation then
+                ( model, Cmd.none )
+
+            else if e.status == 404 then
                 ( { model | gone = True }, Cmd.none )
 
             else
@@ -188,10 +205,25 @@ update shared msg model =
                 ( { model | open = Set.remove h model.open }, Cmd.none )
 
             else
-                ( { model | open = Set.insert h model.open }, Api.getAgent h (GotTranscript h) )
+                ( { model | open = Set.insert h model.open }, Api.getAgent h (GotTranscript model.generation h) )
 
-        GotTranscript h r ->
-            ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+        GotTranscript generation h r ->
+            if generation /= model.generation then
+                ( model, Cmd.none )
+
+            else
+                let
+                    live =
+                        Result.map .liveState r |> Result.withDefault ""
+
+                    pauses =
+                        if live /= "" && live /= "PAUSED" then
+                            Set.remove h model.paused
+
+                        else
+                            model.paused
+                in
+                ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts, paused = pauses }, Cmd.none )
 
         SetMessage h s ->
             ( { model | messages = Dict.insert h s model.messages }, Cmd.none )
@@ -214,7 +246,11 @@ update shared msg model =
 
             else
                 -- Even on a resume failure the message is already in the mailbox.
-                finishAction { model | messages = Dict.remove h model.messages } h (sendStatus result)
+                let
+                    accepted =
+                        { model | messages = Dict.remove h model.messages }
+                in
+                finishAction (if result.resumed then clearPause accepted h else accepted) h (sendStatus result)
 
         Sent h (Err e) ->
             finishAction model h e.message
@@ -242,15 +278,16 @@ update shared msg model =
             else
                 -- Interrupt can return before the running step has unwound.
                 -- Keep submission disabled until the live state catches up.
-                ( model, Api.getAgent ag.handle (CheckedPause ag.handle 12) )
+                -- Four 1.1s requests plus three 500ms delays at most.
+                ( model, Api.getAgentState ag.handle (CheckedPause ag.handle 3) )
 
         CheckPause h remaining ->
-            ( model, Api.getAgent h (CheckedPause h remaining) )
+            ( model, Api.getAgentState h (CheckedPause h remaining) )
 
         CheckedPause h remaining response ->
             let
                 state =
-                    Result.map .liveState response |> Result.withDefault ""
+                    Result.withDefault "" response
             in
             if state == "PAUSED" then
                 confirmedPause model h
@@ -262,7 +299,7 @@ update shared msg model =
                 ( model, Process.sleep 500 |> Task.perform (\_ -> CheckPause h (remaining - 1)) )
 
         Verbed ag verb (Ok _) ->
-            finishAction model ag.handle (if verb == "resume" then "Resumed without sending a new message." else "Stopped.")
+            finishAction (clearPause model ag.handle) ag.handle (if verb == "resume" then "Resumed without sending a new message." else "Stopped.")
 
         Verbed ag verb (Err e) ->
             finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
@@ -349,7 +386,7 @@ handleOut shared out ( model, cmd ) =
         Needs.ShowAgent ws handle ->
             if ws == model.id then
                 ( { model | open = Set.insert handle model.open }
-                , Cmd.batch [ cmd, Api.getAgent handle (GotTranscript handle), scrollTo handle ]
+                , Cmd.batch [ cmd, Api.getAgent handle (GotTranscript model.generation handle), scrollTo handle ]
                 )
 
             else
@@ -660,30 +697,32 @@ startAction model h status cmd =
 
 confirmedPause : Model -> String -> ( Model, Cmd Msg )
 confirmedPause model h =
-    let
-        updateRow ag =
-            if ag.handle == h then
-                { ag | state = "PAUSED" }
+    finishAction { model | paused = Set.insert h model.paused } h pauseHint
 
-            else
-                ag
-    in
-    ( { model
-        | detail = Maybe.map (\d -> { d | agents = List.map updateRow d.agents }) model.detail
-        , pending = Set.remove h model.pending
-        , agentStatus = Dict.insert h "Paused. Resume as is, or open the transcript to send guidance and resume." model.agentStatus
-      }
-    , if Set.member h model.open then
-        Api.getAgent h (GotTranscript h)
 
-      else
-        Cmd.none
-    )
+pauseHint : String
+pauseHint =
+    "Paused. Resume as is, or open the transcript to send guidance and resume."
+
+
+clearPause : Model -> String -> Model
+clearPause model h =
+    { model | paused = Set.remove h model.paused, transcripts = Dict.remove h model.transcripts }
 
 
 finishAction : Model -> String -> String -> ( Model, Cmd Msg )
 finishAction model h status =
-    ( { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }, reload model )
+    let
+        -- A refresh issued before this action completed cannot contradict
+        -- its observation, even if it arrives after the new requests.
+        next =
+            { model
+                | generation = model.generation + 1
+                , pending = Set.remove h model.pending
+                , agentStatus = Dict.insert h status model.agentStatus
+            }
+    in
+    ( next, reload next )
 
 
 deliveryLabel : String -> String -> String
@@ -764,17 +803,20 @@ agentRow shared model d recorded =
 
         -- A transcript can see the interrupt finish before the next ledger
         -- poll. Don't replace a newer or terminal row with an old read.
-        ag =
+        livePause =
             case Dict.get recorded.handle model.transcripts of
                 Just (Ok t) ->
-                    if isOpen && pausable recorded.state && t.liveState == "PAUSED" && t.agent.updatedAt >= recorded.updatedAt then
-                        { recorded | state = "PAUSED" }
-
-                    else
-                        recorded
+                    isOpen && t.liveState == "PAUSED" && t.agent.updatedAt >= recorded.updatedAt
 
                 _ ->
-                    recorded
+                    False
+
+        ag =
+            if pausable recorded.state && (livePause || Set.member recorded.handle model.paused) then
+                { recorded | state = "PAUSED" }
+
+            else
+                recorded
 
         confirming =
             model.confirmStop == Just ag.handle
@@ -828,7 +870,7 @@ agentRow shared model d recorded =
             )
         , case Dict.get ag.handle model.agentStatus of
             Just s ->
-                div [ class "hint", attribute "role" "status" ] [ text s ]
+                Ui.when (s /= pauseHint || ag.state == "PAUSED") (div [ class "hint", attribute "role" "status" ] [ text s ])
 
             Nothing ->
                 Ui.none
@@ -1148,7 +1190,7 @@ story roles questions e =
 
                     else
                         Ui.when (outcome /= "" || fieldStr "by" d /= "factory") (span [ class "muted" ] [ text (" · " ++ deliveryLabel (fieldStr "ref" d) outcome) ])
-                  , Ui.when (fieldBool "resume" d) (span [ class "faint" ] [ text " (resume requested)" ])
+                  , Ui.when (problem == "" && fieldBool "resume" d) (span [ class "faint" ] [ text " (resume requested)" ])
                   , text ": ", quote 200 (fieldStr "text" d)
                   ]
                 )
