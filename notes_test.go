@@ -141,6 +141,7 @@ func TestNotesAPI(t *testing.T) {
 
 	// A note outside any workstream goes straight to the agent it names.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "ok?", "agent": "H-solo"}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "still ok?"}, 201, nil)
 	call(t, srv, "POST", noteURL("solo/q")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
 	if len(ans.Steered) != 0 || len(ans.SentTo) != 1 || ans.SentTo[0] != "H-solo" {
 		t.Errorf("solo answer went to %q %v", ans.Steered, ans.SentTo)

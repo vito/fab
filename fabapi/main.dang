@@ -366,18 +366,9 @@ type Fab {
     if ((labels ?? []).any { l => l.trimSpace.hasPrefix("ws:") }) {
       raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
     }
-    let nid = clean(id)
-    # Revising a standalone question must not drop the waiting agent's
-    # answer route. The API replaces this field, even when omitted.
-    let agent = if (kind == Kind.QUESTION) {
-      let open = objs(decode(get("/v1/notes?open=1&scope=" + esc(nid))), "notes")
-      let prior = open.find { n => str(n, "id") == nid }
-      str(prior ?? [:], "agent")
-    } else { "" }
     let deps = blockedBy
     let body = JSON.encode({{
-      id: nid,
-      agent: agent,
+      id: clean(id),
       kind: toString(kind),
       text: text,
       by: toString(by),

@@ -316,6 +316,11 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	case err != nil:
 		return n, err
 	default:
+		// Keep the waiting agent when the owner edits an open question.
+		// Read it here, not in the client: another revision can reassign it.
+		if n.Agent == "" && old.NeedsAnswer() && n.NeedsAnswer() {
+			n.Agent = old.Agent
+		}
 		if in.Blocking == nil && n.Kind == "QUESTION" {
 			n.Blocking = old.Blocking
 		}
