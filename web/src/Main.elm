@@ -201,11 +201,11 @@ route shared url =
     if path == "/" || path == "" then
         let
             prefill =
-                if q "start" == "" then
+                if q "start" == "" || q "decision" /= "" then
                     Nothing
 
                 else
-                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base", decision = q "decision" }
+                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base" }
 
             ( m, c ) =
                 Home.init shared prefill
