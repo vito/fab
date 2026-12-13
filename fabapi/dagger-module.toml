@@ -3,3 +3,12 @@ engineVersion = "v1.0.0-0"
 
 [runtime]
   source = "dang"
+
+# Dependencies only: neither module's default agent belongs in chief.
+[[dependencies]]
+  name = "contributor"
+  source = "github.com/vito/agents/contributor@322af2b1bd70168d4f02790e80e902518eb307fc"
+
+[[dependencies]]
+  name = "editor"
+  source = "github.com/vito/editor@9ced619d9f65ec73dbae0a8215bc1bf8fc4573d0"

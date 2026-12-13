@@ -4,6 +4,67 @@
 # note, answer a factory question and a prompt) through the same /v1 the
 # owner's fab serves.
 
+# Bind the actual tool receivers, without a model or a real token.
+let checkChiefSurface(source: Workspace!, svc: Service!): Void {
+  let project = directory.withFile("dagger.toml", source.file("dagger.toml")).asWorkspace
+  let defaults = project.modules.{{name}}.map { m => m.name }
+  let chief = project.withConfigEnvironment("chief").modules.{{name}}.map { m => m.name }
+  assert { defaults.contains("staff") and defaults.contains("committer") }
+  assert { !defaults.contains("fab") and chief.contains("fab") }
+  assert { !chief.contains("editor") and !chief.contains("contributor") }
+
+  let f = fab(fab: svc)
+  let base = llm.withWorkspace(source)
+  let plain = f.agent(base: base).tools.split("\n").filter { l => l.hasPrefix("## ") }
+  assert(message: plain.join(", ")) { !plain.contains("## gh") and !plain.contains("## reviewComments") and plain.contains("## overview") and plain.contains("## read") }
+
+  # Exercise the checked-in secret command in isolation, never the host's gh.
+  let auth = project.withConfigEnvironment("chief").configRead(key: "modules.fab.settings.githubToken", effective: true)
+  assert { auth.hasPrefix("cmd://") }
+  let cmd = ["sh", "-c", auth.trimPrefix("cmd://")]
+  let host = container.from("alpine:3.22")
+  assert { host.withExec(cmd).stdout == "" }
+  # An Enterprise login is the default, even without a github.com login.
+  let gh = host.withEnvVariable("GH_HOST", "ghe.example.com").withNewFile("/bin/gh", """
+    #!/bin/sh
+    case "$*" in
+      'auth token') echo "login-for-$GH_HOST" ;;
+      'auth token --hostname github.com') [ -n "$LOGIN" ] || exit 1; echo not-a-token ;;
+      *) exit 1 ;;
+    esac
+  """, permissions: 493)
+  let loggedOut = gh.withExec(cmd).stdout
+  assert { loggedOut == "" }
+  let empty = setSecret(name: "chief-empty", plaintext: loggedOut)
+  let unavailable = fab(fab: svc, githubToken: empty).agent(base: base).tools.split("\n").filter { l => l.hasPrefix("## ") }
+  assert { unavailable == plain }
+  let loggedIn = gh.withEnvVariable("LOGIN", "yes").withExec(cmd).stdout
+  assert { loggedIn.trimSpace == "not-a-token" }
+  let fake = setSecret(name: "chief-test", plaintext: loggedIn)
+  let configured = fab(fab: svc, githubToken: fake).agent(base: base).tools
+  let tools = configured.split("\n").filter { l => l.hasPrefix("## ") }
+  assert { !configured.contains("not-a-token") }
+  assert(message: tools.join(", ")) { tools.contains("## gh") and tools.contains("## reviewComments") and tools.contains("## grep") and tools.contains("## find") }
+  ["comment", "updateComment", "pushBranch", "gistSync", "push", "edit", "write", "generate", "install", "shell", "merge"].each { name =>
+    assert(message: name) { !tools.contains("## " + name) }
+  }
+
+  let local = source.withNewFile("example.txt", "one\ntwo\nthree\n")
+  let short = f.read(source: local, filePath: "example.txt", limit: 4)
+  assert(message: short) { short.split("\n").length == 3 and short.hasSuffix("3→three") }
+  let blank = f.read(source: local.withNewFile("blank.txt", "one\n\n"), filePath: "blank.txt")
+  assert(message: blank) { blank.split("\n").length == 2 and blank.hasSuffix("2→") }
+  let lines = f.read(source: local, filePath: "example.txt", offset: 1, limit: 1)
+  assert(message: lines) { lines.trimSpace == "2→two" }
+  assert { f.find(source: local, pattern: "example.*") == "example.txt" }
+  assert { f.grep(source: local, regex: "two", glob: "example.txt").contains("2:two") }
+  let ref = git("https://github.com/vito/editor").ref("9ced619d9f65ec73dbae0a8215bc1bf8fc4573d0")
+  assert { f.find(source: local, ref: ref, pattern: "*.dang") == "main.dang" }
+  assert { f.read(source: local, ref: ref, filePath: "main.dang", limit: 10).contains("7→type Editor") }
+  assert { f.grep(source: local, ref: ref, regex: "type Editor", glob: "*.dang").contains("main.dang") }
+  null
+}
+
 let checkChief(fabSvc: Service!): String! {
   let f = fab(fab: fabSvc)
 
@@ -51,6 +112,19 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: n) { n.contains("NOTE fab/chief/check/shape · DECISION") and n.contains("HISTORY") and n.contains("QUESTION OPEN by AGENT: Which shape?") }
   let t = f.writeNote(id: "fab/chief/later", kind: FabKind.TASK, text: "Later work\nAfter the check.", labels: ["repo:vito/fab"], blockedBy: ["fab/chief/check/shape"])
   assert(message: t) { t.contains("noted fab/chief/later (rev 1): TASK OPEN") }
+  let listing = f.notes(scope: "/fab/chief", kind: FabKind.TASK, status: FabStatus.OPEN, by: FabAuthor.USER, limit: 1)
+  assert(message: listing) { listing.contains("2 matching") and listing.contains("more: offset 1") }
+  let rest = f.notes(scope: "fab/chief", kind: FabKind.TASK, status: FabStatus.OPEN, by: FabAuthor.USER, offset: 1)
+  assert(message: rest) { rest.contains("1 at offset 1") and !rest.contains("more:") and rest.contains("fab/chief/later") != listing.contains("fab/chief/later") }
+  assert { f.notes(scope: "fab/chief", by: FabAuthor.AGENT).contains("0 matching") }
+  assert { f.notes(scope: "fab/chief/check", kind: FabKind.DECISION).contains("fab/chief/check/shape") }
+  let events = f.events(workstream: "fab/chief/check", kind: "steer")
+  assert(message: events) { events.contains("2 after 0") and events.contains("keep it short") and !events.contains("tick") }
+  let cursor = events.split("\n")[0]!.split("since ").takeLast[0]!.toInt
+  assert { f.events(workstream: "fab/chief/check", since: cursor, kind: "steer").contains("0 after") }
+  assert { f.events(workstream: "fab/chief/check", kind: "workstream.created").contains("Chief check") }
+  assert { f.report(workstream: "fab/chief/check").contains("No final report") }
+  assert { f.gate(workstream: "fab/chief/check").contains("No gate verdict") }
   let rd = f.ready(scope: "fab/chief")
   assert(message: rd) { rd.contains("fab/chief/later (vito/fab)") and rd.contains("Later work") }
 
@@ -135,6 +209,38 @@ let checkChiefHistory(): Void {
        "cloud":{"org":"example"},"sessions":[{"traceId":"trace1"}]}
     """)
     .withNewFile("/v1/prompts", "{}")
+    .withNewFile("/v1/decided", """
+      {"decided":[{"id":"test/shape","title":"box","repos":["example/project"],"path":"test/shape-impl","question":"Which shape?","brief":"Implement box"}]}
+    """)
+    .withNewFile("/v1/workstreams/rerun", JSON.encode({{state: {{
+      gates: [{{round: 2, verdict: "BLOCK", report: blockReport}},
+              {{round: 3, verdict: "PASS", report: "PASS\nRound 2 of at most 3. Resolved or answered since round 1: #1."}}],
+      answers: [{{round: 2, finding: 2, status: "DECLINED", note: "intentional"}}],
+      round: {{gate: 3}}, report: {{round: 1, status: "done"}},
+    }}, reports: [{{name: "report.html"}}]}}))
+    .withNewFile("/r/rerun/report.html", "<p>Obsolete delivery</p>")
+    .withNewFile("/v1/workstreams/restated", JSON.encode({{state: {{
+      gates: [{{round: 2, verdict: "BLOCK", report: blockReport}},
+              {{round: 3, verdict: "BLOCK", report: [
+                "BLOCK · 1 important, 1 nit",
+                "Round 2 of at most 3. Every finding of round 1 is still open.",
+                "", "IMPORTANT:", "- #1 code:1 — still open",
+                "  > Round 2 of at most 3. Resolved or answered since round 1: #1.",
+                "", "NIT:", "- #2 code:2 — still open",
+              ].join("\n")}}],
+    }}}}))
+    .withNewFile("/v1/workstreams/review", """
+      {"reports":[{"name":"report.html","url":"https://invalid.invalid"}],"state":{
+        "gates":[{"round":1,"verdict":"BLOCK","head":"abc","report":"IMPORTANT:\n- #1 code:1 — fix this\n- #2 code:2 — also this\n- #3 code:3 — later\n- #4 code:4 — check"},
+                 {"round":2,"verdict":"PASS","report":"Resolved or answered since round 1: #4.\nNIT:\n- #1 code:5 — wording"}],
+        "answers":[{"round":1,"finding":1,"status":"FIXED","commit":"abc123"},
+                   {"round":1,"finding":2,"status":"DECLINED","note":"by design"},
+                   {"round":1,"finding":3,"status":"DEFERRED","note":"follow-up"}]}}
+    """)
+    .withNewFile("/r/review/report.html", "<style>private</style><h1>One &amp; two</h1><script>private</script><p>Passed</p>")
+    .withNewFile("/v1/workstreams/missing", """
+      {"reports":[{"name":"report.html"}],"state":{"lastGate":{"round":3,"verdict":"PASS"}}}
+    """)
     .withNewFile("/v1/notes/test", """
       {"note":{"id":"test"},"history":[
         {"rev":1,"createdAt":"2026-12-10","updatedAt":"2026-12-10"},
@@ -143,6 +249,28 @@ let checkChiefHistory(): Void {
     .withExposedPort(8080)
     .asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"])
   let f = fab(fab: svc)
+  let decision = f.decided(scope: "test")
+  assert(message: decision) { decision.contains("test/shape-impl") and decision.contains("Which shape?") and decision.contains("Implement box") }
+  let old = fab(fab: container.from("busybox:1.37").withExposedPort(8080).asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"]))
+  assert { old.decided.contains("Decided unavailable") }
+  let unavailable = old.events(workstream: "test") rescue { err: Error => err.message }
+  assert(message: unavailable) { unavailable.contains("Events unavailable") }
+  let report = f.report(workstream: "review")
+  assert(message: report) { report.hasPrefix("FINAL REPORT review\nOne & two") and report.contains("Passed") and !report.contains("private") }
+  let stale = f.report(workstream: "rerun")
+  assert(message: stale) { stale.contains("No final report for rerun round 3") and !stale.contains("Obsolete") }
+  let rerun = f.gate(workstream: "rerun", round: 2)
+  let summary = rerun.split(blockReport)[0]!
+  assert(message: rerun) { rerun.contains(blockReport) and !summary.contains("#9") and summary.contains("resolved): #2\n") and summary.contains("#1: no answer · resolved") and summary.contains("#2: DECLINED · intentional") }
+  let restated = f.gate(workstream: "restated", round: 2)
+  assert(message: restated) { restated.contains("resolved): #1, #2\n") and !restated.contains("resolved or answered in later review") }
+  assert { f.report(workstream: "missing").contains("unavailable") }
+  let gate = f.gate(workstream: "review", round: 1)
+  assert(message: gate) { gate.contains("BLOCK at abc") and gate.contains("FIXED · abc123") and gate.contains("DECLINED · by design") and gate.contains("DEFERRED · follow-up") and gate.contains("resolved): #2, #3\n") }
+  let current = f.gate(workstream: "review")
+  assert(message: current) { current.contains("round 2 · PASS") and current.contains("wording") and current.contains("#1: no answer") and !current.contains("abc123") }
+  assert { f.gate(workstream: "review", round: 3).contains("No gate verdict") }
+  assert { f.gate(workstream: "missing").contains("round 3 · PASS") }
   let w = f.workstream(id: "test", events: 0)
   assert(message: w) { w.contains("Steer from the owner: revised") and w.contains("https://dagger.cloud/example/traces/trace1") }
   let n = f.note(id: "test")

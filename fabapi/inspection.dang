@@ -1,0 +1,137 @@
+let requiredPath(workstream: String!): String! {
+  let id = clean(workstream)
+  if (id == "" or id.split("/").any { p => p == "." or p == ".." or p == "" }) {
+    raise "Expected a workstream path."
+  }
+  id
+}
+
+let notesText(rows: [Map[Decoded!]!]!, offset: Int!, limit: Int!): String! {
+  if (offset < 0 or limit < 1) { raise "Use offset >= 0 and limit >= 1." }
+  let page = rows.dropFirst(offset).takeFirst(limit)
+  let end = offset + page.length
+  let header = `NOTES · ${rows.length} matching · ${page.length} at offset ${offset}`
+  if (end < rows.length) { header += ` · more: offset ${end}` }
+  ([header] + page.map { n =>
+    let blocked = if (flag(n, "blocked")) { " · BLOCKED" } else { "" }
+    let text = str(n, "text").trimSpace
+    let summary = firstLine(text, 160) + (if (text.contains("\n")) { " …" } else { "" })
+    `  ${str(n, "id")} · ${str(n, "kind")} ${str(n, "status")} by ${str(n, "by")} · rev ${num(n, "rev")}${blocked}: ${summary}`
+  }).join("\n")
+}
+
+let decidedText(body: String!): String! {
+  let top = decode(body)
+  if (!top.keys.contains("decided")) { raise "Missing decided list" }
+  let rows = objs(top, "decided")
+  ([`DECIDED, NOT DONE · ${rows.length}`] + rows.flatMap { d =>
+    let q = str(d, "question")
+    [`${str(d, "id")} · ${when(str(d, "at"))} · ${str(d, "title")}`]
+      + (if (q == "") { [] } else { [indent("Question: " + q, "  ")] })
+      + [`  Suggested path: ${str(d, "path")}`] + routed("  Repos:", strs(d, "repos"))
+      + [indent(str(d, "brief"), "  ")]
+  }).join("\n")
+}
+
+let eventsText(page: Map[Decoded!]!, since: Int!): String! {
+  if (!page.keys.contains("events")) { raise "Events unavailable on this server." }
+  let entries = objs(page, "events")
+  let cursor = if (entries.isEmpty) { since } else { num(entries.takeLast[0]!, "seq") }
+  let more = if (flag(page, "more")) { "more" } else { "caught up" }
+  ([`EVENTS · ${entries.length} after ${since} · ${more}: since ${cursor}`] + entries.map { e =>
+    `  #${num(e, "seq")} ${when(str(e, "at"))} ${str(e, "type")}: ${eventText(e)}`
+  }).join("\n")
+}
+
+# As in factory/rules.dang findingsOf, only the reviewer's finding
+# sections count. At the margin a footer or dropped section ends one.
+let findingNumbers(review: String!): [Int!]! {
+  let active = false
+  let numbers: [Int!]! = []
+  review.split("\n").each { line =>
+    if (line.trimSpace == "" or line.hasPrefix(" ") or line.hasPrefix("\t")) { continue }
+    let entry = line.match(`^-?\s*#(\d+)\s+\S+\s+`)
+    if (entry == null) {
+      active = line.toUpper.match(`^(IMPORTANT|CONCERN|NIT|PRE-EXISTING|DECISIONS)\b`) != null
+    } else if (active) {
+      numbers += [entry.captures[0]!.toInt]
+    }
+  }
+  numbers.uniq
+}
+
+# Keep the review verbatim, including evidence and suggested fixes. Index
+# only numbered findings, never references to them in the surrounding text.
+let gateText(state: Map[Decoded!]!, round: Int): String! {
+  let gates = objs(state, "gates")
+  let last = obj(state, "lastGate")
+  if (gates.isEmpty and last != null) { gates = [last!] }
+  let latest = gates.takeLast[0]
+  let selected = if (round == null) { latest } else { gates.find { g => num(g, "round") == round } }
+  if (selected == null) {
+    return if (round == null) { "No gate verdict recorded." } else { `No gate verdict recorded for round ${round}.` }
+  }
+  let n = num(selected, "round")
+  let review = str(selected, "report")
+  let answers = objs(state, "answers").filter { a => num(a, "round") == n }
+  let next = gates.find { g => num(g, "round") > n }
+  # Reviewer counts verdicts; factory rounds (including answers) count
+  # attempts, even an incomplete gate followed by a rerun.
+  let heading = review.match(`(?m)^Round (\d+) of at most`)
+  let prior = heading.captures[0] ?? toString(n)
+  # Only the round heading speaks for the reviewer. Older reviews can
+  # have a standalone resolution line instead. Never search evidence.
+  let marker = `Resolved or answered since round ${prior}: `
+  let metadata = str(next ?? [:], "report").split("\n").takeFirst(2).find { line =>
+    line.match(`^Round \d+ of at most \d+`) != null or line.hasPrefix(marker)
+  } ?? ""
+  let settled = metadata.split(marker)[1] ?? ""
+  let resolved = settled.matchAll(`#(\d+)`).map { m => m.captures[0]!.toInt }
+  let outstanding: [String!]! = []
+  let findings = findingNumbers(review)
+  let responses = (findings + answers.map { a => num(a, "finding") }).uniq.map { i =>
+    let answer = answers.filter { a => num(a, "finding") == i }.takeLast[0] ?? [:]
+    let status = str(answer, "status")
+    let handled = resolved.contains(i)
+    if (findings.contains(i) and status != "FIXED" and !handled) { outstanding += [`#${i}`] }
+    let response = if (status == "") { "no answer" } else {
+      [status, str(answer, "commit"), str(answer, "note")].filter { s => s != "" }.join(" · ")
+    }
+    `  #${i}: ${response}` + (if (handled) { " · resolved or answered in later review" } else { "" })
+  }
+  let attempted = num(obj(state, "round") ?? [:], "gate")
+  let history = if (next != null) {
+    " (historical; see latest gate for current objections)"
+  } else if (attempted > n) {
+    ` (round ${attempted} has no recorded verdict)`
+  } else { "" }
+  let summary = if (outstanding.isEmpty) { "none identified" } else { outstanding.join(", ") }
+  ([`GATE round ${n} · ${str(selected, "verdict")} at ${str(selected, "head")}${history}`,
+    `Outstanding (not marked fixed or resolved): ${summary}`, "Builder responses:"]
+    + responses + [if (review == "") { "No review text recorded." } else { review }]).join("\n")
+}
+
+# Parse the report offline, as data. In particular don't fetch image or link
+# URLs, include data: images in the response, or log the page to stdout.
+let reportText(html: File!): String! {
+  container.from("python:3.13-alpine").withFile("/report.html", html)
+    .withExec(["python", "-c", """
+      from html.parser import HTMLParser
+      class Text(HTMLParser):
+          hidden = False
+          def handle_starttag(self, tag, attrs):
+              if tag in ('script', 'style'):
+                  self.hidden = True
+              if tag in ('p', 'li', 'div', 'br', 'tr', 'section', 'pre', 'h1', 'h2', 'h3', 'h4'):
+                  print()
+          def handle_endtag(self, tag):
+              if tag in ('script', 'style'):
+                  self.hidden = False
+          def handle_data(self, value):
+              if not self.hidden and value.strip():
+                  print(value.strip(), end=' ')
+      page = Text()
+      page.feed(open('/report.html').read())
+      page.close()
+    """], redirectStdout: "/text").file("/text").contents.trimSpace
+}

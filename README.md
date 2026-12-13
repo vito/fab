@@ -309,8 +309,39 @@ serving on this machine (`fab serve`, port 7070), in a checkout of
 vito/fab:
 
 ```sh
-dagger agent --env chief
+dagger --env chief agent
 ```
+
+**GitHub reads.** If `gh` is signed in to github.com on the machine running
+Dagger, there's nothing to configure. The `chief` environment uses
+`gh auth token --hostname github.com` as a Dagger secret, even when
+`GH_HOST` points to a GitHub Enterprise instance. Contributor's `readonly`
+role restricts the tools, not the permissions of your GitHub account.
+If `gh` or the github.com login is missing, the chief starts without GitHub
+tools; the other tools still work. To enable GitHub reads, install `gh` if
+needed, run `gh auth login --hostname github.com` and restart the chief.
+Never paste a token into chat or commit one to `dagger.toml`.
+
+Ask for `gh pr view 17 --repo vito/fab --json baseRefName,headRefName,headRefOid,reviewDecision`,
+`gh pr checks 17 --repo vito/fab`, `gh pr view 17 --comments --repo vito/fab`,
+`reviewComments` on a full PR URL for inline threads, or `gh issue view`
+in an upstream repo. Contributor's read-only role allows reads including
+`gh api` GET, not publishing, commenting or merging.
+
+**Source** works without a `gh` login. `read(filePath:, offset: 40, limit: 10)`
+shows lines 41–50; `grep(regex:, glob:)` searches content and `find(pattern:)`
+finds paths. All three default to the workspace. Pass `ref:` like
+`https://github.com/owner/repo#<full head SHA>` (use the fork for fork PRs),
+branch or tag to inspect another snapshot without switching checkouts or
+adopting its agents. Git access uses the engine's normal git authentication.
+With staff also installed, tool names can be qualified, e.g. `fab_read`.
+
+**Scope of read-only access:** enabling GitHub reads also exposes Contributor's
+`mount`, `unmount` and `checkout`. The chief is instructed not to use
+`checkout`, but that is guidance, not a tool restriction. Switching the
+workspace changes which repository the existing committer tools (including
+`push`) target. Prefer `ref:` for inspection. Staff, committer and native
+engine tools remain available; the session as a whole isn't read-only.
 
 Rebuild and restart `fab serve` from this checkout before revising open
 questions: older servers ignore `keepAgent` and can lose the agent waiting
@@ -325,7 +356,25 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   `workstreams(includeDone:)`, `ready(scope:)`, `workstream(id:)` (phase,
   brief, pull requests, agents, questions, prompts, Dagger Cloud trace
   links, recent events), `note(id:)` with its history, `brief(scope:)`,
-  `prompts(workstream:)`, `agentStatus(handle:)`. All compact text.
+  `prompts(workstream:)`, `agentStatus(handle:)`.
+- **Inventory:** `notes(scope: "fab", kind: DECISION, status: OPEN, by: USER)`
+  lists current records (not the abbreviated brief). Filters are optional;
+  stored status is OPEN, DONE or DROPPED, with derived BLOCKED shown
+  separately. Follow `offset` with the same filters (default `limit: 30`);
+  use `note(id:)` for full text. `decided(scope:)` lists decisions awaiting
+  implementation and suggested paths and briefs on servers with
+  `/v1/decided`. Unavailable doesn't mean there are none.
+- **History:** `events(workstream:, since: 0, kind: "transition")` reads up
+  to 50 matching feed summaries in order after an exclusive sequence number.
+  Continue with the printed `since` value. Omit `kind` for all entries or
+  use a feed type or event kind (`agent.state`, `steer`, etc.). Rebuild and
+  restart the server for this paged endpoint; `workstream` still shows
+  recent events on older servers. `gate(workstream:, round:)` shows a
+  verdict (latest by default), review, responses and which numbered items
+  weren't marked fixed or resolved, including declined and deferred ones.
+  The verdict, not this list, says whether the gate blocked delivery.
+  `report(workstream:)` reads the final report as text without loading
+  linked resources. Keep all this information private.
 - **Acting, only when you ask:** `startWorkstream`, `steer`, `tick`,
   `writeNote`, `answerNote`, `answerQuestion`, `answerPrompt` (not secrets:
   those stay in the UI). The agent's instructions say so: it recommends,

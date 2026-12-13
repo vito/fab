@@ -12,6 +12,13 @@ let esc(s: String!): String! {
 # Read endpoint as notes/ does: Host.service's ports are only available
 # while bound. fab's DNS-rebinding guard expects Host: localhost.
 let call(fab: Service!, method: String!, path: String!, body: String!): String! {
+  let file = response(fab, method, path, body)
+  file.contents
+}
+
+# Keep HTML reports (potentially including large inline images) as files
+# all the way to the text extractor, not strings in a traced call.
+let response(fab: Service!, method: String!, path: String!, body: String!): File! {
   let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
   let port = endpoint.split(":").takeLast[0]!
   let url = `http://fab:${port}${path}`
@@ -30,15 +37,16 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
     # the exec log when the owner only requested a status summary.
     .withExec(args + [url], expect: ReturnType.ANY, redirectStdout: "/response")
   let code = out.exitCode
-  let stdout = out.file("/response").contents
+  let file = out.file("/response")
   if (code != 0) {
     let prefix = `fab ${method} ${path}: `
     if (code == 22) {
+      let stdout = file.contents
       let e = ((JSON.decode(stdout) :: {{error: String}}).error) rescue { err: Error => null }
       raise prefix + (e ?? stdout.trimSpace)
     }
     let hint = if (method == "POST") { "; outcome unknown, check fab before retrying" } else { "" }
     raise prefix + out.stderr.trimSpace + hint
   }
-  stdout
+  file
 }

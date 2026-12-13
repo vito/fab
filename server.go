@@ -61,6 +61,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams", s.needRunner(s.listWorkstreams))
 	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/events", s.needRunner(s.workstreamEvents))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
@@ -1048,6 +1049,33 @@ func (s *server) agentVerb(verb func(*Runner, context.Context, string) (string, 
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"state": state})
 	}
+}
+
+// workstreamEvents is the finite counterpart to the live stream below.
+// since is exclusive; the last seq on the page resumes it, even with kind.
+func (s *server) workstreamEvents(w http.ResponseWriter, r *http.Request) {
+	ctx, ws := r.Context(), r.PathValue("ws")
+	q := r.URL.Query()
+	var since int64
+	if q.Has("since") {
+		n, err := strconv.ParseInt(q.Get("since"), 10, 64)
+		if err != nil || n < 0 {
+			httpError(w, http.StatusBadRequest, errors.New("since must be a nonnegative feed sequence"))
+			return
+		}
+		since = n
+	}
+	if _, _, err := s.st.Workstream(ctx, ws); err != nil {
+		storeError(w, err)
+		return
+	}
+	const page = 50
+	entries, err := s.st.workstreamFeed(ctx, ws, since, q.Get("kind"), page+1)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": entries[:min(page, len(entries))], "more": len(entries) > page})
 }
 
 // events streams the feed as server-sent events. The cursor is a feed seq:

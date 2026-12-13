@@ -8,11 +8,51 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func wsURL(id string) string { return "/v1/workstreams/" + url.PathEscape(id) }
+
+func TestWorkstreamEvents(t *testing.T) {
+	srv, r := apiServer(t)
+	const id = "fab/history"
+	path := wsURL(id) + "/events"
+	call(t, srv, "GET", path, nil, 404, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "History", "path": id}, 201, nil)
+	call(t, srv, "GET", path+"?since=-1", nil, 400, nil)
+	for i := range 251 {
+		if err := r.Store.AddFeed(t.Context(), id, "event", map[string]any{"kind": "test", "index": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var cursor int64
+	var count int
+	for {
+		var page struct {
+			Events []FeedEntry
+			More   bool
+		}
+		call(t, srv, "GET", path+"?kind=test&since="+strconv.FormatInt(cursor, 10), nil, 200, &page)
+		if len(page.Events) == 0 || len(page.Events) > 50 {
+			t.Fatalf("page length: %d", len(page.Events))
+		}
+		for _, e := range page.Events {
+			if e.WS != id || e.Seq <= cursor || e.Type != "event" {
+				t.Fatalf("unexpected entry after %d: %+v", cursor, e)
+			}
+			cursor = e.Seq
+			count++
+		}
+		if !page.More {
+			break
+		}
+	}
+	if count != 251 {
+		t.Fatalf("got %d test events", count)
+	}
+}
 
 // A workstream IS the TASK note at its path: created with it, kept by
 // fab, DONE with its pull requests once it is done. Its id is the path,

@@ -19,3 +19,6 @@ source = "fabapi"
 
 [env.chief.modules.fab.settings]
 fab = "tcp://localhost:7070"
+# Contributor reads github.com even if GH_HOST points to Enterprise.
+# A missing login disables only GitHub inspection.
+githubToken = "cmd://gh auth token --hostname github.com 2>/dev/null || true"

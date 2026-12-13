@@ -624,6 +624,18 @@ func TestQuietTicksLeaveNoFeed(t *testing.T) {
 		r.Store.db.QueryRow(`SELECT count(*) FROM steps WHERE ws = ?`, w.ID).Scan(&n)
 		return n
 	}
+	// The gate tick changed state and must still be discoverable by kind,
+	// even though ticks don't have a separate event entry.
+	ticks, err := r.Store.workstreamFeed(ctx, w.ID, 0, "tick", 50)
+	if err != nil || len(ticks) == 0 {
+		t.Fatalf("missing gate tick: %v", err)
+	}
+	for _, tick := range ticks {
+		var step struct{ Kind string }
+		if tick.Type != "step" || json.Unmarshal(tick.Data, &step) != nil || step.Kind != "tick" {
+			t.Fatalf("unexpected tick entry: %+v", tick)
+		}
+	}
 	before, stepsBefore := feedLen(), steps()
 	got, _, _ := r.Store.Workstream(ctx, w.ID)
 	for i := 0; i < 5; i++ {
@@ -639,6 +651,23 @@ func TestQuietTicksLeaveNoFeed(t *testing.T) {
 	}
 	if now, _, _ := r.Store.Workstream(ctx, w.ID); !now.UpdatedAt.Equal(got.UpdatedAt) {
 		t.Errorf("quiet ticks bumped updated_at")
+	}
+
+	// A refusal is visible too: resuming after the gate tick should find
+	// exactly that failure, not the intervening quiet polls.
+	e.mu.Lock()
+	e.failStep = "factory: poll failed"
+	e.mu.Unlock()
+	if _, err := r.Tick(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "tick refused", func() bool {
+		ws, _, _ := r.Store.Workstream(ctx, w.ID)
+		return strings.Contains(ws.Error, "poll failed")
+	})
+	refused, err := r.Store.workstreamFeed(ctx, w.ID, ticks[len(ticks)-1].Seq, "tick", 50)
+	if err != nil || len(refused) != 1 || refused[0].Type != "step.refused" || !strings.Contains(string(refused[0].Data), "poll failed") {
+		t.Fatalf("expected refused tick after gate: %+v, %v", refused, err)
 	}
 }
 
