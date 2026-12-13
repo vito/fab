@@ -406,6 +406,12 @@ let building(d: Step!, o: Observed!): Step! {
   # (canned observations, or a builder that planned nothing) the state's
   # plan with `head` as its top layer's head.
   let plan = o.plan ?? planAt(r.state, o.head ?? "")
+  # Ask before checking the default branch: the builder may have pushed
+  # entirely different branches. This is another turn, not a gate kick-back.
+  if (!plan.byBuilder and r.state.round.planReminder != n) {
+    r.state.round.planReminder = n
+    return r.send(b.handle, "You haven't handed fab your pull request plan. Call planPullRequests with the branches bottom-first and a title and body for each, then reply with your report.").waitOn(b.handle)
+  }
   # The plan rules are the delivery tools' (delivery/), so the tool refuses
   # what this would.
   let problems = delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
@@ -431,7 +437,7 @@ let building(d: Step!, o: Observed!): Step! {
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
-  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and the builder's report") }
+  let noted = if (plan.byBuilder) { r } else { r.note("still no planPullRequests after a reminder: falling back to one pull request with the workstream's title and the builder's report") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
 

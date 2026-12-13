@@ -133,6 +133,10 @@ type Rounds {
   """
   build: Int! = 0
   """
+  The build round in which we last asked for a missing pull request plan.
+  """
+  planReminder: Int = null
+  """
   Gate rounds run.
   """
   gate: Int! = 0

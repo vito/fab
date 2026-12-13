@@ -76,6 +76,14 @@ type FabDev {
   }
 
   """
+  No plan: ask the builder once per build round, then fall back to one PR.
+  """
+  factoryNoPlan(source: Workspace!): Void @check {
+    print(checkFactoryNoPlan(factory(ws: source)))
+    null
+  }
+
+  """
   Gate BLOCKs: two automatic kick-backs, then the gate-cap question and its
   answers.
   """

@@ -43,7 +43,10 @@ let steerEv(text: String!): String! {
 let none: String! = "{}"
 
 let idle(reply: String!, head: String!): String! {
-  JSON.encode({{builderState: "IDLE", builderReply: reply, head: head, baseHead: "b0"}})
+  JSON.encode({{
+    builderState: "IDLE", builderReply: reply, head: head, baseHead: "b0",
+    plan: {{byBuilder: true, layers: [{{layer: 1, branch: branch1, title: "docs: fix typo", body: "Fixes README.", head: head}}]}},
+  }})
 }
 
 let gateSaid(head: String!, report: String!): String! {
@@ -203,15 +206,14 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let r1b = parsed(o1b)
   assert { r1b.transitions.isEmpty and r1b.waits.map { w => w.agent } == [builderH] }
 
-  # It settles without a plan: one pull request on the work branch. No
-  # per-stage reports.
+  # It plans one pull request on the work branch. No per-stage reports.
   let o2 = stepOf(f, nextState(o1), settledEv(builderH), idle("Fixed both typos in README.md; pushed h1.", "h1"))
   let r2 = parsed(o2)
   assert { r2.transitions.map { t => [t.from, t.to] } == [["build", "gate"]] }
   assert { r2.again and r2.reports.isEmpty }
   assert { r2.state.lastBuild!.head == "h1" }
-  assert { r2.state.plan!.layers.map { l => [l.branch, l.head] } == [[branch1, "h1"]] and !r2.state.plan!.byBuilder }
-  assert { r2.notes.any { n => n.contains("planned no pull request") } }
+  assert { r2.state.plan!.layers.map { l => [l.branch, l.head] } == [[branch1, "h1"]] and r2.state.plan!.byBuilder }
+  assert { r2.sends.isEmpty and r2.notes.isEmpty }
 
   # The gate passes; its sub-agents come back as agents of round 1.
   let o3 = stepOf(f, nextState(o2), ev("tick"), JSON.encode({{head: "h1", gate: passReport, gateAgents: [{{handle: "f1", name: "finder-general", role: "gate"}}, {{handle: "e1", name: "editor", role: "gate"}}]}}))
@@ -253,6 +255,38 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let o7 = stepOf(f, nextState(o6), ev("tick"), none)
   assert { parsed(o7).transitions.isEmpty and parsed(o7).waits.isEmpty }
   "happy path: intake -> build -> gate -> deliver (draft open, reporter writing) -> merged -> done -> report.html"
+}
+
+let checkFactoryNoPlan(f: Dagger.Factory!): String! {
+  let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let waiting = stepOf(f, started, ev("tick"), JSON.encode({{builderState: "WAITING_INPUT"}}))
+  assert { parsed(waiting).sends.isEmpty }
+  # The builder might not have pushed the default branch at all.
+  let asked = stepOf(f, nextState(waiting), settledEv(builderH), JSON.encode({{builderState: "IDLE", head: ""}}))
+  let r = parsed(asked)
+  assert { r.transitions.isEmpty and !r.again and r.waits.map { w => w.agent } == [builderH] }
+  assert { r.sends.map { m => m.agent } == [builderH] and r.sends[0]!.resume and r.sends[0]!.message.contains("planPullRequests") }
+  assert { r.state.round.build == 1 and r.state.round.kickbacks == 0 }
+  let planned = parsed(stepOf(f, nextState(asked), settledEv(builderH), stackPlan("s1", "s2")))
+  assert { planned.state.workstream.phase == "gate" and planned.state.plan!.byBuilder and planned.state.lastBuild!.head == "s2" }
+  assert { planned.sends.isEmpty and planned.notes.isEmpty }
+
+  # Or, still no plan. A tick sees the same settle as an agent event.
+  let missing = JSON.encode({{builderState: "IDLE", builderReply: "My report", head: "h1", baseHead: "b0"}})
+  let fallback = stepOf(f, nextState(asked), ev("tick"), missing)
+  let rr = parsed(fallback)
+  assert { rr.sends.isEmpty and rr.state.workstream.phase == "gate" and !rr.state.plan!.byBuilder }
+  assert { rr.notes.any { n => n.contains("falling back") } }
+  let pr = plan(f, nextState(fallback))
+  assert { pr.branch == branch1 and pr.title == "Fix the typo in README" and pr.body.hasPrefix("My report\n") }
+
+  # A gate kick-back starts a new round with its own one reminder.
+  let blocked = nextState(stepOf(f, nextState(fallback), ev("tick"), gateSaid("h1", blockReport)))
+  let again = stepOf(f, blocked, ev("tick"), missing)
+  assert { parsed(again).sends.length == 1 and parsed(again).state.round.build == 2 }
+  let end = parsed(stepOf(f, nextState(again), settledEv(builderH), missing))
+  assert { end.sends.isEmpty and end.state.workstream.phase == "gate" and end.state.round.kickbacks == 1 }
+  "no plan: one reminder per round, then the builder's plan or a noted fallback"
 }
 
 let checkFactoryDelivery(f: Dagger.Factory!): String! {
@@ -528,7 +562,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
     ],
   }})
   let body = deliverPlanOf(f, delivering, prov)[0]!.body
-  assert(message: body) { body.hasPrefix("fixed\n") }
+  assert(message: body) { body.hasPrefix("Fixes README.\n") }
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
