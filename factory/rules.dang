@@ -454,7 +454,7 @@ let gating(d: Step!, o: Observed!): Step! {
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
-    let g = LastGate(round: n, head: head, verdict: verdict, report: report)
+    let g = LastGate(round: n, head: head, verdict: verdict, report: report, branches: layersOf(r.state).map { l => l.branch })
     r.state.lastGate = g
     r.state.gates = r.state.gates.reject { x => x.round == n } + [g]
   }
@@ -710,7 +710,6 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
 # the title and body each pull request should have.
 let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]! {
   let ls = layersOf(s)
-  let foot = footer(s, p)
   # Open pull requests on branches the plan no longer has (a steer turned
   # one pull request into a stack, say) are closed, after the new ones
   # open: fab opened them, and nothing would follow them any more.
@@ -729,7 +728,7 @@ let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]!
       action: a,
       number: n,
       title: layerTitle(s, l),
-      body: layerBody(s, l, foot),
+      body: layerBody(s, l, p),
     )
   } + stale
 }
@@ -754,7 +753,7 @@ let layerTitle(s: State!, l: Layer!): String! {
 # A pull request's body: the builder's (its report, when it planned
 # nothing), a "Depends on" line where stacks are not enabled, and fab's
 # footer. Never the owner's brief.
-let layerBody(s: State!, l: Layer!, foot: String!): String! {
+let layerBody(s: State!, l: Layer!, p: Provenance!): String! {
   let own = l.body.trimSpace
   let text = if (own != "") { own } else {
     let b = s.lastBuild
@@ -771,7 +770,7 @@ let layerBody(s: State!, l: Layer!, foot: String!): String! {
       }
     }
   }
-  (parts + [text, "", foot]).join("\n")
+  (parts + [text, "", footer(s, p, l)]).join("\n")
 }
 
 let dependsLine(number: Int!): String! {
@@ -1177,7 +1176,7 @@ let gateBriefing(s: State!): String! {
   let parts = [s.workstream.title, "", s.workstream.brief]
   let ls = layersOf(s)
   if (ls.length > 1) {
-    parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). Name the layer each finding belongs to:`]
+    parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). Layer ranges for attributing findings (claim prefix "[layer N] " when one layer owns it):`]
     parts += ls.map { l =>
       let below = if (l.layer == 1) { s.workstream.base } else { (ls[l.layer - 2] ?? Layer(branch: "?")).branch }
       let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
@@ -1362,12 +1361,29 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   ["Traces: " + parts.join(" · ")]
 }
 
-# fab's footer under every pull request's body: trace links, each gate
-# round's findings folded with how each was addressed, and a "Built by fab"
-# line. Deterministic, compact, for auditing; never the brief, never a link
-# to fab.
-let footer(s: State!, p: Provenance!): String! {
+# The finders prefix a claim with [layer N]. Also accept a leading
+# "Layer N:" from older reports, but not incidental mentions in the text.
+# A missing layer or a branch since dropped from the plan is unattributed.
+let findingBranch(f: GateFinding!, g: LastGate!, branches: [String!]!): String! {
+  let tag = f.claim.match(`(?i)^\[?layer\s+(\d+)(?:\]|:)`)
+  if (tag == null) {
+    return ""
+  }
+  let n = (tag.captures[0] ?? "0").toInt rescue { err: Error => 0 }
+  let reviewed = if (g.branches.isEmpty) { branches } else { g.branches }
+  if (n < 1 or n > reviewed.length) {
+    return ""
+  }
+  let branch = reviewed[n - 1]!
+  if (branches.contains(branch)) { branch } else { "" }
+}
+
+# All trace links on every layer. Fold findings by round, preserving the
+# original numbers for answers and putting unattributed ones on top only.
+let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   let gs = gatesOf(s)
+  let branches = layersOf(s).map { l => l.branch }
+  let stack = branches.length > 1
   let lines: [String!]! = ["---", ""]
   let traces = traceLines(s, p, gs.map { g => g.round })
   if (!traces.isEmpty) {
@@ -1375,16 +1391,25 @@ let footer(s: State!, p: Provenance!): String! {
   }
   gs.each { g, i =>
     let last = i == gs.length - 1
-    let fs = findingsOf(g.report)
-    let count = firstLine(g.report).split(" · ")[1] ?? ""
-    let summary = `Review gate round ${toString(g.round)}: ${g.verdict}` + (if (count == "") { "" } else { " · " + count }) + ` at ${short(g.head)}`
-    lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
-    if (fs.isEmpty) {
-      lines += ["No findings."]
-    } else {
-      lines += fs.map { f =>
-        "- " + f.section + " #" + toString(f.number) + " `" + f.place + "` " + excerpt(f.claim, 200) + " → **" + addressed(s, g, f, last) + "**"
+    let own: [String!]! = []
+    let other: [String!]! = []
+    findingsOf(g.report).each { f =>
+      let branch = if (stack) { findingBranch(f, g, branches) } else { layer.branch }
+      if (branch == layer.branch or (branch == "" and layer.layer == branches.length)) {
+        let entry = "- " + f.section + " #" + toString(f.number) + " `" + f.place + "` " + excerpt(f.claim, 200) + " → **" + addressed(s, g, f, last) + "**"
+        if (branch == "") { other += [entry] } else { own += [entry] }
       }
+    }
+    # The verdict and head are for the whole stack, not the layer. Don't
+    # present the report's total as the number of findings shown here.
+    let count = if (stack) { "whole stack" } else { firstLine(g.report).split(" · ")[1] ?? "" }
+    let summary = `Review gate round ${toString(g.round)}: ${g.verdict}` + (if (count == "") { "" } else { " · " + count }) + ` at ${short(g.head)}`
+    lines += [`<details><summary>${escHtml(summary)}</summary>`, ""] + own
+    if (!other.isEmpty) {
+      if (!own.isEmpty) { lines += [""] }
+      lines += ["#### Unattributed findings", ""] + other
+    } else if (own.isEmpty) {
+      lines += [if (stack) { "No findings for this layer." } else { "No findings." }]
     }
     lines += ["", "</details>"]
   }

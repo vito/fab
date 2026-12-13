@@ -575,6 +575,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   assert(message: body) { body.contains("<details><summary>Review gate round 2: PASS · 1 nit at h2</summary>") and body.contains("- NIT #1 `README.md:9` a stray blank line → **open**") }
   assert(message: body) { body.trimSpace.hasSuffix("<sub>Built by fab.</sub>") }
   assert(message: body) { !body.contains("fab.example") and !body.contains(briefText) }
+  assert { !body.contains("Unattributed") and !body.contains("whole stack") }
 
   # No provenance (an old runner), or null: no trace links, the rest as is.
   let bare = deliverPlanOf(f, delivering, "")[0]!.body
@@ -585,6 +586,47 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   let d2 = nextState(stepOf(f, nextState(unanswered), ev("tick"), gateSaid("h2", pass2)))
   assert { deliverPlanOf(f, d2, "")[0]!.body.contains("**resolved by round 2 (no answer recorded)**") }
   "footer: builder and per-round gate traces (session trace without agents), findings with answers, Built by fab; no brief, no fab link"
+}
+
+let checkStackFooters(f: Dagger.Factory!): String! {
+  let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let built = nextState(stepOf(f, started, settledEv(builderH), stackPlan("s1", "s2")))
+  let first = "BLOCK · 1 important, 2 nits\nIMPORTANT:\n- #1 core.go:1 — [layer 1] core bug\nNIT:\n- #2 README.md:2 — [layer 2] docs typo\n- #3 main.go:3 — related to layer 1 but spans both"
+  let blocked = nextState(stepOf(f, built, ev("tick"), gateSaid("s2", first)))
+  let fixed = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{
+    builderState: "IDLE", head: "s3", answers: [
+      {{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: ""}},
+      {{round: 1, finding: 2, status: "DECLINED", commit: "", note: "intentional"}},
+      {{round: 1, finding: 3, status: "DEFERRED", commit: "", note: "next release"}},
+    ],
+  }})))
+  let second = "PASS · 1 nit\nNIT:\n- #1 main.go:3 — [layer 9] unknown layer"
+  let ready = nextState(stepOf(f, fixed, ev("tick"), gateSaid("s3", second)))
+  let prov = JSON.encode({{agents: [
+    {{handle: builderH, name: "builder", role: "builder", url: "https://dagger.cloud/build"}},
+    {{handle: "f1", name: "r1/finder", role: "gate", url: "https://dagger.cloud/first"}},
+    {{handle: "f2", name: "r2/finder", role: "gate", url: "https://dagger.cloud/second"}},
+  ]}})
+  let acts = deliverPlanOf(f, ready, prov)
+  let lower = acts[0]!.body
+  let upper = acts[1]!.body
+  assert(message: lower) { lower.contains("core bug → **fixed in abc1234**") and lower.contains("No findings for this layer.") }
+  assert(message: lower) { !lower.contains("docs typo") and !lower.contains("Unattributed") and !lower.contains("main.go") and !lower.contains("2 nits") }
+  assert(message: upper) { !upper.contains("core bug") and upper.contains("docs typo → **not changed: intentional**\n\n#### Unattributed findings\n\n- NIT #3") }
+  assert(message: upper) { upper.contains("spans both → **deferred: next release**") and upper.contains("unknown layer → **open**") }
+  acts.each { a =>
+    assert { ["build", "first", "second"].all { name => a.body.contains("https://dagger.cloud/" + name) } }
+    # gh finds an existing draft for this branch and rewrites its body.
+    let got = ghEdited(f, JSON.encode(a), fakeGh(a.base, true, ""))
+    assert(message: got.url) { got.url.contains(a.body.replace("\n", ";")) }
+  }
+  let unsupported = nextState(stepOf(f, ready, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported")))
+  assert { deliverPlanOf(f, unsupported, prov)[1]!.body == "Depends on #11\n\n" + upper }
+  # Replacing a branch doesn't give its old findings to its successor.
+  let changed = nextState(stepOf(f, blocked, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
+  let replaced = deliverPlanOf(f, changed, prov)
+  assert { !replaced[0]!.body.contains("core bug") and replaced[1]!.body.contains("#### Unattributed findings\n\n- IMPORTANT #1") }
+  "stack footers: only this layer's findings, unattributed on top, all traces on both drafts"
 }
 
 # The final report: a reporter's report becomes report.html; one that
@@ -689,6 +731,11 @@ let fakeGhScript: String! = """
     *state*) echo OPEN ;;
     esac ;;
   "pr edit")
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = --body-file ] && cat "$a" >> /tmp/fakegh.log
+      prev="$a"
+    done
     if [ -n "$FAIL" ]; then echo "$FAIL" >&2; exit 1; fi
     case "$*" in
     *--base*)

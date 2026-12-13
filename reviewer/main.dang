@@ -2039,6 +2039,10 @@ let finderPrompt: String! = """
   reviewer would: what is wrong, what is risky, and what does not hold up.
   Not what you would have written differently.
 
+  When the briefing lists a stack's numbered layer ranges, prefix each
+  "claim" with "[layer N] " for the layer that introduced the problem.
+  Leave the prefix off if you cannot attribute it to one layer.
+
   YOUR WORKSPACE IS YOUR PRIVATE SANDBOX: a copy of the head commit that
   nobody else sees, with the merge base in its history. Read the code
   around the diff, its callers and what it relies on, not just the diff,

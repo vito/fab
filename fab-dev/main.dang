@@ -142,6 +142,7 @@ type FabDev {
   """
   factoryFooter(source: Workspace!): Void @check {
     print(checkFactoryFooter(factory(ws: source)))
+    print(checkStackFooters(factory(ws: source)))
     null
   }
 

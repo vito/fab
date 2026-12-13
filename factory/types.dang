@@ -175,6 +175,10 @@ type LastGate {
   The reviewer gate's report, verbatim.
   """
   report: String! = ""
+  """
+  Branches in layer order at review time. A later plan can replace layers.
+  """
+  branches: [String!]! = []
 }
 
 """
