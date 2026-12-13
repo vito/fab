@@ -39,9 +39,12 @@ func TestReviewJournal(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	subject := func(nonce string) string {
+		return fmt.Sprintf(`{"nonce":%q,"round":2,"head":"abc","labels":["one","two"],"previousNumbers":[1,2],"preexistingNumbers":[2]}`, nonce)
+	}
 	start := func(nonce string) grants {
 		var g grants
-		raw := request("POST", "", fmt.Sprintf(`{"nonce":%q,"round":1,"head":"abc","labels":["one","two"]}`, nonce), 200)
+		raw := request("POST", "", subject(nonce), 200)
 		if err := json.Unmarshal([]byte(raw), &g); err != nil {
 			t.Fatal(err)
 		}
@@ -59,6 +62,14 @@ func TestReviewJournal(t *testing.T) {
 	post(g.Finders[0], issue, 200)
 	st.Close()
 	open()
+	for _, changed := range []string{
+		strings.Replace(subject(key), `[1,2]`, `[2,3]`, 1),
+		strings.Replace(subject(key), `[2]`, `[1]`, 1),
+		strings.Replace(subject(key), `"two"`, `"other"`, 1),
+		strings.Replace(subject(key), `}`, `,"maxRounds":5}`, 1),
+	} {
+		request("POST", "", changed, 409)
+	}
 	if start(key).Run != g.Run {
 		t.Fatal("start replay changed run")
 	}

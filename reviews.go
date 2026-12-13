@@ -139,11 +139,14 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	if err = json.Unmarshal(body, &j); err != nil {
+	// Decode into fresh storage: j shares the request's slices, and a
+	// field omitted from the original subject must keep its zero value.
+	var original reviewSubject
+	if err = json.Unmarshal(body, &original); err != nil {
 		storeError(w, err)
 		return
 	}
-	if !reflect.DeepEqual(j.reviewSubject, in.reviewSubject) {
+	if !reflect.DeepEqual(original, in.reviewSubject) {
 		httpError(w, 409, errors.New("nonce already used"))
 		return
 	}
