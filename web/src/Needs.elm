@@ -774,7 +774,7 @@ promptControls key busy model pr =
             div []
                 [ div [ class "reply" ]
                     [ if pr.multiline then
-                        textarea [ class "input mono", rows 3, value v, onInput (Draft key), attribute "aria-label" "secret", attribute "autocomplete" "off", attribute "spellcheck" "false" ] []
+                        textarea [ class "input mono secret", rows 3, value v, onInput (Draft key), attribute "aria-label" "secret", attribute "autocomplete" "off", attribute "spellcheck" "false" ] []
 
                       else
                         input [ class "input", type_ "password", value v, onInput (Draft key), Ui.onEnter send, placeholder "Secret…", attribute "autocomplete" "new-password", attribute "aria-label" "secret" ] []

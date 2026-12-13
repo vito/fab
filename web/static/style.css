@@ -195,6 +195,8 @@ a.pill:hover { text-decoration: none; filter: brightness(1.05); }
 textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height: 1.5; }
 .input:focus, .select:focus { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .input::placeholder, .input-bare::placeholder { color: var(--fg-faint); }
+/* A multiline secret is masked as it is typed, as a password field is. */
+textarea.secret { -webkit-text-security: disc; text-security: disc; }
 .input-quiet { background: transparent; border-style: dashed; }
 .input-bare { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--fg); font: inherit; font-size: 13.5px; }
 .select { width: auto; padding-right: 28px; }
