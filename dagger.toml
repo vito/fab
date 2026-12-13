@@ -9,3 +9,13 @@ source = "fab-dev"
 
 [modules.factory]
 source = "factory"
+
+# The owner's chief-of-staff tools (fabapi/): `dagger agent --env chief` in
+# this checkout, with fab serving on the owner's machine. Only in this env:
+# fab's builders work in vito/fab checkouts too, on the owner's machine,
+# where this would reach his fab.
+[env.chief.modules.fab]
+source = "fabapi"
+
+[env.chief.modules.fab.settings]
+fab = "tcp://localhost:7070"

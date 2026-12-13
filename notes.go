@@ -108,6 +108,7 @@ type NoteInput struct {
 	Design      *bool    `json:"design"`
 	Labels      []string `json:"labels"`
 	Agent       string   `json:"agent"`
+	KeepAgent   bool     `json:"keepAgent"` // edit an open question without changing the answer recipient
 	Blocking    *bool    `json:"blocking"`
 	BlockedBy   []string `json:"blockedBy"`
 }
@@ -316,6 +317,11 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	case err != nil:
 		return n, err
 	default:
+		// Keep the waiting agent when the owner edits an open question.
+		// Read it here, not in the client: another revision can reassign it.
+		if in.KeepAgent && n.Agent == "" && old.NeedsAnswer() && n.NeedsAnswer() {
+			n.Agent = old.Agent
+		}
 		if in.Blocking == nil && n.Kind == "QUESTION" {
 			n.Blocking = old.Blocking
 		}

@@ -141,9 +141,24 @@ func TestNotesAPI(t *testing.T) {
 
 	// A note outside any workstream goes straight to the agent it names.
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "ok?", "agent": "H-solo"}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/q", "kind": "QUESTION", "text": "still ok?", "keepAgent": true}, 201, nil)
 	call(t, srv, "POST", noteURL("solo/q")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
 	if len(ans.Steered) != 0 || len(ans.SentTo) != 1 || ans.SentTo[0] != "H-solo" {
 		t.Errorf("solo answer went to %q %v", ans.Steered, ans.SentTo)
+	}
+
+	// Without keepAgent the API still allows replacing and clearing it.
+	for _, handle := range []string{"H-first", "H-next", ""} {
+		var edit struct{ Note Note }
+		call(t, srv, "POST", "/v1/notes", map[string]any{"id": "solo/edit", "kind": "QUESTION", "text": "edit?", "agent": handle}, 201, &edit)
+		if edit.Note.Agent != handle {
+			t.Fatalf("revision has agent %q, want %q", edit.Note.Agent, handle)
+		}
+	}
+	var cleared struct{ SentTo []string }
+	call(t, srv, "POST", noteURL("solo/edit")+"/answer", map[string]string{"answer": "yes"}, 200, &cleared)
+	if len(cleared.SentTo) > 0 {
+		t.Fatalf("answer after clearing sent to %v", cleared.SentTo)
 	}
 
 	// An answer goes to everything blocked on it: the workstream it is
