@@ -205,7 +205,7 @@ route shared url =
                     Nothing
 
                 else
-                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base" }
+                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base", decision = q "decision" }
 
             ( m, c ) =
                 Home.init shared prefill
