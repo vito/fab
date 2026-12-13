@@ -348,9 +348,9 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
   let code = out.exitCode
   let stdout = out.stdout
   if (code != 0) {
-    # fab's error is the body (stdout); with none, curl itself failed (a
-    # refused connection, say), and says so on stderr.
-    let said = if (stdout.trimSpace != "") { stdout.trimSpace } else { out.stderr.trimSpace }
+    # fab's error is the body (stdout); with none, fab stayed away (or curl
+    # itself failed), and the last line on stderr says so.
+    let said = if (stdout.trimSpace != "") { stdout.trimSpace } else { out.stderr.trimSpace.split("\n").takeLast[0] ?? "" }
     raise `fab ${method} ${path}: ${said}`
   }
   stdout
@@ -359,12 +359,44 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
 # Fails (exit 22) on HTTP errors, printing fab's {"error"} body. The Host
 # is localhost: fab answers only to its own names (its DNS-rebinding guard),
 # and the tunnel lands on the host's localhost anyway.
+#
+# fab restarts (to upgrade) while agents work, so a request waits it out in
+# place rather than failing the agent's tool call: while nothing answers (a
+# refused or dropped connection) or fab says 503 (no runner yet), it tries
+# again, backing off to every 10s, for up to 10 minutes. fab shuts down
+# gracefully, so a request it took is answered. delivery/'s upload does the
+# same.
 let curlScript: String! = """
-  if [ "$1" = GET ]; then
-    curl -sS --fail-with-body -H 'Host: localhost' "$2"
-  else
-    curl -sS --fail-with-body -X "$1" -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$2"
-  fi
+  attempt() {
+    if [ "$1" = GET ]; then
+      curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -H 'Host: localhost' "$2"
+    else
+      curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -X "$1" -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$2"
+    fi
+  }
+  patience=600
+  deadline=$(( $(date +%s) + patience ))
+  delay=1
+  while :; do
+    : > /tmp/out
+    status=$(attempt "$@" 2>/tmp/err)
+    code=$?
+    case "$code:$status" in
+      0:*) cat /tmp/out; exit 0 ;;
+      22:503|6:*|7:*|28:*|52:*|55:*|56:*) ;;
+      *) cat /tmp/out; cat /tmp/err >&2; exit "$code" ;;
+    esac
+    why=$(tail -n1 /tmp/err)
+    [ "$status" = 503 ] && why="503 $(cat /tmp/out)"
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "fab was away for ${patience}s: $why" >&2
+      exit "$code"
+    fi
+    echo "fab is away ($why); trying again in ${delay}s" >&2
+    sleep "$delay"
+    delay=$(( delay * 2 ))
+    [ "$delay" -gt 10 ] && delay=10
+  done
 """
 
 let escapeQuery(s: String!): String! {

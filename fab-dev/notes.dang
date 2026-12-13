@@ -110,9 +110,13 @@ let notesTunnelScript: String! = """
   #!/bin/sh
   set -u
   fail() { echo "✘ $*"; echo "--- fab log"; tail -20 /tmp/fab.log; exit 1; }
-  fab serve --demo --listen 127.0.0.1:7070 >/tmp/fab.log 2>&1 &
-  for i in $(seq 60); do curl -sf http://127.0.0.1:7070/v1/workstreams >/dev/null 2>&1 && break; sleep 1; done
-  curl -sf http://127.0.0.1:7070/v1/workstreams >/dev/null || fail "fab did not come up"
+  start_fab() {
+    fab serve --demo --listen 127.0.0.1:7070 >>/tmp/fab.log 2>&1 &
+    FAB=$!
+    for i in $(seq 60); do curl -sf http://127.0.0.1:7070/v1/workstreams >/dev/null 2>&1 && break; sleep 1; done
+    curl -sf http://127.0.0.1:7070/v1/workstreams >/dev/null || fail "fab did not come up"
+  }
+  start_fab
   gql() {
     curl -sS -u "$DAGGER_SESSION_TOKEN:" -H 'Content-Type: application/json' \
       --data-binary "$1" "http://127.0.0.1:$DAGGER_SESSION_PORT/query"
@@ -139,5 +143,26 @@ let notesTunnelScript: String! = """
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
   B=$(echo "$R" | jq -r '.data.notes.brief // empty')
   echo "$B" | grep -q "? tunnel" || fail "brief() through the tunnel: $R"
+  echo "✔ brief() reads it back"
+  # fab restarts under working agents: a note() made while it is down
+  # waits in place, through the same tunnel, until it is back.
+  kill "$FAB" && wait "$FAB"
+  curl -sf http://127.0.0.1:7070/v1/workstreams >/dev/null 2>&1 && fail "fab is still up"
+  Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { note(id: "restart", kind: TASK, text: "Made while fab was down") } }'
+  gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')" >/tmp/away.json &
+  AWAY=$!
+  sleep 5
+  kill -0 "$AWAY" 2>/dev/null || fail "note() did not wait for fab: $(cat /tmp/away.json)"
+  echo "✔ note() waits while fab is down"
+  start_fab
+  wait "$AWAY"
+  R=$(cat /tmp/away.json)
+  N=$(echo "$R" | jq -r '.data.notes.note // empty')
+  echo "$N" | grep -q "noted t/restart (rev 1)" || fail "note() across a restart: $R"
+  echo "✔ and lands once fab is back: $N"
+  Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { brief } }'
+  R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
+  B=$(echo "$R" | jq -r '.data.notes.brief // empty')
+  echo "$B" | grep -q "restart" || fail "brief() after the restart: $R"
   echo "✔ brief() reads it back"
 """
