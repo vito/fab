@@ -313,6 +313,7 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     }
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
+  d.state.builderReview = assignedReview(s)
   if (e.kind == "created") {
     return created(d, o)
   }
@@ -431,6 +432,7 @@ let building(d: Step!, o: Observed!): Step! {
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
+  r.state.builderReview = 0
   let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and the builder's report") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
@@ -476,6 +478,21 @@ let gating(d: Step!, o: Observed!): Step! {
   )
 }
 
+# Keep the builder's assignment separate from the cumulative kick-back
+# budget: Stop or Deliver anyway can leave the latter nonzero. For snapshots
+# from before builderReview, infer only an in-progress build or build retry.
+let assignedReview(s: State!): Int! {
+  let assigned = s.builderReview
+  if (assigned != null) { return assigned }
+  let g = s.lastGate
+  let f = s.failure
+  let retry = s.workstream.phase == "failed" and f != null and f.phase == "build" and !s.questions.isEmpty
+  if (g != null and g.verdict == "BLOCK" and g.round > s.synced and s.round.kickbacks > 0 and (s.workstream.phase == "build" or retry)) {
+    return g.round
+  }
+  0
+}
+
 # Back to the builder with the last gate report (and the owner's guidance).
 # When the builder was gone (its session ended), observe spawned a new one
 # on the branch head with the report in its task, so nothing is sent.
@@ -485,6 +502,7 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
     return d.fail("gate", err)
   }
   let r = d
+  r.state.builderReview = r.state.round.gate
   let spawned = o.spawned
   if (spawned != null) {
     r = r.withBuilder(spawned)
@@ -863,6 +881,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
 
 let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (i == 1) {
+    d.state.builderReview = 0
     return d.note("the owner abandoned the workstream")
   }
   let f = d.state.failure
@@ -1122,12 +1141,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
-  # The initial kick-back is observed in gate before the counter advances.
-  # A replacement mid-build (including Retry) inherits that assignment,
-  # not a PASS or an old BLOCK the owner already delivered despite.
   let g = s.lastGate
-  let continuing = (w.phase == "build" or w.phase == "failed") and s.round.kickbacks > 0
-  if (g != null and g.verdict == "BLOCK" and g.round > s.synced and (w.phase == "gate" or continuing)) {
+  if (g != null and g.verdict == "BLOCK" and g.round == assignedReview(s)) {
     parts += [
       "",
       findingGuidance(s, toString(g.round)),
@@ -1135,6 +1150,12 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
       `fab's review gate last reviewed this work at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Recheck what still applies; keep existing answers unless something changed. Its report:`,
       "",
       g.report.trimSpace,
+    ]
+  } else if (resuming and g != null) {
+    parts += [
+      "",
+      `Historical review at ${short(g.head)} (round ${toString(g.round)}: ${g.verdict}). Context only, not a kick-back. Do not revisit, answer or file tasks for these findings unless the owner explicitly asks:`,
+      quoted(g.report.trimSpace),
     ]
   }
   let p = s.plan

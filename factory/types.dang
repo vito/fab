@@ -276,6 +276,11 @@ type State {
   """
   asked: Int! = 0
   lastBuild: LastBuild = null
+  """
+  Builder instruction: answer this review round on resume. Zero for no
+  assignment; null in older snapshots. Never used to decide gate outcomes.
+  """
+  builderReview: Int = null
   lastGate: LastGate = null
   """
   Every gate round that reached a verdict, oldest first: the pull requests'

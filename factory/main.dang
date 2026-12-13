@@ -133,6 +133,7 @@ type Factory {
        "round": {"build": 0, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
+       "builderReview": 0,                    # round assigned to the builder; 0 for none
        "lastGate": {"round", "head", "verdict", "report"}?,
        "gates": [{"round", "head", "verdict", "report"}],   # every round with a verdict
        "synced": 0, "stack": "" | "linked" | "unsupported",
@@ -226,8 +227,9 @@ type Factory {
     round), and reopening deliver or done resets the kick-back count. If
     the builder is gone (its session released) or stopped, a new one
     starts on the top of the stack with the brief, the steer, its earlier
-    plan and any active kick-back, so the runner may release the sessions
-    of done and failed workstreams.
+    plan and any active kick-back. When resuming a branch, an older
+    review is context only, not a new assignment. The runner may release
+    the sessions of done and failed workstreams.
   - answered: "failed" Retry returns to the failed phase (resuming the
     builder, or respawning it if it is gone or stopped); Abandon stays
     failed. "gate-cap": kick back (free text: kick back with it as
@@ -326,14 +328,19 @@ type Factory {
   """
   Preview a replacement builder's task without spawning it or fetching
   scope decisions. For fab-dev's checks: unlike a live builder's message,
-  this isn't in step.sends. Pass the state at spawn (including lastGate).
+  this isn't in step.sends. For an automatic kick-back, pass the new
+  blockedReport and head alongside the pre-tick state.
   """
-  replacementTask(state: String!, event: String!, resuming: Boolean! = true): String! {
+  replacementTask(state: String!, event: String!, resuming: Boolean! = true, blockedReport: String! = "", head: String! = ""): String! {
     let s: State! = JSON.decode(state)
     let e: Event! = JSON.decode(event)
     let guidance = if (e.kind == "steer") {
       steerGuidance(e.text ?? "")
-    } else if (kicksBack(s, e) or (e.kind == "tick" and s.workstream.phase == "gate")) {
+    } else if (kicksBack(s, e) or blockedReport != "") {
+      if (blockedReport != "") {
+        s.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: blockedReport)
+      }
+      s.builderReview = s.lastGate!.round
       kickBackGuidance(guidanceOf(s, e))
     } else {
       retryGuidance(s, e)
@@ -458,6 +465,9 @@ type Factory {
   # or fab restarted) or stopped, spawn a new one on the branch head with
   # `guidance`, and record it in o.spawned.
   let liveBuilderFor(s: State!, o: Observed!, guidance: String!): Observed! {
+    # The replacement gets its assignment before decide records the kick-back.
+    let g = s.lastGate
+    if (g != null) { s.builderReview = g.round }
     let r = o
     let b = builderOf(s)
     if (b == null) {

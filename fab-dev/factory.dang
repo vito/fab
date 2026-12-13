@@ -839,9 +839,25 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   assert { ob.state.questions.isEmpty }
 
   # Stop: failed, without another question.
-  let os = parsed(stepOf(f, asked, answerEv("Q-1", "stop"), none))
+  let stop = stepOf(f, asked, answerEv("Q-1", "stop"), none)
+  let os = parsed(stop)
   assert { os.transitions.map { t => [t.from, t.to] } == [["gate", "failed"]] }
   assert { os.questions.isEmpty and os.state.failure!.error == "stopped by the owner" }
+
+  # The previous two kick-backs don't assign round three after Stop or
+  # an abandoned delivery, even if we replace the steered builder again.
+  let deliver = nextState(stepOf(f, asked, answerEv("Q-1", "B"), none))
+  let failed = nextState(stepOf(f, deliver, ev("tick"), JSON.encode({{error: "could not open PR"}})))
+  let abandoned = nextState(stepOf(f, failed, answerEv("Q-2", "Abandon"), none))
+  [nextState(stop), abandoned].each { state =>
+    let steer = steerEv("Just correct the title.")
+    let task = f.replacementTask(state: state, event: steer, resuming: false)
+    assert(message: task) { task.contains("Just correct the title.") and !task.contains("answerFinding") }
+    let live = stepOf(f, state, steer, none)
+    assert { !parsed(live).sends[0]!.message.contains("answerFinding") }
+    let later = f.replacementTask(state: nextState(live), event: ev("tick"))
+    assert(message: later) { later.contains("Historical review") and !later.contains("answerFinding") }
+  }
 
   # Free text: kick back with it as guidance.
   let og = parsed(stepOf(f, asked, answerEv("Q-1", "Ignore #1; just fix the heading."), none))
@@ -878,7 +894,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   # over, so the next BLOCK kicks back on its own.
   let delivered = nextState(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "B"), none)), ev("tick"), prIn(9, "MERGED")))
   let historical = f.replacementTask(state: delivered, event: steerEv("Also the footer."))
-  assert(message: historical) { !historical.contains("answerFinding") and !historical.contains(blockReport) }
+  assert(message: historical) { !historical.contains("answerFinding") and historical.contains("Historical review") and historical.contains("> - #1 README.md:3") }
   let reopened = stepOf(f, delivered, steerEv("Also the footer."), none)
   let rr = parsed(reopened)
   assert { rr.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and rr.state.round.kickbacks == 0 }
@@ -927,7 +943,9 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   """
   let again = stepOf(f, back, ev("tick"), gateSaid("h2", second))
   let live = parsed(again).sends[0]!.message
-  let fresh = f.replacementTask(state: nextState(again), event: ev("tick"))
+  let fresh = f.replacementTask(state: back, event: ev("tick"), blockedReport: second, head: "h2")
+  assert(message: fresh) { fresh.contains("Follow the finding policy above") }
+  let continuing = f.replacementTask(state: nextState(again), event: ev("tick"))
   let required = [
     second.trimSpace, "answerFinding(round: 2", "Round 1 #2: deferred: " + why,
     "origin separately from severity", "including earlier gate fixes", "FIXED with the pushed SHA",
@@ -939,7 +957,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     "kind: TASK, by: AGENT", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
     "Never start follow-ups", "notes are unavailable", "don't invent a TASK",
   ]
-  [live, fresh].each { prompt =>
+  [live, fresh, continuing].each { prompt =>
     assert(message: prompt) { !prompt.contains("Fix the IMPORTANT findings") }
     required.each { phrase =>
       assert(message: `missing ${phrase} in:\n${prompt}`) { prompt.contains(phrase) }
@@ -1092,8 +1110,11 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   assert { !r3.sends[0]!.message.contains("answerFinding") }
   [true, false].each { exists =>
     let task = f.replacementTask(state: done, event: steerEv("One more: the footer."), resuming: exists)
-    assert(message: task) { task.contains("One more: the footer.") and !task.contains("answerFinding") and !task.contains(passReport.trimSpace) }
+    assert(message: task) { task.contains("One more: the footer.") and !task.contains("answerFinding") and task.contains("Historical review") == exists }
   }
+  let failedDelivery = nextState(stepOf(f, inDeliver, ev("tick"), JSON.encode({{error: "could not open PR"}})))
+  let requested = f.replacementTask(state: failedDelivery, event: steerEv("Fix #1 from the latest review."))
+  assert(message: requested) { requested.contains("Fix #1 from the latest review.") and requested.contains("Historical review") and requested.contains("#1 README.md:1") and !requested.contains("answerFinding") }
 
   # After done with the builder's session released: a new builder, no send.
   let r3g = parsed(stepOf(f, done, steerEv("One more: the footer."), JSON.encode({{spawned: "builder-handle-9", notes: ["builder builder-handle-1 is gone"]}})))

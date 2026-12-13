@@ -76,8 +76,10 @@ How a phase reacts to an event:
   - Merged → done.
   - Closed unmerged → a question.
 - **steer** appends to the brief (the gate and the reporter read it), sends
-  it to the builder (or respawns one on the branch head with the brief,
-  steers and last gate report), and reopens build.
+  it to the builder (or respawns one on the branch head with the brief
+  and steers), and reopens build. A replacement inherits an outstanding
+  kick-back. Otherwise, when resuming a branch, the last report is context
+  for explicit requests, not a new assignment to answer findings.
 - **Errors** in any effect → failed, with a question: Retry or Abandon.
 - **Ticks**: the runner ticks idle active workstreams (`--tick` 10m), and
   deliver more often (`--tick-deliver` 2m), using the host's `gh` so open PRs

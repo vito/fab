@@ -240,8 +240,9 @@ let reportProblems(html: String!): [String!]! {
 let deliveryGuide: String! = """
   You have fab's delivery tools. Before your final reply, call
   planPullRequests with the branches you pushed (bottom first) and a title
-  and body for each pull request. After a review gate's report, answer each
-  finding with answerFinding. These calls are how fab learns the plan:
+  and body for each pull request. On a review kick-back, answer each
+  finding with answerFinding. Historical reports are context only.
+  These calls are how fab learns the plan:
   fab does not read it from your reply.
 
   Review does not expand the brief. Fix important regressions introduced
