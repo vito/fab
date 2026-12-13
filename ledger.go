@@ -866,7 +866,7 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		}
 	}
 	for _, s := range res.Sends {
-		if err := addFeed(ctx, tx, ev.WS, "agent.sent", map[string]any{"handle": s.Agent, "text": s.Message, "delivery": s.Delivery, "resume": s.Resume, "by": "factory"}); err != nil {
+		if err := addFeed(ctx, tx, ev.WS, "agent.sent", map[string]any{"handle": s.Agent, "text": s.Message, "delivery": s.Delivery, "deliveryError": s.DeliveryError, "resume": s.Resume, "by": "factory"}); err != nil {
 			return err
 		}
 	}

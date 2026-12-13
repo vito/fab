@@ -159,12 +159,12 @@ func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageRe
 	vars := map[string]any{"id": d.Agent.Send}
 	var m struct{ Node MessageReceipt }
 	if err := c.Query(read, messageQuery, vars, &m); err != nil {
-		// A delivery resolver error records discarded mail. A lookup or
-		// transport failure, on the other hand, proves nothing either way.
+		// Only explicit non-consumption proves loss. Even the delivery
+		// resolver can fail on a deadline or an unavailable runtime.
 		var gql GraphQLErrors
 		if errors.As(err, &gql) {
 			for _, e := range gql {
-				if (len(e.Path) > 0 && e.Path[len(e.Path)-1] == "delivery") || strings.Contains(e.Message, "before consuming") {
+				if strings.Contains(e.Message, "before consuming this message") {
 					m.Node.DeliveryError = e.Message
 				}
 			}

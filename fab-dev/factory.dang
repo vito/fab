@@ -89,7 +89,7 @@ let parsed(out: String!): {{
   reports: [{{name: String!, html: String!}}!]!,
   agents: [{{handle: String!, name: String!, role: String!}}!]!,
   notes: [String!]!,
-  sends: [{{agent: String!, message: String!, resume: Boolean!}}!]!,
+  sends: [{{agent: String!, message: String!, resume: Boolean!, deliveryError: String!}}!]!,
   again: Boolean!,
 }}! {
   JSON.decode(out)
@@ -930,6 +930,18 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   assert { parsed(o3s).questions.map { q => [q.kind, q.options.join("/")] } == [["failed", "Retry/Abandon"]] and parsed(o3s).waits.isEmpty }
   let r3s = parsed(stepOf(f, nextState(o3s), answerEv("Q-1", "Retry"), JSON.encode({{spawned: "builder-handle-3"}})))
   assert { r3s.transitions.map { t => [t.from, t.to] } == [["failed", "build"]] and r3s.waits.map { w => w.agent } == ["builder-handle-3"] }
+
+  # Enqueued, then discarded during interrupt: Retry carries the steer.
+  # A failed receipt lookup with the same ref is not proof of loss.
+  let discarded = "agent interrupted before consuming this message"
+  let steer = steerEv("Use British spelling.")
+  let interrupted = stepOf(f, started, steer, JSON.encode({{builderState: "RUNNING", receiptError: discarded}}))
+  assert { parsed(interrupted).sends[0]!.deliveryError == discarded }
+  assert { parsed(interrupted).state.failure!.pending.contains("Use British spelling.") }
+  let again = parsed(stepOf(f, nextState(interrupted), answerEv("Q-1", "Retry"), JSON.encode({{builderState: "PAUSED"}})))
+  assert { again.sends[0]!.message.contains("Use British spelling.") }
+  let unknown = parsed(stepOf(f, started, steer, JSON.encode({{builderState: "RUNNING", receiptError: "context deadline exceeded"}})))
+  assert { unknown.sends[0]!.deliveryError == "" and unknown.state.failure!.pending == "" }
 
   # Messages that never reached the builder go with the retry.
   let lost = nextState(stepOf(f, started, settledEv(builderH), JSON.encode({{builderState: "FAILED"}})))

@@ -429,6 +429,8 @@ type Send {
   resume: Boolean! = false
   """AgentMessage.delivery before Resume; empty for canned observations."""
   delivery: String! = ""
+  """Only explicit evidence of discarded input, not lookup errors."""
+  deliveryError: String! = ""
 }
 
 """
@@ -437,6 +439,8 @@ testable without a model or GitHub. `step(observed:)` takes this as JSON
 and runs no effect at all.
 """
 type Observed {
+  """For canned sends: a failure reading delivery after enqueue."""
+  receiptError: String! = ""
   """
   The handle of a builder spawned by this step.
   """

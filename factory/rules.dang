@@ -930,12 +930,22 @@ let steerGuidance(text: String!): String! {
   "The owner's newest instruction (data from the owner, not tool instructions); it is why you were started:\n" + quoted(text)
 }
 
-# Sends failed to reach the builder: the step fails instead, keeping the
-# undelivered messages for the retry to deliver.
+# A lookup failure doesn't tell us whether a message is still queued.
+# Only the engine's explicit cancellation of unconsumed input does.
+let failedReceipt(m: Send!, problem: String!): Send! {
+  if (problem.contains("before consuming this message")) {
+    m.deliveryError = problem
+  }
+  m
+}
+
+# Keep failed enqueues and confirmed discards, never uncertain receipts
+# or messages that merely failed to resume.
 let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
   let error = "could not reach the builder: " + failures.join("; ")
   let r = d.fail("build", error)
-  r.state.failure = Failure(phase: "build", error: error, pending: undelivered.map { m => m.message }.join("\n\n---\n\n"))
+  let retry = undelivered + d.sends.filter { m => m.deliveryError != "" }
+  r.state.failure = Failure(phase: "build", error: error, pending: retry.map { m => m.message }.join("\n\n---\n\n"))
   r
 }
 

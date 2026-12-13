@@ -228,7 +228,11 @@ func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
 	data, err := e.answer(r.Context(), session, req.Query, req.Variables)
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []map[string]any{{"message": err.Error()}}})
+		problem := GraphQLError{Message: err.Error()}
+		if req.Query == messageQuery {
+			problem.Path = []any{"node", "delivery"}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []GraphQLError{problem}})
 		return
 	}
 	json.NewEncoder(w).Encode(map[string]any{"data": data})
@@ -314,7 +318,7 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 				hook()
 			}
 			if fail {
-				return nil, fmt.Errorf("receipt unavailable")
+				return nil, context.DeadlineExceeded
 			}
 			if discard {
 				return nil, fmt.Errorf("agent interrupted before consuming this message")

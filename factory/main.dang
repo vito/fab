@@ -171,12 +171,13 @@ type Factory {
        "reports": [{"name": "report.html", "html"}],
        "agents": [{"handle", "name", "role", "unit"}], # ran, not waited on
        "notes": ["..."],                            # history lines
-       "sends": [{"agent", "message", "resume", "delivery"}],
+       "sends": [{"agent", "message", "resume", "delivery", "deliveryError"}],
        "again": false}                              # true: persist, then step {"kind": "tick"} at once
 
   Sends are accepted messages, not proof of consumption. Delivery records
   STARTED, STEERED or QUEUED before any requested resume; it is empty for
-  canned observations (planned sends only) or an unreadable receipt.
+  canned observations or an unreadable receipt. Only explicit non-delivery
+  sets deliveryError and puts an accepted message back in failure.pending.
 
   Behaviour:
   - created (intake): spawns a builder agent in a copy of the repository at
@@ -257,7 +258,12 @@ type Factory {
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
-      return JSON.encode(decide(s, e, fake))
+      let plan = decide(s, e, fake)
+      if (fake.receiptError != "" and !plan.sends.isEmpty) {
+        plan.sends = plan.sends.map { m => failedReceipt(m, fake.receiptError) }
+        plan = sendFailed(plan, [fake.receiptError], [] :: [Send!]!)
+      }
+      return JSON.encode(plan)
     }
     let prov = provenanceOf(provenance)
     let o = observe(s, e, prov) rescue { err: Error => Observed(error: plain(err.message)) }
@@ -266,8 +272,8 @@ type Factory {
     let undelivered: [Send!]! = []
     let failures: [String!]! = []
     d.sends.each { m =>
-      # Only a failed enqueue belongs in failure.pending. Resolve the
-      # receipt by ref so neither lookup nor resume can replay the send.
+      # Resolve the receipt by ref so neither lookup nor resume can
+      # replay the send. Retry only failed enqueues and known discards.
       let ref = Dagger.agent(handle: m.agent).send(m.message).ref rescue { err: Error => "FAILED: " + plain(err.message) }
       if (ref.hasPrefix("FAILED: ")) {
         failures += [`${m.agent}: ${ref.trimPrefix("FAILED: ")}`]
@@ -275,6 +281,7 @@ type Factory {
       } else {
         let outcome = toString(Dagger.agent(handle: m.agent).message(ref: ref).delivery) rescue { err: Error => "FAILED: " + plain(err.message) }
         if (outcome.hasPrefix("FAILED: ")) {
+          m = failedReceipt(m, outcome.trimPrefix("FAILED: "))
           failures += [`${m.agent} ${ref}: delivery ${outcome}`]
         } else {
           m.delivery = outcome

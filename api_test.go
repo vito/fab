@@ -528,11 +528,20 @@ func TestAPIResumeFailures(t *testing.T) {
 	// that read must still guard the second half of Send & resume.
 	call(t, srv, "POST", path+"/pause", nil, 200, nil)
 	e.mu.Lock()
-	e.afterSend, e.failReceipt = "STOPPED", true
+	e.failReceipt = true
+	e.mu.Unlock()
+	var unknown SendResult
+	call(t, srv, "POST", path+"/send", input, 200, &unknown)
+	if unknown.Ref != "#1" || unknown.DeliveryError != "" || unknown.Delivery != "" || !unknown.Resumed || e.callsTo("control", "{ resume }") != 3 {
+		t.Errorf("delivery resolver timed out: %+v", unknown)
+	}
+	call(t, srv, "POST", path+"/pause", nil, 200, nil)
+	e.mu.Lock()
+	e.afterSend = "STOPPED"
 	e.mu.Unlock()
 	var changed SendResult
 	call(t, srv, "POST", path+"/send", input, 200, &changed)
-	if changed.Ref != "#1" || changed.DeliveryError != "" || changed.Delivery != "" || changed.Resumed || !strings.Contains(changed.ResumeError, "STOPPED") || e.callsTo("control", "{ resume }") != 2 {
+	if changed.Ref != "#1" || changed.DeliveryError != "" || changed.Delivery != "" || changed.Resumed || !strings.Contains(changed.ResumeError, "STOPPED") || e.callsTo("control", "{ resume }") != 3 {
 		t.Errorf("stopped during send: %+v", changed)
 	}
 }

@@ -6,6 +6,18 @@ import (
 	"time"
 )
 
+func TestDemoDiscardedRefs(t *testing.T) {
+	ctx := context.Background()
+	d := &DemoAgents{}
+	d.Pause(ctx, "a")
+	first, _ := d.Send(ctx, "a", "discard me")
+	d.Pause(ctx, "a")
+	second, _ := d.Send(ctx, "a", "keep me")
+	if first.Ref != "#1" || second.Ref != "#2" {
+		t.Fatalf("refs across interrupt: %+v %+v", first, second)
+	}
+}
+
 func TestDemoHistorySurvivesControls(t *testing.T) {
 	ctx := context.Background()
 	d := &DemoAgents{}

@@ -287,6 +287,7 @@ type DemoAgents struct {
 	since     map[string]time.Time
 	sent      map[string][]string // consumed, visible in Conversation
 	queued    map[string][]string // waiting for Resume
+	sequence  map[string]int      // includes discarded messages
 	completed map[string]bool     // a committed reply survives subsequent turns
 	paused    map[string]bool
 	stopped   map[string]bool
@@ -360,8 +361,10 @@ func (d *DemoAgents) Send(_ context.Context, h, text string) (MessageReceipt, er
 	if d.sent == nil {
 		d.sent = map[string][]string{}
 		d.queued = map[string][]string{}
+		d.sequence = map[string]int{}
 	}
-	receipt := MessageReceipt{Ref: fmt.Sprintf("#%d", len(d.sent[h])+len(d.queued[h])+1)}
+	d.sequence[h]++
+	receipt := MessageReceipt{Ref: fmt.Sprintf("#%d", d.sequence[h])}
 	if d.paused[h] {
 		d.queued[h] = append(d.queued[h], text)
 		receipt.Delivery = "QUEUED"

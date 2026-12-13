@@ -133,10 +133,11 @@ type ReportSpec struct {
 // SendSpec records an accepted message. Delivery precedes any resume;
 // it is empty for planned sends in canned steps or unavailable receipts.
 type SendSpec struct {
-	Agent    string `json:"agent"`
-	Message  string `json:"message"`
-	Resume   bool   `json:"resume"`
-	Delivery string `json:"delivery,omitempty"`
+	Agent         string `json:"agent"`
+	Message       string `json:"message"`
+	Resume        bool   `json:"resume"`
+	Delivery      string `json:"delivery,omitempty"`
+	DeliveryError string `json:"deliveryError,omitempty"`
 }
 
 // StepResult is what step returns.
