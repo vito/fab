@@ -290,6 +290,18 @@ func Validate(cur State, res StepResult, m Machine) error {
 	if err != nil {
 		return fmt.Errorf("step state: %w", err)
 	}
+	// Validate new projections without making old, opaque states unreadable.
+	var projection struct {
+		WaitingOn []string `json:"waitingOn"`
+	}
+	if err := json.Unmarshal(res.State, &projection); err != nil {
+		return fmt.Errorf("step state waitingOn: %w", err)
+	}
+	for _, id := range projection.WaitingOn {
+		if ValidPath(id) != nil || !strings.HasPrefix(id, was.Workstream.ID+"/") {
+			return fmt.Errorf("step state waitingOn: invalid question %q", id)
+		}
+	}
 	if next.Workstream.ID != was.Workstream.ID {
 		return fmt.Errorf("step state is workstream %q, not %q", next.Workstream.ID, was.Workstream.ID)
 	}

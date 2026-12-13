@@ -372,30 +372,10 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if prov := r.provenanceJSON(ctx, ev.WS); prov != nil {
 		ctx = WithProvenance(ctx, prov)
 	}
-	// A snapshot at step time, not when the event was queued. Older
-	// factories ignore extra fields in the event JSON.
-	body := ev.Body
-	if w.Phase == "build" && (ev.Kind == "agent-settled" || ev.Kind == "tick" || ev.Kind == "steer") {
-		x, err := r.Store.NoteIndex(ctx)
-		if err != nil {
-			return err
-		}
-		if ids := x.BlockingQuestions(ev.WS); len(ids) > 0 {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(body, &fields); err != nil {
-				return err
-			}
-			fields["waitingOn"], _ = json.Marshal(ids)
-			body, err = json.Marshal(fields)
-			if err != nil {
-				return err
-			}
-		}
-	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
-	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
+	raw, err := r.factoryStep(ctx, w, State(cur), ev)
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")
@@ -435,6 +415,50 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
 	return nil
+}
+
+// factoryStep passes the blockers at this event to the factory. Older
+// factories ignore the extra fields. A tick can observe an idle agent that
+// was still running when we read its notes. Recheck before accepting an
+// observation that would take it out of build; repeat only that read-only
+// observation, never a spawn, send, gate or delivery.
+func (r *Runner) factoryStep(ctx context.Context, w Workstream, cur State, ev Event) (json.RawMessage, error) {
+	observe := w.Phase == "build" && len(w.WaitingOn) == 0 && (ev.Kind == "agent-settled" || ev.Kind == "tick")
+	if w.Phase != "build" && !(w.Phase == "failed" && ev.Kind == "steer") {
+		return r.Factory.Step(ctx, ev.WS, cur, ev.Body)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(ev.Body, &fields); err != nil {
+		return nil, err
+	}
+	if len(w.WaitingOn) > 0 && ev.Kind == "tick" {
+		fields["reconcile"] = json.RawMessage("true")
+	}
+	step := func(ids []string) (json.RawMessage, error) {
+		fields["waitingOn"], _ = json.Marshal(ids)
+		body, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		return r.Factory.Step(ctx, ev.WS, cur, body)
+	}
+	ids, err := r.Store.blockingQuestions(ctx, ev.WS, ev.Seq)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := step(ids)
+	if err != nil || !observe || len(ids) != 0 {
+		return raw, err
+	}
+	var res StepResult
+	if json.Unmarshal(raw, &res) != nil || len(res.Transitions) == 0 || len(res.Sends)+len(res.Waits)+len(res.Agents) != 0 {
+		return raw, nil
+	}
+	ids, err = r.Store.blockingQuestions(ctx, ev.WS, ev.Seq)
+	if err != nil || len(ids) == 0 {
+		return raw, err
+	}
+	return step(ids)
 }
 
 // releaseIfIdle releases ws's session if nothing needs it. It runs only on
@@ -804,7 +828,7 @@ func (r *Runner) ticker() {
 		}
 		now := time.Now()
 		for _, w := range wss {
-			if w.Phase == "done" || w.Phase == "failed" || len(w.WaitingOn) > 0 || busy[w.ID] {
+			if w.Phase == "done" || w.Phase == "failed" || busy[w.ID] {
 				continue
 			}
 			every := r.tickEvery(w.Phase)
@@ -814,6 +838,13 @@ func (r *Runner) ticker() {
 				continue
 			}
 			last[w.ID] = now
+			if len(w.WaitingOn) > 0 {
+				// Reconcile only if a question was dropped, moved or added.
+				ids, err := r.Store.blockingQuestions(r.ctx, w.ID, 0)
+				if err != nil || slices.Equal(ids, w.WaitingOn) {
+					continue
+				}
+			}
 			if r.mergePollUnchanged(r.ctx, w) {
 				continue // still open: no step, no session
 			}

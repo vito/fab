@@ -822,6 +822,79 @@ func TestWaitFailedAgentKeepsError(t *testing.T) {
 	}
 }
 
+// A tick may race the last tool call of a builder. The first observation
+// sees the idle builder with an out-of-date blocker list.
+type settlingDuringTick struct {
+	DemoFactory
+	r *Runner
+	t *testing.T
+}
+
+func (f settlingDuringTick) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+	var e struct {
+		Kind      string
+		WaitingOn []string
+	}
+	json.Unmarshal(event, &e)
+	if e.Kind != "tick" {
+		return f.DemoFactory.Step(ctx, ws, state, event)
+	}
+	if len(e.WaitingOn) == 0 {
+		blocking := true
+		putNotes(f.t, f.r, NoteInput{ID: "w/design", Kind: "QUESTION", Text: "Which?", Blocking: &blocking})
+		if _, ok, err := f.r.Store.AgentSettled(ctx, state.Agents()[0].Handle, "IDLE", ""); err != nil || !ok {
+			f.t.Fatalf("settle: %v %v", ok, err)
+		}
+		return json.Marshal(StepResult{State: withPhase(f.t, state, "failed"), Transitions: []Transition{{From: "build", To: "failed"}},
+			Questions: []QuestionSpec{{ID: "Q-1", Kind: "failed", Text: "no push"}}})
+	}
+	var s map[string]any
+	json.Unmarshal(state, &s)
+	s["waitingOn"], s["waiting"] = e.WaitingOn, ""
+	next, _ := json.Marshal(s)
+	return json.Marshal(StepResult{State: next})
+}
+
+func TestQuestionDuringBuildTick(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	r.Factory = settlingDuringTick{r: r, t: t}
+	if _, err := r.Create(ctx, Workstream{ID: "w", Title: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := r.Store.Workstream(ctx, "w")
+	if err != nil || w.Phase != "build" || strings.Join(w.WaitingOn, "") != "w/design" {
+		t.Fatalf("after tick and settle: %+v %v", w, err)
+	}
+	if qs, err := r.Store.Questions(ctx, "w", false); err != nil || len(qs) != 0 {
+		t.Fatalf("unexpected failure: %+v %v", qs, err)
+	}
+}
+
+func TestWaitingOnProjection(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	if _, err := r.Create(ctx, Workstream{ID: "w", Title: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := State(`{"workstream":{"id":"w","phase":"build"},"waitingOn":"builder"}`)
+	if err := Validate(bad, StepResult{State: bad}, demoMachine); err == nil || !strings.Contains(err.Error(), "waitingOn") {
+		t.Fatalf("bad projection accepted: %v", err)
+	}
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase = 'build', state = ?`, string(bad)); err != nil {
+		t.Fatal(err)
+	}
+	if wss, err := r.Store.Workstreams(ctx); err != nil || len(wss[0].WaitingOn) != 0 {
+		t.Fatalf("legacy state: %+v %v", wss, err)
+	}
+}
+
 // scriptFactory steps by event kind with canned results built on the state.
 type scriptFactory map[string]func(s map[string]any) StepResult
 

@@ -303,18 +303,22 @@ func relayIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 	return BuildNoteIndex(notes, wss, nil), rows.Err()
 }
 
-// BlockingQuestions are the open blocking questions inside this TASK.
-// Neither explicit cross-scope dependencies nor subtasks' questions count.
-func (x *NoteIndex) BlockingQuestions(task string) []string {
-	var ids []string
-	for _, id := range x.Blockers(task) {
-		if n := x.Notes[id]; n.Kind == "QUESTION" && n.Blocking {
-			if t, ok := x.EnclosingTask(id); ok && t.ID == task {
-				ids = append(ids, id)
-			}
-		}
-	}
-	return ids
+// blockingQuestions is the local part of NoteIndex.Blockers at this point
+// in the event queue. A decision is still outstanding for the builder until
+// its steer is stepped. Read both halves in one SQLite snapshot so an answer
+// can't fall between them. The range bounds cover exactly ws + "/" and its
+// descendants ('0' follows '/' in the id index).
+func (s *Store) blockingQuestions(ctx context.Context, ws string, seq int64) ([]string, error) {
+	return s.strings(ctx, `SELECT q.id FROM notes q
+		WHERE q.id >= ?1 || '/' AND q.id < ?1 || '0'
+		AND q.kind = 'QUESTION' AND q.blocking AND q.status IN ('OPEN','BLOCKED')
+		AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.kind = 'TASK'
+			AND t.id >= ?1 || '/' AND t.id < ?1 || '0' AND q.id GLOB t.id || '/*')
+		UNION
+		SELECT json_extract(body, '$.answeredNote') FROM events e
+		WHERE ws = ?1 AND seq > ?2 AND kind = 'steer' AND json_extract(body, '$.blockingAnswer')
+		AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq = e.seq)
+		ORDER BY 1`, ws, seq)
 }
 
 // Blocked reports whether id is held up (a TASK's BLOCKED, derived).

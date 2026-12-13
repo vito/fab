@@ -54,15 +54,19 @@ func task(id string, blockedBy ...string) Note {
 }
 
 func TestBlockingQuestions(t *testing.T) {
-	closed := q("w/old", true, 1)
-	closed.Status = "DROPPED"
-	x := BuildNoteIndex([]Note{
-		task("w", "elsewhere/q"), q("elsewhere/q", true, 2),
-		closed, q("w/design", true, 3), q("w/nested/scope", true, 4),
-		q("w/optional", false, 5), task("w/sub"), q("w/sub/q", true, 6),
-	}, nil, nil)
-	if got := x.BlockingQuestions("w"); !slices.Equal(got, []string{"w/design", "w/nested/scope"}) {
-		t.Fatalf("blocking questions: %v", got)
+	r := &Runner{Store: openTestStore(t)}
+	b := true
+	putNotes(t, r,
+		NoteInput{ID: "elsewhere/q", Kind: "QUESTION", Text: "?", Blocking: &b},
+		NoteInput{ID: "w", Kind: "TASK", Text: "task", BlockedBy: []string{"elsewhere/q"}},
+		NoteInput{ID: "w/sub", Kind: "TASK", Text: "nested"},
+		NoteInput{ID: "w/optional", Kind: "QUESTION", Text: "?"},
+		NoteInput{ID: "w/old", Kind: "QUESTION", Text: "?", Blocking: &b, Status: "DROPPED"})
+	for _, id := range []string{"w/design", "w/nested/scope", "w/sub/q", "ww/q"} {
+		putNotes(t, r, NoteInput{ID: id, Kind: "QUESTION", Text: "?", Blocking: &b})
+	}
+	if got, err := r.Store.blockingQuestions(t.Context(), "w", 0); err != nil || !slices.Equal(got, []string{"w/design", "w/nested/scope"}) {
+		t.Fatalf("blocking questions: %v %v", got, err)
 	}
 }
 

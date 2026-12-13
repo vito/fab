@@ -594,7 +594,10 @@ func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error
 	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &waiting}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil && waiting.Valid {
-		err = json.Unmarshal([]byte(waiting.String), &w.WaitingOn)
+		// A legacy or alternate module may have used the name differently.
+		if json.Unmarshal([]byte(waiting.String), &w.WaitingOn) != nil {
+			w.WaitingOn = nil
+		}
 	}
 	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
 	return w, err
