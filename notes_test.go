@@ -156,14 +156,19 @@ func TestNotesAPI(t *testing.T) {
 	if len(needs.Needs) == 0 || needs.Needs[0].ID != ws+"/shared" || !slices.Equal(needs.Needs[0].Blocks, []string{ws, "dep/consumer", "dep/plain"}) {
 		t.Errorf("needs, by leverage: %+v", needs.Needs)
 	}
-	call(t, srv, "POST", noteURL(ws+"/shared")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
+	// An option with a written note after it (as a card sends a clicked
+	// option and what was typed) is routed whole.
+	call(t, srv, "POST", noteURL(ws+"/shared")+"/answer", map[string]string{"answer": "yes\n\nonly the build cache"}, 200, &ans)
 	if !slices.Equal(ans.Steered, []string{ws, "dep/consumer"}) || !slices.Equal(ans.Unblocked, []string{"dep/plain"}) {
 		t.Errorf("routed to %v, unblocked %v", ans.Steered, ans.Unblocked)
+	}
+	if ans.Note.Text != "yes\n\nonly the build cache" {
+		t.Errorf("the decision says %q", ans.Note.Text)
 	}
 	eventually(t, "the consumer's steer stepped", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/dep%2Fconsumer", nil, 200, &detail)
 		for _, e := range detail.Log {
-			if e.Type == "note" && strings.Contains(string(e.Data), "which this workstream (dep/consumer) waits on") {
+			if e.Type == "note" && strings.Contains(string(e.Data), "which this workstream (dep/consumer) waits on") && strings.Contains(string(e.Data), "only the build cache") {
 				return true
 			}
 		}
