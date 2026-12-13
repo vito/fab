@@ -82,7 +82,7 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	step("B", b, state, vars, expect("agent.state", "PAUSED"))
 	msg := step("B", b, `query($h: String!) { agent(handle: $h) { send(message: "ping from session B") } }`, vars, expect("agent.send", ""))
 	if id := dig(msg, "agent.send"); id != "" {
-		step("B", b, `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref } } }`, map[string]any{"id": id}, expect("node.ref", ""))
+		step("B", b, messageQuery, map[string]any{"id": id}, expect("node.delivery", "QUEUED"))
 	}
 	step("A", a, state, vars, expect("agent.state", "PAUSED"))
 
@@ -116,6 +116,9 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	if err != nil {
 		return rep, fmt.Errorf("spawn second agent in session A: %w", err)
 	}
+	// Exercise resume on the empty mailbox only, so no model runs.
+	step("B", b, pauseQuery, map[string]any{"h": idle}, expect("agent.pause", ""))
+	step("B", b, resumeQuery, map[string]any{"h": idle}, expect("agent.resume", ""))
 	step("B", b, `query($h: String!) { agent(handle: $h) { wait } }`, map[string]any{"h": idle}, expect("agent.wait", ""))
 	step("B", b, state, map[string]any{"h": idle}, expect("agent.state", "IDLE"))
 

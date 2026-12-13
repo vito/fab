@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
+	"time"
 )
 
 // Agents addresses live agents by handle, from any session: Query.agent
@@ -14,11 +16,14 @@ type Agents interface {
 	// returns that state.
 	Wait(ctx context.Context, handle string) (string, error)
 	State(ctx context.Context, handle string) (string, error)
-	Send(ctx context.Context, handle, text string) (ref string, err error)
-	// Pause interrupts the agent (pause(interrupt: true)): it suspends the
-	// turn in flight and stops draining its mailbox until a resume, which
-	// the factory's sends (a steer's, say) do.
+	// Send enqueues once. An accepted send is never an error just because
+	// reading its receipt failed.
+	Send(ctx context.Context, handle, text string) (MessageReceipt, error)
+	// Pause interrupts the turn and suspends mailbox draining.
 	Pause(ctx context.Context, handle string) error
+	// Resume also retries FAILED and relaunches STOPPED agents at the
+	// engine level. Owner controls must check for PAUSED first.
+	Resume(ctx context.Context, handle string) error
 	// Stop releases the agent's runtime, killing the turn in flight
 	// (stop(kill: true)). Waiting on it returns STOPPED.
 	Stop(ctx context.Context, handle string) error
@@ -129,30 +134,46 @@ type agentErrors interface {
 	Error(ctx context.Context, handle string) (string, error)
 }
 
-func (a *EngineAgents) Send(ctx context.Context, handle, text string) (string, error) {
+// MessageReceipt describes the send, not what the agent did afterwards.
+type MessageReceipt struct {
+	Ref      string `json:"ref"`
+	Delivery string `json:"delivery"` // STARTED, STEERED, QUEUED; empty if unreadable
+}
+
+func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageReceipt, error) {
 	c, err := a.client(ctx)
 	if err != nil {
-		return "", err
+		return MessageReceipt{}, err
 	}
 	var d struct{ Agent struct{ Send string } }
 	if err := c.Query(ctx, `query($h: String!, $m: String!) { agent(handle: $h) { send(message: $m) } }`,
 		map[string]any{"h": handle, "m": text}, &d); err != nil {
-		return "", err
+		return MessageReceipt{}, err
 	}
-	var m struct{ Node struct{ Ref string } }
-	err = c.Query(ctx, `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref } } }`, map[string]any{"id": d.Agent.Send}, &m)
-	return m.Node.Ref, err
+	// Delivery may wait for a step boundary. Don't strand a subsequent
+	// Resume or invite a duplicate send if the receipt can't be read.
+	read, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var m struct{ Node MessageReceipt }
+	if err := c.Query(read, messageQuery, map[string]any{"id": d.Agent.Send}, &m); err != nil {
+		log.Printf("message to %s accepted but receipt unavailable: %v", handle, err)
+	}
+	return m.Node, nil
 }
 
-// The owner's Pause and Stop, as the engine takes them (fab probe checks
-// both on a real engine).
 const (
-	pauseQuery = `query($h: String!) { agent(handle: $h) { pause(interrupt: true) } }`
-	stopQuery  = `query($h: String!) { agent(handle: $h) { stop(kill: true) } }`
+	messageQuery = `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref delivery } } }`
+	pauseQuery   = `query($h: String!) { agent(handle: $h) { pause(interrupt: true) } }`
+	resumeQuery  = `query($h: String!) { agent(handle: $h) { resume } }`
+	stopQuery    = `query($h: String!) { agent(handle: $h) { stop(kill: true) } }`
 )
 
 func (a *EngineAgents) Pause(ctx context.Context, handle string) error {
 	return a.verb(ctx, handle, pauseQuery)
+}
+
+func (a *EngineAgents) Resume(ctx context.Context, handle string) error {
+	return a.verb(ctx, handle, resumeQuery)
 }
 
 func (a *EngineAgents) Stop(ctx context.Context, handle string) error {

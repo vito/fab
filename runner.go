@@ -104,6 +104,7 @@ type Runner struct {
 	stepCancel map[string]context.CancelFunc
 	deleting   map[string]bool
 	deleteMu   sync.Mutex // one deletion at a time
+	controls   sync.Map   // handle -> in-flight owner control; don't race Resume with Stop
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -978,12 +979,12 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 		return d, relay, nil
 	}
 	if q.Agent != "" {
-		ref, err := r.Agents.Send(ctx, q.Agent, msg)
+		receipt, err := r.Agents.Send(ctx, q.Agent, msg)
 		if err != nil {
 			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
-			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "agent.sent", map[string]any{"handle": q.Agent, "ref": ref, "text": msg, "by": "fab"})
+			r.recordSend(ctx, q.WS(), q.Agent, msg, "fab", receipt)
 		}
 	}
 	r.publish()
@@ -1021,25 +1022,86 @@ func (r *Runner) announceReady(ctx context.Context, question string, unblocked [
 	return nil
 }
 
-// Send messages an agent, wherever it lives, and records it in the feed.
-func (r *Runner) Send(ctx context.Context, handle, text string) (string, error) {
-	a, err := r.Store.Agent(ctx, handle)
-	if err != nil {
-		return "", err
-	}
-	ref, err := r.Agents.Send(ctx, handle, text)
-	if err != nil {
-		return "", err
-	}
-	// Sent from fab's own session: its trace has the send.
-	r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.sent", map[string]any{"handle": handle, "ref": ref, "text": text, "by": "you"})
-	r.publish()
-	return ref, nil
+// SendResult separates the engine's immutable delivery from the subsequent
+// Resume. A failed Resume never makes the send retryable.
+type SendResult struct {
+	MessageReceipt
+	Resumed     bool   `json:"resumed"`
+	ResumeError string `json:"resumeError,omitempty"`
 }
 
-// PauseAgent interrupts an agent, wherever it lives: its turn is
-// suspended until something resumes it. A steer is how to redirect a
-// paused builder: the factory sends it and resumes it.
+func (r *Runner) recordSend(ctx context.Context, ws, handle, text, by string, receipt MessageReceipt) {
+	r.Store.AddFeed(r.controlCtx(ctx), ws, "agent.sent", map[string]any{
+		"handle": handle, "ref": receipt.Ref, "delivery": receipt.Delivery, "text": text, "by": by,
+	})
+}
+
+// Send addresses only this agent. Never infer permission to resume from
+// QUEUED: even a plain send can race an intentional pause.
+func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (SendResult, error) {
+	var result SendResult
+	a, err := r.Store.Agent(ctx, handle)
+	if err != nil {
+		return result, err
+	}
+	if resume {
+		if _, busy := r.controls.LoadOrStore(handle, true); busy {
+			return result, errAgentBusy
+		}
+		defer r.controls.Delete(handle)
+		if err := r.requirePaused(ctx, handle); err != nil {
+			return result, err
+		}
+	}
+	result.MessageReceipt, err = r.Agents.Send(ctx, handle, text)
+	if err != nil {
+		return result, err
+	}
+	r.recordSend(ctx, a.WS, handle, text, "you", result.MessageReceipt)
+	if resume {
+		if _, err := r.applyControl(ctx, a, "agent.resumed", r.resumePaused); err != nil {
+			result.ResumeError = "Message accepted, but resume failed. If still paused, retry Resume without sending again. " + err.Error()
+			r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.resume-failed", map[string]string{
+				"handle": handle, "ref": result.Ref, "by": "you", "error": result.ResumeError,
+			})
+		} else {
+			result.Resumed = true
+		}
+	}
+	r.publish()
+	return result, nil
+}
+
+var (
+	errAgentBusy = errors.New("another control is in progress for this agent")
+	errNotPaused = errors.New("only a paused agent can be resumed")
+)
+
+func (r *Runner) requirePaused(ctx context.Context, handle string) error {
+	state, err := r.Agents.State(ctx, handle)
+	if err != nil {
+		return err
+	}
+	if state != "PAUSED" {
+		return fmt.Errorf("%w (live state: %s)", errNotPaused, state)
+	}
+	return nil
+}
+
+// Check live state immediately before Resume, even after a successful send:
+// the ledger may be stale and the agent may have changed state meanwhile.
+func (r *Runner) resumePaused(ctx context.Context, handle string) error {
+	if err := r.requirePaused(ctx, handle); err != nil {
+		return err
+	}
+	return r.Agents.Resume(ctx, handle)
+}
+
+func (r *Runner) ResumeAgent(ctx context.Context, handle string) (string, error) {
+	return r.control(ctx, handle, "agent.resumed", r.resumePaused)
+}
+
+// PauseAgent interrupts an agent until it is resumed.
 func (r *Runner) PauseAgent(ctx context.Context, handle string) (string, error) {
 	return r.control(ctx, handle, "agent.paused", r.Agents.Pause)
 }
@@ -1060,6 +1122,17 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 	if err != nil {
 		return "", err
 	}
+	if _, busy := r.controls.LoadOrStore(handle, true); busy {
+		return "", errAgentBusy
+	}
+	defer r.controls.Delete(handle)
+	state, err := r.applyControl(ctx, a, feedType, verb)
+	r.publish()
+	return state, err
+}
+
+func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, verb func(context.Context, string) error) (string, error) {
+	handle := a.Handle
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
@@ -1075,6 +1148,5 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 		}
 		r.Store.SetAgentState(ctx, handle, state, errMsg)
 	}
-	r.publish()
 	return state, nil
 }

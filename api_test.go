@@ -153,10 +153,10 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	}
 
 	h := d.Agents[0].Handle
-	var sent struct{ Ref string }
+	var sent SendResult
 	call(t, srv, "POST", "/v1/agents/"+h+"/send", map[string]string{"text": "hi"}, 200, &sent)
-	if sent.Ref != "#1" {
-		t.Errorf("ref %q", sent.Ref)
+	if sent.Ref != "#1" || sent.Delivery != "STARTED" || sent.Resumed || e.callsTo("control", "{ resume }") != 0 || e.callsTo("control", "ref delivery") != 1 {
+		t.Errorf("plain send: %+v", sent)
 	}
 	call(t, srv, "POST", "/v1/agents/unknown/send", map[string]string{"text": "hi"}, 404, nil)
 	var agent struct {
@@ -219,6 +219,140 @@ func TestAPISessionHeld(t *testing.T) {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Session == "released"
 	})
+}
+
+// Interrupt two running agents in the real runner loop. A plain send to
+// the gate waits for Resume; the awaited reporter gets Send & resume.
+// Both must consume the guidance once and settle the original wait.
+func TestAPIResumeAwaitedAgents(t *testing.T) {
+	d := &DemoAgents{Settle: 300 * time.Millisecond}
+	e := newFakeGQL(t, DemoFactory{Agents: d, Reporter: true})
+	r, ctx := newTestRunner(t, e)
+	r.Agents = d
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	w, err := r.Create(ctx, Workstream{Title: "Resume", Repo: "vito/fab", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupt := func(handle, phase string, combined bool) {
+		t.Helper()
+		path := "/v1/agents/" + handle
+		eventually(t, "waiting on "+handle, func() bool {
+			a, err := r.Store.Agent(ctx, handle)
+			return err == nil && a.Waiting
+		})
+		if state, _ := d.State(ctx, handle); state != "RUNNING" {
+			t.Fatalf("before interrupt: %s", state)
+		}
+		call(t, srv, "POST", path+"/pause", nil, 200, nil)
+		const guidance = "Skip the running trace and finish from the summary."
+		consumed := func() int {
+			conv, _ := d.Conversation(ctx, handle)
+			n := 0
+			for _, m := range conv.Messages {
+				if m.Text == guidance {
+					n++
+				}
+			}
+			return n
+		}
+		var sent SendResult
+		call(t, srv, "POST", path+"/send", map[string]any{"text": guidance, "resume": combined}, 200, &sent)
+		if sent.Ref != "#1" || sent.Delivery != "QUEUED" || sent.Resumed != combined || sent.ResumeError != "" {
+			t.Fatalf("send: %+v", sent)
+		}
+		if !combined {
+			if a, _ := r.Store.Agent(ctx, handle); a.State != "PAUSED" || !a.Waiting || consumed() != 0 {
+				t.Fatalf("plain send disturbed the pause: %+v", a)
+			}
+			call(t, srv, "POST", path+"/resume", nil, 200, nil)
+		}
+		if a, _ := r.Store.Agent(ctx, handle); a.State != "RUNNING" || !a.Waiting || phaseOf(t, r, w.ID) != phase {
+			t.Fatalf("not running in %s on the same wait: %+v", phase, a)
+		}
+		eventually(t, handle+" settled", func() bool { a, _ := r.Store.Agent(ctx, handle); return !a.Waiting })
+		if n := consumed(); n != 1 {
+			t.Fatalf("%s consumed guidance %d times", handle, n)
+		}
+	}
+	interrupt("DEMO-resume-gate-2", "gate", false)
+	eventually(t, "gate question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	if _, err := r.Answer(ctx, w.ID+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	interrupt("DEMO-resume-report-3", "deliver", true)
+	eventually(t, "report saved", func() bool { reports, _ := r.Store.Reports(ctx, w.ID); return len(reports) == 1 })
+	if agents, _ := r.Store.Agents(ctx, w.ID); len(agents) != 3 || phaseOf(t, r, w.ID) != "deliver" {
+		t.Fatalf("unexpected rebuild: %+v", agents)
+	}
+}
+
+func TestAPIResumeFailures(t *testing.T) {
+	srv, r, e := apiServerWith(t)
+	ctx := context.Background()
+	w, err := r.Create(ctx, Workstream{Title: "Retry", Repo: "vito/fab", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "gate question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	const h = "DEMO-retry-gate-2"
+	const path = "/v1/agents/" + h
+	input := map[string]any{"text": "finish now", "resume": true}
+	call(t, srv, "POST", "/v1/agents/unknown/resume", nil, 404, nil)
+	call(t, srv, "POST", path+"/pause", nil, 200, nil)
+	// The ledger still says PAUSED. Don't let a stale page retry or restart.
+	for _, state := range []string{"FAILED", "STOPPED", "RUNNING", "IDLE"} {
+		e.mu.Lock()
+		e.agents[h] = state
+		e.mu.Unlock()
+		call(t, srv, "POST", path+"/resume", nil, 409, nil)
+		call(t, srv, "POST", path+"/send", input, 409, nil)
+	}
+	e.mu.Lock()
+	e.agents[h], e.failResume = "PAUSED", true
+	e.mu.Unlock()
+	var sent SendResult
+	call(t, srv, "POST", path+"/send", input, 200, &sent)
+	if sent.Ref != "#1" || sent.Delivery != "QUEUED" || sent.Resumed || !strings.Contains(sent.ResumeError, "retry Resume without sending again") {
+		t.Fatalf("partial failure: %+v", sent)
+	}
+	e.mu.Lock()
+	e.failResume = false
+	e.mu.Unlock()
+	var res struct{ State string }
+	call(t, srv, "POST", path+"/resume", nil, 200, &res)
+	if res.State != "IDLE" || e.callsTo("control", "{ resume }") != 2 || e.callsTo("control", "send(") != 1 {
+		t.Fatalf("retry state %s, calls %+v", res.State, e.calls)
+	}
+	feed, _ := r.Store.Feed(ctx, w.ID, 0, 100)
+	var events []string
+	for _, f := range feed {
+		if strings.Contains(string(f.Data), `"by":"you"`) && strings.Contains(string(f.Data), h) {
+			events = append(events, f.Type)
+			if f.Type == "agent.sent" && !strings.Contains(string(f.Data), `"delivery":"QUEUED"`) {
+				t.Errorf("missing delivery: %s", f.Data)
+			}
+		}
+	}
+	if got := strings.Join(events, " "); got != "agent.paused agent.sent agent.resume-failed agent.resumed" {
+		t.Errorf("feed: %s", got)
+	}
+
+	// An unreadable receipt doesn't undo acceptance. A state change during
+	// that read must still guard the second half of Send & resume.
+	call(t, srv, "POST", path+"/pause", nil, 200, nil)
+	e.mu.Lock()
+	e.afterSend, e.failReceipt = "STOPPED", true
+	e.mu.Unlock()
+	var changed SendResult
+	call(t, srv, "POST", path+"/send", input, 200, &changed)
+	if changed.Delivery != "" || changed.Resumed || !strings.Contains(changed.ResumeError, "STOPPED") || e.callsTo("control", "{ resume }") != 2 {
+		t.Errorf("stopped during send: %+v", changed)
+	}
 }
 
 // Pause and Stop reach the engine as pause(interrupt: true) and

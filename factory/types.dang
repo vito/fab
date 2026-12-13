@@ -426,6 +426,8 @@ type Send {
   Resume the agent after sending, so a failed or paused one picks it up.
   """
   resume: Boolean! = false
+  """AgentMessage.delivery before Resume; empty for canned observations."""
+  delivery: String! = ""
 }
 
 """

@@ -958,7 +958,7 @@ func TestProbeFake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, rep)
 	}
-	if e.callsTo("a", "spawn(") != 2 || e.callsTo("b", "pause") != 1 || e.callsTo("b", "send(") != 1 {
+	if e.callsTo("a", "spawn(") != 2 || e.callsTo("b", "pause") != 2 || e.callsTo("b", "resume") != 1 || e.callsTo("b", "send(") != 1 {
 		t.Errorf("calls: %+v", e.calls)
 	}
 }

@@ -267,6 +267,7 @@ type Factory {
         failures += [`${m.agent}: ${outcome.trimPrefix("FAILED: ")}`]
         undelivered += [m]
       } else {
+        m.delivery = outcome
         delivered += [m]
       }
     }
