@@ -588,7 +588,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			}
 		}
 	}
-	var needs, waitingOn, decisions, tasks, done, reading []Note
+	var needs, waitingOn, closed, decisions, tasks, done, reading []Note
 	for _, n := range elsewhere {
 		if n.NeedsAnswer() {
 			needs = append(needs, n)
@@ -604,6 +604,8 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			// The scope's own TASK: its text is the brief the agent has.
 		case n.NeedsAnswer():
 			needs = append(needs, n)
+		case n.Kind == "QUESTION" && n.Status == "DONE":
+			closed = append(closed, n) // Legacy closure, not an owner answer.
 		case n.Kind == "DECISION" && n.By == "AGENT":
 			reading = append(reading, n)
 		case n.Kind == "DECISION": // Includes legacy DONE, still authoritative.
@@ -622,7 +624,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	})
 	decisionCount := len(constraints) + len(decisions) + len(reading)
 	if q.Decisions {
-		needs, waitingOn, tasks, done = nil, nil, nil, nil
+		needs, waitingOn, closed, tasks, done = nil, nil, nil, nil, nil
 		if decisionCount == 0 {
 			return "", nil
 		}
@@ -704,13 +706,24 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		fmt.Fprintf(&b, "BLOCKED on %s\n", strings.Join(on, ", "))
 	}
+	// Reserve space for the notes themselves (including answers from other
+	// scopes) before adding optional citations to decision lines.
+	type citation struct {
+		at       int
+		evidence []string
+	}
+	var citations []citation
 	section := func(title string, ns []Note, line func(Note) string) {
 		if len(ns) == 0 {
 			return
 		}
 		fmt.Fprintf(&b, "\n%s\n", title)
 		for _, n := range ns {
-			b.WriteString(line(n) + "\n")
+			b.WriteString(line(n))
+			if n.Kind == "DECISION" && len(n.Evidence) > 0 {
+				citations = append(citations, citation{b.Len(), n.Evidence})
+			}
+			b.WriteByte('\n')
 		}
 	}
 	blocks := func(n Note) string {
@@ -758,17 +771,11 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return "agent"
 	}
-	evidence := func(n Note) string {
-		if len(n.Evidence) == 0 {
-			return ""
-		}
-		return " · " + clip(strings.Join(n.Evidence, ", "))
-	}
 	section("CONSTRAINTS", constraints, func(n Note) string {
-		return fmt.Sprintf("! %s  %s · %s%s", rel(n.ID), clip(n.Text), byWho(n), evidence(n))
+		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), clip(n.Text), byWho(n))
 	})
 	section("OWNER DECISIONS", decisions, func(n Note) string {
-		return fmt.Sprintf("○ %s  %s · you%s", rel(n.ID), clip(n.Text), evidence(n))
+		return fmt.Sprintf("○ %s  %s · you", rel(n.ID), clip(n.Text))
 	})
 	section("OPEN TASKS", tasks, func(n Note) string {
 		ws := ""
@@ -780,8 +787,11 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	section("COMPLETED TASKS", done, func(n Note) string {
 		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
 	})
+	section("CLOSED QUESTIONS", closed, func(n Note) string {
+		return fmt.Sprintf("? %s  %s · %s", rel(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
+	})
 	section("AGENT'S READING", reading, func(n Note) string {
-		return fmt.Sprintf("~ %s  %s%s", rel(n.ID), clip(n.Text), evidence(n))
+		return fmt.Sprintf("~ %s  %s", rel(n.ID), clip(n.Text))
 	})
 	if len(recent) > 0 {
 		b.WriteString("\nRECENT SESSIONS\n")
@@ -807,11 +817,22 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if len(out) > maxBriefChars {
 		// Cut at a line end, so no rune is split.
 		cut := strings.LastIndex(out[:maxBriefChars], "\n")
-		more := "GET /v1/notes?scope=" + scope
-		if q.Label != "" {
-			more = "GET /v1/notes?label=" + q.Label
+		out = out[:cut+1] + "… (brief truncated; GET /v1/notes for all scopes)\n"
+	} else if len(citations) > 0 {
+		remaining := maxBriefChars - len(out)
+		var expanded strings.Builder
+		start := 0
+		for _, c := range citations {
+			ref := " · " + clip(strings.Join(c.evidence, ", "))
+			if len(ref) <= remaining {
+				expanded.WriteString(out[start:c.at])
+				expanded.WriteString(ref)
+				start = c.at
+				remaining -= len(ref)
+			}
 		}
-		out = out[:cut+1] + "… (brief truncated; " + more + " for everything)\n"
+		expanded.WriteString(out[start:])
+		out = expanded.String()
 	}
 	return out, nil
 }

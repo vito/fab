@@ -2,12 +2,14 @@ package fab
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
@@ -258,6 +260,63 @@ func TestNotesAPI(t *testing.T) {
 	call(t, srv, "GET", "/v1/notes?open=1", nil, 200, &open)
 	if len(open.Notes) != 0 {
 		t.Errorf("still open: %+v", open.Notes)
+	}
+}
+
+func TestBriefBudget(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	put := func(in NoteInput) {
+		t.Helper()
+		if _, err := s.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Text alone fits; including every citation would crowd out the answer.
+	prefix := strings.Repeat("x", 159)
+	for i := range 25 {
+		put(NoteInput{ID: fmt.Sprintf("atlas/rule-%d", i), Kind: "DECISION", By: "USER", Status: "DONE",
+			Text: strings.Repeat("a", 130), Evidence: []string{prefix + "é"}})
+	}
+	const id = "orders/api/format"
+	put(NoteInput{ID: "orders/api", Kind: "TASK", Text: "List orders"})
+	put(NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?"})
+	put(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders", BlockedBy: []string{id}})
+	if _, _, err := s.AnswerNote(ctx, id, "CSV"); err != nil {
+		t.Fatal(err)
+	}
+	for _, decisions := range []bool{false, true} {
+		b, err := s.Brief(ctx, BriefQuery{Scope: "atlas/export", Decisions: decisions})
+		if err != nil || len(b) > maxBriefChars || !strings.Contains(b, "/orders/api/format  CSV · you") ||
+			!utf8.ValidString(b) || !strings.Contains(b, prefix+"…") || strings.Count(b, "! /atlas/rule-") != 25 {
+			t.Fatalf("decisions=%t, %v: %s", decisions, err, b)
+		}
+	}
+}
+
+func TestBriefClosedQuestion(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	yes := true
+	const id = "orders/api/format"
+	for _, in := range []NoteInput{
+		{ID: "orders/api", Kind: "TASK", Text: "List orders"},
+		{ID: id, Kind: "QUESTION", Text: "Which format?", Blocking: &yes},
+		{ID: "atlas/export", Kind: "TASK", Text: "Export orders", BlockedBy: []string{id}},
+		{ID: id, Kind: "QUESTION", Text: "Which format?", Status: "DONE", Evidence: []string{"check:csv"}},
+	} {
+		if _, err := s.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scope := range []string{"orders/api", "atlas/export"} {
+		b, err := s.Brief(ctx, BriefQuery{Scope: scope})
+		if err != nil || !strings.Contains(b, "CLOSED QUESTIONS") || !strings.Contains(b, "Which format? · check:csv") || strings.Contains(b, "BLOCKED") {
+			t.Errorf("%s: %v\n%s", scope, err, b)
+		}
+		if b, err := s.Brief(ctx, BriefQuery{Scope: scope, Decisions: true}); err != nil || b != "" {
+			t.Errorf("not a decision: %v\n%s", err, b)
+		}
 	}
 }
 
