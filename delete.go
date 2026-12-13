@@ -217,50 +217,6 @@ func answerQuotes(ctx context.Context, q queryer, gone, deletedWS map[string]boo
 	return quotes, nil
 }
 
-// redactQuotes rewrites every row of fab.db that carries one of quotes'
-// messages to say only which note was answered: the steer event, the
-// step and factory state that took it into the brief, the log, and an
-// agent's saved conversation. The message is matched as it is stored, in
-// JSON strings, escaped as Go escapes it with or without HTML escaping.
-func redactQuotes(ctx context.Context, tx execer, quotes []DeleteQuote) error {
-	cols := []struct{ table, col string }{
-		{"events", "body"}, {"steps", "result"}, {"workstreams", "state"}, {"workstreams", "brief"},
-		{"feed", "data"}, {"agents", "conversation"},
-	}
-	seen := map[string]bool{}
-	for _, q := range quotes {
-		for _, msg := range []string{q.text, strings.TrimSpace(q.text)} {
-			to := redactedAnswer(q.Note)
-			for _, pair := range jsonForms(msg, to) {
-				if pair[0] == "" || seen[pair[0]] {
-					continue
-				}
-				seen[pair[0]] = true
-				for _, c := range cols {
-					if _, err := tx.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+` = replace(`+c.col+`, ?1, ?2) WHERE instr(`+c.col+`, ?1) > 0`, pair[0], pair[1]); err != nil {
-						return fmt.Errorf("redact %s.%s: %w", c.table, c.col, err)
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// jsonForms are from and to as they appear inside a JSON string: as Go
-// escapes them, with and without HTML escaping, and raw (a plain column).
-func jsonForms(from, to string) [][2]string {
-	enc := func(s string, html bool) string {
-		var b strings.Builder
-		e := json.NewEncoder(&b)
-		e.SetEscapeHTML(html)
-		e.Encode(s)
-		out := strings.TrimSuffix(b.String(), "\n")
-		return out[1 : len(out)-1]
-	}
-	return [][2]string{{enc(from, true), enc(to, true)}, {enc(from, false), enc(to, false)}, {from, to}}
-}
-
 // DeleteGitHub is what GitHub has of the workstreams.
 type DeleteGitHub struct {
 	// Checked: read from GitHub now; otherwise from what the factory's
@@ -1100,8 +1056,17 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 			return fmt.Errorf("rewrite %s: %w", id, err)
 		}
 	}
-	if err := redactQuotes(ctx, tx, p.Quotes); err != nil {
+	var rs []redaction
+	for _, q := range p.Quotes {
+		rs = append(rs, redactionsOf(q)...)
+	}
+	if err := addRedactions(ctx, tx, rs); err != nil {
 		return err
+	}
+	if len(rs) > 0 {
+		if err := scrubRows(ctx, tx, ""); err != nil {
+			return err
+		}
 	}
 	record := map[string]any{"kind": p.Kind, "root": p.Root, "counts": p.Counts,
 		"github": map[string]int{"closed": len(res.Closed), "deletedBranches": len(res.DeletedBranches)}}

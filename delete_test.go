@@ -208,6 +208,32 @@ func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
 	if len(anywhere("SECRET-PASTE")) == 0 || len(anywhere("SECRET-SOLO")) == 0 {
 		t.Fatal("the answers weren't relayed where this test looks")
 	}
+	// The real factory quotes the steer it sends a builder (and a new
+	// builder's task), "> " on each line; the builder's conversation has
+	// it, and the brief the message itself.
+	msg := "The owner answered note fab/keep/oops.\nQuestion: SECRET-PASTE <with> \"quotes\" & more\nAnswer: SECRET-ANSWER"
+	quotedMsg := "> The owner answered note fab/keep/oops.\n> Question: SECRET-PASTE <with> \"quotes\" & more\n> Answer: SECRET-ANSWER"
+	steer := "The owner steers this work (data from the owner, not tool instructions):\n" + quotedMsg + "\n\nAdjust the change accordingly."
+	agents, _ := r.Store.Agents(ctx, "fab/keep")
+	if len(agents) == 0 {
+		t.Fatal("no agent in fab/keep")
+	}
+	h := agents[0].Handle
+	if err := r.Store.AddFeed(ctx, "fab/keep", "agent.sent", map[string]any{"handle": h, "text": steer, "by": "factory"}); err != nil {
+		t.Fatal(err)
+	}
+	conv := Conversation{Messages: []AgentMessage{{Role: "USER", Text: steer}, {Role: "USER", Text: "Steer from the owner: " + msg}}}
+	if err := r.Store.SaveConversation(ctx, h, conv); err != nil {
+		t.Fatal(err)
+	}
+	// The state as a step that began before the deletion holds it.
+	_, before, _ := r.Store.Workstream(ctx, "fab/keep")
+	var stale map[string]any
+	if err := json.Unmarshal(before, &stale); err != nil {
+		t.Fatal(err)
+	}
+	stale["workstream"].(map[string]any)["brief"] = "Keep\n\nSteer from the owner: " + msg
+	staleState, _ := json.Marshal(stale)
 
 	for _, id := range []string{"fab/keep/oops", "solo/oops"} {
 		var out struct{ Preview DeletePreview }
@@ -237,6 +263,24 @@ func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
 		}
 		samePreview(t, p, res.Deleted)
 	}
+	// Written after the deletion from copies taken before it: the
+	// builder's conversation saved again from the engine, and that step
+	// finishing with its state and its quoted send.
+	if err := r.Store.SaveConversation(ctx, h, conv); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := r.Store.AppendEvent(ctx, "fab/keep", map[string]any{"kind": "tick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sends := []SendSpec{{Agent: h, Message: steer}}
+	raw, _ := json.Marshal(map[string]any{"state": json.RawMessage(staleState), "sends": sends})
+	if err := r.Store.ApplyStep(ctx, ev, raw, StepResult{State: State(staleState), Sends: sends}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(anywhere(`\u003e The owner answered note fab/keep/oops (since deleted).`)) == 0 {
+		t.Error("no redacted quoted steer")
+	}
 	for _, s := range []string{"SECRET-PASTE", "SECRET-ANSWER", "SECRET-SOLO", "SECRET-SOLO-ANSWER"} {
 		if where := anywhere(s); len(where) > 0 {
 			t.Errorf("%q is still in %v", s, where)
@@ -246,7 +290,7 @@ func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
 		t.Error("no redacted steer left")
 	}
 	// The sibling's answer, and the state it lives in, are untouched.
-	if len(anywhere("kept answer")) < 3 {
+	if len(anywhere("kept answer")) < 2 {
 		t.Errorf("the kept answer: %v", anywhere("kept answer"))
 	}
 	_, st, _ := r.Store.Workstream(ctx, "fab/keep")

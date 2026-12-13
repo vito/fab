@@ -241,8 +241,11 @@ it from outside (notes elsewhere `blockedBy` it lose that edge; legacy
 `ws:`-labelled notes lose the label; what fab relayed when the owner
 answered one of its notes, a steer into a workstream that stays or a
 message to an agent, loses the question and the answer in fab.db's
-events, steps, state, log and saved conversations, though not in a live
-agent's conversation or a trace), and the workstreams' `fab/<path>/…`
+events, steps, state, log and saved conversations, as relayed and as the
+factory quotes it, and for good: a step that was running, or a
+conversation saved again from the engine, is redacted as it is written.
+A live agent's conversation in the engine, a report already written and
+the traces keep it), and the workstreams' `fab/<path>/…`
 branches and pull requests on GitHub, with a `token`. The deletion sends
 `{"token", "closeDraftPRs", "deleteBranches"}` back; without a token it is
 refused (428), and if what it names changed since (a note written or

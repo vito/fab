@@ -695,6 +695,9 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 			}
 		}
 	}
+	if err := scrubRows(ctx, tx, ev.WS); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -719,6 +722,9 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	if quiet {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,
 			ev.WS, ev.Seq, string(raw), t); err != nil {
+			return err
+		}
+		if err := scrubRows(ctx, tx, ev.WS); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -850,6 +856,11 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 			return err
 		}
 	}
+	// A step that began before a note's deletion carries its relayed
+	// answer still.
+	if err := scrubRows(ctx, tx, ev.WS); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -980,8 +991,26 @@ func (s *Store) SaveConversation(ctx context.Context, handle string, conv Conver
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, string(raw), now(), handle)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var ws string
+	if err := tx.QueryRowContext(ctx, `SELECT ws FROM agents WHERE handle = ?`, handle).Scan(&ws); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, string(raw), now(), handle); err != nil {
+		return err
+	}
+	// The engine's copy keeps a deleted note's relayed answer: not ours.
+	if err := scrubRows(ctx, tx, ws); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // StoredConversation is the last conversation kept for an agent, and when.
