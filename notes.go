@@ -479,6 +479,14 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 		return question, decision, err
 	}
 	defer tx.Rollback()
+	question, decision, err = answerNote(ctx, tx, id, answer)
+	if err != nil {
+		return question, decision, err
+	}
+	return question, decision, tx.Commit()
+}
+
+func answerNote(ctx context.Context, tx *sql.Tx, id, answer string) (question, decision Note, err error) {
 	question, err = scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return question, decision, ErrNotFound
@@ -493,10 +501,7 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 		Evidence: []string{}, Options: []string{}, Labels: question.Labels, Agent: question.Agent,
 	}
 	decision, err = putNote(ctx, tx, decision, "note.answered")
-	if err != nil {
-		return question, decision, err
-	}
-	return question, decision, tx.Commit()
+	return question, decision, err
 }
 
 // BriefQuery is what a brief is of: a scope (a path; "" is the root, the

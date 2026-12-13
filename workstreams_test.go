@@ -113,6 +113,36 @@ func TestWorkstreamPaths(t *testing.T) {
 	}
 }
 
+func TestAnswerAndSteerCommitTogether(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	if _, err := r.Create(ctx, Workstream{ID: "w", Title: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	blocking := true
+	putNotes(t, r, NoteInput{ID: "w/q", Kind: "QUESTION", Text: "Which?", Blocking: &blocking})
+	if _, err := r.Store.db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.kind = 'steer'
+		BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.AnswerNote(ctx, "w/q", "one"); err == nil || !strings.Contains(err.Error(), "queue unavailable") {
+		t.Fatalf("expected enqueue failure: %v", err)
+	}
+	if q, _, err := r.Store.Note(ctx, "w/q"); err != nil || !q.NeedsAnswer() {
+		t.Fatalf("answer not rolled back: %+v %v", q, err)
+	}
+	if _, err := r.Store.db.Exec(`DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.AnswerNote(ctx, "w/q", "two"); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := r.Store.PendingEvents(ctx, "w")
+	if err != nil || len(evs) != 2 || !strings.Contains(string(evs[1].Body), `"answeredNote":"w/q"`) {
+		t.Fatalf("pending after retry: %+v %v", evs, err)
+	}
+}
+
 // Through the runner and fake GraphQL: the demo factory can only learn
 // which questions block the builder from the step event.
 func TestWaitingOnBuilderQuestion(t *testing.T) {

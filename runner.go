@@ -953,12 +953,18 @@ type NoteRelay struct {
 // question outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
 	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, Ready: []string{}, SentTo: []string{}}
-	// What it holds up, as of before the answer resolves it.
-	x, err := r.Store.NoteIndex(ctx)
+	// Resolve the question and queue every steer in one transaction. On
+	// restart the workers drain pending events even if we never got to Kick.
+	tx, err := r.Store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Note{}, relay, err
 	}
-	q, d, err := r.Store.AnswerNote(ctx, id, answer)
+	defer tx.Rollback()
+	x, err := relayIndex(ctx, tx)
+	if err != nil {
+		return Note{}, relay, err
+	}
+	q, d, err := answerNote(ctx, tx, id, answer)
 	if err != nil {
 		return d, relay, err
 	}
@@ -985,14 +991,25 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 			relay.Unblocked = append(relay.Unblocked, b)
 		}
 	}
-	if err := r.announceReady(ctx, id, relay.Unblocked, &relay); err != nil {
-		log.Printf("answer %s: what it readied: %v", id, err)
+	task, _ := x.EnclosingTask(id)
+	for _, t := range targets {
+		body := map[string]any{"kind": "steer", "text": t.msg, "answeredNote": id}
+		if q.Blocking && task.ID == t.ws {
+			body["blockingAnswer"] = true
+		}
+		if _, err := appendEvent(ctx, tx, t.ws, body); err != nil {
+			return Note{}, relay, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Note{}, relay, err
 	}
 	for _, t := range targets {
-		if _, err := r.Steer(ctx, t.ws, t.msg); err != nil {
-			return d, relay, err
-		}
 		relay.Steered = append(relay.Steered, t.ws)
+		r.Kick(t.ws)
+	}
+	if err := r.announceReady(ctx, id, relay.Unblocked, &relay); err != nil {
+		log.Printf("answer %s: what it readied: %v", id, err)
 	}
 	if len(targets) > 0 {
 		return d, relay, nil

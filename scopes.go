@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -272,6 +273,35 @@ func (x *NoteIndex) Blocks(id string) []string { return nonNil(x.blocks[id]) }
 
 // Blockers are what holds id up directly: it is BLOCKED while there are any.
 func (x *NoteIndex) Blockers(id string) []string { return nonNil(x.blockers[id]) }
+
+// relayIndex reads the routing graph before recording an answer in tx.
+// Routing only needs the TASKs, questions and workstream membership.
+func relayIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT n.id, n.kind, n.status, n.blocking, n.blocked_by, w.id IS NOT NULL
+		FROM notes n LEFT JOIN workstreams w ON w.id = n.id WHERE n.kind IN ('TASK','QUESTION')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var notes []Note
+	var wss []Workstream
+	for rows.Next() {
+		var n Note
+		var by string
+		var ws bool
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Status, &n.Blocking, &by, &ws); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(by), &n.BlockedBy); err != nil {
+			return nil, err
+		}
+		notes = append(notes, n)
+		if ws {
+			wss = append(wss, Workstream{ID: n.ID})
+		}
+	}
+	return BuildNoteIndex(notes, wss, nil), rows.Err()
+}
 
 // BlockingQuestions are the open blocking questions inside this TASK.
 // Neither explicit cross-scope dependencies nor subtasks' questions count.
