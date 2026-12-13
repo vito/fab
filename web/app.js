@@ -786,7 +786,7 @@ export function deleteDialog(kind, root, { onDeleted } = {}) {
       c.grants ? plural(c.grants, "grant") : null,
       c.rules ? plural(c.rules, "fab.toml rule") : null,
     ].filter(Boolean).join(" · ");
-    body.replaceChildren(
+    body.replaceChildren(...[
       note ? el("div.err-banner", note) : null,
       el("div", el("b", "This goes for good: "), summary || "nothing", el("span.k", ". No undo, no trash: only a line in the log says it happened.")),
       sec("Notes, with every revision", p.notes.length, el("div.del-list", p.notes.map((n) => el("div.del-row",
@@ -827,7 +827,7 @@ export function deleteDialog(kind, root, { onDeleted } = {}) {
         el("label.small", branchBox, ` Delete its fab/ branches (${deletable.length}); never one with an open non-draft or merged pull request`)) : null,
       el("div.del-confirm",
         typed ? el("label.small", "Type ", el("span.mono", root), " to confirm:") : null,
-        el("div.opts", typed, go, el("button.btn", { onclick: close }, "Cancel"))));
+        el("div.opts", typed, go, el("button.btn", { onclick: close }, "Cancel")))].filter(Boolean));
     if (typed) typed.focus();
   }
 
@@ -838,13 +838,13 @@ export function deleteDialog(kind, root, { onDeleted } = {}) {
       const { result } = await api(url, { method: "DELETE", body: { token: p.token, ...o } });
       const d = result.deleted.counts;
       status.textContent = "";
-      body.replaceChildren(
+      body.replaceChildren(...[
         el("div", el("b", "Deleted. "), [plural(d.notes, "note"), d.workstreams ? plural(d.workstreams, "workstream") : null, d.files ? plural(d.files, "file") : null,
           d.references ? plural(d.references, "note") + " outside rewritten" : null].filter(Boolean).join(" · ")),
         result.closed.length ? el("div.small", "Closed on GitHub: " + result.closed.map((x) => x.repo + "#" + x.number).join(", ")) : null,
         result.deletedBranches.length ? el("div.small", "Deleted branches: " + result.deletedBranches.map((b) => b.name).join(", ")) : null,
         result.errors.length ? el("div.err-banner", result.errors.join("\n")) : null,
-        el("div.opts", el("button.btn.pri", { onclick: () => { close(); onDeleted && onDeleted(result); }, "data-deleted": "" }, "Done")));
+        el("div.opts", el("button.btn.pri", { onclick: () => { close(); onDeleted && onDeleted(result); }, "data-deleted": "" }, "Done"))].filter(Boolean));
     } catch (e) {
       status.textContent = "";
       if (e.data && e.data.preview) {
