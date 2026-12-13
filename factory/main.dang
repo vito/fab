@@ -556,7 +556,9 @@ type Factory {
       .withServiceBinding("fab", f)
       .withEnvVariable("URL", `http://fab:${fabPort(f)}/v1/brief?fold=decisions&scope=${s.workstream.wsid}`)
       .withEnvVariable("FAB_NONCE", Random.string)
-    scriptOutput(c, decisionsScript).trimSpace rescue { err: Error => "" }
+    scriptOutput(c, decisionsScript).trimSpace rescue {
+      err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; its builder starts without them: ${plain(err.message)}`)
+    }
   }
 
   # Send, then resume (a paused or failed agent picks the message up first).
@@ -1031,6 +1033,13 @@ let scriptOutput(c: Container!, script: String!): String! {
     raise if (said == "") { "failed, saying nothing on stderr" } else { said }
   }
   ran.stdout
+}
+
+# Print why to the calling span's log, for a failure that is survivable:
+# "" (nothing came of it).
+let logged(why: String!): String! {
+  print(why)
+  ""
 }
 
 # The last n non-blank lines of text, on one line, each cut to 300
