@@ -124,6 +124,71 @@ export function needCardFor(nd, opts = {}) {
   return card;
 }
 
+// Ready: TASKs nothing holds up, with no workstream at their path, no open
+// work under them and no pull request (GET /v1/ready, NoteIndex.Ready),
+// ranked by what they would unblock. Starting one is always the owner's
+// click: Start opens the composer prefilled.
+
+// justReady are the TASKs an answer given in this page made ready: id →
+// the question answered. Their Ready cards say so.
+const justReady = new Map();
+
+// startParams is how Home's composer is prefilled to start a workstream at
+// a ready TASK: its id as the path (starting there adopts the TASK), its
+// title and the rest of its text as the brief (kept in the TASK note), its
+// repo if it names exactly one (else the owner picks), base main.
+export function startParams(r) {
+  return { start: r.id, title: r.title, brief: r.brief || "", repos: (r.repos || []).join(","), base: "main" };
+}
+
+// startHref is Home with the composer prefilled for r (startParams).
+export function startHref(r) {
+  return "/?" + new URLSearchParams(startParams(r)).toString();
+}
+
+// readyCard is a ready TASK's card: what it is, what starting it would
+// unblock, and Start (onStart(params) if given, else a link to Home).
+export function readyCard(r, { onStart } = {}) {
+  const by = justReady.get(r.id);
+  const repos = r.repos || [];
+  const unblocks = r.unblocks && r.unblocks.length
+    ? el("div.lev.small", { "data-leverage": String(r.leverage) }, el("b", "unblocks "),
+        ...r.unblocks.flatMap((b, i) => [i ? ", " : "", el("a.mono", { href: scopeHref(b) }, b)]),
+        r.waiting > r.unblocks.length ? el("span.k", ` · ${r.waiting} waiting in all`) : null,
+        el("span.k", " · leverage " + r.leverage))
+    : el("div.lev.small.k", { "data-leverage": "0" }, "unblocks nothing");
+  return el("div.dcard.ready" + (by ? ".fresh" : ""), { "data-ready": r.id },
+    el("div.row",
+      el("span.st.done.nodot", { title: "open, nothing holds it up, no workstream is at its path, no open work is under it, and it has no pull request" }, "ready"),
+      r.scope ? el("a.small.mono", { href: scopeHref(r.scope), title: "the scope it lives in" }, r.scope) : null,
+      el("span.small.k", [...repos.map((x) => "repo:" + x), "task"].join(" · ")),
+      el("span.grow"),
+      el("span.small.k", { title: "noted " + new Date(r.at).toLocaleString() }, ago(r.at))),
+    el("div.q", r.title),
+    el("div.small.k", el("a.mono", { href: scopeHref(r.id) }, r.id)),
+    by ? el("div.small", el("span.st.you.nodot", "just unblocked"), " by your answer to ", el("a.mono", { href: scopeHref(by) }, by)) : null,
+    unblocks,
+    el("div.opts",
+      el("a.btn.pri", { href: startHref(r), "data-start": r.id, title: "open the composer, prefilled to start a workstream at " + r.id,
+        onclick: onStart ? (e) => { e.preventDefault(); onStart(startParams(r)); } : null }, "Start…"),
+      el("span.small.k", repos.length === 1 ? "in " + repos[0] + ", from main" : repos.length ? "you pick its repo: " + repos.join(" or ") : "you pick its repo")));
+}
+
+// Answered note cards stay a while where they were, saying where the
+// answer went (what it steered, what it made ready), until dismissed.
+const answered = [];
+const answeredFor = 10 * 60 * 1000;
+
+// answeredCards are the note cards answered in this page lately, newest
+// first: pages show them above Needs-you.
+export function answeredCards() {
+  const now = Date.now();
+  for (let i = answered.length - 1; i >= 0; i--) {
+    if (now - answered[i].at > answeredFor || !answered[i].card.dataset.answered) answered.splice(i, 1);
+  }
+  return answered.map((a) => a.card);
+}
+
 export function short(handle) {
   return handle.length > 14 ? handle.slice(0, 12) + "…" : handle;
 }
@@ -224,8 +289,16 @@ export function story(e, roles, questions = {}) {
       return [d.agent ? who(d.agent) : "the session", " asks ", promptKindEl(d), ": ", clip(d.subject || d.title || d.message, 160)];
     case "prompt.removed":
       return [d.agent ? who(d.agent) : "the session", "'s ", promptKindEl(d), " prompt: ", resolutionText(d)];
+    case "note.ready": return readyLine(d);
   }
   return describe(e);
+}
+
+// readyLine is a note.ready feed entry: an answer left a TASK ready to start.
+function readyLine(d) {
+  return [el("span.st.done.nodot", "ready"), " ", el("a.mono", { href: scopeHref(d.id) }, d.id),
+    d.title && d.title !== d.id ? " “" + d.title + "”" : "",
+    el("span.k", " unblocked by your answer to " + d.by + "; start it from Home")];
 }
 
 function clip(s, n) {
@@ -316,13 +389,25 @@ export function noteCard(n, { onAnswered } = {}) {
     if (!text) return;
     status.textContent = "sending…";
     try {
-      const { steered, unblocked, sentTo } = await api(`/v1/notes/${encodeURIComponent(n.id)}/answer`, { body: { answer: text } });
-      status.textContent = [
-        "answered",
-        steered && steered.length ? "steered into " + steered.join(", ") : null,
-        unblocked && unblocked.length ? "unblocked " + unblocked.join(", ") : null,
-        sentTo && sentTo.length ? "sent to " + sentTo.map(short).join(", ") : null,
-      ].filter(Boolean).join("; ");
+      const { steered, unblocked, ready, sentTo } = await api(`/v1/notes/${encodeURIComponent(n.id)}/answer`, { body: { answer: text } });
+      const readyNow = ready || [];
+      const others = (unblocked || []).filter((u) => !readyNow.includes(u));
+      readyNow.forEach((id) => justReady.set(id, n.id));
+      // The card stays, answered, saying where the answer went.
+      card.classList.add("answered");
+      card.dataset.answered = "1";
+      card.querySelector(":scope > .lev")?.remove();
+      opts.replaceWith(el("div.small", el("span.k", "you answered: "), "“" + text + "”"));
+      const ids = (xs) => xs.flatMap((x, i) => [i ? ", " : "", el("a.mono", { href: scopeHref(x) }, x)]);
+      status.className = "small";
+      status.replaceChildren(...[
+        steered && steered.length ? el("div", el("span.k", "steered into "), ...steered.flatMap((x, i) => [i ? ", " : "", el("a.mono", { href: wsHref(x) }, x)])) : null,
+        readyNow.length ? el("div", el("span.st.done.nodot", "unblocked"), " ready to start: ", ...ids(readyNow)) : null,
+        others.length ? el("div", el("span.k", "unblocked: "), ...ids(others)) : null,
+        sentTo && sentTo.length ? el("div", el("span.k", "sent to "), sentTo.map(short).join(", ")) : null,
+        el("div", el("a.k", { href: "#", onclick: (e) => { e.preventDefault(); delete card.dataset.answered; card.remove(); } }, "dismiss")),
+      ].filter(Boolean));
+      answered.unshift({ card, at: Date.now() });
       onAnswered && onAnswered();
     } catch (e) {
       status.textContent = e.message;
@@ -332,7 +417,10 @@ export function noteCard(n, { onAnswered } = {}) {
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") answer(input.value.trim()); });
   const scope = n.scope !== undefined ? n.scope : n.id.split("/").slice(0, -1).join("/");
   const where = n.labels.filter((l) => l.startsWith("pr:") || l.startsWith("repo:"));
-  return el("div.dcard" + (n.design ? ".owner" : ""), { "data-note": n.id },
+  const opts = el("div.opts",
+    n.options.map((o) => el("button.btn" + (o === n.recommended ? ".pri" : ""), { onclick: () => answer(withNote(o, input)), title: o === n.recommended ? "recommended" : null }, o)),
+    input);
+  const card = el("div.dcard" + (n.design ? ".owner" : ""), { "data-note": n.id },
     el("div.row",
       n.design ? el("span.yours", "yours · design") : el("span.st.idle.nodot", "engineering"),
       n.blocking ? el("span.st.err.nodot", { title: "its scope's work waits on the answer" }, "blocking") : null,
@@ -342,10 +430,9 @@ export function noteCard(n, { onAnswered } = {}) {
       el("span.small.k", ago(n.createdAt))),
     el("div.q", n.text),
     el("div.small.k", el("span.mono", n.id), " · asked by " + n.by.toLowerCase()),
-    el("div.opts",
-      n.options.map((o) => el("button.btn" + (o === n.recommended ? ".pri" : ""), { onclick: () => answer(withNote(o, input)), title: o === n.recommended ? "recommended" : null }, o)),
-      input),
+    opts,
     status);
+  return card;
 }
 
 const decisionLabels = {
@@ -635,7 +722,7 @@ export function live(indicator, reload, ws) {
   src.onmessage = kick;
   for (const t of ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "question.asked", "question.answered", "question.closed",
-    "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.relay-failed",
+    "question.reopened", "report.added", "note", "note.recorded", "note.answered", "note.ready", "note.relay-failed",
     "prompt.added", "prompt.removed"]) {
     src.addEventListener(t, kick);
   }
@@ -670,6 +757,7 @@ export function describe(e) {
     case "note": return [el("span.k", "note: "), typeof d === "string" ? d : JSON.stringify(d)];
     case "note.recorded": return [el("b", d.kind), " ", el("span.mono", d.id), " " + d.status.toLowerCase() + " by " + d.by.toLowerCase() + ": " + d.text];
     case "note.answered": return ["you decided ", el("span.mono", d.id), ": “" + d.text + "”"];
+    case "note.ready": return readyLine(d);
     case "note.relay-failed": return [el("span.st.err.nodot", "not sent"), " answer to ", el("span.mono", d.note), " → " + short(d.handle) + ": " + d.error];
     case "prompt.added": return [promptKindEl(d), " ", d.agent ? el("span.mono", short(d.agent)) : "the session", " asks: ",
       clip(d.subject || d.title || d.message, 160)];

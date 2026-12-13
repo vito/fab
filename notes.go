@@ -505,6 +505,11 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 type BriefQuery struct {
 	Scope string
 	Label string
+	// Decisions folds only what is decided: the scope's DECISIONs, its
+	// ancestors' (constraints), and the answers its work waited on
+	// elsewhere (blockedBy), no questions, tasks, sessions or handles;
+	// "" if there are none. A builder's opening task carries it.
+	Decisions bool
 }
 
 // Brief folds the notes that matter for a scope into what an agent reads
@@ -512,7 +517,8 @@ type BriefQuery struct {
 //   - everything in S's subtree;
 //   - only DECISIONs from S's ancestors (the constraints it works under);
 //   - only questions in S, or (from elsewhere) blocking S's work;
-//   - what S's work waits on elsewhere (cross-scope blockedBy);
+//   - what S's work waits on elsewhere (cross-scope blockedBy), and, once
+//     resolved, what settled it (an answer, a task done);
 //   - nothing from siblings.
 //
 // Sections, in order: needs your answer (by leverage, then age) → waiting
@@ -551,6 +557,17 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			}
 			return false
 		}
+		// What the scope's open work named in blockedBy: once resolved
+		// (a question answered, a task done) it no longer blocks, but what
+		// it settled is what that work was waiting for, so it stays here.
+		waitedOn := map[string]bool{}
+		for _, n := range all {
+			if InScope(n.ID, scope) && n.open() {
+				for _, b := range n.BlockedBy {
+					waitedOn[b] = true
+				}
+			}
+		}
 		for _, n := range all {
 			switch {
 			case InScope(n.ID, scope):
@@ -560,6 +577,8 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 				constraints = append(constraints, n)
 			case n.unresolved() && blocksHere(n.ID):
 				elsewhere = append(elsewhere, n)
+			case waitedOn[n.ID] && !n.unresolved():
+				mine = append(mine, n)
 			}
 		}
 	}
@@ -593,10 +612,19 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return a.CreatedAt.Compare(b.CreatedAt)
 	})
+	if q.Decisions {
+		isDecision := func(n Note) bool { return n.Kind == "DECISION" }
+		needs, waitingOn = nil, nil
+		decided = slices.DeleteFunc(decided, func(n Note) bool { return !isDecision(n) })
+		confirmed = slices.DeleteFunc(confirmed, func(n Note) bool { return !isDecision(n) })
+		if len(constraints)+len(decided)+len(confirmed)+len(reading) == 0 {
+			return "", nil
+		}
+	}
 
 	// Workstreams in the scope, for their sessions and agents.
 	var wss []string
-	if q.Label == "" {
+	if q.Label == "" && !q.Decisions {
 		for id := range x.WS {
 			if InScope(id, scope) {
 				wss = append(wss, id)
@@ -641,7 +669,11 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	case scope == "":
 		title = "everything"
 	}
-	fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
+	if q.Decisions {
+		fmt.Fprintf(&b, "DECISIONS · %s · %d notes\n", title, len(constraints)+len(decided)+len(confirmed)+len(reading))
+	} else {
+		fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
+	}
 	if scope != "" && q.Label == "" {
 		fmt.Fprintf(&b, "(ids inside %s are relative to it; a leading / is absolute)\n", scope)
 	}
@@ -659,7 +691,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return "/" + id
 	}
-	if isNote && q.Label == "" && x.Blocked(scope) {
+	if isNote && q.Label == "" && !q.Decisions && x.Blocked(scope) {
 		on := []string{}
 		for _, id := range x.Blockers(scope) {
 			on = append(on, rel(id))

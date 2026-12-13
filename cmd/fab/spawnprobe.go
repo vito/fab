@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,13 +34,18 @@ func probeSpawn(ctx context.Context) error {
 	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
 		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "main",
 		"brief": "Nothing to do: fab probe --spawn checks that a builder spawns.", "phase": "intake"}})
+	port, stop, err := serveProbeFab(ctx)
+	if err != nil {
+		return err
+	}
+	defer stop()
 
 	// 1. An empty recording: the builder loads its tools, then fails.
 	empty := "recording/" + base64.StdEncoding.EncodeToString([]byte("[]"))
 	var seed []json.RawMessage
 	var tool string
 	err = withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
-		h, err := spawnBuilder(ctx, c, state)
+		h, err := spawnBuilder(ctx, c, state, port)
 		if err != nil {
 			return err
 		}
@@ -61,7 +68,16 @@ func probeSpawn(ctx context.Context) error {
 		tool = toolNamed(tools, "planPullRequests")
 		fmt.Printf("✔ builder %s spawned by factory { step(created) }, with %d tools (%s, ...); it stopped at the empty recording\n", h, len(tools), tool)
 		seed, err = transcript(ctx, c, h)
-		return err
+		if err != nil {
+			return err
+		}
+		// Its task carries what is decided in its scope, read from fab.
+		task := firstUserText(seed)
+		if !strings.Contains(task, "Already decided") || !strings.Contains(task, probeDecision) {
+			return fmt.Errorf("builder %s's task lacks its scope's decisions (%q from fab's decisions fold): %s", h, probeDecision, truncate(task, 2000))
+		}
+		fmt.Printf("✔ builder %s's task carries its scope's decisions, read from fab\n", h)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -81,7 +97,7 @@ func probeSpawn(ctx context.Context) error {
 	}
 	recording, _ := json.Marshal(seed)
 	return withRecordedSession(ctx, dir, "recording/"+base64.StdEncoding.EncodeToString(recording), func(c *fab.Client) error {
-		h, err := spawnBuilder(ctx, c, state)
+		h, err := spawnBuilder(ctx, c, state, port)
 		if err != nil {
 			return err
 		}
@@ -160,12 +176,65 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// probeDecision is what serveProbeFab's fab has decided in the probe's
+// workstream scope: a builder's task must carry it.
+const probeDecision = "Probe builders start from what is decided"
+
+// serveProbeFab serves fab's API on a free port of 127.0.0.1, over a store
+// of its own that holds a DECISION in the probe's workstream scope, so the
+// factory's real decisions fold (GET /v1/brief?fold=decisions, through the
+// Host.service tunnel and fab's Host guard) reaches the builder's task.
+func serveProbeFab(ctx context.Context) (int, func(), error) {
+	dir, err := os.MkdirTemp("", "fab-probe-spawn-fab-")
+	if err != nil {
+		return 0, nil, err
+	}
+	st, err := fab.OpenStore(filepath.Join(dir, "fab.db"))
+	if err != nil {
+		os.RemoveAll(dir)
+		return 0, nil, err
+	}
+	cleanup := func() { st.Close(); os.RemoveAll(dir) }
+	if _, err := st.PutNote(ctx, fab.NoteInput{ID: spawnWS + "/decided", Kind: "DECISION", By: "USER", Text: probeDecision}); err != nil {
+		cleanup()
+		return 0, nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		cleanup()
+		return 0, nil, err
+	}
+	srv := &http.Server{Handler: fab.AllowHosts(fab.Handler(st, &fab.Runner{Store: st}), nil)}
+	go srv.Serve(ln)
+	return ln.Addr().(*net.TCPAddr).Port, func() { srv.Close(); cleanup() }, nil
+}
+
+// firstUserText is the text of the first USER message of a transcript (a
+// builder's task).
+func firstUserText(msgs []json.RawMessage) string {
+	for _, raw := range msgs {
+		var m struct {
+			Role    string
+			Content []struct{ Kind, Text string }
+		}
+		if json.Unmarshal(raw, &m) != nil || m.Role != "USER" {
+			continue
+		}
+		var b strings.Builder
+		for _, c := range m.Content {
+			b.WriteString(c.Text)
+		}
+		return b.String()
+	}
+	return ""
+}
+
 // spawnBuilder takes a real `created` step: the factory spawns the builder.
 // As `fab serve` does, the step gets factory(fab:) a Host.service tunnel to
-// fab's port, which the builder's notes and delivery tools are made with;
-// nothing listens there, and nothing here calls through it.
-func spawnBuilder(ctx context.Context, c *fab.Client, state []byte) (string, error) {
-	f := &fab.EngineFactory{Sessions: single{c}, FabPort: 7070}
+// fab's port (serveProbeFab's), which the builder's notes and delivery tools
+// are made with, and which the factory reads the scope's decisions through.
+func spawnBuilder(ctx context.Context, c *fab.Client, state []byte, port int) (string, error) {
+	f := &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1"}
 	m, err := f.Machine(ctx, spawnWS)
 	if err != nil {
 		return "", err

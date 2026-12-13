@@ -1,0 +1,81 @@
+# Model-free check of the Ready list over fab's API: `fab serve --demo`
+# seeds TASKs ready to start (one readied by a seeded answer); check what
+# is ready and what isn't, its ranking and fields, ?scope=, the note.ready
+# feed entry, an answer that readies a TASK, starting a workstream at a
+# ready TASK (which adopts it), and the decisions fold a builder starts with.
+
+let readyScript: String! = """
+  #!/bin/sh
+  set -u
+  API=http://fab:7070
+  fail() { echo "✘ $*"; exit 1; }
+  esc() { printf %s "$1" | jq -sRr @uri; }
+  post() { curl -s -o /tmp/out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
+  expect() { [ "$1" = "$2" ] || fail "$3: $1, want $2: $(cat /tmp/out)"; echo "✔ $3 ($1)"; }
+  ids() { jq -r '[.ready[].id] | join(",")'; }
+  for i in $(seq 60); do curl -sf $API/v1/ready >/dev/null 2>&1 && break; sleep 1; done
+
+  R=$(curl -sf $API/v1/ready) || fail "GET /v1/ready"
+  echo "$R" | jq -r '.ready[] | "  " + (.leverage | tostring) + " " + .id + " · " + .title + " · repos " + (.repos | join(",")) + " · unblocks " + (.unblocks | join(","))'
+  [ "$(echo "$R" | ids)" = "dagger/engine/agent-events,fab/ui/pause-stop,fab/tools/browser,fab/intake/one-box" ] || fail "ready, by leverage then age: $(echo "$R" | ids)"
+  [ "$(echo "$R" | jq '[.ready[].leverage] as $l | $l == ($l | sort | reverse)')" = true ] || fail "not by leverage"
+  echo "✔ ready: open TASKs nothing holds up, no workstream at their path, by what they unblock, then oldest first"
+  [ "$(echo "$R" | jq -r '.ready[0].unblocks | join(",")')" = fab/ui/live-agents ] || fail "agent-events unblocks fab/ui/live-agents: $R"
+  P=$(echo "$R" | jq -c '.ready[] | select(.id == "fab/ui/pause-stop")')
+  [ "$(echo "$P" | jq -r '.title + "|" + (.repos | join(",")) + "|" + (.brief | startswith("The engine calls") | tostring)')" = "Pause and Stop buttons for agents|vito/fab|true" ] || fail "pause-stop: $P"
+  [ "$(echo "$R" | jq -r '.ready[] | select(.id == "fab/tools/browser") | .repos | join(",")')" = "vito/fab,vito/agents" ] || fail "browser: two repos"
+  echo "✔ each gives its title, the rest of its text, what it unblocks and its repo: labels"
+  for id in fab/intake/triage-box fab/notes/dogfood fab/intake fab/ui/prompt-history dagger/engine/cross-session dagger/engine/prompt-queue fab dagger; do
+    echo "$R" | jq -e --arg id $id '.ready[] | select(.id == $id)' >/dev/null && fail "$id is ready"
+  done
+  echo "✔ not ready: workstreams, blocked TASKs, a DONE one, one with a pull request, umbrellas with open work under them"
+
+  [ "$(curl -sf "$API/v1/ready?scope=fab/ui" | ids)" = "dagger/engine/agent-events,fab/ui/pause-stop" ] || fail "ready in fab/ui: $(curl -sf "$API/v1/ready?scope=fab/ui")"
+  echo "✔ ?scope=fab/ui: its own, and agent-events elsewhere, which its work waits on"
+  [ "$(curl -sf $API/v1/scopes | jq -r '.scopes[] | select(.path == "fab/ui/pause-stop") | .ready')" = true ] || fail "the scopes tree marks it ready"
+  echo "✔ the scopes tree marks it ready"
+
+  # The seeded answer readied one-box, and said so in the feed.
+  curl -sN --max-time 3 "$API/v1/events?since=0" > /tmp/events || true
+  grep -A1 '^event: note.ready' /tmp/events | grep -q '"id":"fab/intake/one-box"' || fail "no note.ready for fab/intake/one-box: $(grep -c . /tmp/events) lines"
+  echo "✔ the feed says fab/intake/one-box became ready (note.ready)"
+
+  # An answer that readies a plain TASK.
+  expect "$(post -d '{"id":"fab/ui/naming-pass","kind":"TASK","text":"Rename the brief sections","blockedBy":["fab/notes/dogfood/naming"],"labels":["repo:vito/fab"]}' $API/v1/notes)" 201 "a TASK waiting on a question"
+  curl -sf $API/v1/ready | jq -e '.ready[] | select(.id == "fab/ui/naming-pass")' >/dev/null && fail "ready while its question is open"
+  expect "$(post -d '{"answer":"Agent verbs"}' $API/v1/notes/$(esc fab/notes/dogfood/naming)/answer)" 200 "its question answered"
+  [ "$(jq -r '.ready | join(",")' /tmp/out)" = fab/ui/naming-pass ] || fail "the answer's ready: $(cat /tmp/out)"
+  curl -sf $API/v1/ready | jq -e '.ready[] | select(.id == "fab/ui/naming-pass")' >/dev/null || fail "not ready after the answer"
+  echo "✔ the answer readied fab/ui/naming-pass: in the answer's ready, and in GET /v1/ready"
+  curl -sf "$API/v1/brief?fold=decisions&scope=$(esc fab/ui/naming-pass)" | grep -q '/fab/notes/dogfood/naming  Agent verbs' || fail "a builder started there would not get the answer it waited on: $(curl -s "$API/v1/brief?fold=decisions&scope=$(esc fab/ui/naming-pass)")"
+  echo "✔ a builder started there gets the answer it waited on, from another scope"
+
+  # Start: a workstream at its path adopts the TASK, text and all.
+  expect "$(post -d '{"title":"Pause and Stop buttons for agents","brief":"The engine calls are agent(handle:) { pause(interrupt: true) } and { stop(kill: true) }.","repo":"vito/fab","base":"main","path":"fab/ui/pause-stop"}' $API/v1/workstreams)" 201 "a workstream started at fab/ui/pause-stop"
+  [ "$(jq -r .workstream.id /tmp/out)" = fab/ui/pause-stop ] || fail "started at $(jq -r .workstream.id /tmp/out)"
+  N=$(curl -sf "$API/v1/notes/$(esc fab/ui/pause-stop)")
+  [ "$(echo "$N" | jq -r '.note.workstream')" = true ] || fail "its TASK is not the workstream's: $N"
+  [ "$(echo "$N" | jq -r '.note.text | startswith("Pause and Stop buttons for agents") and contains("The engine calls")')" = true ] || fail "its text: $N"
+  curl -sf $API/v1/ready | jq -e '.ready[] | select(.id == "fab/ui/pause-stop")' >/dev/null && fail "still ready once started"
+  echo "✔ it adopted the TASK, and left the Ready list"
+
+  # What a builder starting there is told is decided.
+  D=$(curl -sf "$API/v1/brief?fold=decisions&scope=$(esc fab/intake/triage-box)") || fail "the decisions fold"
+  echo "$D" | sed 's/^/  /'
+  echo "$D" | grep -q '^DECISIONS · fab/intake/triage-box' || fail "no decisions header"
+  echo "$D" | grep -q '/fab/engine-only' || fail "lacks an ancestor's decision"
+  echo "$D" | grep -q 'keyed' || fail "lacks the scope's own decision"
+  echo "$D" | grep -qE 'NEEDS|One box that drafts|HANDLES' && fail "has questions or handles"
+  [ "$(curl -sf "$API/v1/brief?fold=decisions&scope=nowhere/at-all")" = "" ] || fail "decisions where there are none"
+  echo "✔ the decisions fold: the scope's decisions and its ancestors' constraints, nothing asked"
+"""
+
+let checkReady(source: Workspace!): String! {
+  container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl", "jq"])
+    .withServiceBinding("fab", promptsFab(source))
+    .withEnvVariable("FAB_NONCE", Random.string)
+    .withNewFile("/usr/local/bin/check-ready", readyScript, permissions: 493)
+    .withExec(["sh", "/usr/local/bin/check-ready"])
+    .stdout
+}

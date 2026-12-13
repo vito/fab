@@ -121,8 +121,9 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 // SeedDemoScopes gives the demo scopes to look at: two roots (fab, dagger),
 // workstreams at paths, decisions above them (constraints), blocking
 // questions, a follow-on question and tasks blockedBy work in other scopes,
-// so Needs-you ranks by leverage and BLOCKED shows where it's derived. It
-// does nothing if fab.db has a note at "fab" already.
+// so Needs-you ranks by leverage and BLOCKED shows where it's derived; and
+// TASKs ready to start, one of them readied by a seeded answer. It does
+// nothing if fab.db has a note at "fab" already.
 func SeedDemoScopes(ctx context.Context, r *Runner) error {
 	if _, _, err := r.Store.Note(ctx, "fab"); err == nil || !errors.Is(err, ErrNotFound) {
 		return err
@@ -207,6 +208,42 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 		func() error {
 			return note(NoteInput{ID: "fab/ui/prompt-history", Kind: "TASK", Text: "Show answered prompts in each workstream's history",
 				BlockedBy: []string{"dagger/engine/prompt-queue"}})
+		},
+		// Ready to start: plain TASKs nothing holds up, with no workstream
+		// at their path. The first holds up other work, so it ranks first;
+		// one names its repo; one names two, so you pick. (The prompt queue
+		// is not: it has a pull request already. Nor are umbrellas like fab
+		// and dagger, with open work under them.)
+		func() error {
+			return note(NoteInput{ID: "dagger/engine/agent-events", Kind: "TASK", Labels: []string{"repo:dagger/dagger"},
+				Text: "Stream an agent's state changes to the session's clients"})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/ui/live-agents", Kind: "TASK", Labels: []string{"repo:vito/fab"},
+				Text: "Show agents' states live, without polling", BlockedBy: []string{"dagger/engine/agent-events"}})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/ui/pause-stop", Kind: "TASK", By: "USER", Labels: []string{"repo:vito/fab"},
+				Text: "Pause and Stop buttons for agents\n\nThe engine calls are agent(handle:) { pause(interrupt: true) } and { stop(kill: true) }."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/tools/browser", Kind: "TASK", Labels: []string{"repo:vito/fab", "repo:vito/agents"},
+				Text: "Share the browser tools between fab's agents and vito/agents"})
+		},
+		// One that becomes ready when its blocking question is answered,
+		// as the seed does: the feed says so (note.ready).
+		func() error {
+			return note(NoteInput{ID: "fab/intake/one-box", Kind: "TASK", By: "USER", Labels: []string{"repo:vito/fab"},
+				Text: "One box for every ask\n\nThe composer becomes one box; what you type is routed to a workstream, a question or new work."})
+		},
+		func() error {
+			return note(NoteInput{ID: "fab/intake/one-box/path-field", Kind: "QUESTION", Blocking: &yes,
+				Text:    "Does the one box keep a path field, or is the path always suggested?",
+				Options: []string{"Suggested, editable under 'more'", "Always a field"}, Recommended: "Suggested, editable under 'more'"})
+		},
+		func() error {
+			_, _, err := r.AnswerNote(ctx, "fab/intake/one-box/path-field", "Suggested, editable under 'more'")
+			return err
 		},
 	}
 	for _, step := range steps {

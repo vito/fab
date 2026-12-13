@@ -66,6 +66,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
 	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
 	mux.HandleFunc("GET /v1/needs", s.needRunner(s.needs))
+	mux.HandleFunc("GET /v1/ready", s.needRunner(s.ready))
 	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 
 	web, _ := fs.Sub(webFS, "web")
@@ -762,6 +763,21 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"needs": out})
 }
 
+// ready is the TASKs ready to start (NoteIndex.Ready: open, not blocked,
+// no workstream at their path), ranked by what they would unblock, then
+// age, oldest first. Each gives its id, title, what it unblocks and its
+// repo: labels' repos. ?scope= narrows to a path's subtree, plus ready work
+// elsewhere that it waits on. Starting one is the owner's click: POST
+// /v1/workstreams with its id as the path.
+func (s *server) ready(w http.ResponseWriter, r *http.Request) {
+	x, err := s.st.NoteIndex(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ready": x.ReadyTasks(strings.Trim(r.URL.Query().Get("scope"), "/"))})
+}
+
 // scopes is the tree of scopes: every path with a note or a workstream,
 // and the namespaces above them, parents first, with counts.
 func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
@@ -789,15 +805,16 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "unblocked": relay.Unblocked, "sentTo": relay.SentTo})
+	writeJSON(w, http.StatusOK, map[string]any{"note": d, "steered": relay.Steered, "unblocked": relay.Unblocked, "ready": relay.Ready, "sentTo": relay.SentTo})
 }
 
 // brief is the fold agents read: text, ~1-2k tokens. ?scope= is a path
 // ("" or "/": the root, everything); ?label= the notes carrying a label
-// (ws:<id> is the workstream's scope).
+// (ws:<id> is the workstream's scope). ?fold=decisions folds only the
+// decisions (the scope's, and its ancestors' constraints): empty if none.
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label")})
+	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label"), Decisions: q.Get("fold") == "decisions"})
 	if err != nil {
 		storeError(w, err)
 		return
