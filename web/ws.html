@@ -28,6 +28,7 @@
     <div id="error"></div>
     <div class="panel"><h5><span>Agents</span><span id="agents-count"></span></h5>
       <div id="agents"></div>
+      <div class="small k" id="agent-status" role="status" style="margin:8px 12px 0" hidden></div>
       <form class="composer" id="send" style="margin:8px;box-shadow:none" autocomplete="off">
         <select name="handle" id="send-to" aria-label="agent"></select>
         <input class="in" name="text" placeholder="Message this agent…" required>
@@ -191,6 +192,51 @@ async function showAgent(handle) {
     $("agent-detail-body").textContent = e.message;
   }
 }
+// The owner's verbs on an agent, by its recorded state: pause what may be
+// working, stop anything not already gone.
+const PAUSABLE = new Set(["", "RUNNING", "WAITING_INPUT", "IDLE"]);
+const GONE = new Set(["STOPPED", "LOST", "RELEASED"]);
+
+function agentStatus(text) {
+  $("agent-status").textContent = text;
+  $("agent-status").hidden = !text;
+}
+
+async function agentVerb(a, btn, verb, doing, done) {
+  const who = role(a) + " " + short(a.handle);
+  btn.disabled = true;
+  agentStatus(doing + " " + who + "…");
+  try {
+    const { state } = await api(`/v1/agents/${encodeURIComponent(a.handle)}/${verb}`, { body: {} });
+    agentStatus(done(who, state));
+  } catch (err) {
+    agentStatus(`could not ${verb} ${who}: ${err.message}`);
+    btn.disabled = false;
+  }
+  load();
+}
+
+// Pause interrupts the agent; a steer then redirects it (the factory's
+// send resumes it).
+function pauseAgent(a, btn) {
+  return agentVerb(a, btn, "pause", "pausing", (who) => {
+    if (a.role !== "builder") return "paused " + who;
+    $("steer").querySelector("input").focus();
+    return "paused " + who + ": steer to redirect it (a steer resumes it)";
+  });
+}
+
+// Stop kills the agent's turn and releases it; a builder fab waits on
+// settles STOPPED, and the workstream fails with a retry question.
+function stopAgent(a, btn) {
+  const who = role(a) + " " + short(a.handle);
+  const what = a.waiting && a.role === "builder"
+    ? " fab is waiting on it: the workstream fails and asks you to retry (with a new builder) or abandon."
+    : "";
+  if (!confirm(`Stop ${who}? Its turn is killed and its runtime released.${what}`)) return;
+  return agentVerb(a, btn, "stop", "stopping", (who) => "stopped " + who);
+}
+
 $("agent-detail-close").onclick = () => { selected = null; $("agent-detail").hidden = true; load(); };
 
 async function load() {
@@ -265,7 +311,9 @@ async function load() {
             el("td.where", cloudLink(cloud, a.traceId, a.spanId, "☁ Cloud", "the session it lives in") || el("span.small.k", { title: a.traceId || "" }, a.traceId ? "trace " + a.traceId.slice(0, 8) : "—")),
             el("td", el("div.row",
               el("button.btn", { onclick: () => toggleTranscript(a.handle), "aria-expanded": String(open), "data-transcript": a.handle }, open ? "transcript ▾" : "transcript ▸"),
-              el("button.btn", { onclick: () => showAgent(a.handle) }, "open"))));
+              el("button.btn", { onclick: () => showAgent(a.handle) }, "open"),
+              PAUSABLE.has(a.state) ? el("button.btn", { onclick: (ev) => pauseAgent(a, ev.target), title: "Interrupt it: its turn is suspended. Steer the workstream to redirect it (a steer resumes it)." }, "pause") : null,
+              GONE.has(a.state) ? null : el("button.btn.stop", { onclick: (ev) => stopAgent(a, ev.target), title: "Kill its turn and release it. A builder fab waits on fails the workstream, which asks you to retry or abandon." }, "stop"))));
           if (!open) return [row];
           const box = el("div.transcript", { "data-transcript-for": a.handle }, el("span.small.k", "loading…"));
           renderTranscript(a.handle, box);
