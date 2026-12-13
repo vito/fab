@@ -526,7 +526,8 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 // (not DONE or DROPPED) that nothing implements yet. Something implements
 // it when
 //   - a workstream encloses it that is live (answers inside one are
-//     steered into it), or that finished (done) after it was decided;
+//     steered into it), failed but not abandoned, or that finished (done)
+//     after it was decided;
 //   - the TASK at its scope holds it: open and not an umbrella (Ready), as
 //     a builder started there begins with its scope's decisions, or DONE
 //     after it was decided;
@@ -534,8 +535,10 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 //   - a TASK note or a workstream at or under its scope names it: its id
 //     (absolute) in the text, title or brief.
 //
-// A TASK that counts is not DROPPED, and not a failed workstream's: an
-// abandoned attempt implements nothing. Like Ready, it is derived, never
+// A DROPPED TASK implements nothing: an abandoned attempt (a workstream's
+// TASK is DROPPED once it failed with nothing asked). A failed workstream
+// still asking Retry or Abandon keeps its TASK OPEN, and holds what it
+// was told: a retry resumes with it. Like Ready, it is derived, never
 // written.
 func (x *NoteIndex) Decided(id string) bool {
 	n, ok := x.Notes[id]
@@ -544,39 +547,34 @@ func (x *NoteIndex) Decided(id string) bool {
 	}
 	doneSince := func(t Note) bool { return t.Status == "DONE" && !t.UpdatedAt.Before(n.UpdatedAt) }
 	if w, ok := x.EnclosingWorkstream(id); ok {
-		if w.Phase != "done" && w.Phase != "failed" {
+		t := x.Notes[w.ID]
+		if w.Phase != "done" && t.Status != "DROPPED" {
 			return false
 		}
-		if t, ok := x.Notes[w.ID]; ok && w.Phase == "done" && doneSince(t) {
+		if w.Phase == "done" && doneSince(t) {
 			return false
 		}
 	}
 	scope := ScopeOf(id)
-	if t, ok := x.Notes[scope]; ok && x.attempt(t) && (t.open() && !x.underway[scope] || doneSince(t)) {
+	if t, ok := x.Notes[scope]; ok && attempt(t) && (t.open() && !x.underway[scope] || doneSince(t)) {
 		return false
 	}
 	for _, t := range x.Notes {
-		if x.attempt(t) && (slices.Contains(t.BlockedBy, id) || InScope(t.ID, scope) && mentions(t.Text, id)) {
+		if attempt(t) && (slices.Contains(t.BlockedBy, id) || InScope(t.ID, scope) && mentions(t.Text, id)) {
 			return false
 		}
 	}
 	for _, w := range x.WS {
-		if w.Phase != "failed" && x.Notes[w.ID].Status != "DROPPED" && InScope(w.ID, scope) && (mentions(w.Title, id) || mentions(w.Brief, id)) {
+		if x.Notes[w.ID].Status != "DROPPED" && InScope(w.ID, scope) && (mentions(w.Title, id) || mentions(w.Brief, id)) {
 			return false
 		}
 	}
 	return true
 }
 
-// attempt reports whether t is a TASK that may implement a decision: not
-// DROPPED, and not a failed workstream's.
-func (x *NoteIndex) attempt(t Note) bool {
-	if t.Kind != "TASK" || t.Status == "DROPPED" {
-		return false
-	}
-	w, ok := x.WS[t.ID]
-	return !ok || w.Phase != "failed"
-}
+// attempt reports whether t is a TASK that may implement a decision: one
+// not DROPPED.
+func attempt(t Note) bool { return t.Kind == "TASK" && t.Status != "DROPPED" }
 
 // mentions reports whether text names the note id as a whole path: alone,
 // or with a leading "/" (absolute, as agents write it), not as part of a

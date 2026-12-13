@@ -228,7 +228,8 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   builder started there gets its scope's decisions, or DONE since); no
   TASK anywhere waits on it (`blockedBy`); and no TASK or workstream at or
   under its scope names it (its id, absolute, in the text or brief). A
-  DROPPED TASK or a failed workstream implements nothing. `GET /v1/decided` (`?scope=`
+  DROPPED TASK (an abandoned workstream's) implements nothing; a failed
+  workstream still asking Retry or Abandon holds what it was told. `GET /v1/decided` (`?scope=`
   narrows to a subtree) lists them newest decided first, each with a free
   path beside it (`<id>-impl`) and a brief quoting it and the question it
   answered; Home and the Scopes page list them, and **Start** fills the

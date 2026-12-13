@@ -335,6 +335,15 @@ func TestDecided(t *testing.T) {
 		// DROPPED) implements nothing, though its brief names it.
 		dec("fab/f", "USER", 17),
 		with(task("fab/f-impl"), func(n *Note) { n.Status, n.Text = "DROPPED", "Do it\n\nImplement /fab/f" }),
+		// A failed workstream still asking Retry or Abandon (its TASK
+		// OPEN) holds what it was told and what its brief names: a retry
+		// resumes with them. An abandoned one (DROPPED) holds nothing.
+		task("fab/x"),
+		dec("fab/x/how", "USER", 18),
+		dec("fab/y", "USER", 18),
+		with(task("fab/y-impl"), func(n *Note) { n.Text = "Do y\n\nImplement /fab/y" }),
+		with(task("fab/gone"), func(n *Note) { n.Status = "DROPPED" }),
+		dec("fab/gone/how", "USER", 19),
 		// Under an umbrella: implemented only where named.
 		task("fab/umb"),
 		with(task("fab/umb/child"), func(n *Note) { n.Text = "Child\n\nPer /fab/umb/style." }),
@@ -353,12 +362,13 @@ func TestDecided(t *testing.T) {
 		dec("toplevel", "USER", 13),
 	}
 	wss := []Workstream{{ID: "fab/run", Phase: "build"}, {ID: "fab/over", Phase: "done"}, {ID: "fab/b/impl", Phase: "intake", Brief: "Implement /fab/b/dec:\n\n> it"},
-		{ID: "fab/f-impl", Phase: "failed", Title: "Do it", Brief: "Implement /fab/f"}}
+		{ID: "fab/f-impl", Phase: "failed", Title: "Do it", Brief: "Implement /fab/f"},
+		{ID: "fab/x", Phase: "failed"}, {ID: "fab/y-impl", Phase: "failed", Title: "Do y", Brief: "Implement /fab/y"}, {ID: "fab/gone", Phase: "failed"}}
 	x := BuildNoteIndex(notes, wss, nil)
 	for id, want := range map[string]bool{
 		"fab/orphan": true, "fab/agent": false, "fab/done-d": false, "fab/dropped-d": false,
 		"fab/run/answer": false, "fab/over/during": false, "fab/over/late": true, "fab/plain/how": false, "fab/fin/how": false,
-		"fab/c/dep": false, "fab/c/dep2": true, "fab/f": true,
+		"fab/c/dep": false, "fab/c/dep2": true, "fab/f": true, "fab/x/how": false, "fab/y": false, "fab/gone/how": true,
 		"fab/umb/style": false, "fab/umb/other": true, "fab/edge": false, "fab/a/far": true,
 		"fab/b/dec": false, "toplevel": true, "fab": false, "fab/nope": false,
 	} {
@@ -374,7 +384,7 @@ func TestDecided(t *testing.T) {
 		return out
 	}
 	all := x.DecidedTasks("", map[string]string{"fab/orphan": "Orphan or not?"})
-	if want := []string{"fab/f", "fab/c/dep2", "toplevel", "fab/a/far", "fab/umb/other", "fab/over/late", "fab/orphan"}; !slices.Equal(ids(all), want) {
+	if want := []string{"fab/gone/how", "fab/f", "fab/c/dep2", "toplevel", "fab/a/far", "fab/umb/other", "fab/over/late", "fab/orphan"}; !slices.Equal(ids(all), want) {
 		t.Fatalf("decided, newest first: %v, want %v", ids(all), want)
 	}
 	o := all[len(all)-1]
@@ -384,10 +394,10 @@ func TestDecided(t *testing.T) {
 	if want := "Implement the owner's decision /fab/orphan:\n\n> Decided fab/orphan\n> and why\n\nIt answered:\n\n> Orphan or not?"; o.Brief != want {
 		t.Errorf("fab/orphan's brief:\n%s\nwant:\n%s", o.Brief, want)
 	}
-	if d := all[2]; d.Path != "toplevel-impl" || d.Scope != "" || d.Repos == nil || strings.Contains(d.Brief, "It answered") {
+	if d := all[3]; d.Path != "toplevel-impl" || d.Scope != "" || d.Repos == nil || strings.Contains(d.Brief, "It answered") {
 		t.Errorf("toplevel: %+v", d)
 	}
-	if d := all[0]; d.Path != "fab/f-impl-2" {
+	if d := all[1]; d.Path != "fab/f-impl-2" {
 		t.Errorf("fab/f, its first sibling path taken by the failed attempt: %+v", d)
 	}
 	if got := ids(x.DecidedTasks("fab/umb", nil)); !slices.Equal(got, []string{"fab/umb/other"}) {
