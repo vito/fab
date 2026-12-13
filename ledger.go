@@ -126,6 +126,9 @@ var migrations = []string{
 	// Scopes: blocking questions, and what a note waits on elsewhere.
 	`ALTER TABLE notes ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE notes ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'`,
+	// Created after the blocking column, including on pre-scopes databases.
+	`CREATE INDEX IF NOT EXISTS notes_open_blockers ON notes (id)
+		WHERE kind = 'QUESTION' AND blocking AND status IN ('OPEN','BLOCKED')`,
 	// The model a workstream's agents converse with.
 	`ALTER TABLE workstreams ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workstreams ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,

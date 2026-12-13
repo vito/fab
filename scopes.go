@@ -321,9 +321,14 @@ func relayIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 // can't fall between them. The range bounds cover exactly ws + "/" and its
 // descendants ('0' follows '/' in the id index).
 func (s *Store) blockingQuestions(ctx context.Context, ws string, seq int64) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, kind FROM notes
-		WHERE id >= ?1 || '/' AND id < ?1 || '0'
-		AND (kind = 'TASK' OR (kind = 'QUESTION' AND blocking AND status IN ('OPEN','BLOCKED')))
+	rows, err := s.db.QueryContext(ctx, `WITH questions AS (
+		SELECT id FROM notes WHERE id >= ?1 || '/' AND id < ?1 || '0'
+		AND kind = 'QUESTION' AND blocking AND status IN ('OPEN','BLOCKED')
+	)
+		SELECT id, 'QUESTION' FROM questions
+		UNION ALL
+		SELECT id, 'TASK' FROM notes WHERE EXISTS (SELECT 1 FROM questions)
+		AND kind = 'TASK' AND id >= ?1 || '/' AND id < ?1 || '0'
 		UNION ALL
 		SELECT json_extract(body, '$.answeredNote'), 'RELAY' FROM events e
 		WHERE ws = ?1 AND seq > ?2 AND kind = 'steer' AND json_extract(body, '$.blockingAnswer')
@@ -332,9 +337,9 @@ func (s *Store) blockingQuestions(ctx context.Context, ws string, seq int64) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	// Resolve ancestors against a single pass over the scoped TASKs, not
-	// a correlated scan of the entire subtree for every question.
-	index := NoteIndex{Notes: map[string]Note{}}
+	// No local questions: no TASKs to index. Otherwise resolve ancestors
+	// against the scoped ids alone, without materializing full notes.
+	tasks := map[string]bool{}
 	var questions []string
 	ids := []string{}
 	for rows.Next() {
@@ -344,7 +349,7 @@ func (s *Store) blockingQuestions(ctx context.Context, ws string, seq int64) ([]
 		}
 		switch kind {
 		case "TASK":
-			index.Notes[id] = Note{ID: id, Kind: kind}
+			tasks[id] = true
 		case "QUESTION":
 			questions = append(questions, id)
 		case "RELAY":
@@ -352,7 +357,7 @@ func (s *Store) blockingQuestions(ctx context.Context, ws string, seq int64) ([]
 		}
 	}
 	for _, id := range questions {
-		if _, nested := index.EnclosingTask(id); !nested {
+		if !slices.ContainsFunc(Ancestors(id), func(parent string) bool { return tasks[parent] }) {
 			ids = append(ids, id)
 		}
 	}

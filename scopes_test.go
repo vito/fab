@@ -70,6 +70,23 @@ func TestBlockingQuestions(t *testing.T) {
 	}
 }
 
+// No local blockers: skip the TASK set, but not an answer awaiting relay.
+func TestBlockersAfterLastAnswer(t *testing.T) {
+	r, _, _ := waitingDemo(t, "w/q")
+	ctx := t.Context()
+	putNotes(t, r, NoteInput{ID: "w/sub", Kind: "TASK", Text: "subtask"})
+	if _, _, err := r.AnswerNote(ctx, "w/q", "yes"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Store.blockingQuestions(ctx, "w", 0); err != nil || !slices.Equal(got, []string{"w/q"}) {
+		t.Fatalf("before relay: %v %v", got, err)
+	}
+	drainDemo(t, r)
+	if got, err := r.Store.blockingQuestions(ctx, "w", 0); err != nil || len(got) != 0 {
+		t.Fatalf("after relay: %v %v", got, err)
+	}
+}
+
 func TestLeverage(t *testing.T) {
 	notes := []Note{
 		task("fab"),
