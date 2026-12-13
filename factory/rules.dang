@@ -1298,21 +1298,6 @@ let answerText(a: Answer!): String! {
   st.toLower + (if (note == "") { "" } else { ": " + note })
 }
 
-# How finding `f` of gate round `g` was addressed.
-let addressed(s: State!, g: LastGate!, f: GateFinding!, last: Boolean!): String! {
-  let a = s.answers.filter { x => x.round == g.round and x.finding == f.number }.takeLast[0]
-  if (a != null) {
-    return answerText(a)
-  }
-  if (last) {
-    return "open"
-  }
-  if (resolvedAfter(s, g.round).contains(f.number)) {
-    return `resolved by round ${toString(g.round + 1)} (no answer recorded)`
-  }
-  "no answer recorded"
-}
-
 let agentLabel(a: AgentLink!): String! {
   if (a.name == "") { a.handle.truncate(12) } else { a.name }
 }
@@ -1373,22 +1358,15 @@ let footer(s: State!, p: Provenance!): String! {
   if (!traces.isEmpty) {
     lines += traces + [""]
   }
-  gs.each { g, i =>
-    let last = i == gs.length - 1
+  gs.each { g =>
     let fs = gateFindings(g)
-    let count = if (g.review != null) { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) } else { firstLine(g.report).split(" · ")[1] ?? "" }
+    let count = `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" })
     let summary = `Review gate round ${toString(g.round)}: ${g.verdict}` + (if (count == "") { "" } else { " · " + count }) + ` at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
     if (fs.isEmpty) {
       lines += ["No findings."]
     } else {
-      lines += fs.map { f =>
-        if (g.review != null) {
-          publicFinding(s, g, f)
-        } else {
-          "- " + f.section + " #" + toString(f.number) + " `" + f.place + "` " + excerpt(f.claim, 200) + " → **" + addressed(s, g, f, last) + "**"
-        }
-      }
+      lines += fs.map { f => publicFinding(s, g, f) }
     }
     lines += ["", "</details>"]
   }

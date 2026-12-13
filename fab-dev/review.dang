@@ -77,6 +77,22 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert { review.verification[0]!.status == "RESTATED" and review.verification[0]!.answer.commit == "abc1234" }
   let body = deliverPlanOf(f, state, "")[0]!.body
   assert(message: body) { body.contains("fixed in abc1234; restated in round 2") and body.contains("PRE-EXISTING #3") and !body.contains("#99") and !body.contains("private") }
+  let changed = nextState(stepOf(f, state, steerEv("again"), none))
+  let regate = nextState(stepOf(f, changed, settledEv(builderH), builder.replace("abc1234", " abcdef0 ")))
+  let historical = deliverPlanOf(f, regate, "")[0]!.body
+  assert(message: historical) { historical.contains("fixed in abc1234; restated in round 2; later answer: fixed in abcdef0") }
+  let legacy = """
+    {"workstream":{"id":"typo","title":"Test","repo":"vito/fab","phase":"gate"},"round":{"gate":1},
+     "lastGate":{"round":1,"head":"h1","verdict":"BLOCK","report":"BLOCK · private count\nIMPORTANT:\n- #1 a:1 — private claim\n- #2 b:2 — private"},
+     "answers":[{"round":1,"finding":1,"status":"DECLINED","note":"https://private.example/"}]}
+  """
+  let asked = nextState(stepOf(f, legacy, ev("tick"), gateSaid("h2", "INCOMPLETE")))
+  let rerun = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
+  let mixed = nextState(stepOf(f, rerun, ev("tick"), """
+    {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
+  """))
+  let public = deliverPlanOf(f, mixed, "")[0]!.body
+  assert(message: public) { !public.contains("private") and public.contains("declined; resolved or answered in round 3") and public.contains("no answer recorded; resolved or answered in round 3") }
   let settled = nextState(stepOf(f, back, ev("tick"), """
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))

@@ -533,23 +533,23 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
   assert(message: body) { body.contains("traces [reporter-typo](") }
-  assert(message: body) { body.contains("<details><summary>Review gate round 1: BLOCK · 1 important, 1 nit at h1</summary>") }
-  assert(message: body) { body.contains("- IMPORTANT #1 `README.md:3` the fix misses the second fabb → **fixed in abc1234**") }
-  assert(message: body) { body.contains("- NIT #2 `README.md:7` trailing space → **not changed: the space is in a code block**") }
+  assert(message: body) { body.contains("<details><summary>Review gate round 1: BLOCK · 2 findings at h1</summary>") }
+  assert(message: body) { body.contains("- IMPORTANT #1 `README.md:3` → **resolved or answered in round 2; latest: fixed in abc1234**") }
+  assert(message: body) { body.contains("- NIT #2 `README.md:7` → **resolved or answered in round 2; latest: declined**") and !body.contains("the space is in a code block") and !body.contains("the fix misses") }
   # What the editor dropped is not a finding.
   assert(message: body) { !body.contains("#9") }
-  assert(message: body) { body.contains("<details><summary>Review gate round 2: PASS · 1 nit at h2</summary>") and body.contains("- NIT #1 `README.md:9` a stray blank line → **open**") }
+  assert(message: body) { body.contains("<details><summary>Review gate round 2: PASS · 1 finding at h2</summary>") and body.contains("- NIT #1 `README.md:9` → **no answer recorded**") }
   assert(message: body) { body.trimSpace.hasSuffix("<sub>Built by fab.</sub>") }
   assert(message: body) { !body.contains("fab.example") and !body.contains(briefText) }
 
   # No provenance (an old runner), or null: no trace links, the rest as is.
   let bare = deliverPlanOf(f, delivering, "")[0]!.body
-  assert(message: bare) { !bare.contains("Traces:") and bare.contains("**fixed in abc1234**") }
+  assert(message: bare) { !bare.contains("Traces:") and bare.contains("latest: fixed in abc1234**") }
   assert { deliverPlanOf(f, delivering, "null")[0]!.body == bare }
   # A finding nobody answered, resolved by the next round.
   let unanswered = stepOf(f, blocked, settledEv(builderH), idle("fixed", "h2"))
   let d2 = nextState(stepOf(f, nextState(unanswered), ev("tick"), gateSaid("h2", pass2)))
-  assert { deliverPlanOf(f, d2, "")[0]!.body.contains("**resolved by round 2 (no answer recorded)**") }
+  assert { deliverPlanOf(f, d2, "")[0]!.body.contains("**resolved or answered in round 2; latest: no answer recorded**") }
   "footer: builder and per-round gate traces (session trace without agents), findings with answers, Built by fab; no brief, no fab link"
 }
 
