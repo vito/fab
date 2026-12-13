@@ -617,7 +617,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
 let checkStackFooters(f: Dagger.Factory!): String! {
   let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
   let built = nextState(stepOf(f, started, settledEv(builderH), stackPlan("s1", "s2")))
-  let first = "BLOCK · 1 important, 2 nits\nIMPORTANT:\n- #1 core.go:1 — [layer 1] core bug\nNIT:\n- #2 README.md:2 — [layer 2] docs typo\n- #3 main.go:3 — related to layer 1 but spans both"
+  let first = "BLOCK · 1 important, 2 nits\nIMPORTANT:\n- #1 My Tests/core.go:1 — [layer 1] core bug\nNIT:\n- #2 README.md:2 — [layer 2] docs typo\n- #3 main.go:3 — related to layer 1 but spans both"
   let blocked = nextState(stepOf(f, built, ev("tick"), gateSaid("s2", first)))
   let fixed = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{
     builderState: "IDLE", head: "s3", answers: [
@@ -659,6 +659,16 @@ let checkStackFooters(f: Dagger.Factory!): String! {
   let changed = nextState(stepOf(f, blocked, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
   let replaced = deliverPlanOf(f, changed, prov)
   assert { !replaced[0]!.body.contains("core bug") and replaced[1]!.body.contains("#### Unattributed findings\n\n- IMPORTANT #1") }
+  # A persisted gate from before branch snapshots: there's no trustworthy
+  # mapping to the new plan. Preserve its finding, but only on top.
+  let legacy = JSON.encode({{
+    workstream: {{id: "typo", phase: "build", repo: "vito/fab"}},
+    agents: [{{role: "builder", handle: builderH}}], round: {{build: 2, gate: 1}},
+    gates: [{{round: 1, head: "s2", verdict: "BLOCK", report: first}}],
+  }})
+  let fresh = nextState(stepOf(f, legacy, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
+  let migrated = deliverPlanOf(f, nextState(stepOf(f, fresh, ev("tick"), gateSaid("s4", second))), prov)
+  assert { !migrated[0]!.body.contains("core bug") and migrated[1]!.body.contains("#### Unattributed findings\n\n- IMPORTANT #1 `My Tests/core.go:1`") }
   "stack footers: only this layer's findings, unattributed on top, all traces on both drafts"
 }
 

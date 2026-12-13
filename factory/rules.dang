@@ -1238,7 +1238,9 @@ let findingsOf(report: String!): [GateFinding!]! {
     let t = line.trimSpace
     let indented = line.hasPrefix(" ") or line.hasPrefix("\t")
     if (t != "" and !indented) {
-      let m = t.match(`^-?\s*#(\d+)\s+(\S+)(?:\s+—)?\s+(.*)$`)
+      # A review path may itself contain spaces. Prefer the reviewer's
+      # path:line delimiter, keeping the old short form for older reports.
+      let m = t.match(`^-?\s*#(\d+)\s+(.+?:\d+)\s+—\s+(.*)$`) ?? t.match(`^-?\s*#(\d+)\s+(\S+)(?:\s+—)?\s+(.*)$`)
       if (m != null and section != "") {
         let n = (m.captures[0] ?? "0").toInt rescue { err: Error => 0 }
         out += [GateFinding(section: section, number: n, place: m.captures[1] ?? "", claim: m.captures[2] ?? "")]
@@ -1381,7 +1383,9 @@ let findingBranch(f: GateFinding!, g: LastGate!, branches: [String!]!): String! 
     return ""
   }
   let n = (tag.captures[0] ?? "0").toInt rescue { err: Error => 0 }
-  let reviewed = if (g.branches.isEmpty) { branches } else { g.branches }
+  # Older rounds have no snapshot. Even the last plan may already have
+  # changed since that review, so never guess from today's layer numbers.
+  let reviewed = g.branches
   if (n < 1 or n > reviewed.length) {
     return ""
   }
