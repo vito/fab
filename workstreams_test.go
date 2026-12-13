@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -141,6 +142,43 @@ func TestAnswerAndSteerCommitTogether(t *testing.T) {
 	if err != nil || len(evs) != 2 || !strings.Contains(string(evs[1].Body), `"answeredNote":"w/q"`) {
 		t.Fatalf("pending after retry: %+v %v", evs, err)
 	}
+}
+
+func TestDeliveryHoldProjection(t *testing.T) {
+	ctx := t.Context()
+	r, d, h := waitingDemo(t, "w/q")
+	if _, ok, err := r.Store.AgentSettled(ctx, h, "IDLE", ""); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	drainDemo(t, r)
+	srv := httptest.NewServer(Handler(r.Store, r))
+	defer srv.Close()
+	r.Factory = rejectedAfterSend{DemoFactory{Agents: d}, "execution"}
+	if _, _, err := r.AnswerNote(ctx, "w/q", "green"); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		drainDemo(t, r)
+		var list struct{ Workstreams []WorkstreamSummary }
+		call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+		var detail wsDetail
+		call(t, srv, "GET", wsURL("w"), nil, 200, &detail)
+		for _, w := range []Workstream{list.Workstreams[0].Workstream, detail.Workstream} {
+			if !w.DeliveryHeld || len(w.WaitingOn) != 0 || !strings.Contains(w.Error, "Steer to recover") {
+				t.Fatalf("missing recovery guidance: %+v", w)
+			}
+		}
+	}
+	check()
+	if _, err := r.Steer(ctx, "w", "continue"); err != nil {
+		t.Fatal(err)
+	}
+	check() // the recovery itself was refused
+	if err := r.Store.SetWorkstreamError(ctx, "w", "tunnel unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	check() // a setup error doesn't hide the hold either
 }
 
 // Through the runner and fake GraphQL: the demo factory can only learn

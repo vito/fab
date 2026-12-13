@@ -347,6 +347,7 @@ type alias Workstream =
     , model : String
     , provider : String
     , waitingOn : List String
+    , deliveryHeld : Bool
     }
 
 
@@ -365,6 +366,7 @@ workstream =
         |> andMap (str "model")
         |> andMap (str "provider")
         |> andMap (strs "waitingOn")
+        |> andMap (bool "deliveryHeld")
 
 
 type alias Agent =

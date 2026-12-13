@@ -157,6 +157,8 @@ type Workstream struct {
 	// WaitingOn projects state.waitingOn: the builder has stopped for
 	// these notes, distinct from a TASK being blocked while work runs.
 	WaitingOn []string `json:"waitingOn,omitempty"`
+	// DeliveryHeld replaces stale answer links with a manual recovery action.
+	DeliveryHeld bool `json:"deliveryHeld,omitempty"`
 	// Last event queued when delivery became uncertain; zero normally.
 	relayHold int64
 }
@@ -638,7 +640,13 @@ func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error
 	var waiting sql.NullString
 	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.relayHold, &waiting}
 	err := sc.Scan(append(cols, extra...)...)
-	if err == nil && waiting.Valid {
+	w.DeliveryHeld = w.relayHold != 0
+	if w.DeliveryHeld && !strings.HasPrefix(w.Error, "Answer delivery uncertain") {
+		// Setup errors during a recovery attempt can replace the last error,
+		// but they don't resolve the original delivery hold.
+		w.Error = "Answer delivery uncertain. Check the session before using Steer to recover. " + w.Error
+	}
+	if err == nil && waiting.Valid && !w.DeliveryHeld {
 		// A legacy or alternate module may have used the name differently.
 		if json.Unmarshal([]byte(waiting.String), &w.WaitingOn) != nil {
 			w.WaitingOn = nil

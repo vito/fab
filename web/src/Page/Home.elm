@@ -635,7 +635,10 @@ wsCard shared w =
 
                       else
                         Ui.none
-                    , if w.ws.error /= "" then
+                    , if w.ws.deliveryHeld then
+                        Ui.pill Red [ title w.ws.error ] [ Ui.icon Icon.circleAlert, text "Recovery needed" ]
+
+                      else if w.ws.error /= "" then
                         Ui.pill Red [ title w.ws.error ] [ Ui.icon Icon.circleAlert, text "error" ]
 
                       else

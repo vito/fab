@@ -451,7 +451,11 @@ page shared model d =
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
-                , steerBox model
+                , Ui.when d.ws.deliveryHeld
+                    (p [ class "hint" ]
+                        [ text "Stop any untracked builder first. Queued guidance will precede your new instruction. Repeat only what still needs doing; the uncertain batch won’t be sent again." ]
+                    )
+                , steerBox d.ws.deliveryHeld model
                 , agentsSection shared model d
                 , activity shared model d
                 ]
@@ -496,7 +500,11 @@ header shared model d st =
         , div [ class "page-title-row" ]
             [ h1 [ class "page-title" ] [ text w.title ]
             , Ui.phasePill w.phase
-            , Needs.waitingOn w
+            , if w.deliveryHeld then
+                Ui.pill Red [] [ Ui.icon Icon.circleAlert, text "Recovery needed" ]
+
+              else
+                Needs.waitingOn w
             , Ui.when (not (List.isEmpty (otherBlockers d)))
                 (Ui.pill Red [ title ("blocked on " ++ String.join ", " (otherBlockers d)) ] [ Ui.icon Icon.ban, text "blocked" ])
             , span [ class "grow" ] []
@@ -528,7 +536,7 @@ header shared model d st =
                   else
                     span [ title "the model its agents (builders, the gate, the reporter) converse with" ]
                         [ Ui.icon Icon.bot, Ui.mono w.model, Ui.when (w.provider /= "") (text (" via " ++ w.provider)) ]
-                , span [ title ("started " ++ When.local shared.clock.zone w.createdAt) ] [ Ui.icon Icon.clock, text ((if ended then "ran " else if List.isEmpty w.waitingOn then "running " else "elapsed ") ++ elapsed) ]
+                , span [ title ("started " ++ When.local shared.clock.zone w.createdAt) ] [ Ui.icon Icon.clock, text ((if ended then "ran " else if List.isEmpty w.waitingOn && not w.deliveryHeld then "running " else "elapsed ") ++ elapsed) ]
                 , case d.parents of
                     p :: _ ->
                         a [ href (Api.wsHref p), title "the workstream it is part of" ] [ Ui.icon Icon.layers, text ("part of " ++ p) ]
@@ -603,13 +611,21 @@ stepper phase r =
         )
 
 
-steerBox : Model -> Html Msg
-steerBox model =
+steerBox : Bool -> Model -> Html Msg
+steerBox recovery model =
+    let
+        hint =
+            if recovery then
+                "After checking the session, tell the builder how to continue…"
+
+            else
+                "Steer this workstream: it goes into the brief and to the builder…"
+    in
     Html.form [ class "steer", onSubmit SendSteer, attribute "autocomplete" "off", id "steer" ]
         [ Ui.icon Icon.navigation
-        , input [ class "steer-input", placeholder "Steer this workstream: it goes into the brief and to the builder…", value model.steer, onInput SetSteer, attribute "aria-label" "steer" ] []
+        , input [ class "steer-input", placeholder hint, value model.steer, onInput SetSteer, attribute "aria-label" "steer" ] []
         , Ui.when (model.steerStatus /= "") (span [ class "hint" ] [ text model.steerStatus ])
-        , Ui.btn "primary" [ type_ "submit", disabled (String.trim model.steer == "") ] [ Ui.icon Icon.send, text "Steer" ]
+        , Ui.btn "primary" [ type_ "submit", disabled (String.trim model.steer == "") ] [ Ui.icon Icon.send, text (if recovery then "Recover with Steer" else "Steer") ]
         ]
 
 

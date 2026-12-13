@@ -146,6 +146,16 @@ old one to exit (`$FAB_HOME/serve.lock`).
   answer delivers them together, resuming a paused builder or replacing
   a stopped one. If questions are removed or moved to a different TASK,
   the next tick refreshes the wait and resumes when none remain.
+- **Recovery needed** (`deliveryHeld` in `/v1/workstreams`) is different
+  from waiting for an answer. If an answer or a recovery steer may have
+  been delivered but its result couldn't be recorded, automatic processing
+  stops. Neither the last answer nor a tick clears this hold. Inspect the
+  workstream session and its trace, check which guidance reached the
+  builder, and stop any untracked replacement before using **Recover with
+  Steer**. Include any instruction you need repeated: the entire uncertain
+  batch is treated as attempted. Guidance still queued but never attempted
+  goes first, your recovery instruction last. Remaining questions still
+  block the builder. Setup failures before execution retry automatically.
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and

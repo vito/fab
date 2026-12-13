@@ -60,8 +60,10 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 - **Answer delivery uncertain:** the factory may already have sent the
   answer or spawned a replacement. Automatic processing is held. Inspect
   the session and the refused step's result, stop any untracked builder,
-  then **Steer** with the intended guidance. The refused answer itself
-  is not replayed automatically.
+  then **Recover with Steer** with the intended guidance. Only unattempted
+  steers are batched ahead of it, in order. Repeat anything from the
+  uncertain batch that needs redelivery. If recovery itself has an
+  uncertain result, inspect the session again before another attempt.
 - **Interrupt it** (PAUSED; Steer resumes it unless blocked): the workstream page's **pause**
   button, `POST /v1/agents/<H>/pause` (**stop**: `/stop`), or straight to
   the engine:
