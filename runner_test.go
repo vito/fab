@@ -652,6 +652,23 @@ func TestQuietTicksLeaveNoFeed(t *testing.T) {
 	if now, _, _ := r.Store.Workstream(ctx, w.ID); !now.UpdatedAt.Equal(got.UpdatedAt) {
 		t.Errorf("quiet ticks bumped updated_at")
 	}
+
+	// A refusal is visible too: resuming after the gate tick should find
+	// exactly that failure, not the intervening quiet polls.
+	e.mu.Lock()
+	e.failStep = "factory: poll failed"
+	e.mu.Unlock()
+	if _, err := r.Tick(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "tick refused", func() bool {
+		ws, _, _ := r.Store.Workstream(ctx, w.ID)
+		return strings.Contains(ws.Error, "poll failed")
+	})
+	refused, err := r.Store.workstreamFeed(ctx, w.ID, ticks[len(ticks)-1].Seq, "tick", 50)
+	if err != nil || len(refused) != 1 || refused[0].Type != "step.refused" || !strings.Contains(string(refused[0].Data), "poll failed") {
+		t.Fatalf("expected refused tick after gate: %+v, %v", refused, err)
+	}
 }
 
 // A poll that raced a release can't bring a RELEASED agent back.

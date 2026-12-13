@@ -1205,7 +1205,8 @@ func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]
 func (s *Store) workstreamFeed(ctx context.Context, ws string, after int64, kind string, limit int) ([]FeedEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
 		WHERE ws = ?1 AND seq > ?2 AND (?3 = '' OR type = ?3 OR
-			((type = 'event' OR (type = 'step' AND ?3 = 'tick')) AND json_extract(data, '$.kind') = ?3))
+			((type = 'event' OR (?3 = 'tick' AND type IN ('step', 'step.refused')))
+				AND json_extract(data, '$.kind') = ?3))
 		ORDER BY seq LIMIT ?4`, ws, after, kind, limit)
 	if err != nil {
 		return nil, err
