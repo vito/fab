@@ -368,6 +368,74 @@ func TestAPIResumeAwaitedAgents(t *testing.T) {
 	}
 }
 
+// The engine suspends mailbox draining before its canceled turn unwinds.
+// A second interrupt here would delete the message from DemoAgents.queued.
+type slowInterrupt struct {
+	*DemoAgents
+	unwinding bool
+}
+
+func (a *slowInterrupt) State(ctx context.Context, handle string) (string, error) {
+	state, err := a.DemoAgents.State(ctx, handle)
+	if state == "PAUSED" && a.unwinding {
+		return "RUNNING", nil
+	}
+	return state, err
+}
+
+func TestPauseWhileInterruptUnwinds(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	a := &slowInterrupt{DemoAgents: &DemoAgents{Settle: time.Hour}, unwinding: true}
+	r.Agents = a
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Create(ctx, Workstream{Title: "Interrupt", Repo: "vito/fab", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const h = "DEMO-interrupt-builder-1"
+	eventually(t, "builder", func() bool { row, err := r.Store.Agent(ctx, h); return err == nil && row.Waiting })
+	if st, err := r.PauseAgent(ctx, h); st != "RUNNING" || err != nil {
+		t.Fatalf("interrupt: %q %v", st, err)
+	}
+	if sent, err := r.Send(ctx, h, "corrective input", false); err != nil || sent.Delivery != "QUEUED" {
+		t.Fatalf("send: %+v %v", sent, err)
+	}
+	if st, err := r.PauseAgent(ctx, h); st != "RUNNING" || err != nil {
+		t.Fatalf("second pause: %q %v", st, err)
+	}
+	a.unwinding = false
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	var state struct{ State string }
+	call(t, srv, "GET", "/v1/agents/"+h+"/state", nil, 200, &state)
+	if state.State != "PAUSED" {
+		t.Fatal(state)
+	}
+	if _, err := r.ResumeAgent(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	conv, _ := a.Conversation(ctx, h)
+	if len(conv.Messages) != 3 || conv.Messages[2].Text != "corrective input" {
+		t.Fatalf("lost guidance: %+v", conv)
+	}
+	if st, err := r.PauseAgent(ctx, h); st != "PAUSED" || err != nil {
+		t.Fatalf("new pause: %q %v", st, err)
+	}
+	feed, _ := r.Store.Feed(ctx, w.ID, 0, 100)
+	n := 0
+	for _, f := range feed {
+		if f.Type == "agent.paused" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("want two distinct interrupts, got %d", n)
+	}
+}
+
 func TestControlAfterDisconnect(t *testing.T) {
 	_, r, e := apiServerWith(t)
 	ctx := context.Background()

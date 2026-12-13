@@ -79,6 +79,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/gate-agents", s.needRunner(s.registerGateAgent))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
+	mux.HandleFunc("GET /v1/agents/{handle}/state", s.needRunner(s.getAgentState))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
 	mux.HandleFunc("POST /v1/agents/{handle}/pause", s.needRunner(s.agentVerb((*Runner).PauseAgent)))
 	mux.HandleFunc("POST /v1/agents/{handle}/resume", s.needRunner(s.agentVerb((*Runner).ResumeAgent)))
@@ -976,6 +977,24 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
 
+// Pause confirmation should not fetch the conversation at each poll.
+func (s *server) getAgentState(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	h := r.PathValue("handle")
+	if _, err := s.st.Agent(ctx, h); err != nil {
+		storeError(w, err)
+		return
+	}
+	state, err := s.r.liveState(ctx, h)
+	if err != nil {
+		agentError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"state": state})
+}
+
 func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	h := r.PathValue("handle")
@@ -987,7 +1006,7 @@ func (s *server) getAgent(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"agent": a}
 	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if state, err := s.r.Agents.State(lctx, h); err != nil {
+	if state, err := s.r.liveState(lctx, h); err != nil {
 		out["live"] = map[string]string{"error": err.Error()}
 	} else {
 		out["live"] = map[string]string{"state": state}

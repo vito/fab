@@ -1182,5 +1182,10 @@ func (r *Runner) forgetWorkstream(ws string) {
 	r.mu.Lock()
 	delete(r.released, ws)
 	delete(r.pullErrs, ws)
+	for h, pending := range r.interrupts {
+		if pending.WS == ws {
+			delete(r.interrupts, h)
+		}
+	}
 	r.mu.Unlock()
 }

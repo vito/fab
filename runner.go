@@ -112,6 +112,7 @@ type Runner struct {
 	gateKeys   map[string]gateAttempt  // active step's registration key, under mu
 	deleteMu   sync.Mutex              // one deletion at a time
 	controls   map[string]agentControl // handle -> in-flight owner action, under mu
+	interrupts map[string]*AgentRow    // accepted interrupts still projecting RUNNING, under mu
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -400,6 +401,14 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
+	r.mu.Lock()
+	prior := make(map[string]*AgentRow)
+	for h, pending := range r.interrupts {
+		if pending.WS == ev.WS {
+			prior[h] = pending
+		}
+	}
+	r.mu.Unlock()
 	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), ev.Body)
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
@@ -426,6 +435,16 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	if err := r.Store.ApplyStep(ctx, ev, raw, res, reports); err != nil {
 		return err
+	}
+	// A successful factory steer can supersede an outstanding interrupt.
+	for _, sent := range res.Sends {
+		if sent.Resume && sent.Delivery != "" && res.State.Phase() != "failed" {
+			r.mu.Lock()
+			if prior[sent.Agent] == r.interrupts[sent.Agent] {
+				delete(r.interrupts, sent.Agent)
+			}
+			r.mu.Unlock()
+		}
 	}
 	r.publish()
 	// waits is the whole set: stop watching what left it.
@@ -853,7 +872,7 @@ func (r *Runner) poll() {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
-			state, err := r.Agents.State(ctx, a.Handle)
+			state, err := r.liveState(ctx, a.Handle)
 			cancel()
 			errMsg := ""
 			if err != nil {
@@ -1158,8 +1177,26 @@ var (
 	errNotPaused = errors.New("only a paused agent can be resumed")
 )
 
-func (r *Runner) requirePaused(ctx context.Context, handle string) error {
+// An interrupt takes effect before state necessarily shows PAUSED. Retire
+// the marker only on a subsequent observation, not a stale poll that
+// started before this particular interrupt.
+func (r *Runner) liveState(ctx context.Context, handle string) (string, error) {
+	r.mu.Lock()
+	pending := r.interrupts[handle]
+	r.mu.Unlock()
 	state, err := r.Agents.State(ctx, handle)
+	if pending != nil && err == nil && state != "RUNNING" && state != "WAITING_INPUT" && state != "" {
+		r.mu.Lock()
+		if pending == r.interrupts[handle] {
+			delete(r.interrupts, handle)
+		}
+		r.mu.Unlock()
+	}
+	return state, err
+}
+
+func (r *Runner) requirePaused(ctx context.Context, handle string) error {
+	state, err := r.liveState(ctx, handle)
 	if err != nil {
 		return err
 	}
@@ -1208,11 +1245,14 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 	defer cancel()
 	if feedType == "agent.paused" {
 		// Interrupt discards unconsumed mail, even on a paused agent.
-		state, err := r.Agents.State(ctx, handle)
+		r.mu.Lock()
+		pending := r.interrupts[handle]
+		r.mu.Unlock()
+		state, err := r.liveState(ctx, handle)
 		if err != nil {
 			return "", err
 		}
-		if state == "PAUSED" {
+		if state == "PAUSED" || (pending != nil && pending.CreatedAt == a.CreatedAt && (state == "RUNNING" || state == "WAITING_INPUT")) {
 			r.Store.SetAgentState(ctx, handle, state, "")
 			r.publish()
 			return state, nil
@@ -1228,8 +1268,18 @@ func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, 
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
+	r.mu.Lock()
+	if feedType == "agent.paused" {
+		if r.interrupts == nil {
+			r.interrupts = map[string]*AgentRow{}
+		}
+		r.interrupts[handle] = &a
+	} else {
+		delete(r.interrupts, handle)
+	}
+	r.mu.Unlock()
 	r.controlFeed(ctx, a, feedType, map[string]string{"handle": handle, "by": "you"})
-	state, err := r.Agents.State(ctx, handle)
+	state, err := r.liveState(ctx, handle)
 	if err != nil {
 		log.Printf("%s %s: read its state: %v", feedType, handle, err)
 		state = ""
