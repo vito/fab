@@ -79,16 +79,24 @@ func (s State) QuestionIDs() []string {
 
 // InitialState is the state of a new workstream, before its first step.
 func InitialState(w Workstream) map[string]any {
+	ws := map[string]any{
+		"id": w.ID, "title": w.Title, "brief": w.Brief,
+		"repo": w.Repo, "base": w.Base, "phase": w.Phase,
+	}
+	// The model its agents get; none: the engine's default.
+	if w.Model != "" {
+		ws["model"] = w.Model
+	}
+	if w.Provider != "" {
+		ws["provider"] = w.Provider
+	}
 	return map[string]any{
-		"schema": 1,
-		"workstream": map[string]any{
-			"id": w.ID, "title": w.Title, "brief": w.Brief,
-			"repo": w.Repo, "base": w.Base, "phase": w.Phase,
-		},
-		"agents":    []any{},
-		"prs":       []any{},
-		"questions": []any{},
-		"round":     map[string]int{"build": 0, "gate": 0},
+		"schema":     1,
+		"workstream": ws,
+		"agents":     []any{},
+		"prs":        []any{},
+		"questions":  []any{},
+		"round":      map[string]int{"build": 0, "gate": 0},
 	}
 }
 

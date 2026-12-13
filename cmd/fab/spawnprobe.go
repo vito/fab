@@ -23,9 +23,11 @@ import (
 // Twice, since the factory's builder task is the replay's first message: a
 // session whose model is an empty recording spawns a builder, which loads
 // its tools and then fails for want of a reply; its conversation so far,
-// plus a planPullRequests call and a final reply, is the recording of a
-// second session's model, whose builder calls the real tool. The factory's
-// handoff then reads the plan back from it.
+// plus a planPullRequests call and a final reply, is the recording a second
+// workstream names as its model (state.workstream.model), in a session
+// whose default is still the empty one: its builder calls the real tool
+// only if it converses with the workstream's model. The factory's handoff
+// then reads the plan back from it.
 func probeSpawn(ctx context.Context) error {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -96,8 +98,15 @@ func probeSpawn(ctx context.Context) error {
 		seed = append(seed, raw)
 	}
 	recording, _ := json.Marshal(seed)
-	return withRecordedSession(ctx, dir, "recording/"+base64.StdEncoding.EncodeToString(recording), func(c *fab.Client) error {
-		h, err := spawnBuilder(ctx, c, state, port)
+	// The model chosen for the workstream replays it: the session's
+	// default is still the empty recording, under which the builder would
+	// fail as the first one did.
+	chosen, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
+		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "main",
+		"brief": "Nothing to do: fab probe --spawn checks that a builder spawns.", "phase": "intake",
+		"model": "recording/" + base64.StdEncoding.EncodeToString(recording)}})
+	return withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
+		h, err := spawnBuilder(ctx, c, chosen, port)
 		if err != nil {
 			return err
 		}
@@ -106,8 +115,9 @@ func probeSpawn(ctx context.Context) error {
 			return err
 		}
 		if st != "IDLE" {
-			return fmt.Errorf("builder %s is %s after its recorded turn: %s", h, st, why)
+			return fmt.Errorf("builder %s is %s after its recorded turn (did it get the workstream's model, not the session's default?): %s", h, st, why)
 		}
+		fmt.Printf("✔ builder %s converses with the workstream's model, not the session's default\n", h)
 		var data map[string]map[string]string
 		if err := c.Query(ctx, `query($h: String!) { factory { handoff(handle: $h) } }`, map[string]any{"h": h}, &data); err != nil {
 			return fmt.Errorf("factory { handoff }: %w", err)

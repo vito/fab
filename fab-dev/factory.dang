@@ -189,6 +189,15 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r1.state.round.build == 1 }
   assert { !r1.again }
 
+  # The model chosen for a workstream stays in its state, step to step:
+  # each agent the factory spawns for it (builder, gate, reporter) gets it.
+  # None chosen: "", the engine's default model.
+  let chosen = JSON.encode({{workstream: {{id: "typo", title: "Fix the typo in README", repo: "github.com/vito/fab", model: "anthropic/claude-opus-4.6", provider: "openrouter"}}}})
+  let picked: {{state: {{workstream: {{model: String!, provider: String!}}!}}!}}! = JSON.decode(stepOf(f, chosen, ev("created"), JSON.encode({{spawned: builderH}})))
+  assert { picked.state.workstream.model == "anthropic/claude-opus-4.6" and picked.state.workstream.provider == "openrouter" }
+  let unpicked: {{state: {{workstream: {{model: String!, provider: String!}}!}}!}}! = JSON.decode(o1)
+  assert { unpicked.state.workstream.model == "" and unpicked.state.workstream.provider == "" }
+
   # A builder still running: wait again, nothing moves.
   let o1b = stepOf(f, nextState(o1), ev("tick"), JSON.encode({{builderState: "RUNNING"}}))
   let r1b = parsed(o1b)

@@ -4,12 +4,12 @@ module Page.Home exposing (Model, Msg, Prefill, init, reload, update, view)
 ready to start, and what needs you.
 -}
 
-import Api exposing (Need, Ready, Summary)
+import Api exposing (CatalogModel, Need, Ready, Summary)
 import Browser.Dom as Dom
 import Delete
 import Dict
 import Html exposing (Html, a, div, form, h1, input, span, text, textarea)
-import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, title, value)
+import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, selected, title, value)
 import Html.Events exposing (onClick, onFocus, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
@@ -41,6 +41,7 @@ type alias Composer =
     , pathEdited : Bool
     , start : String
     , repos : List String
+    , model : String
     , status : ComposerStatus
     }
 
@@ -54,13 +55,14 @@ type ComposerStatus
 
 emptyComposer : Composer
 emptyComposer =
-    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], status = Idle }
+    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], model = "", status = Idle }
 
 
 type alias Model =
     { workstreams : Maybe (List Summary)
     , needs : List Need
     , ready : List Ready
+    , models : List CatalogModel
     , error : String
     , composer : Composer
     , cards : Needs.Model
@@ -72,6 +74,7 @@ type Msg
     = GotWorkstreams (Result Api.Error (List Summary))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
+    | GotModels (Result Api.Error (List CatalogModel))
     | Open
     | Collapse
     | SetTitle String
@@ -79,6 +82,7 @@ type Msg
     | SetBase String
     | SetPath String
     | SetBrief String
+    | SetModel String
     | Submit
     | Created (Result Api.Error Api.Workstream)
     | StartReady Ready
@@ -91,7 +95,7 @@ init : Shared -> Maybe Prefill -> ( Model, Cmd Msg )
 init _ prefill =
     let
         model =
-            { workstreams = Nothing, needs = [], ready = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing }
+            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing }
     in
     case prefill of
         Just p ->
@@ -99,10 +103,10 @@ init _ prefill =
                 ( m, cmd ) =
                     fill p model
             in
-            ( m, Cmd.batch [ reload m, cmd ] )
+            ( m, Cmd.batch [ reload m, Api.getModels GotModels, cmd ] )
 
         Nothing ->
-            ( model, reload model )
+            ( model, Cmd.batch [ reload model, Api.getModels GotModels ] )
 
 
 reload : Model -> Cmd Msg
@@ -210,6 +214,13 @@ update shared msg model =
         GotReady (Err _) ->
             ( model, Cmd.none )
 
+        GotModels (Ok ms) ->
+            ( { model | models = ms }, Cmd.none )
+
+        GotModels (Err _) ->
+            -- Without the catalogue, workstreams get the engine's default.
+            ( model, Cmd.none )
+
         Open ->
             setComposer { composer | open = True }
 
@@ -231,11 +242,18 @@ update shared msg model =
         SetBrief s ->
             setComposer { composer | brief = s }
 
+        SetModel s ->
+            setComposer { composer | model = s }
+
         Submit ->
             if String.trim composer.title == "" then
                 ( model, Cmd.none )
 
             else
+                let
+                    picked =
+                        List.filter (\m -> modelKey m == composer.model) model.models |> List.head
+                in
                 ( { model | composer = { composer | status = Starting } }
                 , Api.createWorkstream
                     { title = String.trim composer.title
@@ -244,6 +262,8 @@ update shared msg model =
                     , path = String.trim composer.path
                     , brief = String.trim composer.brief
                     , unique = not composer.pathEdited
+                    , model = picked |> Maybe.map .model |> Maybe.withDefault ""
+                    , provider = picked |> Maybe.map .provider |> Maybe.withDefault ""
                     }
                     Created
                 )
@@ -312,7 +332,7 @@ view shared model =
     , body =
         [ div [ class "layout" ]
             [ div [ class "main" ]
-                [ viewComposer model.composer
+                [ viewComposer model.models model.composer
                 , Ui.when (model.error /= "") (Ui.errorBanner model.error)
                 , case model.workstreams of
                     Nothing ->
@@ -346,8 +366,8 @@ nonZero n =
         Just n
 
 
-viewComposer : Composer -> Html Msg
-viewComposer c =
+viewComposer : List CatalogModel -> Composer -> Html Msg
+viewComposer models c =
     form [ class "composer", classList [ ( "open", c.open ), ( "prefilled", c.start /= "" ) ], onSubmit Submit, attribute "autocomplete" "off" ]
         [ div [ class "composer-main" ]
             [ span [ class "composer-icon" ] [ Ui.icon Icon.sparkles ]
@@ -371,6 +391,10 @@ viewComposer c =
                     [ field Icon.gitBranch "Repo" (input [ class "input", id "composer-repo", placeholder "owner/repo", value c.repo, onInput SetRepo, attribute "name" "repo", attribute "list" "composer-repos" ] [])
                     , field Icon.gitMerge "Base" (input [ class "input", placeholder "main", value c.base, onInput SetBase, attribute "name" "base" ] [])
                     , field Icon.folderTree "Path" (input [ class "input mono", placeholder "fab/notes/dogfood", value c.path, onInput SetPath, attribute "name" "path", title "Its path: the workstream is the TASK note there. Suggested from the title, under the repo's name." ] [])
+                    , Html.label [ class "field field-wide" ]
+                        [ span [ class "field-label" ] [ Ui.icon Icon.bot, text "Model" ]
+                        , modelPicker models c.model
+                        ]
                     ]
                 , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)
                 , div [ class "composer-foot" ]
@@ -416,6 +440,79 @@ viewComposer c =
 field : Icon.Icon -> String -> Html msg -> Html msg
 field i label control =
     Html.label [ class "field" ] [ span [ class "field-label" ] [ Ui.icon i, text label ], control ]
+
+
+{-| modelPicker picks the model the workstream's agents (builders, the
+gate, the reporter) converse with, from fab's catalogue by provider; the
+first option leaves it to the engine's configured default.
+-}
+modelPicker : List CatalogModel -> String -> Html Msg
+modelPicker models picked =
+    let
+        option m =
+            Html.option [ value (modelKey m), selected (modelKey m == picked), title m.model ] [ text (modelLabel m) ]
+    in
+    Html.select [ class "select", onInput SetModel, attribute "name" "model", attribute "aria-label" "model" ]
+        (Html.option [ value "", selected (picked == "") ] [ text "The engine's default model" ]
+            :: List.map (\( group, ms ) -> Html.optgroup [ attribute "label" group ] (List.map option ms)) (byGroup models)
+        )
+
+
+{-| modelKey names a catalogue entry uniquely: a model may be listed by
+several providers.
+-}
+modelKey : CatalogModel -> String
+modelKey m =
+    m.group ++ " " ++ m.model
+
+
+modelLabel : CatalogModel -> String
+modelLabel m =
+    String.join " · "
+        (List.filter ((/=) "")
+            [ m.name
+            , if m.contextWindow >= 1000000 then
+                String.fromInt (m.contextWindow // 1000000) ++ "M context"
+
+              else if m.contextWindow > 0 then
+                String.fromInt (m.contextWindow // 1000) ++ "K context"
+
+              else
+                ""
+            , if m.inputPrice > 0 || m.outputPrice > 0 then
+                "$" ++ String.fromFloat m.inputPrice ++ " / $" ++ String.fromFloat m.outputPrice ++ " per M"
+
+              else
+                ""
+            , if m.recommended then
+                "recommended"
+
+              else
+                ""
+            ]
+        )
+
+
+{-| byGroup splits the catalogue (listed provider by provider) into its
+providers, in order.
+-}
+byGroup : List CatalogModel -> List ( String, List CatalogModel )
+byGroup models =
+    List.foldr
+        (\m acc ->
+            case acc of
+                ( g, ms ) :: rest ->
+                    if g == m.groupName then
+                        ( g, m :: ms ) :: rest
+
+                    else
+                        ( m.groupName, [ m ] ) :: acc
+
+                [] ->
+                    [ ( m.groupName, [ m ] ) ]
+        )
+        []
+        models
 
 
 phases : List String

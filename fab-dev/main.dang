@@ -326,8 +326,9 @@ type FabDev {
   holds one, a plain GraphQL `factory(fab:) { step(created) }` spawns a
   builder through the factory's own effects; its task carries the scope's
   decisions, read from a fab the probe serves; under a recorded model
-  (recording/…) the builder loads its tools, then calls planPullRequests
-  for real, and `factory { handoff }` reads the plan back.
+  (recording/…) the builder loads its tools, then, under a recording
+  chosen as the workstream's model (not the session's default), calls
+  planPullRequests for real, and `factory { handoff }` reads the plan back.
   """
   holderSpawnsBuilder(
     source: Workspace!,

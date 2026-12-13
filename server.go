@@ -56,6 +56,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/sessions", s.sessions)
+	mux.HandleFunc("GET /v1/models", s.models)
 
 	mux.HandleFunc("GET /v1/workstreams", s.needRunner(s.listWorkstreams))
 	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
@@ -264,6 +265,12 @@ func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// models is the model catalogue a workstream's model is picked from (see
+// Models): {"models": [CatalogModel...]}.
+func (s *server) models(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"models": Models()})
+}
+
 // WorkstreamSummary is a workstream as the board lists it, with the parts
 // of its factory state a card shows.
 type WorkstreamSummary struct {
@@ -347,17 +354,20 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkstream starts a workstream: {title, brief, repo, base, path,
-// unique, blockedBy}. path is where its TASK note goes and its id (e.g.
-// "fab/notes/dogfood"); without one, a slug of the title. With unique (a
-// path suggested, not typed), a taken path gets a -2, -3... suffix, as a
-// slug does. blockedBy are notes in other scopes it waits on. 400: a bad
-// path or blockedBy; 409: the path is a workstream's already, or a
-// QUESTION's or DECISION's.
+// unique, blockedBy, model, provider}. path is where its TASK note goes and
+// its id (e.g. "fab/notes/dogfood"); without one, a slug of the title. With
+// unique (a path suggested, not typed), a taken path gets a -2, -3...
+// suffix, as a slug does. blockedBy are notes in other scopes it waits on.
+// model (and its provider) is what its agents converse with, as Dagger's
+// llm(model:, provider:) takes them (GET /v1/models lists a catalogue);
+// none: the engine's default. 400: a bad path, blockedBy or provider; 409:
+// the path is a workstream's already, or a QUESTION's or DECISION's.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title, Brief, Repo, Base, Path string
 		Unique                         bool
 		BlockedBy                      []string
+		Model, Provider                string
 	}
 	if !readBody(w, r, &in) {
 		return
@@ -370,7 +380,13 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	if in.Base == "" {
 		in.Base = "main"
 	}
-	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy}
+	in.Model, in.Provider = strings.TrimSpace(in.Model), strings.TrimSpace(in.Provider)
+	if err := CheckModel(in.Model, in.Provider); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy,
+		Model: in.Model, Provider: in.Provider}
 	ws, err := s.r.Create(r.Context(), w0)
 	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
 		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)

@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS workstreams (
 	state      TEXT NOT NULL,          -- the factory state JSON, as of the last step
 	error      TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
+	updated_at TEXT NOT NULL,
+	model      TEXT NOT NULL DEFAULT '', -- its agents' model ('': the engine's default)
+	provider   TEXT NOT NULL DEFAULT ''  -- the model's provider ('': inferred from its name)
 );
 CREATE TABLE IF NOT EXISTS events (
 	seq  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,6 +124,9 @@ var migrations = []string{
 	// Scopes: blocking questions, and what a note waits on elsewhere.
 	`ALTER TABLE notes ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE notes ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'`,
+	// The model a workstream's agents converse with.
+	`ALTER TABLE workstreams ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workstreams ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 }
 
 // Workstream is one thing asked of the factory.
@@ -135,6 +140,12 @@ type Workstream struct {
 	Error     string    `json:"error,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// Model is what its agents (builders, the gate's, the reporter)
+	// converse with, as Dagger's llm(model:) takes it; "" for the engine's
+	// default. Provider serves it ("": inferred from its name). Chosen at
+	// creation (see Models).
+	Model    string `json:"model,omitempty"`
+	Provider string `json:"provider,omitempty"`
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
@@ -333,8 +344,8 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err != nil {
 		return w, Event{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at, model, provider)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t, w.Model, w.Provider); err != nil {
 		return w, Event{}, err
 	}
 	if err := addFeed(ctx, tx, w.ID, "workstream.created", w); err != nil {
@@ -570,12 +581,12 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at`
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider`
 
 func scanWS(sc interface{ Scan(...any) error }) (Workstream, error) {
 	var w Workstream
 	var c, u string
-	err := sc.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u)
+	err := sc.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider)
 	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
 	return w, err
 }
@@ -621,7 +632,7 @@ func (s *Store) Workstream(ctx context.Context, id string) (Workstream, json.Raw
 	row := s.db.QueryRowContext(ctx, `SELECT `+wsCols+`, state FROM workstreams WHERE id = ?`, id)
 	var w Workstream
 	var c, u, state string
-	err := row.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &state)
+	err := row.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, nil, ErrNotFound
 	}
