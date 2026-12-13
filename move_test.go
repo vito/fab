@@ -254,6 +254,92 @@ func TestMoveNoteHistory(t *testing.T) {
 	}
 }
 
+type preflightProbe struct {
+	DemoFactory
+	check func()
+}
+
+func (p preflightProbe) Preflight(context.Context, string, State) (json.RawMessage, error) {
+	p.check()
+	return json.RawMessage(`{}`), nil
+}
+
+func TestMoveExcludesPreflight(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "finished", Title: "Done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := State(`{"workstream":{"id":"finished","phase":"done"}}`)
+	if err := r.Store.ApplyStep(ctx, ev, state, StepResult{State: state}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.Factory = preflightProbe{check: func() {
+		if r.deleteMu.TryLock() {
+			r.deleteMu.Unlock()
+			t.Error("move could acquire lock while preflight opens the session")
+		}
+	}}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	defer srv.Close()
+	call(t, srv, "GET", "/v1/workstreams/finished/preflight", nil, 200, nil)
+	if err := r.MoveScope(ctx, "finished", "moved"); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", "/v1/workstreams/finished/preflight", nil, 404, nil)
+}
+
+func TestMovedReservations(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := &Runner{Store: st}
+	if err := SeedDemoScopes(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range []string{"fab/notes/dogfood", "fab/intake/triage-box"} {
+		p, err := r.PreviewDelete(ctx, "workstream", ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Delete(ctx, "workstream", ws, DeleteOptions{Token: p.Token}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.MoveScope(ctx, "fab", "moved"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	r.Store, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Store.Close()
+	if err := SeedDemoScopes(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "design/d", Kind: "DECISION", By: "USER", Text: "Decision"},
+		NoteInput{ID: "design/d-impl", Kind: "TASK", Text: "Other work"})
+	if err := r.MoveScope(ctx, "design/d-impl", "elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := x.DecidedTasks("design", nil)
+	if len(d) != 1 || d[0].Path != "design/d-impl-2" || x.Notes["fab"].ID != "" || x.Notes["moved"].ID == "" {
+		t.Fatal(d)
+	}
+	if _, err := r.Create(ctx, Workstream{ID: d[0].Path, Title: "Implement"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMoveRefusals(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
 	if err != nil {

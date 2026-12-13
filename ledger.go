@@ -592,8 +592,19 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
+const originalPath = `(SELECT old FROM former_paths WHERE id = workstreams.id AND files)`
 const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider,
-	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), '')`
+	coalesce(` + originalPath + `, '')`
+
+// fileID resolves a report or attachment without reading the factory state.
+func (s *Store) fileID(ctx context.Context, ws string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(`+originalPath+`, id) FROM workstreams WHERE id = ?`, ws).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
 
 func scanWS(sc interface{ Scan(...any) error }) (Workstream, error) {
 	var w Workstream

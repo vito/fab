@@ -69,11 +69,10 @@ func checkAttachmentPath(p string) (string, error) {
 }
 
 func (r *Runner) attachmentFile(ctx context.Context, ws, p string) (string, error) {
-	w, _, err := r.Store.Workstream(ctx, ws)
+	ws, err := r.Store.fileID(ctx, ws)
 	if err != nil {
 		return "", err
 	}
-	ws = w.originalID()
 	if r.AttachmentsDir == "" {
 		return "", errors.New("this fab keeps no attachments (no AttachmentsDir)")
 	}
@@ -123,11 +122,15 @@ func (r *Runner) PutAttachment(ctx context.Context, ws, p string, data []byte) (
 
 // OpenAttachment opens ws's image at path.
 func (r *Runner) OpenAttachment(ws, p string) (*os.File, string, error) {
+	return r.openAttachment(context.Background(), ws, p)
+}
+
+func (r *Runner) openAttachment(ctx context.Context, ws, p string) (*os.File, string, error) {
 	typ, err := checkAttachmentPath(p)
 	if err != nil {
 		return nil, "", err
 	}
-	file, err := r.attachmentFile(context.Background(), ws, p)
+	file, err := r.attachmentFile(ctx, ws, p)
 	if err != nil {
 		return nil, "", err
 	}
@@ -168,7 +171,7 @@ func (s *server) putAttachment(w http.ResponseWriter, r *http.Request) {
 
 // getAttachment: GET /v1/workstreams/{ws}/attachments?path=<path>.
 func (s *server) getAttachment(w http.ResponseWriter, r *http.Request) {
-	f, typ, err := s.r.OpenAttachment(r.PathValue("ws"), r.URL.Query().Get("path"))
+	f, typ, err := s.r.openAttachment(r.Context(), r.PathValue("ws"), r.URL.Query().Get("path"))
 	if errors.Is(err, ErrBadAttachment) {
 		httpError(w, http.StatusBadRequest, err)
 		return

@@ -103,7 +103,7 @@ type Runner struct {
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
 	deleting   map[string]bool
-	deleteMu   sync.RWMutex // moves and deletions exclude each other and answer relays
+	deleteMu   sync.RWMutex // moves and deletions exclude each other, preflights and answer relays
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}

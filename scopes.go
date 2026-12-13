@@ -668,6 +668,11 @@ func (x *NoteIndex) DecidedTasks(scope string, asked map[string]string) []Decide
 // workstreams (and of anything under it): <id>-impl, or -impl-2, ….
 func (x *NoteIndex) siblingPath(id string) string {
 	taken := func(p string) bool {
+		for _, ids := range x.former {
+			if slices.Contains(ids, p) {
+				return true
+			}
+		}
 		for n := range x.Notes {
 			if InScope(n, p) {
 				return true

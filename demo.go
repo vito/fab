@@ -123,9 +123,11 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 // questions, a follow-on question and tasks blockedBy work in other scopes,
 // so Needs-you ranks by leverage and BLOCKED shows where it's derived; and
 // TASKs ready to start, one of them readied by a seeded answer. It does
-// nothing if fab.db has a note at "fab" already.
+// nothing if the root note already exists, including under a new path.
 func SeedDemoScopes(ctx context.Context, r *Runner) error {
-	if _, _, err := r.Store.Note(ctx, "fab"); err == nil || !errors.Is(err, ErrNotFound) {
+	var seeded bool
+	if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id = 'fab')
+		OR EXISTS(SELECT 1 FROM former_paths WHERE old = 'fab')`).Scan(&seeded); err != nil || seeded {
 		return err
 	}
 	yes, no := true, false
