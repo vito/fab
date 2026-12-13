@@ -56,6 +56,12 @@ try {
   const answer = await read(question);
   assert.deepEqual(answer.history.map(n => n.kind), ['QUESTION', 'DECISION']);
   assert.equal(answer.note.text, 'CSV');
+  // A reopened note must supersede the old answer and its Ready receipt.
+  await note({ id: question, kind: 'QUESTION', text: 'Still CSV?', options: ['CSV', 'JSON'], blocking: true });
+  await card.getByText('Still CSV?').waitFor();
+  await start.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator(`[data-answered="${question}"]`).count(), 0);
+  await card.getByText('CSV', { exact: true }).click();
   await start.click();
   assert.equal(await page.locator('[name=path]').inputValue(), task);
   assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/atlas');
@@ -65,7 +71,8 @@ try {
   await page.locator(`[data-ws="${task}"]`).click();
   assert((await read(task)).note.workstream);
   // The demo deliberately asks for a rerun and simulates the owner merge.
-  await page.locator('[data-q]').getByText('Rerun the gate', { exact: true }).click();
+  await page.locator('.page-title-row').getByText('Export orders', { exact: true }).waitFor();
+  await page.locator(`[data-q^="${task}:"]`).getByText('Rerun the gate', { exact: true }).click();
   await page.locator('.page-title-row').getByText('Deliver', { exact: true }).waitFor();
   await page.locator('.page-title-row').getByText('Done', { exact: true }).waitFor({ timeout: 35000 });
   const completed = (await read(task)).note;
@@ -77,6 +84,22 @@ try {
   await decisions.locator('[data-note="fab/ui/theme-default"]').getByText('check:themes').waitFor();
   await decisions.locator(`[data-note="${question}"]`).click();
   await page.locator('.history').getByText('Which format?').waitFor();
+  // Removing one of two blockers is not the same as unblocking a task.
+  const help = 'atlas/help', first = `${help}/language`;
+  await note({ id: help, kind: 'TASK', text: 'Write help' });
+  await note({ id: first, kind: 'QUESTION', text: 'Language?', options: ['English'], blocking: true });
+  await note({ id: `${help}/length`, kind: 'QUESTION', text: 'Length?', blocking: true });
+  await nav('Home');
+  const language = page.locator(`[data-note="${first}"]`);
+  await language.getByText('English', { exact: true }).click();
+  await page.locator(`[data-answered="${first}"]`).getByText('Removed this blocker from:').waitFor();
+  assert((await read(help)).note.blocked);
+  await note({ id: first, kind: 'QUESTION', text: 'Language again?', options: ['English'] });
+  await nav('Memory');
+  await language.getByText('English', { exact: true }).click();
+  await decisions.locator(`[data-note="${first}"]`).waitFor();
+  await note({ id: first, kind: 'QUESTION', text: 'Translate too?', options: ['Yes'] });
+  await language.getByRole('button', { name: 'Yes', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('✔ legacy evidence and answer history in Memory');
 } finally {

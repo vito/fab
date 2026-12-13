@@ -52,7 +52,7 @@ view =
                     ]
                 , topic "Needs you: note, factory question or prompt?"
                     [ rule "Order" "Home ranks by leverage: how much waits on an answer, including indirect dependencies. Idle workstreams can weigh more. Older requests break ties."
-                    , rule "Note" "Answering clears that blocker, not others. The answer steers the nearest enclosing workstream (even for nonblocking questions) and any runs whose tasks it directly blocked. For example, your answer can make atlas/export Ready and send a completed atlas run back to Build. Without a workstream target it can go to a named agent."
+                    , rule "Note" "Answering clears that blocker, not others. Asking again at the same ID brings back the question and can block the task again. The answer steers the nearest enclosing workstream (even for nonblocking questions) and any runs whose tasks it directly blocked. For example, your answer can make atlas/export Ready and send a completed atlas run back to Build. Without a workstream target it can go to a named agent."
                     , rule "Factory question" "A choice about execution, such as Retry. Pick an offered action. This directs the run; it doesn’t create a DECISION. Tick in the workstream menu asks the factory to step now; it won’t advance past an open factory question."
                     , rule "Prompt" "An engine request for input or permission, such as approval to push. Rules or remembered grants can answer approvals. Respond to pending cards to release the waiting caller. See Sessions for queues and grants."
                     ]

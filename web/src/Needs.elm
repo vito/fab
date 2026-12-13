@@ -5,6 +5,7 @@ module Needs exposing
     , init
     , justReady
     , sync
+    , syncNotes
     , update
     , view
     , viewNoteCard
@@ -15,7 +16,7 @@ prompts waiting in workstream sessions, as GET /v1/needs ranks them.
 
 What you type lives in the model, so a live reload never loses it. A card
 you answered says so until the next reload drops it; an answered note card
-stays (with where the answer went) until you dismiss it.
+stays (with where the answer went) until dismissed or asked again.
 
 -}
 
@@ -39,7 +40,6 @@ type alias Model =
     , errors : Dict String String
     , answered : List AnsweredNote
     , rules : Dict String RuleBox
-    , ready : Dict String String
     }
 
 
@@ -67,7 +67,6 @@ init =
     , errors = Dict.empty
     , answered = []
     , rules = Dict.empty
-    , ready = Dict.empty
     }
 
 
@@ -75,8 +74,11 @@ init =
 question it answered.
 -}
 justReady : Model -> Dict String String
-justReady =
-    .ready
+justReady model =
+    List.foldr
+        (\x acc -> List.foldl (\id -> Dict.insert id x.note.id) acc x.outcome.ready)
+        Dict.empty
+        model.answered
 
 
 type Msg
@@ -132,8 +134,35 @@ sync needs model =
     let
         keys =
             Set.fromList (List.map cardKey needs)
+
+        question nd =
+            case nd.item of
+                NeedNote n ->
+                    Just n
+
+                _ ->
+                    Nothing
     in
-    { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
+    syncNotes (List.filterMap question needs)
+        { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
+
+
+{-| A later question at the same path supersedes the previous receipt.
+Keep the receipt if a reload still contains the revision we just answered.
+-}
+syncNotes : List Note -> Model -> Model
+syncNotes notes model =
+    let
+        open =
+            notes
+                |> List.filter (\n -> n.kind == "QUESTION" && List.member n.status [ "OPEN", "BLOCKED" ])
+                |> List.map (\n -> ( n.id, n.rev ))
+                |> Dict.fromList
+
+        current x =
+            Dict.get x.note.id open |> Maybe.map (\rev -> rev <= x.note.rev) |> Maybe.withDefault True
+    in
+    { model | answered = List.filter current model.answered }
 
 
 draft : String -> Model -> String
@@ -215,7 +244,6 @@ update msg model =
                 | sending = Set.remove key model.sending
                 , drafts = Dict.remove key model.drafts
                 , answered = { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
-                , ready = List.foldl (\id -> Dict.insert id n.id) model.ready outcome.ready
               }
             , Cmd.none
             , [ Reload ]
@@ -309,20 +337,11 @@ waits, by leverage.
 view : Clock -> { showWs : Bool, emptyText : String } -> List Need -> Model -> Html Msg
 view clock opts needs model =
     let
-        answeredIds =
-            Set.fromList (List.map (.note >> .id) model.answered)
+        answeredKeys =
+            Set.fromList (List.map (.note >> noteKey) model.answered)
 
         waiting =
-            List.filter
-                (\nd ->
-                    case nd.item of
-                        NeedNote n ->
-                            not (Set.member n.id answeredIds)
-
-                        _ ->
-                            True
-                )
-                needs
+            List.filter (\nd -> not (Set.member (cardKey nd) answeredKeys)) needs
     in
     Keyed.node "div"
         [ class "needs" ]
@@ -522,7 +541,7 @@ questionCard clock showWs model nd q =
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =
-    case List.filter (\x -> x.note.id == n.id) model.answered of
+    case List.filter (\x -> noteKey x.note == noteKey n) model.answered of
         x :: _ ->
             viewAnswered x
 
@@ -600,7 +619,7 @@ viewAnswered x =
         , div [ class "answer-quote" ] [ text x.answer ]
         , line Icon.navigation "Steered into " o.steered Api.wsHref
         , line Icon.rocket "Ready to start: " o.ready Api.scopeHref
-        , line Icon.zap "Unblocked: " others Api.scopeHref
+        , line Icon.zap "Removed this blocker from: " others Api.scopeHref
         , if List.isEmpty o.sentTo then
             Ui.none
 
