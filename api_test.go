@@ -221,6 +221,77 @@ func TestAPISessionHeld(t *testing.T) {
 	})
 }
 
+// Pause and Stop reach the engine as pause(interrupt: true) and
+// stop(kill: true), are logged as yours, and record the state they leave
+// the agent in. Stopping the builder the workstream waits on fails it
+// with a retry question; Retry starts a new builder.
+func TestAPIPauseAndStop(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	const h = "DEMO-pause-me-builder-1"
+	settle := make(chan struct{})
+	r.Agents = &blockingAgents{Agents: r.Agents, block: map[string]chan struct{}{h: settle}}
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Pause me", "repo": "vito/fab"}, 201, &created)
+	id := created.Workstream.ID
+	eventually(t, "waiting on the builder", func() bool { a, err := r.Store.Agent(ctx, h); return err == nil && a.Waiting })
+
+	var res struct{ State string }
+	call(t, srv, "POST", "/v1/agents/"+h+"/pause", map[string]string{}, 200, &res)
+	if a, _ := r.Store.Agent(ctx, h); res.State != "PAUSED" || a.State != "PAUSED" || !a.Waiting {
+		t.Errorf("paused: answered %q, recorded %+v", res.State, a)
+	}
+	if e.callsTo("control", "pause(interrupt: true)") != 1 {
+		t.Errorf("pause calls: %+v", e.calls)
+	}
+	if phaseOf(t, r, id) != "build" {
+		t.Errorf("a pause moved the workstream to %s", phaseOf(t, r, id))
+	}
+
+	call(t, srv, "POST", "/v1/agents/"+h+"/stop", map[string]string{}, 200, &res)
+	if res.State != "STOPPED" || e.callsTo("control", "stop(kill: true)") != 1 {
+		t.Errorf("stopped: answered %q; calls %+v", res.State, e.calls)
+	}
+	close(settle) // its wait returns, as the engine's does once it stops
+	var d wsDetail
+	eventually(t, "failed asking to retry", func() bool {
+		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
+		return d.Workstream.Phase == "failed" && len(d.Questions) == 1 && d.Questions[0].Open()
+	})
+	if q := d.Questions[0]; q.Kind != "failed" || !strings.Contains(q.Text, "STOPPED") {
+		t.Errorf("question %+v", q)
+	}
+	var paused, stopped bool
+	for _, f := range d.Log {
+		paused = paused || f.Type == "agent.paused" && strings.Contains(string(f.Data), `"by":"you"`) && strings.Contains(string(f.Data), h)
+		stopped = stopped || f.Type == "agent.stopped" && strings.Contains(string(f.Data), `"by":"you"`) && strings.Contains(string(f.Data), h)
+	}
+	if !paused || !stopped {
+		t.Errorf("logged paused %v, stopped %v", paused, stopped)
+	}
+
+	call(t, srv, "POST", "/v1/questions/"+d.Questions[0].ID+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
+	eventually(t, "a new builder", func() bool {
+		_, err := r.Store.Agent(ctx, "DEMO-pause-me-builder-2")
+		return err == nil
+	})
+
+	call(t, srv, "POST", "/v1/agents/nope/pause", map[string]string{}, 404, nil)
+	call(t, srv, "POST", "/v1/agents/nope/stop", map[string]string{}, 404, nil)
+	// The engine's refusal (its session is gone, say) is the answer.
+	e.lose(h)
+	var bad struct{ Error string }
+	call(t, srv, "POST", "/v1/agents/"+h+"/pause", map[string]string{}, 502, &bad)
+	if !strings.Contains(bad.Error, "no live agent") {
+		t.Errorf("error %q", bad.Error)
+	}
+}
+
 // Another web page can't write: no CORS-simple content types, no foreign
 // origins.
 func TestAPIRefusesCrossSiteWrites(t *testing.T) {

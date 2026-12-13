@@ -77,7 +77,8 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	// objects: state is read back with a second lookup.
 	const state = `query($h: String!) { agent(handle: $h) { state } }`
 	step("B", b, `query($h: String!) { agent(handle: $h) { handle name state } }`, vars, expect("agent.state", "IDLE"))
-	step("B", b, `query($h: String!) { agent(handle: $h) { pause } }`, vars, expect("agent.pause", ""))
+	// Pause and stop as the owner's buttons send them (EngineAgents).
+	step("B", b, pauseQuery, vars, expect("agent.pause", ""))
 	step("B", b, state, vars, expect("agent.state", "PAUSED"))
 	msg := step("B", b, `query($h: String!) { agent(handle: $h) { send(message: "ping from session B") } }`, vars, expect("agent.send", ""))
 	if id := dig(msg, "agent.send"); id != "" {
@@ -118,7 +119,7 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	step("B", b, `query($h: String!) { agent(handle: $h) { wait } }`, map[string]any{"h": idle}, expect("agent.wait", ""))
 	step("B", b, state, map[string]any{"h": idle}, expect("agent.state", "IDLE"))
 
-	step("B", b, `query($h: String!) { agent(handle: $h) { stop } }`, vars, expect("agent.stop", ""))
+	step("B", b, stopQuery, vars, expect("agent.stop", ""))
 	// Observed, not asserted: whether a stopped agent is still addressable.
 	step("A", a, state, vars, func(d map[string]any) (string, bool) {
 		if e, ok := d["error"].(string); ok {

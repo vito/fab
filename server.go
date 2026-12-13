@@ -54,6 +54,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))
+	mux.HandleFunc("POST /v1/agents/{handle}/pause", s.needRunner(s.agentVerb((*Runner).PauseAgent)))
+	mux.HandleFunc("POST /v1/agents/{handle}/stop", s.needRunner(s.agentVerb((*Runner).StopAgent)))
 	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
 	mux.HandleFunc("GET /r/{rest...}", s.needRunner(s.report))
 
@@ -889,6 +891,23 @@ func (s *server) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"ref": ref})
+}
+
+// agentVerb serves the owner's Pause and Stop: the agent's state after
+// it, or 502 with the engine's error.
+func (s *server) agentVerb(verb func(*Runner, context.Context, string) (string, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		state, err := verb(s.r, r.Context(), r.PathValue("handle"))
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				storeError(w, err)
+				return
+			}
+			httpError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"state": state})
+	}
 }
 
 // events streams the feed as server-sent events. The cursor is a feed seq:

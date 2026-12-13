@@ -15,6 +15,13 @@ type Agents interface {
 	Wait(ctx context.Context, handle string) (string, error)
 	State(ctx context.Context, handle string) (string, error)
 	Send(ctx context.Context, handle, text string) (ref string, err error)
+	// Pause interrupts the agent (pause(interrupt: true)): it suspends the
+	// turn in flight and stops draining its mailbox until a resume, which
+	// the factory's sends (a steer's, say) do.
+	Pause(ctx context.Context, handle string) error
+	// Stop releases the agent's runtime, killing the turn in flight
+	// (stop(kill: true)). Waiting on it returns STOPPED.
+	Stop(ctx context.Context, handle string) error
 	// Conversation is the agent's conversation as of its last committed
 	// step, or ErrNoMessages on an engine without Agent.messages.
 	Conversation(ctx context.Context, handle string) (Conversation, error)
@@ -135,6 +142,30 @@ func (a *EngineAgents) Send(ctx context.Context, handle, text string) (string, e
 	var m struct{ Node struct{ Ref string } }
 	err = c.Query(ctx, `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref } } }`, map[string]any{"id": d.Agent.Send}, &m)
 	return m.Node.Ref, err
+}
+
+// The owner's Pause and Stop, as the engine takes them (fab probe checks
+// both on a real engine).
+const (
+	pauseQuery = `query($h: String!) { agent(handle: $h) { pause(interrupt: true) } }`
+	stopQuery  = `query($h: String!) { agent(handle: $h) { stop(kill: true) } }`
+)
+
+func (a *EngineAgents) Pause(ctx context.Context, handle string) error {
+	return a.verb(ctx, handle, pauseQuery)
+}
+
+func (a *EngineAgents) Stop(ctx context.Context, handle string) error {
+	return a.verb(ctx, handle, stopQuery)
+}
+
+// verb runs query, an Agent verb (which returns the agent's ID) on $h.
+func (a *EngineAgents) verb(ctx context.Context, handle, query string) error {
+	c, err := a.client(ctx)
+	if err != nil {
+		return err
+	}
+	return c.Query(ctx, query, map[string]any{"h": handle}, nil)
 }
 
 // Conversation reads Agent.messages, lastReply and tokenUsage. An engine
