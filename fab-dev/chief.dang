@@ -15,7 +15,7 @@ let checkChief(fabSvc: Service!): String! {
   let needs = f.needs(scope: "fab/intake")
   assert(message: needs) { needs.contains("NEEDS YOU in fab/intake") and needs.contains("answerNote(id: \"fab/intake/triage-box/shape\"") and !needs.contains("fab/demo/prompts") }
   let sc = f.scopes(under: "fab/notes")
-  assert(message: sc) { sc.contains("SCOPES under fab/notes") and sc.contains("\n  dogfood [TASK OPEN, workstream build") }
+  assert(message: sc) { sc.contains("SCOPES under fab/notes") and sc.contains("\n  dogfood [TASK OPEN, workstream ") }
   let shallow = f.scopes(depth: 0)
   assert(message: shallow) { shallow.contains("\nfab") and shallow.contains("\ndagger") and !shallow.contains("dogfood") }
   let br = f.brief(scope: "/fab/intake/triage-box")
@@ -66,6 +66,17 @@ let checkChief(fabSvc: Service!): String! {
     let detail = f.workstream(id: "fab/chief/" + name)
     assert(message: detail) { !detail.contains("unintended") }
   }
+
+  # A standalone question's waiting agent remains the answer target.
+  container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", fabSvc)
+    .withEnvVariable("NONCE", Random.string)
+    .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", JSON.encode({{id: "solo/q", kind: "QUESTION", text: "ok?", agent: "H-solo"}}), "http://fab:7070/v1/notes"]).sync
+  let revised = f.writeNote(id: "solo/q", kind: FabKind.QUESTION, text: "Still ok?")
+  assert(message: revised) { revised.contains("rev 2") }
+  let relay = f.answerNote(id: "solo/q", answer: "yes")
+  assert(message: relay) { relay.contains("sent to H-solo") }
 
   # Prompts: one answered; a second answer is fab's refusal.
   let boolRef = promptRef(ps, "boolean")

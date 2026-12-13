@@ -26,9 +26,11 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
     .withServiceBinding("fab", fab)
     .withNewFile("/body.json", body)
     .withEnvVariable("NONCE", Random.string)
-    .withExec(args + [url], expect: ReturnType.ANY)
+    # The agent endpoint includes the whole transcript. Don't echo it to
+    # the exec log when the owner only requested a status summary.
+    .withExec(args + [url], expect: ReturnType.ANY, redirectStdout: "/response")
   let code = out.exitCode
-  let stdout = out.stdout
+  let stdout = out.file("/response").contents
   if (code != 0) {
     let prefix = `fab ${method} ${path}: `
     if (code == 22) {
