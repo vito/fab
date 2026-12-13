@@ -1,0 +1,117 @@
+package fab
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/embedded"
+)
+
+// The model catalogue: the models a workstream's agents may be given,
+// from catwalk's embedded catalogue (as Dagger's own model metadata is),
+// for the hosted providers Dagger's LLM routes to. A workstream records
+// its choice as Dagger's llm(model:, provider:) takes it; the factory
+// spawns every agent of the workstream with it.
+
+// CatalogModel is one model of the catalogue.
+type CatalogModel struct {
+	// Model and Provider are what a workstream records, as Dagger's
+	// llm(model:, provider:) takes them. Provider is "" when Dagger infers
+	// it from the model's name (claude-…, gpt-…, gemini-…), which keeps
+	// Dagger's own choices, e.g. a Codex subscription for a GPT model.
+	Model    string `json:"model"`
+	Provider string `json:"provider,omitempty"`
+	// Group is the provider it is listed under, as Dagger names it
+	// ("anthropic", "openrouter", …); GroupName its display name.
+	Group     string `json:"group"`
+	GroupName string `json:"groupName"`
+	Name      string `json:"name"`
+	// ContextWindow is in tokens; prices are USD per million tokens.
+	ContextWindow int64   `json:"contextWindow,omitempty"`
+	InputPrice    float64 `json:"inputPrice,omitempty"`
+	OutputPrice   float64 `json:"outputPrice,omitempty"`
+	// Recommended is the catalogue's default large model of its provider.
+	Recommended bool `json:"recommended,omitempty"`
+}
+
+// catalogProviders maps the catwalk providers fab lists to the provider
+// names Dagger's llm(provider:) takes, in the order the catalogue lists
+// them.
+var catalogProviders = []struct {
+	catwalk catwalk.InferenceProvider
+	dagger  string
+}{
+	{catwalk.InferenceProviderAnthropic, "anthropic"},
+	{catwalk.InferenceProviderOpenAI, "openai"},
+	{catwalk.InferenceProviderGemini, "google"},
+	{catwalk.InferenceProviderOpenRouter, "openrouter"},
+	{catwalk.InferenceProviderCopilot, "github-copilot"},
+}
+
+// daggerProviders are the providers Dagger's llm(provider:) knows.
+var daggerProviders = []string{"anthropic", "github-copilot", "google", "local", "openai", "openai-codex", "openrouter", "other"}
+
+// Models is the catalogue, by provider, then as catwalk lists each
+// provider's models (newest first).
+var Models = sync.OnceValue(func() []CatalogModel {
+	byID := map[catwalk.InferenceProvider]catwalk.Provider{}
+	for _, p := range embedded.GetAll() {
+		byID[p.ID] = p
+	}
+	out := []CatalogModel{}
+	for _, cp := range catalogProviders {
+		p, ok := byID[cp.catwalk]
+		if !ok {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.ID == "" {
+				continue
+			}
+			out = append(out, CatalogModel{
+				Model:         m.ID,
+				Provider:      routeProvider(cp.dagger, m.ID),
+				Group:         cp.dagger,
+				GroupName:     p.Name,
+				Name:          m.Name,
+				ContextWindow: m.ContextWindow,
+				InputPrice:    m.Pricing.Input,
+				OutputPrice:   m.Pricing.Output,
+				Recommended:   m.ID == p.DefaultLargeModelID,
+			})
+		}
+	}
+	return out
+})
+
+// routeProvider is the provider a workstream records for provider's
+// model: "" when Dagger's llm(model:) routes the name there by itself
+// (core/llm_router.go: claude- to Anthropic, gemini- to Google, gpt- to
+// OpenAI, but "codex" in a name to Codex), else provider.
+func routeProvider(provider, model string) string {
+	switch {
+	case provider == "anthropic" && strings.HasPrefix(model, "claude-"),
+		provider == "google" && strings.HasPrefix(model, "gemini-"),
+		provider == "openai" && strings.HasPrefix(model, "gpt-") && !strings.Contains(model, "codex"):
+		return ""
+	}
+	return provider
+}
+
+// CheckModel validates a workstream's model choice: a provider only with
+// a model, and one Dagger knows. Any model name goes: a recording, a
+// local model, or one newer than the catalogue.
+func CheckModel(model, provider string) error {
+	switch {
+	case provider == "":
+		return nil
+	case model == "":
+		return fmt.Errorf("provider %q needs a model", provider)
+	case !slices.Contains(daggerProviders, provider):
+		return fmt.Errorf("unknown provider %q (Dagger knows %s)", provider, strings.Join(daggerProviders, ", "))
+	}
+	return nil
+}

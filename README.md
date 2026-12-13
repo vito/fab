@@ -63,8 +63,16 @@ Dagger the way `dagger agent` uses it.
    ```
 
    Open http://127.0.0.1:7070 and start a workstream (title, `owner/repo`,
-   base, brief, and its path, prefilled as `<repo name>/<slug of the
-   title>`: see [Scopes](#notes-scopes-and-leverage)). `--listen
+   base, brief, its path, prefilled as `<repo name>/<slug of the
+   title>`: see [Scopes](#notes-scopes-and-leverage), and its model). The
+   model is what all its agents (builders, the gate's finders and editor,
+   the reporter) converse with: the engine's configured default (your
+   dagger config) unless you pick one from fab's catalogue (`GET
+   /v1/models`: catwalk's, for Anthropic, OpenAI, Google, OpenRouter and
+   GitHub Copilot). `POST /v1/workstreams` takes any `model` (and
+   `provider`) Dagger's `llm(model:, provider:)` does; its provider's
+   credentials must be in the dagger config fab's sessions run with. A
+   workstream keeps its model for life. `--listen
    100.x.y.z:7070` serves the tailnet instead;
    the API is unauthenticated, so keep it off public interfaces. fab
    answers only to localhost, IP addresses and the `--listen` host (a guard

@@ -166,7 +166,7 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 		},
 		func() error {
 			return ws(Workstream{ID: "fab/intake/triage-box", Title: "Triage box", Repo: "vito/fab", Base: "main",
-				Brief: "A box on the home page where a sentence becomes a draft workstream."})
+				Brief: "A box on the home page where a sentence becomes a draft workstream.", Model: "claude-opus-4-6"})
 		},
 		func() error {
 			return note(NoteInput{ID: "fab/intake/triage-box/shape", Kind: "QUESTION", Blocking: &yes,

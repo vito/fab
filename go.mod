@@ -1,13 +1,15 @@
 module github.com/vito/fab
 
-go 1.26.0
+go 1.26.11
 
 require (
+	charm.land/catwalk/v3 v3.7.10
 	github.com/BurntSushi/toml v1.5.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
+	github.com/charmbracelet/x/etag v0.2.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
