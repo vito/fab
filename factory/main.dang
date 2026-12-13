@@ -540,11 +540,12 @@ type Factory {
   }
 
   # What is decided in the workstream's scope and above it: fab's fold of
-  # the scope's DECISIONs and its ancestors' constraints (GET
-  # /v1/brief?fold=decisions), for the builder's opening task, so a builder
-  # started at a path that already holds notes works from them without
-  # having to think of brief(). "" without fab, when nothing is decided, or
-  # when fab can't be reached: the builder still has brief().
+  # the scope's DECISIONs, its ancestors' constraints, and the answers its
+  # work waited on elsewhere (blockedBy) (GET /v1/brief?fold=decisions),
+  # for the builder's opening task, so a builder started at a path that
+  # already holds notes works from them without having to think of brief().
+  # "" without fab, when nothing is decided, or when fab can't be reached:
+  # the builder still has brief().
   let scopeDecisions(s: State!): String! {
     let f = fabSvc
     if (f == null) {
