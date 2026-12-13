@@ -344,7 +344,25 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   `workstreams(includeDone:)`, `ready(scope:)`, `workstream(id:)` (phase,
   brief, pull requests, agents, questions, prompts, Dagger Cloud trace
   links, recent events), `note(id:)` with its history, `brief(scope:)`,
-  `prompts(workstream:)`, `agentStatus(handle:)`. All compact text.
+  `prompts(workstream:)`, `agentStatus(handle:)`.
+- **Inventory:** `notes(scope: "fab", kind: DECISION, status: OPEN, by: USER)`
+  lists current records (not the abbreviated brief). Filters are optional;
+  stored status is OPEN, DONE or DROPPED, with derived BLOCKED shown
+  separately. Follow `offset` with the same filters (default `limit: 30`);
+  use `note(id:)` for full text. `decided(scope:)` lists decisions awaiting
+  implementation and suggested paths and briefs on servers with
+  `/v1/decided`. Unavailable doesn't mean there are none.
+- **History:** `events(workstream:, since: 0, kind: "transition")` reads up
+  to 50 matching feed summaries in order after an exclusive sequence number.
+  Continue with the printed `since` value. Omit `kind` for all entries or
+  use a feed type or event kind (`agent.state`, `steer`, etc.). Rebuild and
+  restart the server for this paged endpoint; `workstream` still shows
+  recent events on older servers. `gate(workstream:, round:)` shows a
+  verdict (latest by default), review, responses and which numbered items
+  weren't marked fixed or resolved, including declined and deferred ones.
+  The verdict, not this list, says whether the gate blocked delivery.
+  `report(workstream:)` reads the final report as text without loading
+  linked resources. Keep all this information private.
 - **Acting, only when you ask:** `startWorkstream`, `steer`, `tick`,
   `writeNote`, `answerNote`, `answerQuestion`, `answerPrompt` (not secrets:
   those stay in the UI). The agent's instructions say so: it recommends,

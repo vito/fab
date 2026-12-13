@@ -86,6 +86,19 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: n) { n.contains("NOTE fab/chief/check/shape · DECISION") and n.contains("HISTORY") and n.contains("QUESTION OPEN by AGENT: Which shape?") }
   let t = f.writeNote(id: "fab/chief/later", kind: FabKind.TASK, text: "Later work\nAfter the check.", labels: ["repo:vito/fab"], blockedBy: ["fab/chief/check/shape"])
   assert(message: t) { t.contains("noted fab/chief/later (rev 1): TASK OPEN") }
+  let listing = f.notes(scope: "/fab/chief", kind: FabKind.TASK, status: FabStatus.OPEN, by: FabAuthor.USER, limit: 1)
+  assert(message: listing) { listing.contains("2 matching") and listing.contains("more: offset 1") }
+  let rest = f.notes(scope: "fab/chief", kind: FabKind.TASK, status: FabStatus.OPEN, by: FabAuthor.USER, offset: 1)
+  assert(message: rest) { rest.contains("1 at offset 1") and !rest.contains("more:") and rest.contains("fab/chief/later") != listing.contains("fab/chief/later") }
+  assert { f.notes(scope: "fab/chief", by: FabAuthor.AGENT).contains("0 matching") }
+  assert { f.notes(scope: "fab/chief/check", kind: FabKind.DECISION).contains("fab/chief/check/shape") }
+  let events = f.events(workstream: "fab/chief/check", kind: "steer")
+  assert(message: events) { events.contains("2 after 0") and events.contains("keep it short") and !events.contains("tick") }
+  let cursor = events.split("\n")[0]!.split("since ").takeLast[0]!.toInt
+  assert { f.events(workstream: "fab/chief/check", since: cursor, kind: "steer").contains("0 after") }
+  assert { f.events(workstream: "fab/chief/check", kind: "workstream.created").contains("Chief check") }
+  assert { f.report(workstream: "fab/chief/check").contains("No final report") }
+  assert { f.gate(workstream: "fab/chief/check").contains("No gate verdict") }
   let rd = f.ready(scope: "fab/chief")
   assert(message: rd) { rd.contains("fab/chief/later (vito/fab)") and rd.contains("Later work") }
 
@@ -170,6 +183,21 @@ let checkChiefHistory(): Void {
        "cloud":{"org":"example"},"sessions":[{"traceId":"trace1"}]}
     """)
     .withNewFile("/v1/prompts", "{}")
+    .withNewFile("/v1/decided", """
+      {"decided":[{"id":"test/shape","title":"box","repos":["example/project"],"path":"test/shape-impl","question":"Which shape?","brief":"Implement box"}]}
+    """)
+    .withNewFile("/v1/workstreams/review", """
+      {"reports":[{"name":"report.html","url":"https://invalid.invalid"}],"state":{
+        "gates":[{"round":1,"verdict":"BLOCK","head":"abc","report":"IMPORTANT:\n- #1 code:1 — fix this\n- #2 code:2 — also this\n- #3 code:3 — later\n- #4 code:4 — check"},
+                 {"round":2,"verdict":"PASS","report":"Resolved or answered since round 1: #4.\nNIT:\n- #1 code:5 — wording"}],
+        "answers":[{"round":1,"finding":1,"status":"FIXED","commit":"abc123"},
+                   {"round":1,"finding":2,"status":"DECLINED","note":"by design"},
+                   {"round":1,"finding":3,"status":"DEFERRED","note":"follow-up"}]}}
+    """)
+    .withNewFile("/r/review/report.html", "<style>private</style><h1>One &amp; two</h1><script>private</script><p>Passed</p>")
+    .withNewFile("/v1/workstreams/missing", """
+      {"reports":[{"name":"report.html"}],"state":{"lastGate":{"round":3,"verdict":"PASS"}}}
+    """)
     .withNewFile("/v1/notes/test", """
       {"note":{"id":"test"},"history":[
         {"rev":1,"createdAt":"2026-12-10","updatedAt":"2026-12-10"},
@@ -178,6 +206,21 @@ let checkChiefHistory(): Void {
     .withExposedPort(8080)
     .asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"])
   let f = fab(fab: svc)
+  let decision = f.decided(scope: "test")
+  assert(message: decision) { decision.contains("test/shape-impl") and decision.contains("Which shape?") and decision.contains("Implement box") }
+  let old = fab(fab: container.from("busybox:1.37").withExposedPort(8080).asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"]))
+  assert { old.decided.contains("Decided unavailable") }
+  let unavailable = old.events(workstream: "test") rescue { err: Error => err.message }
+  assert(message: unavailable) { unavailable.contains("Events unavailable") }
+  let report = f.report(workstream: "review")
+  assert(message: report) { report.contains("One & two") and report.contains("Passed") and !report.contains("private") }
+  assert { f.report(workstream: "missing").contains("unavailable") }
+  let gate = f.gate(workstream: "review", round: 1)
+  assert(message: gate) { gate.contains("BLOCK at abc") and gate.contains("FIXED · abc123") and gate.contains("DECLINED · by design") and gate.contains("DEFERRED · follow-up") and gate.contains("resolved): #2, #3\n") }
+  let current = f.gate(workstream: "review")
+  assert(message: current) { current.contains("round 2 · PASS") and current.contains("wording") and current.contains("#1: no answer") and !current.contains("abc123") }
+  assert { f.gate(workstream: "review", round: 3).contains("No gate verdict") }
+  assert { f.gate(workstream: "missing").contains("round 3 · PASS") }
   let w = f.workstream(id: "test", events: 0)
   assert(message: w) { w.contains("Steer from the owner: revised") and w.contains("https://dagger.cloud/example/traces/trace1") }
   let n = f.note(id: "test")
