@@ -1132,14 +1132,15 @@ let findingGuidance(s: State!, round: String!): String! {
   let w = s.workstream
   let parts = [
     `Answer each finding with answerFinding(round: ${round}, finding: <its #number>, ...). The next gate reads your answers.`,
-    `Check origin separately from severity: compare with ${w.base} and inspect earlier fixes. IMPORTANT describes impact, not scope.`,
+    `Check origin separately from severity: compare head with its merge base with ${w.base}, not today's branch tip. Inspect earlier fixes. IMPORTANT describes impact, not scope.`,
     "- Fix important regressions introduced or worsened by this change, including earlier gate fixes. Back out an optional fix if that's safer. Test, commit and push; answer FIXED with the pushed SHA.",
     "- Keep pre-existing defects out of the diff unless essential to the brief or explicitly requested by the owner. No code change is required just because the gate blocked.",
     "- Incorrect finding or trivial noise: DECLINED with a concrete reason, no TASK.",
     "- Worthwhile independent issue: DEFERRED with why it's separate and the plain TASK id (no private links). Never start follow-ups.",
-    "  Check prior answers and brief(scope: \"/<affected-area>\") for the same root cause across retries and rounds. Reuse a matching TASK without rewriting it, even if the finding was renumbered.",
-    "  Only if new, choose a stable unused absolute id in that scope based on the defect, not its round or number.",
-    `  Record it with note(id: ..., kind: TASK, by: AGENT, status: OPEN, labels: ["repo:${repoSlug(w.repo)}"], text: ..., evidence: [...]). Give a title, reproduction (expected vs actual), evidence (base SHA and file/test) and source ${w.wsid} round ${round} #<finding>.`,
+    "  Check prior answers and brief(scope: \"/<affected-area>\") for the same root cause across retries and rounds. Also check its parent brief: a brief hides its own TASK. Resolve relative ids against each queried scope. Reuse a matching TASK without rewriting it, even if renumbered.",
+    "  Only if new, choose a stable unused absolute id in that scope based on the defect, not its round or number. Avoid numeric-dash prefixes in any segment (http-500-on-close, not 500-on-close).",
+    "  Before writing, check brief(scope: <candidate id>) too. note() revises existing ids; DROPPED notes are hidden but counted. Require a free path (no note or descendants there; account for the header count including inherited constraints). Treat truncation or unexplained notes as inconclusive.",
+    `  Record it with note(id: ..., kind: TASK, by: AGENT, status: OPEN, labels: ["repo:${repoSlug(w.repo)}"], text: ..., evidence: [...]). Give a title, reproduction (expected vs actual), evidence (merge-base SHA and file/test) and source ${w.wsid} round ${round} #<finding>.`,
     "  If notes are unavailable, lookup is inconclusive or the write isn't confirmed, still answer DEFERRED. State the limitation, include the follow-up details in your report and continue; don't invent a TASK or risk a duplicate.",
   ]
   if (layersOf(s).length > 1) {

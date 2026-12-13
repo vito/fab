@@ -904,8 +904,9 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     Round 2 of at most 3.
 
     IMPORTANT:
-    - #3 runner.go:965 — answer receipt still overstates which TASKs unblocked
-    - #4 notes.go:308 — abc1234 now rejects answering legacy questions without parents
+    - #1 runner.go:965 — answer receipt still overstates which TASKs unblocked
+      still open from round 1 (#2) · found by behavior
+    - #2 notes.go:308 — abc1234 now rejects answering legacy questions without parents
   """
   let again = stepOf(f, back, ev("tick"), gateSaid("h2", second))
   let live = parsed(again).sends[0]!.message
@@ -916,7 +917,9 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     "origin separately from severity", "including earlier gate fixes", "FIXED with the pushed SHA",
     "pre-existing defects out", "essential to the brief or explicitly requested",
     "DECLINED with a concrete reason, no TASK", "DEFERRED with why", "plain TASK id",
-    "brief(scope:", "Reuse a matching TASK", "stable unused absolute id",
+    "merge base with main", "merge-base SHA", "parent brief", "each queried scope",
+    "brief(scope: <candidate id>)", "DROPPED notes", "truncation or unexplained notes",
+    "Reuse a matching TASK", "stable unused absolute id", "numeric-dash prefixes",
     "kind: TASK, by: AGENT", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
     "Never start follow-ups", "notes are unavailable", "don't invent a TASK",
   ]

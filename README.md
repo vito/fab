@@ -241,20 +241,24 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   answers to what its TASK waited on elsewhere (blockedBy)
   (`GET /v1/brief?fold=decisions&scope=<path>`); `brief()` has the rest.
 - **Gate findings are not a new brief.** The builder checks origin against
-  the base separately from severity. It fixes important regressions the
-  change or an earlier fix introduced, and declines incorrect findings
-  and trivial noise with reasons. Even an IMPORTANT pre-existing defect
-  stays out unless essential to the brief or explicitly requested.
-  For example, if a notes lifecycle change exposes an old answer receipt
-  bug, the builder defers it; if a fix in this branch now drops a steer,
-  the builder fixes that regression or backs out the optional change.
+  the merge base (not today's branch tip) separately from severity. It
+  fixes important regressions the change or an earlier fix introduced,
+  and declines incorrect findings and trivial noise with reasons. Even
+  an IMPORTANT pre-existing defect stays out unless essential to the brief
+  or explicitly requested. For example, if an answer receipt bug reproduces
+  at the merge base, the builder defers it; if a fix in this branch now
+  drops a steer, the builder fixes it or backs out the optional change.
 - **Deferrals don't start work.** The builder checks prior answers and
-  `brief(scope: ...)` in the affected area for the same issue, even if
-  renumbered. It reuses a matching TASK or records one OPEN AGENT TASK
-  with a stable path, `repo:` label, reproduction, evidence and source
-  workstream, gate round and finding. Its `answerFinding` call says
-  DEFERRED with the reason and plain TASK id. If notes are unavailable it
-  reports the gap instead of claiming a task was filed or blocking delivery.
+  `brief(scope: ...)` in the affected area and its parent (the area's own
+  TASK is hidden). It reuses a matching TASK, even if the finding was
+  renumbered. Before writing it checks the candidate path's brief too:
+  DROPPED notes count but aren't listed, and writing an existing id revises
+  it. Truncated or inconclusive results aren't permission to write.
+  A new OPEN AGENT TASK gets a stable, startable path, `repo:` label,
+  reproduction, merge-base evidence and source workstream, round and
+  finding. `answerFinding` says DEFERRED with the reason and plain TASK id.
+  If notes are unavailable the builder reports the gap instead of claiming
+  a task was filed or blocking delivery.
 
 In the module, ids are relative to the session's scope (`note(id:
 "parked")` in `fab/notes/dogfood` is `fab/notes/dogfood/parked`); a
