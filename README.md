@@ -92,6 +92,10 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Interrupted steps.** A step cut short (past its grace, or fab killed)
   may have spawned agents it never recorded, so that workstream's session
   ends, and the step runs again in a new one.
+- **Agents' calls to fab** (`note()`, `brief()`, the images
+  `planPullRequests` carries) wait fab out in place: while nothing answers,
+  or fab says 503, they try again (backing off to every 10s) for up to 10
+  minutes before the tool call fails.
 - **Holders** exit when their workstream no longer needs a session (done,
   abandoned, waiting on a merge), when their session ends, or on SIGTERM.
   Only if a holder is gone when fab comes back do its waited-on agents
