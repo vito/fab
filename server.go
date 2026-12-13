@@ -222,7 +222,7 @@ func storeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
-	case errors.Is(err, ErrAnswered):
+	case errors.Is(err, ErrAnswered), errors.Is(err, errDeleting):
 		httpError(w, http.StatusConflict, err)
 	default:
 		log.Printf("api: %v", err)

@@ -848,6 +848,25 @@ func (r *Runner) PreviewDelete(ctx context.Context, kind, root string) (DeletePr
 	return r.planDelete(ctx, kind, root, true)
 }
 
+var errDeleting = errors.New("scope is being deleted")
+
+// Runner.Delete serializes deletions. Drain in-flight writes before the
+// final preview and refuse new writes into this subtree through commit.
+func (s *Store) setDeleteRoot(root string) {
+	s.noteMu.Lock()
+	s.deleteRoot = root
+	s.noteMu.Unlock()
+}
+
+// Called with noteMu held, after resolving legacy ids or generated paths.
+func (s *Store) checkNoteWrite(id string, blockedBy []string) error {
+	root := s.deleteRoot
+	if root != "" && (InScope(id, root) || slices.ContainsFunc(blockedBy, func(b string) bool { return InScope(b, root) })) {
+		return fmt.Errorf("%s: %w", root, errDeleting)
+	}
+	return nil
+}
+
 // Delete deletes what PreviewDelete listed, if o.Token is still its token:
 // it stops its workstreams (their steps, agents, prompts and sessions),
 // does on GitHub what o opts in to, removes the rows and files, rewrites
@@ -877,6 +896,8 @@ func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions)
 	}
 	// The set as it is now that they are stopped: what they wrote on the
 	// way goes with them. GitHub is read again only if asked to act there.
+	r.Store.setDeleteRoot(before.Root)
+	defer r.Store.setDeleteRoot("")
 	onGitHub := o.CloseDraftPRs || o.DeleteBranches
 	p, err := r.planDelete(ctx, kind, root, onGitHub)
 	if err != nil {

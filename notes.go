@@ -263,6 +263,8 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	if err != nil {
 		return n, err
 	}
+	s.noteMu.RLock()
+	defer s.noteMu.RUnlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return n, err
@@ -324,6 +326,9 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		if in.BlockedBy == nil && n.Kind != "DECISION" {
 			n.BlockedBy = old.BlockedBy
 		}
+	}
+	if err := s.checkNoteWrite(n.ID, n.BlockedBy); err != nil {
+		return n, err
 	}
 	for _, b := range n.BlockedBy {
 		var k int
@@ -496,6 +501,11 @@ func (s *Store) Notes(ctx context.Context, q NoteQuery) ([]Note, error) {
 // USER, OPEN, under the same id. It returns the
 // question as it was and the decision.
 func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, decision Note, err error) {
+	s.noteMu.RLock()
+	defer s.noteMu.RUnlock()
+	if err := s.checkNoteWrite(id, nil); err != nil {
+		return question, decision, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return question, decision, err

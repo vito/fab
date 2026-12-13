@@ -787,6 +787,7 @@ type fakeGitHub struct {
 	// reads counts the reads.
 	failPulls bool
 	reads     int
+	onClose   func()
 }
 
 func (g *fakeGitHub) Branches(_ context.Context, repo, prefix string) ([]string, error) {
@@ -820,6 +821,9 @@ func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]GitHubPull
 }
 
 func (g *fakeGitHub) ClosePull(_ context.Context, repo string, n int) error {
+	if g.onClose != nil {
+		g.onClose()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls = append(g.calls, fmt.Sprintf("close %s#%d", repo, n))
@@ -836,6 +840,49 @@ func (g *fakeGitHub) DeleteBranch(_ context.Context, repo, b string) error {
 	g.calls = append(g.calls, "delete "+b)
 	delete(g.branches, repo+":"+b)
 	return nil
+}
+
+func TestDeleteRejectsLateQuestion(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	const branch = "fab/gh/1-draft"
+	r.GitHub = &fakeGitHub{
+		branches: map[string]bool{"vito/fab:" + branch: true},
+		pulls:    map[string]GitHubPull{"vito/fab#1": {Number: 1, State: "OPEN", Draft: true, Branch: branch}},
+		onClose: func() {
+			for _, in := range []NoteInput{
+				{ID: "gh/ui/q", Kind: "QUESTION", Text: "Late?"},
+				{ID: "legacy", Kind: "QUESTION", Text: "Late?", Labels: []string{"ws:gh"}},
+				{ID: "outside", Kind: "TASK", Text: "Wait", BlockedBy: []string{"gh"}},
+			} {
+				if _, err := r.PutNote(ctx, in); !errors.Is(err, errDeleting) {
+					t.Errorf("write %s during cleanup: %v", in.ID, err)
+				}
+			}
+			if _, _, err := r.Store.AnswerNote(ctx, "gh/ask", "Yes"); !errors.Is(err, errDeleting) {
+				t.Errorf("answer during cleanup: %v", err)
+			}
+			if _, err := r.Create(ctx, Workstream{ID: "gh/child", Title: "Late"}); !errors.Is(err, errDeleting) {
+				t.Errorf("create during cleanup: %v", err)
+			}
+			putNotes(t, r, NoteInput{ID: "ghost", Kind: "TASK", Text: "Unrelated"})
+		},
+	}
+	if _, err := r.Create(ctx, Workstream{ID: "gh", Title: "GH", Repo: "vito/fab"}); err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "gh/ask", Kind: "QUESTION", Text: "Before?"})
+	p, err := r.PreviewDelete(ctx, "workstream", "gh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Delete(ctx, "workstream", "gh", DeleteOptions{Token: p.Token, CloseDraftPRs: true, DeleteBranches: true})
+	if err != nil || len(res.Closed) != 1 || len(res.DeletedBranches) != 1 {
+		t.Fatalf("delete: %+v, %v", res, err)
+	}
+	if _, _, err := r.Store.Note(ctx, "gh"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TASK still present: %v", err)
+	}
+	putNotes(t, r, NoteInput{ID: "gh", Kind: "TASK", Text: "After"})
 }
 
 // Nothing happens on GitHub without the owner's opt-in; with it, open

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -47,6 +48,11 @@ CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions (started_at);
 // Store is the SQLite index of sessions.
 type Store struct {
 	db *sql.DB
+
+	// Public note writers hold a read lock through commit. Installing the
+	// deletion guard waits for them, but never holds a lock across GitHub.
+	noteMu     sync.RWMutex
+	deleteRoot string
 }
 
 // OpenStore opens (creating if needed) the index at path.

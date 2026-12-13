@@ -70,7 +70,7 @@ view =
                     [ phase "failed"
                     , rule "Retry" "Return to the failed phase, not necessarily the same operation. If Reopen failed, Retry attempts to open a new PR instead. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
                     , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays."
-                    , rule "Delete" "For mistakes, preview what will be erased before confirming. You can’t delete just a TASK while it owns open questions. Answer them first, or delete the whole scope if it’s all a mistake."
+                    , rule "Delete" "For mistakes, preview what will be erased before confirming. You can’t delete just a TASK while it owns open questions. Answer them first, or delete the whole scope if it’s all a mistake. During final cleanup, Fab refuses note writes and starts under the path being deleted."
                     ]
                 , topic "How do I redirect work or interpret agent status?"
                     [ rule "Steer" "Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. Otherwise it goes to the builder or a replacement and can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count."

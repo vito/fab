@@ -295,6 +295,8 @@ var ErrExists = errors.New("already exists")
 // suffixed to be unique. A TASK note already at the path (work split off
 // earlier) becomes the workstream's; any other note there refuses it.
 func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream, Event, error) {
+	s.noteMu.RLock()
+	defer s.noteMu.RUnlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return w, Event{}, err
@@ -336,6 +338,9 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 			}
 			w.ID = fmt.Sprintf("%s-%d", base, i)
 		}
+	}
+	if err := s.checkNoteWrite(w.ID, w.BlockedBy); err != nil {
+		return w, Event{}, err
 	}
 	w.Phase = "intake"
 	t := now()
