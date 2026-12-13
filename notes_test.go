@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -98,6 +99,18 @@ func TestNotesAPI(t *testing.T) {
 		t.Errorf("its revision went to %s (rev %d)", legacy.Note.ID, legacy.Note.Rev)
 	}
 
+	// A revision keeps the labels before it: marking a note DONE without
+	// its pr: label leaves it in that scope.
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/expiry", "kind": "DECISION", "text": "An entry disappears when its archive expires", "labels": []string{"pr:dagger#1"}}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/expiry", "kind": "DECISION", "status": "DONE", "evidence": []string{"b22e1f0"}, "text": "An entry disappears when its archive expires", "labels": []string{" ", "branch:fab/" + ws + "/1-x"}}, 201, &put)
+	if want := []string{"ws:" + ws, "pr:dagger#1", "branch:fab/" + ws + "/1-x"}; !slices.Equal(put.Note.Labels, want) || put.Note.Rev != 3 {
+		t.Errorf("revision 3 labels %v, want %v", put.Note.Labels, want)
+	}
+	call(t, srv, "GET", "/v1/notes?label=pr:dagger%231", nil, 200, &labeled)
+	if len(labeled.Notes) != 1 || labeled.Notes[0].Status != "DONE" {
+		t.Errorf("pr: scope after the DONE revision: %+v", labeled.Notes)
+	}
+
 	// Answer: a DECISION by USER under the same id, steered into the
 	// workstream so the factory delivers it.
 	var ans struct {
@@ -143,14 +156,19 @@ func TestNotesAPI(t *testing.T) {
 	if len(needs.Needs) == 0 || needs.Needs[0].ID != ws+"/shared" || !slices.Equal(needs.Needs[0].Blocks, []string{ws, "dep/consumer", "dep/plain"}) {
 		t.Errorf("needs, by leverage: %+v", needs.Needs)
 	}
-	call(t, srv, "POST", noteURL(ws+"/shared")+"/answer", map[string]string{"answer": "yes"}, 200, &ans)
+	// An option with a written note after it (as a card sends a clicked
+	// option and what was typed) is routed whole.
+	call(t, srv, "POST", noteURL(ws+"/shared")+"/answer", map[string]string{"answer": "yes\n\nonly the build cache"}, 200, &ans)
 	if !slices.Equal(ans.Steered, []string{ws, "dep/consumer"}) || !slices.Equal(ans.Unblocked, []string{"dep/plain"}) {
 		t.Errorf("routed to %v, unblocked %v", ans.Steered, ans.Unblocked)
+	}
+	if ans.Note.Text != "yes\n\nonly the build cache" {
+		t.Errorf("the decision says %q", ans.Note.Text)
 	}
 	eventually(t, "the consumer's steer stepped", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/dep%2Fconsumer", nil, 200, &detail)
 		for _, e := range detail.Log {
-			if e.Type == "note" && strings.Contains(string(e.Data), "which this workstream (dep/consumer) waits on") {
+			if e.Type == "note" && strings.Contains(string(e.Data), "which this workstream (dep/consumer) waits on") && strings.Contains(string(e.Data), "only the build cache") {
 				return true
 			}
 		}
@@ -179,5 +197,58 @@ func TestNotesAPI(t *testing.T) {
 	call(t, srv, "GET", "/v1/notes?open=1", nil, 200, &open)
 	if len(open.Notes) != 0 {
 		t.Errorf("still open: %+v", open.Notes)
+	}
+}
+
+func TestNoteBranchLabels(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	put := func(id, status string, labels ...string) (Note, error) {
+		in := NoteInput{ID: id, Kind: "TASK", Text: "t", Status: status, Labels: labels}
+		if status == "DONE" {
+			in.Evidence = []string{"c0ffee"}
+		}
+		return st.PutNote(ctx, in)
+	}
+	brief := func(label string) string {
+		b, err := st.Brief(ctx, BriefQuery{Label: label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// A revision on a later branch of the stack moves the note to it,
+	// keeping its other labels.
+	if _, err := put("w/a", "", "branch:fab/w/1-x", "pr:r#1"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := put("w/a", "DONE", "branch:fab/w/2-y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pr:r#1", "branch:fab/w/2-y"}; !slices.Equal(n.Labels, want) {
+		t.Errorf("labels %v, want %v", n.Labels, want)
+	}
+	if b := brief("branch:fab/w/1-x"); strings.Contains(b, "✓ a") {
+		t.Errorf("the branch the note left still lists it:\n%s", b)
+	}
+	if b := brief("branch:fab/w/2-y"); !strings.Contains(b, "✓ a") {
+		t.Errorf("the branch the note moved to lacks it:\n%s", b)
+	}
+
+	// A revision naming no branch keeps the one it had.
+	if n, err = put("w/a", "DONE", "pr:r#2"); err != nil || !slices.Equal(n.Labels, []string{"pr:r#1", "branch:fab/w/2-y", "pr:r#2"}) {
+		t.Errorf("a revision without branch: %v %v", n.Labels, err)
+	}
+
+	// One post names one branch at most, and a branch: label must name one.
+	if _, err := put("w/b", "", "branch:fab/w/2-y", "branch:fab/w/1-x"); err == nil || !strings.Contains(err.Error(), "two branches") {
+		t.Errorf("two branches in one post: %v, want refused", err)
+	}
+	for _, l := range []string{"branch:", " branch: "} {
+		if _, err := put("w/a", "", l); !errors.As(err, new(ErrInvalidNote)) {
+			t.Errorf("label %q: %v, want refused", l, err)
+		}
 	}
 }

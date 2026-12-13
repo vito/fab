@@ -161,8 +161,11 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		s.Questions = append(s.Questions, q)
 		res.Questions = append(res.Questions, q)
 	}
+	// An answer's first line picks the option, as rules.dang reads it; the
+	// lines after it are a note.
 	picked := func(i int, opts ...string) bool {
-		a := strings.ToLower(strings.TrimSpace(ev.Answer))
+		first, _, _ := strings.Cut(strings.TrimSpace(ev.Answer), "\n")
+		a := strings.ToLower(strings.TrimSpace(first))
 		return a == strings.ToLower(opts[i]) || a == strings.ToLower(string(rune('a'+i)))
 	}
 	note := func(text string) {

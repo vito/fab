@@ -23,6 +23,10 @@ let checkNotes(source: Workspace!): String! {
   assert(message: badRec) { badRec.contains("refused") }
   let noBrief = notes.brief
   assert(message: noBrief) { noBrief.contains("no fab") }
+  let twoBranchesOffline = notes(labels: ["branch:fab/t/1-x"]).note(id: "t/two", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: twoBranchesOffline) { twoBranchesOffline.contains("refused") and twoBranchesOffline.contains("two branches") }
+  let emptyBranch = notes.note(id: "t/e", kind: NotesKind.TASK, text: "x", labels: ["branch:"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: emptyBranch) { emptyBranch.contains("refused") and emptyBranch.contains("must name") }
   let badId = notes.note(id: "T/Ship", kind: NotesKind.TASK, text: "x") rescue { e: Error! => "refused: " + e.message }
   assert(message: badId) { badId.contains("refused") and badId.contains("segment") }
   let blockingTask = notes.note(id: "t/b", kind: NotesKind.TASK, text: "x", blocking: true) rescue { e: Error! => "refused: " + e.message }
@@ -45,10 +49,17 @@ let checkNotes(source: Workspace!): String! {
   assert(message: q) { q.contains("noted t/parked (rev 1): QUESTION OPEN, the owner's to answer") and q.contains("branch:fab/t/1-x") }
   let eng = n.note(id: "retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)
   assert(message: eng) { eng.contains("engineering") }
-  let d = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2"], text: "Entries are keyed by handle")
+  let d = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2"], text: "Entries are keyed by handle", labels: ["pr:t#1"])
   assert(message: d) { d.contains("DECISION DONE") }
   let again = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2", "check 8812"], text: "Entries are keyed by handle")
   assert(message: again) { again.contains("(rev 2)") }
+  # A revision keeps the labels before it.
+  assert(message: again) { again.contains("pr:t#1") }
+  # A branch: given replaces the session's; two given are refused.
+  let otherLayer = n.note(id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y"])
+  assert(message: otherLayer) { otherLayer.contains("branch:fab/t/2-y") and !otherLayer.contains("branch:fab/t/1-x") }
+  let twoBranches = n.note(id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: twoBranches) { twoBranches.contains("refused") and twoBranches.contains("two branches") }
   # Blocking: the scope's work waits on it; a TASK elsewhere waits on it too.
   let t = n.note(id: "/t", kind: NotesKind.TASK, text: "The t work")
   assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }

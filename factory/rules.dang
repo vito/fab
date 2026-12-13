@@ -264,14 +264,15 @@ let kicksBack(s: State!, e: Event!): Boolean! {
   i != 1 and i != 2
 }
 
-# Free text that answers a question with none of its options: guidance.
+# Free text that answers a question with none of its options, or follows
+# the option on the answer's first line: guidance.
 let guidanceOf(s: State!, e: Event!): String! {
   let q = questionOf(s, e.question ?? "")
   if (q == null) {
     return ""
   }
   let answer = (e.answer ?? "").trimSpace
-  if (optionIndex(q, answer) == null) { answer } else { "" }
+  if (optionIndex(q, answer) == null) { answer } else { answer.split("\n").dropFirst.join("\n").trimSpace }
 }
 
 let questionOf(s: State!, id: String!): Question {
@@ -282,9 +283,10 @@ let builderOf(s: State!): AgentRef {
   s.agents.find { a => a.role == "builder" }
 }
 
-# The option an answer picks: its text (case-insensitive) or its letter.
+# The option an answer picks: its first line is the option's text
+# (case-insensitive) or letter, and any lines after it are a note.
 let optionIndex(q: Question!, answer: String!): Int {
-  let a = answer.trimSpace.toLower
+  let a = (answer.trimSpace.split("\n")[0] ?? "").trimSpace.toLower
   if (a == "") {
     return null
   }
