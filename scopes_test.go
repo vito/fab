@@ -218,6 +218,15 @@ func TestReady(t *testing.T) {
 		q("asks/how", false, 18),
 		// Underway in a pull request already.
 		old(task("fab/in-pr"), 19, "pr:vito/fab#7", "repo:vito/fab"),
+		// Work under a TASK that waits on it (directly or through each
+		// other) is its follow-up, not its children's work: then is ready.
+		old(task("then"), 20),
+		old(task("then/polish", "then"), 21),
+		old(task("then/after", "then/polish"), 22),
+		// Follow-up and other work under it: an umbrella still.
+		old(task("mixed"), 23),
+		old(task("mixed/polish", "mixed"), 24),
+		old(task("mixed/other"), 25),
 	}
 	wss := []Workstream{{ID: "fab/started", Phase: "build"}, {ID: "live/run", Phase: "gate"}, {ID: "finished/run", Phase: "done"}}
 	x := BuildNoteIndex(notes, wss, nil)
@@ -227,6 +236,8 @@ func TestReady(t *testing.T) {
 		"fab/started": false, "fab/done": false, "fab/dropped": false,
 		"fab/open-q": false, "fab/decided": false, "fab/nope": false,
 		"umb": false, "umb/mid/child": true, "live": false, "finished": true, "asks": true, "fab/in-pr": false,
+		"then": true, "then/polish": false, "then/after": false,
+		"mixed": false, "mixed/polish": false, "mixed/other": true,
 	} {
 		if got := x.Ready(id); got != want {
 			t.Errorf("Ready(%s) = %v, want %v (blockers %v)", id, got, want, x.Blockers(id))
@@ -240,10 +251,10 @@ func TestReady(t *testing.T) {
 		return out
 	}
 	all := x.ReadyTasks("")
-	// By leverage (fab/first 3: fab/later, fab/q-after, fab/deep; then 1
-	// each: fab/plain holds up fab/after, dagger/engine fab/needs-engine),
-	// then oldest first.
-	if want := []string{"fab/first", "fab/plain", "dagger/engine", "fab/titled", "dagger/unrelated", "umb/mid/child", "finished", "asks"}; !slices.Equal(ids(all), want) {
+	// By leverage (fab/first 3: fab/later, fab/q-after, fab/deep; then 2:
+	// then/polish, then/after; then 1 each: fab/plain holds up fab/after,
+	// dagger/engine fab/needs-engine), then oldest first.
+	if want := []string{"fab/first", "then", "fab/plain", "dagger/engine", "fab/titled", "dagger/unrelated", "umb/mid/child", "finished", "asks", "mixed/other"}; !slices.Equal(ids(all), want) {
 		t.Errorf("ready: %v, want %v", ids(all), want)
 	}
 	byID := map[string]ReadyTask{}

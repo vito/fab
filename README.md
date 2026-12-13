@@ -188,7 +188,8 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   says so.
 - **Ready, derived.** A TASK is ready when it is open, not BLOCKED, no
   workstream is at its path, it is not an umbrella (no open TASK or live
-  workstream under it, like `fab` or `fab/intake`), and it has no `pr:`
+  workstream under it, like `fab` or `fab/intake`; a follow-up under it
+  that waits on it doesn't count), and it has no `pr:`
   label (its work already has a pull request). `GET /v1/ready` (`?scope=`
   narrows to a subtree, plus ready work elsewhere that it waits on) ranks
   them by what starting them would unblock (the leverage weights), then by
