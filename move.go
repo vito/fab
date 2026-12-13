@@ -61,6 +61,19 @@ func (r *Runner) MoveScope(ctx context.Context, from, to string) error {
 			return err
 		}
 	}
+	// Match noteFeedWS at the destination: activity belongs with the note,
+	// even if only the note moved and its former workstream is deleted later.
+	if _, err := tx.ExecContext(ctx, `UPDATE feed SET ws = coalesce(
+		(SELECT w.id FROM workstreams w WHERE instr(n.id || '/', w.id || '/') = 1 ORDER BY length(w.id) DESC LIMIT 1),
+		(SELECT substr(value,4) FROM json_each(n.labels) WHERE value GLOB 'ws:*' LIMIT 1), '')
+		FROM notes n JOIN moving m ON m.dest = n.id
+		WHERE (feed.type IN ('note.recorded','note.answered','note.ready') AND json_extract(feed.data,'$.id') = n.id)
+		   OR (feed.type = 'note.relay-failed' AND json_extract(feed.data,'$.note') = n.id)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE temp.moving`); err != nil {
+		return err
+	}
 	if err := addFeed(ctx, tx, "", "scope.moved", map[string]string{"from": from, "to": to}); err != nil {
 		return err
 	}
@@ -185,19 +198,26 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	// Snapshot exact ids before rekeying. A dependency in an old revision
+	// may point at a deleted note; a matching prefix alone isn't enough.
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE moving (src TEXT PRIMARY KEY, dest TEXT UNIQUE, stream INTEGER)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO moving
+		SELECT id, ?2 || substr(id,length(?1)+1), EXISTS(SELECT 1 FROM workstreams WHERE workstreams.id = paths.id)
+		FROM (SELECT id FROM notes UNION SELECT id FROM workstreams) paths
+		WHERE id = ?1 OR id GLOB ?1 || '/*'`, from, to); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`INSERT INTO former_paths (old, id, files)
-		 SELECT id, id, EXISTS(SELECT 1 FROM workstreams WHERE workstreams.id = paths.id)
-		    AND NOT EXISTS(SELECT 1 FROM former_paths f WHERE f.id = paths.id AND f.files)
-		 FROM (SELECT id FROM notes UNION SELECT id FROM workstreams) paths
-		 WHERE id = ?1 OR id GLOB ?1 || '/*'`,
-		`UPDATE former_paths SET id = ?2 || substr(id,length(?1)+1) WHERE id = ?1 OR id GLOB ?1 || '/*'`,
+		 SELECT src, src, stream AND NOT EXISTS(SELECT 1 FROM former_paths f WHERE f.id = src AND f.files) FROM moving`,
+		`UPDATE former_paths SET id = dest FROM moving WHERE id = src`,
 		`DELETE FROM former_paths WHERE old = id`,
-		`UPDATE notes SET id = ?2 || substr(id,length(?1)+1) WHERE id = ?1 OR id GLOB ?1 || '/*'`,
-		`UPDATE note_revisions SET id = ?2 || substr(id,length(?1)+1), record = json_set(record,'$.id',?2 || substr(id,length(?1)+1))
-		 WHERE id = ?1 OR id GLOB ?1 || '/*'`,
+		`UPDATE notes SET id = dest FROM moving WHERE id = src`,
+		`UPDATE note_revisions SET id = dest, record = json_set(record,'$.id',dest) FROM moving WHERE id = src`,
 	} {
-		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}
 	}
@@ -207,8 +227,8 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 		"by":   "'note.ready'",
 	} {
 		path := `json_extract(data,'$.` + field + `')`
-		if _, err := tx.ExecContext(ctx, `UPDATE feed SET data = json_set(data,'$.`+field+`',?2 || substr(`+path+`,length(?1)+1))
-			WHERE type IN (`+types+`) AND (`+path+` = ?1 OR `+path+` GLOB ?1 || '/*')`, from, to); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE feed SET data = json_set(data,'$.`+field+`',dest)
+			FROM moving WHERE type IN (`+types+`) AND `+path+` = src`); err != nil {
 			return err
 		}
 	}
@@ -218,8 +238,8 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 			if target.table != "notes" {
 				array = `json_extract(` + array + `,'$.` + ref.field + `')`
 			}
-			const matches = `value = ?1 OR value GLOB ?1 || '/*'`
-			updated := `(SELECT json_group_array(CASE WHEN ` + matches + ` THEN ?2 || substr(value,length(?1)+1) ELSE value END) FROM json_each(` + array + `))`
+			const matches = `src = substr(value,length(?1)+1) AND (?1 = '' OR (stream AND substr(value,1,3) = ?1))`
+			updated := `(SELECT json_group_array(coalesce(?1 || dest, value) ORDER BY key) FROM json_each(` + array + `) LEFT JOIN moving ON ` + matches + `)`
 			if target.table != "notes" {
 				updated = `json_set(` + target.column + `,'$.` + ref.field + `',json(` + updated + `))`
 			}
@@ -227,7 +247,7 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 			if target.table == "feed" {
 				q += `type IN ('note.recorded','note.answered','workstream.created') AND `
 			}
-			if _, err := tx.ExecContext(ctx, q+`EXISTS (SELECT 1 FROM json_each(`+array+`) WHERE `+matches+`)`, ref.prefix+from, ref.prefix+to); err != nil {
+			if _, err := tx.ExecContext(ctx, q+`EXISTS (SELECT 1 FROM json_each(`+array+`) JOIN moving ON `+matches+`)`, ref.prefix); err != nil {
 				return err
 			}
 		}

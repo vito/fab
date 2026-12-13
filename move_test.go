@@ -212,6 +212,48 @@ func TestDeleteAfterMoves(t *testing.T) {
 	}
 }
 
+func TestMoveNoteHistory(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	for _, id := range []string{"from", "to"} {
+		_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: id, Title: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := State(`{"workstream":{"id":"` + id + `","phase":"done"}}`)
+		if err := r.Store.ApplyStep(ctx, ev, state, StepResult{State: state}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putNotes(t, r, NoteInput{ID: "from/sub/q", Kind: "QUESTION", Text: "Which?"},
+		NoteInput{ID: "from/sub/gone", Kind: "TASK", Text: "Gone"},
+		NoteInput{ID: "outside", Kind: "TASK", Text: "Wait", BlockedBy: []string{"from/sub/q", "from/sub/gone"}})
+	remove := func(kind, id string) {
+		p, err := r.PreviewDelete(ctx, kind, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Delete(ctx, kind, id, DeleteOptions{Token: p.Token}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove("note", "from/sub/gone")
+	if err := r.MoveScope(ctx, "from/sub", "to/sub"); err != nil {
+		t.Fatal(err)
+	}
+	remove("workstream", "from")
+	_, revs, err := r.Store.Note(ctx, "outside")
+	if err != nil || len(revs) != 2 || !slices.Equal(revs[0].BlockedBy, []string{"to/sub/q", "from/sub/gone"}) {
+		t.Fatal(revs, err)
+	}
+	if _, _, err := r.Store.AnswerNote(ctx, "to/sub/q", "This."); err != nil {
+		t.Fatal(err)
+	}
+	n, err := r.Store.count(ctx, `SELECT count(*) FROM feed WHERE ws = 'to' AND type IN ('note.recorded','note.answered') AND json_extract(data,'$.id') = 'to/sub/q'`)
+	if err != nil || n != 2 {
+		t.Fatalf("retained %d feed entries: %v", n, err)
+	}
+}
+
 func TestMoveRefusals(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
 	if err != nil {
