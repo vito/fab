@@ -30,6 +30,17 @@ type Workstream {
   One of machine's phases. A new workstream is "intake".
   """
   phase: String! = "intake"
+  """
+  The model its agents (builders, the gate's finders and editor, the
+  reporter) converse with, as Dagger's `llm(model:)` takes it, e.g.
+  "claude-opus-4-6"; "" for the engine's configured default.
+  """
+  model: String! = ""
+  """
+  The provider serving `model`, as Dagger's `llm(provider:)` takes it, e.g.
+  "openrouter"; "" to let Dagger infer it from the model's name.
+  """
+  provider: String! = ""
 }
 
 """

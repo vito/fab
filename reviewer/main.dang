@@ -263,6 +263,12 @@ type ReviewRun {
   exp: [Expertise!]!
   name: String!
   task: String!
+  """
+  The model the agent converses with, and its provider ("": the engine's
+  default model; the provider inferred from the model's name).
+  """
+  model: String! = ""
+  provider: String! = ""
 
   reply: String! @cache(policy: FunctionCachePolicy.Never) {
     outcome.reply
@@ -275,7 +281,7 @@ type ReviewRun {
   outcome: GateAgent! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): every call is a fresh agent. Not a tool, so this does
     # not make `review` sequential.
-    let child = llm.withWorkspace(tip.asWorkspace).spawn(name: name, expertise: exp)
+    let child = conversation(model, provider).withWorkspace(tip.asWorkspace).spawn(name: name, expertise: exp)
     let h = child.handle rescue { e: Error => "" }
     let answer = child.send(task).response rescue { e: Error => failedReply + e.message }
     child.stop
@@ -307,6 +313,18 @@ A gate round: the report `gate` returns, and the sub-agents it ran.
 type GateRun {
   report: String!
   agents: [GateAgent!]! = []
+}
+
+# A sub-agent's conversation: `model` served by `provider` when given, else
+# the engine's default model.
+let conversation(model: String!, provider: String!): LLM! {
+  if (model == "") {
+    return llm
+  }
+  if (provider == "") {
+    return llm(model: model)
+  }
+  llm(model: model, provider: provider)
 }
 
 # Every run's outcome, in order, all running at once (a selection across a
@@ -546,7 +564,7 @@ type Reviewer {
   """
   `gate`, with the sub-agents the round ran (finders and editor, by handle
   and name) beside its report, for a pipeline that links their traces. The
-  arguments are gate's.
+  arguments are gate's, and the model its sub-agents converse with.
   """
   gateRun(
     source: Workspace!,
@@ -558,6 +576,16 @@ type Reviewer {
     since: GitRef = null,
     previous: String! = "",
     maxRounds: Int! = 3,
+    """
+    The model the finders and the editor converse with, as llm(model:)
+    takes it; "" for the engine's default model.
+    """
+    model: String! = "",
+    """
+    The provider serving `model`, as llm(provider:) takes it; "" to infer
+    it from the model's name.
+    """
+    provider: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) {
       raise `finders must be between 1 and ${toString(maxFinders)}`
@@ -583,7 +611,7 @@ type Reviewer {
     let count = if (s.recheck) { 1 } else { finders }
     let labels = finderLabels(count)
     let tasks = labels.map { l => finderTask(angleOf(l), s) }
-    let ran = runReviewRuns(labels.map { l, i => ReviewRun(tip: s.tip, exp: setup.finderExp, name: "finder-" + l, task: tasks[i] ?? "") })
+    let ran = runReviewRuns(labels.map { l, i => ReviewRun(tip: s.tip, exp: setup.finderExp, name: "finder-" + l, task: tasks[i] ?? "", model: model, provider: provider) })
     let replies = ran.map { a => a.reply }
 
     # 2. Check the quoted code, then edit: one sub-agent, only when there
@@ -610,7 +638,7 @@ type Reviewer {
     } else if (count == 1) {
       null
     } else {
-      let ed = runReviewRuns([ReviewRun(tip: s.tip, exp: setup.editorExp, name: "editor", task: editorTask(s, screened.kept))])
+      let ed = runReviewRuns([ReviewRun(tip: s.tip, exp: setup.editorExp, name: "editor", task: editorTask(s, screened.kept), model: model, provider: provider)])
       ran += ed
       (ed[0] ?? GateAgent(handle: "", name: "editor")).reply
     }

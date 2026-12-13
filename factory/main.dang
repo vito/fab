@@ -123,7 +123,8 @@ type Factory {
   state (FactoryState), passed back verbatim from the previous step:
 
       {"schema": 1,
-       "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake"},
+       "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
+                      "model": "", "provider": ""},    # "": the engine's default model
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
@@ -139,8 +140,11 @@ type Factory {
        "failure": {"phase", "error", "pending"}?}
 
   A new workstream needs only {"workstream": {"id", "title", "brief",
-  "repo", "base"}}; the rest defaults. Store the returned state whole:
-  fields this module does not know are dropped.
+  "repo", "base"}}; the rest defaults. Its agents (builders, the gate's
+  sub-agents, the reporter) converse with workstream.model (served by
+  workstream.provider, when given), else the engine's default model.
+  Store the returned state whole: fields this module does not know are
+  dropped.
 
   event (FactoryEvent):
 
@@ -518,7 +522,7 @@ type Factory {
     # Read-only GitHub tools: the token is the owner's, and nothing a builder
     # does on GitHub (comment, merge, publish) is asked first, unlike its
     # pushes. Builders read issues and pull requests; fab opens the PRs.
-    let base = builderGithub.readonly(llm.withWorkspace(ws))
+    let base = builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws))
     if (token == null) {
       base = base.withSystemPrompt(noTokenPrompt)
     }
@@ -591,6 +595,7 @@ type Factory {
     # The gate finds its sub-agents' roles by address in `source`; they work
     # in copies of `tip`. A stack is reviewed as one range, base..top; the
     # briefing names each layer's own range. maxRounds: see gateMaxRounds.
+    # Its finders and editor converse with the workstream's model.
     reviewer.gateRun(
       source: toolsWs,
       head: tip,
@@ -600,6 +605,8 @@ type Factory {
       since: since,
       previous: previous,
       maxRounds: gateMaxRounds(s),
+      model: s.workstream.model,
+      provider: s.workstream.provider,
     )
   }
 
@@ -782,7 +789,7 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let base = delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(llm.withWorkspace(ws)))
+    let base = delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws)))
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
     handle
@@ -947,6 +954,18 @@ let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!): Workspace! {
     .withDirectory("jev", jevDir)
     .withNewFile("dagger.toml", toolsConfig)
     .asWorkspace
+}
+
+# The conversation a workstream's agents start from: the model chosen for
+# it (and its provider, when given), else the engine's configured default.
+let agentLLM(w: Workstream!): LLM! {
+  if (w.model == "") {
+    return llm
+  }
+  if (w.provider == "") {
+    return llm(model: w.model)
+  }
+  llm(model: w.model, provider: w.provider)
 }
 
 # A builder's GitHub tools without the factory's token: contributor's own
