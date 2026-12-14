@@ -223,6 +223,12 @@ and a restrictive content policy even when opened directly. Use this viewer,
 not the raw files in `$FAB_HOME`, for agent output. PR links live on the
 workstream, outside the report.
 
+The gate decides what blocks merge. PASS means it found no in-scope
+blockers, not that the PR is ready to merge. The reporter explains risks
+and worthwhile follow-ups, and should flag any new material evidence or
+disagreement as its own assessment, not a change to the verdict. Choosing
+draft delivery after BLOCK or an incomplete review leaves that outcome intact.
+
 For two hand-authored examples, start workstreams in **demo mode** with
 these exact briefs, choose **Rerun the gate**, then open each report:
 

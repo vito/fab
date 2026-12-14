@@ -1502,10 +1502,21 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
       parts += ["", "The builder's answers:"] + mine.map { a => `- #${toString(a.finding)}: ${answerText(a)}` }
     }
   }
-  if (!gatesOf(s).any { g => g.round == s.round.gate }) {
-    parts += ["", `Gate round ${s.round.gate} reached no verdict. The owner chose draft delivery anyway.`]
+  # lastGate can be an older verdict after an incomplete review.
+  let current = gatesOf(s).find { g => g.round == s.round.gate }
+  parts += ["", `Gate outcome for this delivery (round ${s.round.gate}):`]
+  if (current == null) {
+    parts += ["Review incomplete: the gate reached no verdict. The owner chose draft delivery anyway. Make the gap and any known risks clear; earlier verdicts do not apply."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
     if (attempt != null) { parts += [incompleteDetails(attempt)] }
+  } else {
+    if (current.verdict == "PASS") {
+      parts += ["PASS: no in-scope merge blockers found. This permits draft delivery, not a claim of merge readiness."]
+    } else {
+      parts += ["BLOCK stands. The owner accepted the risk for draft delivery only. Highlight the outstanding blockers, impact and relevant responses."]
+    }
+    let review = current.review
+    if (review != null and review.attention != "") { parts += ["", review.attention] }
   }
   parts += ["", reportGuide]
   parts.join("\n")
@@ -1516,7 +1527,11 @@ let reportGuide: String! = """
 
   The whole HTML document is yours. Choose the story, visual language, layout, length and whether to make it interactive. No template or required sections. For inspiration, a reader could follow one record across boundaries, selecting a handoff to see who calls what with which fields. For another change a single annotated drawing might say it all. Invent your own approach.
 
-  Ground the view in the delivered code. Distinguish illustrative examples from observations and credit evidence where it matters. Be candid and proportionate about limits. Don't bury a final BLOCK, missing verdict, owner advisory or unresolved risk; a builder's disposition isn't verification.
+  Ground the view in the delivered code. Distinguish illustrative examples from observations and credit evidence where it matters. Be candid about limits and unresolved risks; a builder's disposition isn't verification.
+
+  Make the outcome for this delivery clear. The gate is authoritative on merge blockers. Explain its verdict; this isn't another review. Earlier rounds are history. Surface owner advisories even on PASS. Explain what can go wrong and suggest worthwhile follow-ups, but don't turn a CONCERN, NIT, ADVISORY or unanswered finding on PASS into “fix before merge”, even by implication in a headline or checklist.
+
+  If you have genuinely new evidence or disagree with the gate, label that explicitly as your own assessment, separate from the unchanged verdict. Identify what's new or which finding you dispute and why. Only advise holding merge for an in-scope issue with BOTH evidence (reproduced or near-certain from code) and material impact in realistic use under this project's constraints. Say what breaks, for whom and why it can't wait. Reproduction alone isn't enough; rare severe harm like irreversible data loss can qualify.
 
   Keep it private, accessible and self-contained. Inline CSS, SVG and data images are fine. Native HTML and CSS interactions (e.g. radio controls with :checked, details, popovers) work in the sandbox; scripts, forms that submit, frames and network access don't. Use only in-page links; PRs are already linked on the workstream.
   When it is done, call submitReport(html) with the whole document, then reply in one line. Without submitReport there is no report.
