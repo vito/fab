@@ -140,11 +140,9 @@ subscriptions m =
         , if m.active /= Nothing then
             Time.every 5000 (always Refresh)
 
-          else if working m then
-            Time.every 15000 (always Refresh)
-
           else
-            Sub.none
+            -- Another tab or device can start a chief while we're on Home.
+            Time.every 30000 (always Refresh)
         ]
 
 
@@ -156,8 +154,20 @@ invalidate m =
     { m | generation = m.generation + 1, loadingList = False, loadingDetail = False }
 
 
-leave : Model -> Model
+leave : Model -> ( Model, Cmd Msg )
 leave m =
+    if m.active /= Nothing then
+        ( reset m, Cmd.none )
+
+    else if m.threads == Nothing then
+        refresh ( m, Cmd.none )
+
+    else
+        ( m, Cmd.none )
+
+
+reset : Model -> Model
+reset m =
     invalidate { m | active = Nothing, detail = Nothing, detailError = "", atEnd = True }
 
 
@@ -165,7 +175,7 @@ enter : Target -> Model -> ( Model, Cmd Msg )
 enter target old =
     let
         m =
-            leave old
+            reset old
 
         load =
             case target of

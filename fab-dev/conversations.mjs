@@ -10,7 +10,12 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
   page.setDefaultTimeout(10000);
-  const errors = [], writes = [], otherWrites = [];
+  const errors = [], writes = [], otherWrites = [], reads = [];
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(...args) { super(...args); window.feed = this; }
+    };
+  });
   page.on('pageerror', e => errors.push(e.message));
   page.on('request', r => {
     if (r.method() !== 'GET' && !r.url().includes('/v1/conversations')) otherWrites.push(r.url());
@@ -49,6 +54,7 @@ try {
     const item = threads.find(d => d.conversation.id === id);
     const reply = (json, status = 200) => route.fulfill({ status, json });
     if (request.method() === 'GET') {
+      reads.push(id);
       if (offline) return route.abort();
       if (!id) return reply({ conversations: threads.map(d => d.conversation) });
       return item ? reply(item) : reply({ error: 'No such conversation' }, 404);
@@ -96,6 +102,20 @@ try {
   console.log('✔ cross-document Back preserves both drafts in memory and storage');
 
   await visit('/');
+  const dot = page.locator('nav .working[href="/conversations"]');
+  await dot.waitFor();
+  await reload();
+  await dot.waitFor();
+  await page.locator('.live.up').waitFor();
+  const states = threads.map(t => t.conversation.state);
+  threads.forEach(t => { t.conversation.state = 'idle'; });
+  await page.evaluate(() => {
+    window.feed.dispatchEvent(new Event('error'));
+    window.feed.dispatchEvent(new Event('open'));
+  });
+  await dot.waitFor({ state: 'detached' });
+  threads.forEach((t, i) => { t.conversation.state = states[i]; });
+  console.log('✔ activity on Home load, reload and reconnect');
   await page.locator('.chief-link').click();
   await link('a-1').waitFor();
   const picker = page.getByLabel('Chief model');
@@ -214,7 +234,19 @@ try {
     const el = document.querySelector('.chat-history');
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
   });
-  await link('c').click();
+  await visit('/conversations/c');
+  await page.locator('.chat-progress a').waitFor();
+  await page.locator('.live.up').waitFor();
+  await link('c').waitFor();
+  reads.length = 0;
+  await page.evaluate(async () => {
+    for (let n = 0; n < 4; n++) {
+      window.feed.dispatchEvent(new Event('agent.state'));
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+  });
+  // At most one scheduled poll, never a refresh per unrelated SSE entry.
+  assert(reads.length <= 2, `unexpected conversation reads: ${JSON.stringify(reads)}`);
   await page.locator('.chat-progress a').click();
   await page.waitForURL('/#needs-you');
   await page.locator('#needs-you').waitFor();

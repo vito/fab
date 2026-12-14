@@ -342,7 +342,7 @@ follow ( model, cmd ) =
                     Chats.enter target model.chats
 
                 _ ->
-                    ( Chats.leave model.chats, Cmd.none )
+                    Chats.leave model.chats
     in
     ( { model | stream = Just want, chats = chats }
     , Cmd.batch [ cmd, Cmd.map ChatMsg chatCmd, if model.stream == Just want then Cmd.none else listen want ]
@@ -368,7 +368,9 @@ reload page =
             Cmd.map SessionsMsg (Sessions.reload m)
 
         Conversations _ ->
-            Task.perform (always (ChatMsg Chats.Refresh)) (Task.succeed ())
+            -- Conversations poll independently. Workstream feed traffic must
+            -- not trigger another download of a running transcript.
+            Cmd.none
 
         HowItWorks ->
             Cmd.none
@@ -436,7 +438,7 @@ update msg model =
                 ( model, Cmd.none )
 
         Live up ->
-            if up && model.chats.active /= Nothing then
+            if up && not model.live then
                 update (ChatMsg Chats.Refresh) { model | live = True }
 
             else
