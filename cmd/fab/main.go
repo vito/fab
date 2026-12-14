@@ -252,6 +252,9 @@ func serve(ctx context.Context, args []string) error {
 				ef.FabHost = host
 			}
 		}
+		// The tunnel is for new turns. Existing holders still need
+		// observation, owner controls and cleanup without it.
+		r.Chief = fab.EngineChief{Factory: ef, Store: st}
 		r.Factory = ef
 		r.Agents = &fab.EngineAgents{Sessions: sessions}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {

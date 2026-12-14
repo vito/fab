@@ -381,6 +381,49 @@ owner actions. Restarting loses demo timers, not history. `dagger check
 fab-dev/test` covers the HTTP flow, isolation and restart. Without a chief
 runtime the server still reads history but refuses new inputs (503).
 
+The normal server uses the configured `--module` (default `factory`) and
+its service tunnel. `--notes=false` disables new inputs, not observation
+or control of existing turns. Each accepted turn starts in the
+background in its own `chief@…` holder. It composes the current `fabapi`
+chief and owner-only action instructions, with the factory's optional
+GitHub token for read-only inspection. Use explicit Git refs: the workspace
+starts empty. An omitted model uses the current engine default each turn.
+No changes to an already-held session: new tools arrive on the next turn.
+
+The server commits the input before launch and records the handle before
+starting the agent. It polls for committed steps and retires the holder
+after settlement. Pause parks **after** the current step, not by canceling
+an in-flight tool; poll until paused. Pending prompts are in Needs you,
+not answered by grants or rules. Their private cards live in memory and
+are refreshed from the queue on reattachment. A paused turn still holds
+a session. On restart the server observes known handles only. If the
+runtime is gone or the launch outcome unknown, it keeps the last saved
+prefix and marks the turn interrupted; even the last tool result can be
+missing. There is no exactly-once guarantee for external effects.
+
+`conversation_turns` in `fab.db` holds owner inputs and ordered Dagger
+transcript blocks, including tool IDs, arguments, results and error flags.
+Provider-exposed reasoning appears in `messages[].blocks` as `THINKING`,
+not in the reply's `text`. Only providers that return it contribute those
+blocks. Opaque assistant block signatures are stored and replayed, never
+returned by the conversation API. The next turn rebuilds history without
+running past calls, loading a trace or restoring a workspace.
+
+Media and system messages are not imported. Tool exchanges are kept as
+Dagger reports them, without filtering tool names or inspecting wrappers.
+Enter secrets only through the separate prompt UI, not in chat. Queue
+answers are not copied into history from that channel.
+Persistent event views omit note bodies and relayed answers; an appended
+brief is clipped at the first relay. Explicit note reads and owner inputs
+are still durable chat text. Failure details show a category, never raw
+engine errors.
+Treat chat as durable public text within this private installation: never
+paste secrets or request them in tool output. History is unbounded here;
+start a new conversation before exceeding the model context. Run
+`dagger check fab-dev/recorded-chief` for a real tool exchange across two
+held sessions, a database reopen and a changed system prompt, without live
+inference or owner actions.
+
 ## Drive fab from `dagger agent` (chief of staff)
 
 fab can be watched and driven from your own agent session, besides the

@@ -475,6 +475,9 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 			parents = append(parents, a)
 		}
 	}
+	if r.Header.Get("X-Fab-Persistent") == "1" {
+		state = withoutRelays(state)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"task":       task,
 		"parents":    parents,
@@ -484,7 +487,7 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"agents":     agents,
 		"questions":  qs,
 		"reports":    reports,
-		"log":        feed,
+		"log":        conversationFeed(r, feed),
 		// Provenance: where links to traces go (null without a Cloud
 		// org), the workstream's sessions and their traces, and fab's own
 		// trace (what fab did from its own session, a message you sent).
@@ -613,6 +616,12 @@ func (s *server) listPrompts(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	if r.Header.Get("X-Fab-Client") == "chief" {
+		ps = slices.DeleteFunc(ps, func(p PromptRecord) bool { return strings.HasPrefix(p.WS, chiefPrefix) })
+	}
+	for i := range ps {
+		conversationPrompt(r, &ps[i])
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"prompts": ps})
 }
 
@@ -623,6 +632,10 @@ func (s *server) listPrompts(w http.ResponseWriter, r *http.Request) {
 // pending (answered, canceled, or gone with its session); 400: not an
 // answer to it (it stays pending); 502: the session didn't take it.
 func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Fab-Client") == "chief" && strings.HasPrefix(r.PathValue("ws"), chiefPrefix) {
+		storeError(w, ErrNotFound)
+		return
+	}
 	var a PromptAnswer
 	if !readBody(w, r, &a) {
 		return
@@ -630,6 +643,7 @@ func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
 	p, err := s.r.AnswerPrompt(r.Context(), r.PathValue("ws"), r.PathValue("id"), a)
 	switch {
 	case err == nil:
+		conversationPrompt(r, &p)
 		writeJSON(w, http.StatusOK, map[string]any{"prompt": p})
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
@@ -832,6 +846,12 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []Need{}
 	for _, nd := range x.Needs(qs, notes, prompts) {
+		if r.Header.Get("X-Fab-Client") == "chief" && strings.HasPrefix(nd.WS, chiefPrefix) {
+			continue
+		}
+		if nd.Prompt != nil {
+			conversationPrompt(r, nd.Prompt)
+		}
 		if inScope(nd) {
 			out = append(out, nd)
 		}
@@ -1090,7 +1110,7 @@ func (s *server) workstreamEvents(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": entries[:min(page, len(entries))], "more": len(entries) > page})
+	writeJSON(w, http.StatusOK, map[string]any{"events": conversationFeed(r, entries[:min(page, len(entries))]), "more": len(entries) > page})
 }
 
 // events streams the feed as server-sent events. The cursor is a feed seq:

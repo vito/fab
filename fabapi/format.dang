@@ -162,6 +162,7 @@ let promptLines(p: Map[Decoded!]!, pad: String!): [String!]! {
 # What a prompt asks, who asks, and how to answer it.
 let promptBody(p: Map[Decoded!]!, pad: String!): [String!]! {
   let t = str(p, "type")
+  if (t == "private") { return [pad + "Private prompt: review in Needs you."] }
   let req = obj(p, "requester") ?? [:]
   let who = [str(req, "agentName"), str(req, "agentHandle"), str(req, "module"), str(req, "moduleRef"), str(req, "function")].filter { s => s != "" }.uniq
   let ref = `${str(p, "ws")}:${str(p, "id")}`
@@ -431,6 +432,8 @@ let eventText(e: Map[Decoded!]!): String! {
     str(d, "kind") + (if (str(b, "text") != "") { ": " + str(b, "text") } else if (str(b, "answer") != "") { ": " + str(b, "answer") } else { "" })
   } else if (t == "agent.state") {
     `${str(d, "handle")} ${str(d, "state")}` + (if (str(d, "error") != "") { " " + str(d, "error") } else { "" })
+  } else if ((t == "prompt.added" or t == "prompt.removed") and d.length == 1 and str(d, "id") != "") {
+    "private prompt " + str(d, "id")
   } else if (t == "prompt.added") {
     `${str(d, "kind")} ${str(d, "type")} from ${str(d, "agentName")}: ` + (if (str(d, "title") != "") { str(d, "title") } else { str(d, "message") })
   } else if (t == "prompt.removed") {

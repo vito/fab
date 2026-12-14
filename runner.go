@@ -136,7 +136,7 @@ func (r *Runner) Start(ctx context.Context) error {
 			return err
 		}
 		for _, name := range hn.HeldNames() {
-			if name == "control" {
+			if name == "control" || strings.HasPrefix(name, chiefPrefix) {
 				continue
 			}
 			if _, _, err := r.Store.Workstream(ctx, name); errors.Is(err, ErrNotFound) {

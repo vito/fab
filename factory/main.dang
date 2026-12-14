@@ -83,6 +83,20 @@ type Factory {
   let jevDir: Directory = null
   let fabSvc: Service = null
 
+  """
+  Seed one chief turn without starting it. Only the runner supplies the
+  service; neither the role nor its management tools go to builders.
+  """
+  chief(history: String!, model: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let f = fabSvc
+    if (f == null) { raise "chief needs a service" }
+    let base = if (model == "") { llm } else { llm(model: model) }
+    let chief = Dagger.fab(fab: f, githubToken: token, persistent: true)
+      .agent(base: base.withWorkspace(directory.asWorkspace))
+      .withSystemPrompt(chiefContinuation)
+    replayChief(chief, history).spawn(name: "chief").handle
+  }
+
   # Builders' GitHub tools (contributor's read-only role), with this
   # factory's GitHub token. Composed directly rather than found in the tools
   # workspace like the editor's and committer's: that workspace is

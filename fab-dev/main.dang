@@ -638,6 +638,21 @@ type FabDev {
     null
   }
 
+  """Two chief turns across a database reopen and prompt upgrade. Recorded models only."""
+  recordedChief(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let tests = goSource(source).withEnvVariable("CGO_ENABLED", "0")
+      .withExec(["go", "test", "-c", "-o", "/tests", "."]).file("/tests")
+    print(devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+      .withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot"])
+      .withFile("/tests", tests)
+      .withEnvVariable("FAB_RECORDED_CHIEF", "1")
+      .withExec(["/tests", "-test.v", "-test.run=^TestRecordedChief$", "-test.timeout=5m"]).stdout)
+    null
+  }
+
   """Check the factory spawns a builder with working tools (see holderSpawnsBuilder)."""
   holderSpawnsBuilderCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(holderSpawnsBuilder(source))

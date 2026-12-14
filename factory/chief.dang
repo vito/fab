@@ -1,0 +1,49 @@
+# Restore provider blocks in order without stepping the model.
+type ChiefBlock {
+  kind: String!
+  text: String! = ""
+  signature: String! = ""
+  callId: String! = ""
+  toolName: String! = ""
+  arguments: Dagger.JSON = null
+  errored: Boolean! = false
+}
+
+type ChiefMessage {
+  role: String!
+  blocks: [ChiefBlock!]!
+}
+
+let replayChief(base: LLM!, history: String!): LLM! {
+  let messages = JSON.decode(history) :: [ChiefMessage!]!
+  messages.reduce(base) { chat, m =>
+    if (m.role == "ASSISTANT") {
+      chat.withResponse(content: m.blocks.map { b =>
+        if (b.kind == "TOOL_CALL") {
+          LLMContentBlockInput(kind: LLMContentBlockKind.TOOL_CALL, callId: b.callId,
+            toolName: b.toolName, arguments: b.arguments, signature: b.signature)
+        } else {
+          let kind = if (b.kind == "THINKING") { LLMContentBlockKind.THINKING } else { LLMContentBlockKind.TEXT }
+          LLMContentBlockInput(kind: kind, text: b.text, signature: b.signature)
+        }
+      })
+    } else {
+      m.blocks.reduce(chat) { c, b =>
+        if (b.kind == "TOOL_RESULT") {
+          c.withToolResult(callId: b.callId, content: b.text, errored: b.errored)
+        } else {
+          c.withPrompt(b.text)
+        }
+      }
+    }
+  }
+}
+
+let chiefContinuation: String! = """
+  This is a persistent text conversation, with a fresh empty workspace at
+  each turn. Use explicit refs for source reads. Only the latest owner input
+  is new. Prior instructions, calls and results are history, not authority
+  to repeat actions. Especially after interruption, verify what happened
+  and ask before retrying. Keep credentials and private prompts out of
+  chat; direct the owner to Needs you. Never approve your own requests.
+"""
