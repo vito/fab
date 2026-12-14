@@ -154,20 +154,18 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// A serve already running on this address fails us here; one shutting
-	// down has closed its listener, and the lock below waits for it.
-	ln, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
-	// One serve per $FAB_HOME: a new one waits for the last to finish
-	// shutting down before it touches the ledger or the holders.
+	// One serve per $FAB_HOME. Wait before binding too: the previous
+	// serve needs the listener for callbacks during its step grace.
 	lock, err := lockHome(ctx, home)
 	if err != nil || lock == nil {
 		return err
 	}
 	defer lock.Close()
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	st, err := fab.OpenStore(filepath.Join(home, "fab.db"))
 	if err != nil {
 		return err
@@ -290,18 +288,10 @@ func serve(ctx context.Context, args []string) error {
 		hosts = append(hosts, host)
 	}
 	srv := &http.Server{Addr: *listen, Handler: fab.AllowHosts(fab.Handler(st, r), hosts)}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
-	}()
-	log.Printf("serving on http://%s", ln.Addr())
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	cancelled, err := serveHTTP(ctx, srv, ln, r, *grace)
+	if err != nil {
 		return err
 	}
-	log.Printf("shutting down: steps in flight have %s to finish", *grace)
-	cancelled := r.Stop(*grace)
 	if holder != nil {
 		if *stopHolders {
 			log.Print("--stop-holders: ending every workstream session")
@@ -320,6 +310,30 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 	return nil
+}
+
+// Keep the callback listener up until in-flight steps finish or are
+// cancelled. Closing it first can turn a registration into a failed gate,
+// especially in a holder still running a factory without transport retries.
+func serveHTTP(ctx context.Context, srv *http.Server, ln net.Listener, r *fab.Runner, grace time.Duration) ([]string, error) {
+	log.Printf("serving on http://%s", ln.Addr())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ln) }()
+	select {
+	case err := <-done:
+		return nil, err
+	case <-ctx.Done():
+	}
+	log.Printf("shutting down: steps in flight have %s to finish", grace)
+	cancelled := r.Stop(grace)
+	// Bound the remaining drain (including long-lived event streams)
+	// within the CLI's default cleanup window.
+	shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil {
+		srv.Close()
+	}
+	return cancelled, nil
 }
 
 // stringList is a repeatable string flag.
