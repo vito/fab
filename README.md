@@ -110,18 +110,19 @@ old one to exit (`$FAB_HOME/serve.lock`).
   gate attempt may leave an earlier, interrupted journal in the ledger.
   Restart doesn't clear a failure that was already recorded.
 - **Calls back to fab.** Reads (including chief reads, decisions and
-  attachments), review registration, review and delivery submissions, `note()` and image
-  uploads retry a brief outage in place, including refused connections,
-  empty replies and HTTP 503. Each attempt gets up to 30s, with 1s, 2s,
-  4s, 8s then 10s between attempts, for up to 10 minutes total. A step's
-  shutdown grace still applies. Permanent refusals such as 400 or 409
-  return immediately. Registration reuses its nonce; review submissions reuse
-  the run, actor and body. Delivery tools pin the current attempt, submit
+  attachments), review registration, review and delivery submissions,
+  builder `writeNote()` calls and image uploads retry a brief outage in
+  place, including refused connections, empty replies and HTTP 503. Each
+  attempt gets up to 30s, with 1s, 2s, 4s, 8s then 10s between attempts,
+  for up to 10 minutes total. A step's shutdown grace still applies.
+  Permanent refusals such as 400 or 409 return immediately. Registration
+  reuses its nonce; review submissions reuse the run, actor and body.
+  Delivery tools pin the current attempt, submit
   with one nonce per invocation and keep images by plan revision. Success
   means the ledger committed the submission. On the workstream page, expand
   **Planned** for the proposed body before delivery. The next factory step
   gets a snapshot from the ledger; transcripts are for inspection only. Each new
-  `note()` gets a key so a lost response doesn't add another revision.
+  builder `writeNote()` gets a key so a lost response doesn't add another revision.
   Chief writes (including starts, steers and answers) are **not** retried.
   If an outcome is unknown, check the ledger before asking again. These
   retries don't cover GitHub or model calls.
@@ -192,7 +193,7 @@ old one to exit (`$FAB_HOME/serve.lock`).
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
   reopened (or after `--stop-holders`), not on restart. For callback
-  retries, upgrade the server first (new `note()` calls need the keyed
+  retries, upgrade the server first (new `writeNote()` calls need the keyed
   route). Old holders benefit from the listener staying up during grace
   but keep their old retry policies. Let them finish normally; don't
   stop running agents to refresh their tools.
@@ -236,7 +237,7 @@ checks the submissions and exercises them in Chromium.
 
 ## Notes, scopes and leverage
 
-Agents write notes on purpose with the `notes/` module's `note()` (a
+Agents write notes on purpose with the `notes/` module's `writeNote()` (a
 QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
 a DECISION under its id). `brief()` summarizes a scope. For the full current
 note, use `readNote(id: "ui/naming")` or an absolute path like
@@ -246,8 +247,20 @@ with evidence. A DECISION can stand alone; evidence supports it without
 making it work. Stored OPEN and legacy DONE decisions both remain current;
 the API keeps the original statuses, filters, evidence and revisions.
 
-For chief clients, use `brief(scope)` for knowledge, `note(id)` for history
-and `ready(scope)` for work.
+Builders and chiefs use the same names, but keep different access:
+
+- Builders use `notes/`: `readNote` returns the current revision as JSON,
+  without history. `writeNote` defaults to AGENT and adds the branch label.
+- Chiefs use `fabapi/` with absolute ids. `readNote` includes revision
+  history, oldest first. Chiefs write only at the owner's request:
+  `writeNote` defaults to USER and `answerNote` answers a question.
+  Use `brief(scope)` for knowledge and `ready(scope)` for work.
+
+**Upgrading:** Held sessions keep their original tools until released
+and reopened. In those sessions and older transcripts, `note` meant a
+builder write or a chief read. Follow the session's tool list, not an old
+call or a hint for a newer tool. The next web chief turn loads fresh tools
+and replays prior calls as history, without renaming or executing them.
 
 - **Scopes are paths.** A note's id is a path and its scope is the
   parent: `fab/intake/repo-discovery` lives in `fab/intake`. Roots are
@@ -313,7 +326,7 @@ and `ready(scope)` for work.
   answers to what its TASK waited on elsewhere (blockedBy)
   (`GET /v1/brief?fold=decisions&scope=<path>`); `brief()` has the rest.
 
-In the module, ids are relative to the session's scope (`note(id:
+In `notes/`, ids are relative to the session's scope (`readNote(id:
 "parked")` in `fab/notes/dogfood` is `fab/notes/dogfood/parked`); a
 leading `/` makes one absolute, and a brief writes ids the same way. The API takes a note or workstream id as
 one path segment, its slashes escaped (`/v1/workstreams/fab%2Fnotes%2Fdogfood/steer`);
@@ -554,13 +567,13 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   ready TASKs), `needs(scope:)`, `scopes(under:, depth:)`,
   `workstreams(includeDone:)`, `ready(scope:)`, `workstream(id:)` (phase,
   brief, pull requests, agents, questions, prompts, Dagger Cloud trace
-  links, recent events), `note(id:)` with its history, `brief(scope:)`,
+  links, recent events), `readNote(id:)` with its history, `brief(scope:)`,
   `prompts(workstream:)`, `agentStatus(handle:)`.
 - **Inventory:** `notes(scope: "fab", kind: DECISION, status: OPEN, by: USER)`
   lists current records (not the abbreviated brief). Filters are optional;
   stored status is OPEN, DONE or DROPPED, with derived BLOCKED shown
   separately. Follow `offset` with the same filters (default `limit: 30`);
-  use `note(id:)` for full text.
+  use `readNote(id:)` for full text.
 - **History:** `events(workstream:, since: 0, kind: "transition")` reads up
   to 50 matching entries in order after an exclusive sequence number.
   Paged history includes full messages, even across multiple lines;

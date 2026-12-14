@@ -17,6 +17,8 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   let base = llm.withWorkspace(source)
   let plain = f.agent(base: base).tools.split("\n").filter { l => l.hasPrefix("## ") }
   assert(message: plain.join(", ")) { !plain.contains("## gh") and !plain.contains("## reviewComments") and plain.contains("## overview") and plain.contains("## read") }
+  assert(message: plain.join(", ")) { plain.contains("## notes") and plain.contains("## answerNote") and !plain.contains("## note") }
+  assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
   # Exercise the checked-in secret command in isolation, never the host's gh.
   let auth = project.withConfigEnvironment("chief").configRead(key: "modules.fab.settings.githubToken", effective: true)
@@ -156,7 +158,7 @@ let checkChief(fabSvc: Service!): String! {
   let wss = f.workstreams
   assert(message: wss) { wss.contains("fab/chief/check — Chief check") }
 
-  let legacy = f.note(id: "fab/ui/theme-default")
+  let legacy = f.readNote(id: "fab/ui/theme-default")
   assert(message: legacy) { legacy.contains("knowledge (stored DONE)") and legacy.contains("check:themes") }
   let invalid = f.writeNote(id: "fab/ui/theme-default", kind: FabKind.DECISION, text: "Dark", status: FabStatus.DONE, evidence: ["check"]) rescue { e: Error! => e.message }
   assert(message: invalid) { invalid.contains("DONE is for TASKs") }
@@ -168,7 +170,7 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: waiting) { waiting.contains("fab/chief/check/shape · note") and waiting.contains("- box  (recommended)") }
   let answered = f.answerNote(id: "fab/chief/check/shape", answer: "box")
   assert(message: answered) { answered.contains("answered fab/chief/check/shape") and answered.contains("steered fab/chief/check") }
-  let n = f.note(id: "fab/chief/check/shape")
+  let n = f.readNote(id: "fab/chief/check/shape")
   assert(message: n) { n.contains("NOTE fab/chief/check/shape · DECISION") and n.contains("HISTORY") and n.contains("QUESTION OPEN by AGENT: Which shape?") }
   let t = f.writeNote(id: "fab/chief/later", kind: FabKind.TASK, text: "Later work\nAfter the check.", labels: ["repo:vito/fab"], blockedBy: ["fab/chief/check/shape"])
   assert(message: t) { t.contains("noted fab/chief/later (rev 1): TASK OPEN") }
@@ -192,7 +194,7 @@ let checkChief(fabSvc: Service!): String! {
   # looks like a curl glob must not steer either workstream.
   let adopted = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab")
   assert(message: adopted) { adopted.contains("started fab/chief/later") }
-  let task = f.note(id: "fab/chief/later")
+  let task = f.readNote(id: "fab/chief/later")
   assert(message: task) { task.contains("waits on fab/chief/check/shape") }
   let malformed = f.steer(workstream: "fab/chief/{check,later}", text: "unintended") rescue { err: Error! => "refused: " + err.message }
   assert(message: malformed) { malformed.contains("refused: fab POST") }
@@ -340,7 +342,7 @@ let checkChiefHistory(): Void {
   assert { f.gate(workstream: "missing").contains("round 3 · PASS") }
   let w = f.workstream(id: "test", events: 0)
   assert(message: w) { w.contains("Steer from the owner: revised") and w.contains("https://dagger.cloud/example/traces/trace1") }
-  let n = f.note(id: "test")
+  let n = f.readNote(id: "test")
   assert(message: n) { n.contains("rev 2 2026-12-11") }
   null
 }

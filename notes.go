@@ -13,7 +13,7 @@ import (
 )
 
 // Notes: the ./context successor (design v4 §5). Agents write short records
-// on purpose with the notes module's note(), which posts here; fab keeps the
+// on purpose with the notes module's writeNote(), which posts here; fab keeps the
 // latest revision of each id plus its history, and folds them into a brief.
 // One id names a note for its whole life: a QUESTION is answered by a
 // DECISION under the same id; evidence can support it without implying work.
@@ -233,7 +233,7 @@ func mergeLabels(old, add []string) []string {
 	return out
 }
 
-// Receipt is the one line note() returns.
+// Receipt is the one line writeNote() returns.
 func (n Note) Receipt() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "noted %s (rev %d): %s %s", n.ID, n.Rev, n.Kind, n.Status)
@@ -932,10 +932,10 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	hint := ""
 	switch {
 	case example != "" && len(example) <= 160:
-		hint = fmt.Sprintf("Full note via the notes module: readNote(id: %q)\n", "/"+example)
+		hint = fmt.Sprintf("Full note: readNote(id: %q)\n", "/"+example)
 	case example != "" || len(out) > maxBriefChars:
 		// Don't repeat an unusually long path or cut it into a different id.
-		hint = "Full notes via the notes module: readNote(id)\n"
+		hint = "Full notes: readNote(id)\n"
 	}
 	if len(out)+len(hint) > maxBriefChars {
 		footer := "… (brief truncated)\n" + hint

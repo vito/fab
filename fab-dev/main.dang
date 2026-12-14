@@ -485,7 +485,7 @@ type FabDev {
   decisions, read from a fab the probe serves; under a recorded model
   (recording/…) the builder loads its tools, then, under a recording
   chosen as the workstream's model (not the session's default), calls
-  planPullRequests for real, and the runner receives the plan.
+  writeNote and planPullRequests for real. Verify both in the ledger.
   """
   holderSpawnsBuilder(
     source: Workspace!,
@@ -600,7 +600,7 @@ type FabDev {
   }
 
   """
-  The notes module, model-free: its rules without fab, and note(), brief()
+  The notes module, model-free: its rules without fab, and writeNote(), brief()
   and readNote() through a real fab (`fab serve --demo` as a service).
   """
   notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {

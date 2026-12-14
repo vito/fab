@@ -294,8 +294,8 @@ func TestChiefPublicOutput(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[
  {"role":"SYSTEM","content":[{"kind":"TEXT","text":"private system"}]},
  {"role":"USER","content":[{"kind":"TEXT","text":"ok"}]},
- {"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"signed"},{"kind":"TEXT","text":"checking"},{"kind":"TOOL_CALL","callId":"a","toolName":"read","arguments":"{}"},{"kind":"TOOL_CALL","callId":"b","toolName":"answerPrompt","arguments":"{}"}]},
- {"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"a","errored":true,"text":"no file"}]},
+ {"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"signed"},{"kind":"TEXT","text":"checking"},{"kind":"TOOL_CALL","callId":"a","toolName":"note","arguments":"{\"id\":\"work/missing\"}"},{"kind":"TOOL_CALL","callId":"b","toolName":"answerPrompt","arguments":"{}"}]},
+ {"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"a","errored":true,"text":"not found"}]},
  {"role":"USER","content":[{"kind":"TEXT","text":"private injected"}]}
  ]`), &messages); err != nil {
 		t.Fatal(err)
@@ -309,6 +309,10 @@ func TestChiefPublicOutput(t *testing.T) {
 	raw, _ := json.Marshal(r)
 	if len(out) != 2 || strings.Contains(string(raw), "private") || len(r) != 6 || r[1].Text != "checking" || r[1].Blocks[0].Signature != "signed" || r[1].Blocks[2].CallID != "a" || !r[2].Blocks[0].Errored || r[3].Blocks[0].CallID != "b" || r[5].Text != "next" {
 		t.Fatal(string(raw))
+	}
+	// A chief read from before the rename is history, not a new tool call.
+	if call := r[1].Blocks[2]; call.ToolName != "note" || string(call.Arguments) != string(messages[2].Content[2].Arguments) {
+		t.Fatalf("rewritten historical call: %+v", call)
 	}
 }
 

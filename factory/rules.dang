@@ -1143,8 +1143,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
-    "Use note() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it.",
-    "Don't guess at owner decisions. If this build needs one, even during review repairs, call note(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or planning pull requests. Work resumes with the answer.",
+    "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it.",
+    "Don't guess at owner decisions. If this build needs one, even during review repairs, call writeNote(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or planning pull requests. Work resumes with the answer.",
   ]
   let g = s.lastGate
   # A replacement inherits the build's assignment, even after partial answers.
@@ -1189,8 +1189,8 @@ let kickBackMessage(s: State!, guidance: String!): String! {
     "- Incorrect finding or trivial noise: DECLINED with a concrete reason, no TASK.",
     "- Worthwhile independent issue: DEFERRED with why it's separate and the plain TASK id in note. Never start follow-ups.",
     "  Check prior answers and brief(scope: \"/<affected-area>\") for the same root cause, even if renumbered. Check its parent too: a brief hides its own TASK. Resolve ids relative to each scope. Reuse a matching open TASK without rewriting it.",
-    "  Only if new, choose a stable absolute id in that area based on the defect. Check brief(scope: <candidate id>) before writing: note() revises existing ids. Require a free path; DROPPED notes are hidden but counted in the header alongside inherited constraints. Never overwrite or reopen retired notes.",
-    `  Record one note(id: ..., kind: TASK, by: AGENT, status: OPEN, labels: ["repo:${repoSlug(w.repo)}"], text: ..., evidence: [...]). Give a title, reproduction (expected vs actual), evidence (SHA and file/test) and source ${w.wsid} round ${round} #<finding>.`,
+    "  Only if new, choose a stable absolute id in that area based on the defect. Check brief(scope: <candidate id>) before writing: writeNote() revises existing ids. Require a free path; DROPPED notes are hidden but counted in the header alongside inherited constraints. Never overwrite or reopen retired notes.",
+    `  Record one writeNote(id: ..., kind: TASK, by: AGENT, status: OPEN, labels: ["repo:${repoSlug(w.repo)}"], text: ..., evidence: [...]). Give a title, reproduction (expected vs actual), evidence (SHA and file/test) and source ${w.wsid} round ${round} #<finding>.`,
     "  If notes are unavailable, lookup is truncated or inconclusive, or the write isn't confirmed, don't risk a duplicate or invent a TASK. Answer DEFERRED with the reason and limitation, include follow-up details in your report and continue.",
   ]
   if (layersOf(s).length > 1) {

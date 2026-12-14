@@ -760,7 +760,7 @@ func (s *server) promptQueues(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"queues": s.r.PromptQueues()})
 }
 
-// putNote records a note: the notes module's note() posts here.
+// putNote records a note: the notes module's writeNote() posts here.
 func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	var in NoteInput
 	if !readBody(w, r, &in) {
