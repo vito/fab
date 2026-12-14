@@ -700,6 +700,7 @@ type alias Block =
     { kind : String
     , text : String
     , toolName : String
+    , callId : String
     , arguments : String
     , errored : Bool
     }
@@ -707,10 +708,11 @@ type alias Block =
 
 block : Decoder Block
 block =
-    D.map5 Block
+    D.map6 Block
         (str "kind")
         (str "text")
         (str "toolName")
+        (str "callId")
         (opt "arguments"
             (D.oneOf [ D.string, D.map (E.encode 0) D.value ])
             ""
@@ -723,12 +725,13 @@ type alias Transcript =
     , text : String
     , blocks : List Block
     , usage : Maybe TokenUsage
+    , turnState : String
     }
 
 
 transcript : Decoder Transcript
 transcript =
-    D.map4 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+    D.map5 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing) (str "turnState")
 
 
 -- CONVERSATIONS

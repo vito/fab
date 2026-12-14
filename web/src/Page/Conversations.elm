@@ -738,9 +738,38 @@ history name messages =
                     (D.field "scrollTop" D.float)
                     (D.field "clientHeight" D.float)
                     (D.field "scrollHeight" D.float)
+
+        -- Results carry a call ID, not a tool name. Match within each turn:
+        -- parallel calls can finish out of order and later turns can reuse IDs.
+        remember b calls =
+            if b.kind == "TOOL_CALL" && b.callId /= "" then
+                Dict.insert b.callId b.toolName calls
+
+            else
+                calls
+
+        render item ( calls, rows ) =
+            let
+                current =
+                    if item.turnState == "" then calls else Dict.empty
+
+                resolve b =
+                    if b.kind == "TOOL_RESULT" && b.toolName == "" then
+                        { b | toolName = Dict.get b.callId current |> Maybe.withDefault "" }
+
+                    else
+                        b
+
+                row =
+                    messageView name { item | blocks = List.map resolve item.blocks }
+            in
+            ( List.foldl remember current item.blocks, row :: rows )
+
+        ( _, reversed ) =
+            List.foldl render ( Dict.empty, [] ) messages
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        (List.map (messageView name) messages)
+        (List.reverse reversed)
 
 
 messageView : String -> Api.Transcript -> Html Msg
@@ -752,7 +781,11 @@ messageView name item =
         label =
             case role of
                 "USER" ->
-                    "You"
+                    if item.turnState == "failed" || item.turnState == "interrupted" then
+                        "You · turn " ++ item.turnState
+
+                    else
+                        "You"
 
                 "ASSISTANT" ->
                     "Chief"

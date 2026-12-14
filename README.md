@@ -439,7 +439,9 @@ Read top to bottom or use **Latest** to jump to the end. Expand a tool
 call or result for details. When the provider supplies reasoning text,
 expand **Reasoning** at that point in the turn to read it in full.
 A running turn can continue while you’re elsewhere. **Pause** and
-**Resume** control that turn, not the draft.
+**Resume** control that turn, not the draft. Pause waits for the current
+step to finish. Failed and interrupted turns stay marked in the transcript
+even after you continue.
 Check **Needs you** on Home for pending prompts; don't paste credentials
 into chat. When idle, send another message to the same chief.
 
