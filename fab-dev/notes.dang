@@ -45,6 +45,8 @@ let checkNotes(source: Workspace!): String! {
 
   # With fab: note() posts, brief() reads the fold back.
   let n = Dagger.notes(fab: notesFab(source), scope: "t", labels: ["branch:fab/t/1-x"])
+  let orphan = n.note(id: "missing", kind: NotesKind.QUESTION, text: "Where?") rescue { e: Error! => e.message }
+  assert(message: orphan) { orphan.contains("create the TASK first") and orphan.contains("existing TASK") }
   let t = n.note(id: "/t", kind: NotesKind.TASK, text: "The t work")
   assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }
   let invalid = n.note(id: "key", kind: NotesKind.DECISION, text: "Knowledge", status: NotesStatus.DONE, evidence: ["a81f0c2"]) rescue { e: Error! => e.message }
@@ -136,6 +138,7 @@ let notesTunnelScript: String! = '''
   [ -n "$ID" ] || fail "host.service: $R"
   echo "✔ a Host.service tunnel (port $FRONT) to fab on this container's localhost:7070"
   # Later requests use it, as a builder's tools do.
+  curl -fsS --json '{"id":"t","kind":"TASK","text":"Test the tunnel"}' http://127.0.0.1:7070/v1/notes >/dev/null
   Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { note(id: "tunnel", kind: QUESTION, text: "Through a host tunnel?", options: ["yes", "no"]) } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
   N=$(echo "$R" | jq -r '.data.notes.note // empty')

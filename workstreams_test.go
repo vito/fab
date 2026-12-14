@@ -64,6 +64,7 @@ func TestWorkstreamPaths(t *testing.T) {
 	// A bad path, a path like a branch of its parent's, a path a question has.
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "Fab/X"}, 400, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/notes/1-core"}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]string{"id": "fab", "kind": "TASK", "text": "Build fab"}, 201, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "fab/asked", "kind": "QUESTION", "text": "?"}, 201, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/asked"}, 409, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/y", "blockedBy": []string{"nope/none"}}, 400, nil)
@@ -141,6 +142,7 @@ func TestWorkstreamPaths(t *testing.T) {
 	if created.Workstream.ID != "ws-2-fixes" {
 		t.Errorf("slug id %q", created.Workstream.ID)
 	}
+	call(t, srv, "POST", "/v1/notes", map[string]string{"id": "dagger/engine", "kind": "TASK", "text": "Build engine"}, 201, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dagger/engine/api", "kind": "QUESTION", "text": "?", "blocking": true}, 201, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "Dagger"}, 201, &created)
 	if created.Workstream.ID != "dagger-2" {
@@ -284,7 +286,7 @@ func TestMigrateScopes(t *testing.T) {
 	ctx := context.Background()
 	// The notes first: with no workstream yet, they stay where they're put.
 	for _, in := range []NoteInput{
-		{ID: "agent-dir/parked", Kind: "QUESTION", Text: "Parked?", Labels: []string{"ws:agent-dir"}},
+		{ID: "agent-dir/parked", Kind: "DECISION", Text: "Include parked agents", Labels: []string{"ws:agent-dir"}},
 		{ID: "directory/keyed", Kind: "DECISION", Text: "Keyed by handle", Labels: []string{"ws:agent-dir"}},
 		{ID: "other/thing", Kind: "TASK", Text: "Unrelated"},
 	} {

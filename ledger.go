@@ -352,6 +352,10 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 		return w, Event{}, err
 	}
 	if err := putWorkstreamTask(ctx, tx, w, "OPEN", nil); err != nil {
+		var invalid ErrInvalidNote
+		if errors.As(err, &invalid) {
+			return w, Event{}, ErrInvalidWorkstream{invalid.Reason}
+		}
 		return w, Event{}, err
 	}
 	ev, err := appendEvent(ctx, tx, w.ID, map[string]any{"kind": "created"})

@@ -423,6 +423,9 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"})
 		p.Counts.Revisions += revs
 	}
+	if reason := x.ownershipConflict("", gone); reason != "" {
+		return p, ErrInvalidDelete{reason}
+	}
 	deletedWS := map[string]bool{}
 	for _, w := range wss {
 		deletedWS[w.ID] = true
@@ -991,8 +994,18 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 	}
 	defer tx.Rollback()
 	var noteIDs, wsIDs, grants []string
+	gone := map[string]bool{}
 	for _, n := range p.Notes {
 		noteIDs = append(noteIDs, n.ID)
+		gone[n.ID] = true
+	}
+	// A new question may have arrived since the preview.
+	x, err := questionOwners(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if reason := x.ownershipConflict("", gone); reason != "" {
+		return ErrInvalidDelete{reason}
 	}
 	for _, w := range p.Workstreams {
 		wsIDs = append(wsIDs, w.ID)

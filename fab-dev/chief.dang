@@ -146,7 +146,9 @@ let checkChief(fabSvc: Service!): String! {
     assert(message: detail) { !detail.contains("unintended") }
   }
 
-  # A standalone question's waiting agent remains the answer target.
+  # Outside a workstream the waiting agent remains the answer target.
+  let solo = f.writeNote(id: "solo", kind: FabKind.TASK, text: "Solo work")
+  assert(message: solo) { solo.contains("TASK OPEN") }
   container.from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "curl"])
     .withServiceBinding("fab", fabSvc)

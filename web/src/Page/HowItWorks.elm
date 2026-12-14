@@ -42,7 +42,7 @@ view =
                     ]
                 , topic "What do OPEN, DONE and DROPPED mean?"
                     [ rule "TASK" "Intended work. For a plain task, record completion as DONE with evidence such as a commit, PR, check or trace span. Fab keeps a workstream’s TASK OPEN while work runs and marks it DONE on completion. DROPPED retires a note without claiming completion; use Memory’s status filter to find it."
-                    , rule "QUESTION" "Uncertainty about a TASK. Record the task first, then ask under its path with options and a recommendation. An OPEN question asks you for an answer, even if marked engineering rather than design. Answer it rather than marking it done."
+                    , rule "QUESTION" "Uncertainty about a TASK. Ask below an existing task or record one first. The nearest TASK above owns it, even across folders. Answer open questions before removing that task or inserting a closer one. You can still answer older questions without a task."
                     , rule "DECISION" "Knowledge, not a promise of work. It can stand alone. Your answer is recorded as USER; an agent’s reading is marked AGENT. Evidence can support either. Stored OPEN and older DONE decisions both count until revised or dropped. If work follows, update or add a TASK."
                     ]
                 , topic "Why isn’t a task Ready?"

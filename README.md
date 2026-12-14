@@ -205,6 +205,9 @@ and `ready(scope)` for work.
   path may not have a segment like `<n>-<slug>`, so a child's branches
   never clash with a parent's. Starting a workstream where a TASK already
   is makes that TASK the workstream's.
+- **Every new QUESTION belongs to its nearest TASK ancestor.** Intermediate
+  scopes are fine. Answer open questions before removing their TASK or
+  inserting a closer TASK. Older questions without a TASK still take answers.
 - **Blocking without churn.** A QUESTION with `blocking: true` holds up
   the nearest TASK enclosing it by path; `blockedBy: [ids]` on a TASK (or
   a follow-on QUESTION) names what it waits on in other scopes, written

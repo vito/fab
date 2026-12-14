@@ -345,9 +345,42 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	return n, tx.Commit()
 }
 
+// questionOwners reads just enough of the transaction's snapshot to use
+// the same nearest-TASK rule as blocking, including intermediate scopes.
+func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	x := &NoteIndex{Notes: map[string]Note{}}
+	for rows.Next() {
+		var n Note
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Status); err != nil {
+			return nil, err
+		}
+		x.Notes[n.ID] = n
+	}
+	return x, rows.Err()
+}
+
+// Keep an open question with its TASK. Removing the TASK can orphan it
+// or pass it up to another TASK; inserting one can take it over instead.
+func (x *NoteIndex) ownershipConflict(adding string, removing map[string]bool) string {
+	for id, q := range x.Notes {
+		if !q.NeedsAnswer() || removing[id] {
+			continue
+		}
+		t, ok := x.EnclosingTask(id)
+		if ok && (removing[t.ID] || adding != "" && InScope(id, adding) && InScope(adding, t.ID)) {
+			return fmt.Sprintf("TASK %s owns open QUESTION %s; answer it before changing its TASK", t.ID, id)
+		}
+	}
+	return ""
+}
+
 // putNote writes n as the next revision of its id, with a feed entry of
-// feedType. It checks only what no writer may break: an open question is
-// closed only by the owner's answer.
+// feedType. Workstream creation also comes through here.
 func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, error) {
 	t := now()
 	created := t
@@ -375,6 +408,28 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		n.Labels = mergeLabels(old.Labels, n.Labels)
 		n.Rev = old.Rev
 		created = old.CreatedAt.UTC().Format(timeFormat)
+	}
+	// Existing open questions (including historical orphans) can still
+	// be edited and answered. A new or reopened question needs a TASK.
+	asking := n.Kind == "QUESTION" && (old.Kind != "QUESTION" || n.NeedsAnswer() && !old.NeedsAnswer())
+	changingTask := (n.Kind == "TASK") != (old.Kind == "TASK")
+	if asking || changingTask {
+		x, err := questionOwners(ctx, tx)
+		if err != nil {
+			return n, err
+		}
+		if _, ok := x.EnclosingTask(n.ID); asking && !ok {
+			return n, ErrInvalidNote{fmt.Sprintf("QUESTION %s needs a TASK ancestor: create the TASK first or ask below an existing TASK (e.g. atlas/export/format under atlas/export)", n.ID)}
+		}
+		if changingTask {
+			adding := ""
+			if n.Kind == "TASK" {
+				adding = n.ID
+			}
+			if reason := x.ownershipConflict(adding, map[string]bool{n.ID: old.Kind == "TASK"}); reason != "" {
+				return n, ErrInvalidNote{reason}
+			}
+		}
 	}
 	n.Rev++
 	n.CreatedAt, n.UpdatedAt = parseT(created), parseT(t)
