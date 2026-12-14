@@ -1,5 +1,6 @@
-// Real SPA, demo server and model catalogue. Only the companion conversation
-// API is intercepted. Keep its fixtures in sync with AgentMessage in agents.go.
+// Real SPA, demo server and model catalogue. Keep the companion conversation
+// API fixtures in sync with AgentMessage in agents.go. One mobile check also
+// delays and expands the demo board to exercise the Needs you jump.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
@@ -247,9 +248,23 @@ try {
   });
   // At most one scheduled poll, never a refresh per unrelated SSE entry.
   assert(reads.length <= 2, `unexpected conversation reads: ${JSON.stringify(reads)}`);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route('**/v1/workstreams', async route => {
+    const { workstreams } = await (await route.fetch()).json();
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await route.fulfill({ json: { workstreams: Array.from({ length: 16 }, (_, i) =>
+      ({ ...workstreams[0], id: `board-${i}`, phase: 'build' })) } });
+  });
   await page.locator('.chat-progress a').click();
   await page.waitForURL('/#needs-you');
-  await page.locator('#needs-you').waitFor();
+  await page.locator('[data-ws="board-15"]').waitFor();
+  await page.waitForFunction(() => {
+    const top = document.querySelector('#needs-you').getBoundingClientRect().top;
+    return top >= 56 && top < innerHeight / 2;
+  });
+  await page.unroute('**/v1/workstreams');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  console.log('✔ unrelated SSE does not refetch conversations; delayed board leaves mobile prompts in view');
   await visit('/conversations/missing');
   await page.getByText(/No such conversation/).waitFor();
   assert.deepEqual(otherWrites, []);

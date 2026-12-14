@@ -217,17 +217,12 @@ route shared url =
                     Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base" }
 
             ( m, c ) =
-                Home.init shared prefill
+                Home.init shared prefill (url.fragment == Just "needs-you")
         in
         ( Home m
         , Cmd.batch
             [ Cmd.map HomeMsg c
-            , if url.fragment == Just "needs-you" then
-                Dom.getElement "needs-you"
-                    |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
-                    |> Task.attempt (always NoOp)
-
-              else if prefill /= Nothing then
+            , if prefill /= Nothing then
                 Nav.replaceUrl shared.key "/"
 
               else
