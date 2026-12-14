@@ -835,14 +835,13 @@ history name messages preview =
         [ Lazy.lazy2 committed name messages
         , case preview of
             Just frame ->
+                let
+                    tools =
+                        Ui.when (frame.tools > 0)
+                            (div [ class "small muted" ] [ text (count frame.tools "tool call") ])
+                in
                 div [ class "chat-preview chat-message" ]
-                    (div [ class "small muted" ]
-                        [ text "Live preview"
-                        , Ui.when (frame.tools > 0)
-                            (text (" · " ++ String.fromInt frame.tools ++ (if frame.tools == 1 then " tool call" else " tool calls")))
-                        ]
-                        :: reply name frame.blocks
-                    )
+                    (Html.strong [] [ text "Chief" ] :: reply name frame.blocks ++ [ tools ])
 
             Nothing ->
                 Ui.none
@@ -1004,12 +1003,14 @@ prose body =
                 Ui.textLines body
 
 
+count : Int -> String -> String
+count n noun =
+    String.fromInt n ++ " " ++ noun ++ (if n == 1 then "" else "s")
+
+
 activity : String -> List Entry -> List (Html Msg)
 activity name entries =
     let
-        count n noun =
-            String.fromInt n ++ " " ++ noun ++ (if n == 1 then "" else "s")
-
         calls =
             List.filter (\entry -> entry.block.kind == "TOOL_CALL") entries
 

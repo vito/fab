@@ -40,8 +40,7 @@ view =
                 [ topic "How do I continue a conversation?"
                     [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Nothing is sent until you press Send. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
                     , rule "History" "Choose a thread or bookmark its page. Read from the top or jump to Latest. Expand the tool count, then a call to see its arguments and result. Open Reasoning where the provider supplied it. A dot in the navigation marks running or waiting activity."
-                    , rule "Live preview" "While the chief replies, you may see unfinished text, reasoning and a count of tool calls. Saved messages replace this preview. If the stream drops, the page still checks for completed steps."
-                    , rule "While busy" "You can leave the page or draft your next message. Pause takes effect after the current step. Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
+                    , rule "While busy" "You can read along as the chief replies, leave the page or draft your next message. Pause takes effect after the current step. Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
                     , rule "After a failure or interruption" "Look for partial work. If a send had an unknown outcome, check the list and transcript before sending again. Refreshing won’t resend."
                     ]
                 , topic "Where do notes live? Which decisions apply?"

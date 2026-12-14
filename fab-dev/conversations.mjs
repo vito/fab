@@ -305,7 +305,9 @@ try {
   assert.equal(await preview.locator('p strong').innerText(), 'longest test');
   assert.equal(await preview.locator('p code').innerText(), '12 seconds');
   await preview.getByText(thought.text).waitFor();
-  await preview.getByText('2 tool calls').waitFor();
+  await preview.getByText('2 tool calls', { exact: true }).waitFor();
+  assert.deepEqual(await history.locator('.chat-message > strong:visible').allInnerTexts(), ['You', 'Chief']);
+  assert.doesNotMatch(await history.innerText(), /live preview/i);
   assert.deepEqual(await preview.locator('summary').allTextContents(), ['Reasoning']);
   await shot('reply-light');
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -684,6 +686,8 @@ async function liveTabs(browser) {
     await tab.getByText('Preview 4').waitFor();
 
     const history = tab.locator('.chat-history');
+    assert.deepEqual(await history.locator('.chat-message > strong:visible').allInnerTexts(), ['You', 'Chief']);
+    assert.match(await history.locator('.chat-preview').innerText(), /^Chief\s+Preview 4$/);
     delay = true;
     for (const terminal of [false, true]) {
       // Markdown folds soft breaks, so use a list for a tall reply.
