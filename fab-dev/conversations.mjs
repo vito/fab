@@ -634,7 +634,9 @@ async function liveTabs(browser) {
   const input = { role: 'USER', text: 'Check timings', turnState: 'running' };
   const messages = [input];
   const feeds = new Set(), replies = new Set();
-  let delay = false, pauses = 0, subscriptions = 0;
+  const pauses = [];
+  let delay = false, subscriptions = 0;
+  const workstream = { id: 'atlas/export', title: 'Export', phase: 'build', createdAt: conversation.updatedAt };
   const push = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
   const frame = text => ({ base: messages.length, blocks: [{ kind: 'TEXT', text }], tools: 0 });
   const server = createServer(async (req, res) => {
@@ -648,9 +650,14 @@ async function liveTabs(browser) {
       if (streams === replies) push(res, frame(`Preview ${++subscriptions}`));
       return;
     }
+    if (path === `/v1/workstreams/${encodeURIComponent(workstream.id)}`) {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ workstream }));
+      return;
+    }
     if (path.startsWith('/v1/conversations')) {
-      if (path.endsWith('/pause') && req.method === 'POST') {
-        pauses++;
+      if (path === '/v1/conversations/stream/pause' && req.method === 'POST') {
+        pauses.push({ feeds: feeds.size, replies: replies.size });
         conversation.state = 'paused';
       }
       if (delay && path.endsWith('/stream')) await new Promise(resolve => setTimeout(resolve, 250));
@@ -669,25 +676,33 @@ async function liveTabs(browser) {
   }, value);
   try {
     let tab;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       if (tab) {
         await hide(tab, true);
         await tab.locator('.chat-preview').waitFor({ state: 'detached' });
       }
       tab = await context.newPage();
       await tab.goto(`http://127.0.0.1:${server.address().port}/conversations/stream`);
+      await tab.locator('.live.up').waitFor();
       await tab.locator('.chat-preview').getByText(`Preview ${i + 1}`).waitFor();
     }
-    assert.equal(feeds.size, 3);
-    assert.equal(replies.size, 1);
+    // Five feeds plus a live reply used to queue this POST inside Chromium.
+    // Count the streams at the server before it acknowledges Pause.
+    await tab.getByRole('button', { name: 'Pause' }).click();
+    await tab.getByRole('button', { name: 'Resume' }).waitFor();
+    assert.deepEqual(pauses, [{ feeds: 1, replies: 1 }]);
     await hide(tab, true);
-    await tab.locator('.chat-preview').waitFor({ state: 'detached' });
+    conversation.state = 'running';
+    tab = context.pages()[0];
     await hide(tab, false);
-    await tab.getByText('Preview 4').waitFor();
+    await tab.locator('.live.up').waitFor();
+    await tab.getByText('Preview 6').waitFor();
+    assert.equal(feeds.size, 1);
+    assert.equal(replies.size, 1);
 
     const history = tab.locator('.chat-history');
     assert.deepEqual(await history.locator('.chat-message > strong:visible').allInnerTexts(), ['You', 'Chief']);
-    assert.match(await history.locator('.chat-preview').innerText(), /^Chief\s+Preview 4$/);
+    assert.match(await history.locator('.chat-preview').innerText(), /^Chief\s+Preview 6$/);
     delay = true;
     for (const terminal of [false, true]) {
       // Markdown folds soft breaks, so use a list for a tall reply.
@@ -710,15 +725,39 @@ async function liveTabs(browser) {
       push(stream, terminal ? null : frame('Next step'));
       await tab.waitForTimeout(100);
       assert.equal(await history.evaluate(h => h.scrollTop), offset);
-      await tab.locator('.chat-preview').getByText(terminal ? 'Preview 5' : 'Next step').waitFor();
+      await tab.locator('.chat-preview').getByText(terminal ? 'Preview 7' : 'Next step').waitFor();
       await tab.waitForTimeout(80);
       assert.equal(await history.evaluate(h => h.scrollTop), offset);
     }
-    assert.equal(subscriptions, 5);
-    await tab.getByRole('button', { name: 'Pause' }).click();
-    await tab.getByRole('button', { name: 'Resume' }).waitFor();
-    assert.equal(pauses, 1);
-    console.log('✔ HTTP/1.1 three-tab Pause, visibility, remote follow-up and delayed preview handoff');
+    assert.equal(subscriptions, 7);
+    console.log('✔ HTTP/1.1 five-tab Pause, visibility, remote follow-up and delayed preview handoff');
+
+    // Navigate while hidden. Catch up without a new event, then check that
+    // the replacement feed follows the new page and still delivers events.
+    await hide(tab, true);
+    await tab.evaluate(id => {
+      history.pushState(null, '', `/ws/${id}`);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, workstream.id);
+    const heading = title => tab.getByRole('heading', { name: title, exact: true }).waitFor();
+    const dot = tab.locator('nav .working[href="/conversations"]');
+    await heading(workstream.title);
+    await dot.waitFor();
+    assert.equal(feeds.size, 0);
+    assert.equal(replies.size, 0);
+    workstream.title = 'Updated while hidden';
+    conversation.state = 'idle';
+    await hide(tab, false);
+    await heading(workstream.title);
+    await dot.waitFor({ state: 'detached' });
+    assert.equal(feeds.size, 1);
+    assert.equal(replies.size, 0);
+    const [feed] = feeds;
+    assert.equal(feed.req.url, `/v1/events?ws=${encodeURIComponent(workstream.id)}`);
+    workstream.title = 'Updated while visible';
+    feed.write('event: transition\ndata: {}\n\n');
+    await heading(workstream.title);
+    console.log('✔ hidden navigation, missed workstream and chief activity, live updates after return');
   } finally {
     await context.close();
     server.close();
