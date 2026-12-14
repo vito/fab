@@ -631,6 +631,11 @@ type FabDev {
     null
   }
 
+  """List and read skills through recorded web and CLI chief turns."""
+  chiefSkills(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    checkChiefSkills(source)
+  }
+
   """Exercise gh through a recorded web chief turn without a GitHub login or API call."""
   chiefGithub(): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     checkChiefGithub()

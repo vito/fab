@@ -67,6 +67,7 @@ type Fab {
   """
   agent(base: LLM!): LLM! @agent {
     let chief = base.withTools(currentNode).withSystemPrompt(guide)
+      .withSkills(directory: currentModule.source.directory("skills"))
     let configured = token
     # A configured secret command may return empty on a logged-out host.
     # Test only for presence, never read the value into Dang or its trace.
@@ -700,9 +701,7 @@ let guide: String! = """
   secrets and deletion in the UI.
 
   Read brief() before recommending something that may already be decided.
-  Decisions (even stored DONE) are knowledge, not a backlog. Use ready()
-  for work to start. Record intended work as a TASK before asking its
-  QUESTION under that path. Don't rewrite a workstream's TASK; use steer.
-  Tools take absolute ids. In a scoped brief, expand relative ids first:
-  shape in fab/intake means fab/intake/shape. Slash-led ids are absolute.
+  Use ReadSkill(name: "managing-knowledge") to shape work, revise briefs,
+  reconcile notes or answer them. Tools take absolute ids. Decisions aren't
+  a backlog. Don't rewrite a workstream's TASK; use steer.
 """

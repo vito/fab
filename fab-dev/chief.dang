@@ -78,6 +78,66 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   null
 }
 
+# Exercise the built-in tools, not just the module's source directory.
+let checkChiefSkills(source: Workspace!): Void {
+  let svc = container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
+  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"skills"}]}]`
+  let f = Dagger.factory(ws: source, fab: svc)
+  let web = agent(f.chief(history: history, model: "recording/W10=")).seed
+  assert { web.workspace.directory("/").entries.isEmpty }
+
+  # Compose the CLI's default expertise, omitting the optional host login.
+  # Binding Fab alone misses the tool prefixes introduced by other modules.
+  let project = source.withConfigEnvironment("chief").withoutConfigValue("modules.fab.settings.githubToken")
+  let entries = project.artifacts.filterUri("dag+expertise://**").asExpertise.{{id}}
+    .map { e => node(id: e.id).{{ ... on Expertise! }} }
+  let cli = llm.withWorkspace(project).compose(entries).withPrompt("skills")
+  let tools = cli.tools.split("\n").filter { l => l.hasPrefix("## ") }
+  ["staff_status", "committer_status", "fab_readNote", "fab_writeNote", "fab_answerNote"].each { name =>
+    assert(message: tools.join(", ")) { tools.contains("## " + name) }
+  }
+  assert { !tools.contains("## fab_note") }
+
+  # Also exercise the authenticated binding with a fake token. Strip the
+  # skill from its workspace so discovery can't mask a missing withSkills.
+  let base = llm.withWorkspace(project.withoutDirectory("fabapi/skills"))
+  let fake = setSecret("chief-skills-test", "not-a-token")
+  let authed = fab(fab: svc, githubToken: fake).agent(base: base).withPrompt("skills")
+  let dev = source.directory(".agents/skills").entries.map { name => name.trimSuffix("/") }
+  assert { cli.skills.{{name}}.any { s => dev.contains(s.name) } }
+  assert { authed.skills.{{name}}.any { s => dev.contains(s.name) } }
+  assert { !web.skills.{{name}}.any { s => dev.contains(s.name) } }
+
+  let skill = source.file("fabapi/skills/managing-knowledge/SKILL.md").contents
+  let calls = [
+    {{kind: "TOOL_CALL", callId: "list", toolName: "ListSkills", arguments: "{}"}},
+    {{kind: "TOOL_CALL", callId: "read", toolName: "ReadSkill", arguments: JSON.encode({{name: "managing-knowledge"}})}},
+    {{kind: "TOOL_CALL", callId: "builtin", toolName: "ReadSkill", arguments: JSON.encode({{name: "dang-language"}})}},
+  ]
+  [web, cli, authed].each { seed =>
+    let results = chiefToolResults(seed, calls)
+    assert { !results.any { b => b.errored } }
+    let list = results.find { b => b.callId == "list" }!.text
+    assert(message: list) { list.contains("managing-knowledge:") and list.contains("dang-language:") and list.contains("dang-dagger-modules:") }
+    assert { results.find { b => b.callId == "read" }!.text.trimSpace == skill.trimSpace }
+    assert { results.find { b => b.callId == "builtin" }!.text.contains("name: dang-language") }
+  }
+  null
+}
+
+let chiefToolResults(
+  seed: LLM!, calls: [{{kind: String!, callId: String!, toolName: String!, arguments: String!}}!]!,
+): [{{callId: String!, kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}!]! {
+  let prefix = JSON.encode(seed.messages.{{role, content.{{kind, text}}}})
+  let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: calls}}) + "]"
+  let turn = seed.withModel("recording/" + recording.toBase64).step
+  let results = turn.messages.{{content.{{callId, kind, text, errored}}}}
+    .flatMap { m => m.content }
+    .filter { b => b.kind == LLMContentBlockKind.TOOL_RESULT }
+  assert { results.length == calls.length }
+  results
+}
+
 # Start at the runner's factory entry point. Let the engine supply the
 # workspace to the actual bound gh tool, not a checkout from the test.
 let checkChiefGithub(): Void {
@@ -104,13 +164,7 @@ let checkReadonlyGithub(seed: LLM!): Void {
   ].map { args =>
     {{kind: "TOOL_CALL", callId: args[1]!, toolName: "gh", arguments: JSON.encode({{args: args + ["--help"]}})}}
   }
-  let prefix = JSON.encode(seed.messages.{{role, content.{{kind, text}}}})
-  let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: calls}}) + "]"
-  let turn = seed.withModel("recording/" + recording.toBase64).step
-  let results = turn.messages.{{content.{{callId, kind, text, errored}}}}
-    .flatMap { m => m.content }
-    .filter { b => b.kind == LLMContentBlockKind.TOOL_RESULT }
-  assert { results.length == calls.length }
+  let results = chiefToolResults(seed, calls)
   calls.each { c =>
     let b = results.find { block => block.callId == c.callId }!
     if (c.callId == "create") {
