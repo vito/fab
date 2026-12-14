@@ -771,6 +771,7 @@ let fakeGhScript: String! = '''
     prev=""
     for a in "$@"; do
       [ "$prev" = --body-file ] && cat "$a" >> /tmp/fakegh.log
+      if [ "$prev" = --attach ]; then wc -c < "$a" >> /tmp/fakegh.log || exit 1; fi
       prev="$a"
     done
     if [ -n "$FAIL" ]; then echo "$FAIL" >&2; exit 1; fi
@@ -851,8 +852,14 @@ let checkFactoryImages(source: Workspace!): String! {
   let d = Dagger.delivery(workstream: "shots", fab: svc)
   let got = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui: the new panel"], bodies: ["The panel, after:\n\n![after](tmp/shot.png)"])
   assert(message: got) { got.contains("with 1 image (tmp/shot.png)") }
-  let back = curl.withExec(["sh", "-c", "curl -sS --fail-with-body -H 'Host: localhost' 'http://fab:7070/v1/workstreams/shots/attachments?path=tmp/shot.png' | wc -c"]).stdout.trimSpace
-  assert(message: back) { back == "208" }
+  # Read back through the real factory GET. The fake gh reads --attach
+  # from disk and returns its byte count alongside its command log.
+  let shot = {{branch: "fab/shots/1-ui", body: "![after](tmp/shot.png)"}}
+  let state = JSON.encode({{workstream: {{id: "shots", title: "Shots", repo: "vito/fab", brief: "x", base: "main"}},
+    plan: {{byBuilder: true, layers: [shot]}}}})
+  let edit = JSON.encode({{layer: 1, branch: shot.branch, base: "main", action: "edit", number: 3, title: "ui", body: shot.body}})
+  let back = factory(ws: source, fab: svc).pullWith(state: state, action: edit, gh: fakeGh("main", false, ""))
+  assert(message: back) { back.contains("--attach tmp/shot.png") and back.contains("208;") }
   let fake = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui"], bodies: ["![x](tmp/fake.png)"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: fake) { fake.hasPrefix("refused: ") and fake.contains("text/plain") }
   let missing = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui"], bodies: ["![x](tmp/none.png)"]) rescue { e: Error! => "refused: " + e.message }

@@ -64,6 +64,20 @@ type FabDev {
     print(checkReviewDelta(source, factory(ws: source)))
   }
 
+  """Backoff and lost replies across a real demo server restart, no model."""
+  callbacks(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    print(callback.client.withExec(["sh", "-ec", refusedScript]).stdout)
+    let proxy = container.from("python:3.13-alpine")
+      .withFile("/usr/local/bin/fab", fabBinary(source))
+      .withFile("/proxy.py", source.file("fab-dev/callbacks.py"))
+      .withEnvVariable("FAB_HOME", "/tmp/demo")
+      .withEnvVariable("INSTANCE", Random.string)
+      .withExposedPort(7070).asService(args: ["python", "/proxy.py"]).start
+    checkCallbacks(proxy)
+    proxy.stop
+    null
+  }
+
   factoryReview(source: Workspace!): Void @check {
     let svc = demo(source, instance: Random.string).start
     print(checkReview(source, svc, factory(ws: source)))

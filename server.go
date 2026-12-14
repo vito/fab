@@ -62,14 +62,14 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/events", s.needRunner(s.workstreamEvents))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews", s.needRunner(s.startReview))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.needRunner(s.recordReview))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews", s.callback(s.startReview))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.needRunner(s.putAttachment))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.callback(s.putAttachment))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
 	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
@@ -98,7 +98,9 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/pause", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/resume", s.needRunner(s.controlConversation))
-	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
+	mux.HandleFunc("POST /v1/notes", s.callback(s.putNote))
+	// A distinct route so old servers can't silently ignore the retry key.
+	mux.HandleFunc("POST /v1/notes/{nonce}", s.callback(s.putNote))
 	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
 	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
 	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
@@ -207,7 +209,20 @@ type server struct {
 	r  *Runner
 }
 
+// During step grace, serve reads and callbacks but don't take new work.
 func (s *server) needRunner(h http.HandlerFunc) http.HandlerFunc {
+	return s.callback(func(w http.ResponseWriter, r *http.Request) {
+		// Preflight is a GET but can open a new session.
+		read := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Pattern != "GET /v1/workstreams/{ws}/preflight"
+		if !read && s.r.ctx != nil && s.r.ctx.Err() != nil {
+			httpError(w, http.StatusServiceUnavailable, errors.New("the runner is shutting down"))
+			return
+		}
+		h(w, r)
+	})
+}
+
+func (s *server) callback(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.r == nil {
 			httpError(w, http.StatusServiceUnavailable, errors.New("the runner is not running"))
@@ -746,6 +761,7 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
+	in.nonce = r.PathValue("nonce")
 	n, err := s.r.PutNote(r.Context(), in)
 	var bad ErrInvalidNote
 	if errors.As(err, &bad) {

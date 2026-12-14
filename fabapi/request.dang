@@ -9,45 +9,13 @@ let esc(s: String!): String! {
     .replace("&", "%26").replace("+", "%2B").replace(";", "%3B")
 }
 
-# Read endpoint as notes/ does: Host.service's ports are only available
-# while bound. fab's DNS-rebinding guard expects Host: localhost.
 let call(fab: Service!, method: String!, path: String!, body: String!, persistent: Boolean!): String! {
-  let file = response(fab, method, path, body, persistent)
-  file.contents
+  response(fab, method, path, body, persistent).contents
 }
 
 # Keep HTML reports (potentially including large inline images) as files
-# all the way to the text extractor, not strings in a traced call.
+# all the way to the text extractor. Chief actions are never replayed.
 let response(fab: Service!, method: String!, path: String!, body: String!, persistent: Boolean! = false): File! {
-  let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
-  let port = endpoint.split(":").takeLast[0]!
-  let url = `http://fab:${port}${path}`
-  # Never retry a write: fab may have committed it before the connection
-  # broke. Disable curl's URL expansion even for malformed ids.
-  let args = ["curl", "-sS", "--globoff", "--fail-with-body", "-H", "Host: localhost", "-H", "X-Fab-Client: chief"]
-  if (persistent) { args += ["-H", "X-Fab-Persistent: 1"] }
-  if (method == "POST") {
-    args += ["-H", "Content-Type: application/json", "--data-binary", "@/body.json"]
-  }
-  let out = container.from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "curl"])
-    .withServiceBinding("fab", fab)
-    .withNewFile("/body.json", body)
-    .withEnvVariable("NONCE", Random.string)
-    # The agent endpoint includes the whole transcript. Don't echo it to
-    # the exec log when the owner only requested a status summary.
-    .withExec(args + [url], expect: ReturnType.ANY, redirectStdout: "/response")
-  let code = out.exitCode
-  let file = out.file("/response")
-  if (code != 0) {
-    let prefix = `fab ${method} ${path}: `
-    if (code == 22) {
-      let stdout = file.contents
-      let e = ((JSON.decode(stdout) :: {{error: String}}).error) rescue { err: Error! => null }
-      raise prefix + (e ?? stdout.trimSpace)
-    }
-    let hint = if (method == "POST") { "; outcome unknown, check fab before retrying" } else { "" }
-    raise prefix + out.stderr.trimSpace + hint
-  }
-  file
+  let payload = if (method == "POST") { directory.withNewFile("body", body).file("body") } else { null }
+  callback.request(fab: fab, path: path, body: payload, chief: true, persistent: persistent)
 }

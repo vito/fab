@@ -361,78 +361,12 @@ let checkPath(p: String!, what: String!): Void {
   null
 }
 
-# A request to fab: the response body, or an error with fab's message.
-#
-# The port comes from fab.endpoint, not fab.ports: a Host.service's ports
-# are only known while it runs, and the tunnel fab passes in runs only while
-# something binds it (withServiceBinding below starts it for the request).
-# endpoint reads a Host.service's port from its definition, and a container
-# service's from its exposed ports; a container service exposing none is
-# taken to listen on fab's default port, 7070.
+# Each note call names one revision. Keep that key for every attempt.
 let call(fab: Service!, method: String!, path: String!, body: String!): String! {
-  let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
-  let port = endpoint.split(":").takeLast[0]!
-  let url = `http://fab:${port}${path}`
-  let out = container
-    .from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "curl"])
-    .withServiceBinding("fab", fab)
-    .withNewFile("/body.json", body)
-    .withEnvVariable("NONCE", Random.string)
-    .withExec(["sh", "-c", curlScript, "curl", method, url], expect: ReturnType.ANY)
-  let code = out.exitCode
-  let stdout = out.stdout
-  if (code != 0) {
-    # fab's error is the body (stdout); with none, fab stayed away (or curl
-    # itself failed), and the last line on stderr says so.
-    let said = if (stdout.trimSpace != "") { stdout.trimSpace } else { out.stderr.trimSpace.split("\n").takeLast[0] ?? "" }
-    raise `fab ${method} ${path}: ${said}`
-  }
-  stdout
+  if (method == "GET") { return callback.request(fab: fab, path: path).contents }
+  let payload = directory.withNewFile("body", body).file("body")
+  callback.request(fab: fab, path: path + "/" + Random.string, body: payload, replay: true).contents
 }
-
-# Fails (exit 22) on HTTP errors, printing fab's {"error"} body. The Host
-# is localhost: fab answers only to its own names (its DNS-rebinding guard),
-# and the tunnel lands on the host's localhost anyway.
-#
-# fab restarts (to upgrade) while agents work, so a request waits it out in
-# place rather than failing the agent's tool call: while nothing answers (a
-# refused or dropped connection) or fab says 503 (no runner yet), it tries
-# again, backing off to every 10s, for up to 10 minutes. fab shuts down
-# gracefully, so a request it took is answered. delivery/'s upload does the
-# same.
-let curlScript: String! = '''
-  attempt() {
-    if [ "$1" = GET ]; then
-      curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -H 'Host: localhost' "$2"
-    else
-      curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -X "$1" -H 'Host: localhost' -H 'Content-Type: application/json' --data-binary @/body.json "$2"
-    fi
-  }
-  patience=600
-  deadline=$(( $(date +%s) + patience ))
-  delay=1
-  while :; do
-    : > /tmp/out
-    status=$(attempt "$@" 2>/tmp/err)
-    code=$?
-    case "$code:$status" in
-      0:*) cat /tmp/out; exit 0 ;;
-      22:503|6:*|7:*|28:*|52:*|55:*|56:*) ;;
-      *) cat /tmp/out; cat /tmp/err >&2; exit "$code" ;;
-    esac
-    why=$(tail -n1 /tmp/err)
-    [ "$status" = 503 ] && why="503 $(cat /tmp/out)"
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "fab was away for ${patience}s: $why" >&2
-      exit "$code"
-    fi
-    echo "fab is away ($why); trying again in ${delay}s" >&2
-    sleep "$delay"
-    delay=$(( delay * 2 ))
-    [ "$delay" -gt 10 ] && delay=10
-  done
-'''
 
 let escapeQuery(s: String!): String! {
   s.replace("%", "%25").replace(" ", "%20").replace("&", "%26")

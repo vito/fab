@@ -1,0 +1,84 @@
+# Internal transport for calls back through fab's tunnel. Never wrap a
+# larger exec (especially a gh command) in the retry loop.
+type Callback {
+  # Also exercised against a refused socket and a fake clock in fab-dev.
+  client: Container! {
+    container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
+      .withNewFile("/callback", script)
+  }
+
+  """
+  GET or JSON POST. Writes are single-shot unless the caller supplies a
+  replay-safe body and path. Files keep images and transcripts off stdout.
+  """
+  request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
+    chief: Boolean! = false, persistent: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    # Host.service.ports only works while bound. The tunnel lands on
+    # localhost; send that Host to pass the DNS-rebinding guard.
+    let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
+    let port = endpoint.split(":").takeLast[0] ?? "7070"
+    let method = if (body == null) { "GET" } else { "POST" }
+    let mode = if (body == null or replay) { "retry" } else { "once" }
+    let c = client.withServiceBinding("fab", fab)
+      .withEnvVariable("NONCE", Random.string)
+    let args = ["sh", "/callback", mode, `http://fab:${port}${path}`]
+    if (chief) { args += ["-H", "X-Fab-Client: chief"] }
+    if (persistent) { args += ["-H", "X-Fab-Persistent: 1"] }
+    if (body != null) {
+      c = c.withFile("/body.json", body)
+      args += ["--json", "@/body.json"]
+    }
+    let out = c.withExec(args, expect: ReturnType.ANY)
+    let code = out.exitCode
+    let response = out.file("/response")
+    if (code != 0) {
+      let why = out.stderr.trimSpace.split("\n").takeLast[0] ?? ""
+      let reason = if (code == 22) {
+        let text = response.contents.trimSpace
+        let message = (JSON.decode(text) :: {{error: String}}).error rescue { e: Error! => null }
+        (message ?? text) + " " + why
+      } else { why }
+      let hint = if (method == "POST" and (code != 22 or why.contains("HTTP 5"))) {
+        "; outcome unknown, check fab before retrying"
+      } else { "" }
+      raise `fab ${method} ${path}: ${reason}${hint}`
+    }
+    response
+  }
+}
+
+# Alpine curl --retry misses an empty reply (52), common when the host
+# side of a tunnel is down. Keep the request fixed and only the last body.
+let script: String! = '''
+  mode=$1; shift
+  deadline=$(( $(date +%s) + 600 ))
+  delay=1
+  while :; do
+    remaining=$(( deadline - $(date +%s) ))
+    [ "$remaining" -gt 0 ] || break
+    timeout=30
+    [ "$remaining" -ge "$timeout" ] || timeout=$remaining
+    : > /response
+    status=$(curl -sS --globoff --connect-timeout 5 --max-time "$timeout" \
+      -H 'Host: localhost' -o /response -w '%{http_code}' "$@" 2>/err)
+    code=$?
+    case "$status" in
+      2??) [ "$code" != 0 ] || exit 0 ;;
+      000) ;;
+      *) code=22 ;;
+    esac
+    why="HTTP $status $(tail -n1 /err)"
+    [ "$mode" = retry ] || break
+    case "$code:$status" in
+      22:408|22:429|22:502|22:503|22:504|6:*|7:*|18:*|28:*|52:*|55:*|56:*) ;;
+      *) break ;;
+    esac
+    [ $(( $(date +%s) + delay )) -lt "$deadline" ] || break
+    echo "fab is away ($why); trying again in ${delay}s" >&2
+    sleep "$delay"
+    delay=$(( delay * 2 ))
+    [ "$delay" -le 10 ] || delay=10
+  done
+  echo "$why" >&2
+  exit "$code"
+'''

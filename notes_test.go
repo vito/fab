@@ -13,6 +13,29 @@ import (
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
 
+func TestNoteRequestReplay(t *testing.T) {
+	srv, r := apiServer(t)
+	in := NoteInput{ID: "one", Kind: "TASK", Text: "original"}
+	const path = "/v1/notes/request-one"
+	call(t, srv, "POST", path, in, 201, nil)
+	call(t, srv, "POST", "/v1/notes/request-two", in, 201, nil) // intentional revision
+	changed := in
+	changed.Text = "later"
+	call(t, srv, "POST", "/v1/notes", changed, 201, nil)
+	call(t, srv, "POST", path, changed, 400, nil)
+	var replay struct{ Note Note }
+	call(t, srv, "POST", path, in, 201, &replay)
+	current, history, err := r.Store.Note(t.Context(), in.ID)
+	if err != nil || len(history) != 3 || current.Text != changed.Text || replay.Note.Rev != 1 || replay.Note.Text != in.Text {
+		t.Fatalf("replay %+v, history %+v: %v", replay, history, err)
+	}
+	// A retry racing a deletion must not recreate the note.
+	if _, err := r.Store.db.Exec(`DELETE FROM notes WHERE id = 'one'; DELETE FROM note_revisions WHERE id = 'one'`); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "POST", path, in, 400, nil)
+}
+
 func TestNotesAPI(t *testing.T) {
 	srv, r := apiServer(t)
 	ctx := t.Context()

@@ -124,7 +124,10 @@ let checkNotesHostTunnel(source: Workspace!): String! {
   container.from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "curl", "jq"])
     .withFile("/usr/local/bin/fab", fabBinary(source))
-    .withDirectory("/notes", source.directory("notes"))
+    .withWorkdir("/src")
+    .withNewFile(".git/HEAD", "ref: refs/heads/main\n")
+    .withDirectory("notes", source.directory("notes"))
+    .withDirectory("callback", source.directory("callback"))
     .withEnvVariable("FAB_HOME", "/var/lib/fab")
     .withEnvVariable("FAB_NONCE", Random.string)
     .withNewFile("/usr/local/bin/check-notes-tunnel", notesTunnelScript, permissions: 493)
@@ -147,7 +150,7 @@ let notesTunnelScript: String! = '''
     curl -sS -u "$DAGGER_SESSION_TOKEN:" -H 'Content-Type: application/json' \
       --data-binary "$1" "http://127.0.0.1:$DAGGER_SESSION_PORT/query"
   }
-  R=$(gql '{"query": "{ moduleSource(refString: \"/notes\") { asModule { serve } } }"}')
+  R=$(gql '{"query": "{ moduleSource(refString: \"/src/notes\") { asModule { serve } } }"}')
   [ "$(echo "$R" | jq '.errors // [] | length')" = 0 ] || fail "serve notes: $R"
   # One request makes the tunnel and keeps only its ID, as the runner does.
   # Host.service is cached per session and caller module, and the tunnel

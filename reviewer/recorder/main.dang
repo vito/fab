@@ -103,17 +103,11 @@ type Recorder {
 }
 
 let post(api: Service!, path: String!, body: String!): String! {
-  let port = (api.endpoint rescue { e: Error! => "fab:7070" }).split(":").takeLast[0] ?? "7070"
-  let out = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
-    .withServiceBinding("fab", api)
-    .withNewFile("/body", body)
-    .withEnvVariable("NONCE", Random.string)
-    .withExec(["curl", "-sS", "--fail-with-body", "--retry", "8", "--retry-connrefused", "--max-time", "30",
-      "-H", "Host: localhost", "--json", "@/body", "--output", "/response", `http://fab:${port}${path}`], expect: ReturnType.ANY)
-  # curl truncates a regular file on retry; stdout keeps earlier 503 bodies.
-  if (out.exitCode != 0) {
-    let reason = out.file("/response").contents rescue { err: Error! => "" }
-    raise "review submission failed: " + reason + out.stderr
+  # Registration has a nonce; subsequent writes have a run and actor.
+  # Never replay unrelated writes (e.g. a check creating a workstream).
+  let review = path.containsMatch(`^/v1/workstreams/[^/]+/reviews(/[^/]+)?$`)
+  let payload = directory.withNewFile("body", body).file("body")
+  callback.request(fab: api, path: path, body: payload, replay: review).contents.trimSpace rescue {
+    err: Error! => raise "review submission failed: " + err.message
   }
-  out.file("/response").contents.trimSpace
 }

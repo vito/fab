@@ -245,7 +245,7 @@ type Fab {
       return `No final report for ${id}.`
     }
     # Never follow a URL supplied by a workstream or the HTML itself.
-    let html = response(api, "GET", "/r/" + esc(id) + "/report.html", "") rescue { err: Error! => null }
+    let html = response(api, "GET", "/r/" + esc(id) + "/report.html", "").sync rescue { err: Error! => null }
     if (html == null) { return `Final report unavailable for ${id}.` }
     `FINAL REPORT ${id}` + "\n" + reportText(html)
   }
