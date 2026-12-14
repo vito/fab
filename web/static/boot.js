@@ -120,6 +120,39 @@
         app.ports.themeChanged.send(choice);
       });
 
+      // One replaceable tail for the visible running conversation. Ignore
+      // callbacks queued by a previous stream, even after A → B → A.
+      var reply = null, watching = null;
+      function watchReply(target) {
+        if (reply && target && target[0] === watching[0] && target[1] === watching[1]) return;
+        if (reply) reply.close();
+        reply = null;
+        watching = target;
+        if (!target) return;
+        const [name, generation] = target;
+        const current = reply = new EventSource('/v1/conversations/' + encodeURIComponent(name) + '/live');
+        current.onmessage = function (e) {
+          if (reply !== current) return;
+          const frame = JSON.parse(e.data);
+          if (!frame) current.close();
+          app.ports.replyFrame.send([generation, frame]);
+        };
+        current.onerror = function () {
+          if (reply === current) app.ports.replyFrame.send([generation, null]);
+        };
+      }
+      app.ports.watchReply.subscribe(watchReply);
+      window.addEventListener('pagehide', function () {
+        if (reply) reply.close();
+        reply = null;
+      });
+      window.addEventListener('pageshow', function (e) {
+        if (e.persisted && watching) {
+          app.ports.replyFrame.send([watching[1], null]);
+          watchReply(watching);
+        }
+      });
+
       var source = null, stream = "";
       // Cached pages must not keep consuming the browser's SSE connections.
       window.addEventListener("pagehide", function () { if (source) source.close(); });

@@ -3,6 +3,7 @@ module Api exposing
     , AgentDetail
     , AlwaysAllowed
     , Block
+    , block
     , CatalogModel
     , Choice
     , ChoiceOption

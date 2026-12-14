@@ -13,7 +13,11 @@ try {
   const errors = [], writes = [], otherWrites = [], reads = [];
   await page.addInitScript(() => {
     window.EventSource = class extends EventSource {
-      constructor(...args) { super(...args); window.feed = this; }
+      constructor(...args) {
+        super(...args);
+        if (this.url.endsWith('/live')) window.reply = this;
+        else window.feed = this;
+      }
     };
   });
   page.on('pageerror', e => errors.push(e.message));
@@ -142,6 +146,7 @@ try {
     const item = threads.find(d => d.conversation.id === id);
     const reply = (json, status = 200) => route.fulfill({ status, json });
     if (request.method() === 'GET') {
+      if (action === 'live') return route.fulfill({ status: 204 });
       reads.push(id);
       if (offline) return route.abort();
       if (!id) return reply({ conversations: threads.map(d => d.conversation) });
@@ -279,6 +284,44 @@ try {
   await checkPaste();
   threads.shift();
   console.log('✔ dense JSON remains readable after reload and reopening a running thread');
+
+  // Synthetic snapshots, dispatched on the actual EventSource after the
+  // 204 fallback. The recording check covers Dagger's exporter separately.
+  await visit('/conversations/b_2');
+  await page.waitForFunction(() => window.reply?.readyState === EventSource.CLOSED);
+  const preview = history.locator('.chat-preview');
+  const update = async (text, base = 2) => page.evaluate(frame => {
+    window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+  }, { base, tools: 2, blocks: [{ kind: 'THINKING', text: 'Compare the timing samples.' }, { kind: 'TEXT', text }] });
+  await update('The longest');
+  await preview.getByText('The longest').waitFor();
+  await preview.getByText('Reasoning').click();
+  await update('The longest test takes 12 seconds.');
+  await preview.getByText('The longest test takes 12 seconds.').waitFor();
+  await preview.getByText('Compare the timing samples.').waitFor();
+  await preview.getByText('2 tool calls').waitFor();
+  await shot('reply-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('reply-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.evaluate(() => window.reply.dispatchEvent(new Event('error')));
+  await preview.waitFor({ state: 'detached' });
+  await update('The longest test takes 12 seconds.');
+  await preview.waitFor();
+  b.messages.push(msg('ASSISTANT', 'The longest test takes 12 seconds. Confirmed.'));
+  await update('Another step.', 3);
+  await history.getByText(/Confirmed/).waitFor();
+  await preview.getByText('Another step.').waitFor();
+  await update('Stale');
+  assert.equal(await history.getByText(/The longest/).count(), 1);
+  assert.doesNotMatch(await history.innerText(), /Stale/);
+  await link('a-1').click();
+  await history.getByText(/Use CSV/).waitFor();
+  await update('Wrong thread');
+  assert.doesNotMatch(await history.innerText(), /Wrong thread|Another step/);
+  b.messages.pop();
+  console.log('✔ provisional reasoning, incremental prose, disconnect, commit and navigation');
 
   // These are separate documents, not SPA transitions. Back restores A's
   // frozen Elm app, which hasn't seen B's edits.

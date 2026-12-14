@@ -65,6 +65,21 @@ port restoreDrafts : (D.Value -> msg) -> Sub msg
 port draftStorageFailed : (() -> msg) -> Sub msg
 
 
+port watchReply : Maybe ( String, Int ) -> Cmd msg
+
+
+port replyFrame : (( Int, D.Value ) -> msg) -> Sub msg
+
+
+type alias Preview =
+    { base : Int, blocks : List Api.Block, tools : Int }
+
+
+previewDecoder : D.Decoder Preview
+previewDecoder =
+    D.map3 Preview (D.field "base" D.int) (D.field "blocks" (D.list Api.block)) (D.field "tools" D.int)
+
+
 type alias Model =
     { active : Maybe Target
     , drafts : Dict String Draft
@@ -76,6 +91,7 @@ type alias Model =
     , models : List Api.CatalogModel
     , threads : Maybe (List Conversation)
     , listError : String
+    , preview : Maybe Preview
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -102,7 +118,7 @@ init flags =
     { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
+    , preview = Nothing, detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
     }
 
 
@@ -123,6 +139,7 @@ draftFor target m =
 type Msg
     = Refresh
     | GotThreads Int (Result Api.Error (List Conversation))
+    | PreviewChanged ( Int, D.Value )
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
     | Edit Target Draft
@@ -146,6 +163,7 @@ subscriptions m =
     Sub.batch
         [ draftStorageFailed (always StorageFailed)
         , restoreDrafts RestoreDrafts
+        , replyFrame PreviewChanged
         , if m.active /= Nothing then
             Time.every 5000 (always Refresh)
 
@@ -160,13 +178,13 @@ Within a generation allow just one outstanding read per resource.
 -}
 invalidate : Model -> Model
 invalidate m =
-    { m | generation = m.generation + 1, loadingList = False, loadingDetail = False }
+    { m | generation = m.generation + 1, preview = Nothing, loadingList = False, loadingDetail = False }
 
 
 leave : Model -> ( Model, Cmd Msg )
 leave m =
     if m.active /= Nothing then
-        ( reset m, Cmd.none )
+        ( reset m, watchReply Nothing )
 
     else if m.threads == Nothing then
         refresh ( m, Cmd.none )
@@ -194,7 +212,7 @@ enter target old =
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
     in
-    refresh load |> withCmd (Task.perform (always NoOp) (Dom.setViewport 0 0))
+    refresh load |> withCmd (watchReply Nothing) |> withCmd (Task.perform (always NoOp) (Dom.setViewport 0 0))
 
 
 withCmd : Cmd Msg -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
@@ -259,6 +277,38 @@ update shared msg m =
 
                     _ ->
                         ( next, Cmd.none )
+
+        PreviewChanged ( gen, raw ) ->
+            case m.detail of
+                Just d ->
+                    if gen /= m.generation || d.conversation.state /= "running" then
+                        stay
+
+                    else
+                        case D.decodeValue previewDecoder raw of
+                            Ok frame ->
+                                if frame.base > List.length d.messages then
+                                    -- The snapshot can beat the detail read. Keep it
+                                    -- hidden until that exact checkpoint arrives.
+                                    fetch d.conversation.id { m | preview = Just frame }
+
+                                else if frame.base < List.length d.messages then
+                                    stay
+
+                                else if m.preview == Just frame then
+                                    stay
+
+                                else
+                                    ( { m | preview = Just frame }
+                                    , if m.atEnd then latest d.conversation.id else Cmd.none
+                                    )
+
+                            Err _ ->
+                                -- End or disconnect. The ordinary poll stays active.
+                                fetch d.conversation.id { m | preview = Nothing }
+
+                Nothing ->
+                    stay
 
         GotDetail gen name result ->
             if gen /= m.generation || m.active /= Just (Thread name) then
@@ -350,13 +400,35 @@ update shared msg m =
 
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
 show d m =
+    let
+        watch =
+            if d.conversation.state == "running" then
+                watchReply (Just ( d.conversation.id, m.generation ))
+
+            else
+                watchReply Nothing
+    in
     if m.detail == Just d then
-        ( { m | detailError = "" }, Cmd.none )
+        ( { m | detailError = "" }, watch )
 
     else
-        ( { m | detail = Just d, detailError = "" }
-        , if m.atEnd then latest d.conversation.id else Cmd.none
+        ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview }
+        , Cmd.batch [ watch, if m.atEnd then latest d.conversation.id else Cmd.none ]
         )
+
+
+matchingPreview : ConversationDetail -> Maybe Preview -> Maybe Preview
+matchingPreview d preview =
+    case preview of
+        Just frame ->
+            if d.conversation.state == "running" && frame.base == List.length d.messages && (frame.tools > 0 || not (List.isEmpty frame.blocks)) then
+                preview
+
+            else
+                Nothing
+
+        Nothing ->
+            Nothing
 
 
 latest : String -> Cmd Msg
@@ -649,7 +721,7 @@ threadView target m =
                                 Ui.none
                         ]
                     ]
-                , Lazy.lazy2 history c.id d.messages
+                , Lazy.lazy3 history c.id d.messages (matchingPreview d m.preview)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress d
@@ -731,8 +803,8 @@ composer target m =
         ]
 
 
-history : String -> List Api.Transcript -> Html Msg
-history name messages =
+history : String -> List Api.Transcript -> Maybe Preview -> Html Msg
+history name messages preview =
     let
         scroll =
             D.field "target" <|
@@ -740,7 +812,28 @@ history name messages =
                     (D.field "scrollTop" D.float)
                     (D.field "clientHeight" D.float)
                     (D.field "scrollHeight" D.float)
+    in
+    div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
+        [ Lazy.lazy2 committed name messages
+        , case preview of
+            Just frame ->
+                div [ class "chat-preview chat-message" ]
+                    (div [ class "small muted" ]
+                        [ text "Live preview"
+                        , Ui.when (frame.tools > 0)
+                            (text (" · " ++ String.fromInt frame.tools ++ (if frame.tools == 1 then " tool call" else " tool calls")))
+                        ]
+                        :: reply name frame.blocks
+                    )
 
+            Nothing ->
+                Ui.none
+        ]
+
+
+committed : String -> List Api.Transcript -> Html Msg
+committed name messages =
+    let
         article mine label content =
             Html.article [ class "chat-message", classList [ ( "mine", mine ) ] ]
                 (Html.strong [] [ text label ] :: content)
@@ -755,8 +848,7 @@ history name messages =
                 Reply blocks ->
                     article False "Chief" (reply name blocks)
     in
-    div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        (List.map rowView (List.foldr collect [] messages))
+    div [] (List.map rowView (List.foldr collect [] messages))
 
 
 type Row
