@@ -173,6 +173,8 @@ type LastGate {
   verdict: String! = ""
   # Ordered lower-layer heads; the aggregate head alone cannot describe a stack.
   boundaries: [String!]! = []
+  # Resolve finding layer numbers against the plan that was reviewed.
+  branches: [String!]! = []
   """
   The reviewer gate's report, verbatim.
   """

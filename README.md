@@ -488,10 +488,13 @@ resume** on its row. This continues the same agent, not a new gate round.
    Ticks leave open choices alone. The workstream highlights unresolved
    blockers and owner advisories at delivery. No automatic ready or merge.
    The owner must convert a ready PR back to draft before a blocked delivery
-   can reuse it. Without a planned public description the body uses a
-   placeholder, never the builder's private reply. The PR footer for all
-   rounds shows locations, dispositions, fix commits and verification, not
-   private free text or notes.
+   can reuse it. Unless the builder is waiting on a blocking question, fab
+   asks once per build round for a missing PR plan before falling back to
+   one PR on the work branch. Without a planned public description the body
+   uses a placeholder, never the builder's private reply. The PR footer
+   shows locations, dispositions, fix commits and verification, not private
+   free text or notes. Each PR in a stack shows all trace links but only
+   its own findings. Unattributed findings appear separately on the top PR.
 
 **What the builder does on a kick-back.** The builder (including a
 replacement) answers each finding in the assigned round with `answerFinding`.

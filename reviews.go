@@ -75,6 +75,7 @@ type ReviewCall struct {
 }
 
 type discovery struct {
+	Layer          int    `json:"layer,omitempty"`
 	Claim          string `json:"claim"`
 	Worth          string `json:"worth"`
 	Severity       string `json:"severity"`

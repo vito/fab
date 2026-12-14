@@ -68,6 +68,7 @@ view =
                     , rule "BLOCK" "An in-scope IMPORTANT finding sends the work back to Build for fixes or explanations, then another review. After two automatic kick-backs, another BLOCK waits in Gate. In Needs you, review the impact and the builder’s replies."
                     , rule "Your choice" "Kick back once more with optional guidance (another BLOCK asks again), Accept risk and deliver a draft (the BLOCK stands), or Stop (Failed, TASK DROPPED, no retry question). To reuse a PR already marked ready after a BLOCK, convert it back to draft on GitHub."
                     , rule "No verdict" "If review returns without a verdict, choose whether to rerun the gate or deliver a draft without one. A review error can instead lead to Failed."
+                    , rule "PR stacks" "One gate reviews the stack from base to top. Each draft shows all trace links but only its own findings and how the builder addressed them. Look on the top PR for a separate list of findings with no clear layer. If a later plan drops a branch, Fab closes its open PR."
                     , rule "Closed without merging" "Choose Reopen, Open a new PR or Abandon. If the change spans a stack of PRs, Fab checks for every layer to merge. A reporter can finish later; the report isn’t the merge signal."
                     ]
                 , topic "Failed: retry, abandon or delete?"

@@ -74,6 +74,8 @@ One finding, as a finder reported it and the evidence checks placed it.
 Internal to `review`.
 """
 type Finding {
+  # For stack delivery only; zero means no single layer was identified.
+  layer: Int! = 0
   path: String!
   line: Int!
   """
@@ -968,6 +970,7 @@ type Rejection {
 }
 
 type Discovery {
+  layer: Int! = 0
   claim: String!
   worth: String!
   severity: String!
@@ -1087,6 +1090,7 @@ let screen(s: Subject!, j: Journal!, ran: [GateAgent!]!): Screened! {
         } else {
           let prior = if (s.previousNumbers.contains(r.previous)) { [r.previous] } else { [] :: [Int!]! }
           kept += [Finding(
+            layer: r.layer,
             path: primary.path,
             line: primary.line,
             claim: claim,
@@ -1447,6 +1451,8 @@ let merged(s: Subject!, rep: Finding!, others: [Finding!]!, severity: String!, c
   Finding(
     path: primary.path,
     line: primary.line,
+    # A merged finding with conflicting attributions has no single owner.
+    layer: if (all.all { f => f.layer == lead.layer }) { lead.layer } else { 0 },
     claim: lead.claim,
     evidence: primary.evidence,
     severity: tier,

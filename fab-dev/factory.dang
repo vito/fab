@@ -590,6 +590,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   assert(message: body) { body.contains("<details><summary>Review gate round 2: PASS · 1 finding at h2</summary>") and body.contains("- NIT #1 `README.md:9` → **no answer recorded**") }
   assert(message: body) { body.trimSpace.hasSuffix("<sub>Built by fab.</sub>") }
   assert(message: body) { !body.contains("fab.example") and !body.contains(briefText) }
+  assert { !body.contains("Unattributed") and !body.contains("whole stack") }
 
   # No provenance (an old runner), or null: no trace links, the rest as is.
   let bare = deliverPlanOf(f, delivering, "")[0]!.body
@@ -600,6 +601,53 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   let d2 = nextState(stepOf(f, nextState(unanswered), ev("tick"), gateSaid("h2", pass2)))
   assert { deliverPlanOf(f, d2, "")[0]!.body.contains("**resolved or answered in round 2; latest: no answer recorded**") }
   "footer: builder and per-round gate traces (session trace without agents), findings with answers, Built by fab; no brief, no fab link"
+}
+
+let checkStackFooters(f: Dagger.Factory!): String! {
+  let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let built = nextState(stepOf(f, started, settledEv(builderH), stackPlan("s1", "s2")))
+  let issue(path: String!, layer: Int!, severity: String!): String! {
+    JSON.encode({{path, layer, severity, line: 1, claim: "private claim", evidence: "private quote", worth: "impact", fix: "fix", fixKind: "change", reproduction: "", anchored: true, causedByChange: true, finders: ["one"], sources: [1]}})
+  }
+  let reviewed(head: String!, issues: [String!]!): String! {
+    `{"head":"${head}","review":{"run":"${head}","answered":2,"complete":true,"body":"private report","findings":[${issues.join(",")}]}}`
+  }
+  let first = reviewed("s2", [issue("core.go", 1, "IMPORTANT"), issue("docs.md", 2, "NIT"), issue("shared.go", 0, "NIT")])
+  let blocked = nextState(stepOf(f, built, ev("tick"), first))
+  let fixed = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{
+    builderState: "IDLE", head: "s3", answers: [
+      {{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: "private fix"}},
+      {{round: 1, finding: 2, status: "DECLINED", commit: "", note: "private rationale"}},
+      {{round: 1, finding: 3, status: "DEFERRED", commit: "", note: "private task"}},
+    ],
+  }})))
+  let ready = nextState(stepOf(f, fixed, ev("tick"), reviewed("s3", [issue("unknown.go", 9, "NIT")])))
+  let prov = JSON.encode({{fabUrl: "https://private.example", agents: [
+    {{handle: builderH, name: "builder", role: "builder", url: "https://dagger.cloud/build"}},
+    {{handle: "b2", name: "replacement", role: "builder", url: "https://dagger.cloud/fix"}},
+    {{handle: "f1", name: "r1/finder", role: "gate", url: "https://dagger.cloud/first"}},
+    {{handle: "f2", name: "r2/finder", role: "gate", url: "https://dagger.cloud/second"}},
+  ]}})
+  let acts = deliverPlanOf(f, ready, prov)
+  let lower = acts[0]!.body
+  let upper = acts[1]!.body
+  assert(message: lower) { lower.contains("IMPORTANT #1 `core.go:1` → **fixed in abc1234; resolved or answered in round 2**") and lower.contains("No findings for this layer.") }
+  assert(message: lower) { !lower.contains("docs.md") and !lower.contains("Unattributed") and !lower.contains("shared.go") and !lower.contains("unknown.go") }
+  assert(message: upper) { !upper.contains("core.go") and upper.contains("NIT #2 `docs.md:1` → **declined; resolved or answered in round 2**\n\n#### Unattributed findings\n\n- NIT #3 `shared.go:1` → **deferred;") }
+  assert(message: upper) { upper.contains("#### Unattributed findings\n\n- NIT #1 `unknown.go:1` → **no answer recorded**") }
+  acts.each { a =>
+    assert(message: a.body) { !a.body.contains("private") and !a.body.contains(briefText) and a.body.contains("BLOCK · whole stack") }
+    assert { ["build", "fix", "first", "second"].all { name => a.body.contains("https://dagger.cloud/" + name) } }
+    # gh finds an existing draft for this branch and rewrites its body.
+    let got = ghEdited(f, JSON.encode(a), fakeGh(a.base, true, ""))
+    assert(message: got.url) { got.url.contains(a.body.replace("\n", ";")) }
+  }
+  let unsupported = nextState(stepOf(f, ready, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported")))
+  assert { deliverPlanOf(f, unsupported, prov)[1]!.body == "Depends on #11\n\n" + upper }
+  let changed = nextState(stepOf(f, blocked, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
+  let replaced = deliverPlanOf(f, changed, prov)
+  assert { !replaced[0]!.body.contains("core.go") and replaced[1]!.body.contains("#### Unattributed findings\n\n- IMPORTANT #1 `core.go:1`") }
+  "stack footers: layer findings, unattributed on top, answers and verification, all traces on both drafts"
 }
 
 # The final report: a reporter's report becomes report.html; one that
@@ -706,6 +754,11 @@ let fakeGhScript: String! = '''
     *state*) echo OPEN ;;
     esac ;;
   "pr edit")
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = --body-file ] && cat "$a" >> /tmp/fakegh.log
+      prev="$a"
+    done
     if [ -n "$FAIL" ]; then echo "$FAIL" >&2; exit 1; fi
     case "$*" in
     *--base*)
