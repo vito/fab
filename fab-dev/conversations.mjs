@@ -1,6 +1,5 @@
-// Real SPA, demo server and model catalogue. Keep the companion conversation
-// API fixtures in sync with AgentMessage in agents.go. One mobile check also
-// delays and expands the demo board to exercise the Needs you jump.
+// Exercise the real handlers first. Then intercept conversation requests for
+// timing and failure cases. One mobile check also delays and expands the board.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
@@ -33,6 +32,80 @@ try {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${name}`);
     await page.screenshot({ path: `screens/${name}.png` });
   };
+  // No routes installed: these requests go to the demo's real database.
+  const posts = [];
+  const capture = req => {
+    if (req.method() !== 'GET') posts.push(new URL(req.url()).pathname);
+  };
+  page.on('request', capture);
+  const api = '/v1/conversations';
+  const saved = 'How is the export going?';
+  const fresh = 'What needs attention today?';
+  await visit('/conversations?kind=note&ref=atlas%2Forders');
+  assert.match(await box.inputValue(), /note \/atlas\/orders/);
+  await box.fill('Inspect the orders note');
+  await reload();
+  assert.equal(await box.inputValue(), 'Inspect the orders note');
+  await page.getByRole('link', { name: 'New', exact: true }).click();
+  await page.waitForURL('/conversations');
+  await page.locator('.chat-link').getByText(saved).waitFor();
+  assert.deepEqual(posts, []);
+  await shot('demo-new');
+  await box.fill(fresh);
+  await send.click();
+  await button('Pause').click();
+  await button('Resume').waitFor();
+  const id = new URL(page.url()).pathname.split('/').pop();
+  await box.fill('And tomorrow?');
+  assert(await send.isDisabled());
+  await shot('demo-paused');
+  await page.locator('.chat-link').getByText(saved).click();
+  await history.getByText(saved).waitFor();
+  const savedID = new URL(page.url()).pathname.split('/').pop();
+  assert.equal(await box.inputValue(), '');
+  const checkSaved = async () => {
+    await history.getByText(saved).waitFor();
+    assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+      saved, 'Reasoning', "I'll check both sources.", 'Call brief', 'Call events', 'Result events', 'Result brief', 'Reasoning',
+    ]);
+    for (const label of await history.locator('summary').all()) await label.click();
+    assert.deepEqual(await history.locator('pre').allTextContents(), [
+      'Check the brief and recent activity.', '{"scope":"atlas/export"}', '{"workstream":"atlas/export"}',
+      'The CSV build passed.', 'Include order totals.', 'Compare the output with the totals requirement.',
+    ]);
+  };
+  await checkSaved();
+  await reload();
+  await checkSaved();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await history.evaluate(el => { el.scrollTop = 0; });
+  await shot('demo-blocks');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await box.fill('Check the totals.');
+  await send.click();
+  await history.getByText('Check the totals.').waitFor();
+  await link(id).click();
+  await page.waitForURL(`/conversations/${id}`);
+  await reload();
+  await button('Resume').waitFor();
+  assert.equal(await box.inputValue(), 'And tomorrow?');
+  await button('Resume').click();
+  await history.getByText(/Demo chief · turn 1/).waitFor();
+  await send.click();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  await reload();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+    fresh, `Demo chief · turn 1. You started with: ${fresh}`, 'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
+  ]);
+  await link(savedID).click();
+  await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
+  assert.match(await history.innerText(), /interrupted/i);
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
+  page.off('request', capture);
+  console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
+
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({
     conversation: { id, title, state, model: 'gpt-5', updatedAt: new Date(Date.now() - age * 60000).toISOString() },
@@ -50,9 +123,9 @@ try {
   a.messages.push(
     { role: 'ASSISTANT', text: '', blocks: [
       { kind: 'THINKING', text: reasoning, signature },
-      { kind: 'TOOL_CALL', toolName: 'brief', arguments: { scope: 'atlas/export' } },
+      { kind: 'TOOL_CALL', callId: 'one', toolName: 'brief', arguments: { scope: 'atlas/export' } },
     ] },
-    { role: 'USER', text: '', blocks: [{ kind: 'TOOL_RESULT', toolName: 'brief', text: result }] },
+    { role: 'USER', text: '', blocks: [{ kind: 'TOOL_RESULT', callId: 'one', text: result }] },
     { role: 'ASSISTANT', text: answer + question, blocks: [
       { kind: 'TEXT', text: answer },
       { kind: 'THINKING', text: longReasoning, signature },
@@ -79,10 +152,10 @@ try {
     writes.push({ id, action, body });
     if (reject) return reply({ error: 'Chief is already busy' }, 409);
     if (!id) {
-      const fresh = thread('new-42', body.text, 'running', 0);
-      fresh.conversation.model = body.model || '';
-      threads.unshift(fresh);
-      return reply(fresh, 201);
+      const created = thread('new-42', body.text, 'running', 0);
+      created.conversation.model = body.model || '';
+      threads.unshift(created);
+      return reply(created, 202);
     }
     if (hold) await hold.promise;
     assert(['messages', 'pause', 'resume'].includes(action));
@@ -90,7 +163,7 @@ try {
     item.conversation.state = action === 'pause' ? 'paused' : 'running';
     item.conversation.updatedAt = new Date().toISOString();
     if (lose) return route.abort(); // committed but delivery is unconfirmed
-    return reply(item);
+    return reply(item, action === 'messages' ? 202 : 200);
   });
 
   // These are separate documents, not SPA transitions. Back restores A's

@@ -7,15 +7,19 @@ let browser: Container! {
 }
 
 type FabDev {
-  """Run the conversations UI against HTTP fixtures in Chromium."""
+  """Exercise the demo conversation handlers and HTTP edge cases in Chromium."""
   conversationsWeb(source: Workspace!): Void @check {
     print(conversationBrowser(source).stdout)
     null
   }
 
   let conversationBrowser(source: Workspace!): Container! {
+    let db = goSource(source)
+      .withFile("seed_test.go", source.file("fab-dev/testdata/conversation_test.go"))
+      .withExec(["go", "test", "-count=1", "-run=^TestSeedConversation$", "."])
+      .file("/tmp/fab.db")
     browser.withFile("conversations.mjs", source.file("fab-dev/conversations.mjs"))
-      .withServiceBinding("fab", demo(source, instance: Random.string))
+      .withServiceBinding("fab", demoService(source, "4s", false, Random.string, db))
       .withExec(["node", "conversations.mjs"])
   }
 
@@ -462,18 +466,25 @@ type FabDev {
     """
     instance: String! = "",
   ): Service! {
+    demoService(source, settle, noToken, instance, null)
+  }
+
+  let demoService(source: Workspace!, settle: String!, noToken: Boolean!, instance: String!, db: File): Service! {
     # Browsers reach it as http://fab:7070 (a service binding named fab).
     # Its owner merges a delivered PR 20s after it opens, seen within 5s.
     let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--demo-merge-after", "20s", "--tick-deliver", "5s", "--listen", "0.0.0.0:7070", "--host", "fab"]
     if (noToken) {
       args += ["--demo-no-token"]
     }
-    container.from("alpine:3.22")
+    let server = container.from("alpine:3.22")
       .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withEnvVariable("FAB_NONCE", instance)
       .withExposedPort(7070)
-      .asService(args: args)
+    if (db != null) {
+      server = server.withFile("/var/lib/fab/fab.db", db)
+    }
+    server.asService(args: args)
   }
 
   """`fab serve --demo --demo-no-token`: delivery fails, as in the live run."""
