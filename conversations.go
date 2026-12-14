@@ -1,0 +1,201 @@
+package fab
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+)
+
+// An input is committed before anything can act on it. Only the active
+// turn changes: its output is the last observed public message sequence,
+// not a transcript, an engine ID or a list of commands to perform.
+const conversationsSchema = `
+CREATE TABLE IF NOT EXISTS conversation_turns (
+	id          TEXT NOT NULL,
+	turn        INTEGER NOT NULL,
+	title       TEXT NOT NULL,
+	model       TEXT NOT NULL,
+	updated_at  TEXT NOT NULL,
+	state       TEXT NOT NULL,
+	input       TEXT NOT NULL,
+	output      TEXT NOT NULL DEFAULT '[]',
+	handle      TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (id, turn)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS conversation_busy ON conversation_turns(id)
+	WHERE state IN ('running','waiting','paused');
+`
+
+var errBusy = errors.New("conversation is busy or not in the requested state")
+
+type threadSummary struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Model     string `json:"model"`
+	State     string `json:"state"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+func (s threadSummary) active() bool {
+	return s.State == "running" || s.State == "waiting" || s.State == "paused"
+}
+
+type turn struct {
+	threadSummary
+	Number        int
+	Input, Handle string
+	Failure       string // safe category, never raw engine errors
+	Output        []AgentMessage
+}
+
+type thread []turn
+
+func (t thread) latest() turn { return t[len(t)-1] }
+
+func textMessage(role, text string) AgentMessage {
+	return AgentMessage{Role: role, Text: text, Blocks: []MessageBlock{{Kind: "TEXT", Text: text}}}
+}
+
+type threadDetail struct {
+	Conversation threadSummary  `json:"conversation"`
+	Messages     []AgentMessage `json:"messages"`
+	Error        string         `json:"error,omitempty"`
+}
+
+func (t thread) detail() threadDetail {
+	d := threadDetail{Conversation: t.latest().threadSummary}
+	for _, x := range t {
+		input := textMessage("USER", x.Input)
+		input.TurnState = x.State
+		d.Messages = append(d.Messages, input)
+		for _, msg := range x.Output {
+			// Only the replay copy needs opaque provider metadata.
+			msg.Blocks = slices.Clone(msg.Blocks)
+			for i := range msg.Blocks {
+				msg.Blocks[i].Signature = ""
+			}
+			d.Messages = append(d.Messages, msg)
+		}
+	}
+	switch d.Conversation.State {
+	case "interrupted":
+		d.Error = "The chief was interrupted. Actions may have taken effect. Check before asking again."
+	case "failed":
+		d.Error = t.latest().Failure
+		if d.Error == "" {
+			d.Error = "The turn failed."
+		}
+		d.Error += " Check any actions before asking again."
+	}
+	return d
+}
+
+func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at FROM conversation_turns AS t
+		WHERE turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=t.id) ORDER BY updated_at DESC,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []threadSummary{}
+	for rows.Next() {
+		var c threadSummary
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) thread(ctx context.Context, id string) (thread, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure FROM conversation_turns WHERE id=? ORDER BY turn`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var history thread
+	for rows.Next() {
+		var x turn
+		var raw string
+		x.ID = id
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &x.Output); err != nil {
+			return nil, err
+		}
+		history = append(history, x)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(history) == 0 {
+		return nil, ErrNotFound
+	}
+	return history, nil
+}
+
+// Persist runtime ownership in the opaque ID. rand.Text uses base32, so
+// real IDs cannot have the demo prefix even when both share a database.
+const demoPrefix = "demo-"
+
+func (s *Store) accept(ctx context.Context, id, text, model string, demo bool) (string, error) {
+	if id != "" && strings.HasPrefix(id, demoPrefix) != demo {
+		return "", ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var n int
+	var title, state string
+	if id == "" {
+		id = rand.Text()
+		if demo {
+			id = demoPrefix + id
+		}
+		runes := []rune(strings.Join(strings.Fields(text), " "))
+		title = string(runes[:min(len(runes), 80)])
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT turn,title,model,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&n, &title, &model, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+		if (threadSummary{State: state}).active() {
+			return "", errBusy
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input) VALUES(?,?,?,?,?,'running',?)`, id, n+1, title, model, now(), text)
+	if err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
+}
+
+func (s *Store) checkpoint(ctx context.Context, x turn) error {
+	if !x.active() {
+		x.Handle = ""
+	}
+	data, err := json.Marshal(x.Output)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,updated_at=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, now(), x.ID, x.Number)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errBusy
+	}
+	return nil
+}

@@ -49,6 +49,8 @@ type Runner struct {
 	Store      *Store
 	Factory    Factory
 	Agents     Agents
+	Chief      chiefRuntime
+	chiefs     sync.Map // conversation id -> current worker
 	Sessions   Sessions // released when a workstream ends, if set
 	ReportsDir string
 	// AttachmentsDir keeps the images builders' pull request plans
@@ -186,7 +188,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.Rules != nil && r.PromptSyncInterval >= 0 {
 		go r.watchRules()
 	}
-	return nil
+	return r.recoverChiefs(ctx)
 }
 
 // Stop is for after Start's ctx is done: no step starts then, and Stop

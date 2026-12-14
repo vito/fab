@@ -41,7 +41,8 @@ type Conversation struct {
 
 // AgentMessage is one message of an agent's conversation.
 type AgentMessage struct {
-	Role string `json:"role"` // SYSTEM, USER, ASSISTANT
+	Role      string `json:"role"`                // SYSTEM, USER, ASSISTANT
+	TurnState string `json:"turnState,omitempty"` // accepted conversation inputs only
 	// Text is the message's TEXT blocks, joined.
 	Text       string         `json:"text"`
 	Blocks     []MessageBlock `json:"blocks"`
@@ -51,11 +52,13 @@ type AgentMessage struct {
 // MessageBlock is one content block: TEXT, THINKING, TOOL_CALL,
 // TOOL_RESULT, or media.
 type MessageBlock struct {
-	Kind      string `json:"kind"`
-	Text      string `json:"text,omitempty"`
-	ToolName  string `json:"toolName,omitempty"`
+	Kind      string          `json:"kind"`
+	Text      string          `json:"text,omitempty"`
+	ToolName  string          `json:"toolName,omitempty"`
+	CallID    string          `json:"callId,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"` // as the engine sends it
-	Errored   bool   `json:"errored,omitempty"`
+	Errored   bool            `json:"errored,omitempty"`
+	Signature string          `json:"signature,omitempty"` // opaque, replay only
 }
 
 // TokenUsage counts tokens an LLM call (or a whole conversation) used.
