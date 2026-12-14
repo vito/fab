@@ -110,7 +110,8 @@ type DeleteWorkstream struct {
 	Reports        []string `json:"reports"`
 	// Files are under $FAB_HOME: its session's json and log, its reports
 	// and its pull requests' attachments.
-	Files []string `json:"files"`
+	Files   []string `json:"files"`
+	filesID string
 }
 
 // DeleteAgent is an agent of a workstream a deletion removes; Live ones
@@ -489,7 +490,8 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		for _, rep := range reports {
 			d.Reports = append(d.Reports, rep.Name)
 		}
-		d.Files = r.workstreamFiles(w.ID)
+		d.filesID = w.filesID()
+		d.Files = r.workstreamFiles(d.filesID)
 		p.Workstreams = append(p.Workstreams, d)
 		p.Counts.Agents += len(d.Agents)
 		p.Counts.Sessions += d.Sessions
@@ -532,6 +534,14 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		}
 	}
 	p.Counts.References = len(p.BlockedBy) + len(p.Labelled)
+	// Relays quote the note's path at the time of the answer.
+	former, err := st.strings(ctx, `SELECT old FROM former_paths WHERE id IN (SELECT value FROM json_each(?))`, jsonList(noteIDs))
+	if err != nil {
+		return p, err
+	}
+	for _, old := range former {
+		gone[old] = true
+	}
 	quotes, err := answerQuotes(ctx, st.db, gone, deletedWS)
 	if err != nil {
 		return p, err
@@ -898,9 +908,9 @@ func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions)
 			}
 		}
 		for _, dir := range []string{r.ReportsDir, r.AttachmentsDir} {
-			if dir != "" && validWSName(w.ID) {
+			if dir != "" && validWSName(w.filesID) {
 				// What is left: the directories the files were in.
-				removeEmptyDirs(filepath.Join(dir, wsFile(w.ID)))
+				removeEmptyDirs(filepath.Join(dir, wsFile(w.filesID)))
 			}
 		}
 		r.forgetWorkstream(w.ID)
@@ -1018,6 +1028,7 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 		return err
 	}
 	for _, q := range []string{
+		`DELETE FROM former_paths WHERE id IN (SELECT value FROM json_each(?1))`,
 		`DELETE FROM notes WHERE id IN (SELECT value FROM json_each(?1))`,
 		`DELETE FROM note_revisions WHERE id IN (SELECT value FROM json_each(?1))`,
 	} {
