@@ -105,9 +105,16 @@ try {
   await visit('/');
   const dot = page.locator('nav .working[href="/conversations"]');
   await dot.waitFor();
+  // Let the initial index read finish before EventSource opens.
+  const openFeed = Promise.withResolvers();
+  await page.route('**/v1/events', async route => { await openFeed.promise; await route.continue(); });
+  reads.length = 0;
   await reload();
   await dot.waitFor();
+  openFeed.resolve();
   await page.locator('.live.up').waitFor();
+  await page.unroute('**/v1/events');
+  assert.deepEqual(reads, [undefined], 'one startup summary request');
   const states = threads.map(t => t.conversation.state);
   threads.forEach(t => { t.conversation.state = 'idle'; });
   await page.evaluate(() => {
@@ -116,7 +123,21 @@ try {
   });
   await dot.waitFor({ state: 'detached' });
   threads.forEach((t, i) => { t.conversation.state = states[i]; });
-  console.log('✔ activity on Home load, reload and reconnect');
+  console.log('✔ one startup read, activity on Home load, reload and reconnect');
+
+  // Home's feed is closed while the document is frozen. No later event
+  // should be necessary to see a TASK created in the meantime.
+  await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  await visit('/how-it-works');
+  const note = await page.request.post('/v1/notes', { data: {
+    id: 'atlas/while-away', kind: 'TASK', text: 'Ready while away', labels: ['repo:sample/atlas'],
+  } });
+  assert.equal(note.status(), 201);
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored);
+  await page.locator('[data-start="atlas/while-away"]').waitFor();
+  await dot.waitFor();
+  console.log('✔ cached Home refreshes both Ready and chief activity on Back');
   await page.locator('.chief-link').click();
   await link('a-1').waitFor();
   const picker = page.getByLabel('Chief model');

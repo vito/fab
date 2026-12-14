@@ -123,7 +123,13 @@
       var source = null, stream = "";
       // Cached pages must not keep consuming the browser's SSE connections.
       window.addEventListener("pagehide", function () { if (source) source.close(); });
-      window.addEventListener("pageshow", function (e) { if (e.persisted) listen(stream); });
+      window.addEventListener("pageshow", function (e) {
+        if (!e.persisted) return;
+        listen(stream);
+        // The fresh stream has no cursor for events missed while frozen.
+        // Refresh the restored page once, independently of its chat index.
+        source.addEventListener("open", function () { app.ports.feed.send("pageshow"); }, { once: true });
+      });
       app.ports.listen.subscribe(listen);
       function listen(ws) {
         stream = ws;

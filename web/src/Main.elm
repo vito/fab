@@ -106,6 +106,7 @@ type alias Model =
     , chats : Chats.Model
     , stream : Maybe String
     , live : Bool
+    , reconnecting : Bool
     , gen : Int
     , themes : List Theme
     , theme : String
@@ -163,7 +164,7 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, page = page, chats = Chats.init raw, stream = Nothing, live = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, page = page, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -433,11 +434,17 @@ update msg model =
                 ( model, Cmd.none )
 
         Live up ->
-            if up && not model.live then
-                update (ChatMsg Chats.Refresh) { model | live = True }
+            let
+                next =
+                    { model | live = up, reconnecting = not up }
+            in
+            -- Startup already reads the index. Retry a failure or catch up
+            -- after a disconnect, not on the first healthy connection.
+            if up && (model.reconnecting || model.chats.listError /= "") then
+                update (ChatMsg Chats.Refresh) next
 
             else
-                ( { model | live = up }, Cmd.none )
+                ( next, Cmd.none )
 
         SystemDark d ->
             ( { model | dark = d }, Cmd.none )
