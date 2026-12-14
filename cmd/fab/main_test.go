@@ -26,13 +26,20 @@ func (f registeringFactory) Step(ctx context.Context, ws string, state fab.State
 	f.stop()
 	client := http.Client{Timeout: 2 * time.Second}
 	for _, req := range []struct {
-		path, body string
-		want       int
+		method, path, body string
+		want               int
 	}{
-		{"/tick", `{}`, 503},
-		{"/reviews", `{"nonce":"01234567890123456789","round":1,"head":"abc","labels":["one"]}`, 200},
+		{"POST", "/tick", `{}`, 503},
+		{"GET", "/preflight", "", 503},
+		{"POST", "/reviews", `{"nonce":"01234567890123456789","round":1,"head":"abc","labels":["one"]}`, 200},
+		{"GET", "/reviews", "", 200},
 	} {
-		resp, err := client.Post(f.url+"/v1/workstreams/"+ws+req.path, "application/json", strings.NewReader(req.body))
+		request, err := http.NewRequestWithContext(ctx, req.method, f.url+"/v1/workstreams/"+ws+req.path, strings.NewReader(req.body))
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(request)
 		if err != nil {
 			return nil, err
 		}

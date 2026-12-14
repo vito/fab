@@ -212,7 +212,9 @@ type server struct {
 // During step grace, serve reads and callbacks but don't take new work.
 func (s *server) needRunner(h http.HandlerFunc) http.HandlerFunc {
 	return s.callback(func(w http.ResponseWriter, r *http.Request) {
-		if s.r.ctx != nil && s.r.ctx.Err() != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		// Preflight is a GET but can open a new session.
+		read := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Pattern != "GET /v1/workstreams/{ws}/preflight"
+		if !read && s.r.ctx != nil && s.r.ctx.Err() != nil {
 			httpError(w, http.StatusServiceUnavailable, errors.New("the runner is shutting down"))
 			return
 		}
