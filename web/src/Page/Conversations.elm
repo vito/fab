@@ -14,6 +14,8 @@ import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Json.Decode as D
+import Markdown.Parser
+import Markdown.Renderer as Markdown
 import Shared exposing (Shared)
 import Task
 import Time
@@ -739,129 +741,235 @@ history name messages =
                     (D.field "clientHeight" D.float)
                     (D.field "scrollHeight" D.float)
 
-        -- Results carry a call ID, not a tool name. Match within each turn:
-        -- parallel calls can finish out of order and later turns can reuse IDs.
-        remember b calls =
-            if b.kind == "TOOL_CALL" && b.callId /= "" then
-                Dict.insert b.callId b.toolName calls
+        article mine label content =
+            Html.article [ class "chat-message", classList [ ( "mine", mine ) ] ]
+                (Html.strong [] [ text label ] :: content)
 
-            else
-                calls
+        rowView row =
+            case row of
+                Input state body ->
+                    article True
+                        (if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You")
+                        [ Lazy.lazy prose body ]
 
-        render item ( calls, rows ) =
-            let
-                current =
-                    if item.turnState == "" then calls else Dict.empty
-
-                resolve b =
-                    if b.kind == "TOOL_RESULT" && b.toolName == "" then
-                        { b | toolName = Dict.get b.callId current |> Maybe.withDefault "" }
-
-                    else
-                        b
-
-                row =
-                    messageView name { item | blocks = List.map resolve item.blocks }
-            in
-            ( List.foldl remember current item.blocks, row :: rows )
-
-        ( _, reversed ) =
-            List.foldl render ( Dict.empty, [] ) messages
+                Reply blocks ->
+                    article False "Chief" (reply name blocks)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        (List.reverse reversed)
+        (List.map rowView (List.foldr collect [] messages))
 
 
-messageView : String -> Api.Transcript -> Html Msg
-messageView name item =
+type Row
+    = Input String String
+    | Reply (List Api.Block)
+
+
+{-| A turn starts with the owner's input. Subsequent USER messages carrying
+results are part of the same reply, as are all the assistant steps.
+-}
+collect : Api.Transcript -> List Row -> List Row
+collect item rows =
     let
         role =
             String.toUpper item.role
 
-        label =
-            case role of
-                "USER" ->
-                    if item.turnState == "failed" || item.turnState == "interrupted" then
-                        "You · turn " ++ item.turnState
+        add b rest =
+            if role == "USER" && b.kind == "TEXT" then
+                Input item.turnState b.text :: rest
 
-                    else
-                        "You"
-
-                "ASSISTANT" ->
-                    "Chief"
-
-                _ ->
-                    role
-
-        result =
-            List.any (\b -> b.kind == "TOOL_RESULT") item.blocks
-
-        content =
-            if List.isEmpty item.blocks then
-                [ prose item.text ]
+            else if List.member b.kind [ "TEXT", "THINKING" ] && String.trim b.text == "" then
+                rest
 
             else
-                List.filterMap (block name) item.blocks
+                case rest of
+                    (Reply blocks) :: tail ->
+                        Reply (b :: blocks) :: tail
+
+                    _ ->
+                        Reply [ b ] :: rest
     in
-    if role == "SYSTEM" || List.isEmpty content then
-        Ui.none
+    if role == "SYSTEM" then
+        rows
+
+    else if List.isEmpty item.blocks then
+        add (Api.Block "TEXT" item.text "" "" "" False) rows
 
     else
-        Html.article [ class "chat-message", classList [ ( "mine", role == "USER" && not result ) ] ]
-            (Ui.when (not result) (Html.strong [] [ text label ]) :: content)
+        List.foldr add rows item.blocks
 
 
-{-| Preserve the literal text, including fence markers. Never interpret HTML
-or load remote resources from a transcript.
+type alias Entry =
+    { block : Api.Block, results : List Api.Block }
+
+
+{-| Pair within the reply before splitting at prose. Record the position of
+an actual call, not just its name: results can arrive out of order. Unmatched
+blocks stay visible and don't invent calls.
+-}
+reply : String -> List Api.Block -> List (Html Msg)
+reply name blocks =
+    let
+        pair ( i, b ) ( calls, matches, entries ) =
+            let
+                keep =
+                    ( i, b ) :: entries
+            in
+            if b.kind == "TOOL_CALL" && b.callId /= "" then
+                ( Dict.insert b.callId i calls, matches, keep )
+
+            else if b.kind == "TOOL_RESULT" then
+                case Dict.get b.callId calls of
+                    Just index ->
+                        ( calls, Dict.update index (\old -> Just (b :: Maybe.withDefault [] old)) matches, entries )
+
+                    Nothing ->
+                        ( calls, matches, keep )
+
+            else
+                ( calls, matches, keep )
+
+        ( _, results, reversed ) =
+            List.foldl pair ( Dict.empty, Dict.empty, [] ) (List.indexedMap Tuple.pair blocks)
+
+        flush pending rows =
+            if List.isEmpty pending then rows else activity name pending ++ rows
+
+        render ( i, b ) ( pending, rows ) =
+            if b.kind == "TEXT" then
+                ( [], Lazy.lazy prose b.text :: flush pending rows )
+
+            else
+                ( Entry b (Dict.get i results |> Maybe.withDefault [] |> List.reverse) :: pending, rows )
+
+        ( first, rest ) =
+            List.foldl render ( [], [] ) reversed
+    in
+    flush first rest
+
+
+{-| Render to Elm nodes, never HTML strings. The default renderer has no
+allowed HTML tags. Unsupported markup falls back to literal text.
 -}
 prose : String -> Html msg
 prose body =
     let
-        segment i s =
-            if modBy 2 i == 0 then
-                text s
+        base =
+            Markdown.defaultHtmlRenderer
 
-            else
-                Html.code [ class "chat-code" ] [ text ("```" ++ s ++ "```") ]
+        link info children =
+            case Url.fromString info.destination of
+                Just _ ->
+                    -- Only absolute HTTP(S) links, and only on explicit navigation.
+                    a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
 
-        parts =
-            String.split "```" body
+                Nothing ->
+                    span [] children
+
+        renderer =
+            { base
+                | link = link
+                , image = \image -> text image.alt
+                , orderedList = \start items -> Html.ol [ Html.Attributes.start start ] (List.map (Html.li []) items)
+                , codeBlock = \code -> Html.pre [ class "chat-code" ] [ Html.code [] [ text code.body ] ]
+                , table = \children -> div [ class "chat-table" ] [ Html.table [] children ]
+            }
+
+        -- elm-markdown merges inline tokens recursively. Bound both the input
+        -- and potential tokens before parsing: a dense JSON paste can otherwise
+        -- overflow the JS stack instead of returning a parse error.
+        delimiter c =
+            String.contains (String.fromChar c) "[]`*_~<>\n\u{000D}"
     in
-    if List.length parts > 1 && modBy 2 (List.length parts) == 1 then
-        div [ class "prose" ] (List.indexedMap segment parts)
-
-    else
+    if String.length body > 32768 || String.length (String.filter delimiter body) > 512 then
         Ui.textLines body
 
+    else
+        case Markdown.Parser.parse body |> Result.toMaybe |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe) of
+            Just (first :: rest) ->
+                div [ class "prose markdown" ] (first :: rest)
 
-block : String -> Api.Block -> Maybe (Html Msg)
-block name b =
+            _ ->
+                -- Even a successful parse can consume a whole log line as a
+                -- link definition, or discard an HTML comment.
+                Ui.textLines body
+
+
+activity : String -> List Entry -> List (Html Msg)
+activity name entries =
     let
-        detail label body =
-            Html.details [ class "chat-detail", classList [ ( "errored", b.errored ), ( "reasoning", b.kind == "THINKING" ) ] ]
-                [ Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text label ]
-                , Html.pre [] [ text body ]
+        count n noun =
+            String.fromInt n ++ " " ++ noun ++ (if n == 1 then "" else "s")
+
+        calls =
+            List.filter (\entry -> entry.block.kind == "TOOL_CALL") entries
+
+        errors =
+            entries
+                |> List.concatMap (\entry -> entry.block :: entry.results)
+                |> List.filter (\b -> b.kind == "TOOL_RESULT" && b.errored)
+                |> List.length
+
+        details =
+            List.map (entryView name) entries
+    in
+    if List.isEmpty calls then
+        details
+
+    else
+        [ Html.details [ class "chat-activity" ]
+            (Html.summary [ onClick (Reading name False) ]
+                [ Ui.icon Icon.chevronRight
+                , text ("Worked through " ++ count (List.length calls) "tool call")
+                , Ui.when (errors > 0) (span [ class "errored" ] [ text (" · " ++ count errors "error") ])
+                ]
+                :: details
+            )
+        ]
+
+
+entryView : String -> Entry -> Html Msg
+entryView name { block, results } =
+    let
+        literal b =
+            Html.pre [] [ text (String.join "\n" (List.filter ((/=) "") [ b.arguments, b.text ])) ]
+
+        detail kind label body =
+            Html.details [ class ("chat-detail " ++ kind) ]
+                (Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text label ] :: body)
+
+        output result =
+            div []
+                [ if result.errored then span [ class "errored" ] [ text "Error" ] else text "Result"
+                , literal result
                 ]
 
-        tool label =
-            Just (detail (label ++ "  " ++ b.toolName) (String.join "\n" (List.filter ((/=) "") [ b.arguments, b.text ])))
+        tool =
+            if block.toolName == "" then "Tool call" else block.toolName
     in
-    case b.kind of
-        "TEXT" ->
-            Just (prose b.text)
-
+    case block.kind of
         "THINKING" ->
-            if String.isEmpty (String.trim b.text) then
-                Nothing
-
-            else
-                Just (detail "Reasoning" b.text)
+            detail "reasoning" "Reasoning" [ literal block ]
 
         "TOOL_CALL" ->
-            tool "Call"
+            let
+                failed =
+                    List.any .errored results
+            in
+            detail (if failed then "errored" else "")
+                (if failed then tool ++ " · Error" else tool)
+                (div [] [ text "Arguments", literal block ]
+                    :: (if List.isEmpty results then
+                            [ div [] [ text "No result recorded" ] ]
+
+                        else
+                            List.map output results
+                       )
+                )
 
         "TOOL_RESULT" ->
-            tool (if b.errored then "Error" else "Result")
+            detail (if block.errored then "errored" else "")
+                ((if block.errored then "Error " else "Result ") ++ block.callId)
+                [ literal block ]
 
         _ ->
-            tool b.kind
+            detail "" block.kind [ literal block ]

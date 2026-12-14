@@ -435,9 +435,9 @@ opening the link sends nothing. For a workstream, **Start** and Ready to
 start on Home still work directly.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
-Read top to bottom or use **Latest** to jump to the end. Expand a tool
-call or result for details. When the provider supplies reasoning text,
-expand **Reasoning** at that point in the turn to read it in full.
+Read top to bottom or use **Latest** to jump to the end. Expand the tool
+count, then a call to see its arguments and result. Open **Reasoning**
+where the provider supplied it, inside the activity or alongside the reply.
 A running turn can continue while you’re elsewhere. **Pause** and
 **Resume** control that turn, not the draft. Pause waits for the current
 step to finish. Failed and interrupted turns stay marked in the transcript
