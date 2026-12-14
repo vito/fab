@@ -1,0 +1,53 @@
+{
+  "repo": "dagger/dagger",
+  "editorSpan": "a77edd59dcd98bf0",
+  "origin": "reconstructed",
+  "base": "f639d74da037c95e6c620a4756b031613087d16a",
+  "head": "2cb6386c6fbbf65f5bb80f91be90a945d6dcbe4e",
+  "round": 1,
+  "previousNumbers": [],
+  "previousBlockers": [],
+  "since": "",
+  "findings": [
+    {
+      "original": 2,
+      "actor": "general",
+      "finding": {
+        "claim": "If an inspection holds the import open, the writer's Close can succeed before its batch spills. A failed spill at idle eviction is only logged. The next batch reopens the shorter file and the import can finish as Complete with missing spans and a cached count that includes them.",
+        "worth": "Investigators can trust an incomplete snapshot and cannot reload it in that session.",
+        "severity": "CONCERN",
+        "fix": "Flush the corresponding tail with FlushSpans or FlushLogs before releasing each append reference. Propagate any failure through the existing discard/retry path. Test a write failure with an idle hold.",
+        "fixKind": "change",
+        "reproduction": "Ran TestReproActiveSpillFailure under go test -race ./engine/clientdb with a failing spill.testWriteHook at idle release between batches two and three; status said Spans:3 Complete:true Err:<nil>, but SpanIDs returned only one and three.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "engine/clientdb/import_stream.go",
+            "line": 157,
+            "evidence": "if err := errors.Join(err, db.Close()); err != nil {"
+          },
+          {
+            "path": "engine/clientdb/import_stream.go",
+            "line": 139,
+            "evidence": "if err := errors.Join(err, db.Close()); err != nil {"
+          },
+          {
+            "path": "engine/clientdb/store_registry.go",
+            "line": 309,
+            "evidence": "if store.refCount > 0 {"
+          },
+          {
+            "path": "engine/clientdb/store_registry.go",
+            "line": 252,
+            "evidence": "slog.Warn(\"closing idle telemetry store\", \"clientID\", clientID, \"err\", err)"
+          },
+          {
+            "path": "engine/clientdb/import_stream.go",
+            "line": 118,
+            "evidence": "status := TraceImportStatus{Spans: s.count, Complete: s.cancel == nil, Roots: make(map[string]string, len(s.roots))}"
+          }
+        ]
+      }
+    }
+  ]
+}

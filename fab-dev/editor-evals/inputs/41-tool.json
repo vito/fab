@@ -1,0 +1,87 @@
+{
+  "repo": "vito/fab",
+  "editorSpan": "3b5390ceeee5a80f",
+  "origin": "reconstructed",
+  "base": "28cd01a7cfd0911fc8cfbbd8d174d66d7d91ac93",
+  "head": "eb59a816991f27827d4c36c13e1b21a2cfba5eb5",
+  "round": 3,
+  "previousNumbers": [
+    1,
+    2,
+    3
+  ],
+  "previousBlockers": [],
+  "since": "",
+  "findings": [
+    {
+      "original": 4,
+      "actor": "general",
+      "finding": {
+        "claim": "A routine tool error disables the live preview for the rest of the turn. Could we distinguish provider aborts from Dagger’s `MCP.CallContent` recording an exception on a tool span for an errored result?",
+        "worth": "Owners lose streaming throughout otherwise successful investigations after one failed lookup.",
+        "severity": "CONCERN",
+        "fix": "In chief_display.go distinguish execution errors on materialized tool spans from provider aborts using Dagger's execution attributes. Extend recorded-chief with a failed tool followed by a successful reply.",
+        "fixKind": "change",
+        "reproduction": "TestReproFailedTool on the pinned Dagger engine returned HTTP 400 for /v1/needs in the recorded fixture: preview worked before the tool, then no display for step 4 despite idle, 7 saved messages, first result errored and final text “reply 0”.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "chief_display.go",
+            "line": 168,
+            "evidence": "if slices.ContainsFunc(s.Events, func(e *trace.Span_Event) bool { return e.Name == \"exception\" }) {"
+          },
+          {
+            "path": "chief_display.go",
+            "line": 169,
+            "evidence": "d.handle, d.phases, d.pending, d.deltas = \"\", nil, nil, nil"
+          },
+          {
+            "path": "chief_receiver.go",
+            "line": 52,
+            "evidence": "match := d.handle == h"
+          },
+          {
+            "path": "chief_stream.go",
+            "line": 81,
+            "evidence": "write(\"null\")"
+          }
+        ]
+      }
+    },
+    {
+      "original": 9,
+      "actor": "behavior",
+      "finding": {
+        "claim": "An ordinary failed tool call disables live output for the rest of the turn. Dagger emits an exception on the tool span too, so the provider-retry guard clears the chief handle. Could we distinguish tool results from aborted model requests?",
+        "worth": "Owners miss the streamed explanation and recovery after a tool error.",
+        "severity": "CONCERN",
+        "fix": "In chief_display.go distinguish errored tool executions (tool span with ERROR status) from provider Abort events. Add a recoverable tool failure before the final reply in the recorded check.",
+        "fixKind": "change",
+        "reproduction": "TestReproRecordedError on pinned Dagger returned HTTP 400 for the recorded events tool: first preview OK, then display ok=false despite state=idle, seven committed messages and final=\"reply 0\".",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "chief_display.go",
+            "line": 168,
+            "evidence": "if slices.ContainsFunc(s.Events, func(e *trace.Span_Event) bool { return e.Name == \"exception\" }) {"
+          },
+          {
+            "path": "chief_display.go",
+            "line": 169,
+            "evidence": "d.handle, d.phases, d.pending, d.deltas = \"\", nil, nil, nil"
+          },
+          {
+            "path": "chief_receiver.go",
+            "line": 52,
+            "evidence": "match := d.handle == h"
+          },
+          {
+            "path": "chief_stream.go",
+            "line": 81,
+            "evidence": "write(\"null\")"
+          }
+        ]
+      }
+    }
+  ]
+}

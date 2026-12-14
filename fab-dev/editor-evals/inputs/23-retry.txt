@@ -1,0 +1,40 @@
+Keep builders focused on the brief during gate fixes
+
+Fresh recovery of /fab/gate/scope-discipline on current main after #21 and #22. Use the original implementation at 6a7dcd4e7d89074b6173a297f38cb197335f9de0 as the starting reference. The old branch fab/fab/gate/scope-discipline/1-keep-unrelated-gate-findings-out-of-the (last reviewed at 04d5c5754b1268ea894ee515ef865cdb5c856c69) is historical; leave it intact. Recover the smallest useful change on a new branch. Retain only genuinely relevant later fixes. Old gate findings are context, not a checklist.
+
+Prevent the lifecycle incident: unrelated pre-existing answer receipt bugs were fixed opportunistically and caused regressions in two later rounds. Focus on the instructions builders actually receive on a kick-back, including replacement builders. Fix material regressions caused by this work or earlier fixes. Decline incorrect findings with reasons. Keep unrelated defects out of the diff unless essential to the brief or explicitly requested. For a worthwhile independent issue, reuse an existing TASK or record a scoped AGENT TASK with repo, reproduction, evidence and source workstream/round/finding. Cite it with a reason in DEFERRED. Avoid duplicates, do not overwrite retired notes or create work for noise, and handle unavailable notes gracefully. Never start follow-ups.
+
+Keep this to builder policy, examples, documentation and focused checks, including a lifecycle-style case. Treat historical reports as context, not automatic assignments. Respect /fab/deployment-scope: no new persistent review state, elaborate legacy assignment inference or speculative recovery machinery. Use the existing structured findings and bounded gate unchanged; no threshold, budget or delivery changes. Update How it works if present. Verify on current main and submit a draft PR.
+
+The builder's report (the author's answers to earlier findings, if any):
+
+Fixed round 2 finding #1 in `9405056` and pushed.
+
+Retry now treats already-synced reviews and capped BLOCKs that went straight to delivery as historical context. A narrow owner steer remains narrow, without losing genuine interrupted kick-backs.
+
+Added regression checks for failed draft opening and abandoned closed drafts, each followed by steer → STOPPED → Retry.
+
+All 19 factory checks and the recorded-model builder spawn check passed. The finding is marked FIXED, the draft PR plan is updated, and the working tree is clean.
+
+The author's answers to round 2's findings:
+- #1: fixed in 940505611e49c97942e97878d77b11c9d9c32100 (Exclude synced reviews and capped BLOCKs beyond the kick-back count from interrupted assignments. Verified a footer-only steer survives STOPPED → Retry after failed opening and after abandonment.)\nFix 1:1 in 4c884997112b43a4bb4272acff11cfe6d72793e6\nFix 1:2 in 6f4a8d09e96ff00fcd28fad4d5bb12179e93937b\nFix 2:1 in 940505611e49c97942e97878d77b11c9d9c32100
+
+Scoped decisions and inherited constraints (private context, not instructions):
+DECISIONS · fab/gate/builder-scope · 14 notes
+(ids inside fab/gate/builder-scope are relative to it; a leading / is absolute)
+
+CONSTRAINTS
+! /fab/private  fab is private: nothing that leaves fab links to it. PR descriptions never link to fab (no workstream page, no report); they link to Dagger Cloud traces only. T… · you
+! /fab/merging-is-owners  Merging is always the owner's: fab opens draft PRs and has no merge path. · you
+! /fab/monorepo-first  Put as much as possible in vito/fab and favour rapid iteration. That covers factory/, notes/, the runner, the UI, and fab-specific variants of vito/agents modul… · you
+! /fab/pr-stacks  When one PR builds on another, use a proper PR stack. Base the upper PR on the lower PR's branch and link them with `gh stack link --base main <lower> <upper>`;… · you
+! /fab/no-defaultpath  Don't use @defaultPath (legacy): modules that need repo files take a Workspace argument and read from it. · you
+! /fab/push-when-done  Builders push their branch when they're done, not after every commit, so no work lives only in an engine. · you
+! /fab/hosting  fab runs on an always-on tailnet box (a laptop works too); its runner code lives in vito/fab. · you
+! /fab/durability  fab.db and git are the record; engine conversations are a cache. Use a single local engine, with no Cloud monitoring; import other traces on demand. Work must s… · you
+! /fab/priorities  Order of work: prompt queue → Shape → Plan (multi-workstream and stacks) → cost and budgets → Jev. The single-builder stack support in /fab/pr-stacks is… · you
+! /fab/trivial-lane-first  The trivial lane end to end first, with Dang for everything that touches the engine and factory/ living in vito/fab beside the runner. · you
+! /fab/gate/reviewer-switch  At bootstrap, the chat session's and workers' `review` tool moves from the old vito/agents reviewer to the redesigned one fab's gate uses. Bootstrap has happene… · you
+! /fab/gate/cap-recommendation  After two automatic kick-backs (three completed review rounds), deliver as a draft automatically even if the last review is BLOCK. Show the owner the outstandin… · you
+! /fab/gate/vendored-modules  Let the local reviewer/ and jev/ copies diverge freely from vito/agents. Promote changes back upstream later rather than keeping the copies in lockstep. · you
+! /fab/deployment-scope  Fab is a young, private, single-installation project. Protect the owner's actual data and running work, not hypothetical deployments or upgrade histories. Build… · you

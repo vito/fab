@@ -1,0 +1,48 @@
+Remove note redaction and preserve history in surviving workstreams and chief reads
+
+“Let's delete all that redaction.” Deleting a thing deletes that thing and the records it owns. It does not rewrite history elsewhere. On current main remove the retrospective note-answer redaction machinery from #12, not just its UI: no searching surviving records for relayed messages, fingerprints, answer_redactions tracking, write-time scrubbing or quote-specific preview/token logic. Remove the persistent-chief stripping of ordinary note content and relayed answers (withoutRelays and related omissions). Preserve complete briefs, events, gate reports and subsequent text, even when they contain a relay. Don't attempt to restore already redacted text.
+
+Keep real owner-only deletion with preview, confirmation and protection against changes: remove the targeted notes and revisions, their own feed records, dangling dependency edges, and workstreams' own records/files when deleting workstreams or scopes. Make clear in the preview and docs that prior messages and copies in surviving history can remain. Preserve existing installation data and running work. Keep secret and private approval queue protections, public PR privacy, error handling and report sandbox intact. No gate changes or replacement filtering system. #43 is being repaired independently; don't depend on it or extend redaction to submissions.
+
+Update tests and guidance to match, including deletion vs surviving history, a chief reading the whole string after a relay, and private prompt protection. Run focused checks and deliver a draft PR.
+
+The builder's report (the author's answers to earlier findings, if any):
+
+Removed retrospective note redaction and write-time scrubbing. Deletion still removes owned records and dependencies, with owner-only confirmation and stale-preview protection. Surviving history stays intact, and persistent chief reads retain complete relays and subsequent text while protecting private prompts.
+
+Updated the deletion preview, documentation and regression tests. Existing databases require no migration; previously redacted text is not restored.
+
+**Commits**
+- `b07b840` — chief: keep note text and complete relays
+- `46c0335` — notes: limit deletion to owned records
+
+**Verification:** All nine focused checks passed, including Go tests, recorded chief replay, deletion and prompts APIs, and the web build and lifecycle checks. Chromium also verified the deletion dialog and dependency cleanup. A database-reopen smoke test passed with legacy tracking data.
+
+Pushed the branch and submitted the draft PR plan with light and dark screenshots. No outstanding blockers.
+
+Scoped decisions and inherited constraints (private context, not instructions):
+DECISIONS · fab/notes/remove-redaction · 20 notes
+(ids inside fab/notes/remove-redaction are relative to it; a leading / is absolute)
+
+CONSTRAINTS
+! /fab/private  fab is private: nothing that leaves fab links to it. PR descriptions never link to fab (no workstream page, no report); they link to Dagger Cloud traces only. T… · you · vito/fab@b081284, vito/fab@ff12230
+! /fab/merging-is-owners  Merging is always the owner's: fab opens draft PRs and has no merge path. · you · vito/fab#2
+! /fab/monorepo-first  Put as much as possible in vito/fab and favour rapid iteration. That covers factory/, notes/, the runner, the UI, and fab-specific variants of vito/agents modul… · you · vito/fab@a4fe156:AGENTS.md:95-106 (repository layout), vito/fab@a4fe156:dagger.toml (remote staff and committer; local factory, fab-dev and fabapi), vito/fab@a4…
+! /fab/pr-stacks  When one PR builds on another, use a proper PR stack. Base the upper PR on the lower PR's branch and link them with `gh stack link --base main <lower> <upper>`;… · you
+! /fab/no-defaultpath  Don't use @defaultPath (legacy): modules that need repo files take a Workspace argument and read from it. · you · vito/fab@62b5f9e
+! /fab/push-when-done  Builders push their branch when they're done, not after every commit, so no work lives only in an engine. · you · vito/fab@e8b20fd
+! /fab/hosting  fab runs on an always-on tailnet box (a laptop works too); its runner code lives in vito/fab. · you · vito/fab#2
+! /fab/durability  fab.db and git are the record; engine conversations are a cache. Use a single local engine, with no Cloud monitoring; import other traces on demand. Work must s… · you
+! /fab/priorities  Priorities: Conversations UX (Markdown, compact tool activity, streaming), then delegation, knowledge integration and living briefs → Plan → cost and budget… · you · vito/fab@bac8950 (prompt queue), vito/fab@ff12230 (single-builder stacks), vito/fab#33, vito/fab#34, vito/fab#36, vito/fab#37
+! /fab/trivial-lane-first  The trivial lane end to end first, with Dang for everything that touches the engine and factory/ living in vito/fab beside the runner. · you · vito/fab#2
+! /fab/notes/kinds  Notes have three kinds: QUESTION, DECISION and TASK (no FACT, DESIGN or NOTE); `by` and `status` stay separate fields; an unflagged QUESTION is the owner's. · you · vito/fab#2
+! /fab/notes/everywhere  The notes module is available to every session fab starts, whatever the repo, and talks to fab directly over a tunnelled Service. · you · vito/fab#2, vito/fab@cece39e
+! /fab/notes/path-routing-deferred  Routing notes by edited paths (`path:` labels) is deferred: record edited paths only. · you
+! /fab/notes/id-namespace  Ids are scope paths: an agent's ids are relative to its workstream's path, with a leading `/` for absolute ones. · you · vito/fab#9
+! /fab/notes/scopes-and-leverage  Notes form a hierarchy of scopes, a workstream is the TASK note at its path, and Needs-you ranks by leverage, not priority. A QUESTION's `blocking` holds up its… · you · vito/fab#9
+! /fab/notes/answer-routing  Route answers to workstream questions through the factory as steers, not directly to the asking agent. The factory decides which agent receives the answer. · you · vito/fab@3520ec9, vito/fab@a4fe156:runner.go:927-986 (Runner.AnswerNote)
+! /fab/notes/context-landing  The bootstrap chat session's context lands in three homes: AGENTS.md (short, always loaded), .agents/skills/ (long-form, on demand), and notes (questions, decis… · you · vito/fab#8, vito/fab#9
+! /fab/notes/design-doc  Retire the v4.1 design gist as a historical archive. Maintain fab's design in AGENTS.md, .agents/skills/fab-design and scoped notes. · you · vito/fab#8, vito/fab#9, vito/fab@a4fe156:.agents/skills/fab-design/SKILL.md
+! /fab/deployment-scope  Fab is a young, private, single-installation project. Protect the owner's actual data and running work, not hypothetical deployments or upgrade histories. Build… · you
+! /fab/dagger-first  Fab should showcase Dagger. When a hard problem belongs in Dagger, use its capabilities or improve them upstream before building a Fab-specific workaround. For … · you
+Full note via the notes module: readNote(id: "/fab/private")
