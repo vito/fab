@@ -31,6 +31,7 @@ type alias Model =
     , refresh : Int
     , transcriptRequests : Dict String Int
     , steerRequest : Int
+    , steerEditedSinceSend : Bool
     , upgrade : Upgrade
     , upgradeRequest : Int
     , tickRequest : Int
@@ -107,6 +108,7 @@ init _ wsId agent =
             , refresh = 0
             , transcriptRequests = Dict.empty
             , steerRequest = 0
+            , steerEditedSinceSend = False
             , upgrade = Checking
             , upgradeRequest = 0
             , tickRequest = 0
@@ -305,15 +307,19 @@ update shared msg model =
             finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
 
         SetSteer s ->
-            ( { model | steer = s, steerStatus = "", steerRequest = model.steerRequest + 1 }, Cmd.none )
+            ( { model | steer = s, steerStatus = "", steerEditedSinceSend = True }, Cmd.none )
 
         SendSteer ->
             if not (hasTarget model) || String.trim model.steer == "" then
                 ( model, Cmd.none )
 
             else
-                ( { model | steerStatus = "Sending…", steerRequest = model.steerRequest + 1 }
-                , Api.steer model.id (String.trim model.steer) (Steered (model.steerRequest + 1))
+                let
+                    next =
+                        model.steerRequest + 1
+                in
+                ( { model | steerStatus = "Sending…", steerRequest = next, steerEditedSinceSend = False }
+                , Api.steer model.id (String.trim model.steer) (Steered next)
                 )
 
         Steered request result ->
@@ -323,7 +329,11 @@ update shared msg model =
             else
                 case result of
                     Ok () ->
-                        reload { model | steer = "", steerStatus = "Sent to the factory." }
+                        reload
+                            { model
+                                | steer = if model.steerEditedSinceSend then model.steer else ""
+                                , steerStatus = "Sent to the factory."
+                            }
 
                     Err e ->
                         ( { model | steerStatus = e.message }, Cmd.none )

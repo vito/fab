@@ -152,10 +152,42 @@ try {
   const bad = await hold(`GET ${path(B)}`, refresh);
   await bad(detail(A));
   await checkB('Export orders (updated)');
-  const sent = await hold(`POST ${path(B)}/steer`, () => send('Send this'), { text: 'Send this' });
+
+  const submit = text => hold(`POST ${path(B)}/steer`, () => send(text), { text });
+  const receipt = page.locator('#steer .hint');
+  const failed = await submit('First instruction');
   await steer.fill('Next draft');
-  await sent({});
+  await failed({ error: 'Could not send instruction' }, 500);
   assert.equal(await steer.inputValue(), 'Next draft');
+  assert.equal(await receipt.innerText(), 'Could not send instruction');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('steer-error');
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  const sent = await submit('Send this');
+  await steer.fill('Keep this draft');
+  const afterSend = await hold(`GET ${path(B)}`, () => sent({}));
+  await afterSend(detail(B, 'Export orders (steered)'));
+  await checkB('Export orders (steered)');
+  assert.equal(await steer.inputValue(), 'Keep this draft');
+  assert.equal(await receipt.innerText(), 'Sent to the factory.');
+  await shot('steer-success');
+
+  const superseded = await submit('Earlier instruction');
+  const latestSend = await submit('Later instruction');
+  await latestSend({ error: 'Later instruction failed' }, 500);
+  await superseded({});
+  assert.equal(await receipt.innerText(), 'Later instruction failed');
+  assert.equal(await steer.inputValue(), 'Later instruction');
+  await checkB('Export orders (steered)');
+  const retry = await submit('Later instruction');
+  const afterRetry = await hold(`GET ${path(B)}`, () => retry({}));
+  await afterRetry(detail(B, 'Export orders (retried)'));
+  assert.equal(await steer.inputValue(), '');
+  assert.equal(await receipt.innerText(), 'Sent to the factory.');
+  console.log('✔ Steer acknowledges edits on success and failure, refreshes on success and ignores superseded submissions');
+
   const tick = await hold(`POST ${path(B)}/tick`, () => menu('tick'), {});
   await tick({});
   await heading(title(B));
