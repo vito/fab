@@ -41,6 +41,8 @@ type Fab {
   let api: Service!
   let token: Secret
   let persistent: Boolean! = false
+  let proposalPath: String! = ""
+  let turnNumber: Int! = 0
 
   new(
     """
@@ -55,7 +57,12 @@ type Fab {
     githubToken: Secret = null,
     """Use the prompt-safe API projection for durable conversations."""
     persistent: Boolean! = false,
+    conversation: String! = "", turn: Int! = 0,
   ) {
+    if (persistent and conversation != "" and turn > 0) {
+      self.proposalPath = "/v1/conversations/" + esc(conversation) + "/proposals"
+      self.turnNumber = turn
+    }
     self.persistent = persistent
     self.token = githubToken
     self.api = fab
@@ -66,7 +73,8 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let chief = base.withTools(currentNode).withSystemPrompt(guide)
+    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals"] } else { [] }
+    let chief = base.withTools(currentNode, except: hidden).withSystemPrompt(guide)
       .withSkills(directory: currentModule.source.directory("skills"))
     let configured = token
     # A configured secret command may return empty on a logged-out host.
@@ -341,6 +349,41 @@ type Fab {
     handle: String!,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     agentText(get("/v1/agents/" + esc(handle.trimSpace)))
+  }
+
+  """
+  This conversation's note drafts and outcomes, oldest first. Check before
+  refining: the owner can edit, accept or dismiss between calls. Only
+  pending entries are drafts. Use the latest version for the target id.
+  """
+  noteProposals: String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    get(proposalPath)
+  }
+
+  """
+  Proactively propose a new note or revision for owner review, NOT a write.
+  Same absolute id and latest proposal version to refine (or propose again
+  after review); omit version only the first time at this id. Supply the full
+  proposed text. Omitted metadata inherits from the draft or current note.
+  As with writeNote, USER only for the owner's words or decisions. Keep a
+  TASK title on line one; file a QUESTION under its TASK. Never answer here.
+  """
+  proposeNote(
+    id: String!, kind: Kind!, text: String!, version: String = null,
+    by: Author! = Author.AGENT, status: Status = null, evidence: [String!] = null,
+    options: [String!] = null, recommended: String = null, design: Boolean = null,
+    blocking: Boolean = null, blockedBy: [String!] = null, labels: [String!] = null,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let body = JSON.encode({{turn: turnNumber, version: version, note: {{
+      id: clean(id), kind: toString(kind), text: text, by: toString(by),
+      status: if (status == null) { "" } else { toString(status) },
+      evidence: evidence, options: options, recommended: recommended, design: design,
+      blocking: blocking, blockedBy: blockedBy, labels: labels,
+    }}}})
+    let saved = decode(post(proposalPath, body))
+    "Pending owner review, not written: " + clean(id) + " · version " + str(saved, "version")
   }
 
   # ── Acting: only when the owner asked, in this conversation ───────────
