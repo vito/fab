@@ -70,7 +70,7 @@ try {
 
   // Match the actual method and escaped target before releasing anything.
   let seq = 0;
-  async function hold(key, trigger, body) {
+  async function hold(key, trigger = () => {}, body) {
     const { promise, resolve, reject } = Promise.withResolvers();
     pending.set(key, resolve);
     const timer = setTimeout(() => reject(new Error(`Missing ${key}; unexpected: ${unexpected}`)), 6000);
@@ -194,6 +194,88 @@ try {
   await checkB();
   await shot('workstream-light');
   console.log('✔ latest live refresh wins, wrong payload rejected, new edit survives and Tick reloads');
+
+  // Keep one more refresh outstanding at every paint, including initial load.
+  // The rail and the transcript can lag behind detail independently.
+  const agent = { handle: 'builder-1', ws: B, role: 'builder', state: 'RUNNING' };
+  const blocker = 'atlas/format';
+  const liveDetail = n => ({ ...detail(B, `Export ${n}`), agents: [agent], task: { id: B, blockedOn: [blocker] } });
+  const transcript = n => ({ agent, messages: [{ role: 'assistant', blocks: [{ kind: 'TEXT', text: `Message ${n}` }] }] });
+  const agentRead = `GET /v1/agents/${agent.handle}`;
+  const loadBlocker = async (release, n) => {
+    const respond = await hold(`GET /v1/notes/${encodeURIComponent(blocker)}`, () => release(liveDetail(n)));
+    return () => respond({ note: { id: blocker, text: `Blocker ${n}` } });
+  };
+  const initial = await hold(`GET ${path(B)}`, () => visit(B));
+  const nextRead = await hold(`GET ${path(B)}`, refresh);
+  const initialBlocker = await loadBlocker(initial, 0);
+  await heading('Export 0');
+  const nextBlocker = await loadBlocker(nextRead, 1);
+  await nextBlocker();
+  await heading('Export 1');
+  const toggle = page.locator(`[data-transcript="${agent.handle}"]`);
+  const beforeClose = await hold(agentRead, () => toggle.click());
+  await toggle.click();
+  const reopened = await hold(agentRead, () => toggle.click());
+  await beforeClose(transcript('closed'));
+  assert.equal(await page.locator('.msg-body').count(), 0);
+  await reopened(transcript(1));
+  await steer.fill('Draft through live updates');
+
+  async function liveRead(n) {
+    const [ws, ns, needs, queues, messages] = await Promise.all([
+      hold(`GET ${path(B)}`),
+      hold(`GET /v1/notes?scope=${encodeURIComponent(B)}`),
+      hold(`GET /v1/needs?scope=${encodeURIComponent(B)}`),
+      hold('GET /v1/prompt-queues'),
+      hold(agentRead),
+      refresh(),
+    ]);
+    return {
+      detail: () => loadBlocker(ws, n),
+      async rest() {
+        await ns({ notes: [{ id: `${B}/format`, text: `Format ${n}`, kind: 'DECISION' }] });
+        await needs({ needs: [{ kind: 'note', note: { id: `${B}/review`, text: `Review ${n}?`, kind: 'QUESTION', status: 'OPEN' } }] });
+        await queues({ queues: [{ ws: B, state: `Queue ${n}` }] });
+        await messages(transcript(n));
+      },
+    };
+  }
+  async function checkLive(n) {
+    assert.equal(await page.locator('h1').innerText(), `Export ${n}`);
+    assert.equal(await page.locator('.note-line').getAttribute('title'), `Format ${n}`);
+    assert.equal(await page.locator('.need-text').innerText(), `Review ${n}?`);
+    assert((await page.locator('details.more .kv').textContent()).includes(`Queue ${n}`));
+    assert.equal(await page.locator('.msg-body').innerText(), `Message ${n}`);
+    assert.equal(await page.getByText(`Blocker ${n}`, { exact: true }).count(), 1);
+    assert.equal(await steer.inputValue(), 'Draft through live updates');
+  }
+  let older = await liveRead(2);
+  for (const n of [2, 3, 4]) {
+    const newer = await liveRead(n + 1);
+    const finishBlocker = await older.detail();
+    await older.rest();
+    await finishBlocker();
+    await checkLive(n);
+    older = newer;
+  }
+  const olderBlocker = await older.detail();
+  const newest = await liveRead(6);
+  const newestBlocker = await newest.detail();
+  // New detail must not invalidate the previous blocker while its own is pending.
+  await olderBlocker();
+  assert.equal(await page.getByText('Blocker 5', { exact: true }).count(), 1);
+  await newest.rest();
+  await newestBlocker();
+  await older.rest();
+  await initialBlocker();
+  await checkLive(6);
+  await shot('live-refresh');
+  await visit(B);
+  await heading(title(B));
+  await page.locator('.need-text').waitFor();
+  await checkB();
+  console.log('✔ overlapping reads progress independently; reversed responses and a closed transcript cannot roll them back');
 
   const dialog = page.getByRole('dialog');
   const close = () => dialog.getByLabel('close', { exact: true }).click();

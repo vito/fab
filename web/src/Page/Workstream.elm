@@ -28,8 +28,8 @@ import When
 
 type alias Model =
     { id : String
-    , refresh : Int
-    , transcriptRequests : Dict String Int
+    , readSequence : Int
+    , lastRead : Dict String Int
     , steerRequest : Int
     , steerEditedSinceSend : Bool
     , upgrade : Upgrade
@@ -67,18 +67,21 @@ type Upgrade
     | UpgradeFailed String
 
 
-type Msg
-    = Loaded Int Msg
-    | CheckedUpgrade Int (Result Api.Error String)
-    | UpgradeSession
-    | GotUpgrade (Result Api.Error String)
-    | GotDetail (Result Api.Error WorkstreamDetail)
+type Read
+    = GotDetail (Result Api.Error WorkstreamDetail)
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
     | GotQueues (Result Api.Error (List Api.Queue))
     | GotBlocker String (Result Api.Error Api.NoteHistory)
+    | GotTranscript String (Result Api.Error AgentDetail)
+
+
+type Msg
+    = Loaded Int Read
+    | CheckedUpgrade Int (Result Api.Error String)
+    | UpgradeSession
+    | GotUpgrade (Result Api.Error String)
     | ToggleTranscript String
-    | GotTranscript String Int (Result Api.Error AgentDetail)
     | SetMessage String String
     | SendMessage String Bool
     | Sent String (Result Api.Error Api.SendResult)
@@ -105,8 +108,8 @@ init _ wsId agent =
     let
         model =
             { id = wsId
-            , refresh = 0
-            , transcriptRequests = Dict.empty
+            , readSequence = 0
+            , lastRead = Dict.empty
             , steerRequest = 0
             , steerEditedSinceSend = False
             , upgrade = Checking
@@ -153,31 +156,59 @@ scrollTo handle =
 reload : Model -> ( Model, Cmd Msg )
 reload model =
     let
-        next =
-            model.refresh + 1
-
-        reads =
-            Cmd.batch
-                [ Api.getWorkstream model.id GotDetail
-                , Api.getNotes [ ( "scope", model.id ) ] GotNotes
-                , Api.getNeeds model.id GotNeeds
-                , Api.getPromptQueues GotQueues
-                ]
-                |> Cmd.map (Loaded next)
+        transcripts =
+            Set.toList model.open |> List.map (\h -> Api.getAgent h (GotTranscript h))
     in
-    Set.foldl loadTranscript ( { model | refresh = next }, reads ) model.open
+    startRead model <|
+        Cmd.batch
+            ([ Api.getWorkstream model.id GotDetail
+             , Api.getNotes [ ( "scope", model.id ) ] GotNotes
+             , Api.getNeeds model.id GotNeeds
+             , Api.getPromptQueues GotQueues
+             ]
+                ++ transcripts
+            )
 
 
--- Opening a transcript can also race a refresh, independently per handle.
-loadTranscript : String -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
-loadTranscript h ( model, cmd ) =
+startRead : Model -> Cmd Read -> ( Model, Cmd Msg )
+startRead model cmd =
     let
         next =
-            1 + Maybe.withDefault 0 (Dict.get h model.transcriptRequests)
+            model.readSequence + 1
     in
-    ( { model | transcriptRequests = Dict.insert h next model.transcriptRequests }
-    , Cmd.batch [ cmd, Api.getAgent h (GotTranscript h next) ]
-    )
+    ( { model | readSequence = next }, Cmd.map (Loaded next) cmd )
+
+
+openTranscript : String -> Model -> ( Model, Cmd Msg )
+openTranscript h model =
+    startRead { model | open = Set.insert h model.open } (Api.getAgent h (GotTranscript h))
+
+
+transcriptKey : String -> String
+transcriptKey h =
+    "transcript:" ++ h
+
+
+readKey : Read -> String
+readKey response =
+    case response of
+        GotDetail _ ->
+            "detail"
+
+        GotNotes _ ->
+            "notes"
+
+        GotNeeds _ ->
+            "needs"
+
+        GotQueues _ ->
+            "queues"
+
+        GotBlocker bid _ ->
+            "blocker:" ++ bid
+
+        GotTranscript h _ ->
+            transcriptKey h
 
 
 hasTarget : Model -> Bool
@@ -185,16 +216,9 @@ hasTarget model =
     not model.gone && Maybe.map (\d -> d.ws.id) model.detail == Just model.id
 
 
-update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
-update shared msg model =
-    case msg of
-        Loaded request response ->
-            if request == model.refresh then
-                update shared response model
-
-            else
-                ( model, Cmd.none )
-
+applyRead : Int -> Read -> Model -> ( Model, Cmd Msg )
+applyRead request response model =
+    case response of
         GotDetail (Ok d) ->
             if d.ws.id /= model.id then
                 ( { model | error = "Received a different workstream." }, Cmd.none )
@@ -205,7 +229,7 @@ update shared msg model =
                     |> Maybe.withDefault []
                     |> List.map (\b -> Api.getNote b (GotBlocker b))
                     |> Cmd.batch
-                    |> Cmd.map (Loaded model.refresh)
+                    |> Cmd.map (Loaded request)
                 )
 
         GotDetail (Err e) ->
@@ -239,19 +263,38 @@ update shared msg model =
         GotBlocker _ (Err _) ->
             ( model, Cmd.none )
 
-        ToggleTranscript h ->
-            if Set.member h model.open then
-                ( { model | open = Set.remove h model.open }, Cmd.none )
+        GotTranscript h r ->
+            ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
 
-            else
-                loadTranscript h ( { model | open = Set.insert h model.open }, Cmd.none )
 
-        GotTranscript h request r ->
-            if Set.member h model.open && Dict.get h model.transcriptRequests == Just request then
-                ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
+update shared msg model =
+    case msg of
+        Loaded request response ->
+            -- A newer read in flight may never catch up with the feed. Only a
+            -- newer response for this same resource makes this one obsolete.
+            let
+                key =
+                    readKey response
+            in
+            if request > Maybe.withDefault 0 (Dict.get key model.lastRead) then
+                applyRead request response { model | lastRead = Dict.insert key request model.lastRead }
 
             else
                 ( model, Cmd.none )
+
+        ToggleTranscript h ->
+            if Set.member h model.open then
+                -- Discard outstanding reads even if reopened before they arrive.
+                ( { model
+                    | open = Set.remove h model.open
+                    , lastRead = Dict.insert (transcriptKey h) model.readSequence model.lastRead
+                  }
+                , Cmd.none
+                )
+
+            else
+                openTranscript h model
 
         SetMessage h s ->
             ( { model | messages = Dict.insert h s model.messages }, Cmd.none )
@@ -443,7 +486,8 @@ handleOut shared out ( model, cmd ) =
 
         Needs.ShowAgent ws handle ->
             if ws == model.id then
-                loadTranscript handle ( { model | open = Set.insert handle model.open }, cmd )
+                openTranscript handle model
+                    |> withCmd cmd
                     |> withCmd (scrollTo handle)
 
             else
