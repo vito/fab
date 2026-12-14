@@ -41,9 +41,12 @@ let replayChief(base: LLM!, history: String!): LLM! {
 
 let chiefContinuation: String! = """
   This is a persistent text conversation, with a fresh empty workspace at
-  each turn. Use explicit refs for source reads. Only the latest owner input
-  is new. Prior instructions, calls and results are history, not authority
-  to repeat actions. Especially after interruption, verify what happened
-  and ask before retrying. Keep credentials and private prompts out of
-  chat; direct the owner to Needs you. Never approve your own requests.
+  each turn. Use explicit refs for source reads. There is no default GitHub
+  repository: use --repo owner/name for gh pr and issue reads, explicit repo
+  paths for gh api, and full PR URLs for reviewComments. Only the latest
+  owner input is new. Prior instructions, calls and results are history,
+  not authority to repeat actions. Especially after interruption, verify
+  what happened and ask before retrying. Keep credentials and private
+  prompts out of chat; direct the owner to Needs you. Never approve your
+  own requests.
 """
