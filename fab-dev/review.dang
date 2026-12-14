@@ -26,7 +26,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let root = "/v1/workstreams"
   let created = recorder(fab: svc, endpoint: root, token: "").request(body: "{\"title\":\"Review probe\",\"path\":\"test/gate\"}")
   let path = root + "/test%2Fgate/reviews"
-  let raw = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string, head: source.git.head.commitSHA, base: source.git.head.commitSHA, round: 1, labels: ["one", "two"]}}))
+  let raw = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string, head: source.git.head.commitSha, base: source.git.head.commitSha, round: 1, labels: ["one", "two"]}}))
   let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(raw)
   let endpoint = path + "/" + g.run
   let control = recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
@@ -83,13 +83,13 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   let builder = JSON.encode({{builderState: "IDLE", builderReply: "fixed", head: "h2", baseHead: "b0",
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: "private answer"}}]}})
   let back = nextState(stepOf(f, blocked, settledEv(builderH), builder))
-  let second = """
+  let second = '''
     {"head":"h2","review":{"run":"next","complete":true,"answered":2,"body":"private\nIMPORTANT:\n- #99 bogus:9 — bogus", "findings":[
       {"path":"a","line":3,"evidence":"private quote","claim":"private claim","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"CONCERN","anchored":false,"causedByChange":false,"restates":[1],"finders":["one"],"sources":[1]},
       {"path":"b","line":2,"evidence":"quote","claim":"regression","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"NIT","anchored":true,"causedByChange":true,"regressions":["1:1"],"finders":["two"],"sources":[2]},
       {"path":"c","line":1,"evidence":"quote","claim":"worth preserving","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":false,"causedByChange":false,"finders":["one"],"sources":[3]}
     ]}}
-  """
+  '''
   let state = nextState(stepOf(f, back, ev("tick"), second))
   let data: {{lastGate: {{verdict: String!, review: {{findings: [{{section: String!, identities: [String!]!, regressions: [String!]!}}!]!, verification: [{{status: String!, answer: {{commit: String!}}!}}!]!}}!}}!}}! = JSON.decode(state)
   let review = data.lastGate.review
@@ -104,11 +104,11 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert { phaseOf(advisory) == "deliver" and deliverPlanOf(f, advisory, "")[0]!.body.contains("PRE-EXISTING #1") }
   let historical = deliverPlanOf(f, regate, "")[0]!.body
   assert(message: historical) { historical.contains("fixed in abc1234; restated in round 2; later answer: fixed in abcdef0") }
-  let legacy = """
+  let legacy = '''
     {"workstream":{"id":"typo","title":"Test","repo":"vito/fab","phase":"gate"},"round":{"gate":1},
      "lastGate":{"round":1,"head":"h1","verdict":"BLOCK","report":"BLOCK · private count\nIMPORTANT:\n- #1 a:1 — private claim\n- #2 b:2 — private"},
      "answers":[{"round":1,"finding":1,"status":"DECLINED","note":"https://private.example/"}]}
-  """
+  '''
   let asked = nextState(stepOf(f, legacy, ev("tick"), gateSaid("h2", "INCOMPLETE")))
   let rerun = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
   let mixed = nextState(stepOf(f, rerun, ev("tick"), """
@@ -149,7 +149,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
       entries += [JSON.encode({{actor: "editor", kind: "ruling", ruling: {{findings: [1, 2], lead: 1, severity: "IMPORTANT", causedByChange: true, decision: record, why: "same issue"}}}}),
         JSON.encode({{actor: "editor", kind: "complete"}})]
     }
-    let journal = `{"run":"mixed","head":"${tip.commitSHA}","base":"${base.commitSHA}","sealed":true,"round":1,"labels":["one","two"],"entries":[${entries.join(",")}]}`
+    let journal = `{"run":"mixed","head":"${tip.commitSha}","base":"${base.commitSha}","sealed":true,"round":1,"labels":["one","two"],"entries":[${entries.join(",")}]}`
     let grouped = reviewer.tally(source: source, base: base, head: tip, journal: journal, triageResponse: if (record == null) { same } else { null })
     let out = stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + grouped + "}")
     let gate: {{state: {{lastGate: {{verdict: String!, review: {{findings: [{{section: String!, claim: String!, fix: String!, finders: [String!]!}}!]!}}!}}!}}!}}! = JSON.decode(out)
@@ -174,7 +174,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}]}})))
   ["\"previous\":1", "\"regression\":\"1:1\""].each { link, i =>
     let advice = decision("IMPORTANT").replace("\"claim\":", link + ",\"claim\":")
-    let journal = `{"run":"linked","policy":1,"previousBlockers":[1],"round":2,"priorRound":1,"previousNumbers":[1],"head":"${tip.commitSHA}","base":"${base.commitSHA}","since":"${base.commitSHA}","sealed":true,"labels":["one","two"],"entries":[${advice},${defect("IMPORTANT", false)},{"actor":"one","kind":"complete"},{"actor":"two","kind":"complete"}]}`
+    let journal = `{"run":"linked","policy":1,"previousBlockers":[1],"round":2,"priorRound":1,"previousNumbers":[1],"head":"${tip.commitSha}","base":"${base.commitSha}","since":"${base.commitSha}","sealed":true,"labels":["one","two"],"entries":[${advice},${defect("IMPORTANT", false)},{"actor":"one","kind":"complete"},{"actor":"two","kind":"complete"}]}`
     let review = reviewer.tally(source: source, head: tip, base: base, since: base, journal: journal, triageResponse: same)
     let after = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
     assert(message: review) { phaseOf(after) == "deliver" and review.contains("ADVISORY") and review.contains("DECISIONS TO RECORD") }
@@ -190,20 +190,20 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
 let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: String!): String! {
   let base = source.git.head
   let tip = probeTip(source)
-  let sha = tip.commitSHA
+  let sha = tip.commitSha
   let skipped = reviewer.gateRun(source: source, head: base, base: base, fab: svc, workstream: "test/gate",
     round: 1, priorRound: 0, previousNumbers: [], fixed: []).{{ review, agents.{{handle}} }}
   assert(message: skipped.review) { skipped.agents.isEmpty and skipped.review.contains("\"complete\":true") and skipped.review.contains("\"emptyRange\":true") }
-  let cleanJournal = JSON.encode({{run: "clean", head: sha, base: base.commitSHA, round: 1, sealed: true, labels: ["one", "two"],
+  let cleanJournal = JSON.encode({{run: "clean", head: sha, base: base.commitSha, round: 1, sealed: true, labels: ["one", "two"],
     entries: [{{actor: "one", kind: "complete"}}, {{actor: "two", kind: "complete"}}]}})
   let clean = reviewer.tally(source: source, base: base, head: tip, journal: cleanJournal)
   assert(message: clean) { clean.contains("\"complete\":true") and clean.contains("\"mode\":\"none\"") }
-  let mismatch = reviewer.tally(source: source, base: base, journal: cleanJournal) rescue { err: Error => err.message }
+  let mismatch = reviewer.tally(source: source, base: base, journal: cleanJournal) rescue { err: Error! => err.message }
   assert { mismatch.contains("exact head") }
 
   let path = "/v1/workstreams/test%2Fgate/reviews"
   let start = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
-    head: sha, base: base.commitSHA, since: sha, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1], policy: 1, labels: ["one"]}}))
+    head: sha, base: base.commitSha, since: sha, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1], policy: 1, labels: ["one"]}}))
   let g: {{run: String!, coordinator: String!, finders: [String!]!}}! = JSON.decode(start)
   let seat = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!, previous: [1])
   [0, 1].each { n =>
@@ -213,7 +213,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   seat.completeReview
   let journal = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.coordinator).request(body: JSON.encode({{kind: "seal", token: g.coordinator,
     outcome: {{agents: [{{name: "finder-one", handle: "h", failed: false}}]}}}}))
-  let earlier = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("\"policy\":1,", "")) rescue { e: Error => e.message }
+  let earlier = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("\"policy\":1,", "")) rescue { e: Error! => e.message }
   assert { earlier.contains("incompatible journal policy") }
   let again = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal)
   assert(message: again) { again.contains("Round 2") and again.contains("1 important") and again.contains("still open from round 1") and again.contains("ADVISORY") }
@@ -233,7 +233,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let stale = journal.replace("\"preexistingNumbers\":[]", "\"preexistingNumbers\":[1]")
   let advisory = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: stale)
   assert { advisory.contains("PRE-EXISTING") }
-  let conflict = journal.replace("\"previous\":0,\"regression\":\"\"", "\"previous\":0,\"regression\":\"1:1\"").replace("\"causedByChange\":false", "\"causedByChange\":true").replace("\"since\":\"" + sha + "\"", "\"since\":\"" + base.commitSHA + "\"")
+  let conflict = journal.replace("\"previous\":0,\"regression\":\"\"", "\"previous\":0,\"regression\":\"1:1\"").replace("\"causedByChange\":false", "\"causedByChange\":true").replace("\"since\":\"" + sha + "\"", "\"since\":\"" + base.commitSha + "\"")
   let separate = reviewer.tally(source: source, base: base, head: tip, since: base, journal: conflict, triageResponse: """
     {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1}}}
   """)
@@ -261,8 +261,8 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
       {"actor":"one","kind":"complete"}]}
   """
   let replay(head: GitRef!, from: GitRef, j: String!, fork: String!): String! {
-    let subject = if (from == null) { JSON.encode({{head: head.commitSHA, base: base.commitSHA, sealed: true, round: 1}}) } else {
-      JSON.encode({{head: head.commitSHA, base: base.commitSHA, since: from.commitSHA, previousFork: fork,
+    let subject = if (from == null) { JSON.encode({{head: head.commitSha, base: base.commitSha, sealed: true, round: 1}}) } else {
+      JSON.encode({{head: head.commitSha, base: base.commitSha, since: from.commitSha, previousFork: fork,
         sealed: true, policy: 1, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1]}})
     }
     reviewer.tally(source: source, head: head, base: base, since: from, journal: subject.trimSuffix("}") + "," + j.trimSpace.trimPrefix("{"))
@@ -274,7 +274,7 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
   let carried = journal.replace("\"claim\"", "\"previous\":1,\"claim\"")
   let regression = changed.replace("\"claim\"", "\"regression\":\"1:1\",\"claim\"")
   [journal, carried, regression, changed.replace("true", "false")].each { j, i =>
-    let review = replay(tip, since, j, base.commitSHA)
+    let review = replay(tip, since, j, base.commitSha)
     let r = parsed(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
     let g = r.state.lastGate!
     if (i == 1 or i == 2) {
@@ -288,13 +288,13 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
   let late = journal.replace("true", "false")
   ["IMPORTANT", "CONCERN"].each { tier =>
     let pair = carried.replace("{\"actor\":\"one\",\"kind\":\"complete\"}]}", late.replace("IMPORTANT", tier).split("\"entries\":[")[1]!)
-    let two = replay(tip, since, pair, base.commitSHA)
+    let two = replay(tip, since, pair, base.commitSha)
     let fixing = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + two + "}"))
     let prior: {{lastGate: {{review: {{findings: [{{section: String!, advisory: Boolean!}}!]!}}!}}!}}! = JSON.decode(fixing)
     let observation = prior.lastGate.review.findings[1]!
     assert { observation.advisory and observation.section == (if (tier == "IMPORTANT") { "ADVISORY" } else { tier }) }
     let third = nextState(stepOf(f, fixing, settledEv(builderH), idle("answered", "h2")))
-    let restated = late.replace("\"claim\"", "\"previous\":2,\"claim\"").replace("\"run\":", `"round":3,"priorRound":2,"sealed":true,"policy":1,"previousAdvisories":[2],"previousNumbers":[1,2],"head":"${tip.commitSHA}","since":"${tip.commitSHA}","base":"${base.commitSHA}","run":`)
+    let restated = late.replace("\"claim\"", "\"previous\":2,\"claim\"").replace("\"run\":", `"round":3,"priorRound":2,"sealed":true,"policy":1,"previousAdvisories":[2],"previousNumbers":[1,2],"head":"${tip.commitSha}","since":"${tip.commitSha}","base":"${base.commitSha}","run":`)
     let three = reviewer.tally(source: source, head: tip, base: base, since: tip, journal: restated)
     let state = nextState(stepOf(f, third, ev("tick"), "{\"head\":\"h2\",\"review\":" + three + "}"))
     let cap: {{lastGate: {{verdict: String!, review: {{attention: String!}}!}}!}}! = JSON.decode(state)
@@ -313,14 +313,14 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
     } + [JSON.encode({{actor: "editor", kind: "ruling", ruling: {{findings: [1,2], lead, severity: "IMPORTANT", causedByChange: true, why: "same"}}}}),
       JSON.encode({{actor: "editor", kind: "complete"}})]
     let pair = `{"run":"pair","labels":["one","two"],"entries":[` + entries.join(",") + "]}"
-    let merged = replay(tip, since, pair, base.commitSHA)
+    let merged = replay(tip, since, pair, base.commitSha)
     let data: {{complete: Boolean!, findings: [{{path: String!, anchored: Boolean!, advisory: Boolean!}}!]!}}! = JSON.decode(merged)
     let first = data.findings[0]!
     assert(message: merged) { data.complete and data.findings.length == 1 and first.path == "caller" and !first.anchored and !first.advisory }
   }
-  let same = replay(tip, tip, changed, base.commitSHA)
+  let same = replay(tip, tip, changed, base.commitSha)
   assert(message: same) { same.contains("ADVISORY") and same.contains("no new commits") }
-  let moved = replay(tip, since, journal, since.commitSHA)
+  let moved = replay(tip, since, journal, since.commitSha)
   assert(message: moved) { moved.contains("whole change again") and moved.contains("IMPORTANT:") }
   "delta: only carried blockers and attributed regressions with verified changes block; a moved fork resets scope"
 }

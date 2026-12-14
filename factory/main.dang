@@ -91,7 +91,7 @@ type Factory {
   # constructors, and its contributor would have no token. One setting,
   # factory's githubToken, serves both.
   let builderGithub: Contributor! {
-    contributor(githubToken: token)
+    Dagger.contributor(githubToken: token)
   }
 
   # fab's agent modules; see toolsWorkspace.
@@ -244,7 +244,7 @@ type Factory {
   observed: canned observations (FactoryObserved JSON) for tests: no effect
   runs (no spawn, gate, gh or send) and the step decides from these.
   """
-  step(state: String!, event: String!, observed: String = null, provenance: String = null): String! @cache(policy: FunctionCachePolicy.Never) {
+  step(state: String!, event: String!, observed: String = null, provenance: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
     if (s.schema != 1) {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
@@ -256,13 +256,13 @@ type Factory {
       return JSON.encode(decide(s, e, fake))
     }
     let prov = provenanceOf(provenance)
-    let o = observe(s, e, prov) rescue { err: Error => Observed(error: plain(err.message)) }
+    let o = observe(s, e, prov) rescue { err: Error! => Observed(error: plain(err.message)) }
     let d = decide(s, e, o)
     let delivered: [Send!]! = []
     let undelivered: [Send!]! = []
     let failures: [String!]! = []
     d.sends.each { m =>
-      let outcome = deliverSend(m) rescue { err: Error => "FAILED: " + plain(err.message) }
+      let outcome = deliverSend(m) rescue { err: Error! => "FAILED: " + plain(err.message) }
       if (outcome.hasPrefix("FAILED: ")) {
         failures += [`${m.agent}: ${outcome.trimPrefix("FAILED: ")}`]
         undelivered += [m]
@@ -289,15 +289,15 @@ type Factory {
 
   For the runner's diagnostics and fab-dev's live check.
   """
-  preflight(state: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+  preflight(state: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
     let tw = toolsWs.id
     # Builders' GitHub tools are builderGithub's, reported as builderGithub.
     let uris = ["dag://editor/agent", "dag://committer/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
     let found = uris.filter { u => !expertiseIn(tw, u).isEmpty }
     # A head git could not read says why (a bad token, say).
-    let baseAt = baseHead(s) rescue { err: Error => "error: " + plain(err.message) }
-    let branchAt = branchHead(s) rescue { err: Error => "error: " + plain(err.message) }
+    let baseAt = baseHead(s) rescue { err: Error! => "error: " + plain(err.message) }
+    let branchAt = branchHead(s) rescue { err: Error! => "error: " + plain(err.message) }
     JSON.encode({{
       repo: repoSlug(s.workstream.repo),
       branch: branchOf(s),
@@ -317,7 +317,7 @@ type Factory {
     }
     let repo = git(repoUrl(repoSlug(s.workstream.repo)))
     let login = builderGithub.gh(source: repo.head.asWorkspace, args: ["api", "user", "--jq", ".login"]) rescue {
-      err: Error => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
+      err: Error! => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
     }
     "@" + login.trimSpace
   }
@@ -345,7 +345,7 @@ type Factory {
 
   For the runner's diagnostics and fab-dev's checks.
   """
-  handoff(handle: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+  handoff(handle: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let read = readToolCalls(handle)
     if (read.error != "") {
       raise `cannot read ${handle}'s tool calls: ${read.error}`
@@ -359,10 +359,10 @@ type Factory {
   "ERROR: " and the error delivery would raise. Plumbing, for fab-dev's
   checks of pullScript against a fake gh.
   """
-  pullWith(state: String!, action: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.Never) {
+  pullWith(state: String!, action: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
     let a: LayerAction! = JSON.decode(action)
-    let pr = pullAction(s, a, gh) rescue { err: Error => return "ERROR: " + plain(err.message) }
+    let pr = pullAction(s, a, gh) rescue { err: Error! => return "ERROR: " + plain(err.message) }
     JSON.encode(pr)
   }
 
@@ -425,7 +425,7 @@ type Factory {
     let h = b.handle
     let guidance = steerGuidance(e.text ?? "")
     let st = toString(Dagger.agent(handle: h).state) rescue {
-      err: Error => return Observed(
+      err: Error! => return Observed(
         spawned: spawnBuilder(s, guidance),
         notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`],
       )
@@ -452,7 +452,7 @@ type Factory {
     }
     let h = b.handle
     let st = toString(Dagger.agent(handle: h).state) rescue {
-      err: Error => "gone (" + plain(err.message) + ")"
+      err: Error! => "gone (" + plain(err.message) + ")"
     }
     if (st.hasPrefix("gone") or st == "STOPPED") {
       r.spawned = spawnBuilder(s, guidance)
@@ -472,7 +472,7 @@ type Factory {
     let h = b.handle
     let a = Dagger.agent(handle: h)
     let st = toString(a.state) rescue {
-      err: Error => return Observed(
+      err: Error! => return Observed(
         spawned: spawnBuilder(s, guidance),
         notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
       )
@@ -486,8 +486,8 @@ type Factory {
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
       )
     }
-    let reply = a.snapshot.lastReply rescue { err: Error => "" }
-    let why = if (st == "FAILED") { a.error rescue { err: Error => "" } } else { "" }
+    let reply = a.snapshot.lastReply rescue { err: Error! => "" }
+    let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
     let read = readToolCalls(h)
     let calls = read.calls
     let notes: [String!]! = if (read.error == "") { [] } else { [`could not read builder ${h}'s tool calls (its plan and answers): ${read.error}`] }
@@ -538,11 +538,11 @@ type Factory {
     if (f != null) {
       # The workstream's path is the builder's scope: its note ids are
       # relative to it, and its brief is of it.
-      base = notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)]).agent(base)
+      base = Dagger.notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)]).agent(base)
     }
     # fab's delivery tools, from their own module (see delivery/): the
     # builder's calls to them are on its record for fab to read back.
-    base = delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
+    base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
     let decided = scopeDecisions(s)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
@@ -569,7 +569,7 @@ type Factory {
       .withEnvVariable("URL", `http://fab:${fabPort(f)}/v1/brief?fold=decisions&scope=${s.workstream.wsid}`)
       .withEnvVariable("FAB_NONCE", Random.string)
     scriptOutput(c, decisionsScript).trimSpace rescue {
-      err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; proceeding without them: ${plain(err.message)}`)
+      err: Error! => logged(`could not read ${s.workstream.wsid}'s decisions from fab; proceeding without them: ${plain(err.message)}`)
     }
   }
 
@@ -643,7 +643,7 @@ type Factory {
     acts.each { a =>
       if (pollError == "") {
         let pr = pullAction(s, a) rescue {
-          err: Error => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
+          err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
         }
         if (pr.state == "ERROR") {
           # A failed read is not a failed delivery: noted, and retried by
@@ -710,7 +710,7 @@ type Factory {
     # The final report, once the pull requests are open (or merged), for a
     # round that has none; a failed spawn is noted, never a failed delivery.
     if (needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
-      let h = spawnReporter(after, pulls) rescue { err: Error => "FAILED: " + plain(err.message) }
+      let h = spawnReporter(after, pulls) rescue { err: Error! => "FAILED: " + plain(err.message) }
       if (h.hasPrefix("FAILED: ")) {
         o.reporterError = h.trimPrefix("FAILED: ")
       } else {
@@ -739,7 +739,7 @@ type Factory {
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
     let writes = a.action == "open" or a.action == "edit" or a.action == "body"
-    let images = if (writes and p.byBuilder and mine != null) { delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
+    let images = if (writes and p.byBuilder and mine != null) { Dagger.delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
     let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
       let f = fabSvc
       if (f == null) {
@@ -767,7 +767,7 @@ type Factory {
       .withSecretVariable("GH_TOKEN", tok)
     let out = scriptOutput(ctr, pullScript).trimSpace
     let fields = out.split("\t")
-    let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
+    let n = (fields[0] ?? "").toInt rescue { err: Error! => raise `gh gave no pull request number: ${out}` }
     if (draftOnly and fields[2] == "OPEN" and fields[3] != "true") {
       raise `Gate BLOCK: convert PR #${n} to draft before retrying delivery`
     }
@@ -816,7 +816,7 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let base = delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws)))
+    let base = Dagger.delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws)))
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
     handle
@@ -829,7 +829,7 @@ type Factory {
     let h = rep.handle
     let a = Dagger.agent(handle: h)
     let st = toString(a.state) rescue {
-      err: Error => return Observed(reporterState: "GONE", error: `reporter ${h} is gone: ${plain(err.message)}`)
+      err: Error! => return Observed(reporterState: "GONE", error: `reporter ${h} is gone: ${plain(err.message)}`)
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(reporterState: st)
@@ -860,7 +860,7 @@ type Factory {
     let c = if (tok != null) { base.withSecretVariable("GH_TOKEN", tok) } else { base }
     let hint = if (tok != null) { " (is the factory's githubToken valid?)" } else { "" }
     let out = scriptOutput(c, lsRemoteScript) rescue {
-      err: Error => raise `git ls-remote ${slug} ${ref}: ${plain(err.message)}${hint}`
+      err: Error! => raise `git ls-remote ${slug} ${ref}: ${plain(err.message)}${hint}`
     }
     out.trimSpace
   }
@@ -900,23 +900,23 @@ let answersIn(calls: [{{name: String!, args: String!}}!]!): [Answer!]! {
 let unwrapArgs(args: String!): String! {
   let t = args.trimSpace
   if (t.hasPrefix("\"")) {
-    return (JSON.decode(t) :: String!) rescue { err: Error => t }
+    return (JSON.decode(t) :: String!) rescue { err: Error! => t }
   }
   t
 }
 
 let planArgs(args: String!): {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}} {
-  let p: {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error => return null }
+  let p: {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error! => return null }
   p
 }
 
 let answerArgs(args: String!): Answer {
-  let a: Answer! = JSON.decode(unwrapArgs(args)) rescue { err: Error => return null }
+  let a: Answer! = JSON.decode(unwrapArgs(args)) rescue { err: Error! => return null }
   a
 }
 
 let reportArg(args: String!): String! {
-  let r: {{html: String!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error => return "" }
+  let r: {{html: String!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error! => return "" }
   r.html
 }
 
@@ -930,7 +930,7 @@ let toolIs(name: String!, tool: String!): Boolean! {
 # toolCalls, or why they could not be read.
 let readToolCalls(handle: String!): {{calls: [{{name: String!, args: String!}}!]!, error: String!}}! {
   let calls = toolCalls(handle) rescue {
-    err: Error => return {{calls: [] :: [{{name: String!, args: String!}}!]!, error: plain(err.message)}}
+    err: Error! => return {{calls: [] :: [{{name: String!, args: String!}}!]!, error: plain(err.message)}}
   }
   {{calls: calls, error: ""}}
 }
@@ -962,7 +962,7 @@ let provenanceOf(raw: String): Provenance! {
   if (t == "" or t == "null") {
     return Provenance()
   }
-  let p: Provenance! = JSON.decode(t) rescue { err: Error => return Provenance() }
+  let p: Provenance! = JSON.decode(t) rescue { err: Error! => return Provenance() }
   p
 }
 
@@ -1059,7 +1059,7 @@ let installGhScript: String! = """
 # The port fab's API listens on, from the tunnel's endpoint (as the notes
 # module reads it); a service exposing none is taken to be on 7070.
 let fabPort(fab: Service!): String! {
-  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
   endpoint.split(":").takeLast[0] ?? "7070"
 }
 
@@ -1194,7 +1194,7 @@ let pullScript: String! = """
 """
 
 # Always exits 0: what `gh stack link` said is the output.
-let linkScript: String! = """
+let linkScript: String! = '''
   GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
   export GH_TOKEN
   export GH_REPO="$REPO"
@@ -1209,4 +1209,4 @@ let linkScript: String! = """
   else
     printf 'exit %s: %s\n' "$code" "$out" | tr '\n' ' ' | cut -c1-300
   fi
-"""
+'''

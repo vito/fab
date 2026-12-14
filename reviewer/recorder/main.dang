@@ -40,7 +40,7 @@ type Recorder {
     causedByChange: Boolean!, paths: [String!]!, lines: [Int!]!, evidence: [String!]!,
     reproduction: String! = "", fixKind: FixKind! = FixKind.CHANGE,
     previous: Int! = 0, regression: String! = "",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (claim.trimSpace == "" or worth.trimSpace == "" or fix.trimSpace == "") { raise "give the claim, impact (worth) and fix" }
     if (paths.isEmpty or paths.length > 5 or paths.length != lines.length or lines.length != evidence.length
       or lines.any { n => n < 1 } or (paths + evidence).any { s => s.trimSpace == "" }) {
@@ -63,7 +63,7 @@ type Recorder {
   supply explicit decision text to record a decision, or choose a defect as
   lead and leave decision empty to keep the defect.
   """
-  classifyFinding(findings: [Int!]!, lead: Int!, severity: Severity!, causedByChange: Boolean!, why: String!, decision: String! = ""): String! @cache(policy: FunctionCachePolicy.Never) {
+  classifyFinding(findings: [Int!]!, lead: Int!, severity: Severity!, causedByChange: Boolean!, why: String!, decision: String! = ""): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (!findings.contains(lead) or findings.any { n => n < 1 or n > size } or why.trimSpace == "") { raise "give valid members, lead and reason" }
     let kinds = findings.map { n => origins[n - 1] ?? "" }
     if (kinds.contains("old") and kinds.contains("regression")) {
@@ -76,7 +76,7 @@ type Recorder {
   """
   Dismiss one finding, explaining why.
   """
-  dismissFinding(finding: Int!, why: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+  dismissFinding(finding: Int!, why: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (finding < 1 or finding > size or why.trimSpace == "") { raise "give a valid number and reason" }
     post(api, path, JSON.encode({{token: grant, kind: "ruling", ruling: {{findings: [finding], lead: 0, why}}}}))
   }
@@ -85,18 +85,18 @@ type Recorder {
   Finish your review after all submissions succeeded, including when clean.
   No submissions can follow this. Do not call if unable to finish.
   """
-  completeReview: String! @cache(policy: FunctionCachePolicy.Never) {
+  completeReview: String! @cache(policy: FunctionCachePolicy.NEVER) {
     post(api, path, JSON.encode({{token: grant, kind: "complete"}}))
   }
 
   # Coordinator only, never a tool.
-  request(body: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+  request(body: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     post(api, path, body)
   }
 }
 
 let post(api: Service!, path: String!, body: String!): String! {
-  let port = (api.endpoint rescue { e: Error => "fab:7070" }).split(":").takeLast[0] ?? "7070"
+  let port = (api.endpoint rescue { e: Error! => "fab:7070" }).split(":").takeLast[0] ?? "7070"
   let out = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
     .withServiceBinding("fab", api)
     .withNewFile("/body", body)
@@ -105,7 +105,7 @@ let post(api: Service!, path: String!, body: String!): String! {
       "-H", "Host: localhost", "--json", "@/body", "--output", "/response", `http://fab:${port}${path}`], expect: ReturnType.ANY)
   # curl truncates a regular file on retry; stdout keeps earlier 503 bodies.
   if (out.exitCode != 0) {
-    let reason = out.file("/response").contents rescue { err: Error => "" }
+    let reason = out.file("/response").contents rescue { err: Error! => "" }
     raise "review submission failed: " + reason + out.stderr
   }
   out.file("/response").contents.trimSpace

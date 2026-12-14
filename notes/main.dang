@@ -152,7 +152,7 @@ type Notes {
     here replaces the session's.
     """
     labels: [String!] = null,
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, labels)
     let f = fab
     if (f == null) {
@@ -178,7 +178,7 @@ type Notes {
     the root, everything (the owner's view). Defaults to your scope.
     """
     scope: String = null,
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let f = fab
     if (f == null) {
       return "No brief: this session has no fab to read notes from."
@@ -335,7 +335,7 @@ let checkPath(p: String!, what: String!): Void {
 # service's from its exposed ports; a container service exposing none is
 # taken to listen on fab's default port, 7070.
 let call(fab: Service!, method: String!, path: String!, body: String!): String! {
-  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
   let port = endpoint.split(":").takeLast[0]!
   let url = `http://fab:${port}${path}`
   let out = container
@@ -366,7 +366,7 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
 # again, backing off to every 10s, for up to 10 minutes. fab shuts down
 # gracefully, so a request it took is answered. delivery/'s upload does the
 # same.
-let curlScript: String! = """
+let curlScript: String! = '''
   attempt() {
     if [ "$1" = GET ]; then
       curl -sS --fail-with-body -o /tmp/out -w '%{http_code}' -H 'Host: localhost' "$2"
@@ -397,7 +397,7 @@ let curlScript: String! = """
     delay=$(( delay * 2 ))
     [ "$delay" -gt 10 ] && delay=10
   done
-"""
+'''
 
 let escapeQuery(s: String!): String! {
   s.replace("%", "%25").replace(" ", "%20").replace("&", "%26")

@@ -407,7 +407,7 @@ let building(d: Step!, o: Observed!): Step! {
   let plan = o.plan ?? planAt(r.state, o.head ?? "")
   # The plan rules are the delivery tools' (delivery/), so the tool refuses
   # what this would.
-  let problems = delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
+  let problems = Dagger.delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
   if (!problems.isEmpty) {
     return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
   }
@@ -1219,7 +1219,7 @@ let findingsOf(report: String!): [GateFinding!]! {
     if (t != "" and !indented) {
       let m = t.match(`^-?\s*#(\d+)\s+(\S+)(?:\s+—)?\s+(.*)$`)
       if (m != null and section != "") {
-        let n = (m.captures[0] ?? "0").toInt rescue { err: Error => 0 }
+        let n = (m.captures[0] ?? "0").toInt rescue { err: Error! => 0 }
         out += [GateFinding(section: section, number: n, place: m.captures[1] ?? "", claim: m.captures[2] ?? "")]
       } else if (m == null) {
         section = sectionOf(t)
@@ -1265,7 +1265,7 @@ let resolvedAfter(s: State!, round: Int!): [Int!]! {
   if (line == null) {
     return []
   }
-  line.split(`since round ${toString(round)}: `)[1]!.matchAll(`#(\d+)`).map { m => (m.captures[0] ?? "0").toInt rescue { err: Error => 0 } }
+  line.split(`since round ${toString(round)}: `)[1]!.matchAll(`#(\d+)`).map { m => (m.captures[0] ?? "0").toInt rescue { err: Error! => 0 } }
 }
 
 let gatesOf(s: State!): [LastGate!]! {

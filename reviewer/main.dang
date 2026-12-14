@@ -258,15 +258,15 @@ type ReviewRun {
   The run, with the handle and name of the agent that did it, so a caller
   can say which agents a gate round spawned (fab links their traces).
   """
-  outcome: GateAgent! @cache(policy: FunctionCachePolicy.Never) {
+  outcome: GateAgent! @cache(policy: FunctionCachePolicy.NEVER) {
     # @cache(Never): every call is a fresh agent. Not a tool, so this does
     # not make `review` sequential.
     let h = bound.spawn(name: name, expertise: exp).handle rescue {
-      e: Error => return GateAgent(handle: "", name: name, failed: true, reason: "spawn: " + failureReason(e.message))
+      e: Error! => return GateAgent(handle: "", name: name, failed: true, reason: "spawn: " + failureReason(e.message))
     }
     let child = Dagger.agent(handle: h)
     let waitForReply(): String! {
-      let answer = child.send(task).response rescue { e: Error => return "response: " + failureReason(e.message) }
+      let answer = child.send(task).response rescue { e: Error! => return "response: " + failureReason(e.message) }
       ""
     }
     let reason = waitForReply()
@@ -484,7 +484,7 @@ type Reviewer {
     Every module added costs tokens on each of the reviewer's turns.
     """
     tools: [String!]! = [],
-  ): String! @cache(policy: FunctionCachePolicy.PerSession) {
+  ): String! @cache(policy: FunctionCachePolicy.PER_SESSION) {
     # PerSession, not Never: a tool cached with policy Never is a
     # sequential step, and re-evaluating the call (Dang resends whole
     # chains) must not spawn a second reviewer.
@@ -520,12 +520,12 @@ type Reviewer {
     previousAdvisories: [Int!]! = [],
     previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", stack: Boolean! = false,
     model: String! = "", provider: String! = "",
-  ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
+  ): GateRun! @cache(policy: FunctionCachePolicy.NEVER) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
     # Only fast-forward stack updates can safely use the aggregate delta.
     # A rewrite (including a rebase after squash merge) needs a full review.
     let comparison = since
-    if (stack and since != null and !(head.contains(other: since) rescue { e: Error => false })) {
+    if (stack and since != null and !(head.contains(other: since) rescue { e: Error! => false })) {
       comparison = null
     }
     let s = prepare(source, head, base, comparison, briefing, previous, maxRounds, previousFork)
@@ -548,7 +548,7 @@ type Reviewer {
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
     let start = recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
-      base: base.commitSHA, since: if (comparison == null) { "" } else { comparison.commitSHA },
+      base: base.commitSha, since: if (comparison == null) { "" } else { comparison.commitSha },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
       policy: 1, previousBlockers: previousBlockers, previousFork: previousFork, previousAdvisories: previousAdvisories,
       maxRounds: maxRounds, jev: key != null,
@@ -575,7 +575,7 @@ type Reviewer {
     }
     let judgments = if (mode == "jev" and key != null) {
       triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send) rescue {
-        e: Error => Triage(note: "Jev's triage failed; showing unedited findings: " + clip(plain(e.message), 200))
+        e: Error! => Triage(note: "Jev's triage failed; showing unedited findings: " + clip(plain(e.message), 200))
       }
     } else { Triage() }
     let snapshot = Outcome(agents: ran, judgments: judgments, composed: composed.uniq)
@@ -592,8 +592,8 @@ type Reviewer {
       raise "review: incompatible journal policy; use the original reviewer for replay"
     }
     let tip = head ?? source.git.head
-    let anchor = if (since == null) { "" } else { since.commitSHA }
-    if (tip.commitSHA != j.head or base.commitSHA != j.base or anchor != j.since) {
+    let anchor = if (since == null) { "" } else { since.commitSha }
+    if (tip.commitSha != j.head or base.commitSha != j.base or anchor != j.since) {
       raise "review: supply the journal's exact head, base and comparison head"
     }
     let s = prepare(source, tip, base, since, "", if (since == null) { "" } else { "replay" }, j.maxRounds, j.previousFork)
@@ -627,7 +627,7 @@ type Reviewer {
     # not compare equal to null, so select its id and treat a failure as
     # "no workspace".
     let home = node(id: entry.id).{{ ... on Expertise! }}.artifact.workspace.id rescue {
-      e: Error => raise `the caller's reviewer entry records no workspace it was discovered in, so dag://reviewer/${role} cannot be found (${e.message})`
+      e: Error! => raise `the caller's reviewer entry records no workspace it was discovered in, so dag://reviewer/${role} cannot be found (${e.message})`
     }
     if (home == null) {
       raise `the caller's reviewer entry records no workspace it was discovered in, so dag://reviewer/${role} cannot be found`
@@ -653,7 +653,7 @@ type Reviewer {
           if (!readonly.contains(m)) {
             readonly += [m]
             let where = node(id: e.id).{{ ... on Expertise! }}.artifact.workspace.id rescue {
-              err: Error => null
+              err: Error! => null
             }
             let found = if (where != null) { expertiseIn(where, `dag://${m}/readonly`) } else { [] :: [Expertise!]! }
             picked += if (found.isEmpty) { expertiseIn(home, `dag://${m}/readonly`) } else { found }
@@ -681,21 +681,21 @@ let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, brie
   # A changed stack boundary deliberately has previous findings but no
   # comparison head: review the whole range and the individual layers.
   let tip = head ?? source.git.head
-  let headSha = tip.commitSHA rescue {
-    e: Error => raise `review: cannot read head: ${plain(e.message)}`
+  let headSha = tip.commitSha rescue {
+    e: Error! => raise `review: cannot read head: ${plain(e.message)}`
   }
   let fork = tip.commonAncestor(other: base)
-  let forkSha = fork.commitSHA rescue {
-    e: Error => raise `review: head and base share no history: ${plain(e.message)}`
+  let forkSha = fork.commitSha rescue {
+    e: Error! => raise `review: head and base share no history: ${plain(e.message)}`
   }
   let sinceSha = ""
   let recheck = false
   let deltaFrom: GitRef = null
   if (since != null) {
     # Older verdicts didn't store the fork. Reconstruct it against base.
-    let oldFork = if (previousFork != "") { previousFork } else { since.commonAncestor(other: base).commitSHA }
+    let oldFork = if (previousFork != "") { previousFork } else { since.commonAncestor(other: base).commitSha }
     if (oldFork == forkSha) {
-      sinceSha = since.commitSHA
+      sinceSha = since.commitSha
       deltaFrom = since
       recheck = sinceSha == headSha
     }
@@ -1132,7 +1132,7 @@ let checkCitation(tree: Directory!, path: String!, line: Int!, evidence: String!
     return {{reason: "no path", line: line}}
   }
   let contents = tree.file(path).contents rescue {
-    e: Error => return {{reason: "path does not exist at head", line: line}}
+    e: Error! => return {{reason: "path does not exist at head", line: line}}
   }
   let total = lineCount(contents)
   if (line < 1 or line > total) {

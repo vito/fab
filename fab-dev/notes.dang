@@ -13,38 +13,38 @@ let notesFab(source: Workspace!): Service! {
 
 let checkNotes(source: Workspace!): String! {
   # Without fab, a note is validated and lives only in the trace.
-  let offline = notes.note(id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
+  let offline = Dagger.notes.note(id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
   assert(message: offline) { offline.contains("no fab") and offline.contains("QUESTION OPEN") }
-  let noEvidence = notes.note(id: "t/d", kind: NotesKind.DECISION, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
+  let noEvidence = Dagger.notes.note(id: "t/d", kind: NotesKind.DECISION, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
   assert(message: noEvidence) { noEvidence.contains("refused") and noEvidence.contains("evidence") }
-  let optsOnTask = notes.note(id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
+  let optsOnTask = Dagger.notes.note(id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: optsOnTask) { optsOnTask.contains("refused") and optsOnTask.contains("QUESTIONs only") }
-  let badRec = notes.note(id: "t/r", kind: NotesKind.QUESTION, text: "x", options: ["a"], recommended: "b") rescue { e: Error! => "refused: " + e.message }
+  let badRec = Dagger.notes.note(id: "t/r", kind: NotesKind.QUESTION, text: "x", options: ["a"], recommended: "b") rescue { e: Error! => "refused: " + e.message }
   assert(message: badRec) { badRec.contains("refused") }
-  let noBrief = notes.brief
+  let noBrief = Dagger.notes.brief
   assert(message: noBrief) { noBrief.contains("no fab") }
-  let twoBranchesOffline = notes(labels: ["branch:fab/t/1-x"]).note(id: "t/two", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
+  let twoBranchesOffline = Dagger.notes(labels: ["branch:fab/t/1-x"]).note(id: "t/two", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: twoBranchesOffline) { twoBranchesOffline.contains("refused") and twoBranchesOffline.contains("two branches") }
-  let emptyBranch = notes.note(id: "t/e", kind: NotesKind.TASK, text: "x", labels: ["branch:"]) rescue { e: Error! => "refused: " + e.message }
+  let emptyBranch = Dagger.notes.note(id: "t/e", kind: NotesKind.TASK, text: "x", labels: ["branch:"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: emptyBranch) { emptyBranch.contains("refused") and emptyBranch.contains("must name") }
-  let badId = notes.note(id: "T/Ship", kind: NotesKind.TASK, text: "x") rescue { e: Error! => "refused: " + e.message }
+  let badId = Dagger.notes.note(id: "T/Ship", kind: NotesKind.TASK, text: "x") rescue { e: Error! => "refused: " + e.message }
   assert(message: badId) { badId.contains("refused") and badId.contains("segment") }
-  let blockingTask = notes.note(id: "t/b", kind: NotesKind.TASK, text: "x", blocking: true) rescue { e: Error! => "refused: " + e.message }
+  let blockingTask = Dagger.notes.note(id: "t/b", kind: NotesKind.TASK, text: "x", blocking: true) rescue { e: Error! => "refused: " + e.message }
   assert(message: blockingTask) { blockingTask.contains("refused") and blockingTask.contains("QUESTIONs only") }
-  let blockedDecision = notes.note(id: "t/d", kind: NotesKind.DECISION, text: "x", blockedBy: ["t/b"]) rescue { e: Error! => "refused: " + e.message }
+  let blockedDecision = Dagger.notes.note(id: "t/d", kind: NotesKind.DECISION, text: "x", blockedBy: ["t/b"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: blockedDecision) { blockedDecision.contains("refused") and blockedDecision.contains("never blocked") }
   # Ids are relative to the session's scope; "/" starts an absolute one. A
   # ws: label (as fab passed it before scopes) names the scope too.
-  let scoped = notes(scope: "fab/notes")
+  let scoped = Dagger.notes(scope: "fab/notes")
   let rel = scoped.note(id: "naming", kind: NotesKind.TASK, text: "x")
   assert(message: rel) { rel.contains("noted fab/notes/naming") }
   let abs = scoped.note(id: "/dagger/engine/x", kind: NotesKind.TASK, text: "x")
   assert(message: abs) { abs.contains("noted dagger/engine/x") }
-  let legacy = notes(labels: ["ws:t"]).note(id: "q", kind: NotesKind.TASK, text: "x")
+  let legacy = Dagger.notes(labels: ["ws:t"]).note(id: "q", kind: NotesKind.TASK, text: "x")
   assert(message: legacy) { legacy.contains("noted t/q") }
 
   # With fab: note() posts, brief() reads the fold back.
-  let n = notes(fab: notesFab(source), scope: "t", labels: ["branch:fab/t/1-x"])
+  let n = Dagger.notes(fab: notesFab(source), scope: "t", labels: ["branch:fab/t/1-x"])
   let q = n.note(id: "parked", kind: NotesKind.QUESTION, text: "Should parked agents appear in the directory?", options: ["Yes, as PARKED", "Live agents only"], recommended: "Yes, as PARKED")
   assert(message: q) { q.contains("noted t/parked (rev 1): QUESTION OPEN, the owner's to answer") and q.contains("branch:fab/t/1-x") }
   let eng = n.note(id: "retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)
@@ -106,7 +106,7 @@ let checkNotesHostTunnel(source: Workspace!): String! {
     .stdout
 }
 
-let notesTunnelScript: String! = """
+let notesTunnelScript: String! = '''
   #!/bin/sh
   set -u
   fail() { echo "✘ $*"; echo "--- fab log"; tail -20 /tmp/fab.log; exit 1; }
@@ -165,4 +165,4 @@ let notesTunnelScript: String! = """
   B=$(echo "$R" | jq -r '.data.notes.brief // empty')
   echo "$B" | grep -q "restart" || fail "brief() after the restart: $R"
   echo "✔ brief() reads it back"
-"""
+'''

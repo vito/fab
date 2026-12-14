@@ -598,7 +598,7 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
 # The tools fab gives its agents check what they are handed, so a bad plan
 # or answer is the agent's tool error, not a failed step later.
 let checkFactoryTools(source: Workspace!): String! {
-  let d = delivery(workstream: "typo")
+  let d = Dagger.delivery(workstream: "typo")
   let ok = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["x, with a [link](https://example.com) and ![a remote image](https://example.com/a.png)", "y"])
   assert(message: ok) { ok.contains("a stack of 2 pull requests") and !ok.contains("image") }
   let refused = [
@@ -654,7 +654,7 @@ let fakeGh(base: String!, stacked: Boolean!, fail: String!): File! {
 
 # PR #3; its base in /tmp/fakegh.base; every call logged, and the log is
 # the URL its final read reports.
-let fakeGhScript: String! = """
+let fakeGhScript: String! = '''
   [ -f /tmp/fakegh.base ] || echo "$CUR" > /tmp/fakegh.base
   echo "$*" >> /tmp/fakegh.log
   case "$1 $2" in
@@ -683,7 +683,7 @@ let fakeGhScript: String! = """
     esac
     echo https://github.com/vito/fab/pull/3 ;;
   esac
-"""
+'''
 
 let ghEdited(f: Dagger.Factory!, action: String!, gh: File!): {{base: String!, url: String!}}! {
   let out = f.pullWith(state: ws0, action: action, gh: gh)
@@ -742,7 +742,7 @@ let checkFactoryImages(source: Workspace!): String! {
     .withExec(["sh", "-c", "mkdir -p /out/tmp && printf '\\211PNG\\r\\n\\032\\n' > /out/tmp/shot.png && head -c 200 /dev/zero >> /out/tmp/shot.png && echo 'not an image' > /out/tmp/fake.png"])
     .directory("/out")
   let ws = directory.withDirectory(".", shots).asWorkspace
-  let d = delivery(workstream: "shots", fab: svc)
+  let d = Dagger.delivery(workstream: "shots", fab: svc)
   let got = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui: the new panel"], bodies: ["The panel, after:\n\n![after](tmp/shot.png)"])
   assert(message: got) { got.contains("with 1 image (tmp/shot.png)") }
   let back = curl.withExec(["sh", "-c", "curl -sS --fail-with-body -H 'Host: localhost' 'http://fab:7070/v1/workstreams/shots/attachments?path=tmp/shot.png' | wc -c"]).stdout.trimSpace

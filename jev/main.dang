@@ -362,7 +362,7 @@ let parseResponse(text: String!): JevResponse! {
     model: String!,
     answers: Map[{{type: String!, noul: Float, choice: String, score: Float, confidence: Float, probabilities: Map[Float!]}}!]!,
   }}! = JSON.decode(text) rescue {
-    e: Error => raise "jev: the response is not the answers JSON: " + clip(text.trimSpace, 400)
+    e: Error! => raise "jev: the response is not the answers JSON: " + clip(text.trimSpace, 400)
   }
   let answers: [JevAnswer!]! = []
   r.answers.keys.each { id =>
