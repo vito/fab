@@ -7,6 +7,18 @@ let browser: Container! {
 }
 
 type FabDev {
+  """Run the conversations UI against HTTP fixtures in Chromium."""
+  conversationsWeb(source: Workspace!): Void @check {
+    print(conversationBrowser(source).stdout)
+    null
+  }
+
+  let conversationBrowser(source: Workspace!): Container! {
+    browser.withFile("conversations.mjs", source.file("fab-dev/conversations.mjs"))
+      .withServiceBinding("fab", demo(source, instance: Random.string))
+      .withExec(["node", "conversations.mjs"])
+  }
+
   """Submit both example documents and exercise the demo's report viewer."""
   reports(source: Workspace!): Void @check {
     let tool = Dagger.delivery(workstream: "sample").reportTools
