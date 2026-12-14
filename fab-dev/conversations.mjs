@@ -42,11 +42,25 @@ try {
   const b = thread('b_2', 'Investigate the slow test suite', 'running', 8);
   const c = thread('c', 'Compare cache strategies', 'waiting', 18);
   const result = 'SKU,quantity,total\n' + 'A-121,3,12.00\n'.repeat(300) + 'END OF EXPORT';
+  const reasoning = 'The export brief may specify a file format.';
+  const longReasoning = 'Compare <formats> for the sample order.\n'.repeat(300) + 'End of comparison.';
+  const signature = 'synthetic-replay-metadata';
+  const answer = 'Use CSV for the first version. The orders team wants to open exports in a spreadsheet.';
+  const question = 'Should the file include totals or just line items?';
   a.messages.push(
-    { role: 'ASSISTANT', text: '', blocks: [{ kind: 'TOOL_CALL', toolName: 'brief', arguments: { scope: 'atlas/export' } }] },
+    { role: 'ASSISTANT', text: '', blocks: [
+      { kind: 'THINKING', text: reasoning, signature },
+      { kind: 'TOOL_CALL', toolName: 'brief', arguments: { scope: 'atlas/export' } },
+    ] },
     { role: 'USER', text: '', blocks: [{ kind: 'TOOL_RESULT', toolName: 'brief', text: result }] },
-    msg('ASSISTANT', 'Use CSV for the first version. The orders team wants to open exports in a spreadsheet.\n\nShould the file include totals or just line items?'),
+    { role: 'ASSISTANT', text: answer + question, blocks: [
+      { kind: 'TEXT', text: answer },
+      { kind: 'THINKING', text: longReasoning, signature },
+      { kind: 'TEXT', text: question },
+      { kind: 'THINKING', signature },
+    ] },
   );
+  b.messages.push(msg('ASSISTANT', 'Checking the test timings.'));
   const threads = [a, b, c];
   let reject = false, lose = false, hold, offline = false;
   await page.route('**/v1/conversations**', async route => {
@@ -171,13 +185,38 @@ try {
   assert.equal(await box.inputValue(), 'One more thing');
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
+  const checkBlocks = async () => {
+    await history.getByText(answer).waitFor();
+    assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+      a.conversation.title, 'Reasoning', 'Call brief', 'Result brief', answer, 'Reasoning', question,
+    ]);
+    assert(!(await history.innerHTML()).includes(signature));
+    assert.equal(await history.locator('details[open]').count(), 0);
+  };
+  const reasoningLabels = history.getByText('Reasoning', { exact: true });
+  await checkBlocks();
+  await reasoningLabels.first().click();
+  await history.getByText(reasoning).waitFor();
+  await shot('reasoning');
+  await reload();
+  await checkBlocks();
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
+  await reasoningLabels.first().click();
+  await history.getByText(reasoning).waitFor();
   await history.getByText('Call brief').click();
   await history.getByText(/atlas\/export/).waitFor();
   await shot('thread');
+  await reasoningLabels.last().click();
+  const longBlock = history.locator('pre').filter({ hasText: 'End of comparison.' });
+  await longBlock.waitFor();
+  assert.equal(await longBlock.textContent(), longReasoning);
+  assert(await longBlock.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+  }));
   await history.getByText('Result brief').click();
-  assert.equal(await history.locator('pre').last().textContent(), result);
+  assert.equal(await history.locator('pre').filter({ hasText: 'END OF EXPORT' }).textContent(), result);
   await box.fill('Include totals');
   await link('b_2').click();
   await history.getByText(/slow test/).waitFor();
@@ -185,7 +224,10 @@ try {
   await box.fill('Only integration tests');
   await reload();
   assert.equal(await box.inputValue(), 'Only integration tests');
+  await history.getByText('Checking the test timings.').waitFor();
+  assert.equal(await reasoningLabels.count(), 0);
   assert(!(await history.innerText()).includes('CSV'));
+  console.log('✔ ordered reasoning, full text after reload, no signatures or placeholders');
   await page.setViewportSize({ width: 375, height: 812 });
   await shot('mobile');
   await link('a-1').click();

@@ -39,7 +39,7 @@ view =
             , div [ class "guide-answers card" ]
                 [ topic "How do I continue a conversation?"
                     [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Nothing is sent until you press Send. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
-                    , rule "History" "Choose a thread or bookmark its page. Read from the top, expand tool calls and results for details, or jump to Latest. A dot in the navigation marks running or waiting activity."
+                    , rule "History" "Choose a thread or bookmark its page. Read from the top or jump to Latest. Expand tool calls and results for details, or open Reasoning where the provider supplied it. A dot in the navigation marks running or waiting activity."
                     , rule "While busy" "You can leave the page or draft your next message. Pause interrupts the turn; Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
                     , rule "After a failure or interruption" "Look for partial work. If a send had an unknown outcome, check the list and transcript before sending again. Refreshing won’t resend."
                     ]

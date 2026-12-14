@@ -435,9 +435,11 @@ opening the link sends nothing. For a workstream, **Start** and Ready to
 start on Home still work directly.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
-Read top to bottom, expand a tool call or result for details, and use
-**Latest** to jump to the end. A running turn can continue while you’re
-elsewhere. **Pause** and **Resume** control that turn, not the draft.
+Read top to bottom or use **Latest** to jump to the end. Expand a tool
+call or result for details. When the provider supplies reasoning text,
+expand **Reasoning** at that point in the turn to read it in full.
+A running turn can continue while you’re elsewhere. **Pause** and
+**Resume** control that turn, not the draft.
 Check **Needs you** on Home for pending prompts; don't paste credentials
 into chat. When idle, send another message to the same chief.
 

@@ -760,18 +760,15 @@ messageView name item =
                 _ ->
                     role
 
-        blocks =
-            List.filter (\b -> b.kind /= "THINKING") item.blocks
-
         result =
-            List.any (\b -> b.kind == "TOOL_RESULT") blocks
+            List.any (\b -> b.kind == "TOOL_RESULT") item.blocks
 
         content =
             if List.isEmpty item.blocks then
                 [ prose item.text ]
 
             else
-                List.map (block name) blocks
+                List.filterMap (block name) item.blocks
     in
     if role == "SYSTEM" || List.isEmpty content then
         Ui.none
@@ -804,25 +801,34 @@ prose body =
         Ui.textLines body
 
 
-block : String -> Api.Block -> Html Msg
+block : String -> Api.Block -> Maybe (Html Msg)
 block name b =
-    if b.kind == "TEXT" then
-        prose b.text
+    let
+        detail label body =
+            Html.details [ class "chat-detail", classList [ ( "errored", b.errored ), ( "reasoning", b.kind == "THINKING" ) ] ]
+                [ Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text label ]
+                , Html.pre [] [ text body ]
+                ]
 
-    else
-        let
-            label =
-                case b.kind of
-                    "TOOL_CALL" ->
-                        "Call"
+        tool label =
+            Just (detail (label ++ "  " ++ b.toolName) (String.join "\n" (List.filter ((/=) "") [ b.arguments, b.text ])))
+    in
+    case b.kind of
+        "TEXT" ->
+            Just (prose b.text)
 
-                    "TOOL_RESULT" ->
-                        if b.errored then "Error" else "Result"
+        "THINKING" ->
+            if String.isEmpty (String.trim b.text) then
+                Nothing
 
-                    _ ->
-                        b.kind
-        in
-        Html.details [ class "chat-tool", classList [ ( "errored", b.errored ) ] ]
-            [ Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text (label ++ "  " ++ b.toolName) ]
-            , Html.pre [] [ text (String.join "\n" (List.filter ((/=) "") [ b.arguments, b.text ])) ]
-            ]
+            else
+                Just (detail "Reasoning" b.text)
+
+        "TOOL_CALL" ->
+            tool "Call"
+
+        "TOOL_RESULT" ->
+            tool (if b.errored then "Error" else "Result")
+
+        _ ->
+            tool b.kind
