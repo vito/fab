@@ -155,6 +155,12 @@ type Factory {
       {"kind": "steer", "text": "..."}
       {"kind": "tick"}
 
+  During build the runner may include waitingOn in the event: ids of open
+  blocking QUESTION notes under this workstream's own TASK. An idle builder
+  with no push stays in build with those ids in state.waitingOn, not an
+  agent wait. Ticks do nothing. Save partial steers in state.pendingSteers
+  until the last answer resumes the builder or starts a replacement.
+
   provenance (optional; an old runner passes none, and anything missing or
   unreadable means no trace links): where the work ran, for the pull
   requests' footer.

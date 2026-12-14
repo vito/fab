@@ -151,6 +151,9 @@ type Workstream struct {
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	// WaitingOn projects state.waitingOn: the builder has stopped for
+	// these notes, distinct from a TASK being blocked while work runs.
+	WaitingOn []string `json:"waitingOn,omitempty"`
 	original  string   // before a move; files stay there
 }
 
@@ -597,12 +600,18 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 }
 
 const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider,
-	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), '')`
+	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
+	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END`
 
-func scanWS(sc interface{ Scan(...any) error }) (Workstream, error) {
+func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error) {
 	var w Workstream
 	var c, u string
-	err := sc.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original)
+	var waiting sql.NullString
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original, &waiting}
+	err := sc.Scan(append(cols, extra...)...)
+	if err == nil && waiting.Valid {
+		err = json.Unmarshal([]byte(waiting.String), &w.WaitingOn)
+	}
 	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
 	return w, err
 }
@@ -646,13 +655,11 @@ func (s *Store) States(ctx context.Context) (map[string]State, error) {
 // Workstream returns one workstream and its current factory state.
 func (s *Store) Workstream(ctx context.Context, id string) (Workstream, json.RawMessage, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+wsCols+`, state FROM workstreams WHERE id = ?`, id)
-	var w Workstream
-	var c, u, state string
-	err := row.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original, &state)
+	var state string
+	w, err := scanWS(row, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, nil, ErrNotFound
 	}
-	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
 	return w, json.RawMessage(state), err
 }
 

@@ -115,6 +115,12 @@ type Step {
     self
   }
 
+  let park(ids: [String!]!): Step! {
+    state.waitingOn = ids
+    waits = []
+    note("builder waiting on you: " + ids.join(", "))
+  }
+
   let waitOn(handle: String!): Step! {
     waits = [Wait(agent: handle)]
     self
@@ -191,6 +197,11 @@ type Step {
 # "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
+  # The builder has already settled. Only a steer (normally the answer
+  # to the last blocking note) needs a live builder again.
+  if (!s.waitingOn.isEmpty and (e.kind != "steer" or !e.waitingOn.isEmpty)) {
+    return ""
+  }
   if (e.kind == "created") {
     return if (phase == "intake") { "builder" } else { "" }
   }
@@ -304,7 +315,7 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
   # `waits` is the whole set: a step that changes nothing keeps waiting on
   # a builder that is still building, and on a reporter still writing.
   let b = builderOf(s)
-  let waiting: [Wait!]! = if (s.workstream.phase == "build" and b != null) { [Wait(agent: b.handle)] } else { [] }
+  let waiting: [Wait!]! = if (s.workstream.phase == "build" and s.waitingOn.isEmpty and b != null) { [Wait(agent: b.handle)] } else { [] }
   let rep = s.report
   if (rep != null) {
     if (rep.status == "writing" and rep.handle != "" and (s.workstream.phase == "deliver" or s.workstream.phase == "done")) {
@@ -312,6 +323,9 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     }
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
+  if (!s.waitingOn.isEmpty and e.kind != "steer") {
+    return d
+  }
   if (e.kind == "created") {
     return created(d, o)
   }
@@ -348,13 +362,13 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
   if (d.state.workstream.phase != "build") {
     return d.note(`the builder settled in phase ${d.state.workstream.phase}: ignored`)
   }
-  building(d, o)
+  building(d, o, e.waitingOn)
 }
 
 let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   let w = workFor(d.state, e)
   if (w == "builder") {
-    return building(d, o)
+    return building(d, o, e.waitingOn)
   }
   if (w == "gate") {
     return gating(d, o)
@@ -366,7 +380,7 @@ let ticked(d: Step!, e: Event!, o: Observed!): Step! {
 }
 
 # Build phase work: a builder was spawned, or the live one was observed.
-let building(d: Step!, o: Observed!): Step! {
+let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let err = o.error
   if (err != null) {
     return d.fail("build", err)
@@ -410,6 +424,15 @@ let building(d: Step!, o: Observed!): Step! {
   let problems = Dagger.delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
   if (!problems.isEmpty) {
     return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
+  }
+  # Before recording a completed build: keep an interrupted kick-back
+  # active for a replacement builder. A partial push still needs checking.
+  if (!waitingOn.isEmpty) {
+    let previous = layersOf(d.state)
+    let unchanged = plan.layers.length == previous.length and plan.layers.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
+    if (unchanged or plan.layers.all { l => l.head == "" }) {
+      return d.park(waitingOn)
+    }
   }
   let top = plan.layers[plan.layers.length - 1]!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
@@ -882,6 +905,15 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # spawned later starts from it.
   let r = d
   r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+  if (!r.state.waitingOn.isEmpty) {
+    r.state.waitingOn = e.waitingOn
+    if (!e.waitingOn.isEmpty) {
+      r.state.pendingSteers += [text]
+      return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
+    }
+    text = (r.state.pendingSteers + [text]).join("\n\n")
+    r.state.pendingSteers = []
+  }
   let b = builderOf(r.state)
   if (b == null) {
     return r.note("no builder yet: the steer was added to the brief")
@@ -1095,7 +1127,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
     "Use note() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it.",
-    "If something only the owner can decide blocks you, record that blocking QUESTION, say so in your reply and stop there.",
+    "Don't guess at owner decisions. If this build needs one, even during review repairs, call note(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or planning pull requests. Work resumes with the answer.",
   ]
   let g = s.lastGate
   # A kick-back starts a build before it can settle. So does a steer

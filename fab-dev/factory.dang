@@ -74,6 +74,7 @@ let parsed(out: String!): {{
     plan: {{layers: [{{layer: Int!, branch: String!, title: String!, head: String!}}!]!, byBuilder: Boolean!}},
     answers: [{{round: Int!, finding: Int!, status: String!}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
+    waitingOn: [String!]!,
     round: {{build: Int!, gate: Int!, kickbacks: Int!}}!,
     failure: {{phase: String!, error: String!, pending: String!}},
     lastGate: {{round: Int!, head: String!, verdict: String!}},
@@ -1119,6 +1120,48 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   let r11 = parsed(stepOf(f, inDeliver, ev("tick"), none))
   assert { r11.transitions.map { t => [t.from, t.to] } == [["deliver", "failed"]] and r11.state.failure!.error.contains("no pull request was opened") }
   "failures: spawn, builder, nothing pushed, gate, deliver; retry and abandon"
+}
+
+let checkFactoryWaiting(f: Dagger.Factory!): String! {
+  let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let ids = ["typo/design", "typo/scope"]
+  let settle = JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ids}})
+  let stopped = idle("Which spelling?", "")
+  ["STOPPED", "FAILED"].each { st =>
+    let failed = parsed(stepOf(f, started, settle, JSON.encode({{builderState: st}})))
+    assert { failed.state.waitingOn.isEmpty and failed.state.questions[0]!.kind == "failed" }
+  }
+  let observed = parsed(stepOf(f, started, JSON.encode({{kind: "tick", waitingOn: ids}}), stopped))
+  assert { observed.state.waitingOn == ids and observed.waits.isEmpty }
+  let out = stepOf(f, started, settle, stopped)
+  let wait = parsed(out)
+  assert { wait.state.workstream.phase == "build" and wait.state.waitingOn == ids }
+  assert { wait.waits.isEmpty and wait.questions.isEmpty and wait.state.failure == null and !wait.again }
+  let tick = parsed(stepOf(f, nextState(out), ev("tick"), none))
+  assert { tick.state.waitingOn == ids and tick.waits.isEmpty and tick.transitions.isEmpty }
+  let partial = stepOf(f, nextState(out), JSON.encode({{kind: "steer", text: "British spelling", waitingOn: ["typo/scope"]}}), none)
+  assert { parsed(partial).sends.isEmpty and parsed(partial).state.waitingOn == ["typo/scope"] }
+  let answer = steerEv("Question: Which files?\nAnswer: README only")
+  let resumed = stepOf(f, nextState(partial), answer, none)
+  let r = parsed(resumed)
+  assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
+  assert { r.sends[0]!.resume and r.sends[0]!.message.contains("British spelling") and r.sends[0]!.message.contains("README only") }
+  let gate = nextState(stepOf(f, nextState(resumed), settledEv(builderH), idle("fixed", "h1")))
+  assert { phaseOf(gate) == "gate" }
+  let back = nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", blockReport)))
+  let parked = nextState(stepOf(f, back, settle, idle("Which files?", "h1")))
+  assert { phaseOf(parked) == "build" }
+  let fresh = parsed(stepOf(f, parked, answer, JSON.encode({{spawned: "new"}})))
+  assert { fresh.state.waitingOn.isEmpty and fresh.waits[0]!.agent == "new" and fresh.sends.isEmpty }
+  assert { fresh.state.round.build == 2 and fresh.state.lastBuild!.round == 1 }
+  assert { fresh.state.workstream.brief.contains("Which files?") and fresh.state.workstream.brief.contains("README only") }
+  assert { parsed(stepOf(f, back, settle, idle("pushed changes", "h2"))).state.workstream.phase == "gate" }
+  # An earlier factory failed the same settle. The answer closes Retry/Abandon too.
+  let failed = nextState(stepOf(f, started, settledEv(builderH), stopped))
+  assert { phaseOf(failed) == "failed" }
+  let recovered = parsed(stepOf(f, failed, answer, none))
+  assert { recovered.state.questions.isEmpty and recovered.state.failure == null and recovered.waits[0]!.agent == builderH }
+  "blocking notes park a build or kick-back until answered; a steer also recovers an old failure"
 }
 
 let checkFactorySteer(f: Dagger.Factory!): String! {

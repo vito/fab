@@ -164,15 +164,19 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 				Text:    "Should intake find the repo from the brief, or always ask for owner/repo?",
 				Options: []string{"Find it, confirm it", "Always ask"}, Recommended: "Find it, confirm it"})
 		},
+		// Give the question its TASK before starting even an instant builder.
 		func() error {
-			return ws(Workstream{ID: "fab/intake/triage-box", Title: "Triage box", Repo: "vito/fab", Base: "main",
-				Brief: "A box on the home page where a sentence becomes a draft workstream.", Model: "claude-opus-4-6"})
+			return note(NoteInput{ID: "fab/intake/triage-box", Kind: "TASK", By: "USER", Text: "Triage box"})
 		},
 		func() error {
 			return note(NoteInput{ID: "fab/intake/triage-box/shape", Kind: "QUESTION", Blocking: &yes,
 				Text:    "One box that drafts a brief, or a box per field (title, repo, brief)?",
 				Options: []string{"One box", "A box per field"}, Recommended: "One box",
 				Agent: "DEMO-fab/intake/triage-box-builder-1"})
+		},
+		func() error {
+			return ws(Workstream{ID: "fab/intake/triage-box", Title: "Triage box", Repo: "vito/fab", Base: "main",
+				Brief: "A box on the home page where a sentence becomes a draft workstream.", Model: "claude-opus-4-6"})
 		},
 		func() error {
 			return note(NoteInput{ID: "fab/intake/triage-box/keyed", Kind: "DECISION", Text: "Drafts are keyed by the sentence's hash, so a resubmit is the same draft."})

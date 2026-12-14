@@ -212,7 +212,12 @@ and `ready(scope)` for work.
   the nearest TASK enclosing it by path; `blockedBy: [ids]` on a TASK (or
   a follow-on QUESTION) names what it waits on in other scopes, written
   once when it is created. A TASK is BLOCKED while either holds:
-  derived each time, never written to the note.
+  derived each time, never written to the note. A builder that settles
+  without pushing while a blocking QUESTION is open under its own TASK
+  stays in build, **waiting on you**. Its session stays held to preserve
+  unpushed work. The last answer resumes it, or starts a fresh builder on
+  the branch head (base if absent) with the brief and answers if the
+  session was lost.
 - **Leverage, not priority.** Needs-you (`GET /v1/needs`) ranks what
   waits on you by how much an answer unblocks, then by age. A question's
   leverage is the sum of the weights of everything it holds up,
