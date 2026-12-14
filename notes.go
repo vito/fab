@@ -112,7 +112,7 @@ func (n Note) WS() string {
 // QUESTION is the owner's. Blocking and BlockedBy left out of a new
 // revision keep the last one's.
 type NoteInput struct {
-	nonce       string // keyed callback route only
+	nonce       string   // keyed callback route only
 	ID          string   `json:"id"`
 	Kind        string   `json:"kind"`
 	Text        string   `json:"text"`

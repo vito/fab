@@ -29,6 +29,11 @@ func TestNoteRequestReplay(t *testing.T) {
 	if err != nil || len(history) != 3 || current.Text != changed.Text || replay.Note.Rev != 1 || replay.Note.Text != in.Text {
 		t.Fatalf("replay %+v, history %+v: %v", replay, history, err)
 	}
+	// A retry racing a deletion must not recreate the note.
+	if _, err := r.Store.db.Exec(`DELETE FROM notes WHERE id = 'one'; DELETE FROM note_revisions WHERE id = 'one'`); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "POST", path, in, 400, nil)
 }
 
 func TestNotesAPI(t *testing.T) {

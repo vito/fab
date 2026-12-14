@@ -1,3 +1,42 @@
+# Real refused connections, virtual time. Check both caps and the last
+# attempt's shortened timeout without making CI wait ten minutes.
+let refusedScript: String! = '''
+  now=0
+  date() { echo "$now"; }
+  sleep() { echo "$1" >> /delays; now=$(( now + $1 )); }
+  curl() { echo "$*" >> /args; /usr/bin/curl "$@"; }
+  set -- retry http://127.0.0.1:1/
+  ( set +e; . /callback ) 2>/log && exit 1 || test "$?" = 7
+  test "$(head -5 /delays | xargs)" = '1 2 4 8 10'
+  test "$(sort -nr /delays | head -1)" = 10
+  test "$(wc -l < /args)" = 63
+  head -1 /args | grep -q -- '--connect-timeout 5 --max-time 30 '
+  tail -1 /args | grep -q -- '--max-time 5 '
+  tail -1 /log | grep -q 'curl: (7)'
+  echo 'Refused connection: backoff and timeouts bounded'
+'''
+
+let checkCallbacks(svc: Service!): Void {
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let coordinator = Dagger.recorder(fab: svc, endpoint: path, token: "")
+  let body = JSON.encode({{nonce: Random.string, head: "abc", round: 1, labels: ["one"]}})
+  let g: {{run: String!, finders: [String!]!}}! = JSON.decode(coordinator.request(body: body))
+  let seat = Dagger.recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!)
+  let submitted = seat.completeReview
+  assert(message: submitted) { submitted.contains("recorded") }
+  let refused = coordinator.request(body: body.replace("\"abc\"", "\"xyz\"")) rescue { e: Error! => e.message }
+  assert(message: refused) { refused.contains("nonce already used") and refused.contains("409") }
+  let receipt = Dagger.notes(fab: svc).note(id: "probe", kind: NotesKind.TASK, text: "Unique note")
+  assert(message: receipt) { receipt.contains("rev 1") }
+  let chief = Dagger.fab(fab: svc)
+  let read = chief.note(id: "probe")
+  assert(message: read) { read.contains("Unique note") }
+  let lost = chief.steer(workstream: "test/gate", text: "once") rescue { e: Error! => e.message }
+  assert(message: lost) { lost.contains("outcome unknown") and lost.contains("curl: (52)") }
+  assert { callback.request(fab: svc, path: "/verify").contents == "ok" }
+  null
+}
+
 # Real tool writes to a fresh demo database. Replay the sealed journal
 # through citation validation, editor merge, factory verdict and delivery.
 let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! {
