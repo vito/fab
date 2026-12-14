@@ -83,15 +83,21 @@
     start: function () {
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
-        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts() },
+        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
+          documentId: crypto.getRandomValues(new Uint32Array(4)).join("-") },
       });
       // A cached document has an older Elm model than the tab's storage.
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());
       });
-      app.ports.saveDraft.subscribe(function ([key, draft]) {
+      app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
         try {
           var current = drafts();
+          // A receipt may run before pageshow restores the newer document's edits.
+          if (expected && current[key]?.submission !== expected) {
+            app.ports.restoreDrafts.send(current);
+            return;
+          }
           if (draft === null) delete current[key];
           else current[key] = draft;
           sessionStorage.setItem(DRAFTS, JSON.stringify(current));

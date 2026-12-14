@@ -279,6 +279,30 @@ try {
   await page.locator('#composer-start').click();
   await page.locator('.composer-status').getByText(/Started/).waitFor();
   assert.equal(writes.length, 8);
+
+  // The first document's send must not clear a newer edit to the same key.
+  await visit('/conversations/a-1?first');
+  await box.fill('Slow send');
+  hold = Promise.withResolvers();
+  const started = page.waitForRequest(r => r.url().endsWith('/a-1/messages') && r.method() === 'POST');
+  await send.click();
+  await started;
+  await visit('/conversations/a-1');
+  assert.equal(await box.inputValue(), 'Slow send');
+  await box.fill('Unsent after submit');
+  await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  hold.resolve();
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForFunction(() => location.search === '?first');
+  await history.getByText('Slow send').waitFor();
+  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await page.goForward({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored);
+  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await reload();
+  assert.equal(await box.inputValue(), 'Unsent after submit');
+  assert.equal(writes.length, 9);
+  console.log('✔ delayed receipt preserves the next draft across Back, Forward and reload');
   assert.deepEqual(errors, []);
   console.log('✔ pending prompt link, missing conversation, alternate scheme, real demo Start');
 } finally {

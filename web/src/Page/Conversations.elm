@@ -50,10 +50,11 @@ url target =
 
 
 type alias Draft =
-    { body : String, model : String, uncertain : Bool }
+    { body : String, model : String, uncertain : Bool, submission : String }
 
 
-port saveDraft : ( String, Maybe Draft ) -> Cmd msg
+-- A nonempty third field makes a receipt conditional on that submission.
+port saveDraft : ( String, Maybe Draft, String ) -> Cmd msg
 
 
 port restoreDrafts : (D.Value -> msg) -> Sub msg
@@ -66,6 +67,8 @@ type alias Model =
     { active : Maybe Target
     , drafts : Dict String Draft
     , storageFailed : Bool
+    , documentId : String
+    , sequence : Int
     , sending : Dict String ConversationAction
     , errors : Dict String String
     , models : List Api.CatalogModel
@@ -82,7 +85,10 @@ type alias Model =
 
 draftsDecoder : D.Decoder (Dict String Draft)
 draftsDecoder =
-    D.dict (D.map3 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool))
+    D.dict
+        (D.map4 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool)
+            (D.oneOf [ D.field "submission" D.string, D.succeed "" ])
+        )
 
 
 init : D.Value -> Model
@@ -92,7 +98,8 @@ init flags =
             D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
     { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
-    , sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
+    , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
+    , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
     , detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
     }
 
@@ -108,7 +115,7 @@ draftFor target m =
                 _ ->
                     ""
     in
-    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed "" False)
+    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed "" False "")
 
 
 type Msg
@@ -121,7 +128,7 @@ type Msg
     | StorageFailed
     | Send Target
     | Control ConversationAction
-    | Receipt Target (Result Api.Error ConversationDetail)
+    | Receipt Target String (Result Api.Error ConversationDetail)
     | Reading String Bool
     | Latest String
     | NoOp
@@ -287,7 +294,7 @@ update shared msg m =
                 stay
 
             else
-                save target (Just draft) m
+                save target "" (Just { draft | submission = "" }) m
 
         Send target ->
             let
@@ -317,8 +324,13 @@ update shared msg m =
                 Nothing ->
                     stay
 
-        Receipt target result ->
-            receive shared target result m
+        Receipt target submission result ->
+            if submission /= "" && (draftFor target m).submission /= submission then
+                -- This document was cached while another one edited the draft.
+                refresh ( { m | sending = Dict.remove (url target) m.sending }, Cmd.none )
+
+            else
+                receive shared target result m
 
         Reading name atEnd ->
             if m.active == Just (Thread name) then
@@ -350,13 +362,13 @@ latest name =
     Dom.setViewportOf ("history-" ++ name) 0 100000000 |> Task.attempt (always NoOp)
 
 
-save : Target -> Maybe Draft -> Model -> ( Model, Cmd Msg )
-save target draft m =
+save : Target -> String -> Maybe Draft -> Model -> ( Model, Cmd Msg )
+save target expected draft m =
     let
         drafts =
             Dict.update (url target) (always draft) m.drafts
     in
-    ( { m | drafts = drafts }, saveDraft ( url target, draft ) )
+    ( { m | drafts = drafts }, saveDraft ( url target, draft, expected ) )
 
 
 canSend : Target -> Model -> Bool
@@ -390,6 +402,16 @@ submit target action m =
 
         draft =
             draftFor target m
+
+        submission =
+            if sendsMessage action then
+                m.documentId ++ ":" ++ String.fromInt m.sequence
+
+            else
+                ""
+
+        pending =
+            { draft | submission = submission }
     in
     if Dict.member key m.sending then
         ( m, Cmd.none )
@@ -397,11 +419,14 @@ submit target action m =
     else
         -- On reload before a send receipt, restore a warning, not a retry.
         -- Keep the prior uncertainty in memory in case this attempt is refused.
-        ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors }
+        ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors
+            , sequence = m.sequence + 1
+            , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
+          }
         , Cmd.batch
-            [ Api.actOnConversation action (Receipt target)
-            , if sendsMessage action then
-                saveDraft ( key, Just { draft | uncertain = True } )
+            [ Api.actOnConversation action (Receipt target submission)
+            , if submission /= "" then
+                saveDraft ( key, Just { pending | uncertain = True }, "" )
 
               else
                 Cmd.none
@@ -446,7 +471,7 @@ receive shared target result m =
                     { next | errors = Dict.insert key message m.errors }
             in
             if sent then
-                save target (Just { draft | uncertain = draft.uncertain || unknown }) problem |> refresh
+                save target draft.submission (Just { draft | uncertain = draft.uncertain || unknown, submission = "" }) problem |> refresh
 
             else
                 refresh ( problem, Cmd.none )
@@ -462,7 +487,7 @@ receive shared target result m =
 
                 ( cleared, persist ) =
                     if sent then
-                        save target Nothing next
+                        save target draft.submission Nothing next
 
                     else
                         ( next, Cmd.none )
