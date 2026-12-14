@@ -1,6 +1,7 @@
 // Exercise the real handlers first. Then intercept conversation requests for
 // timing and failure cases. One mobile check also delays and expands the board.
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 
 const browser = await chromium.launch({
@@ -600,6 +601,105 @@ try {
   console.log('✔ delayed receipt preserves the next draft across Back, Forward and reload');
   assert.deepEqual(errors, []);
   console.log('✔ pending prompt link, missing conversation, alternate scheme, real demo Start');
+  await liveTabs(browser);
 } finally {
   await browser.close();
+}
+
+// Real, long-lived HTTP/1.1 responses sharing one browser connection pool.
+// Headless pages don't background each other, so drive visibility explicitly.
+async function liveTabs(browser) {
+  const context = await browser.newContext();
+  context.setDefaultTimeout(5000);
+  const conversation = { id: 'stream', title: 'Timing', state: 'running', model: 'fixture', updatedAt: new Date().toISOString() };
+  const input = { role: 'USER', text: 'Check timings', turnState: 'running' };
+  const messages = [input];
+  const feeds = new Set(), replies = new Set();
+  let delay = false, pauses = 0, subscriptions = 0;
+  const push = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
+  const frame = text => ({ base: messages.length, blocks: [{ kind: 'TEXT', text }], tools: 0 });
+  const server = createServer(async (req, res) => {
+    const path = req.url.split('?')[0];
+    if (path === '/v1/events' || path.endsWith('/live')) {
+      const streams = path.endsWith('/live') ? replies : feeds;
+      streams.add(res);
+      res.on('close', () => streams.delete(res));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': held open\n\n');
+      if (streams === replies) push(res, frame(`Preview ${++subscriptions}`));
+      return;
+    }
+    if (path.startsWith('/v1/conversations')) {
+      if (path.endsWith('/pause') && req.method === 'POST') {
+        pauses++;
+        conversation.state = 'paused';
+      }
+      if (delay && path.endsWith('/stream')) await new Promise(resolve => setTimeout(resolve, 250));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(path === '/v1/conversations' ? { conversations: [conversation] } : { conversation, messages }));
+      return;
+    }
+    const upstream = await fetch(`http://fab:7070${req.url}`);
+    res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream' });
+    res.end(Buffer.from(await upstream.arrayBuffer()));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const hide = (tab, value) => tab.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, value);
+  try {
+    let tab;
+    for (let i = 0; i < 3; i++) {
+      if (tab) {
+        await hide(tab, true);
+        await tab.locator('.chat-preview').waitFor({ state: 'detached' });
+      }
+      tab = await context.newPage();
+      await tab.goto(`http://127.0.0.1:${server.address().port}/conversations/stream`);
+      await tab.locator('.chat-preview').getByText(`Preview ${i + 1}`).waitFor();
+    }
+    assert.equal(feeds.size, 3);
+    assert.equal(replies.size, 1);
+    await hide(tab, true);
+    await tab.locator('.chat-preview').waitFor({ state: 'detached' });
+    await hide(tab, false);
+    await tab.getByText('Preview 4').waitFor();
+
+    const history = tab.locator('.chat-history');
+    delay = true;
+    for (const terminal of [false, true]) {
+      const text = `${terminal ? 'Final' : 'First'} line\n` + 'Sample timing\n'.repeat(120);
+      const [stream] = replies;
+      push(stream, frame(text));
+      await tab.waitForFunction(() => document.querySelector('.chat-preview')?.offsetHeight > 2000);
+      const offset = await history.evaluate(h => {
+        const preview = h.querySelector('.chat-preview');
+        h.scrollTop += preview.getBoundingClientRect().top - h.getBoundingClientRect().top + 100;
+        return h.scrollTop;
+      });
+      await tab.waitForTimeout(80);
+      messages.push({ role: 'ASSISTANT', text });
+      if (terminal) {
+        // Another device sent the next turn before we saw idle.
+        input.turnState = 'idle';
+        messages.push({ ...input, text: 'Follow up', turnState: 'running' });
+      }
+      push(stream, terminal ? null : frame('Next step'));
+      await tab.waitForTimeout(100);
+      assert.equal(await history.evaluate(h => h.scrollTop), offset);
+      await tab.locator('.chat-preview').getByText(terminal ? 'Preview 5' : 'Next step').waitFor();
+      await tab.waitForTimeout(80);
+      assert.equal(await history.evaluate(h => h.scrollTop), offset);
+    }
+    assert.equal(subscriptions, 5);
+    await tab.getByRole('button', { name: 'Pause' }).click();
+    await tab.getByRole('button', { name: 'Resume' }).waitFor();
+    assert.equal(pauses, 1);
+    console.log('✔ HTTP/1.1 three-tab Pause, visibility, remote follow-up and delayed preview handoff');
+  } finally {
+    await context.close();
+    server.close();
+    server.closeAllConnections();
+  }
 }

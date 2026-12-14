@@ -124,11 +124,13 @@
       // callbacks queued by a previous stream, even after A → B → A.
       var reply = null, watching = null;
       function watchReply(target) {
-        if (reply && target && target[0] === watching[0] && target[1] === watching[1]) return;
+        // The third component counts accepted inputs. A 204 or terminal
+        // event ends this turn, not a follow-up sent by another device.
+        if (reply && target && target.every((part, i) => part === watching[i])) return;
         if (reply) reply.close();
         reply = null;
         watching = target;
-        if (!target) return;
+        if (!target || document.hidden) return;
         const [name, generation] = target;
         const current = reply = new EventSource('/v1/conversations/' + encodeURIComponent(name) + '/live');
         current.onmessage = function (e) {
@@ -138,19 +140,24 @@
           app.ports.replyFrame.send([generation, frame]);
         };
         current.onerror = function () {
-          if (reply === current) app.ports.replyFrame.send([generation, null]);
+          if (reply === current) app.ports.replyFrame.send([generation, false]);
         };
       }
-      app.ports.watchReply.subscribe(watchReply);
-      window.addEventListener('pagehide', function () {
-        if (reply) reply.close();
+      // Leave HTTP/1.1 connection slots for reads and controls across tabs.
+      function suspendReply() {
+        if (!reply) return;
+        reply.close();
         reply = null;
+        app.ports.replyFrame.send([watching[1], false]);
+      }
+      app.ports.watchReply.subscribe(watchReply);
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) suspendReply();
+        else watchReply(watching);
       });
+      window.addEventListener('pagehide', suspendReply);
       window.addEventListener('pageshow', function (e) {
-        if (e.persisted && watching) {
-          app.ports.replyFrame.send([watching[1], null]);
-          watchReply(watching);
-        }
+        if (e.persisted) watchReply(watching);
       });
 
       var source = null, stream = "";

@@ -154,6 +154,9 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-heading h1 { font-size: 20px; margin-bottom: 4px; }
 .chat-heading .mono { font-size: 12px; max-width: 45%; }
 .chat-history { overflow-y: auto; padding: 8px 14px 16px 2px; flex: 1; min-height: 100px; }
+/* The preview node moves below the saved reply on handoff. Anchor to the
+   reading position, not to that moving node. */
+.chat-preview { overflow-anchor: none; }
 .chat-message { padding: 10px 0; font-size: 15px; line-height: 1.65; }
 .chat-message.mine { background: var(--surface); padding: 14px 18px; border-radius: var(--radius-lg); margin: 12px 0 12px 10%; }
 .chat-message > strong { display: block; font-size: 13px; color: var(--green); margin-bottom: 4px; }

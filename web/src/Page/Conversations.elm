@@ -65,7 +65,7 @@ port restoreDrafts : (D.Value -> msg) -> Sub msg
 port draftStorageFailed : (() -> msg) -> Sub msg
 
 
-port watchReply : Maybe ( String, Int ) -> Cmd msg
+port watchReply : Maybe ( String, Int, Int ) -> Cmd msg
 
 
 port replyFrame : (( Int, D.Value ) -> msg) -> Sub msg
@@ -92,6 +92,7 @@ type alias Model =
     , threads : Maybe (List Conversation)
     , listError : String
     , preview : Maybe Preview
+    , outgoing : Maybe Preview
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -118,7 +119,7 @@ init flags =
     { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , preview = Nothing, detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
+    , preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
     }
 
 
@@ -178,7 +179,7 @@ Within a generation allow just one outstanding read per resource.
 -}
 invalidate : Model -> Model
 invalidate m =
-    { m | generation = m.generation + 1, preview = Nothing, loadingList = False, loadingDetail = False }
+    { m | generation = m.generation + 1, preview = Nothing, outgoing = Nothing, loadingList = False, loadingDetail = False }
 
 
 leave : Model -> ( Model, Cmd Msg )
@@ -285,12 +286,16 @@ update shared msg m =
                         stay
 
                     else
-                        case D.decodeValue previewDecoder raw of
-                            Ok frame ->
+                        let
+                            -- Don't collapse the scroll range while waiting for
+                            -- the saved step. Swap both rows in one render.
+                            handoff next =
+                                fetch d.conversation.id { m | outgoing = visiblePreview d m, preview = next }
+                        in
+                        case D.decodeValue (D.nullable previewDecoder) raw of
+                            Ok (Just frame) ->
                                 if frame.base > List.length d.messages then
-                                    -- The snapshot can beat the detail read. Keep it
-                                    -- hidden until that exact checkpoint arrives.
-                                    fetch d.conversation.id { m | preview = Just frame }
+                                    handoff (Just frame)
 
                                 else if frame.base < List.length d.messages then
                                     stay
@@ -303,9 +308,12 @@ update shared msg m =
                                     , if m.atEnd then latest d.conversation.id else Cmd.none
                                     )
 
+                            Ok Nothing ->
+                                handoff Nothing
+
                             Err _ ->
-                                -- End or disconnect. The ordinary poll stays active.
-                                fetch d.conversation.id { m | preview = Nothing }
+                                -- Disconnected or hidden. Polling stays active.
+                                ( { m | preview = Nothing, outgoing = Nothing }, Cmd.none )
 
                 Nothing ->
                     stay
@@ -324,7 +332,7 @@ update shared msg m =
                             ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
 
                     Err e ->
-                        ( { m | loadingDetail = False, detailError = e.message }, Cmd.none )
+                        ( { m | loadingDetail = False, detailError = e.message, outgoing = Nothing }, Cmd.none )
 
         GotModels result ->
             -- The conversation API accepts a model name, not a provider override.
@@ -403,18 +411,28 @@ show d m =
     let
         watch =
             if d.conversation.state == "running" then
-                watchReply (Just ( d.conversation.id, m.generation ))
+                watchReply (Just ( d.conversation.id, m.generation, List.length (List.filter (\item -> item.turnState /= "") d.messages) ))
 
             else
                 watchReply Nothing
     in
     if m.detail == Just d then
-        ( { m | detailError = "" }, watch )
+        ( { m | detailError = "", outgoing = Nothing }, watch )
 
     else
-        ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview }
+        ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing }
         , Cmd.batch [ watch, if m.atEnd then latest d.conversation.id else Cmd.none ]
         )
+
+
+visiblePreview : ConversationDetail -> Model -> Maybe Preview
+visiblePreview d m =
+    case m.outgoing of
+        Just _ ->
+            m.outgoing
+
+        Nothing ->
+            matchingPreview d m.preview
 
 
 matchingPreview : ConversationDetail -> Maybe Preview -> Maybe Preview
@@ -721,7 +739,7 @@ threadView target m =
                                 Ui.none
                         ]
                     ]
-                , Lazy.lazy3 history c.id d.messages (matchingPreview d m.preview)
+                , Lazy.lazy3 history c.id d.messages (visiblePreview d m)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress d
