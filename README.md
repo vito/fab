@@ -94,20 +94,32 @@ agents keep working; the next `fab serve` reattaches to the holders and
 resumes waiting on the agents from the ledger. A new serve waits for the
 old one to exit (`$FAB_HOME/serve.lock`).
 
-- **Shutdown.** On SIGINT or SIGTERM, `fab serve` stops taking work, gives
-  steps in flight `--grace` (8s) to finish, and exits, leaving the holders
-  running. `dagger api with-session` kills fab `--cleanup-timeout` (10s)
+- **Shutdown.** On SIGINT or SIGTERM, `fab serve` stops taking new work
+  but keeps serving reads and callbacks during `--grace` (8s). A step
+  already in flight can still register a review and finish. The replacement
+  waits for the home lock before binding the port. Holders stay running.
+  `dagger api with-session` kills fab `--cleanup-timeout` (10s)
   after passing on a ^C, so raise both together for a longer grace, e.g.
   `dagger api with-session --cleanup-timeout 70s fab serve --grace 1m`.
   `--stop-holders` ends every workstream session instead, and their agents
   with them.
 - **Interrupted steps.** A step cut short (past its grace, or fab killed)
   may have spawned agents it never recorded, so that workstream's session
-  ends, and the step runs again in a new one.
-- **Agents' calls to fab** (`note()`, `brief()`, `readNote()`, the images
-  `planPullRequests` carries) wait fab out in place: while nothing answers,
-  or fab says 503, they try again (backing off to every 10s) for up to 10
-  minutes before the tool call fails.
+  ends, and the pending event runs automatically in a new one. A fresh
+  gate attempt may leave an earlier, interrupted journal in the ledger.
+  Restart doesn't clear a failure that was already recorded.
+- **Calls back to fab.** Reads (including chief reads, decisions and
+  attachments), review registration and submissions, `note()` and image
+  uploads retry a brief outage in place, including refused connections,
+  empty replies and HTTP 503. Each attempt gets up to 30s, with 1s, 2s,
+  4s, 8s then 10s between attempts, for up to 10 minutes total. A step's
+  shutdown grace still applies. Permanent refusals such as 400 or 409
+  return immediately. Registration reuses its nonce, submissions reuse
+  the run, actor and body, and uploads replace the same path. Each new
+  `note()` gets a key so a lost response doesn't add another revision.
+  Chief writes (including starts, steers and answers) are **not** retried.
+  If an outcome is unknown, check the ledger before asking again. These
+  retries don't cover GitHub or model calls.
 - **Holders** exit when their workstream no longer needs a session (done,
   abandoned, waiting on a merge), when their session ends, or on SIGTERM.
   Only if a holder is gone when fab comes back do its waited-on agents
@@ -159,7 +171,11 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
-  reopened (or after `--stop-holders`), not on restart.
+  reopened (or after `--stop-holders`), not on restart. For callback
+  retries, upgrade the server first (new `note()` calls need the keyed
+  route). Old holders benefit from the listener staying up during grace
+  but keep their old retry policies. Let them finish normally; don't
+  stop running agents to refresh their tools.
 - **Provenance.** Each workstream session is a Dagger Cloud trace of its
   own; fab.db keeps every one (`ws_sessions`), each agent's (the trace of
   the session it was spawned in), and where each event-log entry happened,
