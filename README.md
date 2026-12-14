@@ -37,9 +37,10 @@ Dagger the way `dagger agent` uses it.
    ```
 
 3. **A GitHub token for the factory** (it opens draft PRs and reads
-   branches, and builders' read-only `gh` tools use it too; builders push
-   with their own committer tools). Without it, delivery fails and the
-   workstream asks you to retry, and builders can't read issues or PRs.
+   branches, and the builder, gate and reporter use it for read-only `gh`;
+   builders push with their own committer tools). Without it, delivery fails
+   and the workstream asks you to retry, and agents can't read issues or PRs
+   through `gh`.
    `fab probe --factory` reports who builders act as on GitHub
    (`builderGithub`):
 

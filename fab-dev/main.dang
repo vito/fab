@@ -72,7 +72,7 @@ type FabDev {
     let svc = container.from("alpine:3.22").withFile("/usr/local/bin/fab", binary)
       .withEnvVariable("FAB_NONCE", Random.string)
       .withExposedPort(7070).asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070", "--host", "fab"]).start
-    checkReviewSpawn(source, svc, factory(ws: source))
+    checkReviewSpawn(source, svc, factory(ws: source, githubToken: setSecret("gate-test", "not-a-token")))
     svc.stop
     "Both finders failed on the empty recording and the gate retained their diagnostics."
   }

@@ -428,9 +428,13 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   # equals the base and no longer contains the previous layer.
   let tip = source.git.head
   let previous = probeTip(source)
+  # Contributor needs a git checkout even for --help.
+  let target = git("https://github.com/vito/agents").ref("322af2b1bd70168d4f02790e80e902518eb307fc").asWorkspace
+    .withDirectory("/", toolProject(true).directory("/"))
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
     round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint",
-    project: f.project(base: llm(model: "recording/W10="), target: toolProject(true), stage: "gate")).{{ review, agents.{{handle, failed}} }}
+    project: f.project(base: llm(model: "recording/W10="), target: target, stage: "gate")).{{ review, agents.{{handle, failed}} }}
+  checkReadonlyGithub(Dagger.agent(handle: failed.agents[0]!.handle).seed.withPrompt("inspect PRs"))
   failed.agents.each { agent =>
     let tools = Dagger.agent(handle: agent.handle).snapshot.tools.split("\n").filter { l => l.hasPrefix("## ") }
     assert { tools.contains("## auditProbe") and tools.contains("## recordFinding") and !tools.contains("## browserProbe") }

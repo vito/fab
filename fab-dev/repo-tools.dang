@@ -62,7 +62,7 @@ let checkRepoTools(f: Dagger.Factory!): Void {
       if (overlays and stage == "gate") { expected += ["audit:enable"] }
       assert(message: stage + ": " + entries.join(", ")) { entries.sort == expected.sort }
       let tools = chat.tools
-      assert { tools.contains("## sharedProbe") and !tools.contains("## push") and !tools.contains("## gh") }
+      assert { tools.contains("## sharedProbe") and !tools.contains("## push") and tools.contains("## gh") and !tools.contains("## comment") }
       assert { tools.contains("## browserProbe") == (overlays and stage == "build") }
       assert { tools.contains("## auditProbe") == (overlays and stage == "gate") }
       let installed = chat.workspace.modules.{{name}}.map { m => m.name }
