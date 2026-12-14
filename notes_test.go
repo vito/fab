@@ -2,6 +2,7 @@ package fab
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -393,6 +394,47 @@ func TestDecisionHistoryIsKnowledge(t *testing.T) {
 	if err != nil || len(hist) != 3 || !hist[0].Blocking || !hist[0].NeedsAnswer() || hist[1].Kind != "DECISION" || hist[1].By != "USER" ||
 		n.Status != "DONE" || !slices.Equal(n.Labels, []string{"repo:sample/atlas"}) || !slices.Equal(hist[2].Evidence, []string{"abc123"}) {
 		t.Fatalf("history: %+v, %v", hist, err)
+	}
+}
+
+func TestBriefPrefersAnswersToEvidence(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	put := func(in NoteInput) {
+		t.Helper()
+		if _, err := s.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Inherited decisions fit together, but their citations alone would
+	// push both the local answer and the answer from elsewhere off the end.
+	evidence := "check:" + strings.Repeat("x", 130)
+	for i := range 22 {
+		put(NoteInput{ID: fmt.Sprintf("atlas/rule-%d", i), Kind: "DECISION", By: "USER", Status: "DONE",
+			Text: strings.Repeat("a", 140), Evidence: []string{evidence}})
+	}
+	put(NoteInput{ID: "billing", Kind: "TASK", Text: "Billing"})
+	put(NoteInput{ID: "billing/currency", Kind: "QUESTION", Text: "Currency?"})
+	put(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders", BlockedBy: []string{"billing/currency"}})
+	yes := true
+	put(NoteInput{ID: "atlas/export/format", Kind: "QUESTION", Text: "Format?", Blocking: &yes})
+	for id, answer := range map[string]string{"atlas/export/format": "Use CSV", "billing/currency": "Use USD"} {
+		if _, _, err := s.AnswerNote(ctx, id, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, decisions := range []bool{false, true} {
+		b, err := s.Brief(ctx, BriefQuery{Scope: "atlas/export", Decisions: decisions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > maxBriefChars || strings.Count(b, "! /atlas/rule-") != 22 ||
+			!strings.Contains(b, "format  Use CSV · you") || !strings.Contains(b, "/billing/currency  Use USD · you") {
+			t.Errorf("decisions=%t: expected all decisions within budget:\n%s", decisions, b)
+		}
+	}
+	if n, _, err := s.Note(ctx, "atlas/rule-21"); err != nil || !slices.Equal(n.Evidence, []string{evidence}) {
+		t.Fatalf("stored evidence: %v, %v", n.Evidence, err)
 	}
 }
 

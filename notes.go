@@ -759,13 +759,24 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		fmt.Fprintf(&b, "BLOCKED on %s\n", strings.Join(on, ", "))
 	}
+	// Reserve room for the text first: citations on inherited decisions
+	// must not crowd out the answers this task was waiting for.
+	type citation struct {
+		at   int
+		text string
+	}
+	var citations []citation
 	section := func(title string, ns []Note, line func(Note) string) {
 		if len(ns) == 0 {
 			return
 		}
 		fmt.Fprintf(&b, "\n%s\n", title)
 		for _, n := range ns {
-			b.WriteString(line(n) + "\n")
+			b.WriteString(line(n))
+			if n.Kind == "DECISION" && len(n.Evidence) > 0 {
+				citations = append(citations, citation{b.Len(), " · " + clip(strings.Join(n.Evidence, ", "))})
+			}
+			b.WriteByte('\n')
 		}
 	}
 	blocks := func(n Note) string {
@@ -813,17 +824,11 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return "agent"
 	}
-	evidence := func(n Note) string {
-		if len(n.Evidence) == 0 {
-			return ""
-		}
-		return " · " + clip(strings.Join(n.Evidence, ", "))
-	}
 	section("CONSTRAINTS", constraints, func(n Note) string {
-		return fmt.Sprintf("! %s  %s · %s%s", rel(n.ID), clip(n.Text), byWho(n), evidence(n))
+		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), clip(n.Text), byWho(n))
 	})
 	section("OWNER DECISIONS", decisions, func(n Note) string {
-		return fmt.Sprintf("○ %s  %s · you%s", rel(n.ID), clip(n.Text), evidence(n))
+		return fmt.Sprintf("○ %s  %s · you", rel(n.ID), clip(n.Text))
 	})
 	section("OPEN TASKS", tasks, func(n Note) string {
 		ws := ""
@@ -836,7 +841,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
 	})
 	section("AGENT'S READING", reading, func(n Note) string {
-		return fmt.Sprintf("~ %s  %s%s", rel(n.ID), clip(n.Text), evidence(n))
+		return fmt.Sprintf("~ %s  %s", rel(n.ID), clip(n.Text))
 	})
 	if len(recent) > 0 {
 		b.WriteString("\nRECENT SESSIONS\n")
@@ -866,7 +871,21 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		if q.Label != "" {
 			more = "GET /v1/notes?label=" + q.Label
 		}
-		out = out[:cut+1] + "… (brief truncated; " + more + " for everything)\n"
+		out = out[:cut+1] + "… (brief truncated; " + more + " for local notes, GET /v1/notes for all scopes)\n"
+	} else if len(citations) > 0 {
+		var cited strings.Builder
+		from, room := 0, maxBriefChars-len(out)
+		for _, c := range citations {
+			if len(c.text) > room {
+				continue
+			}
+			cited.WriteString(out[from:c.at])
+			cited.WriteString(c.text)
+			from = c.at
+			room -= len(c.text)
+		}
+		cited.WriteString(out[from:])
+		out = cited.String()
 	}
 	return out, nil
 }
