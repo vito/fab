@@ -6,6 +6,7 @@ waits in each subtree, and the selected scope's needs, ready work, and brief.
 
 import Api exposing (Need, Ready, Scope)
 import Delete
+import Discuss
 import Html exposing (Html, a, b, button, details, div, h1, pre, span, summary, text)
 import Html.Attributes exposing (attribute, class, classList, href, style, title, type_)
 import Html.Events exposing (onClick)
@@ -406,6 +407,7 @@ rail shared model =
                     Nothing ->
                         Ui.none
                 , a [ class "btn btn-ghost btn-sm", href (Api.memoryHref [ ( "scope", model.selected ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
+                , Ui.when (s /= Nothing) (Discuss.link "scope" model.selected)
                 , span [ class "grow" ] []
                 , Ui.when (model.move == Nothing) (Ui.btn "ghost" [ class "btn-sm", onClick OpenMove ] [ text "Move…" ])
                 , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick OpenDelete, title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]

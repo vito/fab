@@ -6,6 +6,7 @@ label, kind and status; a note's history; the brief agents get.
 
 import Api exposing (Note)
 import Delete
+import Discuss
 import Html exposing (Html, a, button, details, div, h1, input, option, pre, select, span, summary, text)
 import Html.Attributes exposing (attribute, class, classList, href, id, placeholder, rel, selected, target, title, type_, value)
 import Html.Events exposing (onClick, onInput)
@@ -472,7 +473,9 @@ historyView shared h =
         , title = "History"
         , count = Just (List.length h.history)
         , aside =
-            [ button [ type_ "button", class "link-btn", onClick (Select h.note.id), title "close" ] [ Ui.icon Icon.x ] ]
+            [ Discuss.link "note" h.note.id
+            , button [ type_ "button", class "link-btn", onClick (Select h.note.id), title "close" ] [ Ui.icon Icon.x ]
+            ]
         }
         [ div [ class "card history" ]
             [ div [ class "history-head" ]

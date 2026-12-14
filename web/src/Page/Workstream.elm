@@ -9,6 +9,7 @@ import Api exposing (Agent, AgentDetail, FeedEntry, Need, Note, WorkstreamDetail
 import Browser.Dom as Dom
 import Delete
 import Dict exposing (Dict)
+import Discuss
 import Html exposing (Html, a, b, button, details, div, h1, input, p, pre, span, summary, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rel, target, title, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
@@ -521,6 +522,7 @@ header shared model d st =
                 Nothing ->
                     Ui.none
             , span [ class "grow" ] []
+            , Discuss.link "workstream" w.id
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
                 Just url ->
                     a [ class "btn btn-ghost", href url, target "_blank", rel "noopener", title "its session's trace in Dagger Cloud" ] [ Ui.icon Icon.cloud, text "Trace" ]
