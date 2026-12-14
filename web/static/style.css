@@ -167,7 +167,7 @@ details > summary::-webkit-details-marker { display: none; }
 .markdown li + li { margin-top: .2em; }
 .markdown blockquote { margin: 0; border-left: 3px solid var(--border); padding-left: 1em; }
 .markdown a { color: var(--green); text-decoration: underline; text-underline-offset: 2px; }
-.markdown code { font: .9em var(--mono); background: var(--sunken); border-radius: 4px; padding: .1em .3em; }
+.markdown code { white-space: pre-wrap; font: .9em var(--mono); background: var(--sunken); border-radius: 4px; padding: .1em .3em; }
 .markdown pre code { font: inherit; padding: 0; }
 .chat-table { overflow-x: auto; }
 .chat-table table { border-collapse: collapse; font-size: .94em; text-align: left; }

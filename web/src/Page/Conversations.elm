@@ -869,15 +869,29 @@ prose body =
             { base
                 | link = link
                 , image = \image -> text image.alt
+                , orderedList = \start items -> Html.ol [ Html.Attributes.start start ] (List.map (Html.li []) items)
                 , codeBlock = \code -> Html.pre [ class "chat-code" ] [ Html.code [] [ text code.body ] ]
                 , table = \children -> div [ class "chat-table" ] [ Html.table [] children ]
             }
+
+        -- elm-markdown merges inline tokens recursively. Bound both the input
+        -- and potential tokens before parsing: a dense JSON paste can otherwise
+        -- overflow the JS stack instead of returning a parse error.
+        delimiter c =
+            String.contains (String.fromChar c) "[]`*_~<>\n\u{000D}"
     in
-    Markdown.Parser.parse body
-        |> Result.toMaybe
-        |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe)
-        |> Maybe.map (div [ class "prose markdown" ])
-        |> Maybe.withDefault (Ui.textLines body)
+    if String.length body > 32768 || String.length (String.filter delimiter body) > 512 then
+        Ui.textLines body
+
+    else
+        case Markdown.Parser.parse body |> Result.toMaybe |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe) of
+            Just (first :: rest) ->
+                div [ class "prose markdown" ] (first :: rest)
+
+            _ ->
+                -- Even a successful parse can consume a whole log line as a
+                -- link definition, or discard an HTML comment.
+                Ui.textLines body
 
 
 activity : String -> List Entry -> List (Html Msg)

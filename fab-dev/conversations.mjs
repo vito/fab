@@ -248,17 +248,37 @@ try {
     msg('ASSISTANT', '![diagram](https://example.org/image) [unsafe](javascript:void) [file](data:text/plain,hello)'),
     msg('ASSISTANT', '<img src="https://example.org/raw">'),
     msg('ASSISTANT', '<b>not markup</b>'),
-    msg('ASSISTANT', '1. Done\n2. ' + 'long'.repeat(200)),
+    msg('ASSISTANT', '3. Deploy\n4. ' + 'long'.repeat(200)),
+    msg('ASSISTANT', 'Use `echo "a   b"`.'),
+    msg('ASSISTANT', '[INFO]: completed'),
+    msg('ASSISTANT', '<!-- use a heading -->'),
   );
   await reload();
-  await history.locator('ol').waitFor();
+  assert.equal(await history.locator('ol').evaluate(el => el.start), 3);
+  assert.equal(await history.locator('p code').innerText(), 'echo "a   b"');
+  assert.deepEqual((await history.locator('.prose').allInnerTexts()).slice(-2), ['[INFO]: completed', '<!-- use a heading -->']);
   assert.equal(await history.locator('img, b').count(), 0);
   assert.equal(await history.locator('a').count(), 1);
   assert.match(await history.innerText(), /diagram/);
   assert.deepEqual(remote, []);
   await page.unroute('https://example.org/**');
+  console.log('✔ Markdown in both roles, numbering, code spacing, table, literal fallback and no raw HTML, unsafe links or image requests');
+
+  const paste = 'Can you check this?\n' + JSON.stringify(Array.from({ length: 2000 }, (_, i) => [i, i + 1]));
+  review.messages.push({ ...msg('USER', paste), turnState: 'running' });
+  const checkPaste = async () => {
+    await button('Pause').waitFor();
+    assert.equal(await history.locator('.mine .prose').last().innerText(), paste);
+    assert(await box.isEditable());
+  };
+  await reload();
+  await checkPaste();
+  await link('a-1').click();
+  await history.getByText(answer).waitFor();
+  await link('review').click();
+  await checkPaste();
   threads.shift();
-  console.log('✔ Markdown in both roles, code, table, no raw HTML, unsafe links or image requests');
+  console.log('✔ dense JSON remains readable after reload and reopening a running thread');
 
   // These are separate documents, not SPA transitions. Back restores A's
   // frozen Elm app, which hasn't seen B's edits.
