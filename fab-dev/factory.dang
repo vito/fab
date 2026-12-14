@@ -887,8 +887,13 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   }
   let guided = f.replacementTask(state: nextState(again), kickback: true, guidance: "Keep legacy answers working.")
   assert { guided.contains("Keep legacy answers working.") and guided.contains("answerFinding(round: 2") }
-  let history = f.replacementTask(state: nextState(again), kickback: false)
-  assert(message: history) { history.contains("Context only") and history.contains("#1 abc1234") and !history.contains("answerFinding") }
+  # STOPPED before settling the second kick-back: Retry spawns directly,
+  # so the replacement's opening task is its only copy of the assignment.
+  let stopped = nextState(stepOf(f, nextState(again), settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
+  let retry = parsed(stepOf(f, stopped, answerEv("Q-1", "Retry\nKeep legacy answers working."), JSON.encode({{spawned: "replacement"}})))
+  assert { retry.sends.isEmpty and retry.waits[0]!.agent == "replacement" }
+  let resumed = f.replacementTask(state: stopped, kickback: false, guidance: "Guidance from the owner:\n> Keep legacy answers working.")
+  assert(message: resumed) { resumed.contains(live) and resumed.contains("Guidance from the owner:\n> Keep legacy answers working.") and !resumed.contains("Historical review") }
   "scope: live and replacement builders get the same kick-back, not a new brief"
 }
 
@@ -973,6 +978,8 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let reopened = stepOf(f, delivered, steerEv("Also the footer."), none)
   let rr = parsed(reopened)
   assert { rr.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and rr.state.round.kickbacks == 0 }
+  let history = f.replacementTask(state: nextState(reopened), kickback: false)
+  assert(message: history) { history.contains("Context only") and history.contains("BLOCK · private report") and !history.contains("answerFinding") }
   let regated = nextState(stepOf(f, nextState(reopened), settledEv(builderH), idle("footer fixed", "h9")))
   let rb = parsed(stepOf(f, regated, ev("tick"), gateSaid("h9", blockReport)))
   assert { rb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] and rb.questions.isEmpty }

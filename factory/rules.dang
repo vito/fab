@@ -1089,7 +1089,17 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
   let g = s.lastGate
-  if (!kickback and resuming and g != null) {
+  # A kick-back starts a build before it can settle. A replacement on
+  # Retry or session loss still owes that round; a post-delivery steer
+  # resets kickbacks and must not turn the last BLOCK into new work.
+  let last = s.lastBuild
+  let interrupted = g != null and g.verdict == "BLOCK" and g.round == s.round.gate and
+    s.round.kickbacks > 0 and last != null and last.round < s.round.build and
+    !s.answers.any { a => a.round == g.round }
+  if (!kickback and interrupted) {
+    let assignment = kickBackMessage(s, "")
+    if (!guidance.contains(assignment)) { parts += ["", assignment] }
+  } else if (!kickback and resuming and g != null) {
     parts += [
       "",
       `Historical review at ${short(g.head)} (round ${g.round}: ${g.verdict}). Context only: do not fix, answer or file tasks for these findings unless separately assigned.`,
