@@ -940,6 +940,21 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let planned = nextState(stepOf(f, blank, ev("tick"), final))
   assert { parsed(stepOf(f, blank, ev("tick"), final)).state.plan!.byBuilder and plan(f, planned).body == body }
 
+  # Steering from failed keeps the kick-back count. Whether delivery
+  # failed before sync or the owner abandoned a closed draft, replacing
+  # the stopped builder must not assign the third BLOCK on Retry.
+  let failed = nextState(stepOf(f, nextState(o), ev("tick"), JSON.encode({{error: "draft not opened"}})))
+  let closed = nextState(stepOf(f, nextState(o), ev("tick"), prIn(9, "CLOSED")))
+  let abandoned = nextState(stepOf(f, closed, answerEv("Q-1", "Abandon"), none))
+  [failed, abandoned].each { state =>
+    let steered = nextState(stepOf(f, state, steerEv("Only the footer."), none))
+    let stopped = nextState(stepOf(f, steered, settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
+    let retry = parsed(stepOf(f, stopped, answerEv("Q-2", "Retry"), JSON.encode({{spawned: "replacement"}})))
+    assert { retry.waits[0]!.agent == "replacement" and retry.state.round.kickbacks == 2 }
+    let task = f.replacementTask(state: stopped, kickback: false)
+    assert { task.contains("Only the footer.") and task.contains("Context only") and !task.contains("answerFinding") }
+  }
+
   # A workstream parked by the previous factory still owns this choice.
   let asked = parkedCap(nextState(o))
 

@@ -1089,12 +1089,15 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "If something only the owner can decide blocks you, say so in your reply and stop there.",
   ]
   let g = s.lastGate
-  # A kick-back starts a build before it can settle. A replacement on
-  # Retry or session loss still owes that round; a post-delivery steer
-  # resets kickbacks and must not turn the last BLOCK into new work.
+  # A kick-back starts a build before it can settle. So does a steer
+  # after failed delivery, without resetting kickbacks. A synced round
+  # or a BLOCK beyond the last kick-back is history, not unfinished work.
   let last = s.lastBuild
+  let blocks = gatesOf(s).filter { gate => gate.round > s.synced and gate.verdict == "BLOCK" }
+  let capped = s.round.kickbacks >= maxKickbacks and blocks.length > s.round.kickbacks
   let interrupted = g != null and g.verdict == "BLOCK" and g.round == s.round.gate and
-    s.round.kickbacks > 0 and last != null and last.round < s.round.build and
+    g.round > s.synced and !capped and s.round.kickbacks > 0 and
+    last != null and last.round < s.round.build and
     !s.answers.any { a => a.round == g.round }
   if (!kickback and interrupted) {
     let assignment = kickBackMessage(s, "")
