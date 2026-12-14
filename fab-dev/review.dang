@@ -203,7 +203,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
 
   let path = "/v1/workstreams/test%2Fgate/reviews"
   let start = recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
-    head: sha, base: base.commitSHA, since: sha, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1], labels: ["one"]}}))
+    head: sha, base: base.commitSHA, since: sha, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1], policy: 1, labels: ["one"]}}))
   let g: {{run: String!, coordinator: String!, finders: [String!]!}}! = JSON.decode(start)
   let seat = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!, previous: [1])
   [0, 1].each { n =>
@@ -213,6 +213,8 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   seat.completeReview
   let journal = recorder(fab: svc, endpoint: path + "/" + g.run, token: g.coordinator).request(body: JSON.encode({{kind: "seal", token: g.coordinator,
     outcome: {{agents: [{{name: "finder-one", handle: "h", failed: false}}]}}}}))
+  let earlier = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("\"policy\":1,", "")) rescue { e: Error => e.message }
+  assert { earlier.contains("incompatible journal policy") }
   let again = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal)
   assert(message: again) { again.contains("Round 2") and again.contains("1 important") and again.contains("still open from round 1") and again.contains("ADVISORY") }
   let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("answered", "h1")))
@@ -252,7 +254,7 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
   let replay(head: GitRef!, from: GitRef, j: String!, fork: String!): String! {
     let subject = if (from == null) { JSON.encode({{head: head.commitSHA, base: base.commitSHA, sealed: true, round: 1}}) } else {
       JSON.encode({{head: head.commitSHA, base: base.commitSHA, since: from.commitSHA, previousFork: fork,
-        sealed: true, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1]}})
+        sealed: true, policy: 1, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1]}})
     }
     reviewer.tally(source: source, head: head, base: base, since: from, journal: subject.trimSuffix("}") + "," + j.trimSpace.trimPrefix("{"))
   }
@@ -284,9 +286,10 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   # Exercise real parallel spawn and failure handling under an empty recording.
   let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
     .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
-  let tip = probeTip(source)
+  # A restack requires review even when the aggregate diff is empty.
+  let tip = source.git.head
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
-    round: 1, priorRound: 0, previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+    round: 2, priorRound: 1, stack: true, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
   assert { !failed.review.contains("private constraint") }
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")

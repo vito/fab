@@ -516,7 +516,7 @@ type Reviewer {
     round: Int!, priorRound: Int!, previousNumbers: [Int!]!, fixed: [String!]!, preexistingNumbers: [Int!]! = [],
     briefing: String! = "", finders: Int! = 2, tools: [String!]! = [],
     since: GitRef = null, previous: String! = "", maxRounds: Int! = 3,
-    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "",
+    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", stack: Boolean! = false,
     model: String! = "", provider: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
@@ -526,7 +526,7 @@ type Reviewer {
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
     s.preexistingNumbers = preexistingNumbers
-    let empty = s.files.isEmpty and previousNumbers.isEmpty
+    let empty = s.files.isEmpty and previousNumbers.isEmpty and !(stack and s.sinceSha == "")
     let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
     # The private fold goes to both roles, not to the triage service.
     let task = s
@@ -541,7 +541,7 @@ type Reviewer {
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
       base: base.commitSHA, since: if (since == null) { "" } else { since.commitSHA },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
-      previousBlockers: previousBlockers, previousFork: previousFork,
+      policy: 1, previousBlockers: previousBlockers, previousFork: previousFork,
       maxRounds: maxRounds, jev: key != null,
     }}))
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
@@ -577,6 +577,11 @@ type Reviewer {
   # Model-free replay with the same screening and projection as gateRun.
   tally(source: Workspace!, base: GitRef!, journal: String!, head: GitRef = null, since: GitRef = null, triageResponse: String = null): String! {
     let j: Journal! = JSON.decode(journal)
+    # Saved rulings index the dense list after screening. Older rechecks
+    # dropped new discoveries; replaying those indices would misattribute them.
+    if (j.policy != 1 and !(j.policy == 0 and j.since == "")) {
+      raise "review: incompatible journal policy; use the original reviewer for replay"
+    }
     let tip = head ?? source.git.head
     let anchor = if (since == null) { "" } else { since.commitSHA }
     if (tip.commitSHA != j.head or base.commitSHA != j.base or anchor != j.since) {
@@ -663,9 +668,8 @@ type Reviewer {
 # actual trees, not their common ancestor. Only a changed merge base resets
 # scope (otherwise the delta could include the base's own changes).
 let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, briefing: String!, previous: String!, maxRounds: Int!, previousFork: String! = ""): Subject! {
-  if (previous.trimSpace != "" and since == null) {
-    raise "review: a later round needs `since`, the head the previous round reviewed, as well as its report"
-  }
+  # A changed stack boundary deliberately has previous findings but no
+  # comparison head: review the whole range and the individual layers.
   let tip = head ?? source.git.head
   let headSha = tip.commitSHA rescue {
     e: Error => raise `review: cannot read head: ${plain(e.message)}`
@@ -750,7 +754,7 @@ let roundContext(s: Subject!): String! {
   } else if (s.sinceSha != "") {
     [`This is round ${n} of a review. The whole change is ${s.forkSha}..${s.headSha}; the previous round reviewed it up to ${s.sinceSha}, and the author has since fixed or answered its findings (answers are in the briefing). This round covers only what changed since: ${s.sinceSha}..${s.headSha}, the diff below. Only those changes can cause a new blocker.`]
   } else {
-    [`This is round ${n} of a review. The branch moved onto a newer base since the previous round, so this round reviews the whole change again; the author has fixed or answered the previous findings (answers are in the briefing).`]
+    [`This is round ${n} of a review. The merge base or stack boundaries changed. Review the whole change again, including each layer even if the aggregate diff is empty; the author has fixed or answered the previous findings (answers are in the briefing).`]
   }
   if (s.sinceSha != "") {
     lines += ["For NEW findings causedByChange means caused by this delta. Cite a changed file and explain the causal link. Observations only in unchanged files are advisory; for a serious discovery use IMPORTANT to flag it for the owner, not to trigger another build."]
@@ -991,6 +995,7 @@ type Journal {
   priorRound: Int! = 0
   maxRounds: Int! = 3
   previousNumbers: [Int!]! = []
+  policy: Int! = 0
   previousFork: String! = ""
   previousBlockers: [Int!]! = []
   preexistingNumbers: [Int!]! = []
@@ -1584,7 +1589,7 @@ let roundLine(s: Subject!, findings: [Finding!]!, complete: Boolean!): String! {
   } else if (s.sinceSha != "") {
     `, reviewing what changed since ${shortSha(s.sinceSha)}.`
   } else {
-    ", reviewing the whole change again: its base moved since the previous round."
+    ", reviewing the whole change again: the merge base or stack boundaries changed."
   }
   let prior = toString(s.priorRound)
   let restated = findings.flatMap { f => f.restates }

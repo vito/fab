@@ -419,6 +419,8 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
 
   # Gate PASS -> deliver: two drafts, bottom-up, each on the layer below.
   let inDeliver = nextState(stepOf(f, nextState(o1), ev("tick"), gateSaid("s2", passReport)))
+  let baseline: {{lastGate: {{boundaries: [String!]!}}!}}! = JSON.decode(inDeliver)
+  assert { baseline.lastGate.boundaries == ["s1"] }
   let acts = deliverPlanOf(f, inDeliver, "")
   assert { acts.map { a => [a.branch, a.base, a.action] } == [["fab/typo/1-core", "main", "open"], ["fab/typo/2-docs", "fab/typo/1-core", "open"]] }
   assert { acts.map { a => a.title } == ["core: fix the typo at its source", "docs: say fab, not fabb"] }

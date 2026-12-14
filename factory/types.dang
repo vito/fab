@@ -167,6 +167,8 @@ type LastGate {
   round: Int! = 0
   head: String! = ""
   verdict: String! = ""
+  # Ordered lower-layer heads; the aggregate head alone cannot describe a stack.
+  boundaries: [String!]! = []
   """
   The reviewer gate's report, verbatim.
   """

@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 );`
 
 type reviewSubject struct {
+	Policy             int      `json:"policy,omitempty"`
 	Round              int      `json:"round"`
 	Head               string   `json:"head"`
 	Labels             []string `json:"labels"`

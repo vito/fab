@@ -422,7 +422,7 @@ until released and reopened. Existing rounds need no backfill.
    that matters, against the brief, real usage or written project rules.
 4. Every attempt refreshes the builder’s scoped decisions and inherited
    constraints for the finders and editor. First review is full. Unless
-   the merge base changes, follow-ups recheck earlier issues (`previous`
+   the merge base or an intermediate stack head changes, follow-ups recheck earlier issues (`previous`
    names the last verdict’s finding number) and review only the difference
    between the two heads, even after a rewrite. After triage a new blocker
    needs both `causedByChange` **by that delta** and a verified citation in
@@ -432,7 +432,10 @@ until released and reopened. Existing rounds need no backfill.
 5. After two automatic kick-backs, a completed third BLOCK goes straight
    to draft delivery, still **BLOCK**. The workstream highlights open
    blockers, prior dispositions and owner advisories. No automatic ready or
-   merge. Existing parked choices still wait for the owner. The PR footer
+   merge. A ready PR must be converted back to draft by its owner before
+   a blocked delivery can reuse it. Without a planned public description
+   the body uses a placeholder, never the builder's private reply.
+   Existing parked choices still wait for the owner. The PR footer
    for all rounds shows locations, dispositions, fix commits and
    verification, not private free text or notes.
 
@@ -460,8 +463,10 @@ until released and reopened. Existing rounds need no backfill.
 - Replay a sealed journal with `reviewer.tally(source:, journal:, head:,
   base:, since:)`. Pass the exact Git refs recorded by SHA (omit `since`
   when empty). Replay rejects other snapshots and uses the saved previous
-  numbers, blockers, merge base, prior origins, agent outcomes and Jev rulings. An unsealed run
-  cannot pass. Submissions are screened in declared finder order.
+  numbers, blockers, merge base, prior origins, agent outcomes and Jev
+  rulings. Use the original reviewer to replay unversioned incremental
+  journals: the stored ruling indices depend on its screening policy.
+  An unsealed run cannot pass. Submissions are screened in declared finder order.
 - Internally, POST to that collection with the subject (round, head, base,
   since, prior round and numbers, pre-existing numbers, cap, Jev and
   empty-range flags), finder `labels` and private `nonce`. The response

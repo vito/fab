@@ -589,7 +589,8 @@ type Factory {
     let previousFork = ""
     if (g != null) {
       if (g.head != "") {
-        since = repo.ref(g.head)
+        # Even identical top trees can redistribute changes across PRs.
+        if (g.boundaries == boundaries(s)) { since = repo.ref(g.head) }
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
@@ -607,7 +608,7 @@ type Factory {
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
       preexistingNumbers: priorExisting(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork,
+      previousFork: previousFork, stack: layersOf(s).length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
