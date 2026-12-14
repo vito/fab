@@ -571,6 +571,38 @@ func TestDeleteCancelsStepInFlight(t *testing.T) {
 	}
 }
 
+func TestDeleteRefusedForRecreatedNote(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	if _, _, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "work", Title: "Work"}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "work/q"
+	q := NoteInput{ID: id, Kind: "QUESTION", Text: "Format?"}
+	putNotes(t, r, q, NoteInput{ID: id, Kind: "QUESTION", Text: "Export format?"})
+	p, err := r.PreviewDelete(ctx, "note", id)
+	if err != nil || p.Counts.Revisions != 2 {
+		t.Fatal(p, err)
+	}
+	if _, err := r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The path, revision number and count match, but the revisions don't.
+	putNotes(t, r, q)
+	if _, relay, err := r.AnswerNote(ctx, id, "CSV"); err != nil || len(relay.Steered) != 1 {
+		t.Fatal(relay, err)
+	}
+	_, err = r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token})
+	var changed *ErrDeleteChanged
+	if !errors.As(err, &changed) || changed.Preview.Token == p.Token || changed.Preview.Counts.Revisions != 2 {
+		t.Fatalf("retry with original token: %v", err)
+	}
+	if n, history, err := r.Store.Note(ctx, id); err != nil || n.Text != "CSV" || n.Rev != 2 || len(history) != 2 {
+		t.Fatalf("replacement: %+v, history: %+v, err: %v", n, history, err)
+	}
+}
+
 // What changed since the preview refuses the deletion, which deletes
 // nothing.
 func TestDeleteRefusedWhenChanged(t *testing.T) {

@@ -78,6 +78,8 @@ type DeleteNote struct {
 	Revisions  int    `json:"revisions"`
 	Title      string `json:"title"`
 	Workstream bool   `json:"workstream,omitempty"`
+	// Unlike Rev, the revision sequence never restarts on path reuse.
+	lastSeq int64
 }
 
 // DeleteWorkstream is a workstream a deletion removes, and what of it fab
@@ -329,14 +331,14 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 	for _, n := range notes {
 		gone[n.ID] = true
 		noteIDs = append(noteIDs, n.ID)
-		revs, err := st.count(ctx, `SELECT count(*) FROM note_revisions WHERE id = ?`, n.ID)
-		if err != nil {
+		_, ws := x.WS[n.ID]
+		d := DeleteNote{ID: n.ID, Kind: n.Kind, Status: n.Status, Rev: n.Rev,
+			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"}
+		if err := st.db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(seq), 0) FROM note_revisions WHERE id = ?`, n.ID).Scan(&d.Revisions, &d.lastSeq); err != nil {
 			return p, err
 		}
-		_, ws := x.WS[n.ID]
-		p.Notes = append(p.Notes, DeleteNote{ID: n.ID, Kind: n.Kind, Status: n.Status, Rev: n.Rev, Revisions: revs,
-			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"})
-		p.Counts.Revisions += revs
+		p.Notes = append(p.Notes, d)
+		p.Counts.Revisions += d.Revisions
 	}
 	if reason := x.ownershipConflict("", gone); reason != "" {
 		return p, ErrInvalidDelete{reason}
@@ -522,7 +524,7 @@ func deleteToken(p DeletePreview, sessionsDir string) string {
 		Revisions  int
 	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled, Rules: p.Rules, Revisions: p.Counts.Revisions}
 	for _, n := range p.Notes {
-		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d", n.ID, n.Rev))
+		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d:%d", n.ID, n.Rev, n.lastSeq))
 	}
 	for _, w := range p.Workstreams {
 		x := ws{ID: w.ID, Phase: w.Phase, Prompts: w.Prompts, Questions: w.Questions, Reports: w.Reports}
