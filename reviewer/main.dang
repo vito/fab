@@ -546,7 +546,7 @@ type Reviewer {
     let exp = if (empty) { [] :: [Expertise!]! } else { gateExpertise(source, "finder", tools) }
     let key = jevKey
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
-    let start = recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
+    let start = Dagger.recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
       base: base.commitSha, since: if (comparison == null) { "" } else { comparison.commitSha },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
@@ -555,9 +555,9 @@ type Reviewer {
     }}))
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
     let endpoint = path + "/" + seats.run
-    let control = recorder(fab: fab, endpoint: endpoint, token: seats.coordinator)
+    let control = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.coordinator)
     let ran = runReviewRuns(labels.map { l, i =>
-      let seat = recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
+      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
       ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), task),
         bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))
     })
@@ -568,7 +568,7 @@ type Reviewer {
     if (mode == "editor") {
       let editorExp = gateExpertise(source, "editor", tools)
       composed += editorExp.map { e => e.artifact.uri }
-      let seat = recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
+      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
         lineage: screened.kept.map { f => if (f.previous > 0) { "old" } else if (!f.regressions.isEmpty) { "regression" } else { "" } })
       ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(task, screened.kept),
         bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))])
