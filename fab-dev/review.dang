@@ -174,10 +174,10 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}]}})))
   ["\"previous\":1", "\"regression\":\"1:1\""].each { link, i =>
     let advice = decision("IMPORTANT").replace("\"claim\":", link + ",\"claim\":")
-    let journal = `{"run":"linked","round":2,"priorRound":1,"previousNumbers":[1],"head":"${tip.commitSHA}","base":"${base.commitSHA}","since":"${base.commitSHA}","sealed":true,"labels":["one","two"],"entries":[${advice},${defect("IMPORTANT", false)},{"actor":"one","kind":"complete"},{"actor":"two","kind":"complete"}]}`
+    let journal = `{"run":"linked","policy":1,"previousBlockers":[1],"round":2,"priorRound":1,"previousNumbers":[1],"head":"${tip.commitSHA}","base":"${base.commitSHA}","since":"${base.commitSHA}","sealed":true,"labels":["one","two"],"entries":[${advice},${defect("IMPORTANT", false)},{"actor":"one","kind":"complete"},{"actor":"two","kind":"complete"}]}`
     let review = reviewer.tally(source: source, head: tip, base: base, since: base, journal: journal, triageResponse: same)
     let after = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
-    assert(message: review) { phaseOf(after) == "deliver" and review.contains("PRE-EXISTING") }
+    assert(message: review) { phaseOf(after) == "deliver" and review.contains("ADVISORY") and review.contains("DECISIONS TO RECORD") }
     if (i == 0) {
       assert { deliverPlanOf(f, after, "")[0]!.body.contains("fixed in abc1234; restated in round 2") }
     } else {
