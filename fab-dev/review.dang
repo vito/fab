@@ -148,7 +148,7 @@ let checkMateriality(source: Workspace!, f: Dagger.Factory!): Void {
     if (votes == null) {
       entries += [JSON.encode({{actor: "editor", kind: "ruling", ruling: {{findings: [1], lead: 1, severity: "CONCERN", causedByChange: true, why: "real but easily retried"}}}}), JSON.encode({{actor: "editor", kind: "complete"}})]
     }
-    let journal = `{"run":"stakes","head":"${tip.commitSHA}","base":"${base.commitSHA}","sealed":true,"round":1,"labels":["one","two"],"entries":[${entries.join(",")}]}`
+    let journal = `{"run":"stakes","head":"${tip.commitSha}","base":"${base.commitSha}","sealed":true,"round":1,"labels":["one","two"],"entries":[${entries.join(",")}]}`
     let review = reviewer.tally(source: source, base: base, head: tip, journal: journal, triageResponse: votes)
     let result: {{findings: [{{severity: String!, worth: String!}}!]!}}! = JSON.decode(review)
     let gate = parsed(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
