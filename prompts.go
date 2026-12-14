@@ -323,6 +323,9 @@ func (r *Runner) promptAdded(ctx context.Context, ws string, p Prompt) {
 		return
 	}
 	if !added {
+		if strings.HasPrefix(ws, chiefPrefix) {
+			r.publish() // the queue restored a pending card after restart
+		}
 		return
 	}
 	r.publish()
@@ -365,7 +368,7 @@ func (r *Runner) promptRemoved(ctx context.Context, ws, id, reason string) {
 // of fab.toml's rules that matches (see rules.go). Never for a string,
 // secret or choice prompt: those are agents' questions for the owner.
 func (r *Runner) autoAnswer(ctx context.Context, ws string, p Prompt) (PromptAnswer, string, bool) {
-	if p.Type != "approval" && p.Type != "boolean" {
+	if strings.HasPrefix(ws, chiefPrefix) || (p.Type != "approval" && p.Type != "boolean") {
 		return PromptAnswer{}, "", false
 	}
 	if p.Type == "approval" && p.PersistentKey != "" && p.Approval != nil && slices.Contains(p.Approval.Decisions, "session") {
@@ -431,6 +434,9 @@ type AlwaysAllowed struct {
 // the pending prompts the rule covers too.
 func (r *Runner) AlwaysAllow(ctx context.Context, ws, id, scope string, save bool) (AlwaysAllowed, error) {
 	var out AlwaysAllowed
+	if strings.HasPrefix(ws, chiefPrefix) {
+		return out, fmt.Errorf("%w: chief approvals are for this turn only", ErrBadAnswer)
+	}
 	rec, err := r.Store.PromptByID(ctx, ws, id)
 	if err != nil {
 		return out, err
@@ -501,6 +507,11 @@ func (r *Runner) answerPrompt(ctx context.Context, ws, id string, a PromptAnswer
 	}
 	if !rec.Pending() {
 		return rec, fmt.Errorf("%w: it was %s", ErrPromptResolved, rec.Resolution)
+	}
+	if strings.HasPrefix(ws, chiefPrefix) {
+		if _, ok := r.Store.chiefPrompts.Load(promptKey(ws, id)); !ok {
+			return rec, errSessionGone
+		}
 	}
 	if err := a.Check(rec.Prompt); err != nil {
 		return rec, err

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -85,6 +87,18 @@ func promptFeed(p Prompt) map[string]any {
 // AddPrompt records a prompt the engine queued in ws's session, with a
 // prompt.added feed entry; added is false if it was recorded already.
 func (s *Store) AddPrompt(ctx context.Context, ws string, p Prompt) (added bool, err error) {
+	// A chief may ask a private question. Keep only a tombstone in
+	// SQLite and the feed. The queue supplies the card again on restart.
+	if strings.HasPrefix(ws, chiefPrefix) {
+		p.PersistentKey = ""
+		if p.Approval != nil {
+			a := *p.Approval
+			a.Decisions = slices.DeleteFunc(slices.Clone(a.Decisions), func(d string) bool { return d == "forever" })
+			p.Approval = &a
+		}
+		s.chiefPrompts.Store(promptKey(ws, p.ID), p)
+		p = Prompt{ID: p.ID, CreatedAt: p.CreatedAt, Type: p.Type, Message: "Private chief prompt"}
+	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return false, err
@@ -130,6 +144,10 @@ func (s *Store) ResolvePrompt(ctx context.Context, ws, id, resolution, by, answe
 	} else if err != nil {
 		return false, err
 	}
+	if strings.HasPrefix(ws, chiefPrefix) {
+		answer, why = "", ""
+		defer s.chiefPrompts.Delete(promptKey(ws, id))
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE prompts SET resolved_at = ?, resolution = ?, answered_by = ?, answer = ?, why = ? WHERE ws = ? AND id = ?`,
 		now(), resolution, by, answer, why, ws, id); err != nil {
 		return false, err
@@ -148,7 +166,7 @@ func (s *Store) ResolvePrompt(ctx context.Context, ws, id, resolution, by, answe
 
 const promptCols = `ws, payload, seen_at, resolved_at, resolution, answered_by, answer, why`
 
-func scanPrompt(sc interface{ Scan(...any) error }) (PromptRecord, error) {
+func (s *Store) scanPrompt(sc interface{ Scan(...any) error }) (PromptRecord, error) {
 	var p PromptRecord
 	var payload, seen string
 	var resolved sql.NullString
@@ -160,6 +178,11 @@ func scanPrompt(sc interface{ Scan(...any) error }) (PromptRecord, error) {
 	}
 	p.SeenAt = parseT(seen)
 	p.ResolvedAt = parseTime(resolved)
+	if p.Pending() && strings.HasPrefix(p.WS, chiefPrefix) {
+		if live, ok := s.chiefPrompts.Load(promptKey(p.WS, p.ID)); ok {
+			p.Prompt = live.(Prompt)
+		}
+	}
 	return p, nil
 }
 
@@ -192,7 +215,7 @@ func (s *Store) Prompts(ctx context.Context, q PromptQuery) ([]PromptRecord, err
 	defer rows.Close()
 	out := []PromptRecord{}
 	for rows.Next() {
-		p, err := scanPrompt(rows)
+		p, err := s.scanPrompt(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +226,7 @@ func (s *Store) Prompts(ctx context.Context, q PromptQuery) ([]PromptRecord, err
 
 // PromptByID is one recorded prompt.
 func (s *Store) PromptByID(ctx context.Context, ws, id string) (PromptRecord, error) {
-	p, err := scanPrompt(s.db.QueryRowContext(ctx, `SELECT `+promptCols+` FROM prompts WHERE ws = ? AND id = ?`, ws, id))
+	p, err := s.scanPrompt(s.db.QueryRowContext(ctx, `SELECT `+promptCols+` FROM prompts WHERE ws = ? AND id = ?`, ws, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}

@@ -45,10 +45,25 @@ func (r *Runner) watchChief(t thread, attach bool) {
 func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 	ctx := r.ctx
 	x := t.latest()
+	// Never retire a live turn merely because serve is shutting down.
+	// Otherwise release before declaring an unknown outcome continuable.
+	retired := false
+	retire := func() {
+		if !retired && r.Sessions != nil && ctx.Err() == nil {
+			r.Sessions.Release(x.session())
+			retired = true
+		}
+	}
 	save := func() bool {
+		if x.State == "interrupted" {
+			retire()
+		}
 		for ctx.Err() == nil {
 			err := r.Store.checkpoint(ctx, x)
 			if err == nil {
+				if !x.active() {
+					retire()
+				}
 				return true
 			}
 			if errors.Is(err, errBusy) {
@@ -96,11 +111,9 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			}
 		}
 		if cmd != nil {
-			var e error
-			if !x.active() || cmd.pause != (state == "paused") {
-				e = errBusy
-			}
-			cmd.result <- e
+			// Acknowledged, not necessarily parked yet: a pause waits
+			// for the current step, a resume may already have finished.
+			cmd.result <- nil
 			cmd = nil
 		}
 		if !x.active() {
@@ -115,8 +128,11 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 				req.result <- errBusy
 				continue
 			}
+			if err := c.control(ctx, req.pause); err != nil {
+				req.result <- errors.New("control outcome unknown; check the conversation")
+				continue
+			}
 			cmd = &req
-			_ = c.control(ctx, req.pause)
 		}
 	}
 }
@@ -142,7 +158,14 @@ func (r *Runner) controlChief(ctx context.Context, id string, pause bool) error 
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-w.done:
-		return errBusy
+		// A fast resume may have finished and closed done before
+		// this handler was scheduled again.
+		select {
+		case err := <-req.result:
+			return err
+		default:
+			return errBusy
+		}
 	case err := <-req.result:
 		return err
 	}
@@ -170,13 +193,22 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	active := map[string]bool{}
 	for _, s := range list {
 		if s.active() && r.ownsThread(s.ID) {
 			t, err := r.Store.thread(ctx, s.ID)
 			if err != nil {
 				return err
 			}
+			active[t.latest().session()] = true
 			r.watchChief(t, true)
+		}
+	}
+	if hn, ok := r.Sessions.(heldNamer); ok {
+		for _, name := range hn.HeldNames() {
+			if strings.HasPrefix(name, chiefPrefix) && !active[name] {
+				r.Sessions.Release(name)
+			}
 		}
 	}
 	return nil

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -46,7 +47,8 @@ CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions (started_at);
 
 // Store is the SQLite index of sessions.
 type Store struct {
-	db *sql.DB
+	db           *sql.DB
+	chiefPrompts sync.Map // private queue payloads, only while pending
 }
 
 // OpenStore opens (creating if needed) the index at path.

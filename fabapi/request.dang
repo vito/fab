@@ -24,7 +24,7 @@ let response(fab: Service!, method: String!, path: String!, body: String!): File
   let url = `http://fab:${port}${path}`
   # Never retry a write: fab may have committed it before the connection
   # broke. Disable curl's URL expansion even for malformed ids.
-  let args = ["curl", "-sS", "--globoff", "--fail-with-body", "-H", "Host: localhost"]
+  let args = ["curl", "-sS", "--globoff", "--fail-with-body", "-H", "Host: localhost", "-H", "X-Fab-Client: chief"]
   if (method == "POST") {
     args += ["-H", "Content-Type: application/json", "--data-binary", "@/body.json"]
   }

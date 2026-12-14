@@ -613,6 +613,9 @@ func (s *server) listPrompts(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	if r.Header.Get("X-Fab-Client") == "chief" {
+		ps = slices.DeleteFunc(ps, func(p PromptRecord) bool { return strings.HasPrefix(p.WS, chiefPrefix) })
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"prompts": ps})
 }
 
@@ -623,6 +626,10 @@ func (s *server) listPrompts(w http.ResponseWriter, r *http.Request) {
 // pending (answered, canceled, or gone with its session); 400: not an
 // answer to it (it stays pending); 502: the session didn't take it.
 func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Fab-Client") == "chief" && strings.HasPrefix(r.PathValue("ws"), chiefPrefix) {
+		storeError(w, ErrNotFound)
+		return
+	}
 	var a PromptAnswer
 	if !readBody(w, r, &a) {
 		return
@@ -832,6 +839,9 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []Need{}
 	for _, nd := range x.Needs(qs, notes, prompts) {
+		if r.Header.Get("X-Fab-Client") == "chief" && strings.HasPrefix(nd.WS, chiefPrefix) {
+			continue
+		}
 		if inScope(nd) {
 			out = append(out, nd)
 		}
