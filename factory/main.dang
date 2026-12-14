@@ -148,7 +148,7 @@ type Factory {
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "planReminder": null, "gate": 0, "kickbacks": 0},
+       "round": {"build": 0, "repairGate": null, "planReminder": null, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": LastGate?,
@@ -440,7 +440,7 @@ type Factory {
       return observeReporter(s)
     }
     if (w == "liveness") {
-      return observeLiveness(s, e)
+      return observeLiveness(forSteer(s), e)
     }
     Observed()
   }

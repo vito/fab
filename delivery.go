@@ -99,7 +99,7 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 
 type deliveryState struct {
 	Agents     []StateAgent
-	Round      struct{ Build, Gate int }
+	Round      struct{ Build, Gate, RepairGate int }
 	Workstream struct{ Phase string }
 	WaitingOn  []string
 	Report     *struct {
@@ -210,6 +210,11 @@ func (cur deliveryState) allows(h, role string, a *disposition) bool {
 		}
 		if a == nil {
 			return true
+		}
+		// lastGate survives delivery and unrelated steers. Only a factory
+		// kick-back assigns that review to the current build.
+		if cur.Round.RepairGate != a.Round || cur.Round.Gate != a.Round {
+			return false
 		}
 		g := cur.LastGate
 		if g != nil && g.Round == a.Round && g.Review != nil {

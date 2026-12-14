@@ -162,9 +162,9 @@ type Delivery {
   }
 
   """
-  Answer a finding of fab's review gate: what became of finding #`finding`
-  of gate round `round`. fab shows the answer beside the finding under the
-  pull requests, and the next gate round reads it as the author's.
+  Answer finding #`finding` of the gate round `round` assigned to this
+  build for repair. Historical rounds are read-only. fab shows the answer
+  beside the finding, and the next gate reads it as the author's.
   """
   answerFinding(
     round: Int!,

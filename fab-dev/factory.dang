@@ -82,7 +82,7 @@ let parsed(out: String!): {{
     answers: [{{round: Int!, finding: Int!, status: String!}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
     waitingOn: [String!]!,
-    round: {{build: Int!, planReminder: Int, gate: Int!, kickbacks: Int!}}!,
+    round: {{build: Int!, repairGate: Int, planReminder: Int, gate: Int!, kickbacks: Int!}}!,
     failure: {{phase: String!, error: String!, pending: String!}},
     lastGate: {{round: Int!, head: String!, verdict: String!}},
     lastBuild: {{round: Int!, reply: String!, head: String!}},
@@ -286,8 +286,12 @@ let checkFactoryNoPlan(f: Dagger.Factory!): String! {
 
   # A review kick-back starts a new build round with its own reminder.
   let blocked = nextState(stepOf(f, nextState(fallback), ev("tick"), gateSaid("h1", blockReport)))
-  let again = stepOf(f, blocked, ev("tick"), missing)
+  let again = stepOf(f, blocked, ev("tick"), JSON.encode({{
+    builderState: "IDLE", head: "h1", answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}],
+  }}))
   assert { parsed(again).sends.length == 1 and parsed(again).state.round.planReminder == 2 }
+  # Losing the builder after a partial answer doesn't end the assignment.
+  assert { parsed(again).state.answers.length == 1 and f.replacementTask(state: nextState(again), kickback: false).contains("answerFinding(round: 1") }
   let end = parsed(stepOf(f, nextState(again), settledEv(builderH), missing))
   assert { end.sends.isEmpty and end.state.workstream.phase == "gate" and end.state.round.kickbacks == 1 }
   "no plan: one reminder per build round, then a plan or a noted fallback"
@@ -926,6 +930,7 @@ let checkFactoryRespawns(f: Dagger.Factory!): String! {
   let ka = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{spawned: fresh}})))
   assert { ka.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { ka.sends.isEmpty and ka.waits.map { w => w.agent } == [fresh] }
+  assert { kb.state.round.repairGate == 1 and ka.state.round.repairGate == 3 }
   # ... and when that spawn fails, the kick-back fails with a question.
   let ke = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{error: "spawn failed"}})))
   assert { ke.transitions.map { t => [t.from, t.to] } == [["gate", "failed"]] and ke.state.failure!.phase == "gate" }
@@ -997,6 +1002,11 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let stopped = nextState(stepOf(f, nextState(again), settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
   let retry = parsed(stepOf(f, stopped, answerEv("Q-1", "Retry\nKeep legacy answers working."), JSON.encode({{spawned: "replacement"}})))
   assert { retry.sends.isEmpty and retry.waits[0]!.agent == "replacement" }
+  assert { retry.state.round.build == 3 and retry.state.round.repairGate == 2 }
+  # Steering instead of retrying starts a separate build with no assignment,
+  # even though lastGate and the kick-back count are unchanged.
+  let unrelated = parsed(stepOf(f, stopped, steerEv("Just the title."), JSON.encode({{spawned: "replacement"}})))
+  assert { unrelated.state.round.build == 4 and unrelated.state.round.repairGate == null }
   let resumed = f.replacementTask(state: stopped, kickback: false, guidance: "Guidance from the owner:\n> Keep legacy answers working.")
   assert(message: resumed) { resumed.contains(live) and resumed.contains("Guidance from the owner:\n> Keep legacy answers working.") and !resumed.contains("Historical review") }
   "scope: live and replacement builders get the same kick-back, not a new brief"
@@ -1020,6 +1030,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): String! {
       answers: [{{round: want - 1, finding: 1, status: "DEFERRED", commit: "", note: "private rationale"}},
                 {{round: want - 1, finding: 2, status: "FIXED", commit: "abc1234", note: "private fix"}}],
     }}))
+    assert { parsed(back).state.round.repairGate == null }
     s = nextState(back)
   }
 
@@ -1261,6 +1272,7 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let fresh = parsed(stepOf(f, parked, answer, JSON.encode({{spawned: "new"}})))
   assert { fresh.state.waitingOn.isEmpty and fresh.waits[0]!.agent == "new" and fresh.sends.isEmpty }
   assert { fresh.state.round.build == 2 and fresh.state.lastBuild!.round == 1 }
+  assert { fresh.state.round.repairGate == 1 and f.replacementTask(state: parked, kickback: false).contains("answerFinding(round: 1") }
   assert { fresh.state.workstream.brief.contains("Which files?") and fresh.state.workstream.brief.contains("README only") }
   assert { parsed(stepOf(f, back, settle, idle("pushed changes", "h2"))).state.workstream.phase == "gate" }
   # An earlier factory failed the same settle. The answer closes Retry/Abandon too.

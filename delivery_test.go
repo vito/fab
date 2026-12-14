@@ -27,7 +27,7 @@ func TestDeliveryJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const build = `{"workstream":{"id":"test/build","phase":"build"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":2,"gate":1},"lastGate":{"round":1,"review":{"findings":[{"number":1}]}}}`
+	const build = `{"workstream":{"id":"test/build","phase":"build"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":2,"gate":1,"repairGate":1},"lastGate":{"round":1,"verdict":"BLOCK","review":{"findings":[{"number":1}]}}}`
 	if err = st.StepStarted(ctx, ev.Seq); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +84,43 @@ func TestDeliveryJournal(t *testing.T) {
 	exec(`UPDATE workstreams SET state=?`, strings.Replace(build, `"B"`, `"new"`, 1))
 	input.Nonce = rand.Text()
 	post("submit", input, 409)
+
+	// The replacement inherits the repair, not the old builder's grant.
+	revision := deliveryInput{Token: rand.Text(), Attempt: "2:1", Nonce: rand.Text(), Answer: &disposition{Round: 1, Finding: 1, Status: "DECLINED", Note: "not applicable"}}
+	exec(`INSERT INTO delivery_grants VALUES(?,?,?,?)`, ws, "new", "builder", revision.Token)
+	post("submit", revision, 200)
+	stale := answer
+	stale.Nonce = rand.Text()
+	post("submit", stale, 409)
+
+	// A steer instead of a retry leaves the previous BLOCK in lastGate,
+	// but cannot overwrite its accepted disposition.
+	unassigned := strings.NewReplacer(`"B"`, `"new"`, `"build":2`, `"build":3`, `"repairGate":1`, `"repairGate":null`).Replace(build)
+	exec(`UPDATE workstreams SET state=?`, unassigned)
+	stale.Token, stale.Attempt = revision.Token, "3:1"
+	post("submit", stale, 409)
+
+	// A steer after a synced PASS can pin its own attempt, but not answer
+	// the findings from that PASS.
+	const steer = `{"workstream":{"phase":"build"},"agents":[{"role":"builder","handle":"new"}],"round":{"build":3,"gate":2,"kickbacks":0},"synced":2,"lastGate":{"round":2,"verdict":"PASS","review":{"findings":[{"number":1}]}}}`
+	exec(`UPDATE workstreams SET state=?`, steer)
+	if !strings.Contains(post("attempt", deliveryInput{Token: revision.Token}, 200), "3:2") {
+		t.Fatal("wrong steer attempt")
+	}
+	fresh := deliveryInput{Token: revision.Token, Attempt: "3:2", Nonce: rand.Text(), Answer: &disposition{Round: 2, Finding: 1, Status: "FIXED", Commit: "0012345"}}
+	post("submit", fresh, 409)
+
+	// Exact transport replays still succeed after replacement and a new
+	// build, without promoting the superseded answer or emitting activity.
+	post("submit", answer, 200)
+	post("submit", revision, 200)
+	revision.Answer.Note = "changed"
+	post("submit", revision, 409)
+	d, err := st.delivery(ctx, ws, State(steer), false)
+	if err != nil || len(d.Answers) != 1 || !strings.Contains(string(d.Answers[0]), "not applicable") {
+		t.Fatalf("historical answer changed: %s %v", d.Answers, err)
+	}
+
 	const reporting = `{"workstream":{"phase":"deliver"},"round":{"build":2,"gate":1},"report":{"handle":"R","round":1,"status":"writing"}}`
 	exec(`UPDATE workstreams SET state=?`, reporting)
 	report.Token = rand.Text()
@@ -99,7 +136,7 @@ func TestDeliveryJournal(t *testing.T) {
 		}
 	}
 	var count int
-	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 4 {
+	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 5 {
 		t.Fatal(count, err)
 	}
 	exec(`DROP TABLE submissions`)
