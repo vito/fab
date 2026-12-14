@@ -416,13 +416,26 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   # Exercise real parallel spawn and failure handling under an empty recording.
   let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
     .withDirectory("callback", source.directory("callback"))
-    .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
+    .withNewFile("dagger.toml", """
+      [modules.reviewer]
+      source = "reviewer"
+      [modules.committer]
+      source = "github.com/vito/agents/committer"
+      [modules.contributor]
+      source = "github.com/vito/agents/contributor"
+    """).asWorkspace
   # A rewritten stack falls back to full review, even if its new tip
   # equals the base and no longer contains the previous layer.
   let tip = source.git.head
   let previous = probeTip(source)
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
-    round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+    round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint",
+    project: f.project(base: llm(model: "recording/W10="), target: toolProject(true), stage: "gate")).{{ review, agents.{{handle, failed}} }}
+  failed.agents.each { agent =>
+    let tools = Dagger.agent(handle: agent.handle).snapshot.tools.split("\n").filter { l => l.hasPrefix("## ") }
+    assert { tools.contains("## auditProbe") and tools.contains("## recordFinding") and !tools.contains("## browserProbe") }
+    assert { tools.contains("## log") and tools.contains("## gh") and !tools.contains("## push") and !tools.contains("## comment") }
+  }
   assert { !failed.review.contains("private constraint") and failed.review.contains("whole change again") }
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")

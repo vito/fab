@@ -1,0 +1,75 @@
+# The default entry isn't necessarily named agent. The unmarked function
+# must never be selected. Each fixture contributes one distinct tool.
+let probeModule(name: String!, typ: String!): Directory! {
+  directory
+    .withNewFile("dagger-module.toml", """
+      name = "fixture"
+      engineVersion = "v1.0.0-beta.32"
+      [runtime]
+      source = "dang"
+    """.replace("fixture", name))
+    .withNewFile("main.dang", """
+      type Fixture {
+        enable(base: LLM!): LLM! @agent { base.withTools(currentNode, except: ["enable", "agent"]) }
+        agent(base: LLM!): LLM! { raise "not default expertise" }
+        fixtureProbe: String! { "ok" }
+      }
+    """.replace("Fixture", typ).replace("fixtureProbe", name + "Probe"))
+}
+
+let toolProject(overlays: Boolean!): Workspace! {
+  let config = """
+    [modules.shared]
+    source = "shared"
+    [modules.assistant]
+    source = "local-staff"
+    [modules.context]
+    source = "context"
+    [modules.publisher]
+    source = "github.com/vito/agents/contributor@main"
+    [modules.history]
+    source = "github.com/vito/agents/committer@main"
+  """
+  if (overlays) {
+    config += "\n" + """
+      [env.dev.modules.browser]
+      source = "browser"
+      [env.review.modules.audit]
+      source = "audit"
+      [env.review.modules.review-helper]
+      source = "reviewer"
+    """
+  }
+  directory.withNewFile("dagger.toml", config)
+    .withDirectory("shared", probeModule("shared", "Shared"))
+    .withDirectory("local-staff", probeModule("staff", "Staff"))
+    .withDirectory("context", probeModule("context", "Context"))
+    .withDirectory("reviewer", probeModule("reviewer", "Reviewer"))
+    .withDirectory("browser", probeModule("browser", "Browser"))
+    .withDirectory("audit", probeModule("audit", "Audit"))
+    .asWorkspace
+}
+
+let checkRepoTools(f: Dagger.Factory!): Void {
+  let model = llm(model: "recording/W10=")
+  [true, false].each { overlays =>
+    let target = toolProject(overlays)
+    ["build", "gate", "report"].each { stage =>
+      let chat = f.project(base: model, target: target, stage: stage)
+      let entries = chat.expertise.{{name}}.map { e => e.name }
+      let expected = ["shared:enable"]
+      if (overlays and stage == "build") { expected += ["browser:enable"] }
+      if (overlays and stage == "gate") { expected += ["audit:enable"] }
+      assert(message: stage + ": " + entries.join(", ")) { entries.sort == expected.sort }
+      let tools = chat.tools
+      assert { tools.contains("## sharedProbe") and !tools.contains("## push") and !tools.contains("## gh") }
+      assert { tools.contains("## browserProbe") == (overlays and stage == "build") }
+      assert { tools.contains("## auditProbe") == (overlays and stage == "gate") }
+      let installed = chat.workspace.modules.{{name}}.map { m => m.name }
+      assert { installed.contains("assistant") and installed.contains("history") and installed.contains("publisher") }
+      assert { chat.workspace.file("dagger.toml").contents == target.file("dagger.toml").contents }
+    }
+  }
+  assert { f.project(base: model, target: directory.asWorkspace, stage: "build").expertise.{{name}}.isEmpty }
+  null
+}

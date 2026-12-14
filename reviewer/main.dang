@@ -522,6 +522,8 @@ type Reviewer {
     previousAdvisories: [Int!]! = [],
     previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", stack: Boolean! = false,
     model: String! = "", provider: String! = "",
+    # A conversation already bound to head with the project's review tools.
+    project: LLM = null,
   ): GateRun! @cache(policy: FunctionCachePolicy.NEVER) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
     # Only fast-forward stack updates can safely use the aggregate delta.
@@ -558,22 +560,23 @@ type Reviewer {
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
     let endpoint = path + "/" + seats.run
     let control = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.coordinator)
+    let reviewerBase = project ?? conversation(model, provider).withWorkspace(s.tip.asWorkspace)
     let ran = runReviewRuns(labels.map { l, i =>
       let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
       ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), task),
-        bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))
+        bound: seat.bind(base: reviewerBase))
     })
     let frozen: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "freeze", token: seats.coordinator}})))
     let screened = screen(s, frozen, ran)
     let mode = triageMode(frozen, screened)
-    let composed = exp.map { e => e.artifact.uri }
+    let composed = reviewerBase.expertise.{{artifact.{{uri}}}}.map { e => e.artifact.uri } + exp.map { e => e.artifact.uri }
     if (mode == "editor") {
       let editorExp = gateExpertise(source, "editor", tools)
       composed += editorExp.map { e => e.artifact.uri }
       let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
         lineage: screened.kept.map { f => if (f.previous > 0) { "old" } else if (!f.regressions.isEmpty) { "regression" } else { "" } })
       ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(task, screened.kept),
-        bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))])
+        bound: seat.bind(base: reviewerBase))])
     }
     let judgments = if (mode == "jev" and key != null) {
       triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send) rescue {

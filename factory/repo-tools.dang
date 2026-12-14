@@ -1,0 +1,49 @@
+# A step-time snapshot of [environments], only for newly spawned agents.
+type Environments {
+  build: String! = "dev"
+  gate: String! = "review"
+  report: String! = "report"
+}
+
+# TEMPORARY until repos move generic agents out of their default sets.
+# These compete with the harness even when a role has no equivalent (staff,
+# for example). Browser is deliberately not here: it's a repo tool.
+let genericAgents = [
+  "editor", "committer", "contributor", "reviewer", "staff", "context",
+  "claude", "codex", "sandbox", "fab", "notes", "delivery", "recorder",
+]
+
+# Installed names are aliases, and a different pin is still the same tool.
+let toolSource(ref: String!): String! {
+  ref.trimPrefix("https://").trimPrefix("ssh://").trimPrefix("git@").replace("github.com:", "github.com/")
+    .split("@")[0]!.trimSuffix("/").trimSuffix(".git")
+}
+
+# Select an overlay only when present. In particular a repo with just a
+# dev env must not lend dev-only tools to the gate. Keep the entire selected
+# workspace bound: checks, generators and user edits need the real config.
+let repoBase(base: LLM!, target: Workspace!, environment: String!, harness: Workspace!): LLM! {
+  let project = if (target.envList.contains(environment)) {
+    target.withConfigEnvironment(environment)
+  } else { target }
+  let bound = base.withWorkspace(project)
+  let supplied = harness.modules.{{source}}.map { m => toolSource(m.source) }
+  let names = project.modules.{{name, source}}.reject { m =>
+    genericAgents.contains(m.name) or supplied.contains(toolSource(m.source))
+  }.map { m => m.name }
+  if (names.isEmpty) { return bound }
+
+  # Select only default @agent entries, never other roles such as readonly.
+  # A broken module (often the very thing being fixed) isn't expertise.
+  let agents = project.artifacts(include: names).filterDirectives(["agent"])
+  agents.items.{{moduleName, loadError}}.each { item =>
+    if (item.loadError != "") {
+      print(`skipping ${item.moduleName} tools: ${item.loadError}`)
+      agents = agents.withoutUri(`dag://${item.moduleName}/**`)
+    }
+  }
+  let entries = agents.asExpertise.{{id, originalModule.{{source.{{moduleOriginalName}}}}}}
+    .reject { e => genericAgents.contains(e.originalModule.source.moduleOriginalName) }
+    .map { e => node(id: e.id).{{ ... on Expertise! }} }
+  bound.compose(entries)
+}

@@ -70,10 +70,16 @@ type FabDev {
 
   recordedReview(source: Workspace!, binary: File!): String! {
     let svc = container.from("alpine:3.22").withFile("/usr/local/bin/fab", binary)
+      .withEnvVariable("FAB_NONCE", Random.string)
       .withExposedPort(7070).asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070", "--host", "fab"]).start
     checkReviewSpawn(source, svc, factory(ws: source))
     svc.stop
     "Both finders failed on the empty recording and the gate retained their diagnostics."
+  }
+
+  """Project tools from role environments and default-only checkouts."""
+  factoryRepoTools(source: Workspace!): Void @check {
+    checkRepoTools(factory(ws: source))
   }
 
   factoryReviewDelta(source: Workspace!): Void @check {
