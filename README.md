@@ -546,11 +546,12 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   separately. Follow `offset` with the same filters (default `limit: 30`);
   use `note(id:)` for full text.
 - **History:** `events(workstream:, since: 0, kind: "transition")` reads up
-  to 50 matching feed summaries in order after an exclusive sequence number.
-  Continue with the printed `since` value. Omit `kind` for all entries or
-  use a feed type or event kind (`agent.state`, `steer`, etc.). Rebuild and
-  restart the server for this paged endpoint; `workstream` still shows
-  recent events on older servers. `gate(workstream:, round:)` shows a
+  to 50 matching entries in order after an exclusive sequence number.
+  Paged history includes full messages, even across multiple lines;
+  `workstream` shows only recent summaries. Continue with the printed
+  `since` value. Omit `kind` for all entries or use a feed type or event
+  kind (`agent.state`, `steer`, etc.). Rebuild and restart the server for
+  this paged endpoint. `gate(workstream:, round:)` shows a
   review attempt (latest by default), including incomplete reports. For
   verdict rounds it shows responses and which numbered items
   weren't marked fixed or resolved, including declined and deferred ones.
