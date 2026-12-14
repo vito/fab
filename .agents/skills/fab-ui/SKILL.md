@@ -90,8 +90,9 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   - every workstream session and its trace;
   - prompt rules and forever grants (each grant can be forgotten);
   - the engine's session archive, filterable.
-- **Report** (`/r/<path>/report.html`): the reporter's HTML, served with a
-  policy that blocks scripts.
+- **Report** (`/r/<path>/report.html`): the reporter designs the entire
+  document. Native HTML/CSS controls work in an opaque-origin sandbox;
+  no scripts, form submissions or remote resources.
 
 **Delete** (`Delete.elm`): on the workstream
 page, the selected scope on Scopes, note cards (Needs-you, Memory) and a

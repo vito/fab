@@ -249,7 +249,7 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r5.waits.map { w => w.agent } == [reporterH] }
 
   # The reporter settles with its report: report.html, nothing to wait on.
-  let html = "<!doctype html><title>typo</title><h1>Read this first</h1>"
+  let html = "<!doctype html><title>typo</title><details><summary>Diff</summary>fabb → fab</details>"
   let o6 = stepOf(f, nextState(o5), settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportHtml: html}}))
   let r6 = parsed(o6)
   assert { r6.transitions.isEmpty and r6.waits.isEmpty }
@@ -716,6 +716,10 @@ let checkFactoryTools(source: Workspace!): String! {
   assert(message: script) { script.contains("no scripts") }
   let remote = r.submitReport(html: "<html><img src=\"https://x/y.png\"></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: remote) { remote.contains("no external resources") }
+  let link = r.submitReport(html: "<html><a href='/v1/events'>events</a></html>") rescue { e: Error! => "refused: " + e.message }
+  assert(message: link) { link.contains("only in-page") }
+  let local = r.submitReport(html: "<html><a href='#map'>Map</a><details id='map'><summary>Explore</summary><input type=radio></details></html>")
+  assert(message: local) { local.contains("typo") }
   let text = r.submitReport(html: "just text") rescue { e: Error! => "refused: " + e.message }
   assert(message: text) { text.contains("not an HTML document") }
   # As tools, by the names fab reads back from an agent's messages.

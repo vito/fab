@@ -1172,9 +1172,13 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	// Reports are agent-written HTML on fab's own origin, beside an
-	// unauthenticated API: no scripts, no requests, no forms; inline
-	// styles and data: images only.
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
+	// Apply even to historical documents, independent of submitReport's
+	// authoring checks. Give reports an opaque origin. Native controls work
+	// without lifting the sandbox for scripts, forms or automatic navigation.
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-DNS-Prefetch-Control", "off")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(stream.filesID()), file))
 }

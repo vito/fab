@@ -206,9 +206,10 @@ type Reporting {
   }
 
   """
-  Hand fab the final report: one complete, self-contained HTML document
-  (inline CSS; no scripts, no external resources). fab keeps the latest
-  call's document as the workstream's report.
+  Submit your own design as a complete private HTML document (up to
+  400000 characters). Inline CSS, SVG, data images and optional native
+  HTML/CSS interactions. Sandboxed: no scripts, form submissions, frames,
+  external links or resources. fab keeps the last successful submission.
   """
   submitReport(html: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let problems = reportProblems(html)
@@ -231,8 +232,13 @@ let reportProblems(html: String!): [String!]! {
   if (lower.contains("<script")) {
     out += ["no scripts"]
   }
-  if (lower.containsMatch(`<link[^>]+href=|src="?https?:|@import`)) {
-    out += ["no external resources: inline the styles, and leave out remote images and fonts"]
+  # Early feedback for authors. The response policy, not these hints,
+  # isolates even older reports that didn't go through these checks.
+  if (lower.containsMatch(`<link\b|<iframe\b|<meta\b[^>]*http-equiv|@import|\bsrc\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//)`)) {
+    out += ["no external resources, frames or redirects: use inline styles and data images"]
+  }
+  if (lower.containsMatch(`<[^>]*\bhref\s*=\s*["']?[^"'\s#]`)) {
+    out += ["only in-page links (#fragment); PRs are linked on the workstream"]
   }
   out
 }
