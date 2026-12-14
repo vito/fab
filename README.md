@@ -442,6 +442,29 @@ until released and reopened. Existing rounds need no backfill.
    for all rounds shows locations, dispositions, fix commits and
    verification, not private free text or notes.
 
+**What the builder does on a kick-back.** The builder (including a
+replacement) answers each finding in the assigned round with `answerFinding`.
+Historical reports alone aren't assignments. Check origin against the merge
+base, separately from severity. Fix material regressions from this work or
+an earlier fix (`FIXED` with the pushed SHA). Decline incorrect findings and
+noise with reasons (`DECLINED`, no TASK). Keep independent defects out of
+the diff unless essential to the brief or explicitly requested by the owner.
+For example, while changing the notes lifecycle, defer an old answer receipt
+that says a TASK is unblocked when another question still blocks it. If an
+earlier fix now drops a steer, fix that regression or back out the change.
+
+**Deferrals don't start work.** For a worthwhile independent issue, check
+prior answers and `brief(scope: ...)` in the affected area and its parent
+(a brief hides its own TASK). Reuse a matching TASK even if the finding
+number changed. Only for a new issue, choose a stable absolute path and
+check its brief too: writing an existing id revises it, and DROPPED notes
+count in the header but aren't listed. Never overwrite retired notes.
+Record one OPEN AGENT TASK with a `repo:owner/name` label, reproduction,
+evidence and source workstream, round and finding. Answer `DEFERRED` with
+the reason and plain TASK id. If notes are unavailable, lookup is inconclusive
+or the write isn't confirmed, explain the limitation instead and include the
+follow-up details in the report. Don't risk a duplicate or block delivery.
+
 **Private data contract** (escape `/` in `<ws>` as `%2F`):
 
 - `GET /v1/workstreams/<ws>` → `state.gates[]` holds verdict rounds;

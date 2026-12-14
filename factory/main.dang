@@ -323,6 +323,15 @@ type Factory {
   }
 
   """
+  Preview a replacement builder's opening message for fab-dev's checks.
+  Spawned builders get this directly, not via step.sends.
+  """
+  replacementTask(state: String!, kickback: Boolean!, guidance: String! = ""): String! {
+    let s: State! = JSON.decode(state)
+    builderTask(s, true, guidance, "", kickback)
+  }
+
+  """
   What a tick in deliver would do with gh, decided from the state alone (no
   effects): for each layer of the stack, bottom first, the action ("open",
   "edit", "view" or "merged"; "reopen" with `reopen`), the pull request's
@@ -391,13 +400,13 @@ type Factory {
         let report = "BLOCK · " + review.body
         # A kick-back follows: it needs a live builder to take it.
         let after = snapshot
-        after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report)
-        return liveBuilderFor(after, o, kickBackGuidance(""))
+        after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report, review: review)
+        return liveBuilderFor(after, o, "")
       }
       return o
     }
     if (w == "kickback") {
-      return liveBuilderFor(s, Observed(), kickBackGuidance(guidanceOf(s, e)))
+      return liveBuilderFor(s, Observed(), guidanceOf(s, e))
     }
     if (w == "deliver") {
       return observeDeliver(s, prov, false)
@@ -446,7 +455,7 @@ type Factory {
     let r = o
     let b = builderOf(s)
     if (b == null) {
-      r.spawned = spawnBuilder(s, guidance)
+      r.spawned = spawnBuilder(s, guidance, true)
       r.notes = r.notes + [`no builder to kick back to: spawned one on ${branchOf(s)}`]
       return r
     }
@@ -455,7 +464,7 @@ type Factory {
       err: Error => "gone (" + plain(err.message) + ")"
     }
     if (st.hasPrefix("gone") or st == "STOPPED") {
-      r.spawned = spawnBuilder(s, guidance)
+      r.spawned = spawnBuilder(s, guidance, true)
       r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a new one on ${branchOf(s)} for the kick-back`]
     }
     r
@@ -513,7 +522,7 @@ type Factory {
     Plan(layers: layers, byBuilder: planned.byBuilder)
   }
 
-  let spawnBuilder(s: State!, guidance: String!): String! {
+  let spawnBuilder(s: State!, guidance: String!, kickback: Boolean! = false): String! {
     let slug = repoSlug(s.workstream.repo)
     let head = branchHead(s)
     let start = if (head != "") { head } else { baseHead(s) }
@@ -547,7 +556,7 @@ type Factory {
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided)).ref
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided, kickback)).ref
     handle
   }
 

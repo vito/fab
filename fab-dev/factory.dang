@@ -840,6 +840,58 @@ let parkedCap(delivering: String!): String! {
   """)
 }
 
+# A notes lifecycle change exposes a bad receipt that already reproduces
+# at the merge base. Check the actual instructions, not model behavior.
+let checkFactoryFindingScope(f: Dagger.Factory!): String! {
+  let start = JSON.encode({{workstream: {{id: "fab/notes/lifecycle", title: "Simplify note states", brief: "Require a parent TASK for new questions.", repo: "github.com/vito/fab", base: "main"}}}})
+  let build = nextState(stepOf(f, start, ev("created"), JSON.encode({{spawned: builderH}})))
+  let gate = nextState(stepOf(f, build, settledEv(builderH), idle("validated parents", "h1")))
+  let first = """
+    {"head":"h1","review":{"run":"first","forkSha":"abc0000","answered":1,"complete":true,
+      "body":"IMPORTANT: #1 validation misses non-blockers\nPRE-EXISTING: #2 receipt says unblocked too soon", "findings":[
+      {"path":"notes.go","line":308,"claim":"validation misses non-blockers","evidence":"if blocking","worth":"orphan questions","fix":"validate all","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]},
+      {"path":"runner.go","line":965,"claim":"receipt says unblocked too soon","evidence":"unblocked","worth":"misleads owner","fix":"check blockers","fixKind":"change","reproduction":"answer one of two blockers","severity":"IMPORTANT","anchored":false,"causedByChange":false,"finders":["one"],"sources":[2]}
+    ]}}
+  """
+  let blocked = stepOf(f, gate, ev("tick"), first)
+  let msg = parsed(blocked).sends[0]!.message
+  assert(message: msg) { msg.contains("#2 receipt says unblocked too soon") and msg.contains("source fab/notes/lifecycle round 1 #") }
+
+  # A later round flags a regression from the fix. Preserve the deferral
+  # for the independent defect without assigning the old report again.
+  let why = "Also at abc0000; unrelated to validation. /fab/notes/answer-receipt"
+  let back = nextState(stepOf(f, nextState(blocked), settledEv(builderH), JSON.encode({{
+    builderState: "IDLE", builderReply: "validated all questions", head: "h2", baseHead: "b0",
+    answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: ""}},
+              {{round: 1, finding: 2, status: "DEFERRED", commit: "", note: why}}],
+  }})))
+  let second = """
+    {"head":"h2","review":{"run":"second","forkSha":"abc0000","answered":1,"complete":true,
+      "body":"IMPORTANT: #1 abc1234 rejects legacy answers (regression from fix for 1:1)\nPRE-EXISTING: #2 misleading receipt", "findings":[
+      {"path":"notes.go","line":308,"claim":"abc1234 rejects legacy answers","evidence":"if parent == nil","worth":"blocks answers","fix":"validate on create","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"regressions":["1:1"],"finders":["one"],"sources":[1]},
+      {"path":"runner.go","line":965,"claim":"misleading receipt","evidence":"unblocked","worth":"misleads owner","fix":"check blockers","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":false,"causedByChange":false,"restates":[2],"finders":["one"],"sources":[2]}
+    ]}}
+  """
+  let again = stepOf(f, back, ev("tick"), second)
+  let live = parsed(again).sends[0]!.message
+  let fresh = f.replacementTask(state: nextState(again), kickback: true)
+  assert(message: fresh) { fresh.contains(live) and !fresh.contains("Historical review") and !fresh.contains("Fix the IMPORTANT findings") }
+  ["#1 abc1234 rejects legacy answers", "answerFinding(round: 2", "Round 1 #2: deferred: " + why,
+   "merge base abc0000", "including earlier gate fixes", "FIXED with the pushed SHA",
+   "pre-existing defects out", "essential to the brief or explicitly requested",
+   "DECLINED with a concrete reason, no TASK", "DEFERRED with why", "plain TASK id",
+   "Reuse a matching open TASK", "brief(scope: <candidate id>)", "DROPPED", "kind: TASK, by: AGENT",
+   "repo:vito/fab", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
+   "Never start follow-ups", "notes are unavailable"].each { phrase =>
+    assert(message: `missing ${phrase} in:\n${live}`) { live.contains(phrase) }
+  }
+  let guided = f.replacementTask(state: nextState(again), kickback: true, guidance: "Keep legacy answers working.")
+  assert { guided.contains("Keep legacy answers working.") and guided.contains("answerFinding(round: 2") }
+  let history = f.replacementTask(state: nextState(again), kickback: false)
+  assert(message: history) { history.contains("Context only") and history.contains("#1 abc1234") and !history.contains("answerFinding") }
+  "scope: live and replacement builders get the same kick-back, not a new brief"
+}
+
 let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let s = inGate(f)
   let round = 1

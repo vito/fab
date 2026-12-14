@@ -129,8 +129,12 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
 - Push your branch when you're done, not after every commit. Hand fab the
-  PR plan with `planPullRequests`, and answer each gate finding with
-  `answerFinding`.
+  PR plan with `planPullRequests`. On a kick-back, use `answerFinding` for
+  that round, not historical reports. Fix material regressions from this
+  work or earlier fixes. Decline errors and noise with reasons. Defer
+  independent issues unless essential or explicitly requested: cite the
+  reason and TASK id (or notes limitation). Never start the follow-up.
+  See README's review gate policy.
 - Record decisions and questions as notes, not in code comments or PR
   prose. Questions the owner must answer get options and a recommendation.
 - Deeper guides live in `.agents/skills/`.

@@ -117,6 +117,15 @@ type FabDev {
   }
 
   """
+  Live and replacement builders get the same scope policy and prior
+  deferrals when a later gate flags an earlier fix.
+  """
+  factoryFindingScope(source: Workspace!): Void @check {
+    print(checkFactoryFindingScope(factory(ws: source)))
+    null
+  }
+
+  """
   A gate round without a verdict asks, and a rerun ticks.
   """
   factoryGateIncomplete(source: Workspace!): Void @check {
