@@ -144,44 +144,62 @@
           if (reply === current) app.ports.replyFrame.send([generation, false]);
         };
       }
-      // Leave HTTP/1.1 connection slots for reads and controls across tabs.
-      function suspendReply() {
-        if (!reply) return;
-        reply.close();
-        reply = null;
-        app.ports.replyFrame.send([watching[1], false]);
-      }
       app.ports.watchReply.subscribe(watchReply);
-      document.addEventListener('visibilitychange', function () {
-        if (document.hidden) suspendReply();
-        else watchReply(watching);
-      });
-      window.addEventListener('pagehide', suspendReply);
-      window.addEventListener('pageshow', function (e) {
-        if (e.persisted) watchReply(watching);
-      });
 
-      var source = null, stream = "";
-      // Cached pages must not keep consuming the browser's SSE connections.
-      window.addEventListener("pagehide", function () { if (source) source.close(); });
-      window.addEventListener("pageshow", function (e) {
-        if (!e.persisted) return;
-        listen(stream);
-        // The fresh stream has no cursor for events missed while frozen.
-        // Refresh the restored page once, independently of its chat index.
-        source.addEventListener("open", function () { app.ports.feed.send("pageshow"); }, { once: true });
-      });
+      // Keep the requested scope even when navigating in a hidden tab.
+      var source = null, stream = null, catchUp = false;
       app.ports.listen.subscribe(listen);
       function listen(ws) {
+        if (source && stream === ws) return;
         stream = ws;
+        if (document.hidden) return suspend();
         if (source) source.close();
-        source = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
-        source.onopen = function () { app.ports.live.send(true); };
-        source.onerror = function () { app.ports.live.send(false); };
-        var kick = function (e) { app.ports.feed.send(e.type || "message"); };
-        source.onmessage = kick;
-        FEED.forEach(function (t) { source.addEventListener(t, kick); });
+        const current = source = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
+        current.onopen = function () {
+          if (source !== current) return;
+          // Live catches up the chat index. The new stream has no cursor,
+          // so refresh the current page too, once we're listening again.
+          app.ports.live.send(true);
+          if (catchUp) {
+            catchUp = false;
+            app.ports.feed.send("resume");
+          }
+        };
+        current.onerror = function () {
+          if (source === current) app.ports.live.send(false);
+        };
+        var kick = function (e) {
+          if (source === current) app.ports.feed.send(e.type || "message");
+        };
+        current.onmessage = kick;
+        FEED.forEach(function (t) { current.addEventListener(t, kick); });
       }
+
+      // Leave HTTP/1.1 connection slots for reads and controls across tabs.
+      function suspend() {
+        if (source) source.close();
+        source = null;
+        catchUp = true;
+        app.ports.live.send(false);
+        if (reply) {
+          reply.close();
+          reply = null;
+          app.ports.replyFrame.send([watching[1], false]);
+        }
+      }
+      function resume() {
+        if (document.hidden) return;
+        if (stream !== null) listen(stream);
+        watchReply(watching);
+      }
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) suspend();
+        else resume();
+      });
+      window.addEventListener('pagehide', suspend);
+      window.addEventListener('pageshow', function (e) {
+        if (e.persisted) resume();
+      });
     },
   };
 })();
