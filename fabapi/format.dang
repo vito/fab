@@ -460,7 +460,7 @@ let noteText(body: String!): String! {
   let top = decode(body)
   let v = obj(top, "note") ?? [:]
   let kind = str(v, "kind")
-  let tags = [kind, str(v, "status")]
+  let tags = [kind, if (kind == "DECISION" and str(v, "status") != "DROPPED") { "knowledge (stored " + str(v, "status") + ")" } else { str(v, "status") }]
     + (if (kind == "QUESTION") { if (flag(v, "design")) { ["the owner's"] } else { ["engineering"] } } else { [] })
     + (if (flag(v, "blocking")) { ["blocking"] } else { [] })
     + (if (flag(v, "workstream")) { ["a workstream"] } else { [] })

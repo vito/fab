@@ -15,7 +15,7 @@ let checkNotes(source: Workspace!): String! {
   # Without fab, a note is validated and lives only in the trace.
   let offline = Dagger.notes.note(id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
   assert(message: offline) { offline.contains("no fab") and offline.contains("QUESTION OPEN") }
-  let noEvidence = Dagger.notes.note(id: "t/d", kind: NotesKind.DECISION, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
+  let noEvidence = Dagger.notes.note(id: "t/d", kind: NotesKind.TASK, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
   assert(message: noEvidence) { noEvidence.contains("refused") and noEvidence.contains("evidence") }
   let optsOnTask = Dagger.notes.note(id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: optsOnTask) { optsOnTask.contains("refused") and optsOnTask.contains("QUESTIONs only") }
@@ -45,13 +45,17 @@ let checkNotes(source: Workspace!): String! {
 
   # With fab: note() posts, brief() reads the fold back.
   let n = Dagger.notes(fab: notesFab(source), scope: "t", labels: ["branch:fab/t/1-x"])
+  let t = n.note(id: "/t", kind: NotesKind.TASK, text: "The t work")
+  assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }
+  let invalid = n.note(id: "key", kind: NotesKind.DECISION, text: "Knowledge", status: NotesStatus.DONE, evidence: ["a81f0c2"]) rescue { e: Error! => e.message }
+  assert(message: invalid) { invalid.contains("DONE is for TASKs") }
   let q = n.note(id: "parked", kind: NotesKind.QUESTION, text: "Should parked agents appear in the directory?", options: ["Yes, as PARKED", "Live agents only"], recommended: "Yes, as PARKED")
   assert(message: q) { q.contains("noted t/parked (rev 1): QUESTION OPEN, the owner's to answer") and q.contains("branch:fab/t/1-x") }
   let eng = n.note(id: "retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)
   assert(message: eng) { eng.contains("engineering") }
-  let d = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2"], text: "Entries are keyed by handle", labels: ["pr:t#1"])
-  assert(message: d) { d.contains("DECISION DONE") }
-  let again = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, status: NotesStatus.DONE, evidence: ["a81f0c2", "check 8812"], text: "Entries are keyed by handle")
+  let d = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, evidence: ["a81f0c2"], text: "Entries are keyed by handle", labels: ["pr:t#1"])
+  assert(message: d) { d.contains("DECISION OPEN") }
+  let again = n.note(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, evidence: ["a81f0c2", "check 8812"], text: "Entries are keyed by handle")
   assert(message: again) { again.contains("(rev 2)") }
   # A revision keeps the labels before it.
   assert(message: again) { again.contains("pr:t#1") }
@@ -61,8 +65,6 @@ let checkNotes(source: Workspace!): String! {
   let twoBranches = n.note(id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: twoBranches) { twoBranches.contains("refused") and twoBranches.contains("two branches") }
   # Blocking: the scope's work waits on it; a TASK elsewhere waits on it too.
-  let t = n.note(id: "/t", kind: NotesKind.TASK, text: "The t work")
-  assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }
   let wait = n.note(id: "shape", kind: NotesKind.QUESTION, text: "Which shape?", options: ["box", "list"], blocking: true)
   assert(message: wait) { wait.contains("blocking t") }
   let later = n.note(id: "/u/later", kind: NotesKind.TASK, text: "Later work", blockedBy: ["shape"])
@@ -74,8 +76,8 @@ let checkNotes(source: Workspace!): String! {
   assert(message: b) { b.contains("BRIEF · t ") and b.contains("BLOCKED on shape") and b.contains("NEEDS YOUR ANSWER") and b.contains("? parked") }
   # Ids outside the scope are "/"-led, as note() reads them.
   assert(message: b) { b.contains("? shape") and b.contains("blocks /t, /u/later (leverage 2)") }
-  assert(message: b) { b.contains("CONFIRMED") and b.contains("✓ key") and b.contains("check 8812") }
-  assert(message: b) { b.split("CONFIRMED")[0]!.contains("NEEDS YOUR ANSWER") }
+  assert(message: b) { b.contains("OWNER DECISIONS") and b.contains("○ key") and b.contains("check 8812") }
+  assert(message: b) { b.split("OWNER DECISIONS")[0]!.contains("NEEDS YOUR ANSWER") }
   assert(message: b) { !b.contains("Later work") }
   # u's brief: the question it waits on, from elsewhere; "/" is everything.
   let u = n.brief(scope: "/u")

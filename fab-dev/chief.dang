@@ -101,6 +101,11 @@ let checkChief(fabSvc: Service!): String! {
   let wss = f.workstreams
   assert(message: wss) { wss.contains("fab/chief/check — Chief check") }
 
+  let legacy = f.note(id: "fab/ui/theme-default")
+  assert(message: legacy) { legacy.contains("knowledge (stored DONE)") and legacy.contains("check:themes") }
+  let invalid = f.writeNote(id: "fab/ui/theme-default", kind: FabKind.DECISION, text: "Dark", status: FabStatus.DONE, evidence: ["check"]) rescue { e: Error! => e.message }
+  assert(message: invalid) { invalid.contains("DONE is for TASKs") }
+
   # A note: written, in Needs-you, answered and routed to the workstream.
   let q = f.writeNote(id: "fab/chief/check/shape", kind: FabKind.QUESTION, text: "Which shape?", by: FabAuthor.AGENT, options: ["box", "list"], recommended: "box", blocking: true)
   assert(message: q) { q.contains("noted fab/chief/check/shape (rev 1): QUESTION OPEN") }
@@ -209,9 +214,6 @@ let checkChiefHistory(): Void {
        "cloud":{"org":"example"},"sessions":[{"traceId":"trace1"}]}
     ''')
     .withNewFile("/v1/prompts", "{}")
-    .withNewFile("/v1/decided", """
-      {"decided":[{"id":"test/shape","title":"box","repos":["example/project"],"path":"test/shape-impl","question":"Which shape?","brief":"Implement box"}]}
-    """)
     .withNewFile("/v1/workstreams/rerun", JSON.encode({{state: {{
       gates: [{{round: 2, verdict: "BLOCK", report: blockReport}},
               {{round: 3, verdict: "PASS", report: "PASS\nRound 2 of at most 3. Resolved or answered since round 1: #1."}}],
@@ -256,10 +258,7 @@ let checkChiefHistory(): Void {
     .withExposedPort(8080)
     .asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"])
   let f = fab(fab: svc)
-  let decision = f.decided(scope: "test")
-  assert(message: decision) { decision.contains("test/shape-impl") and decision.contains("Which shape?") and decision.contains("Implement box") }
   let old = fab(fab: container.from("busybox:1.37").withExposedPort(8080).asService(args: ["busybox", "httpd", "-f", "-p", "8080", "-h", "/"]))
-  assert { old.decided.contains("Decided unavailable") }
   let unavailable = old.events(workstream: "test") rescue { err: Error! => err.message }
   assert(message: unavailable) { unavailable.contains("Events unavailable") }
   let report = f.report(workstream: "review")

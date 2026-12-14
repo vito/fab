@@ -23,7 +23,7 @@ Who said it: the owner (USER), or an agent's reading (AGENT).
 enum Author { USER AGENT }
 
 """
-Where a note stands. DONE needs evidence: a commit, PR, check or span.
+Where a note stands. Only a TASK takes DONE, with evidence: a commit, PR, check or span.
 BLOCKED is derived by fab (a blocking question, an unresolved blockedBy),
 never written.
 """
@@ -32,8 +32,8 @@ enum Status { OPEN DONE DROPPED }
 """
 Notes on the work: questions for the owner, decisions and tasks, written on
 purpose and read back as a brief. One id names a note for its whole life: a
-QUESTION is answered by a DECISION under the same id, which is DONE once
-there is evidence. Ids are paths: a note lives in the scope its id's parent
+QUESTION is answered by a DECISION under the same id, not a new task.
+Ids are paths: a note lives in the scope its id's parent
 names, and a workstream is the TASK at its path.
 """
 type Notes {
@@ -90,11 +90,14 @@ type Notes {
   life: writing the same id again records a new revision, which keeps the
   labels of the one before (a new branch: replaces the old one).
 
+  Record or update intended work as a TASK first. File its QUESTION below
+  it (e.g. export/format for TASK export; a relative slug for this
+  workstream's own TASK). Decisions can stand alone: knowledge, not work.
   A QUESTION offers options and a recommendation. It is the owner's to
   answer unless you set design: false for a purely engineering question
   with fixed options. Set blocking: true when your work waits on the answer:
   the TASK enclosing it shows BLOCKED, and the question ranks by what it
-  holds up. DONE needs evidence: a commit, PR, check or span.
+  holds up. Only a TASK takes DONE, with evidence: a commit, PR, check or span.
 
   Returns a one-line receipt.
   """
@@ -116,7 +119,7 @@ type Notes {
     """
     by: Author! = Author.AGENT,
     """
-    OPEN when unset.
+    OPEN when unset. DONE only for a TASK. Evidence can support a DECISION without changing status.
     """
     status: Status = null,
     """
@@ -169,7 +172,7 @@ type Notes {
   above it (constraints); only questions in it or holding it up; what it
   waits on elsewhere; nothing from sibling scopes. In order: what needs the
   owner's answer (most leverage first), what it waits on, constraints,
-  decided but not done, confirmed, agents' readings, recent sessions, live
+  owner decisions, open and completed tasks, agents' readings, recent sessions, live
   agents. Read it before deciding something that may already be decided.
   """
   brief(
@@ -222,6 +225,9 @@ type Notes {
     }
     let st = status ?? Status.OPEN
     let ev = evidence ?? []
+    if (st == Status.DONE and kind != Kind.TASK) {
+      raise "note: DONE is for TASKs only. Cite evidence on a DECISION without changing its status."
+    }
     if (st == Status.DONE and ev.isEmpty) {
       raise "note: DONE needs evidence (a commit, PR, check or span)"
     }
@@ -307,7 +313,9 @@ let guide: String! = """
   blocking: true if your work waits on it), a DECISION and its reason (by
   AGENT when it is your reading), or a TASK (work split off, which may wait
   on notes elsewhere with blockedBy). Keep each note to a sentence or two.
-  Mark a note DONE only with evidence.
+  Record work first, then put its QUESTION under that TASK's path. A
+  workstream already has a TASK: use a relative slug inside it. Decisions
+  are knowledge, not obligations. Only a TASK takes DONE, with evidence.
 """
 
 # A path's segments: lowercase letters and digits, runs joined by single

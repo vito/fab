@@ -297,139 +297,6 @@ func TestReady(t *testing.T) {
 	}
 }
 
-func TestDecided(t *testing.T) {
-	dec := func(id, by string, m int, labels ...string) Note {
-		return Note{ID: id, Kind: "DECISION", By: by, Status: "OPEN", Text: "Decided " + id + "\nand why", Labels: labels, UpdatedAt: at(m)}
-	}
-	with := func(n Note, f func(*Note)) Note { f(&n); return n }
-	notes := []Note{
-		// fab is an umbrella: it implements none of its decisions.
-		task("fab"),
-		dec("fab/orphan", "USER", 1, "repo:vito/fab"),
-		task("fab/orphan-impl"), // its first sibling path is taken
-		// Not the owner's, or not open.
-		dec("fab/agent", "AGENT", 2),
-		with(dec("fab/done-d", "USER", 3), func(n *Note) { n.Status, n.Evidence = "DONE", []string{"#1"} }),
-		with(dec("fab/dropped-d", "USER", 4), func(n *Note) { n.Status = "DROPPED" }),
-		// Inside a live workstream: answers there are steered into it.
-		// Inside a finished one: what it was told while it ran is built
-		// into it; what was decided after it finished isn't.
-		task("fab/run"),
-		dec("fab/run/answer", "USER", 5),
-		with(task("fab/over"), func(n *Note) { n.Status, n.Evidence, n.UpdatedAt = "DONE", []string{"#2"}, at(5) }),
-		dec("fab/over/during", "USER", 4),
-		dec("fab/over/late", "USER", 6),
-		// Under a plain open TASK, which a builder starts with; under a
-		// plain TASK DONE since.
-		task("fab/plain"),
-		dec("fab/plain/how", "USER", 7),
-		with(task("fab/fin"), func(n *Note) { n.Status, n.Evidence, n.UpdatedAt = "DONE", []string{"#3"}, at(14) }),
-		dec("fab/fin/how", "USER", 14),
-		// Waited on from another scope (blockedBy): the answer reaches it.
-		// Not by a DROPPED TASK.
-		dec("fab/c/dep", "USER", 15),
-		task("other/waits", "fab/c/dep"),
-		dec("fab/c/dep2", "USER", 16),
-		with(task("other/gave-up", "fab/c/dep2"), func(n *Note) { n.Status = "DROPPED" }),
-		// An abandoned attempt beside it (a failed workstream, its TASK
-		// DROPPED) implements nothing, though its brief names it.
-		dec("fab/f", "USER", 17),
-		with(task("fab/f-impl"), func(n *Note) { n.Status, n.Text = "DROPPED", "Do it\n\nImplement /fab/f" }),
-		// A failed workstream still asking Retry or Abandon (its TASK
-		// OPEN) holds what it was told and what its brief names: a retry
-		// resumes with them. An abandoned one (DROPPED) holds nothing.
-		task("fab/x"),
-		dec("fab/x/how", "USER", 18),
-		dec("fab/y", "USER", 18),
-		with(task("fab/y-impl"), func(n *Note) { n.Text = "Do y\n\nImplement /fab/y" }),
-		with(task("fab/gone"), func(n *Note) { n.Status = "DROPPED" }),
-		dec("fab/gone/how", "USER", 19),
-		// Under an umbrella: implemented only where named.
-		task("fab/umb"),
-		with(task("fab/umb/child"), func(n *Note) { n.Text = "Child\n\nPer /fab/umb/style." }),
-		dec("fab/umb/style", "USER", 8),
-		dec("fab/umb/other", "USER", 9),
-		// Named by a TASK's blockedBy in its scope.
-		task("fab/waits", "fab/edge"),
-		dec("fab/edge", "USER", 10),
-		// Named only from outside its scope, or not as a whole path.
-		dec("fab/a/far", "USER", 11),
-		with(task("dagger/t"), func(n *Note) { n.Text = "Mind fab/a/far" }),
-		with(task("fab/a/t2"), func(n *Note) { n.Text = "fab/a/far-away, other/fab/a/far, fab/a/far/sub, fab/a/far.x" }),
-		// Named by a workstream's brief.
-		dec("fab/b/dec", "USER", 12),
-		// At the root.
-		dec("toplevel", "USER", 13),
-	}
-	wss := []Workstream{{ID: "fab/run", Phase: "build"}, {ID: "fab/over", Phase: "done"}, {ID: "fab/b/impl", Phase: "intake", Brief: "Implement /fab/b/dec:\n\n> it"},
-		{ID: "fab/f-impl", Phase: "failed", Title: "Do it", Brief: "Implement /fab/f"},
-		{ID: "fab/x", Phase: "failed"}, {ID: "fab/y-impl", Phase: "failed", Title: "Do y", Brief: "Implement /fab/y"}, {ID: "fab/gone", Phase: "failed"}}
-	x := BuildNoteIndex(notes, wss, nil)
-	for id, want := range map[string]bool{
-		"fab/orphan": true, "fab/agent": false, "fab/done-d": false, "fab/dropped-d": false,
-		"fab/run/answer": false, "fab/over/during": false, "fab/over/late": true, "fab/plain/how": false, "fab/fin/how": false,
-		"fab/c/dep": false, "fab/c/dep2": true, "fab/f": true, "fab/x/how": false, "fab/y": false, "fab/gone/how": true,
-		"fab/umb/style": false, "fab/umb/other": true, "fab/edge": false, "fab/a/far": true,
-		"fab/b/dec": false, "toplevel": true, "fab": false, "fab/nope": false,
-	} {
-		if got := x.Decided(id); got != want {
-			t.Errorf("Decided(%s) = %v, want %v", id, got, want)
-		}
-	}
-	ids := func(ds []DecidedTask) []string {
-		out := []string{}
-		for _, d := range ds {
-			out = append(out, d.ID)
-		}
-		return out
-	}
-	all := x.DecidedTasks("", map[string]string{"fab/orphan": "Orphan or not?"})
-	if want := []string{"fab/gone/how", "fab/f", "fab/c/dep2", "toplevel", "fab/a/far", "fab/umb/other", "fab/over/late", "fab/orphan"}; !slices.Equal(ids(all), want) {
-		t.Fatalf("decided, newest first: %v, want %v", ids(all), want)
-	}
-	o := all[len(all)-1]
-	if o.Title != "Decided fab/orphan" || o.Scope != "fab" || o.Path != "fab/orphan-impl-2" || !slices.Equal(o.Repos, []string{"vito/fab"}) || o.Question != "Orphan or not?" {
-		t.Errorf("fab/orphan: %+v", o)
-	}
-	if want := "Implement the owner's decision /fab/orphan:\n\n> Decided fab/orphan\n> and why\n\nIt answered:\n\n> Orphan or not?"; o.Brief != want {
-		t.Errorf("fab/orphan's brief:\n%s\nwant:\n%s", o.Brief, want)
-	}
-	if d := all[3]; d.Path != "toplevel-impl" || d.Scope != "" || d.Repos == nil || strings.Contains(d.Brief, "It answered") {
-		t.Errorf("toplevel: %+v", d)
-	}
-	if d := all[1]; d.Path != "fab/f-impl-2" {
-		t.Errorf("fab/f, its first sibling path taken by the failed attempt: %+v", d)
-	}
-	if got := ids(x.DecidedTasks("fab/umb", nil)); !slices.Equal(got, []string{"fab/umb/other"}) {
-		t.Errorf("decided in fab/umb: %v", got)
-	}
-	// Once started beside it, with the brief it suggests, it is named.
-	wss = append(wss, Workstream{ID: o.Path, Phase: "intake", Title: o.Title, Brief: o.Brief})
-	notes = append(notes, Note{ID: o.Path, Kind: "TASK", Status: "OPEN", Text: o.Title + "\n\n" + o.Brief})
-	if x = BuildNoteIndex(notes, wss, nil); x.Decided("fab/orphan") {
-		t.Error("fab/orphan is still decided, not done, once started")
-	}
-}
-
-func TestMentions(t *testing.T) {
-	for text, want := range map[string]bool{
-		"fab/x":                  true,
-		"see /fab/x.":            true,
-		"(fab/x), then":          true,
-		"`/fab/x`":               true,
-		"fab/x-y":                false,
-		"fab/x/y":                false,
-		"a/fab/x":                false,
-		"fab/x.y":                false,
-		"xfab/x and later fab/x": true,
-		"":                       false,
-	} {
-		if got := mentions(text, "fab/x"); got != want {
-			t.Errorf("mentions(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
-
 func TestNoteRules(t *testing.T) {
 	st := openTestStore(t)
 	ctx := t.Context()
@@ -523,7 +390,7 @@ func TestBriefScopes(t *testing.T) {
 	order := []string{"BRIEF · fab/intake/triage-box", "BLOCKED on shape",
 		"NEEDS YOUR ANSWER", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
 		"? shape  Which shape?  A box · B list · rec A · blocks /fab/intake/triage-box (leverage 1)", "WAITING ON", "⧗ /dagger/engine", "CONSTRAINTS", "! /fab/constraint", "! /fab/intake/decided",
-		"DECIDED, NOT DONE", "□ sub  Split off", "blocked by /dagger/engine", "AGENT'S READING", "~ reading"}
+		"OPEN TASKS", "□ sub  Split off", "blocked by /dagger/engine", "AGENT'S READING", "~ reading"}
 	at := 0
 	for _, want := range order {
 		i := strings.Index(brief[at:], want)
