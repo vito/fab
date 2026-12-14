@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 );`
 
 type reviewSubject struct {
+	Policy             int      `json:"policy,omitempty"`
 	Round              int      `json:"round"`
 	Head               string   `json:"head"`
 	Labels             []string `json:"labels"`
@@ -34,6 +35,9 @@ type reviewSubject struct {
 	PriorRound         int      `json:"priorRound"`
 	MaxRounds          int      `json:"maxRounds,omitempty"`
 	PreviousNumbers    []int    `json:"previousNumbers"`
+	PreviousFork       string   `json:"previousFork,omitempty"`
+	PreviousBlockers   []int    `json:"previousBlockers,omitempty"`
+	PreviousAdvisories []int    `json:"previousAdvisories,omitempty"`
 	PreexistingNumbers []int    `json:"preexistingNumbers"`
 	EmptyRange         bool     `json:"emptyRange"`
 	Jev                bool     `json:"jev"`
@@ -112,6 +116,12 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 	g := grants{Run: rand.Text(), Coordinator: rand.Text(), Editor: rand.Text(), Finders: []string{}}
 	if in.PreviousNumbers == nil {
 		in.PreviousNumbers = []int{}
+	}
+	if len(in.PreviousBlockers) == 0 {
+		in.PreviousBlockers = nil // omitempty: match the stored subject on retry
+	}
+	if len(in.PreviousAdvisories) == 0 {
+		in.PreviousAdvisories = nil
 	}
 	if in.PreexistingNumbers == nil {
 		in.PreexistingNumbers = []int{}

@@ -28,7 +28,8 @@ type Recorder {
   }
 
   """
-  Record one problem immediately. worth is its impact. Cite one to five
+  Record one problem immediately. For IMPORTANT, claim what breaks and
+  say in worth for whom and why that merits a rebuild. Cite one to five
   locations at head in parallel arrays (line numbers from 1 and exact code).
   For no clear fix give the reason in fix and choose FOUNDATIONAL or DECISION.
   previous: the previous review's number if still open. regression: instead,

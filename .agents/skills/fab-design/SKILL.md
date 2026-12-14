@@ -68,10 +68,15 @@ How a phase reacts to an event:
 - **agent-settled** (builder, in build) reads its reply, plan and branches,
   then goes to gate.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
-  only the delta).
+  only the delta unless the merge base changed or the stack was rewritten),
+  refreshing the same scoped decisions fold as the builder. New blockers need delta attribution and
+  a verified citation in a changed file. Escalate serious observations
+  outside the delta with IMPORTANT: owner advisory, not a kick-back.
   - PASS → deliver.
-  - BLOCK → back to build with the report, at most 2 kick-backs, then a
-    gate-cap question.
+  - BLOCK → at most 2 kick-backs, then deliver a draft with BLOCK intact.
+    Previously parked gate-cap questions still wait on the owner.
+  - Incomplete → ask whether to retry or deliver without a verdict. No
+    completed finder → failed. Neither advances the review baseline.
 - **tick in deliver** opens or rewrites the PRs, then polls for merge.
   - Merged → done.
   - Closed unmerged → a question.
@@ -153,7 +158,8 @@ owner.
 - The builder decides the PR shape and writes each title and body, handed to
   fab with `planPullRequests(branches bottom-first, titles, bodies)`. fab reads
   the tool calls back from the agent's messages, never its prose. With no
-  plan, fab falls back to one PR with the builder's report.
+  plan, fab opens one PR. Missing or blank planned bodies get a neutral
+  placeholder; the builder's report stays private.
 - **Stack:** `fab/<ws>/N-<slug>`, each layer based on the one below. fab opens
   the PRs bottom-up and runs `gh stack link`; exit 9 means stacks are off, and
   fab adds "Depends on #N" instead. Done when every layer is merged.

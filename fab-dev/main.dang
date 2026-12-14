@@ -21,6 +21,10 @@ type FabDev {
     "Both finders failed on the empty recording and the gate retained their diagnostics."
   }
 
+  factoryReviewDelta(source: Workspace!): Void @check {
+    print(checkReviewDelta(source, factory(ws: source)))
+  }
+
   factoryReview(source: Workspace!): Void @check {
     let svc = demo(source, instance: Random.string).start
     print(checkReview(source, svc, factory(ws: source)))
@@ -104,8 +108,8 @@ type FabDev {
   }
 
   """
-  Gate BLOCKs: two automatic kick-backs, then the gate-cap question and its
-  answers.
+  Two automatic kick-backs, then draft delivery. Parked gate-cap choices
+  still wait for and honor their answers.
   """
   factoryKickBacks(source: Workspace!): Void @check {
     print(checkFactoryKickBacks(factory(ws: source)))

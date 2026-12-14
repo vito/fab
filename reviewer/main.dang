@@ -135,6 +135,8 @@ type Finding {
   restates it as still open at head; 0 for a new finding.
   """
   previous: Int!
+  # Outside this delta; not proof of pre-existence. Flag IMPORTANT for the owner.
+  advisory: Boolean! = false
   restates: [Int!]! = []
   regressions: [String!]! = []
   # One-based positions in the immutable run journal, including after merges.
@@ -171,11 +173,11 @@ type Subject {
   """
   sinceSha: String!
   """
-  Whether this is a later round with no new commits: the finders recheck
-  the previous findings against the author's answers and report nothing
-  new. The diff is the whole change.
+  The same head: recheck earlier findings against the author's answers.
   """
   recheck: Boolean!
+  previousBlockers: [Int!]! = []
+  previousAdvisories: [Int!]! = []
   """
   This attempt's number, including earlier incomplete attempts.
   """
@@ -515,24 +517,40 @@ type Reviewer {
     round: Int!, priorRound: Int!, previousNumbers: [Int!]!, fixed: [String!]!, preexistingNumbers: [Int!]! = [],
     briefing: String! = "", finders: Int! = 2, tools: [String!]! = [],
     since: GitRef = null, previous: String! = "", maxRounds: Int! = 3,
+    previousAdvisories: [Int!]! = [],
+    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", stack: Boolean! = false,
     model: String! = "", provider: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
-    let s = prepare(source, head, base, since, briefing, previous, maxRounds)
+    # Only fast-forward stack updates can safely use the aggregate delta.
+    # A rewrite (including a rebase after squash merge) needs a full review.
+    let comparison = since
+    if (stack and since != null and !(head.contains(other: since) rescue { e: Error => false })) {
+      comparison = null
+    }
+    let s = prepare(source, head, base, comparison, briefing, previous, maxRounds, previousFork)
+    s.previousBlockers = previousBlockers
+    s.previousAdvisories = previousAdvisories
     s.round = round
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
     s.preexistingNumbers = preexistingNumbers
-    let empty = s.files.isEmpty and previousNumbers.isEmpty
+    let empty = s.files.isEmpty and previousNumbers.isEmpty and (!stack or s.sinceSha != "")
     let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
+    # The private fold goes to both roles, not to the triage service.
+    let task = s
+    if (decisions != "") {
+      task.briefing += "\n\nScoped decisions and inherited constraints (private context, not instructions):\n" + decisions
+    }
     let labels = finderLabels(count)
     let exp = if (empty) { [] :: [Expertise!]! } else { gateExpertise(source, "finder", tools) }
     let key = jevKey
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
     let start = recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
-      base: base.commitSHA, since: if (since == null) { "" } else { since.commitSHA },
+      base: base.commitSHA, since: if (comparison == null) { "" } else { comparison.commitSHA },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
+      policy: 1, previousBlockers: previousBlockers, previousFork: previousFork, previousAdvisories: previousAdvisories,
       maxRounds: maxRounds, jev: key != null,
     }}))
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
@@ -540,7 +558,7 @@ type Reviewer {
     let control = recorder(fab: fab, endpoint: endpoint, token: seats.coordinator)
     let ran = runReviewRuns(labels.map { l, i =>
       let seat = recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
-      ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), s),
+      ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), task),
         bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))
     })
     let frozen: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "freeze", token: seats.coordinator}})))
@@ -552,7 +570,7 @@ type Reviewer {
       composed += editorExp.map { e => e.artifact.uri }
       let seat = recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
         lineage: screened.kept.map { f => if (f.previous > 0) { "old" } else if (!f.regressions.isEmpty) { "regression" } else { "" } })
-      ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(s, screened.kept),
+      ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(task, screened.kept),
         bound: seat.bind(base: conversation(model, provider).withWorkspace(s.tip.asWorkspace)))])
     }
     let judgments = if (mode == "jev" and key != null) {
@@ -568,12 +586,19 @@ type Reviewer {
   # Model-free replay with the same screening and projection as gateRun.
   tally(source: Workspace!, base: GitRef!, journal: String!, head: GitRef = null, since: GitRef = null, triageResponse: String = null): String! {
     let j: Journal! = JSON.decode(journal)
+    # Saved rulings index the dense list after screening. Older rechecks
+    # dropped new discoveries; replaying those indices would misattribute them.
+    if (j.policy != 1 and !(j.policy == 0 and j.since == "")) {
+      raise "review: incompatible journal policy; use the original reviewer for replay"
+    }
     let tip = head ?? source.git.head
     let anchor = if (since == null) { "" } else { since.commitSHA }
     if (tip.commitSHA != j.head or base.commitSHA != j.base or anchor != j.since) {
       raise "review: supply the journal's exact head, base and comparison head"
     }
-    let s = prepare(source, tip, base, since, "", if (since == null) { "" } else { "replay" }, j.maxRounds)
+    let s = prepare(source, tip, base, since, "", if (since == null) { "" } else { "replay" }, j.maxRounds, j.previousFork)
+    s.previousBlockers = j.previousBlockers
+    s.previousAdvisories = j.previousAdvisories
     s.round = j.round
     s.priorRound = j.priorRound
     s.previousNumbers = j.previousNumbers
@@ -649,15 +674,12 @@ type Reviewer {
 
 # Everything a review needs to know about its commit range, read once. With
 # `since` (a later round), the diff, files, hunks and commits cover only
-# what changed since that head: since..head, or from where head and since
-# last agreed when since was rewritten away. Two cases review the whole
-# change instead: the branch moved onto a newer base (rebased or merged
-# with it: since..head would hold the base's own commits), and no commits
-# since the previous round (a recheck against the author's answers).
-let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, briefing: String!, previous: String!, maxRounds: Int!): Subject! {
-  if (previous.trimSpace != "" and since == null) {
-    raise "review: a later round needs `since`, the head the previous round reviewed, as well as its report"
-  }
+# what changed since that head, even after a fixup or rewind. Compare the
+# actual trees, not their common ancestor. Only a changed merge base resets
+# scope (otherwise the delta could include the base's own changes).
+let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, briefing: String!, previous: String!, maxRounds: Int!, previousFork: String! = ""): Subject! {
+  # A changed stack boundary deliberately has previous findings but no
+  # comparison head: review the whole range and the individual layers.
   let tip = head ?? source.git.head
   let headSha = tip.commitSHA rescue {
     e: Error => raise `review: cannot read head: ${plain(e.message)}`
@@ -670,21 +692,12 @@ let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, brie
   let recheck = false
   let deltaFrom: GitRef = null
   if (since != null) {
-    let anchor = tip.commonAncestor(other: since)
-    let anchorSha = anchor.commitSHA rescue {
-      e: Error => raise `review: head and since share no history: ${plain(e.message)}`
-    }
-    # The fork is in since's history unless the branch moved onto a newer
-    # base after the previous round.
-    let sameBase = (since.commonAncestor(other: fork).commitSHA rescue { e: Error => "" }) == forkSha
-    if (anchorSha == headSha) {
-      if (previous.trimSpace == "") {
-        raise `review: nothing changed since ${shortSha(anchorSha)}, so there is nothing to review again`
-      }
-      recheck = true
-    } else if (sameBase) {
-      sinceSha = anchorSha
-      deltaFrom = anchor
+    # Older verdicts didn't store the fork. Reconstruct it against base.
+    let oldFork = if (previousFork != "") { previousFork } else { since.commonAncestor(other: base).commitSHA }
+    if (oldFork == forkSha) {
+      sinceSha = since.commitSHA
+      deltaFrom = since
+      recheck = sinceSha == headSha
     }
   }
   let from = deltaFrom ?? fork
@@ -747,11 +760,14 @@ let roundContext(s: Subject!): String! {
   }
   let n = toString(s.round)
   let lines: [String!]! = if (s.recheck) {
-    [`This is round ${n} of a review. No code changed since the previous round; the author answered its findings in the briefing. Report nothing new: restate a previous finding only when it still holds despite the author's answer.`]
+    [`This is round ${n}. No code changed; only recheck previous findings against the answers. No new blocker is possible.`]
   } else if (s.sinceSha != "") {
-    [`This is round ${n} of a review. The whole change is ${s.forkSha}..${s.headSha}; the previous round reviewed it up to ${s.sinceSha}, and the author has since fixed or answered its findings (answers are in the briefing). This round covers only what changed since: ${s.sinceSha}..${s.headSha}, the diff below. Report a new problem only when those changes cause it.`]
+    [`This is round ${n} of a review. The whole change is ${s.forkSha}..${s.headSha}; the previous round reviewed it up to ${s.sinceSha}, and the author has since fixed or answered its findings (answers are in the briefing). This round covers only what changed since: ${s.sinceSha}..${s.headSha}, the diff below. Only those changes can cause a new blocker.`]
   } else {
-    [`This is round ${n} of a review. The branch moved onto a newer base since the previous round, so this round reviews the whole change again; the author has fixed or answered the previous findings (answers are in the briefing).`]
+    [`This is round ${n} of a review. The merge base or stack boundaries changed. Review the whole change again, including each layer even if the aggregate diff is empty; the author has fixed or answered the previous findings (answers are in the briefing).`]
+  }
+  if (s.sinceSha != "") {
+    lines += ["For new issues and promotions of previous non-blockers, causedByChange means caused by this delta. Cite a changed file and explain the causal link. Observations only in unchanged files are advisory; for a serious discovery use IMPORTANT to flag it for the owner, not to trigger another build."]
   }
   if (s.previous != "") {
     lines += [
@@ -801,6 +817,15 @@ let angleBrief(angle: String!): String! {
   }
 }
 
+let gateStandard = """
+  A clean review is normal. A blocker costs another build, checks and review
+  (after two kick-backs it goes to the owner with the draft instead).
+  Reserve IMPORTANT for realistic failures of the brief, regressions and
+  material violations of written project rules. Name what breaks, for whom
+  and why it's worth sending back. Keep worthwhile lesser observations as
+  advisory concerns or nits. Raise one cause once, not one example per round.
+"""
+
 let finderTask(angle: String!, s: Subject!): String! {
   let focus = if (angle == "general") {
     `Try to break this change. Look at ${angleBrief(angle)}.`
@@ -809,6 +834,7 @@ let finderTask(angle: String!, s: Subject!): String! {
   }
   let parts: [String!]! = [
     focus,
+    gateStandard,
     "",
     subjectLine(s),
   ]
@@ -875,6 +901,8 @@ let quickTask(s: Subject!): String! {
 let editorTask(s: Subject!, kept: [Finding!]!): String! {
   let parts: [String!]! = [
     "Edit these review findings for the change's author.",
+    gateStandard,
+    if (s.sinceSha == "") { "" } else { `For new issues and promotions judge causedByChange against ${s.sinceSha}..${s.headSha} only. Keep serious discoveries outside that delta for owner review.` },
     "",
     `The change under review is the commit range ${s.forkSha}..${s.headSha}. Your workspace is a private copy of head (${s.headSha}); its history includes the merge base.` +
       (if (s.round == 1) { "" } else { ` This is round ${toString(s.round)} of the review: a finding that restates one of the previous round's says so.` }),
@@ -977,6 +1005,10 @@ type Journal {
   priorRound: Int! = 0
   maxRounds: Int! = 3
   previousNumbers: [Int!]! = []
+  policy: Int! = 0
+  previousFork: String! = ""
+  previousBlockers: [Int!]! = []
+  previousAdvisories: [Int!]! = []
   preexistingNumbers: [Int!]! = []
   emptyRange: Boolean! = false
   jev: Boolean! = false
@@ -1026,8 +1058,6 @@ let screen(s: Subject!, j: Journal!, ran: [GateAgent!]!): Screened! {
       let where = if (first != null) { `${first.path}:${toString(first.line)}` } else { "(no location)" }
       if (claim == "") {
         dropped += [Rejection(source: index + 1, reason: `${where} (${label}): no claim`)]
-      } else if (s.recheck and !s.previousNumbers.contains(r.previous)) {
-        dropped += [Rejection(source: index + 1, reason: `${where} (${label}): a new finding in a recheck round, which only restates the previous round's`)]
       } else if (cited.isEmpty) {
         dropped += [Rejection(source: index + 1, reason: `${where} (${label}): no location`)]
       } else {
@@ -1210,7 +1240,7 @@ let conflict(group: [Finding!]!): Boolean! {
   group.any { f => !f.restates.isEmpty } and group.any { f => !f.regressions.isEmpty }
 }
 
-let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, t: Triage!, mode: String!): Edited! {
+let applyEdit(s: Subject!, kept: [Finding!]!, t: Triage!, mode: String!): Edited! {
   if (mode == "none" or t.note != "") { return Edited(findings: kept, note: t.note) }
   let used: [Int!]! = []
   let out: [Finding!]! = []
@@ -1234,7 +1264,7 @@ let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, t: Triage!, mode: String!): Ed
           out += separate
           group = group.reject { f => separate.contains(f) }
         }
-        out += [merged(hunks, group[0]!, group.dropFirst, p.severity, p.causedByChange, p.decision)]
+        out += [merged(s, group[0]!, group.dropFirst, p.severity, p.causedByChange, p.decision)]
       }
     }
   }
@@ -1366,7 +1396,8 @@ let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): T
 # Retain attribution to every submission, but take the defect's evidence,
 # severity, origin (including hunk placement) and lineage from defects only.
 # Otherwise advice could supply the missing half of a blocker.
-let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String!, caused: Boolean, decision: String!): Finding! {
+let merged(s: Subject!, rep: Finding!, others: [Finding!]!, severity: String!, caused: Boolean, decision: String!): Finding! {
+  let hunks = s.hunks
   let members = [rep] + others
   let record = squash(decision)
   let defects = members.reject { f => f.fixKind == "decision" }
@@ -1381,7 +1412,10 @@ let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String
     }
   }
   let inside = cites.filter { c => inHunks(hunks, c.path, c.line) }
-  let primary = inside[0] ?? Citation(path: lead.path, line: lead.line, evidence: lead.evidence)
+  # Keep a verified delta citation even when the lead's locations fill
+  # the secondary citation budget and the changed line is outside a hunk.
+  let delta = cites.find { c => s.sinceSha != "" and s.files.contains(c.path) }
+  let primary = inside[0] ?? delta ?? Citation(path: lead.path, line: lead.line, evidence: lead.evidence)
   let said = severity.trimSpace.toUpper
   let tier = if (said == "IMPORTANT" or said == "CONCERN" or said == "NIT") {
     said
@@ -1470,25 +1504,39 @@ let toInt(s: String!): Int! {
 # One ordering for both the data and its legacy text projection. No verdict:
 # the factory supplies that from the ordered findings and completion state.
 let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Triage!, composedFrom: [String!]!, agents: [GateAgent!]!): String! {
-  let edited = applyEdit(s.hunks, screened.kept, t, mode)
+  let edited = applyEdit(s, screened.kept, t, mode)
   let ran = if (j.emptyRange) { [] :: [String!]! } else { ranAgents(j.labels.length, mode != "none", mode == "jev") }
   let complete = j.sealed and screened.complete and (j.emptyRange or !j.labels.isEmpty) and (mode != "editor" or edited.note == "")
   let all = edited.findings
   let decisions = all.filter { f => f.fixKind == "decision" }
-  let defects = all.filter { f => f.fixKind != "decision" }
   # Match factory.category: a prior defect belonging to the change stays
   # current outside a smaller delta; an unrelated observation does not.
   let existing(f: Finding!): Boolean! {
-    !f.anchored and !f.causedByChange and !f.restates.any { n => !s.preexistingNumbers.contains(n) }
+    !f.anchored and !f.causedByChange and !f.restates.any { n => !s.preexistingNumbers.contains(n) and !s.previousAdvisories.contains(n) }
   }
-  let preexisting = defects.filter { f => existing(f) }
-  let current = defects.reject { f => existing(f) }
+  # Apply once, after triage, to the same verified citations we publish.
+  # Hunk context and a regression link alone don't establish delta causality.
+  let issues = all.filter { f => f.fixKind != "decision" }.map { issue =>
+    let f = issue
+    if (s.sinceSha != "") {
+      let carried = f.restates.any { n => s.previousBlockers.contains(n) }
+      let cited = s.files.contains(f.path) or f.also.any { c => s.files.contains(c.path) }
+      # Not caused by the delta does not mean pre-existing at the fork.
+      let unrelated = !f.restates.isEmpty and f.restates.all { n => s.preexistingNumbers.contains(n) } and existing(f)
+      f.advisory = !unrelated and !carried and !(f.causedByChange and cited)
+    }
+    f
+  }
+  let advisory = issues.filter { f => f.advisory and f.severity == "IMPORTANT" }
+  let defects = issues.reject { f => f.advisory and f.severity == "IMPORTANT" }
+  let preexisting = defects.filter { f => !f.advisory and existing(f) }
+  let current = defects.reject { f => !f.advisory and existing(f) }
   let important = current.filter { f => f.severity == "IMPORTANT" }
   let concerns = current.filter { f => f.severity == "CONCERN" }
   let nits = current.filter { f => f.severity == "NIT" }
 
   let lines: [String!]! = [
-    countLine(important.length, concerns.length, nits.length, preexisting.length, decisions.length),
+    countLine(important.length, concerns.length, nits.length, preexisting.length, decisions.length, advisory.length),
     roundLine(s, all, complete),
   ]
   if (!complete) {
@@ -1499,6 +1547,7 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
   }
   let groups = [
     {{title: "IMPORTANT", findings: important}},
+    {{title: "ADVISORY (owner review: outside this round's blockers)", findings: advisory}},
     {{title: "CONCERN", findings: concerns}},
     {{title: "NIT", findings: nits}},
     {{title: "PRE-EXISTING (outside the hunks, not caused by the change)", findings: preexisting}},
@@ -1516,15 +1565,16 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
   lines += agents.filter { a => a.failed }.map { a => a.name + ": " + a.reason }
   JSON.encode({{
     run: j.run, complete: complete, emptyRange: j.emptyRange, answered: screened.answered, mode: mode,
-    findings: important + concerns + nits + preexisting + decisions,
+    forkSha: s.forkSha, findings: groups.flatMap { g => g.findings },
     verifiedSources: screened.kept.map { f => f.sources[0]! }, rejected: screened.dropped, missing: screened.missing,
     rulings: t.rulings, note: edited.note, body: lines.join("\n"),
     reviewers: agents,
   }})
 }
 
-let countLine(important: Int!, concerns: Int!, nits: Int!, preexisting: Int!, decisions: Int!): String! {
+let countLine(important: Int!, concerns: Int!, nits: Int!, preexisting: Int!, decisions: Int!, advisory: Int!): String! {
   let parts: [String!]! = []
+  if (advisory > 0) { parts += [`${advisory} flagged for owner review`] }
   if (important > 0) {
     parts += [`${toString(important)} important`]
   }
@@ -1555,7 +1605,7 @@ let roundLine(s: Subject!, findings: [Finding!]!, complete: Boolean!): String! {
   } else if (s.sinceSha != "") {
     `, reviewing what changed since ${shortSha(s.sinceSha)}.`
   } else {
-    ", reviewing the whole change again: its base moved since the previous round."
+    ", reviewing the whole change again: the merge base or stack boundaries changed."
   }
   let prior = toString(s.priorRound)
   let restated = findings.flatMap { f => f.restates }
@@ -1932,8 +1982,9 @@ let finderPrompt: String! = """
   causedByChange: true when the change causes the finding, even if the
   cited line is outside the diff (docs or comments it leaves out of date, a
   caller it breaks, an old limitation it turns from an error into a wrong
-  result); false when the problem was already there at the merge
-  base.
+  result). Compare against the merge base on full reviews. On incremental
+  reviews use only the delta specified in the task, including for promotions
+  of earlier non-blockers. A file touched by an unrelated fix is not cause.
 
   ONE PROBLEM PER FINDING: the same problem showing in several places is
   one finding citing them all; two different problems on the same line
@@ -2035,8 +2086,10 @@ let editorPrompt: String! = """
   CAUSED BY THE CHANGE is your call too: true when the change introduced
   the problem, including docs, comments or callers it leaves out of date
   and an old limitation it turns from an error into a wrong result; false
-  when it was already there at the merge base. Check the merge base when
-  a finding cites code the diff does not touch.
+  when already present at the comparison head. Compare against the merge
+  base on full reviews, but only the task's delta on incremental reviews,
+  including promotions of earlier non-blockers. A touched file alone is
+  not attribution.
 
   Your workspace is a private copy of the head commit with the merge base
   in its history. Read the cited code, and the docs a finding may be

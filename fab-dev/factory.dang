@@ -419,6 +419,17 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
 
   # Gate PASS -> deliver: two drafts, bottom-up, each on the layer below.
   let inDeliver = nextState(stepOf(f, nextState(o1), ev("tick"), gateSaid("s2", passReport)))
+  let baseline: {{lastGate: {{boundaries: [String!]!}}!}}! = JSON.decode(inDeliver)
+  assert { baseline.lastGate.boundaries == ["s1"] }
+  # On Retry, no new build has updated the stale heads. Persist the
+  # snapshot observed by the gate, not the builder's original plan.
+  let failed = nextState(stepOf(f, nextState(o1), ev("tick"), JSON.encode({{error: "offline"}})))
+  let retry = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), none))
+  let fresh = stackPlan("new1", "new2").trimSuffix("}") + ",\"legacyVerdict\":\"PASS\"}"
+  let retried = stepOf(f, retry, ev("tick"), fresh)
+  let snapshot: {{lastGate: {{boundaries: [String!]!, head: String!}}!}}! = JSON.decode(nextState(retried))
+  assert { snapshot.lastGate.boundaries == ["new1"] and snapshot.lastGate.head == "new2" }
+  assert { parsed(retried).state.plan!.layers.map { l => l.head } == ["new1", "new2"] }
   let acts = deliverPlanOf(f, inDeliver, "")
   assert { acts.map { a => [a.branch, a.base, a.action] } == [["fab/typo/1-core", "main", "open"], ["fab/typo/2-docs", "fab/typo/1-core", "open"]] }
   assert { acts.map { a => a.title } == ["core: fix the typo at its source", "docs: say fab, not fabb"] }
@@ -528,7 +539,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
     ],
   }})
   let body = deliverPlanOf(f, delivering, prov)[0]!.body
-  assert(message: body) { body.hasPrefix("fixed\n") }
+  assert(message: body) { body.hasPrefix("(No description supplied.)\n") }
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
@@ -651,6 +662,8 @@ let fakeGhScript: String! = """
   "pr view")
     case "$*" in
     *headRefOid*) printf '3\t%s\tOPEN\ttrue\th1\t%s\n' "$(tr '\n' ';' < /tmp/fakegh.log)" "$(cat /tmp/fakegh.base)" ;;
+    *state,isDraft,baseRefName*) echo OPEN "$([ "$CUR" = ready ] && echo false || echo true)" "$(cat /tmp/fakegh.base)" ;;
+    *isDraft*) [ "$CUR" = ready ] && echo false || echo true ;;
     *baseRefName*) cat /tmp/fakegh.base ;;
     *state*) echo OPEN ;;
     esac ;;
@@ -691,6 +704,23 @@ let checkFactoryGhEdits(source: Workspace!): String! {
   # Another base, in a stack: the base stays; title and body still go.
   let kept = ghEdited(f, edit, fakeGh("old", true, ""))
   assert(message: kept.url) { kept.base == "old" and kept.url.contains("--base runner") and kept.url.contains("pr edit 3 --repo vito/fab --title t") }
+  # Reusing a ready PR on BLOCK fails before rewriting it, whether
+  # already tracked or discovered while opening. Polls remain read-only.
+  let blocked = ws0.trimSuffix("}") + ",\"lastGate\":{\"verdict\":\"BLOCK\"}}"
+  ["open", "edit", "body"].each { verb =>
+    let err = f.pullWith(state: blocked, action: edit.replace("edit", verb), gh: fakeGh("ready", false, "unexpected edit"))
+    assert(message: err) { err.contains("convert PR #3 to draft") }
+  }
+  let draft = f.pullWith(state: blocked, action: edit, gh: fakeGh("runner", false, ""))
+  assert(message: draft) { draft.contains("pr edit 3") and draft.split("pr view 3").length == 3 }
+  let closed = nextState(stepOf(f, nextState(stepOf(f, blocked, ev("created"), JSON.encode({{spawned: builderH}}))), settledEv(builderH), idle("done", "h1")))
+  let delivering = nextState(stepOf(f, closed.replace("\"kickbacks\":0", "\"kickbacks\":2"), ev("tick"), gateSaid("h1", blockReport)))
+  let asked = nextState(stepOf(f, delivering, ev("tick"), prIn(3, "CLOSED")))
+  let err = f.pullWith(state: asked, action: edit.replace("edit", "reopen"), gh: fakeGh("ready", false, ""))
+  let failedReopen = nextState(stepOf(f, asked, answerEv("Q-1", "Reopen"), JSON.encode({{error: err}})))
+  assert(message: err) { err.contains("manually reopen PR #3") and err.contains("Retry for a new draft") and phaseOf(failedReopen) == "failed" }
+  let retry = nextState(stepOf(f, failedReopen, answerEv("Q-2", "Retry"), none))
+  assert { phaseOf(retry) == "deliver" and plan(f, retry).action == "open" }
   # gh fails: the error says what gh said.
   let failed = f.pullWith(state: ws0, action: edit, gh: fakeGh("runner", false, "HTTP 502: the server had a bad day"))
   assert(message: failed) { failed == "ERROR: HTTP 502: the server had a bad day" }
@@ -787,6 +817,7 @@ let checkFactoryRespawns(f: Dagger.Factory!): String! {
       s = nextState(stepOf(f, s, settledEv(builderH), idle("fixed", "h" + toString(i + 1))))
     }
   }
+  s = parkedCap(s)
   let ka = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{spawned: fresh}})))
   assert { ka.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { ka.sends.isEmpty and ka.waits.map { w => w.agent } == [fresh] }
@@ -802,7 +833,13 @@ let inGate(f: Dagger.Factory!): String! {
   nextState(stepOf(f, nextState(o1), settledEv(builderH), idle("done", "h1")))
 }
 
-# BLOCK kicks back twice on its own, then asks.
+# Recreate a question parked before automatic draft delivery.
+let parkedCap(delivering: String!): String! {
+  delivering.replace("\"phase\":\"deliver\"", "\"phase\":\"gate\"").replace("\"questions\":[]", """
+    "questions":[{"id":"Q-1","kind":"gate-cap","text":"Still blocked", "options":["Kick back once more","Deliver anyway as a draft","Stop"],"recommended":"Deliver anyway as a draft","design":true}]
+  """)
+}
+
 let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let s = inGate(f)
   let round = 1
@@ -816,19 +853,38 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
     assert { r.waits.map { w => w.agent } == [builderH] }
     assert { r.state.lastGate!.verdict == "BLOCK" }
     round += 1
-    let back = stepOf(f, nextState(out), settledEv(builderH), idle("fixed", "h" + toString(round)))
+    let back = stepOf(f, nextState(out), settledEv(builderH), JSON.encode({{
+      builderState: "IDLE", builderReply: "private report", head: "h" + toString(round), baseHead: "b0",
+      answers: [{{round: want - 1, finding: 1, status: "DEFERRED", note: "private rationale"}}],
+    }}))
     s = nextState(back)
   }
 
-  # Third BLOCK: a question for the owner, no transition.
-  let o = stepOf(f, s, ev("tick"), gateSaid("h3", blockReport))
+  # Third BLOCK: deliver a draft automatically. Incomplete is not BLOCK.
+  let final = """
+    {"head":"h3","review":{"run":"third","answered":2,"complete":true,"body":"private report","findings":[
+      {"path":"a","line":3,"evidence":"private quote","claim":"private issue","worth":"impact","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":false,"causedByChange":false,"restates":[1],"finders":["one"],"sources":[1]}
+    ]}}
+  """
+  let partial = parsed(stepOf(f, s, ev("tick"), final.replace("true", "false")))
+  assert { partial.questions[0]!.kind == "gate-incomplete" and partial.state.lastGate!.round == 2 }
+  let o = stepOf(f, s, ev("tick"), final)
   let r = parsed(o)
-  assert { r.transitions.isEmpty }
-  assert { r.questions.length == 1 and r.questions[0]!.kind == "gate-cap" and r.questions[0]!.id == "Q-1" }
-  assert { r.questions[0]!.design and r.questions[0]!.recommended == "Deliver anyway as a draft" }
-  assert { r.state.questions.map { q => q.id } == ["Q-1"] }
+  assert { r.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]] and r.again }
+  assert { r.sends.isEmpty and r.questions.isEmpty and r.state.lastGate!.verdict == "BLOCK" }
   assert { r.state.round.gate == 3 and r.state.gates.length == 3 }
-  let asked = nextState(o)
+  let data: {{lastGate: {{review: {{attention: String!}}!}}!}}! = JSON.decode(nextState(o))
+  let summary = data.lastGate.review.attention
+  assert(message: summary) { summary.contains("private issue") and summary.contains("Round 2 #1: deferred: private rationale — still open") }
+  let body = plan(f, nextState(o)).body
+  assert(message: body) { body.contains("Review gate round 3: BLOCK") and body.contains("IMPORTANT #1 `a:3`") and !body.contains("private") }
+
+  let blank = s.replace("\"byBuilder\":false", "\"byBuilder\":true").replace("\"body\":\"\"", "\"body\":\"   \"")
+  let planned = nextState(stepOf(f, blank, ev("tick"), final))
+  assert { parsed(stepOf(f, blank, ev("tick"), final)).state.plan!.byBuilder and plan(f, planned).body == body }
+
+  # A workstream parked by the previous factory still owns this choice.
+  let asked = parkedCap(nextState(o))
 
   # Ticks wait on the answer.
   assert { parsed(stepOf(f, asked, ev("tick"), none)).transitions.isEmpty }
@@ -868,7 +924,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   let regated = nextState(stepOf(f, nextState(reopened), settledEv(builderH), idle("footer fixed", "h9")))
   let rb = parsed(stepOf(f, regated, ev("tick"), gateSaid("h9", blockReport)))
   assert { rb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] and rb.questions.isEmpty }
-  "kick-backs: 2 automatic, then gate-cap; answers B, stop, free text and an option with a note; reset on reopen"
+  "kick-backs: 2 automatic, then draft with BLOCK; parked answers honored; reset on reopen"
 }
 
 let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {

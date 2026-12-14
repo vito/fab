@@ -188,16 +188,15 @@ type Factory {
     answers (from its tool calls) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. No plan: one pull request on the
-    work branch, titled after the workstream, its body the builder's
-    report.
+    work branch, titled after the workstream, with no description.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
-    kick-backs; then a "gate-cap" question. No verdict -> a
-    "gate-incomplete" question.
+    kick-backs; then deliver as draft with BLOCK intact. Missing reviews
+    -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
     rewrites an open one's title and body after a later gate round (and its
@@ -377,18 +376,21 @@ type Factory {
       return observeBuilder(s, retryGuidance(s, e), e.kind == "answered")
     }
     if (w == "gate") {
-      let head = branchHead(s)
-      if (head == "") {
-        raise `${branchOf(s)} does not exist in ${repoSlug(s.workstream.repo)}`
-      }
+      # A retry can follow a restack with no intervening builder settle.
+      let snapshot = s
+      let plan = refreshHeads(s, s.plan ?? Plan(layers: layersOf(s)))
+      let missing = plan.layers.find { l => l.head == "" }
+      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
+      snapshot.plan = plan
+      let head = plan.layers.takeLast[0]!.head
       # One selection: each read of gateRun would run the gate again.
-      let run = runGate(s, head).{{ review, agents.{{ handle, name }} }}
+      let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
       let review: Review! = JSON.decode(run.review)
-      let o = Observed(head: head, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
+      let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
       if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
         let report = "BLOCK · " + review.body
         # A kick-back follows: it needs a live builder to take it.
-        let after = s
+        let after = snapshot
         after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report)
         return liveBuilderFor(after, o, kickBackGuidance(""))
       }
@@ -491,20 +493,24 @@ type Factory {
     let notes: [String!]! = if (read.error == "") { [] } else { [`could not read builder ${h}'s tool calls (its plan and answers): ${read.error}`] }
     # The latest plan it handed over, else the one it had (an earlier
     # builder's, or none: one pull request on the work branch).
-    let planned = latestPlan(s, calls)
-    let slug = repoSlug(s.workstream.repo)
-    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
-    let top = layers.takeLast[0] ?? Layer(branch: "")
+    let planned = refreshHeads(s, latestPlan(s, calls))
+    let top = planned.layers.takeLast[0] ?? Layer(branch: "")
     Observed(
       builderState: st,
       builderReply: reply,
       builderError: why,
       head: top.head,
       baseHead: baseHead(s),
-      plan: Plan(layers: layers, byBuilder: planned.byBuilder),
+      plan: planned,
       answers: answersIn(calls),
       notes: notes,
     )
+  }
+
+  let refreshHeads(s: State!, planned: Plan!): Plan! {
+    let slug = repoSlug(s.workstream.repo)
+    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
+    Plan(layers: layers, byBuilder: planned.byBuilder)
   }
 
   let spawnBuilder(s: State!, guidance: String!): String! {
@@ -548,8 +554,7 @@ type Factory {
   # What is decided in the workstream's scope and above it: fab's fold of
   # the scope's DECISIONs, its ancestors' constraints, and the answers its
   # work waited on elsewhere (blockedBy) (GET /v1/brief?fold=decisions),
-  # for the builder's opening task, so a builder started at a path that
-  # already holds notes works from them without having to think of brief().
+  # for the builder's opening task and refreshed for each gate attempt.
   # "" without fab, when nothing is decided, or when fab can't be reached:
   # the builder still has brief().
   let scopeDecisions(s: State!): String! {
@@ -564,7 +569,7 @@ type Factory {
       .withEnvVariable("URL", `http://fab:${fabPort(f)}/v1/brief?fold=decisions&scope=${s.workstream.wsid}`)
       .withEnvVariable("FAB_NONCE", Random.string)
     scriptOutput(c, decisionsScript).trimSpace rescue {
-      err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; its builder starts without them: ${plain(err.message)}`)
+      err: Error => logged(`could not read ${s.workstream.wsid}'s decisions from fab; proceeding without them: ${plain(err.message)}`)
     }
   }
 
@@ -588,10 +593,14 @@ type Factory {
     let g = s.lastGate
     let since: GitRef = null
     let previous = ""
+    let previousFork = ""
     if (g != null) {
       if (g.head != "") {
-        since = repo.ref(g.head)
+        # Even identical top trees can redistribute changes across PRs.
+        if (g.boundaries == boundaries(s)) { since = repo.ref(g.head) }
         previous = priorContext(g)
+        let review = g.review
+        if (review != null) { previousFork = review.forkSha }
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
@@ -605,10 +614,14 @@ type Factory {
       source: toolsWs, fab: api, workstream: s.workstream.wsid,
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
       preexistingNumbers: priorExisting(g),
+      previousAdvisories: priorAdvisories(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
+      previousFork: previousFork, stack: layersOf(s).length > 1,
+      previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),
+      decisions: scopeDecisions(s),
       briefing: gateBriefing(s) + fixes.map { a => `\nFix ${reference(a.round, a.finding)} in ${a.commit}` }.join(""),
       finders: gateFinders,
       since: since,
@@ -722,8 +735,7 @@ type Factory {
     # The images the builder's own body references: fetched from fab, where
     # its planPullRequests carried them, for gh to attach in their place.
     # Only when gh writes the body, and only from a plan the builder gave
-    # (planProblems checked those paths): a fallback body (the builder's
-    # report) or the footer may quote Markdown images fab never carried.
+    # (planProblems checked those paths).
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
     let writes = a.action == "open" or a.action == "edit" or a.action == "body"
@@ -740,7 +752,10 @@ type Factory {
     }
     let fake = fakeGh
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
+    let g = s.lastGate
+    let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and (writes or a.action == "reopen")
     let ctr = withGh
+      .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
@@ -753,6 +768,9 @@ type Factory {
     let out = scriptOutput(ctr, pullScript).trimSpace
     let fields = out.split("\t")
     let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
+    if (draftOnly and fields[2] == "OPEN" and fields[3] != "true") {
+      raise `Gate BLOCK: convert PR #${n} to draft before retrying delivery`
+    }
     Pull(
       repo: slug,
       branch: a.branch,
@@ -1108,6 +1126,16 @@ let pullScript: String! = """
     curl -sS --fail-with-body -H 'Host: localhost' -o "$p" "$ATTACH_URL?path=$p" >&2
     set -- "$@" --attach "$p"
   done
+  check_draft() {
+    if [ "$DRAFT_ONLY" = 1 ] && [ "$2" != true ]; then
+      if [ "$ACTION" = reopen ]; then
+        echo "Gate BLOCK: manually reopen PR #$1 and convert it to draft before Retry, or leave it closed and Retry for a new draft" >&2
+      else
+        echo "Gate BLOCK: convert PR #$1 to draft before retrying delivery" >&2
+      fi
+      exit 1
+    fi
+  }
   # Rewrite pull request $1's title and body (the rest: --attach args), and
   # its base only when that differs: GitHub refuses any base update to a
   # pull request in a stack, even to the base it has. A stacked one keeps
@@ -1115,7 +1143,12 @@ let pullScript: String! = """
   rewrite() {
     n=$1
     shift
-    cur=$(gh pr view "$n" --repo "$REPO" --json baseRefName --jq .baseRefName)
+    info=$(gh pr view "$n" --repo "$REPO" --json state,isDraft,baseRefName --jq '[.state,.isDraft,.baseRefName] | @tsv')
+    read -r state draft cur <<EOF
+  $info
+  EOF
+    [ "$state" = OPEN ] || return 0
+    check_draft "$n" "$draft"
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1138,15 +1171,18 @@ let pullScript: String! = """
     fi
     ;;
   edit)
-    if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
-      rewrite "$num" "$@"
+    rewrite "$num" "$@"
+    ;;
+  body|reopen)
+    if [ "$DRAFT_ONLY" = 1 ]; then
+      draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
+      check_draft "$num" "$draft"
     fi
-    ;;
-  body)
-    gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
-    ;;
-  reopen)
-    gh pr reopen "$num" --repo "$REPO" >&2
+    if [ "$ACTION" = body ]; then
+      gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+    else
+      gh pr reopen "$num" --repo "$REPO" >&2
+    fi
     ;;
   close)
     if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then

@@ -25,8 +25,7 @@ let edges: [Edge!]! = [
   Edge(from: "failed", to: "deliver"),
 ]
 
-# Gate BLOCKs that go back to the builder on their own; the next one is a
-# question for the owner.
+# Automatic kick-backs before draft delivery with the verdict intact.
 let maxKickbacks: Int! = 2
 
 # Merge polls that may fail in a row (gh trouble) before deliver fails.
@@ -431,7 +430,7 @@ let building(d: Step!, o: Observed!): Step! {
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
-  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and the builder's report") }
+  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and no description") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
 
@@ -446,9 +445,10 @@ let gating(d: Step!, o: Observed!): Step! {
   # Only old canned observations have a report without records.
   let verdict = if (review != null) { reviewVerdict(d.state.lastGate, review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
-  let g = LastGate(round: n, head: head, verdict: verdict, report: report,
-    review: if (review != null) { verify(d.state, n, review) } else { null })
   let r = d
+  r.state.plan = o.plan ?? planAt(d.state, head)
+  let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: boundaries(r.state),
+    review: if (review != null) { verify(d.state, n, review) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
@@ -465,13 +465,7 @@ let gating(d: Step!, o: Observed!): Step! {
     if (r.state.round.kickbacks < maxKickbacks) {
       return kickBack(r, o, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
-    return r.ask(
-      "gate-cap",
-      `The gate still blocks ${branchOf(r.state)} after ${toString(r.state.round.kickbacks)} kick-backs (round ${toString(n)}: ${excerpt(firstLine(report), 120)}). Kick it back once more, deliver it as a draft anyway, or stop? Any other answer is sent to the builder as guidance with the findings.`,
-      ["Kick back once more", "Deliver anyway as a draft", "Stop"],
-      "Deliver anyway as a draft",
-      true,
-    )
+    return r.move("deliver", `gate round ${n}: BLOCK at ${short(head)} after ${r.state.round.kickbacks} kick-backs; delivering a draft with unresolved findings`).andTick
   }
   r.ask(
     "gate-incomplete",
@@ -682,7 +676,7 @@ let allMerged(s: State!): Boolean! {
 #   rest); or the last one was closed and that is settled (ticks wait while
 #   its question is open);
 # - "reopen": the last one was closed and the owner asked to reopen it;
-# - "edit": it is open, and a later gate round passed than its text shows;
+# - "edit": it is open, and a later gate round finished than its text shows;
 # - "view": it is open: read its state (a merge poll);
 # - "merged": it merged at the layer's head; nothing to do.
 let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
@@ -751,16 +745,11 @@ let layerTitle(s: State!, l: Layer!): String! {
   if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title.trimSpace }
 }
 
-# A pull request's body: the builder's (its report, when it planned
-# nothing), a "Depends on" line where stacks are not enabled, and fab's
-# footer. Never the owner's brief.
+# Only the planned description is public. Never fall back to a private
+# builder report or the owner's brief.
 let layerBody(s: State!, l: Layer!, foot: String!): String! {
   let own = l.body.trimSpace
-  let text = if (own != "") { own } else {
-    let b = s.lastBuild
-    let reply = if (b != null) { b.reply.trimSpace } else { "" }
-    if (reply != "") { reply } else { "(No description: the builder gave none.)" }
-  }
+  let text = if (own != "") { own } else { "(No description supplied.)" }
   let parts: [String!]! = []
   if (s.stack == "unsupported" and l.layer > 1) {
     let below = layersOf(s)[l.layer - 2]
@@ -980,6 +969,11 @@ let layersOf(s: State!): [Layer!]! {
   [Layer(layer: 1, branch: firstBranch(s), head: if (b != null) { b.head } else { "" })]
 }
 
+let boundaries(s: State!): [String!]! {
+  let layers = layersOf(s)
+  layers.filter { l => l.layer < layers.length }.map { l => l.head }
+}
+
 # The state's plan with `head` as its top layer's head (canned
 # observations, or a builder that planned nothing this time).
 let planAt(s: State!, head: String!): Plan! {
@@ -1098,7 +1092,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
     "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
-    "- Do not open pull requests: fab opens them as drafts once its review gate passes, and links a stack.",
+    "- Do not open pull requests: fab opens them as drafts after review (PASS or final BLOCK after two kick-backs), and links a stack. Keep private notes out of the PRs.",
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
@@ -1428,6 +1422,7 @@ let reportGuide: String! = """
   How to write it:
   - Plain, technical and candid; never marketing. Say what was measured and how, and what was not.
   - Open with a short "Read this first" caveat: where the numbers and results come from (the builder's own reports, the gate's), what you checked yourself, what nobody ran.
+  - Lead with any final BLOCK and owner advisories. State what remains unresolved and the builder's dispositions; a draft is not approval.
   - A headline strip of 3-5 stats that matter for this change (tests added, files, layers, findings fixed, a measured number), each with what it counts.
   - Numbered sections, one per thing that changed, each with a short "Before" and "After".
   - Tables where they help, with a column saying how each thing was measured or checked.

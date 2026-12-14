@@ -402,7 +402,9 @@ until released and reopened. Existing rounds need no backfill.
    proposed fix or reason, and up to five path/line/quote citations.
    A clean review still requires `completeReview`. A reply alone never
    counts. With no files changed and no earlier findings to check, the
-   gate records an explicit empty range without launching any agents.
+   gate records an explicit empty range without launching any agents,
+   except on full stack reviews (including first reviews and restacks):
+   individual layers can change even if their combined diff is empty.
    The quick, asynchronous `review` tool is separate and unchanged.
 2. The reviewer freezes finder writes and checks quotations against the
    tree at head. A finding needs at least one verified citation. With a
@@ -417,9 +419,28 @@ until released and reopened. Existing rounds need no backfill.
    rerun or deliver without a verdict, and don't advance the comparison
    head. A complete review blocks only for IMPORTANT defects in the change
    (including restatements); concerns, nits, pre-existing observations and
-   decisions survive a PASS. Two automatic kick-backs, then the owner
-   decides. The PR footer for all rounds shows locations,
-   dispositions, fix commits and verification, not private free text.
+   decisions survive a PASS. A clean review is normal. Each kick-back costs
+   another build, checks and review: name what breaks, for whom and why
+   that matters, against the brief, real usage or written project rules.
+4. Every attempt refreshes the builder’s scoped decisions and inherited
+   constraints for the finders and editor. First review is full. A changed
+   merge base, changed intermediate stack heads or a rewritten stack top
+   also triggers full review. Otherwise, follow-ups recheck earlier issues
+   (`previous` names the last verdict’s finding number) and review only the
+   difference between the two heads. After triage a new blocker
+   needs both `causedByChange` **by that delta** and a verified citation in
+   a changed file. A link to a fix alone isn’t enough. Use IMPORTANT for a
+   serious discovery outside that scope: it surfaces as an ADVISORY for the
+   owner, even on an unchanged head. Steer to request more work.
+5. After two automatic kick-backs, a completed third BLOCK goes straight
+   to draft delivery, still **BLOCK**. The workstream highlights open
+   blockers, prior dispositions and owner advisories. No automatic ready or
+   merge. A ready PR must be converted back to draft by its owner before
+   a blocked delivery can reuse it. Without a planned public description
+   the body uses a placeholder, never the builder's private reply.
+   Existing parked choices still wait for the owner. The PR footer
+   for all rounds shows locations, dispositions, fix commits and
+   verification, not private free text or notes.
 
 **Private data contract** (escape `/` in `<ws>` as `%2F`):
 
@@ -445,11 +466,19 @@ until released and reopened. Existing rounds need no backfill.
 - Replay a sealed journal with `reviewer.tally(source:, journal:, head:,
   base:, since:)`. Pass the exact Git refs recorded by SHA (omit `since`
   when empty). Replay rejects other snapshots and uses the saved previous
-  numbers, prior origins, agent outcomes and Jev rulings. An unsealed run
-  cannot pass. Submissions are screened in declared finder order.
-- Internally, POST to that collection with the subject (round, head, base,
-  since, prior round and numbers, pre-existing numbers, cap, Jev and
-  empty-range flags), finder `labels` and private `nonce`. The response
+  numbers, blockers, merge base, prior origins, agent outcomes and Jev
+  rulings. Use the original reviewer to replay unversioned incremental
+  journals: the stored ruling indices depend on its screening policy.
+  An unsealed run cannot pass. Submissions are screened in declared finder order.
+- Internally, POST to that collection with `policy: 1`, `round`, `head`,
+  `base`, `since` (comparison head, empty for a fresh range), `maxRounds`,
+  `jev`, `emptyRange`, finder `labels` and private `nonce`. From the last
+  verdict supply `priorRound`, `previousFork` (`review.forkSha`), and
+  `previousNumbers` (all finding numbers). Its subsets are `previousBlockers`
+  (IMPORTANT section), `previousAdvisories` (`advisory: true`, including
+  lesser observations of uncertain origin) and `preexistingNumbers`
+  (PRE-EXISTING section). With no verdict use 0, empty string and empty
+  lists respectively. The response
   returns a run and separate writer tokens. Replay the same private nonce
   and subject to retry a start. POST to `.../reviews/<run>` with the bound
   token and kind `finding`, `ruling` or `complete`; only the coordinator

@@ -2,6 +2,7 @@
 # positions are 1-based. 'verifiedSources' maps editor input numbers to positions.
 type Review {
   run: String!
+  forkSha: String! = ""
   complete: Boolean!
   answered: Int!
   emptyRange: Boolean! = false
@@ -15,6 +16,8 @@ type Review {
   reviewers: [ReviewerRun!]! = []
   body: String! = ""
   verification: [Verification!]! = []
+  # Private workstream callout, never part of the PR footer.
+  attention: String! = ""
 }
 
 type Rejection {
@@ -70,6 +73,7 @@ type Problem {
   reproduction: String!
   causedByChange: Boolean!
   anchored: Boolean!
+  advisory: Boolean! = false
   also: [Location!]! = []
   unverified: [String!]! = []
   finders: [String!]!
@@ -95,9 +99,23 @@ let priorExisting(prior: LastGate): [Int!]! {
   gateFindings(prior).filter { f => f.section == "PRE-EXISTING" }.map { f => f.number }
 }
 
+let priorAdvisories(prior: LastGate): [Int!]! {
+  if (prior == null) { return [] }
+  let r = prior.review
+  if (r == null) { return [] }
+  r.findings.filter { f => f.advisory }.map { f => f.number }
+}
+
+let unrelated(prior: LastGate, f: Problem!): Boolean! {
+  # A full review reassesses advisories against the whole change.
+  let known = priorAdvisories(prior)
+  !f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) and !known.contains(n) }
+}
+
 let category(prior: LastGate, f: Problem!): String! {
   if (f.fixKind == "decision") { return "DECISION" }
-  if (!f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) }) { return "PRE-EXISTING" }
+  if (f.advisory) { return if (f.severity == "IMPORTANT") { "ADVISORY" } else { f.severity } }
+  if (unrelated(prior, f)) { return "PRE-EXISTING" }
   f.severity
 }
 
@@ -142,6 +160,17 @@ let verify(s: State!, n: Int!, r: Review!): Review! {
       Verification(round: prior.round, finding: old.number, identities: identities(prior, old.number), answer: answer, status: status, restatedAs: mentions)
     }
   }
+  # Use verification links, not matching positions: a merged finding can
+  # have several different dispositions from the last build.
+  out.attention = out.findings.filter { f => f.section == "IMPORTANT" or f.section == "ADVISORY" }.map { f =>
+    let priorAnswers = out.verification.filter { v => v.restatedAs.contains(f.number) }.map { v =>
+      let answer = v.answer
+      let disposition = if (answer == null) { "no answer recorded" } else { answerText(answer) }
+      `Round ${v.round} #${v.finding}: ${disposition} — still open`
+    }
+    let status = if (priorAnswers.isEmpty) { "New · no answer yet" } else { priorAnswers.join("\n") }
+    `${f.section} #${f.number} · ${f.path}:${f.line} — ${f.claim}\n${f.worth}\n${status}`
+  }.join("\n\n")
   out
 }
 

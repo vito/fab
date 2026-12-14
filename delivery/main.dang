@@ -84,7 +84,7 @@ type Delivery {
   }
 
   """
-  Hand fab the pull requests to open once the review gate passes, bottom
+  Hand fab the pull requests to open after review (PASS or final BLOCK), bottom
   first: one (a single pull request) or several (a stack, each based on the
   branch below it). Call it again to change the plan: the latest call wins.
 
@@ -121,7 +121,7 @@ type Delivery {
     let images = bodies.flatMap { b => imagesIn(b) }.uniq
     let carried = carryImages(ws, images)
     let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
-    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens them as drafts once the review gate passes; push every branch before you finish."
+    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens them as drafts after review (PASS or final BLOCK); push every branch before you finish."
   }
 
   # Upload each image the bodies reference to fab, so delivery can attach
