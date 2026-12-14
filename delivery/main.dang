@@ -172,8 +172,8 @@ type Delivery {
     """
     commit: String = null,
     """
-    A sentence: why not (DECLINED), where it went (DEFERRED), or how
-    (FIXED, optional).
+    A sentence: why not (DECLINED), why separate and the TASK id or
+    notes limitation (DEFERRED), or how (FIXED, optional).
     """
     note: String! = "",
   ): String! @cache(policy: FunctionCachePolicy.Never) {
@@ -239,9 +239,15 @@ let reportProblems(html: String!): [String!]! {
 let deliveryGuide: String! = """
   You have fab's delivery tools. Before your final reply, call
   planPullRequests with the branches you pushed (bottom first) and a title
-  and body for each pull request. After a review gate's report, answer each
-  finding with answerFinding. These calls are how fab learns the plan:
-  fab does not read it from your reply.
+  and body for each pull request. On a kick-back, use answerFinding for
+  each finding in the assigned round. Historical reports are context, not
+  assignments. fab takes your plan and finding answers from tool calls,
+  not your report.
+
+  Review does not expand the brief. Fix material regressions from this
+  work or earlier fixes. Decline errors and noise with reasons. Defer
+  independent defects unless essential to the brief or explicitly requested
+  by the owner. Reuse or record a follow-up TASK if possible; never start it.
 """
 
 # Pull requests a plan may have.
