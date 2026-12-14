@@ -291,16 +291,22 @@ try {
   await visit('/conversations/b_2');
   await page.waitForFunction(() => window.reply?.readyState === EventSource.CLOSED);
   const preview = history.locator('.chat-preview');
-  const update = async (text, base = 2) => page.evaluate(frame => {
+  const thought = { kind: 'THINKING', text: 'Compare the timing samples.' };
+  const partial = 'The **longest test** takes `12 seconds`.';
+  const update = (text, base = 2) => page.evaluate(frame => {
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
-  }, { base, tools: 2, blocks: [{ kind: 'THINKING', text: 'Compare the timing samples.' }, { kind: 'TEXT', text }] });
-  await update('The longest');
-  await preview.getByText('The longest').waitFor();
+  }, base === 2
+    ? { base, tools: 2, blocks: [thought, { kind: 'TEXT', text }] }
+    : { base, tools: 0, blocks: [{ kind: 'TEXT', text }] });
+  await update('The **longest');
+  await preview.getByText('The **longest').waitFor();
   await preview.getByText('Reasoning').click();
-  await update('The longest test takes 12 seconds.');
-  await preview.getByText('The longest test takes 12 seconds.').waitFor();
-  await preview.getByText('Compare the timing samples.').waitFor();
+  await update(partial);
+  assert.equal(await preview.locator('p strong').innerText(), 'longest test');
+  assert.equal(await preview.locator('p code').innerText(), '12 seconds');
+  await preview.getByText(thought.text).waitFor();
   await preview.getByText('2 tool calls').waitFor();
+  assert.deepEqual(await preview.locator('summary').allTextContents(), ['Reasoning']);
   await shot('reply-light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
@@ -308,21 +314,32 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.evaluate(() => window.reply.dispatchEvent(new Event('error')));
   await preview.waitFor({ state: 'detached' });
-  await update('The longest test takes 12 seconds.');
-  await preview.waitFor();
-  b.messages.push(msg('ASSISTANT', 'The longest test takes 12 seconds. Confirmed.'));
-  await update('Another step.', 3);
-  await history.getByText(/Confirmed/).waitFor();
+  await update(partial);
+  await preview.locator('p code').waitFor();
+  b.messages.push(
+    { role: 'ASSISTANT', blocks: [thought, { kind: 'TEXT', text: partial + ' Confirmed.' }, call(1), call(2)] },
+    { role: 'USER', blocks: [output(2), output(1)] },
+  );
+  await update('Another step.', b.messages.length);
   await preview.getByText('Another step.').waitFor();
   await update('Stale');
-  assert.equal(await history.getByText(/The longest/).count(), 1);
+  assert.deepEqual(await history.locator('.prose').allTextContents(), [
+    b.conversation.title, 'Checking the test timings.', 'The longest test takes 12 seconds. Confirmed.', 'Another step.',
+  ]);
+  assert.equal(await history.locator('p strong').innerText(), 'longest test');
+  await history.getByText('Reasoning').click();
+  await history.getByText(thought.text).waitFor();
+  assert.deepEqual(await activity.allInnerTexts(), ['Worked through 2 tool calls']);
+  await activity.click();
+  await history.getByText('query', { exact: true }).first().click();
+  await history.getByText(output(1).text).waitFor();
   assert.doesNotMatch(await history.innerText(), /Stale/);
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
   await update('Wrong thread');
   assert.doesNotMatch(await history.innerText(), /Wrong thread|Another step/);
-  b.messages.pop();
-  console.log('✔ provisional reasoning, incremental prose, disconnect, commit and navigation');
+  b.messages.splice(2);
+  console.log('✔ partial Markdown, reasoning, disconnect, saved prose and grouped calls without duplicates, navigation');
 
   // These are separate documents, not SPA transitions. Back restores A's
   // frozen Elm app, which hasn't seen B's edits.
@@ -669,7 +686,8 @@ async function liveTabs(browser) {
     const history = tab.locator('.chat-history');
     delay = true;
     for (const terminal of [false, true]) {
-      const text = `${terminal ? 'Final' : 'First'} line\n` + 'Sample timing\n'.repeat(120);
+      // Markdown folds soft breaks, so use a list for a tall reply.
+      const text = `${terminal ? 'Final' : 'First'} line\n\n` + '- Sample timing\n'.repeat(120);
       const [stream] = replies;
       push(stream, frame(text));
       await tab.waitForFunction(() => document.querySelector('.chat-preview')?.offsetHeight > 2000);
