@@ -69,6 +69,7 @@ type demoLayer struct {
 }
 
 type demoGate struct {
+	Stack   bool   `json:"stack,omitempty"`
 	Round   int    `json:"round"`
 	Head    string `json:"head"`
 	Verdict string `json:"verdict"`
@@ -132,9 +133,11 @@ func demoLayers(ws, title, brief string, round int) []demoLayer {
 	return []demoLayer{{Layer: 1, Branch: "fab/" + ws + "/1-change", Title: title, Body: "What changed, and how it was verified.", Head: head(1)}}
 }
 
-// demoGateReport is a gate report in the reviewer's format: a nit in the
-// first round with a verdict, which the builder answers, and nothing after.
-func demoGateReport(round int, first bool) string {
+// The first verdict has one nit per PR and, for stacks, a shared nit.
+func demoGateReport(round int, first, stack bool) string {
+	if first && stack {
+		return fmt.Sprintf("PASS · 3 nits\nRound %d of at most 3.\n\nNIT:\n- #1 core.go:12 — document the default\n- #2 view.elm:30 — shorten the label\n- #3 README.md:8 — add an end-to-end example\n\nRan 2 finders and an editor.", round)
+	}
 	if first {
 		return fmt.Sprintf("PASS · 1 nit\nRound %d of at most 3.\n\nNIT:\n- #1 README.md:12 — the new flag is not in the usage text\n  fix: add it\n\nRan 2 finders and an editor.", round)
 	}
@@ -289,8 +292,9 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 				ask("gate-incomplete", "The gate reached no verdict. Rerun it, or deliver anyway?", gateOpts...)
 				break
 			}
-			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0)
-			s.Gates = append(s.Gates, demoGate{Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
+			stack := len(layers()) > 1
+			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0, stack)
+			s.Gates = append(s.Gates, demoGate{Stack: stack, Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
 			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
 			res.Again = true // the PRs open in their own tick
 		case "report":
@@ -493,6 +497,22 @@ func countNumbered(prs []map[string]any) int {
 	return n
 }
 
+// Preview the first stack verdict in the demo report. There is no GitHub
+// or Cloud in the demo. Only locations and dispositions go on the drafts.
+func demoStackFindings(s demoState, layer int) string {
+	answer, verification := "no answer recorded", ""
+	if len(s.Gates) > 1 {
+		verification = fmt.Sprintf("; resolved or answered in round %d", s.Gates[1].Round)
+	}
+	if layer == 1 {
+		if len(s.Answers) > 0 {
+			answer = "fixed in d0c5f1a"
+		}
+		return "- NIT #1 `core.go:12` → **" + answer + verification + "**"
+	}
+	return fmt.Sprintf("- NIT #2 `view.elm:30` → **%[1]s**\n\n#### Unattributed findings\n\n- NIT #3 `README.md:8` → **%[1]s**", answer+verification)
+}
+
 // demoReport is the demo's final report, in the shape the factory asks its
 // reporter for: a caveat, a stat strip, numbered sections with before and
 // after, a table saying how each thing was measured, what is not proven,
@@ -506,6 +526,14 @@ func demoReport(s demoState) string {
 		}
 		prs = append(prs, fmt.Sprintf(`<tr><td><code>%s</code></td><td><a href="%s">#%v</a></td><td>%s</td></tr>`,
 			e(fmt.Sprint(p["branch"])), e(fmt.Sprint(p["url"])), p["number"], e(fmt.Sprint(p["title"]))))
+		if s.Plan != nil && len(s.Gates) > 0 && s.Gates[0].Stack {
+			for _, l := range s.Plan.Layers {
+				if l.Branch == p["branch"] {
+					prs = append(prs, fmt.Sprintf(`<tr><td colspan="3"><details><summary>Draft footer · round %d (Markdown)</summary><pre style="white-space:pre-wrap">%s</pre></details></td></tr>`,
+						s.Gates[0].Round, e(demoStackFindings(s, l.Layer))))
+				}
+			}
+		}
 	}
 	layers := 1
 	if s.Plan != nil {

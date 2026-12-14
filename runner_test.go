@@ -171,7 +171,7 @@ func TestDemoStackAndReport(t *testing.T) {
 	}
 	w, _ := r.Create(ctx, Workstream{Title: "Split it", Brief: "Deliver it as a stack of PRs.", Repo: "vito/fab", Base: "main"})
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
-	r.Answer(ctx, w.ID+":Q-1", "B")
+	r.Answer(ctx, w.ID+":Q-1", "A") // rerun to get the stack findings
 	var st struct {
 		PRs []struct {
 			Branch, Base, State string
@@ -197,6 +197,12 @@ func TestDemoStackAndReport(t *testing.T) {
 	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
 	if err != nil || !strings.Contains(string(html), "Read this first") || !strings.Contains(string(html), "Your call?") {
 		t.Errorf("report.html: %v %.200s", err, html)
+	}
+	previews := strings.Split(string(html), "Draft footer")
+	if len(previews) != 3 || !strings.Contains(previews[1], "core.go:12") || strings.Contains(previews[1], "view.elm") ||
+		strings.Contains(previews[1], "README.md") || strings.Contains(previews[2], "core.go") || !strings.Contains(previews[2], "view.elm:30") ||
+		!strings.Contains(previews[2], "#### Unattributed findings\n\n- NIT #3 `README.md:8`") {
+		t.Errorf("unexpected demo stack footers: %s", html)
 	}
 	r.Tick(ctx, w.ID)
 	eventually(t, "done", func() bool { return phaseOf(t, r, w.ID) == "done" })
