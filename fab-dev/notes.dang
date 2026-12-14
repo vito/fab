@@ -1,6 +1,6 @@
 # Model-free checks of the notes module: its rules without fab, and its
 # round trip through a real fab (`fab serve --demo` as a service, standing in
-# for the runner) for note() and brief().
+# for the runner) for note(), brief() and readNote().
 
 let notesFab(source: Workspace!): Service! {
   container.from("alpine:3.22")
@@ -36,6 +36,10 @@ let checkNotes(source: Workspace!): String! {
   # Ids are relative to the session's scope; "/" starts an absolute one. A
   # ws: label (as fab passed it before scopes) names the scope too.
   let scoped = Dagger.notes(scope: "fab/notes")
+  let noTunnel = scoped.readNote(id: "ui/naming")
+  assert(message: noTunnel) { noTunnel.contains("no fab") and noTunnel.contains("/fab/notes/ui/naming") }
+  let badRead = scoped.readNote(id: "../other") rescue { e: Error! => e.message }
+  assert(message: badRead) { badRead.contains("segment") }
   let rel = scoped.note(id: "naming", kind: NotesKind.TASK, text: "x")
   assert(message: rel) { rel.contains("noted fab/notes/naming") }
   let abs = scoped.note(id: "/dagger/engine/x", kind: NotesKind.TASK, text: "x")
@@ -44,7 +48,8 @@ let checkNotes(source: Workspace!): String! {
   assert(message: legacy) { legacy.contains("noted t/q") }
 
   # With fab: note() posts, brief() reads the fold back.
-  let n = Dagger.notes(fab: notesFab(source), scope: "t", labels: ["branch:fab/t/1-x"])
+  let api = notesFab(source)
+  let n = Dagger.notes(fab: api, scope: "t", labels: ["branch:fab/t/1-x"])
   let orphan = n.note(id: "missing", kind: NotesKind.QUESTION, text: "Where?") rescue { e: Error! => e.message }
   assert(message: orphan) { orphan.contains("create the TASK first") and orphan.contains("existing TASK") }
   let t = n.note(id: "/t", kind: NotesKind.TASK, text: "The t work")
@@ -86,12 +91,29 @@ let checkNotes(source: Workspace!): String! {
   assert(message: u) { u.contains("BRIEF · u ") and u.contains("? /t/shape") and !u.contains("parked") }
   let root = n.brief(scope: "/")
   assert(message: root) { root.contains("BRIEF · everything") and root.contains("Later work") }
+  # The child inherits a clipped constraint. The absolute example in its
+  # brief and the parent's nested relative id read the same current view.
+  let child = Dagger.notes(fab: api, scope: "t/ui/export")
+  let absent = child.readNote(id: "/t/ui/format") rescue { e: Error! => e.message }
+  assert(message: absent) { absent.contains("not found") }
+  n.note(id: "ui/format", kind: NotesKind.DECISION, text: "Obsolete format")
+  let first = n.readNote(id: "ui/format")
+  assert(message: first) { first.contains("Obsolete format") }
+  let text = "Use the same column order in every export so that readers can compare two reports side by side. Include the heading even in an empty export and keep the original units.\nLast column: total."
+  n.note(id: "ui/format", kind: NotesKind.DECISION, text: text, by: NotesAuthor.USER, evidence: ["check 123"])
+  let clipped = child.brief
+  assert(message: clipped) { clipped.contains("! /t/ui/format  Use the same") and !clipped.contains("Last column") and clipped.contains(`readNote(id: "/t/ui/format")`) }
+  let full = n.readNote(id: "ui/format")
+  assert(message: full) { full == child.readNote(id: "/t/ui/format") and !full.contains("Obsolete format") }
+  let current: {{id: String!, rev: Int!, text: String!, kind: String!, by: String!, status: String!, evidence: [String!]!, scope: String!}}! = JSON.decode(full)
+  assert(message: full) { current.id == "t/ui/format" and current.rev == 2 and current.text == text and current.scope == "t/ui" }
+  assert(message: full) { current.kind == "DECISION" and current.by == "USER" and current.status == "OPEN" and current.evidence.contains("check 123") }
   `notes: rules hold offline; through fab: ${q}` + "\n" + b
 }
 
 # The runner's way in: fab passes the notes tools a Host.service tunnel to
 # its own port (EngineFactory.fab), made by one request, and a builder calls
-# note() and brief() in later ones. checkNotes's container service has
+# the notes tools in later ones. checkNotes's container service has
 # declared ports and is started by its binding; a Host.service is neither,
 # so this check makes one as the runner does. A module cannot (a client
 # without a host of its own is refused Host.service), so a nested client
@@ -144,6 +166,10 @@ let notesTunnelScript: String! = '''
   N=$(echo "$R" | jq -r '.data.notes.note // empty')
   echo "$N" | grep -q "noted t/tunnel (rev 1)" || fail "note() through the tunnel: $R"
   echo "✔ note(): $N"
+  Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { readNote(id: "tunnel") } }'
+  R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
+  printf '%s' "$R" | jq -e '.data.notes.readNote | fromjson | .id == "t/tunnel" and .rev == 1 and .options == ["yes", "no"]' >/dev/null || fail "readNote() through the tunnel: $R"
+  echo "✔ readNote() reads the question and options"
   Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { brief } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
   B=$(echo "$R" | jq -r '.data.notes.brief // empty')

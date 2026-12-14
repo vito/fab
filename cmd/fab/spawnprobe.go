@@ -62,7 +62,7 @@ func probeSpawn(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, want := range []string{"planPullRequests", "answerFinding", "note", "brief"} {
+		for _, want := range []string{"planPullRequests", "answerFinding", "note", "brief", "readNote"} {
 			if toolNamed(tools, want) == "" {
 				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
 			}

@@ -104,7 +104,7 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Interrupted steps.** A step cut short (past its grace, or fab killed)
   may have spawned agents it never recorded, so that workstream's session
   ends, and the step runs again in a new one.
-- **Agents' calls to fab** (`note()`, `brief()`, the images
+- **Agents' calls to fab** (`note()`, `brief()`, `readNote()`, the images
   `planPullRequests` carries) wait fab out in place: while nothing answers,
   or fab says 503, they try again (backing off to every 10s) for up to 10
   minutes before the tool call fails.
@@ -202,7 +202,9 @@ checks the submissions and exercises them in Chromium.
 
 Agents write notes on purpose with the `notes/` module's `note()` (a
 QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
-a DECISION under its id) and read them back with `brief()`. Record work as
+a DECISION under its id). `brief()` summarizes a scope. For the full current
+note, use `readNote(id: "ui/naming")` or an absolute path like
+`readNote(id: "/fab/intake/repo-discovery")` for a constraint. Record work as
 a TASK first, then file questions under that path. Only mark a TASK DONE,
 with evidence. A DECISION can stand alone; evidence supports it without
 making it work. Stored OPEN and legacy DONE decisions both remain current;

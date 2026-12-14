@@ -397,6 +397,45 @@ func TestDecisionHistoryIsKnowledge(t *testing.T) {
 	}
 }
 
+func TestBriefReadNoteHint(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	put := func(id, text string) {
+		t.Helper()
+		if _, err := s.PutNote(ctx, NoteInput{ID: id, Kind: "DECISION", By: "USER", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	brief := func(decisions bool) string {
+		t.Helper()
+		b, err := s.Brief(ctx, BriefQuery{Scope: "atlas/export/csv", Decisions: decisions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	put("atlas/export/units", "Use metric units.")
+	if b := brief(false); strings.Contains(b, "readNote") {
+		t.Fatalf("unexpected hint for a short note:\n%s", b)
+	}
+	put("atlas/export/format", strings.Repeat("x", 160)+"hidden tail")
+	for _, decisions := range []bool{false, true} {
+		b := brief(decisions)
+		if strings.Contains(b, "hidden tail") || !strings.Contains(b, `readNote(id: "/atlas/export/format")`) {
+			t.Errorf("decisions=%t: want the clipped constraint's absolute id:\n%s", decisions, b)
+		}
+	}
+	// Overflow the whole brief without clipping individual notes.
+	put("atlas/export/format", "Use CSV.")
+	for i := range 40 {
+		put(fmt.Sprintf("atlas/export/csv/rule-%d", i), strings.Repeat("x", 155))
+	}
+	b := brief(false)
+	if len(b) > maxBriefChars || !strings.Contains(b, "brief truncated") || !strings.Contains(b, `readNote(id: "/atlas/export/csv/rule-`) || strings.Contains(b, "GET /v1/") {
+		t.Errorf("expected an absolute example within budget, not an HTTP request:\n%s", b)
+	}
+}
+
 func TestBriefPrefersAnswersToEvidence(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)

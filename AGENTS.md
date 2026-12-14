@@ -36,9 +36,9 @@ machine or tailnet, unauthenticated.
   prompt queue. fab answers them from `[[prompts.rules]]` and remembered
   "forever" grants; anything else becomes a card for the owner.
 - **Notes** (`notes/`): agents record QUESTION / DECISION / TASK with
-  `note()` and read them back with `brief()`. They hold the project's
-  decisions and open questions: **read `brief()` before deciding something
-  that may already be decided.** Ids are paths, and a note's scope is its
+  `note()`, summarize with `brief()` and read a full note with `readNote(id)`.
+  Notes hold decisions and open questions: **read `brief()` before deciding
+  something that may already be decided.** Ids are paths, and a note's scope is its
   id's parent (`fab/intake/repo-discovery` lives in `fab/intake`). **A
   workstream is the TASK note at its path** (`fab/notes/dogfood`); a
   builder's note ids are relative to it (a leading `/` is absolute), and
@@ -99,7 +99,7 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - `factory/`: the rules (`main.dang` effects, `rules.dang` pure decisions,
   `types.dang` shapes).
 - `delivery/`: builder and reporter tools.
-- `notes/`: note/brief tools.
+- `notes/`: note/brief/readNote tools.
 - `fabapi/`: the owner's chief-of-staff tools over `/v1`, installed as
   `fab` only in dagger.toml's `chief` env (`dagger agent --env chief`), so
   builders don't get them by default. Checked by `fab-dev/chief-tools`.

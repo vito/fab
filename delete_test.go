@@ -966,14 +966,14 @@ func TestAgentsCannotDelete(t *testing.T) {
 			t.Errorf("%s says %q: agents must not delete", f, m)
 		}
 	}
-	// The notes module's calls to fab: note() and brief() only.
+	// The notes module's calls to fab: note(), brief() and readNote() only.
 	src, _ := os.ReadFile(filepath.Join("notes", "main.dang"))
 	calls := regexp.MustCompile(`call\([^,]+,\s*"([A-Z]+)",\s*"([^"?]+)`).FindAllStringSubmatch(string(src), -1)
 	var got []string
 	for _, c := range calls {
 		got = append(got, c[1]+" "+c[2])
 	}
-	if want := []string{"POST /v1/notes", "GET /v1/brief"}; !slices.Equal(got, want) {
+	if want := []string{"POST /v1/notes", "GET /v1/brief", "GET /v1/notes/"}; !slices.Equal(got, want) {
 		t.Errorf("the notes module calls %v, want %v", got, want)
 	}
 }
