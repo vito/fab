@@ -37,6 +37,7 @@ module Api exposing
     , Rule
     , Rules
     , Scope
+    , SendResult
     , Sessions
     , Summary
     , TokenUsage
@@ -753,12 +754,18 @@ getAgent handle =
     get ("/v1/agents/" ++ escape handle) agentDetail
 
 
-sendToAgent : String -> String -> (Result Error String -> msg) -> Cmd msg
-sendToAgent handle text =
-    post ("/v1/agents/" ++ escape handle ++ "/send") (E.object [ ( "text", E.string text ) ]) (str "ref")
+type alias SendResult =
+    { ref : String, delivery : String, resumed : Bool, resumeError : String }
 
 
-{-| agentVerb is "pause" or "stop"; it answers the agent's state.
+sendToAgent : String -> String -> Bool -> (Result Error SendResult -> msg) -> Cmd msg
+sendToAgent handle text resume =
+    post ("/v1/agents/" ++ escape handle ++ "/send")
+        (E.object [ ( "text", E.string text ), ( "resume", E.bool resume ) ])
+        (D.map4 SendResult (str "ref") (str "delivery") (bool "resumed") (str "resumeError"))
+
+
+{-| agentVerb is "pause", "resume" or "stop"; it answers the agent's state.
 -}
 agentVerb : String -> String -> (Result Error String -> msg) -> Cmd msg
 agentVerb verb handle =

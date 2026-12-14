@@ -95,7 +95,7 @@ func TestProvenance(t *testing.T) {
 	if builder == "" {
 		t.Fatalf("no builder in the second trace: %+v", agents)
 	}
-	if _, err := r.Send(ctx, builder, "hi"); err != nil {
+	if _, err := r.Send(ctx, builder, "hi", false); err != nil {
 		t.Fatal(err)
 	}
 

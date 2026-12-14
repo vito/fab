@@ -47,7 +47,11 @@ type fakeGQL struct {
 	noMessages bool
 	// failAgents, if set, is the error of every agent the factory
 	// "spawned": they settle FAILED.
-	failAgents string
+	failAgents  string
+	failSend    bool
+	failResume  bool
+	failReceipt bool
+	afterSend   string // change live state before the owner can resume
 	// holdSteer, if set, holds steps of steer events until it closes; held
 	// says one is being held.
 	holdSteer chan struct{}
@@ -298,8 +302,13 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		// In GraphQL, spawn returns the agent's ID.
 		return map[string]any{"llm": map[string]any{"withSystemPrompt": map[string]any{"spawn": "AgentID:" + h}}}, nil
 	case strings.Contains(q, "node(id:"):
-		if ref, ok := strings.CutPrefix(str("id"), "MessageID:"); ok {
-			return map[string]any{"node": map[string]any{"ref": ref}}, nil
+		if delivery, ok := strings.CutPrefix(str("id"), "MessageID:"); ok {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.failReceipt {
+				return nil, fmt.Errorf("receipt unavailable")
+			}
+			return map[string]any{"node": MessageReceipt{Ref: "#1", Delivery: delivery}}, nil
 		}
 		h, ok := strings.CutPrefix(str("id"), "AgentID:")
 		if !ok {
@@ -352,7 +361,26 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 			state = "PAUSED"
 			a = map[string]any{"pause": "AgentID:" + h}
 		case strings.Contains(q, "send("):
-			a = map[string]any{"send": "MessageID:#1"}
+			if e.failSend {
+				return nil, fmt.Errorf("send refused")
+			}
+			delivery := "STARTED"
+			switch state {
+			case "PAUSED", "FAILED":
+				delivery = "QUEUED"
+			case "RUNNING":
+				delivery = "STEERED"
+			}
+			a = map[string]any{"send": "MessageID:" + delivery}
+			if e.afterSend != "" {
+				state = e.afterSend
+			}
+		case strings.Contains(q, "{ resume }"):
+			if e.failResume {
+				return nil, fmt.Errorf("resume refused")
+			}
+			state = "IDLE"
+			a = map[string]any{"resume": "AgentID:" + h}
 		case strings.Contains(q, "wait"):
 			a = map[string]any{"wait": "AgentID:" + h}
 		case strings.Contains(q, "stop"):

@@ -139,7 +139,7 @@ func demoGateReport(round int, first bool) string {
 	return fmt.Sprintf("PASS · Nothing to fix.\nRound %d of at most 3, reviewing what changed since the previous round. Resolved or answered since the previous round: #1.\n\nRan 2 finders and an editor.", round)
 }
 
-func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+func (f DemoFactory) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
 	var s demoState
 	if err := json.Unmarshal(state, &s); err != nil {
 		return nil, err
@@ -431,10 +431,11 @@ func (f DemoFactory) Step(_ context.Context, ws string, state State, event json.
 		spawnBuilder(ev.Text)
 	}
 	if f.Agents != nil {
-		for _, m := range res.Sends {
-			f.Agents.Send(context.Background(), m.Agent, m.Message)
+		for i, m := range res.Sends {
+			receipt, _ := f.Agents.Send(ctx, m.Agent, m.Message)
+			res.Sends[i].Delivery = receipt.Delivery
 			if m.Resume {
-				f.Agents.Resume(m.Agent)
+				f.Agents.Resume(ctx, m.Agent)
 			}
 		}
 	}

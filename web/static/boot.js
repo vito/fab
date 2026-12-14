@@ -68,7 +68,7 @@
 
   // Every feed entry type the API streams (see Broker in the runner).
   var FEED = ["workstream.created", "workstream.error", "event", "step", "step.refused", "transition",
-    "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.stopped", "question.asked",
+    "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.resumed", "agent.resume-failed", "agent.stopped", "question.asked",
     "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
     "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted"];
 
