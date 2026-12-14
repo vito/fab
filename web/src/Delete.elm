@@ -12,7 +12,7 @@ import Api
 import Dict
 import Html exposing (Html, a, b, div, h2, input, label, li, span, text, ul)
 import Html.Attributes exposing (attribute, checked, class, disabled, href, placeholder, rel, target, type_, value)
-import Html.Events exposing (onCheck, onClick, onInput)
+import Html.Events exposing (onClick, onInput)
 import Icon
 import Json.Decode as D
 import Ui exposing (Tone(..))
@@ -247,6 +247,13 @@ body model =
             ]
 
 
+-- Capture the choice before the modal's synchronous click handler redraws
+-- the old checked value (the browser's change event comes afterwards).
+optionClick : (Bool -> Event) -> Html.Attribute Event
+optionClick toEvent =
+    Html.Events.stopPropagationOn "click" (D.map (\v -> ( toEvent v, True )) Html.Events.targetChecked)
+
+
 preview : Dialog -> Api.DeletePreview -> Bool -> List (Html Event)
 preview model p busy =
     let
@@ -359,11 +366,11 @@ preview model p busy =
                             p.branches
                     )
             , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.closePRs, onCheck ClosePRs, disabled (busy || not p.githubChecked || closable == []), attribute "data-opt" "closeDraftPRs" ] []
+                [ input [ type_ "checkbox", checked model.closePRs, optionClick ClosePRs, disabled (busy || not p.githubChecked || closable == []), attribute "data-opt" "closeDraftPRs" ] []
                 , text ("Close its open draft pull requests (" ++ String.fromInt (List.length closable) ++ ")")
                 ]
             , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.deleteBranches, onCheck DeleteBranches, disabled (busy || not p.githubChecked || deletable == []), attribute "data-opt" "deleteBranches" ] []
+                [ input [ type_ "checkbox", checked model.deleteBranches, optionClick DeleteBranches, disabled (busy || not p.githubChecked || deletable == []), attribute "data-opt" "deleteBranches" ] []
                 , text ("Delete its fab/ branches (" ++ String.fromInt (List.length deletable) ++ ")")
                 ]
             ]
