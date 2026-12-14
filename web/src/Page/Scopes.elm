@@ -30,7 +30,7 @@ type alias Model =
     , collapsed : Set String
     , cards : Needs.Model
     , move : Maybe { path : String, saving : Bool, error : String }
-    , delete : Maybe Delete.Model
+    , delete : Delete.Model
     }
 
 
@@ -47,7 +47,7 @@ type Msg
     | EditPath String
     | Move
     | Moved String (Result Api.Error String)
-    | OpenDelete
+    | OpenDelete String
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
 
@@ -56,7 +56,7 @@ init : Shared -> String -> ( Model, Cmd Msg )
 init _ sel =
     let
         model =
-            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing, move = Nothing }
+            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Delete.init, move = Nothing }
     in
     ( model, reload model )
 
@@ -72,7 +72,7 @@ follow sel model =
     else
         let
             m =
-                { model | selected = sel, move = Nothing }
+                { model | selected = sel, move = Nothing, delete = Delete.dismiss model.delete }
         in
         ( m, reload m )
 
@@ -135,7 +135,7 @@ update shared msg model =
         Select path ->
             let
                 m =
-                    { model | selected = path, move = Nothing }
+                    { model | selected = path, move = Nothing, delete = Delete.dismiss model.delete }
             in
             ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
 
@@ -186,12 +186,13 @@ update shared msg model =
                     Err e ->
                         ( { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }, Cmd.none )
 
-        OpenDelete ->
-            let
-                ( d, cmd ) =
-                    Delete.open "scope" model.selected
-            in
-            ( { model | delete = Just d }, Cmd.map DeleteMsg cmd )
+        OpenDelete root ->
+            if root /= model.selected then
+                ( model, Cmd.none )
+
+            else
+                Delete.open "scope" root model.delete
+                    |> Tuple.mapBoth (\d -> { model | delete = d }) (Cmd.map DeleteMsg)
 
         NeedsMsg m ->
             let
@@ -210,29 +211,19 @@ update shared msg model =
                         Needs.Delete kind root ->
                             let
                                 ( d, dc ) =
-                                    Delete.open kind root
+                                    Delete.open kind root mm.delete
                             in
-                            ( { mm | delete = Just d }, Cmd.batch [ c, Cmd.map DeleteMsg dc ] )
+                            ( { mm | delete = d }, Cmd.batch [ c, Cmd.map DeleteMsg dc ] )
                 )
                 ( { model | cards = cards }, Cmd.map NeedsMsg cmd )
                 outs
 
         DeleteMsg m ->
-            case model.delete of
-                Just d ->
-                    let
-                        ( d2, cmd, out ) =
-                            Delete.update m d
-                    in
-                    case out of
-                        Just _ ->
-                            ( { model | delete = Nothing }, reload model )
-
-                        Nothing ->
-                            ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )
-
-                Nothing ->
-                    ( model, Cmd.none )
+            let
+                ( d, cmd, out ) =
+                    Delete.update m model.delete
+            in
+            ( { model | delete = d }, if out == Nothing then Cmd.map DeleteMsg cmd else reload model )
 
 
 nearest : List Scope -> String -> String
@@ -265,12 +256,7 @@ view shared model =
                 ]
             , Html.aside [ class "rail" ] (rail shared model)
             ]
-        , case model.delete of
-            Just d ->
-                Html.map DeleteMsg (Delete.view d)
-
-            Nothing ->
-                Ui.none
+        , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
 
@@ -410,7 +396,7 @@ rail shared model =
                 , Ui.when (s /= Nothing) (Discuss.link "scope" model.selected)
                 , span [ class "grow" ] []
                 , Ui.when (model.move == Nothing) (Ui.btn "ghost" [ class "btn-sm", onClick OpenMove ] [ text "Move…" ])
-                , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick OpenDelete, title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]
+                , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick (OpenDelete model.selected), title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]
                 ]
             )
         , case model.move of

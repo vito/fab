@@ -23,6 +23,22 @@ type FabDev {
       .withExec(["node", "conversations.mjs"])
   }
 
+  """Deliver out-of-order workstream and deletion responses in Chromium."""
+  staleResponses(source: Workspace!): Void @check {
+    print(staleBrowser(source).stdout)
+    null
+  }
+
+  let staleBrowser(source: Workspace!): Container! {
+    browser.withFile("stale-responses.mjs", source.file("fab-dev/stale-responses.mjs"))
+      .withServiceBinding("fab", demo(source, instance: Random.string))
+      .withExec(["node", "stale-responses.mjs"])
+  }
+
+  staleScreens(source: Workspace!): Directory! {
+    staleBrowser(source).directory("screens")
+  }
+
   """Live delivery submissions and a demo stack through draft creation."""
   deliveryWeb(source: Workspace!): Void @check {
     print(deliveryBrowser(source).stdout)

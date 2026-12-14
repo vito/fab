@@ -103,6 +103,7 @@ type Page
 type alias Model =
     { shared : Shared
     , page : Page
+    , visit : Int
     , chats : Chats.Model
     , stream : Maybe String
     , live : Bool
@@ -119,7 +120,7 @@ type alias Model =
 type Msg
     = UrlRequested Browser.UrlRequest
     | UrlChanged Url
-    | NoOp
+    | OnPage Int PageMsg
     | GotZone Time.Zone
     | Tick Time.Posix
     | Refresh Time.Posix
@@ -132,6 +133,11 @@ type Msg
     | Filter String
     | PickTheme String
     | ChatMsg Chats.Msg
+
+
+-- Unlike the persistent chat model, these models live for one visit.
+type PageMsg
+    = NoOp
     | HomeMsg Home.Msg
     | WorkstreamMsg Workstream.Msg
     | ScopesMsg Scopes.Msg
@@ -164,9 +170,9 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, page = page, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
-    ( model, Cmd.batch [ cmd, Task.perform GotZone Time.here ] )
+    ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
 
 
@@ -195,7 +201,7 @@ query url k =
         |> Maybe.withDefault ""
 
 
-route : Shared -> Url -> ( Page, Cmd Msg )
+route : Shared -> Url -> ( Page, Cmd PageMsg )
 route shared url =
     let
         q =
@@ -282,7 +288,7 @@ memoryFilters url =
 filter, a link to another scope in Scopes), and has it follow the URL;
 Nothing for a change that is another page.
 -}
-within : Page -> Url -> Maybe ( Page, Cmd Msg )
+within : Page -> Url -> Maybe ( Page, Cmd PageMsg )
 within page url =
     case page of
         Scopes m ->
@@ -345,34 +351,32 @@ follow ( model, cmd ) =
     )
 
 
-reload : Page -> Cmd Msg
-reload page =
-    case page of
+setPage : Model -> ( Page, Cmd PageMsg ) -> ( Model, Cmd Msg )
+setPage model ( page, cmd ) =
+    ( { model | page = page }, Cmd.map (OnPage model.visit) cmd )
+
+
+reload : Model -> ( Model, Cmd Msg )
+reload model =
+    case model.page of
         Home m ->
-            Cmd.map HomeMsg (Home.reload m)
+            setPage model ( model.page, Cmd.map HomeMsg (Home.reload m) )
 
         Workstream m ->
-            Cmd.map WorkstreamMsg (Workstream.reload m)
+            Workstream.reload m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model
 
         Scopes m ->
-            Cmd.map ScopesMsg (Scopes.reload m)
+            setPage model ( model.page, Cmd.map ScopesMsg (Scopes.reload m) )
 
         Memory m ->
-            Cmd.map MemoryMsg (Memory.reload m)
+            setPage model ( model.page, Cmd.map MemoryMsg (Memory.reload m) )
 
         Sessions m ->
-            Cmd.map SessionsMsg (Sessions.reload m)
+            setPage model ( model.page, Cmd.map SessionsMsg (Sessions.reload m) )
 
-        Conversations _ ->
-            -- Conversations poll independently. Workstream feed traffic must
-            -- not trigger another download of a running transcript.
-            Cmd.none
-
-        HowItWorks ->
-            Cmd.none
-
-        NotFound ->
-            Cmd.none
+        _ ->
+            -- Conversations poll independently of workstream feed traffic.
+            ( model, Cmd.none )
 
 
 
@@ -401,18 +405,14 @@ update msg model =
 
         UrlChanged url ->
             case within model.page url of
-                Just ( page, cmd ) ->
-                    ( { model | page = page }, cmd )
+                Just next ->
+                    setPage model next
 
                 Nothing ->
-                    let
-                        ( page, cmd ) =
-                            route shared url
-                    in
-                    follow ( { model | page = page, picker = False }, cmd )
-
-        NoOp ->
-            ( model, Cmd.none )
+                    -- A fresh model, even for A → B → A. Retire any pending debounce too.
+                    route shared url
+                        |> setPage { model | visit = model.visit + 1, gen = model.gen + 1, picker = False }
+                        |> follow
 
         GotZone z ->
             ( { model | shared = { shared | clock = { clock | zone = z } } }, Cmd.none )
@@ -421,14 +421,14 @@ update msg model =
             ( { model | shared = { shared | clock = { clock | now = Time.posixToMillis t } } }, Cmd.none )
 
         Refresh _ ->
-            ( model, reload model.page )
+            reload model
 
         Feed _ ->
             ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
 
         Debounced gen ->
             if gen == model.gen then
-                ( model, reload model.page )
+                reload model
 
             else
                 ( model, Cmd.none )
@@ -464,45 +464,34 @@ update msg model =
         ChatMsg m ->
             Chats.update shared m model.chats |> Tuple.mapBoth (\x -> { model | chats = x }) (Cmd.map ChatMsg)
 
-        HomeMsg m ->
-            case model.page of
-                Home p ->
-                    Home.update shared m p |> Tuple.mapBoth (\x -> { model | page = Home x }) (Cmd.map HomeMsg)
+        OnPage visit event ->
+            if visit == model.visit then
+                updatePage shared event model.page |> setPage model
 
-                _ ->
-                    ( model, Cmd.none )
+            else
+                ( model, Cmd.none )
 
-        WorkstreamMsg m ->
-            case model.page of
-                Workstream p ->
-                    Workstream.update shared m p |> Tuple.mapBoth (\x -> { model | page = Workstream x }) (Cmd.map WorkstreamMsg)
 
-                _ ->
-                    ( model, Cmd.none )
+updatePage : Shared -> PageMsg -> Page -> ( Page, Cmd PageMsg )
+updatePage shared event page =
+    case ( event, page ) of
+        ( HomeMsg m, Home p ) ->
+            Home.update shared m p |> Tuple.mapBoth Home (Cmd.map HomeMsg)
 
-        ScopesMsg m ->
-            case model.page of
-                Scopes p ->
-                    Scopes.update shared m p |> Tuple.mapBoth (\x -> { model | page = Scopes x }) (Cmd.map ScopesMsg)
+        ( WorkstreamMsg m, Workstream p ) ->
+            Workstream.update shared m p |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
 
-                _ ->
-                    ( model, Cmd.none )
+        ( ScopesMsg m, Scopes p ) ->
+            Scopes.update shared m p |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
 
-        MemoryMsg m ->
-            case model.page of
-                Memory p ->
-                    Memory.update shared m p |> Tuple.mapBoth (\x -> { model | page = Memory x }) (Cmd.map MemoryMsg)
+        ( MemoryMsg m, Memory p ) ->
+            Memory.update shared m p |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
-                _ ->
-                    ( model, Cmd.none )
+        ( SessionsMsg m, Sessions p ) ->
+            Sessions.update shared m p |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
 
-        SessionsMsg m ->
-            case model.page of
-                Sessions p ->
-                    Sessions.update shared m p |> Tuple.mapBoth (\x -> { model | page = Sessions x }) (Cmd.map SessionsMsg)
-
-                _ ->
-                    ( model, Cmd.none )
+        _ ->
+            ( page, Cmd.none )
 
 
 subscriptions : Model -> Sub Msg
@@ -528,19 +517,19 @@ view model =
         doc =
             case model.page of
                 Home m ->
-                    mapDoc HomeMsg (Home.view model.shared m)
+                    mapDoc (HomeMsg >> OnPage model.visit) (Home.view model.shared m)
 
                 Workstream m ->
-                    mapDoc WorkstreamMsg (Workstream.view model.shared m)
+                    mapDoc (WorkstreamMsg >> OnPage model.visit) (Workstream.view model.shared m)
 
                 Scopes m ->
-                    mapDoc ScopesMsg (Scopes.view model.shared m)
+                    mapDoc (ScopesMsg >> OnPage model.visit) (Scopes.view model.shared m)
 
                 Memory m ->
-                    mapDoc MemoryMsg (Memory.view model.shared m)
+                    mapDoc (MemoryMsg >> OnPage model.visit) (Memory.view model.shared m)
 
                 Sessions m ->
-                    mapDoc SessionsMsg (Sessions.view model.shared m)
+                    mapDoc (SessionsMsg >> OnPage model.visit) (Sessions.view model.shared m)
 
                 Conversations target ->
                     mapDoc ChatMsg (Chats.view model.shared target model.chats)
