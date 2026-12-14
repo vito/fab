@@ -655,6 +655,16 @@ let checkStackFooters(f: Dagger.Factory!): String! {
 let checkFactoryReport(f: Dagger.Factory!): String! {
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
   let writing = nextState(stepOf(f, inDeliver, ev("tick"), prWithReporter(7, "OPEN")))
+  let task = f.reportTask(state: writing)
+  assert(message: task) {
+    task.contains("No template") and task.contains("submitReport(html)") and task.contains("#7")
+      and task.contains(passReport) and !task.contains("reached no verdict")
+  }
+  let attempt = nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{
+    head: "h1", review: {{run: "interrupted", answered: 1, complete: false, findings: [], missing: ["behavior"]}},
+  }})))
+  let without = f.reportTask(state: nextState(stepOf(f, attempt, answerEv("Q-1", "B"), none)))
+  assert(message: without) { without.contains("reached no verdict") and without.contains("Unfinished finders: behavior") }
   # Polls keep waiting on it.
   let polled = parsed(stepOf(f, writing, ev("tick"), prIn(7, "OPEN")))
   assert { polled.waits.map { w => w.agent } == [reporterH] }

@@ -342,6 +342,12 @@ type Factory {
     builderTask(s, true, guidance, "", kickback)
   }
 
+  """Preview the reporter's private assignment for the delivery checks."""
+  reportTask(state: String!): String! {
+    let s: State! = JSON.decode(state)
+    reporterTask(s, [])
+  }
+
   """
   What a tick in deliver would do with gh, decided from the state alone (no
   effects): for each layer of the stack, bottom first, the action ("open",
