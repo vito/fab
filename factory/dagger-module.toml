@@ -4,6 +4,10 @@ engineVersion = "v1.0.0-beta.32"
 [runtime]
   source = "dang"
 
+[[dependencies]]
+  name = "callback"
+  source = "../callback"
+
 # fab's copy of the reviewer (from vito/agents reviewer-tiers), for its gate.
 [[dependencies]]
   name = "reviewer"

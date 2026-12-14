@@ -21,7 +21,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
       server.retry = False
       server.serve_forever()
     """])
-  let recovered = Dagger.recorder(fab: transient, endpoint: "/", token: "").request(body: "{}")
+  let recovered = Dagger.recorder(fab: transient, endpoint: "/v1/workstreams/test%2Fgate/reviews", token: "").request(body: "{}")
   assert(message: recovered) { recovered == "{\"ok\":true}" }
   let root = "/v1/workstreams"
   let created = Dagger.recorder(fab: svc, endpoint: root, token: "").request(body: "{\"title\":\"Review probe\",\"path\":\"test/gate\"}")
@@ -376,6 +376,7 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   Dagger.recorder(fab: svc, endpoint: "/v1/workstreams", token: "").request(body: "{\"title\":\"Probe\",\"path\":\"test/gate\"}")
   # Exercise real parallel spawn and failure handling under an empty recording.
   let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
+    .withDirectory("callback", source.directory("callback"))
     .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
   # A rewritten stack falls back to full review, even if its new tip
   # equals the base and no longer contains the previous layer.
