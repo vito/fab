@@ -20,6 +20,14 @@ let scopesScript: String! = """
   [ "$(echo "$S" | jq -r '.scopes[] | select(.path == "fab/ui") | .kind // "namespace"')" = namespace ] || fail "fab/ui is a namespace"
   echo "✔ the scopes tree: roots dagger and fab, triage-box a blocked workstream, fab/ui a namespace"
 
+  for i in $(seq 15); do
+    W=$(curl -sf "$API/v1/workstreams/$(esc fab/intake/triage-box)") || fail "GET triage-box"
+    echo "$W" | jq -e '.workstream.waitingOn == ["fab/intake/triage-box/shape"]' >/dev/null && break
+    sleep 1
+  done
+  echo "$W" | jq -e '.workstream.phase == "build" and .state.waitingOn == ["fab/intake/triage-box/shape"] and (.questions | length) == 0' >/dev/null || fail "not waiting on shape: $W"
+  echo "✔ triage-box is waiting in build on its question, not a retry"
+
   N=$(curl -sf $API/v1/needs) || fail "GET /v1/needs"
   echo "$N" | jq -r '.needs[] | "  " + (.leverage | tostring) + " " + .kind + " " + .id + " blocks " + (.blocks | join(", "))' | head -12
   [ "$(echo "$N" | jq '[.needs[].leverage] as $l | $l == ($l | sort | reverse)')" = true ] || fail "needs not by leverage"
@@ -60,10 +68,10 @@ let scopesScript: String! = """
   echo "✔ triage-box's brief: its subtree and its ancestors' decisions, no siblings"
 """
 
-let checkScopes(source: Workspace!): String! {
+let checkScopes(service: Service!): String! {
   container.from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "curl", "jq"])
-    .withServiceBinding("fab", promptsFab(source))
+    .withServiceBinding("fab", service)
     .withEnvVariable("FAB_NONCE", Random.string)
     .withNewFile("/usr/local/bin/check-scopes", scopesScript, permissions: 493)
     .withExec(["sh", "/usr/local/bin/check-scopes"])

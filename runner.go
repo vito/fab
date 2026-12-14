@@ -373,10 +373,30 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if prov := r.provenanceJSON(ctx, ev.WS); prov != nil {
 		ctx = WithProvenance(ctx, prov)
 	}
+	// A snapshot at step time, not when the event was queued. Older
+	// factories ignore extra fields in the event JSON.
+	body := ev.Body
+	if w.Phase == "build" && (ev.Kind == "agent-settled" || ev.Kind == "tick" || ev.Kind == "steer") {
+		x, err := r.Store.NoteIndex(ctx)
+		if err != nil {
+			return err
+		}
+		if ids := x.BlockingQuestions(ev.WS); len(ids) > 0 {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				return err
+			}
+			fields["waitingOn"], _ = json.Marshal(ids)
+			body, err = json.Marshal(fields)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
-	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), ev.Body)
+	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")
@@ -785,7 +805,7 @@ func (r *Runner) ticker() {
 		}
 		now := time.Now()
 		for _, w := range wss {
-			if w.Phase == "done" || w.Phase == "failed" || busy[w.ID] {
+			if w.Phase == "done" || w.Phase == "failed" || len(w.WaitingOn) > 0 || busy[w.ID] {
 				continue
 			}
 			every := r.tickEvery(w.Phase)

@@ -948,6 +948,40 @@ func (b *blockingAgents) Wait(ctx context.Context, h string) (string, error) {
 	return b.Agents.Wait(ctx, h)
 }
 
+// A run failed before waiting on notes was supported. Answering its note
+// must retire the ledger's Retry/Abandon choice, not just change the phase.
+func TestAnswerNoteReopensFailedBuild(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.failAgents = "builder failed"
+	r, ctx := newTestRunner(t, e)
+	r.Agents = &blockingAgents{Agents: r.Agents, block: map[string]chan struct{}{"DEMO-legacy-builder-2": make(chan struct{})}}
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const id = "legacy/design"
+	yes := true
+	if _, err := r.PutNote(ctx, NoteInput{ID: "legacy", Kind: "TASK", Text: "Legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.PutNote(ctx, NoteInput{ID: id, Kind: "QUESTION", Text: "Which side?", Blocking: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Create(ctx, Workstream{ID: "legacy", Title: "Legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "failure despite the question", func() bool {
+		qs, _ := r.Store.Questions(ctx, "legacy", true)
+		return len(qs) == 1 && qs[0].Kind == "failed"
+	})
+	if _, _, err := r.AnswerNote(ctx, id, "Left"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "reopened Build", func() bool { return phaseOf(t, r, "legacy") == "build" })
+	if qs, err := r.Store.Questions(ctx, "legacy", false); err != nil || len(qs) != 1 || qs[0].ClosedAt == nil {
+		t.Fatalf("failure choice not closed: %+v %v", qs, err)
+	}
+}
+
 func TestParseMachine(t *testing.T) {
 	for _, raw := range []string{
 		`{"phases":["intake","build"],"transitions":[{"from":"intake","to":"build"}]}`,

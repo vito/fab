@@ -155,6 +155,49 @@ func TestWorkstreamPaths(t *testing.T) {
 	}
 }
 
+// Through the runner and fake GraphQL: the demo factory can only learn
+// which questions block the builder from the step event.
+func TestWaitingOnBuilderQuestion(t *testing.T) {
+	srv, r := apiServer(t)
+	const ws = "app/sidebar"
+	const id = ws + "/design"
+	call(t, srv, "POST", "/v1/notes", map[string]string{"id": ws, "kind": "TASK", "text": "Sidebar"}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": id, "kind": "QUESTION", "blocking": true, "text": "Which side?"}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"path": ws, "title": "Sidebar"}, 201, nil)
+	eventually(t, "builder waiting on the note", func() bool {
+		w, _, _ := r.Store.Workstream(t.Context(), ws)
+		return slices.Equal(w.WaitingOn, []string{id})
+	})
+	var list struct{ Workstreams []WorkstreamSummary }
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	if w := list.Workstreams[0]; w.Phase != "build" || !slices.Equal(w.WaitingOn, []string{id}) || w.OpenQuestions != 0 {
+		t.Fatalf("board: %+v", w)
+	}
+	var d wsDetail
+	call(t, srv, "GET", wsURL(ws), nil, 200, &d)
+	if d.Session != "held" || !slices.Equal(d.Workstream.WaitingOn, []string{id}) || len(d.Questions) != 0 || len(d.Agents) != 1 || d.Agents[0].Waiting {
+		t.Fatalf("waiting: %+v", d)
+	}
+	builder := d.Agents[0].Handle
+	var needs struct{ Needs []Need }
+	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
+	if len(needs.Needs) != 1 || needs.Needs[0].ID != id || needs.Needs[0].Leverage != WeightIdleWorkstream || !slices.Equal(needs.Needs[0].Idle, []string{ws}) {
+		t.Fatalf("needs: %+v", needs)
+	}
+	call(t, srv, "POST", noteURL(id)+"/answer", map[string]string{"answer": "Left"}, 200, nil)
+	eventually(t, "resumed through gate", func() bool {
+		d = wsDetail{}
+		call(t, srv, "GET", wsURL(ws), nil, 200, &d)
+		return d.Workstream.Phase == "gate" && len(d.Questions) == 1
+	})
+	if len(d.Workstream.WaitingOn) != 0 || !slices.ContainsFunc(d.Log, func(e FeedEntry) bool {
+		msg := string(e.Data)
+		return e.Type == "agent.sent" && strings.Contains(msg, builder) && strings.Contains(msg, "Which side?") && strings.Contains(msg, "Answer: Left")
+	}) {
+		t.Fatalf("after answer: %+v", d)
+	}
+}
+
 // The demo's scopes: seeded once, with derived BLOCKED and needs ranked by
 // leverage.
 func TestDemoScopes(t *testing.T) {
@@ -165,11 +208,11 @@ func TestDemoScopes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Both workstreams ask the owner, their agents idle: each weighs 3.
+	// One builder waits on a note and the other workstream on the gate.
 	eventually(t, "both workstreams waiting on the owner", func() bool {
 		qs, _ := r.Store.Questions(ctx, "", true)
 		x, _ := r.Store.NoteIndex(ctx)
-		return len(qs) == 2 && x.Idle["fab/intake/triage-box"] && x.Idle["fab/notes/dogfood"]
+		return len(qs) == 1 && qs[0].WS == "fab/notes/dogfood" && x.Idle["fab/intake/triage-box"] && x.Idle["fab/notes/dogfood"]
 	})
 	var needs struct{ Needs []Need }
 	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
