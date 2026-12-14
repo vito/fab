@@ -297,6 +297,8 @@ type HolderInfo struct {
 	Name         string    `json:"name"`
 	Port         int       `json:"port"` // 0 while the session starts
 	SessionToken string    `json:"session_token"`
+	DisplayPort  int       `json:"displayPort,omitempty"`
+	DisplayKey   string    `json:"displayKey,omitempty"`
 	PID          int       `json:"pid"` // the holder's, not its session child's
 	Started      time.Time `json:"started"`
 	// PromptQueue is PromptQueueQueued if the session's prompts are queued
@@ -440,7 +442,9 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	if err := writeHolderInfo(o.StateDir, HolderInfo{Name: o.Name, PID: pid, Started: time.Now().UTC()}); err != nil {
 		return err
 	}
-	var extraEnv []string
+	info := HolderInfo{Name: o.Name, PID: pid}
+	extraEnv, stopDisplay := receiveChief(o, &info)
+	defer stopDisplay()
 	if o.TraceParent != "" {
 		// Only the trace context: never fab's exporters (see SessionEnv).
 		extraEnv = []string{"TRACEPARENT=" + o.TraceParent}
@@ -455,7 +459,7 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 		queue = probePromptQueue(ctx, held.Client, slices.Contains(command, PromptQueueFlag))
 	}
 	log.Printf("hold %s: prompt queue: %s", o.Name, queue)
-	info := HolderInfo{Name: o.Name, Port: held.Params.Port, SessionToken: held.Params.SessionToken, PID: pid, PromptQueue: queue}
+	info.Port, info.SessionToken, info.PromptQueue = held.Params.Port, held.Params.SessionToken, queue
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	info.Housekeeping = o.Housekeeping
 	if o.TraceParent != "" {

@@ -120,6 +120,46 @@
         app.ports.themeChanged.send(choice);
       });
 
+      // One replaceable tail for the visible running conversation. Ignore
+      // callbacks queued by a previous stream, even after A → B → A.
+      var reply = null, watching = null;
+      function watchReply(target) {
+        // The third component counts accepted inputs. A 204 or terminal
+        // event ends this turn, not a follow-up sent by another device.
+        if (reply && target && target.every((part, i) => part === watching[i])) return;
+        if (reply) reply.close();
+        reply = null;
+        watching = target;
+        if (!target || document.hidden) return;
+        const [name, generation] = target;
+        const current = reply = new EventSource('/v1/conversations/' + encodeURIComponent(name) + '/live');
+        current.onmessage = function (e) {
+          if (reply !== current) return;
+          const frame = JSON.parse(e.data);
+          if (!frame) current.close();
+          app.ports.replyFrame.send([generation, frame]);
+        };
+        current.onerror = function () {
+          if (reply === current) app.ports.replyFrame.send([generation, false]);
+        };
+      }
+      // Leave HTTP/1.1 connection slots for reads and controls across tabs.
+      function suspendReply() {
+        if (!reply) return;
+        reply.close();
+        reply = null;
+        app.ports.replyFrame.send([watching[1], false]);
+      }
+      app.ports.watchReply.subscribe(watchReply);
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) suspendReply();
+        else watchReply(watching);
+      });
+      window.addEventListener('pagehide', suspendReply);
+      window.addEventListener('pageshow', function (e) {
+        if (e.persisted) watchReply(watching);
+      });
+
       var source = null, stream = "";
       // Cached pages must not keep consuming the browser's SSE connections.
       window.addEventListener("pagehide", function () { if (source) source.close(); });

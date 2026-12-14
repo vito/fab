@@ -5,6 +5,8 @@ go 1.26.11
 require (
 	charm.land/catwalk/v3 v3.7.10
 	github.com/BurntSushi/toml v1.5.0
+	go.opentelemetry.io/proto/otlp v1.11.0
+	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.64.0
 )
 

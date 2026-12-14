@@ -385,8 +385,16 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   return `{conversation:summary,messages:[AgentMessage],error?:string}`.
   Messages are chronological; accepted user inputs retain `turnState` even
   after continuation. Blocks include `callId` on tool calls and
-  results. Poll while active: board SSE carries feed entries, not conversation
-  updates. Demo and real conversations are separate even in a shared home.
+  results. Poll while active; demo and real conversations are separate even
+  in a shared home.
+- `GET /v1/conversations/{id}/live` is optional SSE for the visible running
+  turn. Each `{base,blocks,tools}` replaces the entire preview after `base`
+  committed messages. Only show it at that exact transcript length. On a
+  changed base or `null`, refresh the detail; on disconnect discard the
+  preview. No stream (204) is normal for demo and older holders.
+  New chief holders add a loopback OTLP receiver alongside normal Dagger
+  telemetry. Only assistant display text, reasoning and a tool count are
+  projected. This is best effort (128 KiB per step); no events to replay.
 - `POST /v1/conversations/{id}/pause` or `/resume` with `{}` controls the
   active turn (`running`, `waiting` or `paused`). `idle` means finished;
   `failed` and `interrupted` do **not** mean that nothing happened. Check
@@ -454,6 +462,8 @@ Switch threads in the activity list, or bookmark `/conversations/<id>`.
 Read top to bottom or use **Latest** to jump to the end. Expand the tool
 count, then a call to see its arguments and result. Open **Reasoning**
 where the provider supplied it, inside the activity or alongside the reply.
+You can read along as the chief replies. Unfinished text may change or
+disappear. If streaming is unavailable, replies still appear step by step.
 A running turn can continue while you’re elsewhere. **Pause** and
 **Resume** control that turn, not the draft. Pause waits for the current
 step to finish. Failed and interrupted turns stay marked in the transcript
