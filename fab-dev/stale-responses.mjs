@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const A = 'atlas/import', B = 'atlas/export';
+const path = id => `/v1/workstreams/${encodeURIComponent(id)}`;
+const pr = id => `https://github.com/sample/atlas/pull/${id === A ? 11 : 22}`;
+const report = id => `/r/${id}/report.html`;
+const title = id => id === A ? 'Import orders' : 'Export orders';
+const now = new Date().toISOString();
+const detail = (id, heading = title(id)) => ({
+  workstream: { id, title: heading, phase: 'deliver', repo: 'sample/atlas', base: 'main', createdAt: now },
+  state: { prs: [{ title: heading, repo: 'sample/atlas', number: id === A ? 11 : 22, url: pr(id), state: 'OPEN', draft: true }] },
+  reports: [{ name: 'report.html', url: report(id), at: now }],
+});
+const notes = id => ({ notes: [{ id: `${id}/format`, text: `Format for ${id}`, kind: 'DECISION' }] });
+const preview = (root, token, count, kind = 'workstream') => ({ preview: {
+  kind, root, token, counts: { notes: count },
+  workstreams: kind === 'workstream' ? [{ id: root, title: title(root), phase: 'deliver' }] : [],
+  github: { checked: true, branches: [{ name: `fab/${root}/1-orders`, deletable: true }] },
+} });
+
+const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
+try {
+  const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1320, height: 960 } });
+  page.setDefaultTimeout(6000);
+  const unexpected = [];
+  page.on('pageerror', e => unexpected.push(e.message));
+  // Keep real Elm requests, URL changes and feed debounce. Drive just the event
+  // source and HTTP responses; no writes ever reach the demo.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor(url) {
+        super();
+        window.feed = this;
+        this.url = url;
+        queueMicrotask(() => this.onopen());
+      }
+      close() {}
+    };
+    window.delivered = new Set();
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (...args) {
+      this.addEventListener('loadend', () => window.delivered.add(this.getResponseHeader('x-response')));
+      return send.apply(this, args);
+    };
+  });
+  const pending = new Map();
+  await page.route('**/v1/**', route => {
+    const request = route.request();
+    const { pathname, search, searchParams } = new URL(request.url());
+    const key = `${request.method()} ${pathname}${search}`;
+    if (pending.has(key)) {
+      pending.get(key)(route);
+      pending.delete(key);
+      return;
+    }
+    if (request.method() !== 'GET') {
+      unexpected.push(key);
+      return route.abort();
+    }
+    const id = searchParams.get('scope');
+    const note = { id: `${id}/review`, text: `Review ${id}?`, kind: 'QUESTION', status: 'OPEN', createdAt: now };
+    const data = {
+      [path(A)]: detail(A), [path(B)]: detail(B), '/v1/notes': notes(id),
+      '/v1/needs': { needs: [{ kind: 'note', note }] }, '/v1/prompt-queues': { queues: [] },
+      '/v1/conversations': { conversations: [] }, '/v1/scopes': { scopes: [{ path: A }, { path: B }] },
+    };
+    return route.fulfill({ json: data[pathname] ?? {} });
+  });
+
+  // Match the actual method and escaped target before releasing anything.
+  let seq = 0;
+  async function hold(key, trigger, body) {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    pending.set(key, resolve);
+    const timer = setTimeout(() => reject(new Error(`Missing ${key}; unexpected: ${unexpected}`)), 6000);
+    const [route] = await Promise.all([promise, trigger()]).finally(() => clearTimeout(timer));
+    if (body) assert.deepEqual(route.request().postDataJSON(), body);
+    return async (json, status = 200) => {
+      const tag = String(++seq);
+      await route.fulfill({ json, status, headers: { 'x-response': tag } });
+      // Wait for this XHR and Elm's paint before checking that nothing changed.
+      await page.waitForFunction(t => window.delivered.has(t), tag);
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    };
+  }
+  const navigate = url => page.evaluate(url => {
+    history.pushState(null, '', url);
+    dispatchEvent(new PopStateEvent('popstate'));
+  }, url);
+  const visit = id => navigate(`/ws/${id}`);
+  const refresh = () => page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
+  const steer = page.locator('#steer input');
+  const menu = async action => {
+    await page.getByLabel('more', { exact: true }).click();
+    await page.locator(`#${action}`).click();
+  };
+  const send = async text => {
+    await steer.fill(text);
+    await steer.press('Enter');
+  };
+  const heading = text => page.getByRole('heading', { name: text, exact: true }).waitFor();
+  async function checkB(expected = title(B)) {
+    assert.equal(new URL(page.url()).pathname, `/ws/${B}`);
+    assert.equal(await page.locator('h1').innerText(), expected);
+    assert.equal(await page.getByText('Final report', { exact: true }).getAttribute('href'), report(B));
+    assert.equal(await page.locator('.page-head a[href*="/pull/"]').getAttribute('href'), pr(B));
+    assert.equal(await page.locator('.rail a[href*="/pull/"]').getAttribute('href'), pr(B));
+    assert.equal(await page.locator('.note-line').getAttribute('title'), `Format for ${B}`);
+    assert.equal(await page.locator('.need-text').innerText(), `Review ${B}?`);
+  }
+  const shot = async name => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: `screens/${name}.png` });
+  };
+
+  const first = await hold(`GET ${path(A)}`, () => page.goto(`/ws/${A}`, { waitUntil: 'domcontentloaded' }));
+  await visit(B);
+  await heading(title(B));
+  await first(detail(A));
+  await checkB();
+  console.log('✔ late initial detail cannot change heading or PR/report targets');
+
+  const oldSteer = await hold(`POST ${path(B)}/steer`, () => send('First draft'), { text: 'First draft' });
+  const oldTick = await hold(`POST ${path(B)}/tick`, () => menu('tick'), {});
+  const oldRead = await hold(`GET ${path(B)}`, refresh);
+  await visit(A);
+  await heading(title(A));
+  const lateNotes = await hold(`GET /v1/notes?scope=${encodeURIComponent(A)}`, refresh);
+  const lateDetail = await hold(`GET ${path(A)}`, refresh);
+  await visit(B);
+  await heading(title(B));
+  await steer.fill('Keep this edit');
+  await lateDetail(detail(A));
+  await lateNotes(notes(A));
+  await oldRead({ error: 'gone' }, 404);
+  await oldSteer({});
+  await oldTick({ error: 'previous tick' }, 500);
+  await checkB();
+  assert.equal(await steer.inputValue(), 'Keep this edit');
+  assert.doesNotMatch(await page.locator('main').innerText(), /previous tick|Sent to the factory/);
+  console.log('✔ live reads, 404, steer success and tick failure across visits, including B → A → B');
+
+  const staleError = await hold(`GET ${path(B)}`, refresh);
+  const stale = await hold(`GET ${path(B)}`, refresh);
+  const fresh = await hold(`GET ${path(B)}`, refresh);
+  await fresh(detail(B, 'Export orders (updated)'));
+  await stale(detail(B));
+  await staleError({ error: 'gone' }, 404);
+  await checkB('Export orders (updated)');
+  assert.equal(await steer.inputValue(), 'Keep this edit');
+  const bad = await hold(`GET ${path(B)}`, refresh);
+  await bad(detail(A));
+  await checkB('Export orders (updated)');
+  const sent = await hold(`POST ${path(B)}/steer`, () => send('Send this'), { text: 'Send this' });
+  await steer.fill('Next draft');
+  await sent({});
+  assert.equal(await steer.inputValue(), 'Next draft');
+  const tick = await hold(`POST ${path(B)}/tick`, () => menu('tick'), {});
+  await tick({});
+  await heading(title(B));
+  await checkB();
+  await shot('workstream-light');
+  console.log('✔ latest live refresh wins, wrong payload rejected, new edit survives and Tick reloads');
+
+  const dialog = page.getByRole('dialog');
+  const close = () => dialog.getByLabel('close', { exact: true }).click();
+  const confirm = dialog.locator('[data-confirm-delete]');
+  const typed = dialog.getByLabel('type the path to confirm');
+  const open = () => hold(`DELETE ${path(B)}?preview=1`, () => menu('delete'), {});
+  const noteId = `${B}/review`;
+  const notePath = `/v1/notes/${encodeURIComponent(noteId)}`;
+  const openNote = () => hold(`DELETE ${notePath}?preview=1`, () => page.getByTitle('delete this note: a preview first').click(), {});
+  const token = (token, deleteBranches = false) => ({ token, closeDraftPRs: false, deleteBranches });
+  const delayed = await open();
+  await close();
+  const current = await openNote();
+  await current(preview(noteId, 'note', 1, 'note'));
+  await delayed(preview(B, 'wrong', 16));
+  assert.equal(await dialog.getAttribute('aria-label'), `delete note ${noteId}`);
+  assert.match(await dialog.innerText(), /1 note\./);
+  assert.equal(await typed.count(), 0);
+  const deleted = await hold(`DELETE ${notePath}`, () => confirm.click(), token('note'));
+  await close();
+  const earlier = await open();
+  await close();
+  const latest = await open();
+  await earlier(preview(B, 'earlier', 2));
+  assert.equal(await confirm.count(), 0);
+  await latest(preview(B, 'latest', 3));
+  await deleted({ result: {} });
+  assert.equal(await dialog.getAttribute('aria-label'), `delete workstream ${B}`);
+  assert.match(await dialog.innerText(), /3 notes/);
+  await typed.fill(A);
+  assert(await confirm.isDisabled());
+  await typed.fill(B);
+  const branches = dialog.locator('[data-opt="deleteBranches"]');
+  await branches.check();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('preview-dark');
+  console.log('✔ delayed workstream preview cannot turn note confirmation into workstream deletion; same-target reopen and late completion');
+
+  const refused = await hold(`DELETE ${path(B)}`, () => confirm.click(), token('latest', true));
+  await refused(preview(B, 'changed', 4), 409);
+  assert.match(await dialog.innerText(), /4 notes/);
+  assert.equal(await typed.inputValue(), '');
+  assert(!await branches.isChecked());
+  assert(await confirm.isDisabled());
+  await typed.fill(B);
+  const retried = await hold(`DELETE ${path(B)}`, () => confirm.click(), token('changed'));
+  await retried(preview(B, 'wrong-kind', 1, 'note'), 409);
+  assert.equal(await confirm.count(), 0);
+  await close();
+  const wrong = await open();
+  await wrong(preview(A, 'wrong-root', 5));
+  assert.equal(await confirm.count(), 0);
+  await close();
+  await page.getByLabel('colour scheme', { exact: true }).click();
+  await page.locator('button[title="gruvbox-dark-hard"]').click();
+  await checkB();
+  await shot('workstream-gruvbox');
+  console.log('✔ fresh confirmation and token on 409, wrong root/kind fail closed');
+
+  // Scopes keeps the page model on history navigation. An old error must
+  // not displace a new dialog there either.
+  const scopePath = id => `/v1/scopes/${encodeURIComponent(id)}`;
+  const openScope = id => hold(`DELETE ${scopePath(id)}?preview=1`, () => page.locator(`[data-delete="scope:${id}"]`).click(), {});
+  await navigate(`/scopes?scope=${A}`);
+  const oldScope = await openScope(A);
+  await navigate(`/scopes?scope=${B}`);
+  await dialog.waitFor({ state: 'hidden' });
+  const newScope = await openScope(B);
+  await newScope(preview(B, 'scope', 6, 'scope'));
+  await oldScope({ error: 'old scope' }, 500);
+  assert.equal(await dialog.getAttribute('aria-label'), `delete scope ${B}`);
+  assert.match(await dialog.innerText(), /6 notes/);
+  await typed.fill(B);
+  const done = await hold(`DELETE ${scopePath(B)}`, () => confirm.click(), token('scope'));
+  await done({ result: { deleted: { counts: { notes: 6 } } } });
+  await dialog.getByText('Done', { exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(unexpected, []);
+  console.log('✔ scope selection change, late preview error and successful confirmation; only expected writes');
+} finally {
+  await browser.close();
+}
