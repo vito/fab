@@ -28,8 +28,10 @@ type Recorder {
   }
 
   """
-  Record one problem immediately. For IMPORTANT, claim what breaks and
-  say in worth for whom and why that merits a rebuild. Cite one to five
+  Record one problem immediately. IMPORTANT means advise against merging:
+  reproduced or near-certain from code AND material in realistic use. Claim
+  what breaks; say in worth for whom and why another repair round is needed.
+  Keep lesser issues as CONCERN or NIT even if reproduced. Cite one to five
   locations at head in parallel arrays (line numbers from 1 and exact code).
   For no clear fix give the reason in fix and choose FOUNDATIONAL or DECISION.
   previous: the previous review's number if still open. regression: instead,
@@ -59,7 +61,10 @@ type Recorder {
 
   """
   Keep one finding or merge several describing a single problem. Choose
-  the strongest as lead. Give a reason. When merging decisions and defects,
+  a lead whose claim and worth justify your severity. Challenge IMPORTANT:
+  advise against merging only for reproduced or near-certain defects with
+  material impact in realistic use. Downgrade correct but immaterial ones
+  to CONCERN or NIT. Explain why. When merging decisions and defects,
   supply explicit decision text to record a decision, or choose a defect as
   lead and leave decision empty to keep the defect.
   """

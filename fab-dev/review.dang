@@ -61,6 +61,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   assert(message: jevResult) { triage.complete and triage.findings.length == 1 and triage.findings[0]!.sources == [1, 5] and triage.body.contains("70%") }
   let state = inGate(f)
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
+  checkMateriality(source, f)
   checkMixedTriage(source, f, blocked)
   assert(message: blocked) { phaseOf(blocked) == "build" }
   let partial = reviewer.tally(source: source, base: source.git.head, journal: frozen)
@@ -69,6 +70,8 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   # No answer from one finder: keep its work, but don't advance the baseline.
   let unfinished = reviewer.tally(source: source, base: source.git.head, journal: frozen.replaceMatches(`"actor":"two","at":"[^"]+","kind":"complete"`, with: "\"actor\":\"two\",\"kind\":\"unfinished\""))
   assert(message: unfinished) { unfinished.contains("\"complete\":false") and unfinished.contains("\"answered\":1") and unfinished.contains("private impact") }
+  let failedTriage = reviewer.tally(source: source, base: source.git.head, journal: journal.replace("\"jev\":false", "\"jev\":true").replace("\"sealed\":true", "\"sealed\":true,\"outcome\":{\"judgments\":{\"note\":\"triage failed\"}}"))
+  assert(message: failedTriage) { failedTriage.contains("\"complete\":false") and failedTriage.contains("private impact") and failedTriage.contains("triage failed") }
   let clean = checkReplay(source, svc, f, blocked)
   let retry = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
   let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
@@ -128,6 +131,43 @@ let probeTip(source: Workspace!): GitRef! {
   source.git.head.withCommit(changes: delta, message: "probe", date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "probe@example.com")
 }
 
+# Canned judgments, real citation checks and factory verdicts. No model.
+let checkMateriality(source: Workspace!, f: Dagger.Factory!): Void {
+  let base = source.git.head
+  let code = "retry(previousTask)\nremove(onlyBackup)\n"
+  let tip = base.withCommit(changes: directory.withNewFile("worker", code).changes(directory), message: "retry", date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "probe@example.com")
+  let entry(actor: String!, line: Int!, claim: String!, worth: String!, reproduction: String!): String! {
+    JSON.encode({{actor, kind: "finding", finding: {{claim, worth, reproduction, severity: "IMPORTANT", fixKind: "change", fix: "guard retry", causedByChange: true,
+      locations: [{{path: "worker", line, evidence: code.split("\n")[line - 1]!}}]}}}})
+  }
+  let retry = entry("one", 1, "Stopping a replacement during retry can repeat an old assignment", "Owner may need to repeat guidance", "Interrupted retry and saw the old task")
+  let loss = entry("two", 2, "Retry deletes the only backup before saving", "Owner cannot recover work if that save fails", "")
+  let state = inGate(f)
+  let check(pair: [String!]!, votes: String, verdict: String!, impact: String!): Void {
+    let entries = pair + ["one", "two"].map { actor => JSON.encode({{actor, kind: "complete"}}) }
+    if (votes == null) {
+      entries += [JSON.encode({{actor: "editor", kind: "ruling", ruling: {{findings: [1], lead: 1, severity: "CONCERN", causedByChange: true, why: "real but easily retried"}}}}), JSON.encode({{actor: "editor", kind: "complete"}})]
+    }
+    let journal = `{"run":"stakes","head":"${tip.commitSHA}","base":"${base.commitSHA}","sealed":true,"round":1,"labels":["one","two"],"entries":[${entries.join(",")}]}`
+    let review = reviewer.tally(source: source, base: base, head: tip, journal: journal, triageResponse: votes)
+    let result: {{findings: [{{severity: String!, worth: String!}}!]!}}! = JSON.decode(review)
+    let gate = parsed(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
+    assert(message: review) { gate.state.lastGate!.verdict == verdict and result.findings.length == 1 and result.findings[0]!.worth.contains(impact) and result.findings[0]!.severity == (if (verdict == "BLOCK") { "IMPORTANT" } else { "CONCERN" }) }
+    null
+  }
+  check([retry], null, "PASS", "repeat guidance")
+  # Even a mistaken merge can't combine the retry's reproduction with
+  # the other finding's stakes. A supported blocker must lead the group.
+  let votes = """
+    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},
+      "reproduced_0":{"type":"noul","noul":1},"material_0":{"type":"noul","noul":0.69},
+      "certain_1":{"type":"noul","noul":0.68},"material_1":{"type":"noul","noul":1}}}
+  """
+  check([retry, loss], votes, "PASS", "repeat guidance")
+  check([retry, loss], votes.replace("0.68", "0.70"), "BLOCK", "cannot recover")
+  null
+}
+
 # The decision is anchored in the new file. It cannot supply severity or
 # causation to a defect outside the diff, even when Jev groups the pair.
 let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): Void {
@@ -135,7 +175,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
   let tip = probeTip(source)
   let state = inGate(f)
   let same = """
-    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},"reproduced_0":{"type":"noul","noul":1},"reproduced_1":{"type":"noul","noul":1}}}
+    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},"reproduced_0":{"type":"noul","noul":1},"reproduced_1":{"type":"noul","noul":1},"material_0":{"type":"noul","noul":1},"material_1":{"type":"noul","noul":1}}}
   """
   let decision(tier: String!): String! {
     JSON.encode({{actor: "one", kind: "finding", finding: {{claim: "choice", worth: "impact", severity: tier, fix: "record", fixKind: "decision", causedByChange: true, locations: [{{path: "new-file.txt", line: 1, evidence: "probe"}}]}}}})
@@ -235,7 +275,9 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   assert { advisory.contains("PRE-EXISTING") }
   let conflict = journal.replace("\"previous\":0,\"regression\":\"\"", "\"previous\":0,\"regression\":\"1:1\"").replace("\"causedByChange\":false", "\"causedByChange\":true").replace("\"since\":\"" + sha + "\"", "\"since\":\"" + base.commitSHA + "\"")
   let separate = reviewer.tally(source: source, base: base, head: tip, since: base, journal: conflict, triageResponse: """
-    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1}}}
+    {"model":"test","answers":{"same_0_1":{"type":"noul","noul":1},
+      "certain_0":{"type":"noul","noul":1},"material_0":{"type":"noul","noul":1},
+      "certain_1":{"type":"noul","noul":1},"material_1":{"type":"noul","noul":1}}}
   """)
   # Jev cannot merge a regression into a restatement. The regression
   # cites only unchanged go.mod; the carried blocker still blocks.
