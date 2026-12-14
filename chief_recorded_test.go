@@ -55,7 +55,7 @@ func TestRecordedChief(t *testing.T) {
 	service := Handler(queue, runner)
 	var calls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || (r.URL.Path != "/v1/needs" && r.URL.Path != "/v1/workstreams/work/events") {
+		if r.Method != "GET" || (r.URL.Path != "/v1/needs" && r.URL.Path != "/v1/prompts" && r.URL.Path != "/v1/workstreams/work/events") {
 			http.Error(w, "unexpected", 400)
 			return
 		}
@@ -114,7 +114,7 @@ func TestRecordedChief(t *testing.T) {
 					Seed     struct{ Tools, Model string }
 				}
 			}
-			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model} messages{role content{kind callId text toolName arguments errored}}}}`, map[string]any{"h": h}, &d); err != nil {
+			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model} messages{role content{kind callId text toolName arguments errored signature}}}}`, map[string]any{"h": h}, &d); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") || !strings.HasPrefix(d.Agent.Seed.Model, "recording/") {
@@ -122,10 +122,32 @@ func TestRecordedChief(t *testing.T) {
 			}
 			msgs := d.Agent.Messages
 			if i == 0 {
-				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"opaque-A+/="},{"kind":"TEXT","text":"checking","signature":"opaque-B"},{"kind":"THINKING","text":"second summary","signature":"opaque-C"},{"kind":"TOOL_CALL","signature":"opaque-D","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-2","toolName":"events","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-2","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-3","toolName":"prompts","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-3","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
+				var seed []engineMessage
+				if err := json.Unmarshal(raw, &seed); err != nil {
+					t.Fatal(err)
+				}
+				replayed, err := publicOutput(seed, "list please")
+				if err != nil || len(replayed) != 7 {
+					t.Fatal("incomplete replay", err)
+				}
+				for _, m := range []AgentMessage{history[0].Output[0], replayed[0]} {
+					if m.Text != "checking" || len(m.Blocks) != 4 || m.Blocks[0].Text != "synthetic summary" || m.Blocks[2].Text != "second summary" {
+						t.Fatal("signed message shape", m)
+					}
+					for j, kind := range []string{"THINKING", "TEXT", "THINKING", "TOOL_CALL"} {
+						if m.Blocks[j].Kind != kind || m.Blocks[j].Signature != []string{"opaque-A+/=", "opaque-B", "opaque-C", "opaque-D"}[j] {
+							t.Fatalf("lost kind or signature at %d", j)
+						}
+					}
+				}
+				if !strings.Contains(replayed[5].Blocks[0].Text, "approval-1") || !strings.Contains(string(replayed[4].Blocks[0].Arguments), "workstream") {
+					t.Fatal("lost prompts listing or filter")
+				}
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
@@ -134,7 +156,7 @@ func TestRecordedChief(t *testing.T) {
 						t.Fatalf("missing %s in reconstructed seed", want)
 					}
 				}
-				if len(history[0].Output) != 5 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
+				if len(history[0].Output) != 7 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
 					t.Fatalf("tool exchange: %+v", history[0])
 				}
 			}
@@ -159,6 +181,9 @@ func TestRecordedChief(t *testing.T) {
 				held.Client.Query(ctx, `query($h:String!){agent(handle:$h){error}}`, map[string]any{"h": h}, &why)
 				t.Fatalf("%s %v %+v: %s", state, err, out, why.Agent.Error)
 			}
+			if i == 1 && (len(out) != 1 || len(out[0].Blocks) != 1 || out[0].Blocks[0].Kind != "TEXT") {
+				t.Fatal("unexpected blocks on plain model reply")
+			}
 			x := history.latest()
 			x.State, x.Output = state, out
 			if err := st.checkpoint(ctx, x); err != nil {
@@ -166,7 +191,7 @@ func TestRecordedChief(t *testing.T) {
 			}
 		}()
 	}
-	if calls.Load() != 2 {
+	if calls.Load() != 3 {
 		t.Fatalf("tool ran %d times", calls.Load())
 	}
 }

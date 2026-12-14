@@ -274,21 +274,18 @@ func TestChiefModule(t *testing.T) {
 	}
 }
 
-func TestPrivateWrappedCalls(t *testing.T) {
+func TestChiefToolData(t *testing.T) {
 	var messages []engineMessage
 	if err := json.Unmarshal([]byte(`[
  {"role":"USER","content":[{"kind":"TEXT","text":"ok"}]},
- {"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","toolName":"answerPrompt","callId":"a","arguments":{"answer":"PRIVATE"}},{"kind":"TOOL_CALL","toolName":"Timeout","callId":"b","arguments":"{\"tool\":\"Timeout\",\"arguments\":{\"tool\":\"answerPrompt\",\"arguments\":{\"answer\":\"PRIVATE\"}}}"}]},
- {"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"a","text":"PRIVATE"},{"kind":"TOOL_RESULT","callId":"b","text":"PRIVATE"}]}]`), &messages); err != nil {
+ {"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","toolName":"prompts","callId":"a","arguments":"{\"workstream\":\"sample\"}"},{"kind":"TOOL_CALL","toolName":"Timeout","callId":"b","arguments":"{\"tool\":\"secretStatus\"}"}]},
+ {"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"a","text":"No pending prompts"},{"kind":"TOOL_RESULT","callId":"b","text":"not configured"}]}]`), &messages); err != nil {
 		t.Fatal(err)
 	}
 	out, err := publicOutput(messages, "ok")
 	raw, _ := json.Marshal(out)
-	if err != nil || len(out) != 2 || len(out[1].Blocks) != 2 || strings.Contains(string(raw), "PRIVATE") {
+	if err != nil || len(out) != 2 || len(out[1].Blocks) != 2 || !strings.Contains(string(raw), "sample") || !strings.Contains(string(raw), "secretStatus") || out[1].Blocks[0].Text != "No pending prompts" || out[1].Blocks[1].Text != "not configured" {
 		t.Fatal(string(raw), err)
-	}
-	if privateCall("Timeout", json.RawMessage(`{"tool":"needs"}`)) {
-		t.Fatal("non-private target")
 	}
 }
 
@@ -297,7 +294,7 @@ func TestChiefPublicOutput(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[
  {"role":"SYSTEM","content":[{"kind":"TEXT","text":"private system"}]},
  {"role":"USER","content":[{"kind":"TEXT","text":"ok"}]},
- {"role":"ASSISTANT","content":[{"kind":"THINKING","text":"private thoughts"},{"kind":"TEXT","text":"checking"},{"kind":"TOOL_CALL","callId":"a","toolName":"read","arguments":"{}"},{"kind":"TOOL_CALL","callId":"b","toolName":"answerPrompt","arguments":"private answer"}]},
+ {"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"signed"},{"kind":"TEXT","text":"checking"},{"kind":"TOOL_CALL","callId":"a","toolName":"read","arguments":"{}"},{"kind":"TOOL_CALL","callId":"b","toolName":"answerPrompt","arguments":"{}"}]},
  {"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"a","errored":true,"text":"no file"}]},
  {"role":"USER","content":[{"kind":"TEXT","text":"private injected"}]}
  ]`), &messages); err != nil {
@@ -310,7 +307,7 @@ func TestChiefPublicOutput(t *testing.T) {
 	history := thread{{threadSummary: threadSummary{State: "interrupted"}, Input: "ok", Output: out}, {threadSummary: threadSummary{State: "running"}, Input: "next"}}
 	r := history.replay()
 	raw, _ := json.Marshal(r)
-	if len(out) != 2 || strings.Contains(string(raw), "private") || len(r) != 6 || r[1].Blocks[1].CallID != "a" || !r[2].Blocks[0].Errored || r[3].Blocks[0].CallID != "b" || r[5].Text != "next" {
+	if len(out) != 2 || strings.Contains(string(raw), "private") || len(r) != 6 || r[1].Text != "checking" || r[1].Blocks[0].Signature != "signed" || r[1].Blocks[2].CallID != "a" || !r[2].Blocks[0].Errored || r[3].Blocks[0].CallID != "b" || r[5].Text != "next" {
 		t.Fatal(string(raw))
 	}
 }

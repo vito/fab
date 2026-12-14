@@ -1,7 +1,8 @@
-# Only the public, text subset. Never step the model to restore history.
+# Restore provider blocks in order without stepping the model.
 type ChiefBlock {
   kind: String!
   text: String! = ""
+  signature: String! = ""
   callId: String! = ""
   toolName: String! = ""
   arguments: Dagger.JSON = null
@@ -20,9 +21,10 @@ let replayChief(base: LLM!, history: String!): LLM! {
       chat.withResponse(content: m.blocks.map { b =>
         if (b.kind == "TOOL_CALL") {
           LLMContentBlockInput(kind: LLMContentBlockKind.TOOL_CALL, callId: b.callId,
-            toolName: b.toolName, arguments: b.arguments)
+            toolName: b.toolName, arguments: b.arguments, signature: b.signature)
         } else {
-          LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: b.text)
+          let kind = if (b.kind == "THINKING") { LLMContentBlockKind.THINKING } else { LLMContentBlockKind.TEXT }
+          LLMContentBlockInput(kind: kind, text: b.text, signature: b.signature)
         }
       })
     } else {

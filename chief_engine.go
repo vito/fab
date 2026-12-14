@@ -162,7 +162,7 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 	return c.client.Query(ctx, query, map[string]any{"h": c.handle}, nil)
 }
 
-const chiefMessages = `query($h:String!){ agent(handle:$h){ messages {role content {kind text toolName arguments callId errored content { kind text }}} } }`
+const chiefMessages = `query($h:String!){ agent(handle:$h){ messages {role content {kind text signature toolName arguments callId errored content { kind text }}} } }`
 
 type engineMessage struct {
 	Role    string
@@ -244,34 +244,10 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	return "interrupted", out, nil
 }
 
-// Keep an exchange's shape without replaying private questions or answers.
-func privateCall(name string, args json.RawMessage) bool {
-	// Timeout forwards another call, including its private arguments and
-	// result. The engine's JSON scalar may itself be a JSON string.
-	for depth := 0; strings.EqualFold(name, "Timeout"); depth++ {
-		if depth >= 8 {
-			return true
-		}
-		var encoded string
-		if json.Unmarshal(args, &encoded) == nil {
-			args = json.RawMessage(encoded)
-		}
-		var inner struct {
-			Tool      string
-			Arguments json.RawMessage
-		}
-		if json.Unmarshal(args, &inner) != nil || inner.Tool == "" {
-			return true
-		}
-		name, args = inner.Tool, inner.Arguments
-	}
-	name = strings.ToLower(name)
-	return strings.Contains(name, "prompt") || strings.Contains(name, "secret")
-}
-
 // Look back to the exact accepted input, not a count of seed messages:
 // system prompts may change, and replay may add interruption markers.
-// No system, thinking, signatures, media or injected user prompts.
+// Keep provider-exposed blocks in order. Only TEXT contributes to the
+// visible reply. System, media and injected user prompts are not replayed.
 func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error) {
 	start := -1
 	for i, m := range messages {
@@ -283,38 +259,32 @@ func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error
 		return nil, errors.New("missing input")
 	}
 	var out []AgentMessage
-	calls := map[string]bool{} // call ID -> private
+	calls := map[string]bool{}
 	for _, m := range messages[start:] {
 		msg := AgentMessage{Role: m.Role}
 		var texts []string
 		for _, raw := range m.Content {
 			var b MessageBlock
 			switch {
-			case m.Role == "ASSISTANT" && raw.Kind == "TEXT":
-				b = MessageBlock{Kind: "TEXT", Text: raw.Text}
-				texts = append(texts, b.Text)
+			case m.Role == "ASSISTANT" && (raw.Kind == "TEXT" || raw.Kind == "THINKING"):
+				b = MessageBlock{Kind: raw.Kind, Text: raw.Text}
+				if b.Kind == "TEXT" {
+					texts = append(texts, b.Text)
+				}
 			case m.Role == "ASSISTANT" && raw.Kind == "TOOL_CALL":
-				calls[raw.CallID] = privateCall(raw.ToolName, raw.Arguments)
+				calls[raw.CallID] = true
 				b = MessageBlock{Kind: raw.Kind, CallID: raw.CallID, ToolName: raw.ToolName, Arguments: raw.Arguments}
-				if calls[raw.CallID] {
-					b.Arguments = json.RawMessage(`"{}"`)
-				}
-			case m.Role == "USER" && raw.Kind == "TOOL_RESULT":
-				if _, known := calls[raw.CallID]; !known {
-					continue
-				}
+			case m.Role == "USER" && raw.Kind == "TOOL_RESULT" && calls[raw.CallID]:
 				b = MessageBlock{Kind: raw.Kind, CallID: raw.CallID, Text: raw.Text, Errored: raw.Errored}
 				for _, nested := range raw.Content {
 					if nested.Kind == "TEXT" {
 						b.Text += nested.Text
 					}
 				}
-				if calls[raw.CallID] {
-					b.Text = "[private prompt omitted]"
-				}
 			default:
 				continue
 			}
+			b.Signature = raw.Signature
 			msg.Blocks = append(msg.Blocks, b)
 		}
 		msg.Text = strings.Join(texts, "\n\n")

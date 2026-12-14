@@ -401,10 +401,18 @@ runtime is gone or the launch outcome unknown, it keeps the last saved
 prefix and marks the turn interrupted; even the last tool result can be
 missing. There is no exactly-once guarantee for external effects.
 
-`conversation_turns` in `fab.db` holds the owner text and public text/tool
-blocks, including IDs, arguments and error flags. The next turn rebuilds
-history without running past calls, loading a trace or restoring a workspace.
-No media, reasoning, system prompts or approval payloads are replayed.
+`conversation_turns` in `fab.db` holds owner inputs and ordered Dagger
+transcript blocks, including tool IDs, arguments, results and error flags.
+Provider-exposed reasoning appears in `messages[].blocks` as `THINKING`,
+not in the reply's `text`. Only providers that return it contribute those
+blocks. Opaque assistant block signatures are stored and replayed, never
+returned by the conversation API. The next turn rebuilds history without
+running past calls, loading a trace or restoring a workspace.
+
+Media and system messages are not imported. Tool exchanges are kept as
+Dagger reports them, without filtering tool names or inspecting wrappers.
+Enter secrets only through the separate prompt UI, not in chat. Queue
+answers are not copied into history from that channel.
 Persistent event views omit note bodies and relayed answers; an appended
 brief is clipped at the first relay. Explicit note reads and owner inputs
 are still durable chat text. Failure details show a category, never raw
