@@ -31,7 +31,7 @@ view =
             , div [ class "guide-track" ] (List.map phase Ui.mainPhases)
             , div [ class "guide-next" ]
                 [ Ui.icon Icon.gitPullRequest
-                , span [] [ strong [] [ text "Your turn at delivery. " ], text "Open the workstream from Home for activity, review rounds, PR links and the report when available. Review the draft, mark it ready and merge on GitHub. Fab never merges for you." ]
+                , span [] [ strong [] [ text "Your turn at delivery. " ], text "Open the workstream from Home. Check review advisories even on PASS. Use Steer if you want more work. Follow the PR links to review the draft, mark it ready and merge on GitHub. Fab never merges for you." ]
                 ]
             , h2 [] [ text "What changes, and who acts next?" ]
             , div [ class "guide-answers card" ]
@@ -56,8 +56,9 @@ view =
                     , rule "Factory question" "A choice about execution, such as Retry. Pick an offered action. This directs the run; it doesn’t create a DECISION. Tick in the workstream menu asks the factory to step now; it won’t advance past an open factory question."
                     , rule "Prompt" "An engine request for input or permission, such as approval to push. Rules or remembered grants can answer approvals. Respond to pending cards to release the waiting caller. See Sessions for queues and grants."
                     ]
-                , topic "What if the gate blocks or a PR closes?"
-                    [ rule "BLOCK" "An important defect sends the work back to Build for fixes or explanations, then another review. After two automatic kick-backs, another BLOCK waits in Gate. In Needs you, review the impact and the builder’s replies."
+                , topic "What does the gate check? What if it blocks or a PR closes?"
+                    [ rule "Review" "The first review covers the whole change. Follow-ups usually recheck earlier findings and review only what changed since the last verdict. A serious new finding outside that difference can surface as an advisory even on PASS."
+                    , rule "BLOCK" "An in-scope IMPORTANT finding sends the work back to Build for fixes or explanations, then another review. After two automatic kick-backs, another BLOCK waits in Gate. In Needs you, review the impact and the builder’s replies."
                     , rule "Your choice" "Kick back once more with optional guidance (another BLOCK asks again), Accept risk and deliver a draft (the BLOCK stands), or Stop (Failed, TASK DROPPED, no retry question). To reuse a PR already marked ready after a BLOCK, convert it back to draft on GitHub."
                     , rule "No verdict" "If review returns without a verdict, choose whether to rerun the gate or deliver a draft without one. A review error can instead lead to Failed."
                     , rule "Closed without merging" "Choose Reopen, Open a new PR or Abandon. If the change spans a stack of PRs, Fab checks for every layer to merge. A reporter can finish later; the report isn’t the merge signal."
@@ -69,7 +70,9 @@ view =
                     ]
                 , topic "How do I redirect work or interpret agent status?"
                     [ rule "Steer" "Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. Otherwise it goes to the builder or a replacement and can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count."
-                    , rule "Agent" "Running, waiting for input, paused and idle describe an agent, not a workstream phase. Message goes straight to that agent and doesn’t trigger another review. Pause then steer to redirect a builder. Stopping a builder the factory is waiting for can lead to Failed."
+                    , rule "Agents" "Running, waiting for input, paused and idle describe an agent, not a workstream phase. Pause interrupts one agent. If the factory was waiting for it, it keeps waiting. Stopping an awaited builder can lead to Failed."
+                    , rule "Resume" "In the workstream’s Agents list, click Resume on a paused agent to continue with any queued messages. This sends nothing new. To add guidance, open its transcript and use Send & resume. This sends one direct message, then resumes that same agent. Neither action changes the brief or requests another review."
+                    , rule "Check Activity" "“Steered the running turn” on a direct message isn’t a workstream Steer. “Queued” means accepted, not necessarily read. A plain send doesn’t resume a paused agent. If the message was accepted but resuming failed and the agent is still paused, click Resume. Don’t resend the message."
                     , p [] [ link "/sessions" "Sessions", text " shows where agents run and links to traces. An active session hosts agents; it can end while a PR waits for merge. The run and its notes survive; later work can open a fresh session." ]
                     ]
                 ]
