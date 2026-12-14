@@ -41,7 +41,8 @@ type Conversation struct {
 
 // AgentMessage is one message of an agent's conversation.
 type AgentMessage struct {
-	Role string `json:"role"` // SYSTEM, USER, ASSISTANT
+	Role      string `json:"role"`                // SYSTEM, USER, ASSISTANT
+	TurnState string `json:"turnState,omitempty"` // accepted conversation inputs only
 	// Text is the message's TEXT blocks, joined.
 	Text       string         `json:"text"`
 	Blocks     []MessageBlock `json:"blocks"`

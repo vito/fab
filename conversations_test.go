@@ -108,7 +108,7 @@ func TestConversationDemo(t *testing.T) {
 	call(t, srv, "POST", path+"/resume", nil, 409, nil)
 	call(t, srv, "POST", path+"/messages", map[string]string{"text": "now?"}, 202, nil)
 	d := chatState(t, srv, path, "idle")
-	if len(d.Messages) != 3 || !strings.Contains(d.Messages[2].Text, "first") || d.Conversation.Model != "specific" {
+	if len(d.Messages) != 3 || d.Messages[0].TurnState != "interrupted" || d.Messages[1].TurnState != "idle" || !strings.Contains(d.Messages[2].Text, "first") || d.Conversation.Model != "specific" {
 		t.Fatalf("continued: %+v", d)
 	}
 	if d := chatState(t, srv, other, "interrupted"); len(d.Messages) != 1 || d.Messages[0].Text != "second" {

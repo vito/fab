@@ -365,7 +365,8 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
 - `GET /v1/conversations` → `{conversations:[{id,title,state,model,updatedAt}]}`,
   newest activity first. `GET /v1/conversations/{id}` and successful POSTs
   return `{conversation:summary,messages:[AgentMessage],error?:string}`.
-  Messages are chronological; blocks include `callId` on tool calls and
+  Messages are chronological; accepted user inputs retain `turnState` even
+  after continuation. Blocks include `callId` on tool calls and
   results. Poll while active: board SSE carries feed entries, not conversation
   updates. Demo and real conversations are separate even in a shared home.
 - `POST /v1/conversations/{id}/pause` or `/resume` with `{}` controls the

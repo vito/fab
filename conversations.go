@@ -47,6 +47,7 @@ type turn struct {
 	threadSummary
 	Number        int
 	Input, Handle string
+	Failure       string // safe category, never raw engine errors
 	Output        []AgentMessage
 }
 
@@ -67,14 +68,20 @@ type threadDetail struct {
 func (t thread) detail() threadDetail {
 	d := threadDetail{Conversation: t.latest().threadSummary}
 	for _, x := range t {
-		d.Messages = append(d.Messages, textMessage("USER", x.Input))
+		input := textMessage("USER", x.Input)
+		input.TurnState = x.State
+		d.Messages = append(d.Messages, input)
 		d.Messages = append(d.Messages, x.Output...)
 	}
 	switch d.Conversation.State {
 	case "interrupted":
 		d.Error = "The chief was interrupted. Actions may have taken effect. Check before asking again."
 	case "failed":
-		d.Error = "The turn failed. Check any actions before asking again."
+		d.Error = t.latest().Failure
+		if d.Error == "" {
+			d.Error = "The turn failed."
+		}
+		d.Error += " Check any actions before asking again."
 	}
 	return d
 }
@@ -98,7 +105,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output FROM conversation_turns WHERE id=? ORDER BY turn`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure FROM conversation_turns WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +115,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &x.Output); err != nil {
@@ -174,8 +181,8 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,updated_at=?
-		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, now(), x.ID, x.Number)
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,updated_at=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, now(), x.ID, x.Number)
 	if err != nil {
 		return err
 	}
