@@ -13,6 +13,7 @@ import (
 // A fresh chief is seeded, not started. Save its handle before resume.
 // On restart only observe an existing turn; never run its input again.
 type chiefRuntime interface {
+	canStart() bool
 	open(ctx context.Context, history thread, attach bool) (chiefTurn, string, error)
 }
 
@@ -122,7 +123,7 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(chiefPollInterval(state)):
 		case req := <-w.commands:
 			if req.pause == (state == "paused") {
 				req.result <- errBusy
@@ -135,6 +136,13 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			cmd = &req
 		}
 	}
+}
+
+func chiefPollInterval(state string) time.Duration {
+	if state == "paused" {
+		return 30 * time.Second // commands wake the worker immediately
+	}
+	return time.Second
 }
 
 func (r *Runner) controlChief(ctx context.Context, id string, pause bool) error {
@@ -223,6 +231,8 @@ type demoTurn struct {
 	paused bool
 	reply  string
 }
+
+func (DemoChief) canStart() bool { return true }
 
 func (d DemoChief) open(_ context.Context, t thread, attach bool) (chiefTurn, string, error) {
 	if attach {

@@ -26,7 +26,11 @@ type engineTurn struct {
 	store               *Store
 	name, handle, input string
 	fresh               bool
+	parked              bool
+	parkedOutput        []AgentMessage
 }
+
+func (e EngineChief) canStart() bool { return e.Factory.FabPort != 0 }
 
 func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
 	x := t.latest()
@@ -61,7 +65,7 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 		return nil, "", err
 	}
 	var data struct{ Factory struct{ Chief string } }
-	query := `query($fab:ID!, $history:String!, $model:String!) { factory(fab:$fab) { chief(history:$history, model:$model) } }`
+	query := fmt.Sprintf(`query($fab:ID!, $history:String!, $model:String!) { factory: %s(fab:$fab) { chief(history:$history, model:$model) } }`, f.field())
 	if err := client.Query(ctx, query, map[string]any{"fab": api, "history": string(history), "model": x.Model}, &data); err != nil {
 		return nil, "", err
 	}
@@ -124,6 +128,7 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 			return errBusy
 		}
 	}
+	c.parked = false
 	c.fresh = false
 	return c.client.Query(ctx, query, map[string]any{"h": c.handle}, nil)
 }
@@ -139,6 +144,22 @@ type engineMessage struct {
 }
 
 func (c *engineTurn) observe(ctx context.Context) (string, []AgentMessage, error) {
+	// Only retry reads, never spawn, resume or any owner action. A transient
+	// failure reading the transcript is not evidence the agent stopped.
+	for delay := time.Second; ; delay *= 2 {
+		state, out, err := c.observeOnce(ctx)
+		if err == nil || delay > 4*time.Second {
+			return state, out, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// Read state first: if settled, the messages read afterwards must
@@ -147,6 +168,10 @@ func (c *engineTurn) observe(ctx context.Context) (string, []AgentMessage, error
 	if err != nil {
 		return "", nil, err
 	}
+	if state == "PAUSED" && c.parked {
+		return "paused", c.parkedOutput, nil
+	}
+	c.parked, c.parkedOutput = false, nil
 	var data struct {
 		Agent struct{ Messages []engineMessage }
 	}
@@ -166,6 +191,7 @@ func (c *engineTurn) observe(ctx context.Context) (string, []AgentMessage, error
 	case "FAILED":
 		return "failed", out, nil
 	case "PAUSED":
+		c.parked, c.parkedOutput = true, out
 		return "paused", out, nil
 	case "WAITING_INPUT":
 		return "waiting", out, nil

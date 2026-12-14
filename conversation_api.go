@@ -67,7 +67,7 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, errors.New("text required; choose a model only on creation"))
 		return
 	}
-	if s.r.Chief == nil || s.r.ctx == nil || s.r.ctx.Err() != nil {
+	if s.r.Chief == nil || !s.r.Chief.canStart() || s.r.ctx == nil || s.r.ctx.Err() != nil {
 		httpError(w, 503, errors.New("chief unavailable"))
 		return
 	}

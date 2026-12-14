@@ -381,8 +381,9 @@ owner actions. Restarting loses demo timers, not history. `dagger check
 fab-dev/test` covers the HTTP flow, isolation and restart. Without a chief
 runtime the server still reads history but refuses new inputs (503).
 
-The normal server uses the `factory` module and its service tunnel
-(`--notes=false` disables new chats). Each accepted turn starts in the
+The normal server uses the configured `--module` (default `factory`) and
+its service tunnel. `--notes=false` disables new inputs, not observation
+or control of existing turns. Each accepted turn starts in the
 background in its own `chief@…` holder. It composes the current `fabapi`
 chief and owner-only action instructions, with the factory's optional
 GitHub token for read-only inspection. Use explicit Git refs: the workspace

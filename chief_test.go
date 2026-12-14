@@ -65,6 +65,7 @@ func TestChiefReattach(t *testing.T) {
 			}
 			defer st.Close()
 			var resumed atomic.Bool
+			var reads atomic.Int32
 			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var q struct {
 					Query     string
@@ -77,11 +78,18 @@ func TestChiefReattach(t *testing.T) {
 				switch {
 				case strings.Contains(q.Query, " state "):
 					state := "PAUSED"
+					if mode == "live" && reads.Load() == 0 {
+						state = "RUNNING"
+					}
 					if resumed.Load() || mode == "before resume" {
 						state = "IDLE"
 					}
 					fmt.Fprintf(w, `{"data":{"agent":{"state":%q}}}`, state)
 				case q.Query == chiefMessages:
+					if reads.Add(1) == 1 && mode == "live" {
+						http.Error(w, "temporary error", 503)
+						return
+					}
 					reply := ""
 					if resumed.Load() {
 						reply = `,{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}`
@@ -106,7 +114,13 @@ func TestChiefReattach(t *testing.T) {
 			defer srv.Close()
 			url := chats + "/" + id
 			if mode == "live" {
+				// No service tunnel on restart. Reject new inputs but
+				// observe, resume and retire the existing holder.
+				call(t, srv, "POST", chats, map[string]string{"text": "new"}, 503, nil)
 				chatState(t, srv, url, "paused")
+				if reads.Load() != 2 || sessions.released.Load() {
+					t.Fatal("did not recover from transient read failure")
+				}
 				if resumed.Load() {
 					t.Fatal("resumed on restart")
 				}
@@ -119,6 +133,60 @@ func TestChiefReattach(t *testing.T) {
 			}
 			eventually(t, "retired", sessions.released.Load)
 		})
+	}
+}
+
+func TestChiefParkedReads(t *testing.T) {
+	var reads atomic.Int32
+	var finished atomic.Bool
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Query string }
+		json.NewDecoder(r.Body).Decode(&q)
+		if q.Query == chiefMessages {
+			reads.Add(1)
+			fmt.Fprint(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}]}}}`)
+			return
+		}
+		state := "PAUSED"
+		if finished.Load() {
+			state = "FAILED"
+		}
+		fmt.Fprintf(w, `{"data":{"agent":{"state":%q}}}`, state)
+	}))
+	defer engine.Close()
+	c := &engineTurn{client: &Client{BaseURL: engine.URL}, input: "check"}
+	for range 3 {
+		if state, _, err := c.observe(t.Context()); err != nil || state != "paused" {
+			t.Fatal(state, err)
+		}
+	}
+	if reads.Load() != 1 || chiefPollInterval("paused") <= chiefPollInterval("running") {
+		t.Fatal("parked agent polled in full")
+	}
+	finished.Store(true)
+	if state, _, err := c.observe(t.Context()); err != nil || state != "failed" || reads.Load() != 2 {
+		t.Fatal("missing settled read", state, err)
+	}
+}
+
+func TestChiefModule(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Query string }
+		json.NewDecoder(r.Body).Decode(&q)
+		if strings.Contains(q.Query, "host { service") {
+			fmt.Fprint(w, `{"data":{"host":{"service":{"id":"svc"}}}}`)
+			return
+		}
+		if !strings.Contains(q.Query, "factory: custom(fab:") {
+			t.Errorf("wrong module: %s", q.Query)
+		}
+		fmt.Fprint(w, `{"data":{"factory":{"chief":"seed"}}}`)
+	}))
+	defer engine.Close()
+	f := &EngineFactory{Module: "custom", FabPort: 7070, Sessions: recordedSession{&Client{BaseURL: engine.URL}}}
+	c := EngineChief{Factory: f}
+	if _, handle, err := c.open(t.Context(), thread{{Input: "hello", threadSummary: threadSummary{State: "running"}}}, false); err != nil || handle != "seed" {
+		t.Fatal(handle, err)
 	}
 }
 
