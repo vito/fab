@@ -36,10 +36,26 @@ func TestRecordedChief(t *testing.T) {
 	if _, err := queue.AddPrompt(ctx, "work", Prompt{ID: "approval-1", Type: "approval", Message: "PRIVATE_QUESTION", Approval: &PromptApproval{Subject: "PRIVATE_SUBJECT"}}); err != nil {
 		t.Fatal(err)
 	}
-	service := Handler(queue, &Runner{Store: queue})
+	runner := &Runner{Store: queue}
+	if _, _, err := queue.CreateWorkstream(ctx, Workstream{ID: "work", Title: "Example", Repo: "vito/fab"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.PutNote(ctx, NoteInput{ID: "work/oops", Kind: "QUESTION", Text: "PRIVATE_RELAY_Q"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, relay, err := runner.AnswerNote(ctx, "work/oops", "PRIVATE_RELAY_A"); err != nil || len(relay.Steered) != 1 {
+		t.Fatal(relay, err)
+	}
+	if _, err := queue.AddPrompt(ctx, "work", Prompt{ID: "closed", Type: "approval", Message: "PRIVATE_CARD"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.ResolvePrompt(ctx, "work", "closed", "answered", "you", "PRIVATE_ANSWER", ""); err != nil {
+		t.Fatal(err)
+	}
+	service := Handler(queue, runner)
 	var calls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/v1/needs" {
+		if r.Method != "GET" || (r.URL.Path != "/v1/needs" && r.URL.Path != "/v1/workstreams/work/events") {
 			http.Error(w, "unexpected", 400)
 			return
 		}
@@ -51,6 +67,13 @@ func TestRecordedChief(t *testing.T) {
 	var id string
 	for i, input := range []string{"list please", "what happened?"} {
 		if i == 1 {
+			preview, err := runner.PreviewDelete(ctx, "note", "work/oops")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runner.Delete(ctx, "note", "work/oops", DeleteOptions{Token: preview.Token}); err != nil {
+				t.Fatal(err)
+			}
 			path := "factory/chief.dang"
 			src, err := os.ReadFile(path)
 			if err != nil {
@@ -74,7 +97,7 @@ func TestRecordedChief(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, _, _, err := HoldSessionQueued(ctx, "test", DefaultSessionCommand, ".", "")
+			held, _, _, err := HoldSessionQueued(ctx, "test", DefaultSessionCommand, ".", filepath.Join(t.TempDir(), "session.log"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,17 +123,18 @@ func TestRecordedChief(t *testing.T) {
 			msgs := d.Agent.Messages
 			if i == 0 {
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-2","toolName":"events","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-2","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
-				for _, want := range []string{"Fresh prompt!", "approval-1", "check-1", "list please", "reply 0", "what happened?"} {
+				for _, want := range []string{"Fresh prompt!", "approval-1", "private prompt approval-1", "private prompt closed", "note relay omitted", "check-1", "list please", "reply 0", "what happened?"} {
 					if !strings.Contains(string(raw), want) {
 						t.Fatalf("missing %s in reconstructed seed", want)
 					}
 				}
-				if len(history[0].Output) != 3 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
+				if len(history[0].Output) != 5 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
 					t.Fatalf("tool exchange: %+v", history[0])
 				}
 			}
@@ -142,7 +166,7 @@ func TestRecordedChief(t *testing.T) {
 			}
 		}()
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 2 {
 		t.Fatalf("tool ran %d times", calls.Load())
 	}
 }

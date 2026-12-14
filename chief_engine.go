@@ -205,7 +205,26 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 }
 
 // Keep an exchange's shape without replaying private questions or answers.
-func privateCall(name string) bool {
+func privateCall(name string, args json.RawMessage) bool {
+	// Timeout forwards another call, including its private arguments and
+	// result. The engine's JSON scalar may itself be a JSON string.
+	for depth := 0; strings.EqualFold(name, "Timeout"); depth++ {
+		if depth >= 8 {
+			return true
+		}
+		var encoded string
+		if json.Unmarshal(args, &encoded) == nil {
+			args = json.RawMessage(encoded)
+		}
+		var inner struct {
+			Tool      string
+			Arguments json.RawMessage
+		}
+		if json.Unmarshal(args, &inner) != nil || inner.Tool == "" {
+			return true
+		}
+		name, args = inner.Tool, inner.Arguments
+	}
 	name = strings.ToLower(name)
 	return strings.Contains(name, "prompt") || strings.Contains(name, "secret")
 }
@@ -224,7 +243,7 @@ func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error
 		return nil, errors.New("missing input")
 	}
 	var out []AgentMessage
-	calls := map[string]string{}
+	calls := map[string]bool{} // call ID -> private
 	for _, m := range messages[start:] {
 		msg := AgentMessage{Role: m.Role}
 		var texts []string
@@ -235,19 +254,22 @@ func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error
 				b = MessageBlock{Kind: "TEXT", Text: raw.Text}
 				texts = append(texts, b.Text)
 			case m.Role == "ASSISTANT" && raw.Kind == "TOOL_CALL":
-				calls[raw.CallID] = raw.ToolName
+				calls[raw.CallID] = privateCall(raw.ToolName, raw.Arguments)
 				b = MessageBlock{Kind: raw.Kind, CallID: raw.CallID, ToolName: raw.ToolName, Arguments: raw.Arguments}
-				if privateCall(raw.ToolName) {
+				if calls[raw.CallID] {
 					b.Arguments = json.RawMessage(`"{}"`)
 				}
-			case m.Role == "USER" && raw.Kind == "TOOL_RESULT" && calls[raw.CallID] != "":
+			case m.Role == "USER" && raw.Kind == "TOOL_RESULT":
+				if _, known := calls[raw.CallID]; !known {
+					continue
+				}
 				b = MessageBlock{Kind: raw.Kind, CallID: raw.CallID, Text: raw.Text, Errored: raw.Errored}
 				for _, nested := range raw.Content {
 					if nested.Kind == "TEXT" {
 						b.Text += nested.Text
 					}
 				}
-				if privateCall(calls[raw.CallID]) {
+				if calls[raw.CallID] {
 					b.Text = "[private prompt omitted]"
 				}
 			default:

@@ -190,6 +190,24 @@ func TestChiefModule(t *testing.T) {
 	}
 }
 
+func TestPrivateWrappedCalls(t *testing.T) {
+	var messages []engineMessage
+	if err := json.Unmarshal([]byte(`[
+ {"role":"USER","content":[{"kind":"TEXT","text":"ok"}]},
+ {"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","toolName":"answerPrompt","callId":"a","arguments":{"answer":"PRIVATE"}},{"kind":"TOOL_CALL","toolName":"Timeout","callId":"b","arguments":"{\"tool\":\"Timeout\",\"arguments\":{\"tool\":\"answerPrompt\",\"arguments\":{\"answer\":\"PRIVATE\"}}}"}]},
+ {"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"a","text":"PRIVATE"},{"kind":"TOOL_RESULT","callId":"b","text":"PRIVATE"}]}]`), &messages); err != nil {
+		t.Fatal(err)
+	}
+	out, err := publicOutput(messages, "ok")
+	raw, _ := json.Marshal(out)
+	if err != nil || len(out) != 2 || len(out[1].Blocks) != 2 || strings.Contains(string(raw), "PRIVATE") {
+		t.Fatal(string(raw), err)
+	}
+	if privateCall("Timeout", json.RawMessage(`{"tool":"needs"}`)) {
+		t.Fatal("non-private target")
+	}
+}
+
 func TestChiefPublicOutput(t *testing.T) {
 	var messages []engineMessage
 	if err := json.Unmarshal([]byte(`[
