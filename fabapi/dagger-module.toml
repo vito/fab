@@ -7,7 +7,7 @@ engineVersion = "v1.0.0-beta.32"
 # Dependencies only: neither module's default agent belongs in chief.
 [[dependencies]]
   name = "contributor"
-  source = "github.com/vito/agents/contributor@322af2b1bd70168d4f02790e80e902518eb307fc"
+  source = "github.com/vito/agents/contributor@a2fb1c3fdb65f39c8b34bca2e736c0ac74eaa138"
 
 [[dependencies]]
   name = "editor"

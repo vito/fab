@@ -73,9 +73,6 @@ type Fab {
     if (configured == null or !hasToken(configured!)) {
       return chief.withSystemPrompt("GitHub inspection is off. If needed, suggest the owner sign in with gh auth login --hostname github.com on the Dagger CLI host and restart the chief. Never ask for a token in chat.")
     }
-    if (persistent) {
-      chief = chief.withWorkspace(emptyGithubWorkspace)
-    }
     Dagger.contributor(githubToken: configured).readonly(base: chief)
   }
 
@@ -664,18 +661,6 @@ type Fab {
     let res = post(path, body)
     obj(decode(res), key)!
   }
-}
-
-# Contributor.toolbox mounts Workspace.git.directory even for --repo.
-# Until it supports non-Git workspaces, give it a HEAD with no files, no
-# remotes and no connection to the runner's checkout.
-let emptyGithubWorkspace: Workspace! {
-  container.from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "git"])
-    .withWorkdir("/repo")
-    .withExec(["git", "init", "-b", "main"])
-    .withExec(["git", "-c", "user.name=Chief", "-c", "user.email=chief@localhost", "commit", "--allow-empty", "-m", "empty"])
-    .directory("/repo").asGit.head.asWorkspace
 }
 
 let hasToken(token: Secret!): Boolean! {

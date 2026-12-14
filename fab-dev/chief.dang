@@ -86,7 +86,8 @@ let checkChiefGithub(): Void {
   let f = Dagger.factory(ws: runner, fab: svc, githubToken: fake)
   let seed = agent(f.chief(history: history, model: "recording/W10=")).seed
   assert { seed.workspace.directory("/").entries.isEmpty }
-  assert { seed.workspace.git.head.asRepository.remotes.{{name}}.isEmpty }
+  let head = seed.workspace.git.head.commitSha rescue { e: Error! => e.message }
+  assert(message: head) { head.hasPrefix("workspace is not in a git repository") }
 
   # --help still builds Contributor's toolbox and runs the real CLI, but
   # never queries GitHub, even if the read-only guard were to regress.
