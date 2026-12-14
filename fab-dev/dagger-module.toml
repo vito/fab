@@ -9,6 +9,14 @@ engineVersion = "v1.0.0-0"
   source = "../factory"
 
 [[dependencies]]
+  name = "reviewer"
+  source = "../reviewer"
+
+[[dependencies]]
+  name = "recorder"
+  source = "../reviewer/recorder"
+
+[[dependencies]]
   name = "notes"
   source = "../notes"
 

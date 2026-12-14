@@ -370,7 +370,8 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   use a feed type or event kind (`agent.state`, `steer`, etc.). Rebuild and
   restart the server for this paged endpoint; `workstream` still shows
   recent events on older servers. `gate(workstream:, round:)` shows a
-  verdict (latest by default), review, responses and which numbered items
+  review attempt (latest by default), including incomplete reports. For
+  verdict rounds it shows responses and which numbered items
   weren't marked fixed or resolved, including declined and deferred ones.
   The verdict, not this list, says whether the gate blocked delivery.
   `report(workstream:)` reads the final report as text without loading
@@ -386,6 +387,75 @@ builders also work in vito/fab checkouts, in sessions on your machine,
 where `tcp://localhost:7070` is your fab. The base workspace doesn't expose
 `fab` to their DangEval. This is an opt-in, not an authorization boundary:
 keep the unauthenticated API private.
+
+## Review gate: how it works
+
+The gate records each finding when it is discovered, not when a reviewer
+writes a final reply. **Upgrade the server first** (restart with the new
+binary to create the journal table). Held sessions keep their old factory
+until released and reopened. Existing rounds need no backfill.
+
+1. `reviewer.gateRun` starts a run for a workstream, attempt number and
+   exact head. Each independent finder gets `recordFinding` and
+   `completeReview` bound to its own seat. One call records a claim, impact
+   (`worth`), severity, origin (`causedByChange`), reproduction if run,
+   proposed fix or reason, and up to five path/line/quote citations.
+   A clean review still requires `completeReview`. A reply alone never
+   counts. With no files changed and no earlier findings to check, the
+   gate records an explicit empty range without launching any agents.
+   The quick, asynchronous `review` tool is separate and unchanged.
+2. The reviewer freezes finder writes and checks quotations against the
+   tree at head. A finding needs at least one verified citation. With a
+   configured key, Jev triages at the existing 70% threshold; a failed
+   request leaves findings unedited. Otherwise, with multiple finders and
+   surviving findings, an editor uses `classifyFinding` (including merges)
+   and `dismissFinding` with reasons, then `completeReview`. An unfinished
+   editor cannot discard findings. The runner seals the journal; it makes
+   no review decisions.
+3. The factory records a failure if no finder finished. Missing reviewers
+   or editor rulings mean INCOMPLETE: keep the evidence, ask whether to
+   rerun or deliver without a verdict, and don't advance the comparison
+   head. A complete review blocks only for IMPORTANT defects in the change
+   (including restatements); concerns, nits, pre-existing observations and
+   decisions survive a PASS. Two automatic kick-backs, then the owner
+   decides. The PR footer for all rounds shows locations,
+   dispositions, fix commits and verification, not private free text.
+
+**Private data contract** (escape `/` in `<ws>` as `%2F`):
+
+- `GET /v1/workstreams/<ws>` → `state.gates[]` holds verdict rounds;
+  `state.incomplete[]` holds completed steps without a verdict. For new
+  rounds, read `review` alongside `round`, `head`, `verdict` and `report`.
+  `review.findings[]` is in report order. Use `number` within that round
+  to join `state.answers[]` by `(round, finding)`. `identities` are stable
+  workstream-local `firstRound:firstNumber` strings. A restatement inherits
+  them (a merge keeps all); a new regression gets a new identity and
+  `regressions` names the earlier FIXED **occurrences**, also `round:number`.
+  `review.verification[]` links the last verdict's numbers and identities
+  to the answer at review time, including commit, and `RESTATED` (with
+  `restatedAs`), `RESOLVED_OR_ANSWERED` (not restated in a complete review)
+  or `UNCONFIRMED`. A builder's FIXED is not itself verification. Historical
+  rounds lacking `review` still have their original text and answers.
+- `GET /v1/workstreams/<ws>/reviews` lists raw journals, even interrupted
+  runs. Join on `review.run`, **not** round or head: a fresh invocation
+  gets a fresh run, and only a committed step selects one. `sources` and
+  `rejected[].source` index journal `entries` from 1. `verifiedSources`
+  maps one-based ruling inputs to those positions. `rulings` retains the
+  grouping, lead (zero for dismissal), classification and reasons.
+- Replay a sealed journal with `reviewer.tally(source:, journal:, head:,
+  base:, since:)`. Pass the exact Git refs recorded by SHA (omit `since`
+  when empty). Replay rejects other snapshots and uses the saved previous
+  numbers, prior origins, agent outcomes and Jev rulings. An unsealed run
+  cannot pass. Submissions are screened in declared finder order.
+- Internally, POST to that collection with the subject (round, head, base,
+  since, prior round and numbers, pre-existing numbers, cap, Jev and
+  empty-range flags), finder `labels` and private `nonce`. The response
+  returns a run and separate writer tokens. Replay the same private nonce
+  and subject to retry a start. POST to `.../reviews/<run>` with the bound
+  token and kind `finding`, `ruling` or `complete`; only the coordinator
+  can `freeze` and `seal`. Identical submissions from one writer are
+  idempotent; other writes after completion are refused. Keep journals,
+  capabilities and review data private like the rest of the ledger.
 
 ## Develop
 

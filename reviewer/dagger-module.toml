@@ -7,3 +7,7 @@ engineVersion = "v1.0.0-0"
 [[dependencies]]
   name = "jev"
   source = "../jev"
+
+[[dependencies]]
+  name = "recorder"
+  source = "./recorder"

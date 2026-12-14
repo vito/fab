@@ -1,0 +1,111 @@
+enum Severity { IMPORTANT CONCERN NIT }
+enum FixKind { CHANGE FOUNDATIONAL DECISION }
+
+# A write-only seat. Neither a run selector nor attribution is a tool arg.
+type Recorder {
+  let api: Service!
+  let path: String!
+  let grant: String!
+  let prior: [Int!]!
+  let fixes: [String!]!
+  let size: Int!
+  let origins: [String!]!
+
+  new(fab: Service!, endpoint: String!, token: String!, previous: [Int!]! = [], fixed: [String!]! = [], count: Int! = 0, lineage: [String!]! = []) {
+    self.api = fab
+    self.path = endpoint
+    self.grant = token
+    self.prior = previous
+    self.fixes = fixed
+    self.size = count
+    self.origins = lineage
+    self
+  }
+
+  bind(base: LLM!): LLM! {
+    let hide = if (size > 0) { ["recordFinding"] } else { ["classifyFinding", "dismissFinding"] }
+    base.withTools(currentNode, except: hide + ["bind", "request"])
+  }
+
+  """
+  Record one problem immediately. worth is its impact. Cite one to five
+  locations at head in parallel arrays (line numbers from 1 and exact code).
+  For no clear fix give the reason in fix and choose FOUNDATIONAL or DECISION.
+  previous: the previous review's number if still open. regression: instead,
+  the round:number of an earlier FIXED finding whose fix caused this NEW bug.
+  """
+  recordFinding(
+    claim: String!, worth: String!, severity: Severity!, fix: String!,
+    causedByChange: Boolean!, paths: [String!]!, lines: [Int!]!, evidence: [String!]!,
+    reproduction: String! = "", fixKind: FixKind! = FixKind.CHANGE,
+    previous: Int! = 0, regression: String! = "",
+  ): String! @cache(policy: FunctionCachePolicy.Never) {
+    if (claim.trimSpace == "" or worth.trimSpace == "" or fix.trimSpace == "") { raise "give the claim, impact (worth) and fix" }
+    if (paths.isEmpty or paths.length > 5 or paths.length != lines.length or lines.length != evidence.length
+      or lines.any { n => n < 1 } or (paths + evidence).any { s => s.trimSpace == "" }) {
+      raise "give 1-5 matching paths, lines and evidence"
+    }
+    if (previous != 0 and !prior.contains(previous)) { raise "unknown previous finding" }
+    if (regression != "" and (previous != 0 or !fixes.contains(regression) or !causedByChange)) {
+      raise "a regression is a new problem caused by a listed fix; give its round:number"
+    }
+    let f = {{claim, worth, severity: toString(severity), fix, fixKind: toString(fixKind).toLower,
+      causedByChange, reproduction, previous, regression,
+      locations: paths.map { p, i => {{path: p, line: lines[i]!, evidence: evidence[i]!}} },
+    }}
+    post(api, path, JSON.encode({{token: grant, kind: "finding", finding: f}}))
+  }
+
+  """
+  Keep one finding or merge several describing a single problem. Choose
+  the strongest as lead. Give a reason. When merging decisions and defects,
+  supply explicit decision text to record a decision, or choose a defect as
+  lead and leave decision empty to keep the defect.
+  """
+  classifyFinding(findings: [Int!]!, lead: Int!, severity: Severity!, causedByChange: Boolean!, why: String!, decision: String! = ""): String! @cache(policy: FunctionCachePolicy.Never) {
+    if (!findings.contains(lead) or findings.any { n => n < 1 or n > size } or why.trimSpace == "") { raise "give valid members, lead and reason" }
+    let kinds = findings.map { n => origins[n - 1] ?? "" }
+    if (kinds.contains("old") and kinds.contains("regression")) {
+      raise "Keep restatements and regressions separate or dismiss the mistaken one with a reason"
+    }
+    let r = {{findings: findings.uniq, lead, severity: toString(severity), causedByChange, why, decision}}
+    post(api, path, JSON.encode({{token: grant, kind: "ruling", ruling: r}}))
+  }
+
+  """
+  Dismiss one finding, explaining why.
+  """
+  dismissFinding(finding: Int!, why: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+    if (finding < 1 or finding > size or why.trimSpace == "") { raise "give a valid number and reason" }
+    post(api, path, JSON.encode({{token: grant, kind: "ruling", ruling: {{findings: [finding], lead: 0, why}}}}))
+  }
+
+  """
+  Finish your review after all submissions succeeded, including when clean.
+  No submissions can follow this. Do not call if unable to finish.
+  """
+  completeReview: String! @cache(policy: FunctionCachePolicy.Never) {
+    post(api, path, JSON.encode({{token: grant, kind: "complete"}}))
+  }
+
+  # Coordinator only, never a tool.
+  request(body: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+    post(api, path, body)
+  }
+}
+
+let post(api: Service!, path: String!, body: String!): String! {
+  let port = (api.endpoint rescue { e: Error => "fab:7070" }).split(":").takeLast[0] ?? "7070"
+  let out = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", api)
+    .withNewFile("/body", body)
+    .withEnvVariable("NONCE", Random.string)
+    .withExec(["curl", "-sS", "--fail-with-body", "--retry", "8", "--retry-connrefused", "--max-time", "30",
+      "-H", "Host: localhost", "--json", "@/body", "--output", "/response", `http://fab:${port}${path}`], expect: ReturnType.ANY)
+  # curl truncates a regular file on retry; stdout keeps earlier 503 bodies.
+  if (out.exitCode != 0) {
+    let reason = out.file("/response").contents rescue { err: Error => "" }
+    raise "review submission failed: " + reason + out.stderr
+  }
+  out.file("/response").contents.trimSpace
+}

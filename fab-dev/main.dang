@@ -1,5 +1,33 @@
 # Repository development checks for fab.
 type FabDev {
+  # As for the builder probe, run the empty recording on a dev engine, not
+  # in the calling workstream's live agent session and prompt queue.
+  reviewSpawn(source: Workspace!): Void @check {
+    print(devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+      .withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withExec(["dagger", "call", "fab-dev", "recorded-review", "--binary", "/usr/local/bin/fab"])
+      .stdout)
+    null
+  }
+
+  recordedReview(source: Workspace!, binary: File!): String! {
+    let svc = container.from("alpine:3.22").withFile("/usr/local/bin/fab", binary)
+      .withExposedPort(7070).asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070", "--host", "fab"]).start
+    checkReviewSpawn(source, svc, factory(ws: source))
+    svc.stop
+    "Both finders failed on the empty recording and the gate retained their diagnostics."
+  }
+
+  factoryReview(source: Workspace!): Void @check {
+    let svc = demo(source, instance: Random.string).start
+    print(checkReview(source, svc, factory(ws: source)))
+    svc.stop
+    null
+  }
+
   """
   Run the Go unit tests and print go test's report. Not cached as a
   function: a cached check result replays no output, which left agents
