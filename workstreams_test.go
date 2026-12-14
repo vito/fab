@@ -64,6 +64,7 @@ func TestWorkstreamPaths(t *testing.T) {
 	// A bad path, a path like a branch of its parent's, a path a question has.
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "Fab/X"}, 400, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/notes/1-core"}, 400, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]string{"id": "fab", "kind": "TASK", "text": "Build fab"}, 201, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "fab/asked", "kind": "QUESTION", "text": "?"}, 201, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/asked"}, 409, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "path": "fab/y", "blockedBy": []string{"nope/none"}}, 400, nil)
@@ -141,6 +142,7 @@ func TestWorkstreamPaths(t *testing.T) {
 	if created.Workstream.ID != "ws-2-fixes" {
 		t.Errorf("slug id %q", created.Workstream.ID)
 	}
+	call(t, srv, "POST", "/v1/notes", map[string]string{"id": "dagger/engine", "kind": "TASK", "text": "Build engine"}, 201, nil)
 	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "dagger/engine/api", "kind": "QUESTION", "text": "?", "blocking": true}, 201, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": "Dagger"}, 201, &created)
 	if created.Workstream.ID != "dagger-2" {
@@ -218,25 +220,7 @@ func TestDemoScopes(t *testing.T) {
 	}) {
 		t.Error("no note.ready entry for fab/intake/one-box")
 	}
-	// Decided, not done: newest first, the seeded answer leading. Not
-	// no-polling (fab/ui/live-agents names it) nor path-field (under the
-	// TASK one-box).
-	var decided struct{ Decided []DecidedTask }
-	call(t, srv, "GET", "/v1/decided", nil, 200, &decided)
-	got = []string{}
-	for _, d := range decided.Decided {
-		got = append(got, d.ID)
-	}
-	if want := []string{"fab/ui/theme-default", "fab/notes/plain-text", "fab/intake/one-question-at-a-time", "fab/engine-only"}; !slices.Equal(got, want) {
-		t.Errorf("decided: %v, want %v", got, want)
-	}
-	if len(decided.Decided) == 0 {
-		t.Fatal("nothing decided")
-	}
-	if d := decided.Decided[0]; d.Question != "Which theme does the UI start in?" || d.Path != "fab/ui/theme-default-impl" ||
-		!strings.Contains(d.Brief, "/fab/ui/theme-default") || !slices.Equal(d.Repos, []string{"vito/fab"}) {
-		t.Errorf("theme-default: %+v", d)
-	}
+	call(t, srv, "GET", "/v1/decided?scope=fab", nil, http.StatusNotFound, nil)
 }
 
 // A held session of a workstream at a path keeps its json and log under
@@ -302,7 +286,7 @@ func TestMigrateScopes(t *testing.T) {
 	ctx := context.Background()
 	// The notes first: with no workstream yet, they stay where they're put.
 	for _, in := range []NoteInput{
-		{ID: "agent-dir/parked", Kind: "QUESTION", Text: "Parked?", Labels: []string{"ws:agent-dir"}},
+		{ID: "agent-dir/parked", Kind: "DECISION", Text: "Include parked agents", Labels: []string{"ws:agent-dir"}},
 		{ID: "directory/keyed", Kind: "DECISION", Text: "Keyed by handle", Labels: []string{"ws:agent-dir"}},
 		{ID: "other/thing", Kind: "TASK", Text: "Unrelated"},
 	} {

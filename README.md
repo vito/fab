@@ -181,8 +181,14 @@ and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 
 Agents write notes on purpose with the `notes/` module's `note()` (a
 QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
-a DECISION under its id, and DONE needs evidence) and read them back with
-`brief()`.
+a DECISION under its id) and read them back with `brief()`. Record work as
+a TASK first, then file questions under that path. Only mark a TASK DONE,
+with evidence. A DECISION can stand alone; evidence supports it without
+making it work. Stored OPEN and legacy DONE decisions both remain current;
+the API keeps the original statuses, filters, evidence and revisions.
+
+For chief clients, use `brief(scope)` for knowledge, `note(id)` for history
+and `ready(scope)` for work.
 
 - **Scopes are paths.** A note's id is a path and its scope is the
   parent: `fab/intake/repo-discovery` lives in `fab/intake`. Roots are
@@ -199,6 +205,9 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   path may not have a segment like `<n>-<slug>`, so a child's branches
   never clash with a parent's. Starting a workstream where a TASK already
   is makes that TASK the workstream's.
+- **Every new QUESTION belongs to its nearest TASK ancestor.** Intermediate
+  scopes are fine. Answer open questions before removing their TASK or
+  inserting a closer TASK. Older questions without a TASK still take answers.
 - **Blocking without churn.** A QUESTION with `blocking: true` holds up
   the nearest TASK enclosing it by path; `blockedBy: [ids]` on a TASK (or
   a follow-on QUESTION) names what it waits on in other scopes, written
@@ -235,21 +244,6 @@ a DECISION under its id, and DONE needs evidence) and read them back with
   (the TASK's id as the path, so the workstream adopts it; its repo if it
   has exactly one `repo:` label, else you pick; base `main`); nothing
   starts until you press Start. fab never starts work on its own.
-- **Decided, not done, derived.** An open DECISION by you is listed when
-  nothing implements it yet: no workstream encloses it that is live
-  (answers there are steered into it) or finished after it was decided;
-  the TASK at its scope doesn't hold it (open and not an umbrella, as a
-  builder started there gets its scope's decisions, or DONE since); no
-  TASK anywhere waits on it (`blockedBy`); and no TASK or workstream at or
-  under its scope names it (its id, absolute, in the text or brief). A
-  DROPPED TASK (an abandoned workstream's) implements nothing; a failed
-  workstream still asking Retry or Abandon holds what it was told. `GET /v1/decided` (`?scope=`
-  narrows to a subtree) lists them newest decided first, each with a free
-  path beside it (`<id>-impl`) and a brief quoting it and the question it
-  answered; Home and the Scopes page list them, and **Start** fills the
-  composer with those. A workstream started from it names the decision, so
-  it leaves the list. Standing rules you never mean to build (constraints)
-  leave it when marked DONE; they still constrain the scopes under them.
 - **Builders start with what is decided.** A builder's first message
   carries its scope's DECISIONs, its ancestors' constraints, and the
   answers to what its TASK waited on elsewhere (blockedBy)
@@ -375,9 +369,7 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   lists current records (not the abbreviated brief). Filters are optional;
   stored status is OPEN, DONE or DROPPED, with derived BLOCKED shown
   separately. Follow `offset` with the same filters (default `limit: 30`);
-  use `note(id:)` for full text. `decided(scope:)` lists decisions awaiting
-  implementation and suggested paths and briefs on servers with
-  `/v1/decided`. Unavailable doesn't mean there are none.
+  use `note(id:)` for full text.
 - **History:** `events(workstream:, since: 0, kind: "transition")` reads up
   to 50 matching feed summaries in order after an exclusive sequence number.
   Continue with the printed `since` value. Omit `kind` for all entries or
@@ -543,6 +535,32 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
   capabilities and review data private like the rest of the ledger.
 
 ## Develop
+
+### Reviewing a lifecycle change
+
+**How it works** in the top bar (`/how-it-works`, `web/src/Page/HowItWorks.elm`)
+is the owner's guide. Update it in the same change as any lifecycle,
+state or owner action change. Reviewers should request a correction if a
+step, exception or next action doesn't match what ships.
+
+- Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. The gate
+  check compares the actual escalation options with the guide. Chromium
+  compares the rendered phase explanations to `factory.machine` and walks
+  the example against a fresh demo, including a gate rerun and a
+  **simulated** owner merge.
+- Walk the page as an owner. In the demo, use the `atlas/export` fixtures
+  in `fab-dev/lifecycle.mjs` or substitute a fresh task and question. Can
+  you find the blocker, answer it, see both revisions, tell what became
+  ready, and adopt the same path only after pressing Start? Compare the
+  workstream activity and Memory evidence with each step.
+- Expand each exception. Compare the actions with `factory/rules.dang`
+  and the `fab-dev/factory-*` cases (especially steer, kick-backs, closed
+  PRs, retry and abandonment). Check TASK effects in `ledger.go`, routing
+  in `runner.go`, derived badges in `scopes.go` and actual UI controls.
+  The demo is not the production factory. Include walkthrough results and
+  light/dark screenshots in review.
+
+### Checks
 
 `dagger check fab-dev/test` runs the Go tests; `fab-dev/chief-tools` checks
 `fabapi/`'s tools, reads and writes, against the demo; `fab-dev/factory-*` and

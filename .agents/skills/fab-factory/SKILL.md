@@ -28,6 +28,8 @@ change needs a canned case in `fab-dev/factory.dang`.
 `machine` is derived from `edges` in `factory/rules.dang`. Adding a
 transition means adding the Edge there, updating `main.dang`'s header, and
 mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
+Update `web/src/Page/HowItWorks.elm` in the same change as lifecycle or
+owner-action changes; review using the README walkthrough and `fab-dev/lifecycle`.
 
 ## Traps that have bitten before
 

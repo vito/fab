@@ -176,6 +176,7 @@ func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
 	putNotes(t, r,
 		NoteInput{ID: "fab/keep/oops", Kind: "QUESTION", Text: "SECRET-PASTE <with> \"quotes\" & more"},
 		NoteInput{ID: "fab/keep/oops2", Kind: "QUESTION", Text: "a sibling that stays"},
+		NoteInput{ID: "solo", Kind: "TASK", Text: "Solo work"},
 		NoteInput{ID: "solo/oops", Kind: "QUESTION", Text: "SECRET-SOLO", Agent: "H-solo"})
 	if _, relay, err := r.AnswerNote(ctx, "fab/keep/oops", "SECRET-ANSWER"); err != nil || len(relay.Steered) != 1 {
 		t.Fatalf("answer: %v %+v", err, relay)

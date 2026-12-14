@@ -20,19 +20,6 @@ let notesText(rows: [Map[Decoded!]!]!, offset: Int!, limit: Int!): String! {
   }).join("\n")
 }
 
-let decidedText(body: String!): String! {
-  let top = decode(body)
-  if (!top.keys.contains("decided")) { raise "Missing decided list" }
-  let rows = objs(top, "decided")
-  ([`DECIDED, NOT DONE · ${rows.length}`] + rows.flatMap { d =>
-    let q = str(d, "question")
-    [`${str(d, "id")} · ${when(str(d, "at"))} · ${str(d, "title")}`]
-      + (if (q == "") { [] } else { [indent("Question: " + q, "  ")] })
-      + [`  Suggested path: ${str(d, "path")}`] + routed("  Repos:", strs(d, "repos"))
-      + [indent(str(d, "brief"), "  ")]
-  }).join("\n")
-}
-
 let eventsText(page: Map[Decoded!]!, since: Int!): String! {
   if (!page.keys.contains("events")) { raise "Events unavailable on this server." }
   let entries = objs(page, "events")

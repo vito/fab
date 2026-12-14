@@ -45,6 +45,10 @@ machine or tailnet, unauthenticated.
   its brief shows its subtree, only DECISIONs from above, and only the
   questions in it or holding it up. Ask with `blocking: true` when your
   work waits on the answer; BLOCKED and leverage are derived by fab.
+  Record or update intended work as a TASK first; file each QUESTION
+  under its TASK. Decisions can stand alone and cite evidence: they are
+  knowledge, not work. Only mark TASKs DONE, with evidence. Never rewrite
+  a workstream's own TASK; steer it. Start only at the owner's request.
 
 ## Invariants
 
@@ -121,6 +125,12 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - UI: `fab-dev/web` builds it. `fab serve --demo` runs everything with
   fake agents and needs no engine. Screenshot UI changes, light and dark,
   for the PR.
+- **Maintain How it works** (`web/src/Page/HowItWorks.elm`, `/how-it-works`).
+  Any change to lifecycle semantics, states or owner actions must update
+  the page in the same change. Run `fab-dev/{lifecycle,factory-kick-backs}`
+  and follow the review walkthrough in README. Reviewers: flag stale
+  explanations or missing transitions, including exceptions; check the rules and
+  controls, not just the demo. Don't write a parallel lifecycle spec.
 - Keep `README.md` true: it is the operator's manual.
 
 ## Conventions

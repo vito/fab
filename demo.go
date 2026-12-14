@@ -245,11 +245,6 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 			_, _, err := r.AnswerNote(ctx, "fab/intake/one-box/path-field", "Suggested, editable under 'more'")
 			return err
 		},
-		// Decided, not done: the owner's decisions nothing implements yet.
-		// fab/engine-only and one-question-at-a-time above are (their
-		// scopes are umbrellas), and so are a plain one under fab/notes and
-		// an answer in fab/ui, a namespace. Not so: no-polling, which
-		// fab/ui/live-agents names, and path-field, under the TASK one-box.
 		func() error {
 			return note(NoteInput{ID: "fab/ui/no-polling", Kind: "DECISION", By: "USER", Text: "The UI never polls: every change arrives over SSE."})
 		},
@@ -258,13 +253,9 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 				Text: "Briefs stay plain text: no Markdown rendering in agents' context."})
 		},
 		func() error {
-			return note(NoteInput{ID: "fab/ui/theme-default", Kind: "QUESTION", Labels: []string{"repo:vito/fab"},
-				Text:    "Which theme does the UI start in?",
-				Options: []string{"Follow the system, with a toggle", "Always dark"}, Recommended: "Follow the system, with a toggle"})
-		},
-		func() error {
-			_, _, err := r.AnswerNote(ctx, "fab/ui/theme-default", "Follow the system, with a toggle")
-			return err
+			// Legacy DONE is still knowledge, with its original evidence.
+			return note(NoteInput{ID: "fab/ui/theme-default", Kind: "DECISION", By: "USER", Status: "DONE", Evidence: []string{"check:themes"},
+				Labels: []string{"repo:vito/fab"}, Text: "Follow the system, with a toggle"})
 		},
 	}
 	for _, step := range steps {

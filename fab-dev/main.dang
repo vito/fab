@@ -83,6 +83,24 @@ type FabDev {
   # session opened in a vito/fab checkout injects it.
 
   """
+  Check How it works against the factory's phases and walk the example
+  in Chromium against the demo, including the simulated owner merge.
+  """
+  lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let phases = machineOf(factory(ws: source)).phases
+    let run = container.from("node:22-alpine")
+      .withExec(["apk", "add", "--no-cache", "chromium"])
+      .withWorkdir("/qa")
+      .withExec(["npm", "install", "--no-audit", "--no-fund", "playwright-core@1.56.1"])
+      .withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
+      .withEnvVariable("PHASES", JSON.encode(phases))
+      .withServiceBinding("fab", demo(source, settle: "1s", instance: Random.string))
+      .withExec(["node", "lifecycle.mjs"])
+    print(run.stdout)
+    null
+  }
+
+  """
   The factory's machine: known phases, no duplicate transitions.
   """
   factoryMachine(source: Workspace!): Void @check {
@@ -112,7 +130,7 @@ type FabDev {
   guidance, accept the risk and deliver a draft, or stop.
   """
   factoryKickBacks(source: Workspace!): Void @check {
-    print(checkFactoryKickBacks(factory(ws: source)))
+    print(checkFactoryKickBacks(factory(ws: source), source.file("web/src/Page/HowItWorks.elm").contents))
     null
   }
 
@@ -533,8 +551,7 @@ type FabDev {
   ready to start; check what is ready (open, not blocked, no workstream at
   its path, no open work under it, no pull request), its ranking, ?scope=,
   the note.ready entry an answer writes, starting a workstream at a ready
-  TASK, the decisions fold a builder starts with, and the decisions nothing
-  implements yet (GET /v1/decided) and starting a workstream beside one.
+  TASK and the decisions fold a builder starts with.
   """
   readyApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkReady(source))

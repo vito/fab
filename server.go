@@ -99,7 +99,6 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
 	mux.HandleFunc("GET /v1/needs", s.needRunner(s.needs))
 	mux.HandleFunc("GET /v1/ready", s.needRunner(s.ready))
-	mux.HandleFunc("GET /v1/decided", s.needRunner(s.decided))
 	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 
 	// Deleting what should never have existed: the owner's only, never
@@ -134,6 +133,7 @@ func webHandlers(mux *http.ServeMux, web fs.FS) {
 	mux.HandleFunc("GET /scopes", page)
 	mux.HandleFunc("GET /sessions", page)
 	mux.HandleFunc("GET /memory", page)
+	mux.HandleFunc("GET /how-it-works", page)
 	static := http.StripPrefix("/static/", http.FileServerFS(web))
 	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The assets keep their names across builds: revalidate them.
@@ -842,30 +842,6 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ready": x.ReadyTasks(strings.Trim(r.URL.Query().Get("scope"), "/"))})
-}
-
-// decided is the owner's decisions that nothing implements yet
-// (NoteIndex.Decided: open DECISIONs by USER, with no workstream around
-// them live or finished since, no TASK at their scope holding them, none
-// anywhere blockedBy them, and no TASK or workstream at or under their
-// scope naming them; an abandoned attempt doesn't count), newest decided
-// first. Each gives a free
-// sibling path and a brief quoting it (and the question it answered) for a
-// workstream to implement it, and its repo: labels' repos. ?scope= narrows
-// to a path's subtree. Starting one is the owner's click.
-func (s *server) decided(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	x, err := s.st.NoteIndex(ctx)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	asked, err := s.st.AnsweredQuestions(ctx)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"decided": x.DecidedTasks(strings.Trim(r.URL.Query().Get("scope"), "/"), asked)})
 }
 
 // scopes is the tree of scopes: every path with a note or a workstream,

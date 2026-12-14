@@ -1,11 +1,11 @@
 module Page.Home exposing (Model, Msg, Prefill, init, reload, update, view)
 
 {-| Home: start a workstream, the board of workstreams by phase, what is
-ready to start, what you decided that nothing implements yet, and what
+ready to start, and what
 needs you.
 -}
 
-import Api exposing (CatalogModel, Decided, Need, Ready, Summary)
+import Api exposing (CatalogModel, Need, Ready, Summary)
 import Browser.Dom as Dom
 import Delete
 import Dict
@@ -21,9 +21,7 @@ import Ui exposing (Tone(..))
 import When
 
 
-{-| Prefill starts a workstream at a ready TASK (Home?start=<id>&…), or
-beside a decision nothing implements yet (start is the path beside it,
-decision its id).
+{-| Prefill starts a workstream at a ready TASK (Home?start=<id>&…).
 -}
 type alias Prefill =
     { start : String
@@ -31,7 +29,6 @@ type alias Prefill =
     , brief : String
     , repos : List String
     , base : String
-    , decision : String
     }
 
 
@@ -44,7 +41,6 @@ type alias Composer =
     , brief : String
     , pathEdited : Bool
     , start : String
-    , decision : String
     , repos : List String
     , model : String
     , status : ComposerStatus
@@ -60,14 +56,13 @@ type ComposerStatus
 
 emptyComposer : Composer
 emptyComposer =
-    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", decision = "", repos = [], model = "", status = Idle }
+    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], model = "", status = Idle }
 
 
 type alias Model =
     { workstreams : Maybe (List Summary)
     , needs : List Need
     , ready : List Ready
-    , decided : List Decided
     , models : List CatalogModel
     , error : String
     , composer : Composer
@@ -80,7 +75,6 @@ type Msg
     = GotWorkstreams (Result Api.Error (List Summary))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
-    | GotDecided (Result Api.Error (List Decided))
     | GotModels (Result Api.Error (List CatalogModel))
     | Open
     | Collapse
@@ -93,7 +87,6 @@ type Msg
     | Submit
     | Created (Result Api.Error Api.Workstream)
     | StartReady Ready
-    | StartDecided Decided
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
     | NoOp
@@ -103,7 +96,7 @@ init : Shared -> Maybe Prefill -> ( Model, Cmd Msg )
 init _ prefill =
     let
         model =
-            { workstreams = Nothing, needs = [], ready = [], decided = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing }
+            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing }
     in
     case prefill of
         Just p ->
@@ -119,13 +112,12 @@ init _ prefill =
 
 reload : Model -> Cmd Msg
 reload _ =
-    Cmd.batch [ Api.getWorkstreams GotWorkstreams, Api.getNeeds "" GotNeeds, Api.getReady "" GotReady, Api.getDecided "" GotDecided ]
+    Cmd.batch [ Api.getWorkstreams GotWorkstreams, Api.getNeeds "" GotNeeds, Api.getReady "" GotReady ]
 
 
 {-| fill prefills the composer to start a workstream at a ready TASK (its
-id is the path: starting there adopts the TASK) or beside a decision (a
-free path next to it, and a brief quoting it), with its repo if it names
-exactly one. Nothing starts until you press Start.
+id is the path: starting there adopts the TASK), with its repo if it
+names exactly one. Nothing starts until you press Start.
 -}
 fill : Prefill -> Model -> ( Model, Cmd Msg )
 fill p model =
@@ -149,7 +141,6 @@ fill p model =
                 , path = p.start
                 , pathEdited = True
                 , start = p.start
-                , decision = p.decision
                 , repos = p.repos
             }
       }
@@ -224,12 +215,6 @@ update shared msg model =
         GotReady (Err _) ->
             ( model, Cmd.none )
 
-        GotDecided (Ok d) ->
-            ( { model | decided = d }, Cmd.none )
-
-        GotDecided (Err _) ->
-            ( model, Cmd.none )
-
         GotModels (Ok ms) ->
             ( { model | models = ms }, Cmd.none )
 
@@ -291,10 +276,7 @@ update shared msg model =
             setComposer { composer | status = Failed e.message }
 
         StartReady r ->
-            fill { start = r.id, title = r.title, brief = r.brief, repos = r.repos, base = "main", decision = "" } model
-
-        StartDecided d ->
-            fill { start = d.path, title = d.title, brief = d.brief, repos = d.repos, base = "main", decision = d.id } model
+            fill { start = r.id, title = r.title, brief = r.brief, repos = r.repos, base = "main" } model
 
         NeedsMsg m ->
             let
@@ -360,7 +342,6 @@ view shared model =
                     Just ws ->
                         board shared ws
                 , viewReady shared model
-                , viewDecided shared model
                 ]
             , Html.aside [ class "rail" ]
                 [ Ui.section { icon = Icon.inbox, title = "Needs you", count = nonZero (List.length model.needs), aside = [] }
@@ -430,15 +411,7 @@ viewComposer models c =
                                 rs ->
                                     " Pick its repo: " ++ String.join " or " rs ++ "."
                       in
-                      if c.decision /= "" then
-                        span [ class "hint" ]
-                            [ Ui.icon Icon.lightbulb
-                            , text "Implements your decision "
-                            , Ui.mono c.decision
-                            , text (", from a new TASK beside it; its brief quotes it." ++ pickRepo)
-                            ]
-
-                      else if c.start /= "" then
+                      if c.start /= "" then
                         span [ class "hint" ]
                             [ Ui.icon Icon.listTodo
                             , text "Starting at "
@@ -545,7 +518,7 @@ byGroup models =
 
 phases : List String
 phases =
-    [ "intake", "build", "gate", "deliver", "done", "failed" ]
+    Ui.mainPhases ++ [ "failed" ]
 
 
 board : Shared -> List Summary -> Html Msg
@@ -685,36 +658,6 @@ viewReady shared model =
             }
             [ div [ class "ready-grid" ] (List.map (readyCard shared (Needs.justReady model.cards)) model.ready) ]
         )
-
-
-viewDecided : Shared -> Model -> Html Msg
-viewDecided shared model =
-    Ui.when (not (List.isEmpty model.decided))
-        (Ui.section
-            { icon = Icon.lightbulb
-            , title = "Decided, not done"
-            , count = Just (List.length model.decided)
-            , aside = [ span [ class "muted", title "your open decisions that no live workstream, plain TASK or work naming them implements yet; newest first" ] [ text "nothing implements them yet" ] ]
-            }
-            [ div [ class "ready-grid" ] (List.map (decidedCard shared) model.decided) ]
-        )
-
-
-decidedCard : Shared -> Decided -> Html Msg
-decidedCard shared d =
-    div [ class "ready-card decided-card", attribute "data-decided" d.id ]
-        [ div [ class "ready-title" ] [ text d.title ]
-        , div [ class "ready-meta" ]
-            [ a [ href (Api.scopeHref d.id), class "mono" ] [ text d.id ]
-            , Ui.when (d.repos /= []) (span [] [ text (String.join ", " d.repos) ])
-            ]
-        , Ui.when (d.question /= "") (div [ class "decided-asked", title d.question ] [ text ("Asked: " ++ d.question) ])
-        , div [ class "ready-foot" ]
-            [ span [ class "faint", title "decided" ] [ Ui.timeAgo shared.clock d.at ]
-            , span [ class "grow" ] []
-            , Ui.btn "" [ onClick (StartDecided d), attribute "data-start" d.path, title ("fill the composer to start a workstream at " ++ d.path ++ ", implementing it") ] [ Ui.icon Icon.play, text "Start…" ]
-            ]
-        ]
 
 
 readyCard : Shared -> Dict.Dict String String -> Ready -> Html Msg

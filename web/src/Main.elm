@@ -1,11 +1,12 @@
 port module Main exposing (main)
 
 {-| fab's web UI: one Elm application over the public /v1 API. The pages
-are Home, a workstream, Scopes, Memory and Sessions; the shell around them
+are Home, a workstream, Scopes, Memory, Sessions and How it works; the shell around them
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
 import Browser
+import Browser.Dom as Dom
 import Browser.Navigation as Nav
 import Html exposing (Html, a, button, div, input, nav, span, text)
 import Html.Attributes exposing (attribute, class, classList, href, placeholder, style, title, type_, value)
@@ -13,6 +14,7 @@ import Html.Events exposing (onClick, onInput)
 import Icon
 import Json.Decode as D
 import Page.Home as Home
+import Page.HowItWorks as Guide
 import Page.Memory as Memory
 import Page.Scopes as Scopes
 import Page.Sessions as Sessions
@@ -91,6 +93,7 @@ type Page
     | Scopes Scopes.Model
     | Memory Memory.Model
     | Sessions Sessions.Model
+    | HowItWorks
     | NotFound
 
 
@@ -111,6 +114,7 @@ type alias Model =
 type Msg
     = UrlRequested Browser.UrlRequest
     | UrlChanged Url
+    | NoOp
     | GotZone Time.Zone
     | Tick Time.Posix
     | Refresh Time.Posix
@@ -201,11 +205,11 @@ route shared url =
     if path == "/" || path == "" then
         let
             prefill =
-                if q "start" == "" then
+                if q "start" == "" || q "decision" /= "" then
                     Nothing
 
                 else
-                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base", decision = q "decision" }
+                    Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base" }
 
             ( m, c ) =
                 Home.init shared prefill
@@ -220,6 +224,9 @@ route shared url =
                 Cmd.none
             ]
         )
+
+    else if path == "/how-it-works" then
+        ( HowItWorks, Task.perform (always NoOp) (Dom.setViewport 0 0) )
 
     else if String.startsWith "/ws/" path then
         let
@@ -330,6 +337,9 @@ reload page =
         Sessions m ->
             Cmd.map SessionsMsg (Sessions.reload m)
 
+        HowItWorks ->
+            Cmd.none
+
         NotFound ->
             Cmd.none
 
@@ -369,6 +379,9 @@ update msg model =
                             route shared url
                     in
                     follow ( { model | page = page, picker = False }, cmd )
+
+        NoOp ->
+            ( model, Cmd.none )
 
         GotZone z ->
             ( { model | shared = { shared | clock = { clock | zone = z } } }, Cmd.none )
@@ -484,6 +497,9 @@ view model =
                 Sessions m ->
                     mapDoc SessionsMsg (Sessions.view model.shared m)
 
+                HowItWorks ->
+                    Guide.view
+
                 NotFound ->
                     { title = "Not found · fab"
                     , body =
@@ -514,7 +530,7 @@ topbar : Model -> Html Msg
 topbar model =
     let
         link i label url on =
-            a [ class "nav-link", classList [ ( "on", on ) ], href url ] [ Ui.icon i, span [] [ text label ] ]
+            a [ class "nav-link", classList [ ( "on", on ) ], href url, title label, attribute "aria-label" label ] [ Ui.icon i, span [] [ text label ] ]
     in
     Html.header [ class "topbar" ]
         [ a [ class "logo", href "/", title "fab" ] [ span [ class "logo-mark" ] [ Ui.icon Icon.factory ], span [ class "logo-word" ] [ text "fab" ] ]
@@ -523,6 +539,7 @@ topbar model =
             , link Icon.folderTree "Scopes" "/scopes" (isScopes model.page)
             , link Icon.brain "Memory" "/memory" (isMemory model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
+            , link Icon.circleQuestionMark "How it works" "/how-it-works" (model.page == HowItWorks)
             ]
         , span [ class "grow" ] []
         , span

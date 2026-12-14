@@ -15,7 +15,7 @@ import (
 // on purpose with the notes module's note(), which posts here; fab keeps the
 // latest revision of each id plus its history, and folds them into a brief.
 // One id names a note for its whole life: a QUESTION is answered by a
-// DECISION under the same id, which becomes DONE with evidence.
+// DECISION under the same id; evidence can support it without implying work.
 //
 // Ids are paths, and a note's scope is its id's parent (scopes.go): a
 // workstream is the TASK note at its path. A QUESTION may be blocking (its
@@ -345,9 +345,42 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	return n, tx.Commit()
 }
 
+// questionOwners reads just enough of the transaction's snapshot to use
+// the same nearest-TASK rule as blocking, including intermediate scopes.
+func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	x := &NoteIndex{Notes: map[string]Note{}}
+	for rows.Next() {
+		var n Note
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Status); err != nil {
+			return nil, err
+		}
+		x.Notes[n.ID] = n
+	}
+	return x, rows.Err()
+}
+
+// Keep an open question with its TASK. Removing the TASK can orphan it
+// or pass it up to another TASK; inserting one can take it over instead.
+func (x *NoteIndex) ownershipConflict(adding string, removing map[string]bool) string {
+	for id, q := range x.Notes {
+		if !q.NeedsAnswer() || removing[id] {
+			continue
+		}
+		t, ok := x.EnclosingTask(id)
+		if ok && (removing[t.ID] || adding != "" && InScope(id, adding) && InScope(adding, t.ID)) {
+			return fmt.Sprintf("TASK %s owns open QUESTION %s; answer it before changing its TASK", t.ID, id)
+		}
+	}
+	return ""
+}
+
 // putNote writes n as the next revision of its id, with a feed entry of
-// feedType. It checks only what no writer may break: an open question is
-// closed only by the owner's answer.
+// feedType. Workstream creation also comes through here.
 func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, error) {
 	t := now()
 	created := t
@@ -375,6 +408,28 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		n.Labels = mergeLabels(old.Labels, n.Labels)
 		n.Rev = old.Rev
 		created = old.CreatedAt.UTC().Format(timeFormat)
+	}
+	// Existing open questions (including historical orphans) can still
+	// be edited and answered. A new or reopened question needs a TASK.
+	asking := n.Kind == "QUESTION" && (old.Kind != "QUESTION" || n.NeedsAnswer() && !old.NeedsAnswer())
+	changingTask := (n.Kind == "TASK") != (old.Kind == "TASK")
+	if asking || changingTask {
+		x, err := questionOwners(ctx, tx)
+		if err != nil {
+			return n, err
+		}
+		if _, ok := x.EnclosingTask(n.ID); asking && !ok {
+			return n, ErrInvalidNote{fmt.Sprintf("QUESTION %s needs a TASK ancestor: create the TASK first or ask below an existing TASK (e.g. atlas/export/format under atlas/export)", n.ID)}
+		}
+		if changingTask {
+			adding := ""
+			if n.Kind == "TASK" {
+				adding = n.ID
+			}
+			if reason := x.ownershipConflict(adding, map[string]bool{n.ID: old.Kind == "TASK"}); reason != "" {
+				return n, ErrInvalidNote{reason}
+			}
+		}
 	}
 	n.Rev++
 	n.CreatedAt, n.UpdatedAt = parseT(created), parseT(t)
@@ -438,27 +493,6 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 	return n, hist, rows.Err()
 }
 
-// AnsweredQuestions maps each note that was a QUESTION and is now something
-// else (a DECISION answering it) to the question's text, as last asked.
-func (s *Store) AnsweredQuestions(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, json_extract(r.record, '$.text') FROM note_revisions r JOIN notes n ON n.id = r.id
-		WHERE json_extract(r.record, '$.kind') = 'QUESTION' AND n.kind != 'QUESTION' ORDER BY r.id, r.rev`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var id string
-		var text sql.NullString
-		if err := rows.Scan(&id, &text); err != nil {
-			return nil, err
-		}
-		out[id] = text.String
-	}
-	return out, rows.Err()
-}
-
 // NoteQuery filters Notes.
 type NoteQuery struct {
 	Label  string // carries this label
@@ -498,7 +532,7 @@ func (s *Store) Notes(ctx context.Context, q NoteQuery) ([]Note, error) {
 }
 
 // AnswerNote records your answer to an open QUESTION note: a DECISION by
-// USER, OPEN (decided, not done), under the same id. It returns the
+// USER, OPEN, under the same id. It returns the
 // question as it was and the decision.
 func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, decision Note, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -549,7 +583,7 @@ type BriefQuery struct {
 //   - nothing from siblings.
 //
 // Sections, in order: needs your answer (by leverage, then age) → waiting
-// on → constraints → decided, not done → confirmed → agent's reading →
+// on → constraints → decisions → open and completed tasks → agent's reading →
 // recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
 func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if ws, ok := strings.CutPrefix(q.Label, "ws:"); ok {
@@ -609,7 +643,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			}
 		}
 	}
-	var needs, waitingOn, decided, confirmed, reading []Note
+	var needs, waitingOn, decisions, tasks, done, reading []Note
 	for _, n := range elsewhere {
 		if n.NeedsAnswer() {
 			needs = append(needs, n)
@@ -625,12 +659,14 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			// The scope's own TASK: its text is the brief the agent has.
 		case n.NeedsAnswer():
 			needs = append(needs, n)
-		case n.Status == "DONE":
-			confirmed = append(confirmed, n)
 		case n.Kind == "DECISION" && n.By == "AGENT":
 			reading = append(reading, n)
-		case n.Kind != "QUESTION":
-			decided = append(decided, n) // decided by you, or a TASK: not done
+		case n.Kind == "DECISION": // Includes legacy DONE, still authoritative.
+			decisions = append(decisions, n)
+		case n.Kind == "TASK" && n.Status == "DONE":
+			done = append(done, n)
+		case n.Kind == "TASK":
+			tasks = append(tasks, n)
 		}
 	}
 	slices.SortStableFunc(needs, func(a, b Note) int {
@@ -639,12 +675,10 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return a.CreatedAt.Compare(b.CreatedAt)
 	})
+	decisionCount := len(constraints) + len(decisions) + len(reading)
 	if q.Decisions {
-		isDecision := func(n Note) bool { return n.Kind == "DECISION" }
-		needs, waitingOn = nil, nil
-		decided = slices.DeleteFunc(decided, func(n Note) bool { return !isDecision(n) })
-		confirmed = slices.DeleteFunc(confirmed, func(n Note) bool { return !isDecision(n) })
-		if len(constraints)+len(decided)+len(confirmed)+len(reading) == 0 {
+		needs, waitingOn, tasks, done = nil, nil, nil, nil
+		if decisionCount == 0 {
 			return "", nil
 		}
 	}
@@ -697,7 +731,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		title = "everything"
 	}
 	if q.Decisions {
-		fmt.Fprintf(&b, "DECISIONS · %s · %d notes\n", title, len(constraints)+len(decided)+len(confirmed)+len(reading))
+		fmt.Fprintf(&b, "DECISIONS · %s · %d notes\n", title, decisionCount)
 	} else {
 		fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
 	}
@@ -725,13 +759,24 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		fmt.Fprintf(&b, "BLOCKED on %s\n", strings.Join(on, ", "))
 	}
+	// Reserve room for the text first: citations on inherited decisions
+	// must not crowd out the answers this task was waiting for.
+	type citation struct {
+		at   int
+		text string
+	}
+	var citations []citation
 	section := func(title string, ns []Note, line func(Note) string) {
 		if len(ns) == 0 {
 			return
 		}
 		fmt.Fprintf(&b, "\n%s\n", title)
 		for _, n := range ns {
-			b.WriteString(line(n) + "\n")
+			b.WriteString(line(n))
+			if n.Kind == "DECISION" && len(n.Evidence) > 0 {
+				citations = append(citations, citation{b.Len(), " · " + clip(strings.Join(n.Evidence, ", "))})
+			}
+			b.WriteByte('\n')
 		}
 	}
 	blocks := func(n Note) string {
@@ -782,22 +827,21 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	section("CONSTRAINTS", constraints, func(n Note) string {
 		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), clip(n.Text), byWho(n))
 	})
-	section("DECIDED, NOT DONE", decided, func(n Note) string {
-		mark := "○"
-		if n.Kind == "TASK" {
-			mark = "□"
-		}
+	section("OWNER DECISIONS", decisions, func(n Note) string {
+		return fmt.Sprintf("○ %s  %s · you", rel(n.ID), clip(n.Text))
+	})
+	section("OPEN TASKS", tasks, func(n Note) string {
 		ws := ""
 		if _, ok := x.WS[n.ID]; ok {
 			ws = " · workstream"
 		}
-		return fmt.Sprintf("%s %s  %s · %s%s%s%s", mark, rel(n.ID), clip(n.Text), byWho(n), ws, statusSuffix(n), blocks(n))
+		return fmt.Sprintf("□ %s  %s · %s%s%s", rel(n.ID), clip(n.Text), byWho(n), ws, blocks(n))
 	})
-	section("CONFIRMED", confirmed, func(n Note) string {
+	section("COMPLETED TASKS", done, func(n Note) string {
 		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
 	})
 	section("AGENT'S READING", reading, func(n Note) string {
-		return fmt.Sprintf("~ %s  %s%s", rel(n.ID), clip(n.Text), statusSuffix(n))
+		return fmt.Sprintf("~ %s  %s", rel(n.ID), clip(n.Text))
 	})
 	if len(recent) > 0 {
 		b.WriteString("\nRECENT SESSIONS\n")
@@ -827,7 +871,21 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		if q.Label != "" {
 			more = "GET /v1/notes?label=" + q.Label
 		}
-		out = out[:cut+1] + "… (brief truncated; " + more + " for everything)\n"
+		out = out[:cut+1] + "… (brief truncated; " + more + " for local notes, GET /v1/notes for all scopes)\n"
+	} else if len(citations) > 0 {
+		var cited strings.Builder
+		from, room := 0, maxBriefChars-len(out)
+		for _, c := range citations {
+			if len(c.text) > room {
+				continue
+			}
+			cited.WriteString(out[from:c.at])
+			cited.WriteString(c.text)
+			from = c.at
+			room -= len(c.text)
+		}
+		cited.WriteString(out[from:])
+		out = cited.String()
 	}
 	return out, nil
 }
@@ -837,10 +895,3 @@ const maxBriefChars = 6000
 
 // clip is a note's text on one line, cut to fit a brief.
 func clip(s string) string { return truncate(oneLine(s), 160) }
-
-func statusSuffix(n Note) string {
-	if n.Status == "OPEN" {
-		return ""
-	}
-	return " · " + strings.ToLower(n.Status)
-}

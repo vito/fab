@@ -897,7 +897,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   "scope: live and replacement builders get the same kick-back, not a new brief"
 }
 
-let checkFactoryKickBacks(f: Dagger.Factory!): String! {
+let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): String! {
   let s = inGate(f)
   let round = 1
   [2, 3].each { want =>
@@ -936,6 +936,9 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   assert { r.state.round.gate == 3 and r.state.gates.length == 3 and r.questions.length == 1 }
   let q = r.questions[0]!
   assert { q.kind == "gate-cap" and q.design and q.options == ["Kick back once more", "Accept risk and deliver a draft", "Stop"] }
+  q.options.each { action =>
+    assert(message: "Explain the gate choice in How it works: " + action) { guide.contains(action) }
+  }
   assert(message: q.text) { q.text.contains("IMPORTANT #1 · a:3 — private issue") and q.text.contains("Impact: impact") and q.text.contains("Round 2 #1: deferred: private rationale — still open") and !q.text.contains("private report") }
   assert(message: q.text) { q.text.contains("IMPORTANT #2 · b:5 — private regression") and q.text.contains("Impact: lost work") and q.text.contains("Regression from 1:2: fixed in abc1234 (private fix)") }
   let asked = nextState(capped)
