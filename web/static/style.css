@@ -113,7 +113,7 @@ details > summary::-webkit-details-marker { display: none; }
 .live { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-faint); }
 .live.up { color: var(--fg-muted); }
 
-.page { max-width: 1480px; margin: 0 auto; padding: 24px 28px 64px; }
+.page { margin: 0 auto; padding: 24px 28px 64px; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 32px; align-items: start; }
 .layout-wide-rail { grid-template-columns: minmax(0, 1fr) 430px; }
 .main { min-width: 0; display: flex; flex-direction: column; gap: 22px; }
