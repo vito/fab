@@ -133,6 +133,10 @@ type Rounds {
   """
   build: Int! = 0
   """
+  Build round in which we last asked for a missing pull request plan.
+  """
+  planReminder: Int = null
+  """
   Gate rounds run.
   """
   gate: Int! = 0
@@ -169,6 +173,8 @@ type LastGate {
   verdict: String! = ""
   # Ordered lower-layer heads; the aggregate head alone cannot describe a stack.
   boundaries: [String!]! = []
+  # Resolve finding layer numbers against the plan that was reviewed.
+  branches: [String!]! = []
   """
   The reviewer gate's report, verbatim.
   """

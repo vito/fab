@@ -38,7 +38,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
     let seat = Dagger.recorder(fab: svc, endpoint: endpoint, token: key)
     let exposed = seat.bind(base: model).tools
     assert(message: exposed) { exposed.contains("## recordFinding") and exposed.contains("## completeReview") and !exposed.contains("## classifyFinding") and !exposed.contains("## request") }
-    seat.recordFinding(claim: "problem", severity: RecorderSeverity.IMPORTANT, worth: "private impact", fix: "private fix", causedByChange: true,
+    seat.recordFinding(claim: "problem", layer: 2, severity: RecorderSeverity.IMPORTANT, worth: "private impact", fix: "private fix", causedByChange: true,
       paths: ["go.mod", "missing"], lines: [1, 2], evidence: ["module github.com/vito/fab", "nothing"])
     if (i == 0) {
       seat.recordFinding(claim: "stale", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["missing!"])
@@ -52,8 +52,13 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   editor.completeReview
   let journal = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
   let review = reviewer.tally(source: source, base: source.git.head, journal: journal)
-  let result: {{complete: Boolean!, findings: [{{finders: [String!]!, sources: [Int!]!, unverified: [String!]!}}!]!, rejected: [{{source: Int!}}!]!, body: String!}}! = JSON.decode(review)
+  let result: {{complete: Boolean!, findings: [{{layer: Int!, finders: [String!]!, sources: [Int!]!, unverified: [String!]!}}!]!, rejected: [{{source: Int!}}!]!, body: String!}}! = JSON.decode(review)
   assert(message: review) { result.complete and result.findings.length == 1 and result.findings[0]!.finders == ["two", "one"] and result.findings[0]!.sources == [5, 1] and result.findings[0]!.unverified.length == 1 and result.rejected.length == 1 and result.rejected[0]!.source == 2 and result.body.contains("taste") }
+  assert(message: review) { result.findings[0]!.layer == 2 }
+  # The two finders agree on the defect but not which PR introduced it.
+  let conflict = journal.replaceMatches(`("actor":"two"[^}]+)"layer":2`, with: `$1"layer":1`)
+  let merged: {{findings: [{{layer: Int!}}!]!}}! = JSON.decode(reviewer.tally(source: source, base: source.git.head, journal: conflict))
+  assert { merged.findings[0]!.layer == 0 }
   let jevResult = reviewer.tally(source: source, base: source.git.head, journal: journal, triageResponse: """
     {"model":"test","answers":{"taste_1":{"type":"noul","noul":0.70},"same_0_2":{"type":"noul","noul":0.91}}}
   """)

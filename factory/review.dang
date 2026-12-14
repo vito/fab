@@ -62,6 +62,7 @@ type Location {
 }
 
 type Problem {
+  layer: Int! = 0
   path: String!
   line: Int!
   claim: String!
@@ -185,7 +186,7 @@ let reviewAttention(s: State!, r: Review!, includeAdvisories: Boolean!): String!
 let gateFindings(g: LastGate!): [GateFinding!]! {
   let r = g.review
   if (r == null) { return findingsOf(g.report) }
-  r.findings.map { f => GateFinding(section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim) }
+  r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim) }
 }
 
 # Public audit trail: location, disposition, commit and verification, not

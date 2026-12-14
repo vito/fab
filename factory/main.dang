@@ -20,7 +20,7 @@
 # answerFinding); fab reads their arguments back from the builder's
 # messages, never from its prose. fab opens the pull requests itself, with
 # its own token, bottom-up, links a stack, and appends a deterministic
-# footer: trace links, every gate round's findings with how each was
+# footer: all trace links, this layer's findings with how each was
 # addressed, and "Built by fab". A reporter agent then writes the final
 # report (report.html, kept by the runner) for the owner.
 #
@@ -130,11 +130,11 @@ type Factory {
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "gate": 0, "kickbacks": 0},
+       "round": {"build": 0, "planReminder": null, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
-       "lastGate": {"round", "head", "verdict", "report"}?,
-       "gates": [{"round", "head", "verdict", "report", "review"?}],   # every verdict
+       "lastGate": LastGate?,
+       "gates": [{"round", "head", "verdict", "report", "review"?, "boundaries", "branches"}],   # every verdict
        "incomplete": [LastGate...],  # no verdict, never a comparison head
        "synced": 0, "stack": "" | "linked" | "unsupported",
        "report": {"handle", "round", "status"}?,
@@ -193,8 +193,10 @@ type Factory {
   - agent-settled (the builder, in build): reads its reply, its plan and
     answers (from its tool calls) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
-    own, or an unusable plan -> failed. No plan: one pull request on the
-    work branch, titled after the workstream, with no description.
+    own, or an unusable plan -> failed. Unless waiting on a blocking note,
+    ask once per build round for a missing plan before checking the work
+    branch. Still none: note the fallback to one pull request on that
+    branch with the workstream title and a placeholder description.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what
@@ -209,8 +211,9 @@ type Factory {
     base when it differs: a stacked one keeps its base, noted), or reads
     its state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft,
     head). Each body is the builder's, then fab's footer: Dagger
-    Cloud trace links (builders, each gate round's agents), every gate
-    round's findings folded with how each was addressed, "Built by fab".
+    Cloud trace links (builders, each gate round's agents), this layer's
+    findings from every round with how each was addressed, "Built by fab".
+    Unattributed findings appear separately on the top pull request.
     Never the brief, never a link to fab. A stack is linked with `gh stack
     link`; where stacks are not enabled (exit 9) each body above the bottom
     starts "Depends on #N". Then a reporter agent writes the final report
@@ -711,11 +714,10 @@ type Factory {
         # numbers are known.
         let marked = after
         marked.stack = "unsupported"
-        let foot = footer(marked, prov)
         layersOf(marked).filter { l => l.layer > 1 }.each { l =>
           let p = latestPull(marked, l.branch)
           if (p != null and p.state == "OPEN") {
-            pulls += [pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, foot)))]
+            pulls += [pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)))]
           }
         }
       }

@@ -34,6 +34,8 @@ type Recorder {
   Keep lesser issues as CONCERN or NIT even if reproduced. Cite one to five
   locations at head in parallel arrays (line numbers from 1 and exact code).
   For no clear fix give the reason in fix and choose FOUNDATIONAL or DECISION.
+  layer: for a stack, the numbered layer that introduced the problem (1 is
+  the bottom). Omit if shared, uncertain or not reviewing a stack.
   previous: the previous review's number if still open. regression: instead,
   the round:number of an earlier FIXED finding whose fix caused this NEW bug.
   """
@@ -41,7 +43,7 @@ type Recorder {
     claim: String!, worth: String!, severity: Severity!, fix: String!,
     causedByChange: Boolean!, paths: [String!]!, lines: [Int!]!, evidence: [String!]!,
     reproduction: String! = "", fixKind: FixKind! = FixKind.CHANGE,
-    previous: Int! = 0, regression: String! = "",
+    previous: Int! = 0, regression: String! = "", layer: Int! = 0,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (claim.trimSpace == "" or worth.trimSpace == "" or fix.trimSpace == "") { raise "give the claim, impact (worth) and fix" }
     if (paths.isEmpty or paths.length > 5 or paths.length != lines.length or lines.length != evidence.length
@@ -53,7 +55,7 @@ type Recorder {
       raise "a regression is a new problem caused by a listed fix; give its round:number"
     }
     let f = {{claim, worth, severity: toString(severity), fix, fixKind: toString(fixKind).toLower,
-      causedByChange, reproduction, previous, regression,
+      causedByChange, reproduction, previous, regression, layer,
       locations: paths.map { p, i => {{path: p, line: lines[i]!, evidence: evidence[i]!}} },
     }}
     post(api, path, JSON.encode({{token: grant, kind: "finding", finding: f}}))
