@@ -41,13 +41,24 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   let loggedIn = gh.withEnvVariable("LOGIN", "yes").withExec(cmd).stdout
   assert { loggedIn.trimSpace == "not-a-token" }
   let fake = setSecret(name: "chief-test", plaintext: loggedIn)
-  let configured = fab(fab: svc, githubToken: fake).agent(base: base).tools
+  let cli = fab(fab: svc, githubToken: fake).agent(base: base)
+  assert { cli.workspace.file("dagger.toml").contents == source.file("dagger.toml").contents }
+  let configured = cli.tools
   let tools = configured.split("\n").filter { l => l.hasPrefix("## ") }
   assert { !configured.contains("not-a-token") }
   assert(message: tools.join(", ")) { tools.contains("## gh") and tools.contains("## reviewComments") and tools.contains("## grep") and tools.contains("## find") }
   ["comment", "updateComment", "pushBranch", "gistSync", "push", "edit", "write", "generate", "install", "shell", "merge"].each { name =>
     assert(message: name) { !tools.contains("## " + name) }
   }
+
+  # The web chief starts empty but has the same tool boundaries as the CLI.
+  let web = llm.withWorkspace(directory.asWorkspace)
+  let withoutAuth = fab(fab: svc, persistent: true).agent(base: web)
+  let loggedOutWeb = fab(fab: svc, persistent: true, githubToken: empty).agent(base: web)
+  let loggedInWeb = fab(fab: svc, persistent: true, githubToken: fake).agent(base: web)
+  assert { withoutAuth.tools.split("\n").filter { l => l.hasPrefix("## ") } == plain }
+  assert { loggedOutWeb.tools.split("\n").filter { l => l.hasPrefix("## ") } == plain }
+  assert { loggedInWeb.tools.split("\n").filter { l => l.hasPrefix("## ") } == tools }
 
   let local = source.withNewFile("example.txt", "one\ntwo\nthree\n")
   let short = f.read(source: local, filePath: "example.txt", limit: 4)
@@ -62,6 +73,46 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert { f.find(source: local, ref: ref, pattern: "*.dang") == "main.dang" }
   assert { f.read(source: local, ref: ref, filePath: "main.dang", limit: 10).contains("7→type Editor") }
   assert { f.grep(source: local, ref: ref, regex: "type Editor", glob: "*.dang").contains("main.dang") }
+  null
+}
+
+# Start at the runner's factory entry point. Let the engine supply the
+# workspace to the actual bound gh tool, not a checkout from the test.
+let checkChiefGithub(): Void {
+  let svc = container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
+  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"inspect PRs"}]}]`
+  let fake = setSecret("chief-github-test", "not-a-token")
+  let runner = directory.withNewFile("reviewer/example", "runner").withNewFile("jev/example", "runner").asWorkspace
+  let f = Dagger.factory(ws: runner, fab: svc, githubToken: fake)
+  let seed = agent(f.chief(history: history, model: "recording/W10=")).seed
+  assert { seed.workspace.directory("/").entries.isEmpty }
+  let head = seed.workspace.git.head.commitSha rescue { e: Error! => e.message }
+  assert(message: head) { head.hasPrefix("workspace is not in a git repository") }
+
+  # --help still builds Contributor's toolbox and runs the real CLI, but
+  # never queries GitHub, even if the read-only guard were to regress.
+  let calls = [
+    ["pr", "list", "--repo", "fixture/one", "--limit", "40"],
+    ["pr", "view", "15500", "--repo", "fixture/two", "--json", "state,isDraft"],
+    ["pr", "create", "--repo", "fixture/one"],
+  ].map { args =>
+    {{kind: "TOOL_CALL", callId: args[1]!, toolName: "gh", arguments: JSON.encode({{args: args + ["--help"]}})}}
+  }
+  let prefix = JSON.encode(seed.messages.{{role, content.{{kind, text}}}})
+  let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: calls}}) + "]"
+  let turn = seed.withModel("recording/" + recording.toBase64).step
+  let results = turn.messages.{{content.{{callId, kind, text, errored}}}}
+    .flatMap { m => m.content }
+    .filter { b => b.kind == LLMContentBlockKind.TOOL_RESULT }
+  assert { results.length == calls.length }
+  calls.each { c =>
+    let b = results.find { block => block.callId == c.callId }!
+    if (c.callId == "create") {
+      assert(message: b.text.truncate(250)) { b.errored and b.text.contains("not available in read-only mode") }
+    } else {
+      assert(message: b.text.truncate(250)) { !b.errored and b.text.contains("gh pr " + c.callId) }
+    }
+  }
   null
 }
 

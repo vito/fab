@@ -578,6 +578,11 @@ type FabDev {
     null
   }
 
+  """Exercise gh through a recorded web chief turn without a GitHub login or API call."""
+  chiefGithub(): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    checkChiefGithub()
+  }
+
   """
   fab's prompt API, model-free: `fab serve --demo` seeds a prompt of every
   type; answer each over /v1, check the refusals (400 stays pending, 404,
