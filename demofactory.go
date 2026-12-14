@@ -247,6 +247,11 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	case "created":
 		move("build", "trivial lane: the brief names one unit")
 		s.Round.Build = 1
+		// Simulate a plan while the builder is still running.
+		s.Plan = &struct {
+			Layers    []demoLayer `json:"layers"`
+			ByBuilder bool        `json:"byBuilder"`
+		}{demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, 1), true}
 		spawnBuilder(s.Workstream.Brief)
 	case "agent-settled":
 		if ev.Handle == s.Waiting {

@@ -5,7 +5,7 @@
 # nothing. The runner opens one engine session per workstream and calls
 # `step(state, event)` there, JSON in and JSON out; the agents a step spawns
 # live in that session, so a later step reaches them by handle
-# (Query.agent) and reads their replies, and their tool calls, itself.
+# (Query.agent) and reads their replies for context.
 #
 # Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
 # done, with "failed" beside it. `machine` publishes the phases and every
@@ -17,8 +17,8 @@
 # them on fab/<ws>/1-<slug>, fab/<ws>/2-<slug>, ...) and writes each pull
 # request's title and body. It hands fab that plan, and its answers to the
 # gate's findings, with two narrow tools (delivery/: planPullRequests,
-# answerFinding); fab reads their arguments back from the builder's
-# messages, never from its prose. fab opens the pull requests itself, with
+# answerFinding); the runner snapshots accepted submissions in the event.
+# fab opens the pull requests itself, with
 # its own token, bottom-up, links a stack, and appends a deterministic
 # footer: all trace links, this layer's findings with how each was
 # addressed, and "Built by fab". A reporter agent then writes the final
@@ -84,6 +84,8 @@ type Factory {
   let jevDir: Directory = null
   let callbackDir: Directory = null
   let fabSvc: Service = null
+  let writer: String! = ""
+  let submitted: Submissions! = Submissions()
 
   """
   Seed one chief turn without starting it. Only the runner supplies the
@@ -146,7 +148,7 @@ type Factory {
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "planReminder": null, "gate": 0, "kickbacks": 0},
+       "round": {"build": 0, "repairGate": null, "planReminder": null, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": LastGate?,
@@ -207,7 +209,7 @@ type Factory {
     and hands fab its plan (planPullRequests: branches bottom-up, a title
     and body each); -> build, waits on it.
   - agent-settled (the builder, in build): reads its reply, its plan and
-    answers (from its tool calls) and every planned branch's head; -> gate
+    answers (from the delivery journal) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. Unless waiting on a blocking note,
     ask once per build round for a missing plan before checking the work
@@ -276,10 +278,15 @@ type Factory {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
     let e: Event! = JSON.decode(event)
+    self.writer = e.writer
+    self.submitted = e.delivery ?? Submissions()
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
       return JSON.encode(decide(s, e, fake))
+    }
+    if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
+      raise "runner did not supply a delivery snapshot"
     }
     let prov = provenanceOf(provenance)
     let o = observe(s, e, prov) rescue { err: Error! => Observed(error: plain(err.message)) }
@@ -378,24 +385,6 @@ type Factory {
   }
 
   """
-  What fab reads back from an agent's successful tool calls, by its
-  handle: its latest pull request plan (planPullRequests; null when none),
-  its answers to gate findings (answerFinding), and its latest report
-  (submitReport; "" when none). JSON:
-
-      {"plan": {"branches", "titles", "bodies"} | null, "answers": [Answer...], "report": "..."}
-
-  For the runner's diagnostics and fab-dev's checks.
-  """
-  handoff(handle: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let read = readToolCalls(handle)
-    if (read.error != "") {
-      raise `cannot read ${handle}'s tool calls: ${read.error}`
-    }
-    JSON.encode({{plan: plannedIn(read.calls), answers: answersIn(read.calls), report: reportIn(read.calls)}})
-  }
-
-  """
   Run one of deliverPlan's actions (a LayerAction, JSON) as delivery would,
   with gh replaced by `gh`: the pull request read back (Pull JSON), or
   "ERROR: " and the error delivery would raise. Plumbing, for fab-dev's
@@ -451,7 +440,7 @@ type Factory {
       return observeReporter(s)
     }
     if (w == "liveness") {
-      return observeLiveness(s, e)
+      return observeLiveness(forSteer(s), e)
     }
     Observed()
   }
@@ -530,12 +519,7 @@ type Factory {
     }
     let reply = a.snapshot.lastReply rescue { err: Error! => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
-    let read = readToolCalls(h)
-    let calls = read.calls
-    let notes: [String!]! = if (read.error == "") { [] } else { [`could not read builder ${h}'s tool calls (its plan and answers): ${read.error}`] }
-    # The latest plan it handed over, else the one it had (an earlier
-    # builder's, or none: one pull request on the work branch).
-    let planned = refreshHeads(s, latestPlan(s, calls))
+    let planned = refreshHeads(s, submitted.plan ?? planAt(s, ""))
     let top = planned.layers.takeLast[0] ?? Layer(branch: "")
     Observed(
       builderState: st,
@@ -544,18 +528,22 @@ type Factory {
       head: top.head,
       baseHead: baseHead(s),
       plan: planned,
-      answers: answersIn(calls),
-      notes: notes,
+      answers: submitted.answers,
     )
   }
 
   let refreshHeads(s: State!, planned: Plan!): Plan! {
     let slug = repoSlug(s.workstream.repo)
     let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
-    Plan(layers: layers, byBuilder: planned.byBuilder)
+    Plan(layers: layers, byBuilder: planned.byBuilder, images: planned.images)
   }
 
-  let spawnBuilder(s: State!, guidance: String!, kickback: Boolean! = false): String! {
+  let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false): String! {
+    # A builder may have submitted a new stack before losing its session.
+    # Resume on that stack without changing the last settled heads used by
+    # the waiting-on-questions check.
+    let s = prior
+    s.plan = submitted.plan ?? prior.plan
     let slug = repoSlug(s.workstream.repo)
     let head = branchHead(s)
     let start = if (head != "") { head } else { baseHead(s) }
@@ -582,9 +570,7 @@ type Factory {
       # relative to it, and its brief is of it.
       base = Dagger.notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)]).agent(base)
     }
-    # fab's delivery tools, from their own module (see delivery/): the
-    # builder's calls to them are on its record for fab to read back.
-    base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc).agent(base: base)
+    base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).agent(base: base)
     let decided = scopeDecisions(s)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
@@ -784,7 +770,7 @@ type Factory {
       let path = `/v1/workstreams/${s.workstream.wsid.replace("/", "%2F")}/attachments`
       let files = directory
       images.each { image =>
-        files = files.withFile(image, callback.request(fab: f, path: path + "?path=" + image))
+        files = files.withFile(image, callback.request(fab: f, path: path + "?path=" + image + "&version=" + p.images))
       }
       ghTools.withDirectory("/work", files).withEnvVariable("ATTACH", images.join("\n"))
     }
@@ -854,7 +840,7 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let base = Dagger.delivery(workstream: s.workstream.wsid).reportTools.agent(base: builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws)))
+    let base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).reportTools.agent(base: builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws)))
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
     handle
@@ -867,16 +853,12 @@ type Factory {
     let h = rep.handle
     let a = Dagger.agent(handle: h)
     let st = toString(a.state) rescue {
-      err: Error! => return Observed(reporterState: "GONE", error: `reporter ${h} is gone: ${plain(err.message)}`)
+      err: Error! => return Observed(reporterState: "GONE", reportHtml: submitted.html, error: `reporter ${h} is gone: ${plain(err.message)}`)
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(reporterState: st)
     }
-    let read = readToolCalls(h)
-    if (read.error != "") {
-      return Observed(reporterState: st, error: `could not read its tool calls: ${read.error}`)
-    }
-    Observed(reporterState: st, reportHtml: reportIn(read.calls))
+    Observed(reporterState: st, reportHtml: submitted.html)
   }
 
   let branchHead(s: State!): String! {
@@ -901,88 +883,6 @@ type Factory {
       err: Error! => raise `git ls-remote ${slug} ${ref}: ${plain(err.message)}${hint}`
     }
     out.trimSpace
-  }
-}
-
-# ---------------------------------------------------------------- handoff
-
-# What fab reads back of the delivery tools' calls (delivery/), by name.
-
-# The latest plan the builder handed over (its last good planPullRequests
-# call), else the state's.
-let latestPlan(s: State!, calls: [{{name: String!, args: String!}}!]!): Plan! {
-  let planned = plannedIn(calls)
-  if (planned == null) {
-    return planAt(s, "")
-  }
-  Plan(
-    layers: planned.branches.map { b, i => Layer(layer: i + 1, branch: b.trimSpace, title: (planned.titles[i] ?? "").trimSpace, body: planned.bodies[i] ?? "") },
-    byBuilder: true,
-  )
-}
-
-let plannedIn(calls: [{{name: String!, args: String!}}!]!): {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}} {
-  calls.filter { c => toolIs(c.name, "planPullRequests") }.map { c => planArgs(c.args) }.filter { p => p != null }.takeLast[0]
-}
-
-let reportIn(calls: [{{name: String!, args: String!}}!]!): String! {
-  calls.filter { c => toolIs(c.name, "submitReport") }.map { c => reportArg(c.args) }.filter { x => x != "" }.takeLast[0] ?? ""
-}
-
-let answersIn(calls: [{{name: String!, args: String!}}!]!): [Answer!]! {
-  calls.filter { c => toolIs(c.name, "answerFinding") }.map { c => answerArgs(c.args) }.filter { a => a != null }.map { a => a! }
-}
-
-# A tool call's arguments as JSON text: Dagger's JSON scalar may arrive as
-# the text, or as a JSON string holding it.
-let unwrapArgs(args: String!): String! {
-  let t = args.trimSpace
-  if (t.hasPrefix("\"")) {
-    return (JSON.decode(t) :: String!) rescue { err: Error! => t }
-  }
-  t
-}
-
-let planArgs(args: String!): {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}} {
-  let p: {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error! => return null }
-  p
-}
-
-let answerArgs(args: String!): Answer {
-  let a: Answer! = JSON.decode(unwrapArgs(args)) rescue { err: Error! => return null }
-  a
-}
-
-let reportArg(args: String!): String! {
-  let r: {{html: String!}}! = JSON.decode(unwrapArgs(args)) rescue { err: Error! => return "" }
-  r.html
-}
-
-# Whether a tool name (as the engine named it: "planPullRequests",
-# "Delivery_planPullRequests", ...) is `tool`.
-let toolIs(name: String!, tool: String!): Boolean! {
-  let n = name.toLower.replace("_", "").replace(".", "")
-  n.hasSuffix(tool.toLower)
-}
-
-# toolCalls, or why they could not be read.
-let readToolCalls(handle: String!): {{calls: [{{name: String!, args: String!}}!]!, error: String!}}! {
-  let calls = toolCalls(handle) rescue {
-    err: Error! => return {{calls: [] :: [{{name: String!, args: String!}}!]!, error: plain(err.message)}}
-  }
-  {{calls: calls, error: ""}}
-}
-
-# An agent's tool calls that did not fail, in order: name and arguments.
-let toolCalls(handle: String!): [{{name: String!, args: String!}}!]! {
-  # `arguments` is null on every block but a tool call's, which a selection
-  # of it across all blocks refuses: select the rest, then read each call's
-  # arguments by its block's ID.
-  let msgs = Dagger.agent(handle: handle).messages.{{ content.{{ id, kind, callId, toolName, errored }} }}
-  let blocks = msgs.flatMap { m => m.content }
-  let failed = blocks.filter { b => toString(b.kind) == "TOOL_RESULT" and b.errored }.map { b => b.callId }
-  blocks.filter { b => toString(b.kind) == "TOOL_CALL" and !failed.contains(b.callId) }.map { b =>
-    {{name: b.toolName, args: toString(node(id: b.id).{{ ... on LLMContentBlock! }}.arguments)}}
   }
 }
 

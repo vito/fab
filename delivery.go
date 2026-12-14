@@ -1,0 +1,337 @@
+package fab
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+// A grant is installed atomically with the step that spawned the agent.
+// Neither it nor report HTML belongs in a public event or a workstream view.
+const deliverySchema = `
+CREATE TABLE IF NOT EXISTS delivery_grants (
+ ws TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+ PRIMARY KEY(ws,handle)
+);
+CREATE TABLE IF NOT EXISTS submissions (
+ seq INTEGER PRIMARY KEY, ws TEXT NOT NULL, handle TEXT NOT NULL, attempt TEXT NOT NULL,
+ nonce TEXT NOT NULL, slot TEXT NOT NULL, payload TEXT NOT NULL,
+ UNIQUE(ws,nonce)
+);
+CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);`
+
+type deliverySnapshot struct {
+	Plan      json.RawMessage   `json:"plan,omitempty"`
+	Answers   []json.RawMessage `json:"answers"`
+	Submitted bool              `json:"submitted"`
+	HTML      string            `json:"html,omitempty"`
+}
+
+// Plans and dispositions carry forward across builder replacements. Reports
+// belong only to the reporter for the delivery being observed.
+func (s *Store) delivery(ctx context.Context, ws string, state State, private bool) (deliverySnapshot, error) {
+	out := deliverySnapshot{Answers: []json.RawMessage{}}
+	var cur deliveryState
+	if err := json.Unmarshal(state, &cur); err != nil {
+		return out, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT slot,handle,payload FROM submissions WHERE seq IN
+ (SELECT max(seq) FROM submissions WHERE ws=? GROUP BY slot) ORDER BY seq`, ws)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var slot, h string
+		var payload []byte
+		if err := rows.Scan(&slot, &h, &payload); err != nil {
+			return out, err
+		}
+		if !json.Valid(payload) {
+			return out, errors.New("unreadable delivery submission")
+		}
+		switch slot {
+		case "plan":
+			out.Plan = payload
+		case "report":
+			if cur.Report != nil && h == cur.Report.Handle && cur.Report.Status == "writing" && cur.Report.Round == cur.Round.Gate {
+				out.Submitted = true
+				if private {
+					if err := json.Unmarshal(payload, &out.HTML); err != nil {
+						return out, err
+					}
+				}
+			}
+		default:
+			out.Answers = append(out.Answers, payload)
+		}
+	}
+	return out, rows.Err()
+}
+
+// StepStarted fences writes until ApplyStep. This snapshot cannot miss a
+// submission racing settlement; an early tool call waits for its grant.
+func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body json.RawMessage) (json.RawMessage, error) {
+	d, err := s.delivery(ctx, ev.WS, state, true)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	ev.writer = rand.Text()
+	fields["writer"], _ = json.Marshal(ev.writer)
+	fields["delivery"], err = json.Marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
+}
+
+type deliveryState struct {
+	Agents     []StateAgent
+	Round      struct{ Build, Gate, RepairGate int }
+	Workstream struct{ Phase string }
+	WaitingOn  []string
+	Report     *struct {
+		Handle, Status string
+		Round          int
+	}
+	LastGate *struct {
+		Round  int
+		Review *struct{ Findings []struct{ Number int } }
+	}
+}
+
+type proposedLayer struct {
+	Layer  int    `json:"layer"`
+	Branch string `json:"branch"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+type disposition struct {
+	Round   int    `json:"round"`
+	Finding int    `json:"finding"`
+	Status  string `json:"status"`
+	Commit  string `json:"commit"`
+	Note    string `json:"note"`
+}
+type deliveryInput struct {
+	Token   string          `json:"token"`
+	Attempt string          `json:"attempt"`
+	Nonce   string          `json:"nonce"`
+	Layers  []proposedLayer `json:"layers"`
+	Answer  *disposition    `json:"answer"`
+	HTML    string          `json:"html"`
+}
+
+var (
+	validNonce    = regexp.MustCompile(`^[a-zA-Z0-9_-]{20,128}$`)
+	planBranch    = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	markdownImage = regexp.MustCompile(`!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`)
+	externalImage = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.-]*:|/|#)`)
+	fixSHA        = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	unsafeReport  = regexp.MustCompile(`(?i)<script|<link\b|<iframe\b|<meta\b[^>]*http-equiv|@import|\bsrc\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//)|<[^>]*\bhref\s*=\s*["']?[^"'\s#]`)
+)
+
+func (in deliveryInput) value(ws string) (string, any, error) {
+	bad := errors.New("invalid delivery submission")
+	switch {
+	case in.Layers != nil && in.Answer == nil && in.HTML == "":
+		if len(in.Layers) == 0 || len(in.Layers) > 8 {
+			return "", nil, bad
+		}
+		for i, l := range in.Layers {
+			b := l.Branch
+			prefix := fmt.Sprintf("fab/%s/%d-", ws, i+1)
+			if l.Layer != i+1 || !strings.HasPrefix(b, prefix) || b == prefix || !planBranch.MatchString(b) || strings.Contains(b, "..") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock") || strings.TrimSpace(l.Title) == "" {
+				return "", nil, bad
+			}
+			seen := map[string]bool{}
+			for _, m := range markdownImage.FindAllStringSubmatch(l.Body, -1) {
+				if externalImage.MatchString(m[1]) {
+					continue
+				}
+				seen[m[1]] = true
+				if _, err := checkAttachmentPath(m[1]); err != nil || len(seen) > 20 {
+					return "", nil, bad
+				}
+			}
+		}
+		return "plan", map[string]any{"layers": in.Layers, "byBuilder": true, "images": in.Nonce}, nil
+	case in.Answer != nil && in.Layers == nil && in.HTML == "":
+		a := in.Answer
+		if a.Round < 1 || a.Finding < 1 {
+			return "", nil, bad
+		}
+		switch a.Status {
+		case "FIXED":
+			if !fixSHA.MatchString(a.Commit) {
+				return "", nil, bad
+			}
+		case "DECLINED", "DEFERRED":
+			if strings.TrimSpace(a.Note) == "" {
+				return "", nil, bad
+			}
+		default:
+			return "", nil, bad
+		}
+		return fmt.Sprintf("answer:%d:%d", a.Round, a.Finding), a, nil
+	case in.Layers == nil && in.Answer == nil:
+		lower := strings.ToLower(in.HTML)
+		if (!strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype")) || unsafeReport.MatchString(in.HTML) || utf8.RuneCountInString(in.HTML) > 400000 {
+			return "", nil, bad
+		}
+		return "report", in.HTML, nil
+	}
+	return "", nil, bad
+}
+
+func (cur deliveryState) allows(h, role string, a *disposition) bool {
+	if role == "report" {
+		r := cur.Report
+		return r != nil && r.Handle == h && r.Status == "writing" && r.Round == cur.Round.Gate && (cur.Workstream.Phase == "deliver" || cur.Workstream.Phase == "done")
+	}
+	if cur.Workstream.Phase != "build" || len(cur.WaitingOn) > 0 {
+		return false
+	}
+	for _, agent := range cur.Agents {
+		if agent.Role != role || agent.Handle != h {
+			continue
+		}
+		if a == nil {
+			return true
+		}
+		// lastGate survives delivery and unrelated steers. Only a factory
+		// kick-back assigns that review to the current build.
+		if cur.Round.RepairGate != a.Round || cur.Round.Gate != a.Round {
+			return false
+		}
+		g := cur.LastGate
+		if g != nil && g.Round == a.Round && g.Review != nil {
+			for _, f := range g.Review.Findings {
+				if f.Number == a.Finding {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Pin the attempt before carrying any images. A reused builder gets the
+// current build and gate, never authority to revise a historical finding.
+func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
+	ctx, ws := r.Context(), r.PathValue("ws")
+	var in deliveryInput
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.Token == "" {
+		httpError(w, 400, errors.New("invalid delivery request"))
+		return
+	}
+	tx, err := s.st.db.BeginTx(ctx, nil)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var state []byte
+	var busy bool
+	err = tx.QueryRowContext(ctx, `SELECT state, EXISTS(SELECT 1 FROM events e WHERE e.ws=?1 AND step_started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM steps WHERE event_seq=e.seq)) FROM workstreams WHERE id=?1`, ws).Scan(&state, &busy)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	var cur deliveryState
+	if err == nil {
+		err = json.Unmarshal(state, &cur)
+	}
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	var h, role string
+	err = tx.QueryRowContext(ctx, `SELECT handle,role FROM delivery_grants WHERE ws=? AND token=?`, ws, in.Token).Scan(&h, &role)
+	conflict := errors.New("stale or invalid delivery attempt")
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		storeError(w, err)
+		return
+	}
+	pin := r.PathValue("op") == "attempt"
+	var slot string
+	var payload []byte
+	if !pin {
+		var v any
+		slot, v, err = in.value(ws)
+		if err != nil || !validNonce.MatchString(in.Nonce) {
+			httpError(w, 400, errors.New("invalid delivery submission"))
+			return
+		}
+		payload, _ = json.Marshal(v)
+		// An exact replay acknowledges the original commit even after another
+		// revision or a transition. It can never promote the old revision.
+		var same bool
+		err = tx.QueryRowContext(ctx, `SELECT handle=? AND attempt=? AND slot=? AND payload=? FROM submissions WHERE ws=? AND nonce=?`, h, in.Attempt, slot, string(payload), ws, in.Nonce).Scan(&same)
+		if err == nil {
+			if !same {
+				httpError(w, 409, conflict)
+			} else {
+				writeJSON(w, 200, "accepted")
+			}
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			storeError(w, err)
+			return
+		}
+	}
+	if busy {
+		httpError(w, 503, errors.New("step in progress"))
+		return
+	}
+	if h == "" || !cur.allows(h, role, in.Answer) {
+		httpError(w, 409, conflict)
+		return
+	}
+	attempt := fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
+	if pin {
+		writeJSON(w, 200, attempt)
+		return
+	}
+	if in.Attempt != attempt || (slot == "report") != (role == "report") {
+		httpError(w, 409, conflict)
+		return
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?,?,?,?,?,?)`, ws, h, attempt, in.Nonce, slot, string(payload))
+	kind := strings.Split(slot, ":")[0]
+	info := map[string]any{"build": cur.Round.Build, "gate": cur.Round.Gate}
+	if a := in.Answer; a != nil {
+		info["finding"] = a.Finding
+		info["round"] = a.Round
+		info["status"] = a.Status
+	}
+	if kind == "plan" {
+		info["count"] = len(in.Layers)
+	}
+	if err == nil {
+		err = addFeed(ctx, tx, ws, "delivery."+kind, info)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	s.r.publish()
+	writeJSON(w, 200, "accepted")
+}

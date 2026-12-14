@@ -26,8 +26,7 @@ import (
 // plus a planPullRequests call and a final reply, is the recording a second
 // workstream names as its model (state.workstream.model), in a session
 // whose default is still the empty one: its builder calls the real tool
-// only if it converses with the workstream's model. The factory's handoff
-// then reads the plan back from it.
+// only if it converses with the workstream's model. Verify the plan via HTTP.
 func probeSpawn(ctx context.Context) error {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -36,7 +35,7 @@ func probeSpawn(ctx context.Context) error {
 	state, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
 		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "main",
 		"brief": "Nothing to do: fab probe --spawn checks that a builder spawns.", "phase": "intake"}})
-	port, stop, err := serveProbeFab(ctx)
+	port, store, stop, err := serveProbeFab(ctx)
 	if err != nil {
 		return err
 	}
@@ -104,15 +103,21 @@ func probeSpawn(ctx context.Context) error {
 	// The model chosen for the workstream replays it: the session's
 	// default is still the empty recording, under which the builder would
 	// fail as the first one did.
-	chosen, _ := json.Marshal(map[string]any{"schema": 1, "workstream": map[string]any{
-		"id": spawnWS, "title": "Spawn probe", "repo": "vito/fab", "base": "main",
-		"brief": "Nothing to do: fab probe --spawn checks that a builder spawns.", "phase": "intake",
-		"model": "recording/" + base64.StdEncoding.EncodeToString(recording)}})
 	return withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
-		h, err := spawnBuilder(ctx, c, chosen, port)
+		_, _, err := store.CreateWorkstream(ctx, fab.Workstream{ID: spawnWS, Title: "Spawn probe", Repo: "vito/fab", Base: "main",
+			Brief: "Nothing to do: fab probe --spawn checks that a builder spawns.", Model: "recording/" + base64.StdEncoding.EncodeToString(recording)})
 		if err != nil {
 			return err
 		}
+		r := fab.Runner{Store: store, Sessions: fab.NoSessions{}, Factory: &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1"}}
+		if err := r.Drain(ctx, spawnWS); err != nil {
+			return err
+		}
+		_, state, err := store.Workstream(ctx, spawnWS)
+		if err != nil || len(fab.State(state).Agents()) != 1 {
+			return fmt.Errorf("spawn: %v %s", err, state)
+		}
+		h := fab.State(state).Agents()[0].Handle
 		st, why, err := settle(ctx, c, h)
 		if err != nil {
 			return err
@@ -121,23 +126,23 @@ func probeSpawn(ctx context.Context) error {
 			return fmt.Errorf("builder %s is %s after its recorded turn (did it get the workstream's model, not the session's default?): %s", h, st, why)
 		}
 		fmt.Printf("✔ builder %s converses with the workstream's model, not the session's default\n", h)
-		var data map[string]map[string]string
-		if err := c.Query(ctx, `query($h: String!) { factory { handoff(handle: $h) } }`, map[string]any{"h": h}, &data); err != nil {
-			return fmt.Errorf("factory { handoff }: %w", err)
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/workstreams/%s", port, spawnWS))
+		if err != nil {
+			return err
 		}
+		defer resp.Body.Close()
 		var got struct {
-			Plan *struct {
-				Branches []string `json:"branches"`
-			} `json:"plan"`
+			Delivery struct {
+				Plan struct{ Layers []struct{ Branch string } }
+			}
 		}
-		raw := data["factory"]["handoff"]
-		if err := json.Unmarshal([]byte(raw), &got); err != nil {
-			return fmt.Errorf("handoff: %w", err)
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			return err
 		}
-		if got.Plan == nil || len(got.Plan.Branches) != 1 || got.Plan.Branches[0] != branch {
-			return fmt.Errorf("builder %s called %s, but fab read back no plan for %s (did the call fail?): %s", h, tool, branch, raw)
+		if layers := got.Delivery.Plan.Layers; len(layers) != 1 || layers[0].Branch != branch {
+			return fmt.Errorf("builder %s called %s, but no plan for %s: %+v", h, tool, branch, layers)
 		}
-		fmt.Printf("✔ builder %s called %s for real; factory { handoff } reads its plan: %s\n", h, tool, branch)
+		fmt.Printf("✔ builder %s submitted %s through %s\n", h, branch, tool)
 		return nil
 	})
 }
@@ -197,29 +202,29 @@ const probeDecision = "Probe builders start from what is decided"
 // of its own that holds a DECISION in the probe's workstream scope, so the
 // factory's real decisions fold (GET /v1/brief?fold=decisions, through the
 // Host.service tunnel and fab's Host guard) reaches the builder's task.
-func serveProbeFab(ctx context.Context) (int, func(), error) {
+func serveProbeFab(ctx context.Context) (int, *fab.Store, func(), error) {
 	dir, err := os.MkdirTemp("", "fab-probe-spawn-fab-")
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	st, err := fab.OpenStore(filepath.Join(dir, "fab.db"))
 	if err != nil {
 		os.RemoveAll(dir)
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	cleanup := func() { st.Close(); os.RemoveAll(dir) }
 	if _, err := st.PutNote(ctx, fab.NoteInput{ID: spawnWS + "/decided", Kind: "DECISION", By: "USER", Text: probeDecision}); err != nil {
 		cleanup()
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		cleanup()
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	srv := &http.Server{Handler: fab.AllowHosts(fab.Handler(st, &fab.Runner{Store: st}), nil)}
 	go srv.Serve(ln)
-	return ln.Addr().(*net.TCPAddr).Port, func() { srv.Close(); cleanup() }, nil
+	return ln.Addr().(*net.TCPAddr).Port, st, func() { srv.Close(); cleanup() }, nil
 }
 
 // firstUserText is the text of the first USER message of a transcript (a
@@ -252,7 +257,7 @@ func spawnBuilder(ctx context.Context, c *fab.Client, state []byte, port int) (s
 	if err != nil {
 		return "", err
 	}
-	raw, err := f.Step(ctx, spawnWS, fab.State(state), json.RawMessage(`{"kind":"created"}`))
+	raw, err := f.Step(ctx, spawnWS, fab.State(state), json.RawMessage(`{"kind":"created","delivery":{}}`))
 	if err != nil {
 		return "", fmt.Errorf("factory { step(created) }: %w", err)
 	}
@@ -308,7 +313,9 @@ func settle(ctx context.Context, c *fab.Client, h string) (string, string, error
 
 // builderTools are the names of the tools an agent's model is offered.
 func builderTools(ctx context.Context, c *fab.Client, h string) ([]string, error) {
-	var d struct{ Agent struct{ Snapshot struct{ Tools string } } }
+	var d struct {
+		Agent struct{ Snapshot struct{ Tools string } }
+	}
 	if err := c.Query(ctx, `query($h: String!) { agent(handle: $h) { snapshot { tools } } }`, map[string]any{"h": h}, &d); err != nil {
 		return nil, fmt.Errorf("agent %s's tools: %w", h, err)
 	}
@@ -335,7 +342,9 @@ func toolNamed(tools []string, want string) string {
 // transcript is an agent's conversation in the recording format of the
 // engine's recording/ models (the messages export).
 func transcript(ctx context.Context, c *fab.Client, h string) ([]json.RawMessage, error) {
-	var d struct{ Agent struct{ Messages []json.RawMessage } }
+	var d struct {
+		Agent struct{ Messages []json.RawMessage }
+	}
 	if err := c.Query(ctx, `query($h: String!) { agent(handle: $h) { messages { role origin { kind agentName ref replyTo } content { kind text callId toolName errored } } } }`,
 		map[string]any{"h": h}, &d); err != nil {
 		return nil, fmt.Errorf("agent %s's messages: %w", h, err)

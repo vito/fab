@@ -351,7 +351,7 @@ parentOf id =
 
 
 type alias Gate =
-    { round : Int, verdict : String, report : String, head : String, attention : String }
+    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String }
 
 
 type alias FindingAnswer =
@@ -390,11 +390,17 @@ stateOf v =
                 (str "url")
                 (D.map2 Tuple.pair (str "state") (D.oneOf [ D.field "draft" D.bool, D.succeed False ]))
 
+        claims =
+            D.oneOf
+                [ D.at [ "review", "findings" ] (D.list (D.map2 Tuple.pair (int "number") (str "claim"))) |> D.map Dict.fromList
+                , D.succeed Dict.empty
+                ]
+
         dec =
             D.map5 State
-                (listOf "prs" pullDec)
+                (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
-                (listOf "gates" (D.map5 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ])))
+                (listOf "gates" (D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
     in
@@ -445,7 +451,7 @@ page : Shared -> Model -> WorkstreamDetail -> Html Msg
 page shared model d =
     let
         st =
-            stateOf d.state
+            withSubmissions d.delivery (stateOf d.state)
     in
     div []
         [ header shared model d st
@@ -1129,6 +1135,15 @@ story roles questions e =
         "question.reopened" ->
             Just ( Icon.refreshCw, "tone-orange", [ text ("Reopened " ++ fieldStr "key" d ++ ": the answer's step failed") ] )
 
+        "delivery.plan" ->
+            Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned " ++ Ui.plural (fieldInt "count" d) "pull request") ] )
+
+        "delivery.answer" ->
+            Just ( Icon.shieldCheck, "tone-cyan", [ text ("Round " ++ String.fromInt (fieldInt "round" d) ++ " · #" ++ String.fromInt (fieldInt "finding" d) ++ " · " ++ fieldStr "status" d) ] )
+
+        "delivery.report" ->
+            Just ( Icon.fileText, "tone-cyan", [ text "Private report submitted" ] )
+
         "report.added" ->
             Just ( Icon.fileText, "tone-cyan", [ text "Report: ", a [ href (fieldStr "url" d), target "_blank" ] [ text (fieldStr "name" d) ] ] )
 
@@ -1311,13 +1326,73 @@ firstLine s =
     String.lines s |> List.head |> Maybe.withDefault ""
 
 
+withSubmissions : D.Value -> State -> State
+withSubmissions value_ st =
+    let
+        fresh =
+            (stateOf value_).answers
+
+        replaced a =
+            List.any (\x -> x.round == a.round && x.finding == a.finding) fresh
+    in
+    { st
+        | answers = List.filter (not << replaced) st.answers ++ fresh
+        , report = if D.decodeValue (D.field "submitted" D.bool) value_ == Ok True then "submitted" else st.report
+    }
+
+
+type alias Layer =
+    { branch : String, title : String, body : String }
+
+
+plannedPulls : WorkstreamDetail -> State -> List (Html Msg)
+plannedPulls d st =
+    let
+        layer =
+            D.map3 Layer (D.field "branch" D.string) (D.field "title" D.string) (D.field "body" D.string)
+
+        plan =
+            D.at [ "plan", "layers" ] (D.list layer)
+
+        layers =
+            D.decodeValue plan d.delivery
+                |> Result.withDefault (D.decodeValue plan d.state |> Result.withDefault [])
+
+        preview i l =
+            let
+                base =
+                    List.take i layers |> List.reverse |> List.head |> Maybe.map .branch |> Maybe.withDefault d.ws.base
+            in
+            if List.any (\pr -> pr.branch == l.branch) st.prs then
+                Nothing
+
+            else
+                Just
+                    (details [ class "planned" ]
+                        [ summary []
+                            [ span [ class "pill tone-blue" ] [ text "Planned" ]
+                            , span [ class "muted" ] [ text (" Layer " ++ String.fromInt (i + 1) ++ " of " ++ String.fromInt (List.length layers)) ]
+                            , b [] [ text l.title ]
+                            , span [ class "mono" ] [ text (l.branch ++ " → " ++ base) ]
+                            , span [ class "inspect faint" ] [ text "Show proposed body" ]
+                            ]
+                        , pre [ class "code" ] [ text l.body ]
+                        ]
+                    )
+    in
+    List.indexedMap preview layers |> List.filterMap identity
+
+
 delivery : Shared -> WorkstreamDetail -> State -> Html Msg
 delivery shared d st =
     let
+        planned =
+            plannedPulls d st
+
         final =
             List.filter (\r -> r.name == "report.html") d.reports |> List.reverse |> List.head
     in
-    Ui.when (st.prs /= [] || final /= Nothing || st.report /= "")
+    Ui.when (planned /= [] || st.prs /= [] || final /= Nothing || st.report /= "")
         (Ui.section { icon = Icon.packageCheck, title = "Delivery", count = Nothing, aside = [] }
             [ div [ class "list" ]
                 (List.map
@@ -1328,6 +1403,7 @@ delivery shared d st =
                             ]
                     )
                     st.prs
+                    ++ planned
                     ++ [ case final of
                             Just r ->
                                 div [ class "list-item" ]
@@ -1336,15 +1412,19 @@ delivery shared d st =
                                     ]
 
                             Nothing ->
-                                case st.report of
-                                    "writing" ->
-                                        div [ class "list-item hint" ] [ Ui.spinner, text "The reporter is writing the report." ]
+                                Ui.none
+                       , case st.report of
+                            "submitted" ->
+                                div [ class "list-item hint" ] [ Ui.icon Icon.check, text "Private report submitted" ]
 
-                                    "failed" ->
-                                        div [ class "list-item hint" ] [ Ui.icon Icon.circleAlert, text "The reporter wrote no report." ]
+                            "writing" ->
+                                div [ class "list-item hint" ] [ Ui.spinner, text "The reporter is writing the report." ]
 
-                                    _ ->
-                                        Ui.none
+                            "failed" ->
+                                div [ class "list-item hint" ] [ Ui.icon Icon.circleAlert, text "The reporter wrote no report." ]
+
+                            _ ->
+                                Ui.none
                        ]
                 )
             ]
@@ -1392,7 +1472,13 @@ gates d st =
                                     (List.map
                                         (\x ->
                                             div [ class "answer" ]
-                                                [ Ui.mono ("#" ++ String.fromInt x.finding)
+                                                [ case Maybe.andThen (\gate -> Dict.get x.finding gate.claims) g of
+                                                    Just claim ->
+                                                        b [ class "claim" ] [ text claim ]
+
+                                                    Nothing ->
+                                                        Ui.none
+                                                , Ui.mono ("#" ++ String.fromInt x.finding)
                                                 , Ui.pill (if x.status == "FIXED" then Green else if x.status == "DECLINED" then Muted else Yellow) [] [ text (String.toLower x.status) ]
                                                 , Ui.when (x.commit /= "") (span [ class "mono faint" ] [ text (String.left 7 x.commit) ])
                                                 , Ui.when (x.note /= "") (span [ class "muted" ] [ text x.note ])

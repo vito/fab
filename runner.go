@@ -398,6 +398,10 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
+	body, err = r.Store.deliveryEvent(ctx, &ev, State(cur), body)
+	if err != nil {
+		return fmt.Errorf("read delivery submissions: %w", err)
+	}
 	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {

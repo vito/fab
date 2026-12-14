@@ -638,6 +638,7 @@ type alias WorkstreamDetail =
     , parents : List String
     , session : String
     , state : D.Value
+    , delivery : D.Value
     , agents : List Agent
     , questions : List Question
     , reports : List Report
@@ -656,6 +657,7 @@ workstreamDetail =
         |> andMap (strs "parents")
         |> andMap (str "session")
         |> andMap (opt "state" D.value E.null)
+        |> andMap (opt "delivery" D.value E.null)
         |> andMap (opt "agents" (D.list agent) [])
         |> andMap (opt "questions" (D.list question) [])
         |> andMap (opt "reports" (D.list report) [])

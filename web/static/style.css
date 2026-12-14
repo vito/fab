@@ -596,6 +596,13 @@ pre.code {
 .raw { font-size: 11px; }
 .quote { color: var(--fg-muted); }
 
+.planned { margin: 3px 0; padding: 10px 12px; border: 2px dotted color-mix(in srgb, var(--blue) 65%, var(--border)); border-radius: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.planned summary { cursor: pointer; }
+.planned summary b, .planned .mono { display: block; margin-top: 6px; }
+.planned .mono { font-size: 12px; color: var(--fg-muted); }
+.planned pre { margin: 8px 0 0; white-space: pre-wrap; max-height: 22rem; overflow: auto; }
+.planned[open] .inspect { display: none; }
+.answer .claim { flex-basis: 100%; overflow-wrap: anywhere; }
 .round { border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); }
 .round > summary { display: flex; align-items: center; gap: 8px; padding: 8px 10px; font-size: 13px; }
 .round[open] > summary { border-bottom: 1px solid var(--border-soft); }

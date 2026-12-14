@@ -458,6 +458,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     let under = if (empty.layer == 1) { d.state.workstream.base } else { (plan.layers[empty.layer - 2] ?? Layer(branch: "?")).branch }
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
+  r.state.round.repairGate = null
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
   let noted = if (plan.byBuilder) { r } else { r.note("still no planPullRequests after a reminder: falling back to one pull request with the workstream's title and a placeholder description") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
@@ -523,19 +524,18 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
     return d.fail("gate", err)
   }
   let r = d
+  r.state.round.build += 1
+  r.state.round.kickbacks += 1
+  r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
   if (spawned != null) {
     r = r.withBuilder(spawned)
-    r.state.round.build += 1
-    r.state.round.kickbacks += 1
     return r.move("build", `${reason} (builder ${spawned} spawned on ${branchOf(r.state)})`).waitOn(spawned)
   }
   let b = builderOf(d.state)
   if (b == null) {
     return d.fail("gate", "there is no builder to kick back to")
   }
-  r.state.round.build += 1
-  r.state.round.kickbacks += 1
   r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
 }
 
@@ -902,6 +902,15 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
+# A steer outside build starts new work, even from failed (unlike Retry).
+# Use the same assignment for a replacement's opening task and saved state.
+let forSteer(s: State!): State! {
+  if (s.workstream.phase != "build") {
+    s.round.repairGate = null
+  }
+  s
+}
+
 let steered(d: Step!, e: Event!, o: Observed!): Step! {
   let text = (e.text ?? "").trimSpace
   if (text == "") {
@@ -924,6 +933,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   if (b == null) {
     return r.note("no builder yet: the steer was added to the brief")
   }
+  r.state = forSteer(r.state)
   let phase = r.state.workstream.phase
   let err = o.error
   if (err != null) {
@@ -1019,6 +1029,7 @@ let planAt(s: State!, head: String!): Plan! {
   Plan(
     layers: ls.map { l => if (l.layer == top) { Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: head) } else { l } },
     byBuilder: if (p != null) { p.byBuilder } else { false },
+    images: if (p != null) { p.images } else { "" },
   )
 }
 
@@ -1136,17 +1147,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "Don't guess at owner decisions. If this build needs one, even during review repairs, call note(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or planning pull requests. Work resumes with the answer.",
   ]
   let g = s.lastGate
-  # A kick-back starts a build before it can settle. So does a steer
-  # after failed delivery, without resetting kickbacks. A synced round
-  # or a BLOCK beyond the last kick-back is history, not unfinished work.
-  let last = s.lastBuild
-  let blocks = gatesOf(s).filter { gate => gate.round > s.synced and gate.verdict == "BLOCK" }
-  let capped = s.round.kickbacks >= maxKickbacks and blocks.length > s.round.kickbacks
-  let interrupted = g != null and g.verdict == "BLOCK" and g.round == s.round.gate and
-    g.round > s.synced and !capped and s.round.kickbacks > 0 and
-    last != null and last.round < s.round.build and
-    !s.answers.any { a => a.round == g.round }
-  if (!kickback and interrupted) {
+  # A replacement inherits the build's assignment, even after partial answers.
+  if (!kickback and g != null and s.round.repairGate == g.round) {
     let assignment = kickBackMessage(s, "")
     if (!guidance.contains(assignment)) { parts += ["", assignment] }
   } else if (!kickback and resuming and g != null) {
