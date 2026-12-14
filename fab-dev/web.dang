@@ -22,7 +22,7 @@ let webBuilder(source: Workspace!): Container! {
     .withDirectory("/schemes", git(webSchemesRepo).commit(webSchemesCommit).tree)
 }
 
-let webBuildScript: String! = """
+let webBuildScript: String! = '''
   set -eu
   mkdir -p dist
   elm make src/Main.elm --optimize --output=/tmp/elm.js
@@ -34,7 +34,7 @@ let webBuildScript: String! = """
   node build/themes.mjs /schemes dist/themes.js
   cp static/index.html dist/index.html
   ls -la dist
-"""
+'''
 
 let webAssetsOf(source: Workspace!): Directory! {
   webBuilder(source)

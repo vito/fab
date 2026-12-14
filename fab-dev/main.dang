@@ -38,7 +38,7 @@ type FabDev {
   running this check an empty log. The exec itself still caches, so a rerun
   is cheap.
   """
-  test(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  test(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(goSource(source).withExec(["go", "test", "./..."]).stdout)
     null
   }
@@ -69,7 +69,7 @@ type FabDev {
   since the last one. Returns the summary it prints. E.g.
   `dagger call fab-dev live-index`.
   """
-  liveIndex(source: Workspace!): String! @cache(policy: FunctionCachePolicy.Never) {
+  liveIndex(source: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     goSource(source)
       .withExec(["go", "build", "-o", "/usr/local/bin/fab", "./cmd/fab"])
       .withMountedCache("/var/lib/fab", cacheVolume("fab-dev-live-index"))
@@ -93,7 +93,7 @@ type FabDev {
   """
   The factory's effects reach GitHub and find their tools (live, no model).
   """
-  factoryPreflight(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  factoryPreflight(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkFactoryPreflight(source))
     null
   }
@@ -192,7 +192,7 @@ type FabDev {
   only when it differs, a stacked one keeps its base and gets its title
   and body, and a gh failure says what gh said.
   """
-  factoryGhEdits(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  factoryGhEdits(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkFactoryGhEdits(source))
     null
   }
@@ -201,7 +201,7 @@ type FabDev {
   Images a pull request plan references: carried to a real fab (`fab serve
   --demo`) by planPullRequests, read back; fakes and missing files refused.
   """
-  factoryImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  factoryImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkFactoryImages(source))
     null
   }
@@ -210,7 +210,7 @@ type FabDev {
   What fab reads back from an agent's tool calls (plan, answers, report),
   on a real agent spawned from a conversation built without a model.
   """
-  factoryHandoff(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  factoryHandoff(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkFactoryHandoff(factory(ws: source)))
     null
   }
@@ -234,7 +234,7 @@ type FabDev {
   }
 
   """Check `fab index --once` lists the live engine's archives and indexes them."""
-  liveIndexProbe(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  liveIndexProbe(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(liveIndex(source))
     null
   }
@@ -245,7 +245,7 @@ type FabDev {
   is an error. Every client in a sandbox joins the same session, so this is
   the same-session baseline; crossSessionProbe is the real thing.
   """
-  sessionProbe(source: Workspace!): String! @cache(policy: FunctionCachePolicy.Never) {
+  sessionProbe(source: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     container.from("alpine:3.22")
       .withFile("/usr/local/bin/fab", fabBinary(source))
       .withEnvVariable("FAB_NONCE", Random.string)
@@ -268,7 +268,7 @@ type FabDev {
     (Query.agent plus Agent.messages across sessions).
     """
     engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["fab", "probe"])
       .stdout
@@ -284,7 +284,7 @@ type FabDev {
   restartProbe(
     source: Workspace!,
     engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withExec(["fab", "probe", "--restart"])
@@ -304,7 +304,7 @@ type FabDev {
   restartServe(
     source: Workspace!,
     engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
@@ -327,7 +327,7 @@ type FabDev {
   provenanceProbe(
     source: Workspace!,
     engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
@@ -349,7 +349,7 @@ type FabDev {
   holderLoadsFactory(
     source: Workspace!,
     engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
@@ -374,7 +374,7 @@ type FabDev {
   holderSpawnsBuilder(
     source: Workspace!,
     engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
@@ -470,7 +470,7 @@ type FabDev {
   }
 
   """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""
-  sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(sessionProbe(source))
     null
   }
@@ -479,7 +479,7 @@ type FabDev {
   The notes module, model-free: its rules without fab, and note() and
   brief() through a real fab (`fab serve --demo` as a service).
   """
-  notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkNotes(source))
     null
   }
@@ -488,7 +488,7 @@ type FabDev {
   The notes module through a Host.service tunnel to fab, made in one request
   and used in later ones, as the runner passes it to builders.
   """
-  notesHostTunnel(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  notesHostTunnel(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkNotesHostTunnel(source))
     null
   }
@@ -500,7 +500,7 @@ type FabDev {
   write and answer a note, answer a factory question and prompts), with
   fab's refusals carried into errors.
   """
-  chiefTools(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  chiefTools(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     let svc = demo(source, settle: "3s", instance: Random.string)
     checkChiefSurface(source, svc)
     print(checkChief(svc))
@@ -512,7 +512,7 @@ type FabDev {
   type; answer each over /v1, check the refusals (400 stays pending, 404,
   409, cross-origin 403), the event log, and that a secret is never kept.
   """
-  promptsApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  promptsApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkPrompts(source))
     null
   }
@@ -523,7 +523,7 @@ type FabDev {
   the tree, Needs-you by leverage, workstreams at paths and their rules,
   answer routing, and a scoped brief.
   """
-  scopesApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  scopesApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkScopes(source))
     null
   }
@@ -536,7 +536,7 @@ type FabDev {
   TASK, the decisions fold a builder starts with, and the decisions nothing
   implements yet (GET /v1/decided) and starting a workstream beside one.
   """
-  readyApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  readyApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkReady(source))
     null
   }
@@ -548,7 +548,7 @@ type FabDev {
   changed; nothing left on the board, in Needs-you, the scopes or the
   feed, and what waited on them no longer does.
   """
-  deleteApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  deleteApi(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkDelete(source))
     null
   }
@@ -567,50 +567,50 @@ type FabDev {
     A ref of dagger/dagger with the prompt queue: prompt-queue @ca3ac6c.
     """
     engineRef: String! = "ca3ac6c0b365520bd2fb24d98c3fb1cd7be3e97c",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClientFrom(source, "https://github.com/dagger/dagger", engineRef)
       .withExec(["fab", "probe", "--prompts"])
       .stdout
   }
 
   """Check the prompt queue end to end on a dev engine (see promptQueueProbe)."""
-  promptQueueProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  promptQueueProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(promptQueueProbe(source))
     null
   }
 
   """Check fab records sessions' traces and passes provenance (see provenanceProbe)."""
-  provenanceProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  provenanceProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(provenanceProbe(source))
     null
   }
 
   """Check the session holder loads the factory (see holderLoadsFactory)."""
-  holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(holderLoadsFactory(source))
     null
   }
 
   """Check the factory spawns a builder with working tools (see holderSpawnsBuilder)."""
-  holderSpawnsBuilderCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  holderSpawnsBuilderCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(holderSpawnsBuilder(source))
     null
   }
 
   """Check held sessions and their agents outlive fab (see restartProbe)."""
-  restartProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  restartProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(restartProbe(source))
     null
   }
 
   """Check `fab serve` restarts under a workstream without losing it (see restartServe)."""
-  restartServeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  restartServeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(restartServe(source))
     null
   }
 
   """Check agents are addressable across sessions (see crossSessionProbe)."""
-  crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(crossSessionProbe(source))
     null
   }

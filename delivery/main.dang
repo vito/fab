@@ -113,7 +113,7 @@ type Delivery {
     One Markdown body per branch, in order.
     """
     bodies: [String!]!,
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let problems = problemsOf(workstream, branches, titles, bodies, true)
     if (!problems.isEmpty) {
       raise "planPullRequests: " + problems.join("; ")
@@ -137,7 +137,7 @@ type Delivery {
     let problems: [String!]! = []
     let files = images.map { p =>
       let file = ws.file(p)
-      let size = file.size rescue { err: Error => -1 }
+      let size = file.size rescue { err: Error! => -1 }
       if (size < 0) {
         problems += [`image ${p}: no such file in your workspace`]
       } else if (size == 0 or size > maxImageBytes) {
@@ -176,7 +176,7 @@ type Delivery {
     notes limitation (DEFERRED), or how (FIXED, optional).
     """
     note: String! = "",
-  ): String! @cache(policy: FunctionCachePolicy.Never) {
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (round < 1 or finding < 1) {
       raise "answerFinding: round and finding are numbered from 1"
     }
@@ -209,7 +209,7 @@ type Reporting {
   (inline CSS; no scripts, no external resources). fab keeps the latest
   call's document as the workstream's report.
   """
-  submitReport(html: String!): String! @cache(policy: FunctionCachePolicy.Never) {
+  submitReport(html: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let problems = reportProblems(html)
     if (!problems.isEmpty) {
       raise "submitReport: " + problems.join("; ")
@@ -321,7 +321,7 @@ let imageProblem(path: String!): String! {
 # The port fab's API listens on, from the tunnel's endpoint (as the notes
 # module reads it); a service exposing none is taken to be on 7070.
 let fabPort(fab: Service!): String! {
-  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
   endpoint.split(":").takeLast[0] ?? "7070"
 }
 
@@ -355,7 +355,7 @@ let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String!
 # again, backing off to every 10s, for up to 10 minutes. An upload is
 # idempotent (fab keeps the image by its path). notes/'s requests do the
 # same.
-let uploadScript: String! = """
+let uploadScript: String! = '''
   { printf '{"path":"%s","data":"' "$IMG_PATH"; base64 -w0 /image; printf '"}'; } > /body.json
   patience=600
   deadline=$(( $(date +%s) + patience ))
@@ -380,4 +380,4 @@ let uploadScript: String! = """
     delay=$(( delay * 2 ))
     [ "$delay" -gt 10 ] && delay=10
   done
-"""
+'''

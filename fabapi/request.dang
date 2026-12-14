@@ -19,7 +19,7 @@ let call(fab: Service!, method: String!, path: String!, body: String!): String! 
 # Keep HTML reports (potentially including large inline images) as files
 # all the way to the text extractor, not strings in a traced call.
 let response(fab: Service!, method: String!, path: String!, body: String!): File! {
-  let endpoint = fab.endpoint rescue { err: Error => "fab:7070" }
+  let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
   let port = endpoint.split(":").takeLast[0]!
   let url = `http://fab:${port}${path}`
   # Never retry a write: fab may have committed it before the connection
@@ -42,7 +42,7 @@ let response(fab: Service!, method: String!, path: String!, body: String!): File
     let prefix = `fab ${method} ${path}: `
     if (code == 22) {
       let stdout = file.contents
-      let e = ((JSON.decode(stdout) :: {{error: String}}).error) rescue { err: Error => null }
+      let e = ((JSON.decode(stdout) :: {{error: String}}).error) rescue { err: Error! => null }
       raise prefix + (e ?? stdout.trimSpace)
     }
     let hint = if (method == "POST") { "; outcome unknown, check fab before retrying" } else { "" }
