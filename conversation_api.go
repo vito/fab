@@ -54,7 +54,23 @@ func (s *server) conversation(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.detail())
+	s.writeThread(w, r, http.StatusOK, t)
+}
+
+func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int, t thread) {
+	d := t.detail()
+	ps, err := s.st.proposals(r.Context(), d.Conversation.ID)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	d.Proposals = ps
+	for _, p := range ps {
+		if p.State == "pending" {
+			d.Conversation.Pending++
+		}
+	}
+	writeJSON(w, status, d)
 }
 
 func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +99,7 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.r.watchChief(t, false)
-	writeJSON(w, http.StatusAccepted, t.detail())
+	s.writeThread(w, r, http.StatusAccepted, t)
 }
 
 func (s *server) controlConversation(w http.ResponseWriter, r *http.Request) {
