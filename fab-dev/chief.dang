@@ -89,6 +89,10 @@ let checkChiefGithub(): Void {
   let head = seed.workspace.git.head.commitSha rescue { e: Error! => e.message }
   assert(message: head) { head.hasPrefix("workspace is not in a git repository") }
 
+  checkReadonlyGithub(seed)
+}
+
+let checkReadonlyGithub(seed: LLM!): Void {
   # --help still builds Contributor's toolbox and runs the real CLI, but
   # never queries GitHub, even if the read-only guard were to regress.
   let calls = [

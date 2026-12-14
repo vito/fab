@@ -37,9 +37,10 @@ Dagger the way `dagger agent` uses it.
    ```
 
 3. **A GitHub token for the factory** (it opens draft PRs and reads
-   branches, and builders' read-only `gh` tools use it too; builders push
-   with their own committer tools). Without it, delivery fails and the
-   workstream asks you to retry, and builders can't read issues or PRs.
+   branches, and the builder, gate and reporter use it for read-only `gh`;
+   builders push with their own committer tools). Without it, delivery fails
+   and the workstream asks you to retry, and agents can't read issues or PRs
+   through `gh`.
    `fab probe --factory` reports who builders act as on GitHub
    (`builderGithub`):
 
@@ -130,6 +131,21 @@ old one to exit (`$FAB_HOME/serve.lock`).
   settle as LOST, for the factory to decide what next. On start, fab
   releases holders of unknown workstreams, and of workstreams that need no
   session.
+- **Repository tools.** For new agents, `[environments]` in
+  `$FAB_HOME/fab.toml` maps stages to the target checkout's `dagger.toml`
+  environments. Defaults: `build = "dev"`, `gate = "review"` (both finders
+  and editor), `report = "report"`. The factory applies the session caller's
+  Dagger `[workspaces."<git remote>"]` config before looking up the environment.
+  That config can supply default settings, modules and personal environments.
+  A named environment adds to the default modules and can override settings.
+  If absent, only the default set applies. Contributor's read-only policy
+  governs `gh`, not independent repository tools: credentials configured for
+  those tools can let them write to GitHub.
+  Install project-specific `@agent` modules there, including browser tools
+  if needed. Only use trusted repositories: these modules run code and can
+  supply prompts. The factory supplies the generic tools and roles itself;
+  it skips duplicate sources and temporarily filters generic agents like
+  staff and committer from composition, not from the workspace or checks.
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the

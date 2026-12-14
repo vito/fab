@@ -857,6 +857,52 @@ func TestWaitFailedAgentKeepsError(t *testing.T) {
 	}
 }
 
+type captureEvents struct {
+	scriptFactory
+	events chan json.RawMessage
+}
+
+func (f captureEvents) Step(ctx context.Context, ws string, state State, event json.RawMessage) (json.RawMessage, error) {
+	f.events <- event
+	return f.scriptFactory.Step(ctx, ws, state, event)
+}
+
+func TestStepEnvironments(t *testing.T) {
+	events := make(chan json.RawMessage, 2)
+	r, ctx := newTestRunner(t, newFakeGQL(t, captureEvents{events: events}))
+	r.Rules = &PromptRules{Path: filepath.Join(t.TempDir(), "fab.toml")}
+	if err := r.Rules.WriteDefault(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		select {
+		case event := <-events:
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(event, &fields); err != nil || string(fields["environments"]) != want {
+				t.Fatalf("expected environments %s in %s", want, event)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no step")
+		}
+	}
+	w, err := r.Create(ctx, Workstream{Title: "tools"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(`{"build":"dev","gate":"review","report":"report"}`)
+	if err := os.WriteFile(r.Rules.Path, []byte("[environments]\ngate = 'qa'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(`{"gate":"qa"}`)
+}
+
 // scriptFactory steps by event kind with canned results built on the state.
 type scriptFactory map[string]func(s map[string]any) StepResult
 

@@ -348,6 +348,7 @@ type Event {
   delivery: Submissions = null
   # Snapshot from the runner, not part of the stored event.
   waitingOn: [String!]! = []
+  environments: Environments! = Environments()
   handle: String = null
   question: String = null
   answer: String = null

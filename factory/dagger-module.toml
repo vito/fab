@@ -29,7 +29,7 @@ engineVersion = "v1.0.0-beta.32"
   name = "delivery"
   source = "../delivery"
 
-# Builders' read-only GitHub tools, constructed with the factory's own
+# Agents' read-only GitHub tools, constructed with the factory's own
 # githubToken: the tools workspace's contributor gets no user-level
 # settings (it has no origin remote to match them by).
 [[dependencies]]

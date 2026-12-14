@@ -40,12 +40,13 @@ done, and failed).
 """
 type Factory {
   let token: Secret = null
+  let environments: Environments! = Environments()
 
   new(
     """
     A GitHub token, for opening pull requests (gh) and reading branches
-    (git ls-remote), and for builders' GitHub tools (contributor's gh,
-    comment, ...). Personal, so wire it in user-level configuration:
+    (git ls-remote), and for agents' read-only GitHub tools (contributor's
+    gh). Personal, so wire it in user-level configuration:
 
         dagger settings --global factory githubToken 'cmd://gh auth token'
 
@@ -101,7 +102,7 @@ type Factory {
     replayChief(chief, history).spawn(name: "chief").handle
   }
 
-  # Builders' GitHub tools (contributor's read-only role), with this
+  # All three stages' GitHub tools (contributor's read-only role), with this
   # factory's GitHub token. Composed directly rather than found in the tools
   # workspace like the editor's and committer's: that workspace is
   # synthetic, with no origin remote, so no user-level settings
@@ -110,6 +111,20 @@ type Factory {
   # factory's githubToken, serves both.
   let builderGithub: Contributor! {
     Dagger.contributor(githubToken: token)
+  }
+
+  """
+  Bind a conversation to a checkout with its own tools, then add the
+  factory's read-only GitHub tools shared by all three stages.
+  """
+  project(base: LLM!, target: Workspace!, stage: String!): LLM! {
+    let environment = case (stage) {
+      "build" => environments.build
+      "gate" => environments.gate
+      "report" => environments.report
+      else => raise `unknown agent stage ${stage}`
+    }
+    builderGithub.readonly(repoBase(base, target, environment, toolsWs))
   }
 
   # fab's agent modules; see toolsWorkspace.
@@ -288,6 +303,7 @@ type Factory {
     if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
       raise "runner did not supply a delivery snapshot"
     }
+    self.environments = e.environments
     let prov = provenanceOf(provenance)
     let o = observe(s, e, prov) rescue { err: Error! => Observed(error: plain(err.message)) }
     let d = decide(s, e, o)
@@ -560,7 +576,7 @@ type Factory {
     # Read-only GitHub tools: the token is the owner's, and nothing a builder
     # does on GitHub (comment, merge, publish) is asked first, unlike its
     # pushes. Builders read issues and pull requests; fab opens the PRs.
-    let base = builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws))
+    let base = project(agentLLM(s.workstream), ws, "build")
     if (token == null) {
       base = base.withSystemPrompt(noTokenPrompt)
     }
@@ -650,8 +666,7 @@ type Factory {
       since: since,
       previous: previous,
       maxRounds: gateMaxRounds(s),
-      model: s.workstream.model,
-      provider: s.workstream.provider,
+      project: project(agentLLM(s.workstream), tip.asWorkspace, "gate"),
     )
   }
 
@@ -840,7 +855,8 @@ type Factory {
     let ws = git(repoUrl(slug)).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).reportTools.agent(base: builderGithub.readonly(agentLLM(s.workstream).withWorkspace(ws)))
+    let reporting = project(agentLLM(s.workstream), ws, "report")
+    let base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).reportTools.agent(base: reporting)
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
     handle
