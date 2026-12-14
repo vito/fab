@@ -405,6 +405,10 @@ missing. There is no exactly-once guarantee for external effects.
 blocks, including IDs, arguments and error flags. The next turn rebuilds
 history without running past calls, loading a trace or restoring a workspace.
 No media, reasoning, system prompts or approval payloads are replayed.
+Persistent event views omit note bodies and relayed answers; an appended
+brief is clipped at the first relay. Explicit note reads and owner inputs
+are still durable chat text. Failure details show a category, never raw
+engine errors.
 Treat chat as durable public text within this private installation: never
 paste secrets or request them in tool output. History is unbounded here;
 start a new conversation before exceeding the model context. Run

@@ -237,13 +237,26 @@ func (r *Runner) followPromptQueue(ctx context.Context, ws string, c *Client, in
 		var connected time.Time
 		err := c.PromptStream(ctx, func() {
 			connected = time.Now()
-			lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			ps, err := c.Prompts(lctx)
-			if err != nil {
-				log.Printf("%s: prompt queue: list: %v", ws, err)
-			} else {
-				r.reconcilePrompts(ctx, ws, ps)
+			// A chief's pending card in SQLite is only a tombstone.
+			// Even a healthy stream won't re-emit a preexisting card.
+			for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
+				lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				ps, err := c.Prompts(lctx)
+				cancel()
+				if err == nil {
+					r.reconcilePrompts(ctx, ws, ps)
+					break
+				}
+				if !strings.HasPrefix(ws, chiefPrefix) {
+					log.Printf("%s: prompt queue: list: %v", ws, err)
+					break
+				}
+				r.SetPromptQueueStatus(ws, "reconnecting", "retrying prompt list")
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
 			}
 			r.SetPromptQueueStatus(ws, "queued", "")
 		}, func(name string, data []byte) {

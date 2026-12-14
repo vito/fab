@@ -34,7 +34,7 @@ func (s *adoptedChief) Release(name string) {
 }
 
 func TestChiefReattach(t *testing.T) {
-	for _, mode := range []string{"live", "lost", "unconfirmed", "before resume"} {
+	for _, mode := range []string{"live", "lost", "unconfirmed", "before resume", "failed"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -78,6 +78,9 @@ func TestChiefReattach(t *testing.T) {
 				switch {
 				case strings.Contains(q.Query, " state "):
 					state := "PAUSED"
+					if mode == "failed" {
+						state = "FAILED"
+					}
 					if mode == "live" && reads.Load() == 0 {
 						state = "RUNNING"
 					}
@@ -95,6 +98,8 @@ func TestChiefReattach(t *testing.T) {
 						reply = `,{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}`
 					}
 					fmt.Fprintf(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}%s]}}}`, reply)
+				case strings.Contains(q.Query, " error "):
+					fmt.Fprint(w, `{"data":{"agent":{"error":"provider rate limit PRIVATE"}}}`)
 				case q.Query == resumeQuery && mode == "live" && !resumed.Swap(true):
 					fmt.Fprint(w, `{"data":{}}`)
 				default:
@@ -128,11 +133,90 @@ func TestChiefReattach(t *testing.T) {
 				if d := chatState(t, srv, url, "idle"); len(d.Messages) != 2 || d.Messages[1].Text != "done" {
 					t.Fatal(d)
 				}
+			} else if mode == "failed" {
+				d := chatState(t, srv, url, "failed")
+				if !strings.Contains(d.Error, "provider rate limit") || strings.Contains(d.Error, "PRIVATE") {
+					t.Fatal(d)
+				}
+				if reason := chiefFailure("Chief launch failed", "cannot query field PRIVATE"); !strings.Contains(reason, "module") || strings.Contains(reason, "PRIVATE") {
+					t.Fatal(reason)
+				}
 			} else {
 				chatState(t, srv, url, "interrupted")
 			}
 			eventually(t, "retired", sessions.released.Load)
 		})
+	}
+}
+
+func TestChiefQueueRestoreAndWaitingReads(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := chiefPrefix + "restore"
+	p := Prompt{ID: "card", Type: "boolean", Message: "question", Boolean: &PromptBoolean{}}
+	if _, err := st.AddPrompt(ctx, ws, p); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st, err = OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var lists, reads atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/query" {
+			var q struct{ Query string }
+			json.NewDecoder(r.Body).Decode(&q)
+			if q.Query == chiefMessages {
+				reads.Add(1)
+				fmt.Fprint(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}]}}}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"agent":{"state":"RUNNING"}}}`)
+			return
+		}
+		if r.Header.Get("Accept") == "text/event-stream" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		if lists.Add(1) == 1 {
+			http.Error(w, "transient", 503)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"prompts": []Prompt{p}})
+	}))
+	defer engine.Close()
+	c := &engineTurn{client: &Client{BaseURL: engine.URL}, store: st, name: ws, input: "check"}
+	r := &Runner{Store: st, Prompts: DemoPrompts{}}
+	done := make(chan struct{})
+	go func() { defer close(done); r.followPromptQueue(ctx, ws, c.client, HolderInfo{}) }()
+	defer func() { cancel(); <-done }()
+	eventually(t, "private card restored", func() bool { card, err := st.PromptByID(ctx, ws, p.ID); return err == nil && card.Message == p.Message })
+	if lists.Load() != 2 {
+		t.Fatal("expected one retry")
+	}
+	for range 3 {
+		if state, _, err := c.observe(ctx); err != nil || state != "waiting" {
+			t.Fatal(state, err)
+		}
+	}
+	if reads.Load() != 1 {
+		t.Fatal("downloaded blocked history again")
+	}
+	yes := true
+	if _, err := r.AnswerPrompt(ctx, ws, p.ID, PromptAnswer{Boolean: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, err := c.observe(ctx); err != nil || state != "running" || reads.Load() != 2 {
+		t.Fatal("did not refresh after resolution", state, err)
 	}
 }
 

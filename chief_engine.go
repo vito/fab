@@ -26,7 +26,7 @@ type engineTurn struct {
 	store               *Store
 	name, handle, input string
 	fresh               bool
-	parked              bool
+	parked              string
 	parkedOutput        []AgentMessage
 }
 
@@ -109,6 +109,35 @@ func (t thread) replay() []AgentMessage {
 	return history
 }
 
+// Errors may include prompts, tool arguments or credentials. Only store
+// a fixed category and the stage, never engine prose.
+func chiefFailure(stage, reason string) string {
+	s := strings.ToLower(reason)
+	switch {
+	case strings.Contains(s, "cannot query field"), strings.Contains(s, "module"):
+		return stage + ": check the configured module and its chief entry point."
+	case strings.Contains(s, "unauthorized"), strings.Contains(s, "authentication"), strings.Contains(s, "api key"), strings.Contains(s, "401"):
+		return stage + ": check provider authentication."
+	case strings.Contains(s, "rate limit"), strings.Contains(s, "429"):
+		return stage + ": provider rate limit reached."
+	case strings.Contains(s, "context length"), strings.Contains(s, "context window"):
+		return stage + ": model context exhausted."
+	case strings.Contains(s, "model"), strings.Contains(s, "provider"):
+		return stage + ": check the model and provider configuration."
+	case strings.Contains(s, "session"), strings.Contains(s, "connect"), strings.Contains(s, "timeout"):
+		return stage + ": check the engine session and connectivity."
+	}
+	return stage + "."
+}
+
+func (c *engineTurn) failure(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var d struct{ Agent struct{ Error string } }
+	_ = c.client.Query(ctx, `query($h:String!){agent(handle:$h){ error }}`, map[string]any{"h": c.handle}, &d)
+	return chiefFailure("Chief turn failed", d.Agent.Error)
+}
+
 func (c *engineTurn) state(ctx context.Context) (string, error) {
 	var d struct{ Agent struct{ State string } }
 	err := c.client.Query(ctx, `query($h:String!){ agent(handle:$h){ state } }`, map[string]any{"h": c.handle}, &d)
@@ -128,7 +157,7 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 			return errBusy
 		}
 	}
-	c.parked = false
+	c.parked = ""
 	c.fresh = false
 	return c.client.Query(ctx, query, map[string]any{"h": c.handle}, nil)
 }
@@ -168,10 +197,25 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	if err != nil {
 		return "", nil, err
 	}
-	if state == "PAUSED" && c.parked {
-		return "paused", c.parkedOutput, nil
+	// The engine can report RUNNING while a tool waits on the queue.
+	// Check the pending ID before fetching the (possibly large) history.
+	park := ""
+	switch state {
+	case "PAUSED":
+		park = "paused"
+	case "WAITING_INPUT":
+		park = "waiting"
+	case "RUNNING":
+		var id string
+		if err := c.store.db.QueryRowContext(ctx, `SELECT id FROM prompts WHERE ws=? AND resolved_at IS NULL ORDER BY created_at,id LIMIT 1`, c.name).Scan(&id); err == nil {
+			park = "waiting"
+			state += ":" + id
+		}
 	}
-	c.parked, c.parkedOutput = false, nil
+	if park != "" && state == c.parked {
+		return park, c.parkedOutput, nil
+	}
+	c.parked, c.parkedOutput = "", nil
 	var data struct {
 		Agent struct{ Messages []engineMessage }
 	}
@@ -182,6 +226,10 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	if err != nil {
 		return "", nil, err
 	}
+	if park != "" {
+		c.parked, c.parkedOutput = state, out
+		return park, out, nil
+	}
 	switch state {
 	case "IDLE":
 		// A spawn before its first resume can also be IDLE.
@@ -190,15 +238,7 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 		}
 	case "FAILED":
 		return "failed", out, nil
-	case "PAUSED":
-		c.parked, c.parkedOutput = true, out
-		return "paused", out, nil
-	case "WAITING_INPUT":
-		return "waiting", out, nil
 	case "RUNNING":
-		if ps, err := c.store.Prompts(ctx, PromptQuery{WS: c.name, Pending: true}); err == nil && len(ps) > 0 {
-			return "waiting", out, nil
-		}
 		return "running", out, nil
 	}
 	return "interrupted", out, nil

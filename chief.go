@@ -88,6 +88,12 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		x.State = "failed"
 		if attach {
 			x.State = "interrupted"
+		} else {
+			why := ""
+			if err != nil {
+				why = err.Error()
+			}
+			x.Failure = chiefFailure("Chief launch failed", why)
 		}
 		save()
 		return
@@ -104,6 +110,11 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		state, out, err := c.observe(ctx)
 		if err != nil {
 			state, out = "interrupted", x.Output
+		}
+		if state == "failed" {
+			if reporter, ok := c.(interface{ failure(context.Context) string }); ok {
+				x.Failure = reporter.failure(ctx)
+			}
 		}
 		if state != x.State || !reflect.DeepEqual(out, x.Output) {
 			x.State, x.Output = state, out
