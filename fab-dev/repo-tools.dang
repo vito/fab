@@ -12,7 +12,12 @@ let probeModule(name: String!, typ: String!): Directory! {
       type Fixture {
         enable(base: LLM!): LLM! @agent { base.withTools(currentNode, except: ["enable", "agent"]) }
         agent(base: LLM!): LLM! { raise "not default expertise" }
-        fixtureProbe: String! { "ok" }
+        let profile: String!
+        new(profile: String! = "unconfigured") {
+          self.profile = profile
+          self
+        }
+        fixtureProbe: String! { profile }
       }
     """.replace("Fixture", typ).replace("fixtureProbe", name + "Probe"))
 }
@@ -48,6 +53,38 @@ let toolProject(overlays: Boolean!): Workspace! {
     .withDirectory("browser", probeModule("browser", "Browser"))
     .withDirectory("audit", probeModule("audit", "Audit"))
     .asWorkspace
+}
+
+# Installed only in reviewSpawn's isolated CLI. The GitRef fixture has
+# no environments of its own. Report should see the user default.
+let toolUserConfig = """
+  [workspaces."github.com/vito/agents".modules.shared.settings]
+  profile = "personal-default"
+  [workspaces."github.com/vito/agents".env.dev.modules.browser]
+  source = "browser"
+  settings.profile = "personal-dev"
+  [workspaces."github.com/vito/agents".env.review.modules.audit]
+  source = "audit"
+  settings.profile = "personal-review"
+"""
+
+let checkUserTools(f: Dagger.Factory!, target: Workspace!): Void {
+  assert { target.envList.isEmpty }
+  [
+    {{stage: "build", tool: "browserProbe", want: "personal-dev"}},
+    {{stage: "gate", tool: "auditProbe", want: "personal-review"}},
+    {{stage: "report", tool: "sharedProbe", want: "personal-default"}},
+  ].each { test =>
+    let seed = f.project(base: llm(model: "recording/W10="), target: target, stage: test.stage).withPrompt("read profile")
+    let call = {{kind: "TOOL_CALL", callId: "profile", toolName: test.tool, arguments: "{}"}}
+    let prefix = JSON.encode(seed.messages.{{role, content.{{kind, text}}}})
+    let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + "]"
+    let turn = seed.withModel("recording/" + recording.toBase64).step
+    let result = turn.messages.{{content.{{kind, text, errored}}}}.flatMap { m => m.content }
+      .find { b => b.kind == LLMContentBlockKind.TOOL_RESULT }!
+    assert(message: test.stage + ": " + result.text.truncate(250)) { !result.errored and result.text.trimSpace == test.want }
+  }
+  null
 }
 
 let checkRepoTools(f: Dagger.Factory!): Void {

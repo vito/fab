@@ -63,6 +63,7 @@ type FabDev {
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withNewFile("/root/.config/dagger/config.toml", toolUserConfig)
       .withExec(["dagger", "call", "fab-dev", "recorded-review", "--binary", "/usr/local/bin/fab"])
       .stdout)
     null

@@ -430,7 +430,8 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   let previous = probeTip(source)
   # Contributor needs a git checkout even for --help.
   let target = git("https://github.com/vito/agents").ref("322af2b1bd70168d4f02790e80e902518eb307fc").asWorkspace
-    .withDirectory("/", toolProject(true).directory("/"))
+    .withDirectory("/", toolProject(false).directory("/"))
+  checkUserTools(f, target)
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
     round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint",
     project: f.project(base: llm(model: "recording/W10="), target: target, stage: "gate")).{{ review, agents.{{handle, failed}} }}

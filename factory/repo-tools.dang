@@ -23,9 +23,12 @@ let toolSource(ref: String!): String! {
 # dev env must not lend dev-only tools to the gate. Keep the entire selected
 # workspace bound: checks, generators and user edits need the real config.
 let repoBase(base: LLM!, target: Workspace!, environment: String!, harness: Workspace!): LLM! {
-  let project = if (target.envList.contains(environment)) {
-    target.withConfigEnvironment(environment)
-  } else { target }
+  # GitRef workspaces don't inherit the caller's settings. The overlay can
+  # itself define the requested environment, so load it before discovery.
+  let configured = target.withUserConfig
+  let project = if (configured.envList.contains(environment)) {
+    configured.withConfigEnvironment(environment)
+  } else { configured }
   let bound = base.withWorkspace(project)
   let supplied = harness.modules.{{source}}.map { m => toolSource(m.source) }
   let names = project.modules.{{name, source}}.reject { m =>

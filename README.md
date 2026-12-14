@@ -134,8 +134,13 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Repository tools.** For new agents, `[environments]` in
   `$FAB_HOME/fab.toml` maps stages to the target checkout's `dagger.toml`
   environments. Defaults: `build = "dev"`, `gate = "review"` (both finders
-  and editor), `report = "report"`. A named environment adds to the default
-  modules and can override settings. If absent, only the default set applies.
+  and editor), `report = "report"`. The factory applies the session caller's
+  Dagger `[workspaces."<git remote>"]` config before looking up the environment.
+  That config can supply default settings, modules and personal environments.
+  A named environment adds to the default modules and can override settings.
+  If absent, only the default set applies. Contributor's read-only policy
+  governs `gh`, not independent repository tools: credentials configured for
+  those tools can let them write to GitHub.
   Install project-specific `@agent` modules there, including browser tools
   if needed. Only use trusted repositories: these modules run code and can
   supply prompts. The factory supplies the generic tools and roles itself;
