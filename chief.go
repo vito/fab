@@ -7,6 +7,7 @@ import (
 	"log"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,10 +31,11 @@ type chiefCommand struct {
 type chiefWorker struct {
 	commands chan chiefCommand
 	done     chan struct{}
+	cursor   atomic.Pointer[replyCursor]
 }
 
 func (r *Runner) watchChief(t thread, attach bool) {
-	w := &chiefWorker{make(chan chiefCommand), make(chan struct{})}
+	w := &chiefWorker{commands: make(chan chiefCommand), done: make(chan struct{})}
 	id := t.latest().ID
 	r.chiefs.Store(id, w)
 	go func() {
@@ -46,6 +48,13 @@ func (r *Runner) watchChief(t thread, attach bool) {
 func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 	ctx := r.ctx
 	x := t.latest()
+	base := len(t) // accepted inputs plus all earlier outputs
+	for _, prior := range t[:len(t)-1] {
+		base += len(prior.Output)
+	}
+	if attach {
+		w.publishCursor(base, x)
+	}
 	// Never retire a live turn merely because serve is shutting down.
 	// Otherwise release before declaring an unknown outcome continuable.
 	retired := false
@@ -62,6 +71,7 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		for ctx.Err() == nil {
 			err := r.Store.checkpoint(ctx, x)
 			if err == nil {
+				w.publishCursor(base, x)
 				if !x.active() {
 					retire()
 				}

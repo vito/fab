@@ -54,12 +54,22 @@ func TestRecordedChief(t *testing.T) {
 	}
 	service := Handler(queue, runner)
 	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || (r.URL.Path != "/v1/needs" && r.URL.Path != "/v1/prompts" && r.URL.Path != "/v1/workstreams/work/events") {
 			http.Error(w, "unexpected", 400)
 			return
 		}
-		calls.Add(1)
+		if calls.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			case <-time.After(15 * time.Second):
+				return
+			}
+		}
 		service.ServeHTTP(w, r)
 	}))
 	defer api.Close()
@@ -97,7 +107,10 @@ func TestRecordedChief(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, _, _, err := HoldSessionQueued(ctx, "test", DefaultSessionCommand, ".", filepath.Join(t.TempDir(), "session.log"))
+			var info HolderInfo
+			env, stop := receiveChief(HoldOptions{Name: history.latest().session()}, &info)
+			defer stop()
+			held, _, _, err := HoldSessionQueuedEnv(ctx, "test", DefaultSessionCommand, ".", filepath.Join(t.TempDir(), "session.log"), env)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -167,13 +180,49 @@ func TestRecordedChief(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, ok := info.display(ctx, "POST", h); !ok {
+				t.Fatal("receiver unavailable")
+			}
 			if err := c.control(ctx, false); err != nil {
 				t.Fatal(err)
 			}
 			wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
+			if i == 0 {
+				select {
+				case <-started:
+				case <-wait.Done():
+					t.Fatal("tool did not start")
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					frame, ok := info.display(ctx, "GET", h)
+					if ok && frame.Step == 1 && frame.Tools == 1 && len(frame.Blocks) == 3 && frame.Blocks[0] == (displayBlock{"THINKING", "synthetic summary"}) && frame.Blocks[1] == (displayBlock{"TEXT", "checking"}) && frame.Blocks[2] == (displayBlock{"THINKING", "second summary"}) {
+						t.Log("received reasoning, response and tool count before tool returned")
+						break
+					}
+					if time.Now().After(deadline) {
+						close(release)
+						t.Fatalf("missing live display: %+v", frame)
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				close(release)
+			}
 			if err := held.Client.Query(wait, `query($h:String!){agent(handle:$h){wait}}`, map[string]any{"h": h}, nil); err != nil {
 				t.Fatal(err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				frame, ok := info.display(ctx, "GET", h)
+				if ok && frame.Step == []int{4, 1}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
+					t.Logf("recorded display: %+v", frame)
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("missing recorded display: %+v", frame)
+				}
+				time.Sleep(50 * time.Millisecond)
 			}
 			state, out, err := c.observe(ctx)
 			if err != nil || state != "idle" || len(out) == 0 || out[len(out)-1].Text != fmt.Sprintf("reply %d", i) {

@@ -94,6 +94,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// like /v1/workstreams/{ws}/steer stays unambiguous.
 	mux.HandleFunc("GET /v1/conversations", s.conversations)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
+	mux.HandleFunc("GET /v1/conversations/{id}/live", s.needRunner(s.liveReply))
 	mux.HandleFunc("POST /v1/conversations", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/pause", s.needRunner(s.controlConversation))

@@ -73,6 +73,13 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if c.handle == "" {
 		return nil, "", errors.New("chief returned no handle")
 	}
+	// Bind before resume, after the seed. A missing display never
+	// prevents a turn from running.
+	if hs, ok := f.Sessions.(heldSessioner); ok {
+		if _, info, held := hs.HeldSession(c.name); held {
+			info.display(ctx, "POST", c.handle)
+		}
+	}
 	return c, c.handle, nil
 }
 
