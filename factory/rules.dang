@@ -434,6 +434,12 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
       return d.park(waitingOn)
     }
   }
+  # A question takes precedence. Otherwise ask before checking the default
+  # branch: the builder may have pushed entirely different branches.
+  if (!plan.byBuilder and r.state.round.planReminder != n) {
+    r.state.round.planReminder = n
+    return r.send(b.handle, "No pull request plan received. Call planPullRequests with branches bottom-first and a title and body for each, then reply with your report.").waitOn(b.handle)
+  }
   let top = plan.layers[plan.layers.length - 1]!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
   r.state.plan = plan
@@ -453,7 +459,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
-  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and no description") }
+  let noted = if (plan.byBuilder) { r } else { r.note("still no planPullRequests after a reminder: falling back to one pull request with the workstream's title and a placeholder description") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
 

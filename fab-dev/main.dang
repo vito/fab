@@ -159,6 +159,11 @@ type FabDev {
     null
   }
 
+  factoryNoPlan(source: Workspace!): Void @check {
+    print(checkFactoryNoPlan(factory(ws: source)))
+    null
+  }
+
   factoryWaiting(source: Workspace!): Void @check {
     print(checkFactoryWaiting(factory(ws: source)))
     null

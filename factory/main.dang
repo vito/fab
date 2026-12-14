@@ -130,7 +130,7 @@ type Factory {
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "gate": 0, "kickbacks": 0},
+       "round": {"build": 0, "planReminder": null, "gate": 0, "kickbacks": 0},
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": {"round", "head", "verdict", "report"}?,
@@ -193,8 +193,10 @@ type Factory {
   - agent-settled (the builder, in build): reads its reply, its plan and
     answers (from its tool calls) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
-    own, or an unusable plan -> failed. No plan: one pull request on the
-    work branch, titled after the workstream, with no description.
+    own, or an unusable plan -> failed. Unless waiting on a blocking note,
+    ask once per build round for a missing plan before checking the work
+    branch. Still none: note the fallback to one pull request on that
+    branch with the workstream title and a placeholder description.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what

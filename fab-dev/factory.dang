@@ -42,8 +42,15 @@ let steerEv(text: String!): String! {
 
 let none: String! = "{}"
 
-let idle(reply: String!, head: String!): String! {
+let noPlan(reply: String!, head: String!): String! {
   JSON.encode({{builderState: "IDLE", builderReply: reply, head: head, baseHead: "b0"}})
+}
+
+let idle(reply: String!, head: String!, branch: String! = branch1): String! {
+  JSON.encode({{
+    builderState: "IDLE", builderReply: reply, head: head, baseHead: "b0",
+    plan: {{byBuilder: true, layers: [{{layer: 1, branch: branch, title: "Fix the typo in README", body: "Fixes README.", head: head}}]}},
+  }})
 }
 
 let gateSaid(head: String!, report: String!): String! {
@@ -75,7 +82,7 @@ let parsed(out: String!): {{
     answers: [{{round: Int!, finding: Int!, status: String!}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
     waitingOn: [String!]!,
-    round: {{build: Int!, gate: Int!, kickbacks: Int!}}!,
+    round: {{build: Int!, planReminder: Int, gate: Int!, kickbacks: Int!}}!,
     failure: {{phase: String!, error: String!, pending: String!}},
     lastGate: {{round: Int!, head: String!, verdict: String!}},
     lastBuild: {{round: Int!, reply: String!, head: String!}},
@@ -204,15 +211,14 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let r1b = parsed(o1b)
   assert { r1b.transitions.isEmpty and r1b.waits.map { w => w.agent } == [builderH] }
 
-  # It settles without a plan: one pull request on the work branch. No
-  # per-stage reports.
+  # It plans one pull request on the work branch. No per-stage reports.
   let o2 = stepOf(f, nextState(o1), settledEv(builderH), idle("Fixed both typos in README.md; pushed h1.", "h1"))
   let r2 = parsed(o2)
   assert { r2.transitions.map { t => [t.from, t.to] } == [["build", "gate"]] }
   assert { r2.again and r2.reports.isEmpty }
   assert { r2.state.lastBuild!.head == "h1" }
-  assert { r2.state.plan!.layers.map { l => [l.branch, l.head] } == [[branch1, "h1"]] and !r2.state.plan!.byBuilder }
-  assert { r2.notes.any { n => n.contains("planned no pull request") } }
+  assert { r2.state.plan!.layers.map { l => [l.branch, l.head] } == [[branch1, "h1"]] and r2.state.plan!.byBuilder }
+  assert { r2.sends.isEmpty and r2.notes.isEmpty }
 
   # The gate passes; its sub-agents come back as agents of round 1.
   let o3 = stepOf(f, nextState(o2), ev("tick"), JSON.encode({{head: "h1", gate: passReport, legacyVerdict: "PASS", gateAgents: [{{handle: "f1", name: "finder-general", role: "gate"}}, {{handle: "e1", name: "editor", role: "gate"}}]}}))
@@ -254,6 +260,37 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let o7 = stepOf(f, nextState(o6), ev("tick"), none)
   assert { parsed(o7).transitions.isEmpty and parsed(o7).waits.isEmpty }
   "happy path: intake -> build -> gate -> deliver (draft open, reporter writing) -> merged -> done -> report.html"
+}
+
+let checkFactoryNoPlan(f: Dagger.Factory!): String! {
+  let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  # The builder may have pushed a stack instead of the default branch.
+  let asked = stepOf(f, started, settledEv(builderH), noPlan("private report", ""))
+  let r = parsed(asked)
+  assert { r.transitions.isEmpty and !r.again and r.waits.map { w => w.agent } == [builderH] }
+  assert { r.state.lastBuild == null and r.state.plan == null and r.state.round.planReminder == 1 }
+  assert { r.state.round.build == 1 and r.state.round.kickbacks == 0 }
+  assert { r.sends.map { m => m.agent } == [builderH] and r.sends[0]!.resume and r.sends[0]!.message.contains("planPullRequests") }
+  let planned = parsed(stepOf(f, nextState(asked), settledEv(builderH), stackPlan("s1", "s2")))
+  assert { planned.state.workstream.phase == "gate" and planned.state.plan!.byBuilder and planned.state.lastBuild!.head == "s2" }
+  assert { planned.sends.isEmpty and planned.notes.isEmpty }
+
+  # Or the next observation still has no plan. Never publish the report.
+  let missing = noPlan("private report", "h1")
+  let fallback = stepOf(f, nextState(asked), ev("tick"), missing)
+  let rr = parsed(fallback)
+  assert { rr.sends.isEmpty and rr.state.workstream.phase == "gate" and !rr.state.plan!.byBuilder }
+  assert { rr.notes.any { n => n.contains("falling back") } }
+  let pr = plan(f, nextState(fallback))
+  assert { pr.branch == branch1 and pr.title == "Fix the typo in README" and pr.body.hasPrefix("(No description supplied.)\n") and !pr.body.contains("private") }
+
+  # A review kick-back starts a new build round with its own reminder.
+  let blocked = nextState(stepOf(f, nextState(fallback), ev("tick"), gateSaid("h1", blockReport)))
+  let again = stepOf(f, blocked, ev("tick"), missing)
+  assert { parsed(again).sends.length == 1 and parsed(again).state.round.planReminder == 2 }
+  let end = parsed(stepOf(f, nextState(again), settledEv(builderH), missing))
+  assert { end.sends.isEmpty and end.state.workstream.phase == "gate" and end.state.round.kickbacks == 1 }
+  "no plan: one reminder per build round, then a plan or a noted fallback"
 }
 
 let checkFactoryDelivery(f: Dagger.Factory!): String! {
@@ -540,7 +577,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
     ],
   }})
   let body = deliverPlanOf(f, delivering, prov)[0]!.body
-  assert(message: body) { body.hasPrefix("(No description supplied.)\n") }
+  assert(message: body) { body.hasPrefix("Fixes README.\n") }
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
@@ -846,10 +883,10 @@ let parkedCap(delivering: String!): String! {
 let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let start = JSON.encode({{workstream: {{id: "fab/notes/lifecycle", title: "Simplify note states", brief: "Require a parent TASK for new questions.", repo: "github.com/vito/fab", base: "main"}}}})
   let build = nextState(stepOf(f, start, ev("created"), JSON.encode({{spawned: builderH}})))
-  let gate = nextState(stepOf(f, build, settledEv(builderH), idle("validated parents", "h1")))
+  let gate = nextState(stepOf(f, build, settledEv(builderH), idle("validated parents", "h1", "fab/fab/notes/lifecycle/1-simplify-note-states")))
   let first = """
     {"head":"h1","review":{"run":"first","forkSha":"abc0000","answered":1,"complete":true,
-      "body":"IMPORTANT: #1 validation misses non-blockers\nPRE-EXISTING: #2 receipt says unblocked too soon", "findings":[
+      "body":"IMPORTANT: #1 validation misses non-blockers\\nPRE-EXISTING: #2 receipt says unblocked too soon", "findings":[
       {"path":"notes.go","line":308,"claim":"validation misses non-blockers","evidence":"if blocking","worth":"orphan questions","fix":"validate all","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]},
       {"path":"runner.go","line":965,"claim":"receipt says unblocked too soon","evidence":"unblocked","worth":"misleads owner","fix":"check blockers","fixKind":"change","reproduction":"answer one of two blockers","severity":"IMPORTANT","anchored":false,"causedByChange":false,"finders":["one"],"sources":[2]}
     ]}}
@@ -868,7 +905,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   }})))
   let second = """
     {"head":"h2","review":{"run":"second","forkSha":"abc0000","answered":1,"complete":true,
-      "body":"IMPORTANT: #1 abc1234 rejects legacy answers (regression from fix for 1:1)\nPRE-EXISTING: #2 misleading receipt", "findings":[
+      "body":"IMPORTANT: #1 abc1234 rejects legacy answers (regression from fix for 1:1)\\nPRE-EXISTING: #2 misleading receipt", "findings":[
       {"path":"notes.go","line":308,"claim":"abc1234 rejects legacy answers","evidence":"if parent == nil","worth":"blocks answers","fix":"validate on create","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"regressions":["1:1"],"finders":["one"],"sources":[1]},
       {"path":"runner.go","line":965,"claim":"misleading receipt","evidence":"unblocked","worth":"misleads owner","fix":"check blockers","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":false,"causedByChange":false,"restates":[2],"finders":["one"],"sources":[2]}
     ]}}
@@ -950,9 +987,9 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): String! {
   let body = plan(f, nextState(o)).body
   assert(message: body) { body.contains("Review gate round 3: BLOCK") and body.contains("IMPORTANT #1 `a:3`") and !body.contains("private") }
 
-  let blank = s.replace("\"byBuilder\":false", "\"byBuilder\":true").replace("\"body\":\"\"", "\"body\":\"   \"")
+  let blank = s.replace("Fixes README.", "   ")
   let planned = nextState(stepOf(f, blank, ev("tick"), final))
-  assert { parsed(stepOf(f, blank, ev("tick"), final)).state.plan!.byBuilder and plan(f, planned).body == body }
+  assert { plan(f, planned).body == body.replace("Fixes README.", "(No description supplied.)") }
 
   # Steering from failed keeps the kick-back count. Whether delivery
   # failed before sync or the owner abandoned a closed draft, replacing
@@ -1126,7 +1163,7 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
   let ids = ["typo/design", "typo/scope"]
   let settle = JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ids}})
-  let stopped = idle("Which spelling?", "")
+  let stopped = noPlan("Which spelling?", "")
   ["STOPPED", "FAILED"].each { st =>
     let failed = parsed(stepOf(f, started, settle, JSON.encode({{builderState: st}})))
     assert { failed.state.waitingOn.isEmpty and failed.state.questions[0]!.kind == "failed" }
@@ -1146,7 +1183,10 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let r = parsed(resumed)
   assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
   assert { r.sends[0]!.resume and r.sends[0]!.message.contains("British spelling") and r.sends[0]!.message.contains("README only") }
-  let gate = nextState(stepOf(f, nextState(resumed), settledEv(builderH), idle("fixed", "h1")))
+  assert { wait.sends.isEmpty and tick.sends.isEmpty and r.state.round.planReminder == null }
+  let asked = stepOf(f, nextState(resumed), settledEv(builderH), noPlan("fixed", "h1"))
+  assert { parsed(asked).sends[0]!.message.contains("planPullRequests") }
+  let gate = nextState(stepOf(f, nextState(asked), settledEv(builderH), idle("fixed", "h1")))
   assert { phaseOf(gate) == "gate" }
   let back = nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", blockReport)))
   let parked = nextState(stepOf(f, back, settle, idle("Which files?", "h1")))
@@ -1157,7 +1197,7 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { fresh.state.workstream.brief.contains("Which files?") and fresh.state.workstream.brief.contains("README only") }
   assert { parsed(stepOf(f, back, settle, idle("pushed changes", "h2"))).state.workstream.phase == "gate" }
   # An earlier factory failed the same settle. The answer closes Retry/Abandon too.
-  let failed = nextState(stepOf(f, started, settledEv(builderH), stopped))
+  let failed = nextState(stepOf(f, nextState(asked), settledEv(builderH), stopped))
   assert { phaseOf(failed) == "failed" }
   let recovered = parsed(stepOf(f, failed, answer, none))
   assert { recovered.state.questions.isEmpty and recovered.state.failure == null and recovered.waits[0]!.agent == builderH }
