@@ -8,6 +8,7 @@ module Needs exposing
     , update
     , view
     , viewNoteCard
+    , waitingOn
     )
 
 {-| Needs-you cards: the factory's questions, agents' QUESTION notes, and
@@ -530,6 +531,22 @@ viewNoteCard clock model n =
             noteCard clock model Nothing n
 
 
+{-| Jump directly to the answer controls on this page. Use native fragment
+navigation rather than routing through the application again.
+-}
+waitingOn : Api.Workstream -> Html msg
+waitingOn w =
+    let
+        link q =
+            a [ href ("#answer-" ++ q), Html.Attributes.target "_self", title ("Answer " ++ q) ]
+                [ text (String.dropLeft (String.length w.id + 1) q) ]
+    in
+    Ui.when (not (List.isEmpty w.waitingOn))
+        (div [ class "waiting-on" ]
+            (Ui.pill Orange [] [ Ui.icon Icon.clock, text "waiting on you" ] :: List.map link w.waitingOn)
+        )
+
+
 noteCard : Clock -> Model -> Maybe Need -> Note -> Html Msg
 noteCard clock model nd n =
     let
@@ -539,7 +556,7 @@ noteCard clock model nd n =
         busy =
             Set.member key model.sending
     in
-    div [ class "need", classList [ ( "need-design", n.design ) ], attribute "data-note" n.id ]
+    div [ class "need", classList [ ( "need-design", n.design ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
         [ head clock
             (kindLabel Icon.messageCircle "Note" Orange)
             [ if n.scope /= "" then

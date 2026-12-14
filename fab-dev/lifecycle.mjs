@@ -102,8 +102,32 @@ try {
     return top >= document.querySelector('.topbar').getBoundingClientRect().bottom && bottom <= innerHeight;
   }), 'guide heading must be visible below the mobile nav');
   await page.screenshot({ path: 'screens/how-mobile.png' });
-  assert.deepEqual(errors, []);
   console.log('✔ scrolled mobile Memory → How it works opens at the top');
+
+  // A waiting builder links to the same answer card on both pages.
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await visit('/');
+  const triage = 'fab/intake/triage-box';
+  const shape = page.locator(`[data-note="${triage}/shape"]`);
+  for (const view of ['board', 'workstream']) {
+    const link = page.locator('.waiting-on').getByRole('link', { name: 'shape', exact: true });
+    await link.waitFor();
+    await shape.waitFor();
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
+      await page.screenshot({ path: `screens/${view}-${colorScheme}.png`, animations: 'disabled' });
+    }
+    await link.click();
+    await page.locator('.need:target').waitFor();
+    assert.equal(await page.locator('.need:target').getAttribute('data-note'), `${triage}/shape`);
+    if (view === 'board') await page.locator(`[data-ws="${triage}"] .ws-card-title`).click();
+  }
+  await shape.getByText('One box', { exact: true }).click();
+  await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
+  assert.equal(await page.locator('.waiting-on').count(), 0);
+  assert.deepEqual(errors, []);
+  console.log('✔ waiting in Build → Needs you from board and workstream → answer → Gate');
 } finally {
   await browser.close();
 }

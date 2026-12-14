@@ -5,6 +5,7 @@ are Home, a workstream, Scopes, Memory, Sessions and How it works; the shell aro
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
+import Api
 import Browser
 import Browser.Dom as Dom
 import Browser.Navigation as Nav
@@ -283,6 +284,14 @@ within page url =
         Memory m ->
             if url.path == "/memory" then
                 Just (Memory.follow (memoryFilters url) m |> Tuple.mapBoth Memory (Cmd.map MemoryMsg))
+
+            else
+                Nothing
+
+        Workstream m ->
+            -- A native jump to a question must not recreate its form.
+            if url.path == Api.wsHref m.id && String.startsWith "answer-" (Maybe.withDefault "" url.fragment) then
+                Just ( page, Cmd.none )
 
             else
                 Nothing

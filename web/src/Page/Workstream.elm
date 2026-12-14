@@ -513,9 +513,10 @@ header shared model d st =
         , div [ class "page-title-row" ]
             [ h1 [ class "page-title" ] [ text w.title ]
             , Ui.phasePill w.phase
+            , Needs.waitingOn w
             , case d.task of
                 Just t ->
-                    Ui.when t.blocked (Ui.pill Red [ title ("blocked on " ++ String.join ", " t.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ])
+                    Ui.when (List.any (\bid -> not (List.member bid w.waitingOn)) t.blockedOn) (Ui.pill Red [ title ("blocked on " ++ String.join ", " t.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ])
 
                 Nothing ->
                     Ui.none
@@ -548,7 +549,7 @@ header shared model d st =
                   else
                     span [ title "the model its agents (builders, the gate, the reporter) converse with" ]
                         [ Ui.icon Icon.bot, Ui.mono w.model, Ui.when (w.provider /= "") (text (" via " ++ w.provider)) ]
-                , span [ title ("started " ++ When.local shared.clock.zone w.createdAt) ] [ Ui.icon Icon.clock, text ((if ended then "ran " else "running ") ++ elapsed) ]
+                , span [ title ("started " ++ When.local shared.clock.zone w.createdAt) ] [ Ui.icon Icon.clock, text ((if ended then "ran " else if List.isEmpty w.waitingOn then "running " else "elapsed ") ++ elapsed) ]
                 , case d.parents of
                     p :: _ ->
                         a [ href (Api.wsHref p), title "the workstream it is part of" ] [ Ui.icon Icon.layers, text ("part of " ++ p) ]
@@ -1275,7 +1276,11 @@ blockedBy : WorkstreamDetail -> Model -> Html Msg
 blockedBy d model =
     case d.task of
         Just t ->
-            Ui.when (not (List.isEmpty t.blockedOn))
+            let
+                others =
+                    List.filter (\bid -> not (List.member bid d.ws.waitingOn)) t.blockedOn
+            in
+            Ui.when (not (List.isEmpty others))
                 (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
                     [ div [ class "list" ]
                         (List.map
@@ -1290,7 +1295,7 @@ blockedBy d model =
                                     , span [ class "muted ellipsis" ] [ text (Maybe.map (.text >> firstLine) n |> Maybe.withDefault "") ]
                                     ]
                             )
-                            t.blockedOn
+                            others
                         )
                     ]
                 )
