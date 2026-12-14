@@ -51,11 +51,12 @@ type AgentMessage struct {
 // MessageBlock is one content block: TEXT, THINKING, TOOL_CALL,
 // TOOL_RESULT, or media.
 type MessageBlock struct {
-	Kind      string `json:"kind"`
-	Text      string `json:"text,omitempty"`
-	ToolName  string `json:"toolName,omitempty"`
+	Kind      string          `json:"kind"`
+	Text      string          `json:"text,omitempty"`
+	ToolName  string          `json:"toolName,omitempty"`
+	CallID    string          `json:"callId,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"` // as the engine sends it
-	Errored   bool   `json:"errored,omitempty"`
+	Errored   bool            `json:"errored,omitempty"`
 }
 
 // TokenUsage counts tokens an LLM call (or a whole conversation) used.

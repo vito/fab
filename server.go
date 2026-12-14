@@ -92,6 +92,12 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// Note and workstream ids are paths ("fab/notes/dogfood"): in the API,
 	// one is always a single segment, its slashes escaped (%2F), so a route
 	// like /v1/workstreams/{ws}/steer stays unambiguous.
+	mux.HandleFunc("GET /v1/conversations", s.conversations)
+	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
+	mux.HandleFunc("POST /v1/conversations", s.needRunner(s.sendConversation))
+	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.needRunner(s.sendConversation))
+	mux.HandleFunc("POST /v1/conversations/{id}/pause", s.needRunner(s.controlConversation))
+	mux.HandleFunc("POST /v1/conversations/{id}/resume", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
 	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
 	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))

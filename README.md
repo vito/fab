@@ -353,6 +353,30 @@ done); a `ws:<id>`-labeled note whose id isn't under `<id>/` moves there
 factory and notes module until they are reopened; fab still reads their
 `ws:` labels.
 
+## Chief conversations over HTTP
+
+A thread belongs to this installation, not to a checkout or TASK. Use JSON:
+
+- `POST /v1/conversations` with `{"text":"What needs me?"}` (optional
+  `model` string), then `POST /v1/conversations/{id}/messages` with
+  `{"text":"…"}`. Both return 202 with the accepted input. One active turn
+  per thread: 409 if busy. Each POST is a **new** input: after a lost
+  response check history before sending anything again.
+- `GET /v1/conversations` → `{conversations:[{id,title,state,model,updatedAt}]}`,
+  newest activity first. `GET /v1/conversations/{id}` and successful POSTs
+  return `{conversation:summary,messages:[AgentMessage],error?:string}`.
+  Messages are chronological; blocks include `callId` on tool calls and
+  results. Refresh on the board's events or poll while active.
+- `POST /v1/conversations/{id}/pause` or `/resume` with `{}` controls the
+  active turn (`running`, `waiting` or `paused`). `idle` means finished;
+  `failed` and `interrupted` do **not** mean that nothing happened. Check
+  before continuing with new text; resume isn't a retry.
+
+`fab serve --demo` uses a fake chief with `--demo-settle` timing and no
+owner actions. Restarting loses demo timers, not history. `dagger check
+fab-dev/test` covers the HTTP flow, isolation and restart. Without a chief
+runtime the server still reads history but refuses new inputs (503).
+
 ## Drive fab from `dagger agent` (chief of staff)
 
 fab can be watched and driven from your own agent session, besides the

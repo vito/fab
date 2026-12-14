@@ -1,0 +1,86 @@
+package fab
+
+import (
+	"context"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const chats = "/v1/conversations"
+
+func chatServer(t *testing.T, db string, c chiefRuntime) (*httptest.Server, func()) {
+	t.Helper()
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	r := &Runner{Store: st, Chief: c, PollInterval: -1}
+	if err := r.Start(ctx); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(st, r))
+	stop := func() {
+		srv.Close()
+		cancel()
+		r.chiefs.Range(func(_, v any) bool { <-v.(*chiefWorker).done; return true })
+		st.Close()
+	}
+	t.Cleanup(stop)
+	return srv, stop
+}
+
+func chatState(t *testing.T, srv *httptest.Server, path, state string) threadDetail {
+	t.Helper()
+	var d threadDetail
+	eventually(t, path+" "+state, func() bool {
+		d = threadDetail{}
+		call(t, srv, "GET", path, nil, 200, &d)
+		return d.Conversation.State == state
+	})
+	return d
+}
+
+func TestConversationDemo(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "fab.db")
+	srv, stop := chatServer(t, db, DemoChief{Settle: time.Hour})
+	var a, b threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "   "}, 400, nil)
+	call(t, srv, "POST", chats+"/missing/messages", map[string]string{"text": "hello"}, 404, nil)
+	call(t, srv, "POST", chats, map[string]string{"text": "first", "model": "specific"}, 202, &a)
+	path := chats + "/" + a.Conversation.ID
+	if a.Conversation.State != "running" || len(a.Messages) != 1 || a.Messages[0].Blocks[0].Text != "first" {
+		t.Fatalf("accepted: %+v", a)
+	}
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "busy"}, 409, nil)
+	call(t, srv, "POST", path+"/pause", nil, 200, nil)
+	chatState(t, srv, path, "paused")
+	call(t, srv, "POST", path+"/resume", nil, 200, nil)
+	chatState(t, srv, path, "running")
+	call(t, srv, "POST", chats, map[string]string{"text": "second"}, 202, &b)
+	stop()
+	srv, _ = chatServer(t, db, DemoChief{})
+	if d := chatState(t, srv, path, "interrupted"); d.Error == "" || len(d.Messages) != 1 {
+		t.Fatalf("restart: %+v", d)
+	}
+	other := chats + "/" + b.Conversation.ID
+	chatState(t, srv, other, "interrupted")
+	call(t, srv, "POST", path+"/resume", nil, 409, nil)
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "now?"}, 202, nil)
+	d := chatState(t, srv, path, "idle")
+	if len(d.Messages) != 3 || !strings.Contains(d.Messages[2].Text, "first") || d.Conversation.Model != "specific" {
+		t.Fatalf("continued: %+v", d)
+	}
+	if d := chatState(t, srv, other, "interrupted"); len(d.Messages) != 1 || d.Messages[0].Text != "second" {
+		t.Fatalf("other: %+v", d)
+	}
+	var list struct{ Conversations []threadSummary }
+	call(t, srv, "GET", chats, nil, 200, &list)
+	if len(list.Conversations) != 2 || list.Conversations[0] != d.Conversation {
+		t.Fatalf("list: %+v", list)
+	}
+}
