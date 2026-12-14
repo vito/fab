@@ -1,6 +1,6 @@
-# notes: the ./context successor (fab design v4 §5, "Memory"). Agents get two
-# tools: note() writes a short record on purpose (a QUESTION, a DECISION or a
-# TASK), and brief() reads back what matters for a scope. fab is the index:
+# notes: the ./context successor (fab design v4 §5, "Memory"). Agents use
+# note() to write a QUESTION, DECISION or TASK, brief() for a scope's summary,
+# and readNote() for one full current note. fab is the index:
 # note() posts to fab through the Service it was given, so the record shows
 # on fab's pages at once, and brief() is fab's fold of the latest revision of
 # every note. The call's own span stays in the trace as provenance; without
@@ -45,7 +45,7 @@ type Notes {
     """
     fab's API, tunneled in (fab passes Host.service for its own port). Without
     it, a note is recorded only by this call's span in the trace, and there
-    is no brief.
+    is no brief or full note to read.
     """
     fab: Service = null,
     """
@@ -75,11 +75,11 @@ type Notes {
   }
 
   """
-  The notes tools: note and brief.
+  The notes tools: note, brief and readNote.
   """
   agent(base: LLM!): LLM! @agent {
     let where = if (home != "") { `Your scope is ${home}: note ids are relative to it ("parked" is ${home}/parked), and "/" starts an absolute one.` } else { "" }
-    base.withTools(currentNode).withSystemPrompt(guide + where)
+    base.withTools(currentNode).withSystemPrompt(guide + "\n" + where)
   }
 
   """
@@ -174,6 +174,8 @@ type Notes {
   owner's answer (most leverage first), what it waits on, constraints,
   owner decisions, open and completed tasks, agents' readings, recent sessions, live
   agents. Read it before deciding something that may already be decided.
+  For a clipped note, use readNote(id) with the absolute path or an id
+  relative to your own scope, not the scope you asked about.
   """
   brief(
     """
@@ -189,6 +191,29 @@ type Notes {
     let asked = scope ?? ""
     let path = if (asked == "*" or asked.trimSpace == "/") { "" } else if (asked == "") { home } else { resolve(asked, "scope") }
     call(f, "GET", "/v1/brief?scope=" + escapeQuery(path), "")
+  }
+
+  """
+  Read one full current note as JSON, including its id, revision, text and
+  metadata. Use this when brief() clips a note. No history or writes.
+  """
+  readNote(
+    """
+    Relative to your scope ("ui/naming"), or absolute with a leading "/"
+    ("/fab/intake/repo-discovery"). Keep the slash on inherited constraints.
+    """
+    id: String!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let nid = resolve(id, "id")
+    let f = fab
+    if (f == null) {
+      return `Cannot read /${nid}: this session has no fab to read notes from.`
+    }
+    # The whole id is one path segment. The response also carries history;
+    # return only the current view, including fields derived by fab.
+    let res = call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F"), "")
+    let view: {{note: Decoded!}}! = JSON.decode(res)
+    JSON.encode(view.note)
   }
 
   # An id as given, made absolute: relative to the scope unless it starts
@@ -308,7 +333,9 @@ type NoteRecord {
 
 let guide: String! = """
   You have notes tools. Call brief() before a decision that may already be
-  made. Record with note() only what should outlive this conversation: a
+  made. For the full note, call readNote with its id, e.g.
+  readNote(id: "/fab/intake/repo-discovery") for an inherited constraint.
+  Record with note() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by
   AGENT when it is your reading), or a TASK (work split off, which may wait

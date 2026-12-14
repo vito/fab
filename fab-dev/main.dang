@@ -524,8 +524,8 @@ type FabDev {
   }
 
   """
-  The notes module, model-free: its rules without fab, and note() and
-  brief() through a real fab (`fab serve --demo` as a service).
+  The notes module, model-free: its rules without fab, and note(), brief()
+  and readNote() through a real fab (`fab serve --demo` as a service).
   """
   notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkNotes(source))

@@ -781,17 +781,32 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		text string
 	}
 	var citations []citation
+	// Give one example, using the actual absolute id even when this brief
+	// is for a different scope than the caller's.
+	var example string
+	clip := func(id, text string) string {
+		line := oneLine(text)
+		short := truncate(line, 160)
+		if short != line && example == "" {
+			example = id
+		}
+		return short
+	}
 	section := func(title string, ns []Note, line func(Note) string) {
 		if len(ns) == 0 {
 			return
 		}
 		fmt.Fprintf(&b, "\n%s\n", title)
 		for _, n := range ns {
+			n.Text = clip(n.ID, n.Text)
 			b.WriteString(line(n))
 			if n.Kind == "DECISION" && len(n.Evidence) > 0 {
-				citations = append(citations, citation{b.Len(), " · " + clip(strings.Join(n.Evidence, ", "))})
+				citations = append(citations, citation{b.Len(), " · " + clip(n.ID, strings.Join(n.Evidence, ", "))})
 			}
 			b.WriteByte('\n')
+			if b.Len() > maxBriefChars && example == "" {
+				example = n.ID // First note that didn't fit.
+			}
 		}
 	}
 	blocks := func(n Note) string {
@@ -828,10 +843,10 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		if !n.Design {
 			who = " · engineering"
 		}
-		return fmt.Sprintf("? %s  %s  %s%s%s%s", rel(n.ID), clip(n.Text), strings.Join(opts, " · "), rec, who, blocks(n))
+		return fmt.Sprintf("? %s  %s  %s%s%s%s", rel(n.ID), n.Text, strings.Join(opts, " · "), rec, who, blocks(n))
 	})
 	section("WAITING ON", waitingOn, func(n Note) string {
-		return fmt.Sprintf("⧗ %s  %s%s", rel(n.ID), clip(n.Text), blocks(n))
+		return fmt.Sprintf("⧗ %s  %s%s", rel(n.ID), n.Text, blocks(n))
 	})
 	byWho := func(n Note) string {
 		if n.By == "USER" {
@@ -840,23 +855,23 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		return "agent"
 	}
 	section("CONSTRAINTS", constraints, func(n Note) string {
-		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), clip(n.Text), byWho(n))
+		return fmt.Sprintf("! %s  %s · %s", rel(n.ID), n.Text, byWho(n))
 	})
 	section("OWNER DECISIONS", decisions, func(n Note) string {
-		return fmt.Sprintf("○ %s  %s · you", rel(n.ID), clip(n.Text))
+		return fmt.Sprintf("○ %s  %s · you", rel(n.ID), n.Text)
 	})
 	section("OPEN TASKS", tasks, func(n Note) string {
 		ws := ""
 		if _, ok := x.WS[n.ID]; ok {
 			ws = " · workstream"
 		}
-		return fmt.Sprintf("□ %s  %s · %s%s%s", rel(n.ID), clip(n.Text), byWho(n), ws, blocks(n))
+		return fmt.Sprintf("□ %s  %s · %s%s%s", rel(n.ID), n.Text, byWho(n), ws, blocks(n))
 	})
 	section("COMPLETED TASKS", done, func(n Note) string {
-		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), clip(n.Text), strings.Join(n.Evidence, ", "))
+		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), n.Text, strings.Join(n.Evidence, ", "))
 	})
 	section("AGENT'S READING", reading, func(n Note) string {
-		return fmt.Sprintf("~ %s  %s", rel(n.ID), clip(n.Text))
+		return fmt.Sprintf("~ %s  %s", rel(n.ID), n.Text)
 	})
 	if len(recent) > 0 {
 		b.WriteString("\nRECENT SESSIONS\n")
@@ -879,15 +894,22 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 	}
 	out := b.String()
-	if len(out) > maxBriefChars {
+	hint := ""
+	switch {
+	case example != "" && len(example) <= 160:
+		hint = fmt.Sprintf("Full note via the notes module: readNote(id: %q)\n", "/"+example)
+	case example != "" || len(out) > maxBriefChars:
+		// Don't repeat an unusually long path or cut it into a different id.
+		hint = "Full notes via the notes module: readNote(id)\n"
+	}
+	if len(out)+len(hint) > maxBriefChars {
+		footer := "… (brief truncated)\n" + hint
 		// Cut at a line end, so no rune is split.
-		cut := strings.LastIndex(out[:maxBriefChars], "\n")
-		more := "GET /v1/notes?scope=" + scope
-		if q.Label != "" {
-			more = "GET /v1/notes?label=" + q.Label
-		}
-		out = out[:cut+1] + "… (brief truncated; " + more + " for local notes, GET /v1/notes for all scopes)\n"
-	} else if len(citations) > 0 {
+		cut := strings.LastIndex(out[:maxBriefChars-len(footer)], "\n")
+		return out[:cut+1] + footer, nil
+	}
+	out += hint
+	if len(citations) > 0 {
 		var cited strings.Builder
 		from, room := 0, maxBriefChars-len(out)
 		for _, c := range citations {
@@ -907,6 +929,3 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 
 // maxBriefChars keeps a brief near 1.5k tokens.
 const maxBriefChars = 6000
-
-// clip is a note's text on one line, cut to fit a brief.
-func clip(s string) string { return truncate(oneLine(s), 160) }
