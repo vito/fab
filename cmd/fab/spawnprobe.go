@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,10 +24,10 @@ import (
 // Twice, since the factory's builder task is the replay's first message: a
 // session whose model is an empty recording spawns a builder, which loads
 // its tools and then fails for want of a reply; its conversation so far,
-// plus a planPullRequests call and a final reply, is the recording a second
-// workstream names as its model (state.workstream.model), in a session
-// whose default is still the empty one: its builder calls the real tool
-// only if it converses with the workstream's model. Verify the plan via HTTP.
+// plus writeNote, planPullRequests and a final reply, is the recording a
+// second workstream names as its model (state.workstream.model), in a session
+// whose default is still the empty one. Only the workstream's model calls
+// the real tools. Check the note in the ledger and the plan via HTTP.
 func probeSpawn(ctx context.Context) error {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -44,7 +45,7 @@ func probeSpawn(ctx context.Context) error {
 	// 1. An empty recording: the builder loads its tools, then fails.
 	empty := "recording/" + base64.StdEncoding.EncodeToString([]byte("[]"))
 	var seed []json.RawMessage
-	var tool string
+	var tool, writeNote string
 	err = withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
 		h, err := spawnBuilder(ctx, c, state, port)
 		if err != nil {
@@ -61,11 +62,17 @@ func probeSpawn(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, want := range []string{"planPullRequests", "answerFinding", "note", "brief", "readNote"} {
+		for _, want := range []string{"planPullRequests", "answerFinding", "writeNote", "brief", "readNote"} {
 			if toolNamed(tools, want) == "" {
 				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
 			}
 		}
+		for _, unwanted := range []string{"note", "answerNote"} {
+			if name := toolNamed(tools, unwanted); name != "" {
+				return fmt.Errorf("builder %s has unexpected tool %s", h, name)
+			}
+		}
+		writeNote = toolNamed(tools, "writeNote")
 		tool = toolNamed(tools, "planPullRequests")
 		fmt.Printf("✔ builder %s spawned by factory { step(created) }, with %d tools (%s, ...); it stopped at the empty recording\n", h, len(tools), tool)
 		seed, err = transcript(ctx, c, h)
@@ -77,7 +84,7 @@ func probeSpawn(ctx context.Context) error {
 		if !strings.Contains(task, "Already decided") || !strings.Contains(task, probeDecision) {
 			return fmt.Errorf("builder %s's task lacks its scope's decisions (%q from fab's decisions fold): %s", h, probeDecision, truncate(task, 2000))
 		}
-		if !strings.Contains(task, "File each QUESTION under the TASK") {
+		if !strings.Contains(task, "File each QUESTION under the TASK") || !strings.Contains(task, "call writeNote(id:") {
 			return fmt.Errorf("builder %s lacks task-first note guidance", h)
 		}
 		fmt.Printf("✔ builder %s's task carries its scope's decisions, read from fab\n", h)
@@ -87,10 +94,12 @@ func probeSpawn(ctx context.Context) error {
 		return err
 	}
 
-	// 2. That conversation, then a planPullRequests call and a reply.
+	// 2. That conversation, then writeNote, planPullRequests and a reply.
 	branch := "fab/" + spawnWS + "/1-spawn-probe"
 	args, _ := json.Marshal(map[string]any{"branches": []string{branch}, "titles": []string{"probe: nothing"}, "bodies": []string{"Nothing changes."}})
 	tail := []map[string]any{
+		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-note", "toolName": writeNote, "arguments": `{"id":"check","kind":"TASK","text":"Test the builder"}`}}},
+		{"role": "USER", "content": []map[string]any{{"kind": "TOOL_RESULT", "callId": "probe-note", "text": "(the real tool's result)"}}},
 		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-1", "toolName": tool, "arguments": string(args)}}},
 		{"role": "USER", "content": []map[string]any{{"kind": "TOOL_RESULT", "callId": "probe-1", "text": "(the real tool's result)"}}},
 		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TEXT", "text": "Planned one pull request."}}},
@@ -126,6 +135,10 @@ func probeSpawn(ctx context.Context) error {
 			return fmt.Errorf("builder %s is %s after its recorded turn (did it get the workstream's model, not the session's default?): %s", h, st, why)
 		}
 		fmt.Printf("✔ builder %s converses with the workstream's model, not the session's default\n", h)
+		n, history, err := store.Note(ctx, spawnWS+"/check")
+		if err != nil || len(history) != 1 || n.By != "AGENT" || !slices.Contains(n.Labels, "branch:"+branch) {
+			return fmt.Errorf("builder %s: expected one scoped %s on %s, got %+v: %v", h, writeNote, branch, n, err)
+		}
 		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/workstreams/%s", port, spawnWS))
 		if err != nil {
 			return err
@@ -328,11 +341,10 @@ func builderTools(ctx context.Context, c *fab.Client, h string) ([]string, error
 	return names, nil
 }
 
-// toolNamed is the tool whose name is want, or ends in it (a tool name may
-// carry its object's), or "".
+// Allow an object prefix, but don't match readNote when looking for note.
 func toolNamed(tools []string, want string) string {
 	for _, t := range tools {
-		if t == want || strings.HasSuffix(strings.ToLower(t), strings.ToLower(want)) {
+		if t == want || strings.HasSuffix(t, "_"+want) {
 			return t
 		}
 	}

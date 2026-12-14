@@ -990,7 +990,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
    "merge base abc0000", "including earlier gate fixes", "FIXED with the pushed SHA",
    "pre-existing defects out", "essential to the brief or explicitly requested",
    "DECLINED with a concrete reason, no TASK", "DEFERRED with why", "plain TASK id",
-   "Reuse a matching open TASK", "brief(scope: <candidate id>)", "DROPPED", "kind: TASK, by: AGENT",
+   "Reuse a matching open TASK", "brief(scope: <candidate id>)", "DROPPED", "writeNote(id: ..., kind: TASK, by: AGENT",
    "repo:vito/fab", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
    "Never start follow-ups", "notes are unavailable"].each { phrase =>
     assert(message: `missing ${phrase} in:\n${live}`) { live.contains(phrase) }

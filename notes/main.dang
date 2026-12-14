@@ -1,7 +1,7 @@
 # notes: the ./context successor (fab design v4 §5, "Memory"). Agents use
-# note() to write a QUESTION, DECISION or TASK, brief() for a scope's summary,
+# writeNote() to write a QUESTION, DECISION or TASK, brief() for a scope's summary,
 # and readNote() for one full current note. fab is the index:
-# note() posts to fab through the Service it was given, so the record shows
+# writeNote() posts to fab through the Service it was given, so the record shows
 # on fab's pages at once, and brief() is fab's fold of the latest revision of
 # every note. The call's own span stays in the trace as provenance; without
 # fab, the span is the only record.
@@ -75,7 +75,7 @@ type Notes {
   }
 
   """
-  The notes tools: note, brief and readNote.
+  The notes tools: brief, readNote and writeNote.
   """
   agent(base: LLM!): LLM! @agent {
     let where = if (home != "") { `Your scope is ${home}: note ids are relative to it ("parked" is ${home}/parked), and "/" starts an absolute one.` } else { "" }
@@ -101,7 +101,7 @@ type Notes {
 
   Returns a one-line receipt.
   """
-  note(
+  writeNote(
     """
     The note's id, a path: relative to your scope ("parked", "ui/naming"),
     or absolute with a leading "/" ("/fab/intake/repo-discovery"). Segments
@@ -335,7 +335,7 @@ let guide: String! = """
   You have notes tools. Call brief() before a decision that may already be
   made. For the full note, call readNote with its id, e.g.
   readNote(id: "/fab/intake/repo-discovery") for an inherited constraint.
-  Record with note() only what should outlive this conversation: a
+  Record with writeNote() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by
   AGENT when it is your reading), or a TASK (work split off, which may wait
