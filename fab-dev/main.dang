@@ -86,7 +86,7 @@ type FabDev {
   Check How it works against the factory's phases and walk the example
   in Chromium against the demo, including the simulated owner merge.
   """
-  lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.Never) {
+  lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     let phases = machineOf(factory(ws: source)).phases
     let run = container.from("node:22-alpine")
       .withExec(["apk", "add", "--no-cache", "chromium"])
@@ -130,7 +130,7 @@ type FabDev {
   guidance, accept the risk and deliver a draft, or stop.
   """
   factoryKickBacks(source: Workspace!): Void @check {
-    print(checkFactoryKickBacks(factory(ws: source)))
+    print(checkFactoryKickBacks(factory(ws: source), source.file("web/src/Page/HowItWorks.elm").contents))
     null
   }
 

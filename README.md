@@ -543,9 +543,11 @@ is the owner's guide. Update it in the same change as any lifecycle,
 state or owner action change. Reviewers should request a correction if a
 step, exception or next action doesn't match what ships.
 
-- Run `dagger check fab-dev/lifecycle`. Chromium compares the rendered
-  phase explanations to `factory.machine` and walks the example against a
-  fresh demo, including a gate rerun and a **simulated** owner merge.
+- Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. The gate
+  check compares the actual escalation options with the guide. Chromium
+  compares the rendered phase explanations to `factory.machine` and walks
+  the example against a fresh demo, including a gate rerun and a
+  **simulated** owner merge.
 - Walk the page as an owner. In the demo, use the `atlas/export` fixtures
   in `fab-dev/lifecycle.mjs` or substitute a fresh task and question. Can
   you find the blocker, answer it, see both revisions, tell what became

@@ -45,6 +45,12 @@ try {
   const read = async id => (await page.request.get('/v1/notes/' + encodeURIComponent(id))).json();
   await note({ id: task, kind: 'TASK', text: 'Export orders\nInclude totals.', labels: ['repo:sample/atlas'] });
   await note({ id: question, kind: 'QUESTION', text: 'Which format?', options: ['CSV', 'JSON'], blocking: true });
+  await guide.getByRole('link', { name: 'Scopes' }).click();
+  const scope = page.locator(`[data-scope="${task}"]`);
+  await scope.getByText('blocked', { exact: true }).waitFor();
+  await scope.click();
+  await page.locator('summary').filter({ hasText: 'Brief' }).click();
+  await page.locator('pre.brief').filter({ hasText: 'Which format?' }).waitFor();
   await nav('Home');
   const card = page.locator(`[data-note="${question}"]`);
   await card.waitFor();
@@ -56,6 +62,8 @@ try {
   const answer = await read(question);
   assert.deepEqual(answer.history.map(n => n.kind), ['QUESTION', 'DECISION']);
   assert.equal(answer.note.text, 'CSV');
+  assert.equal(answer.note.by, 'USER');
+  assert(!(await read(task)).note.blocked);
   await start.click();
   assert.equal(await page.locator('[name=path]').inputValue(), task);
   assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/atlas');
@@ -63,6 +71,8 @@ try {
   console.log('✔ blocked → answer under same ID → Ready → prefill without starting');
   await page.locator('#composer-start').click();
   await page.locator(`[data-ws="${task}"]`).click();
+  await page.waitForURL(`/ws/${task}`);
+  await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   assert((await read(task)).note.workstream);
   // The demo deliberately asks for a rerun and simulates the owner merge.
   await page.locator('[data-q]').getByText('Rerun the gate', { exact: true }).click();
