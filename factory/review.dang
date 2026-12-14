@@ -99,15 +99,22 @@ let priorExisting(prior: LastGate): [Int!]! {
   gateFindings(prior).filter { f => f.section == "PRE-EXISTING" }.map { f => f.number }
 }
 
+let priorAdvisories(prior: LastGate): [Int!]! {
+  if (prior == null) { return [] }
+  let r = prior.review
+  if (r == null) { return [] }
+  r.findings.filter { f => f.advisory }.map { f => f.number }
+}
+
 let unrelated(prior: LastGate, f: Problem!): Boolean! {
   # A full review reassesses advisories against the whole change.
-  let known = if (prior == null) { [] :: [Int!]! } else { gateFindings(prior).filter { old => old.section == "ADVISORY" }.map { old => old.number } }
+  let known = priorAdvisories(prior)
   !f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) and !known.contains(n) }
 }
 
 let category(prior: LastGate, f: Problem!): String! {
   if (f.fixKind == "decision") { return "DECISION" }
-  if (f.advisory) { return "ADVISORY" }
+  if (f.advisory) { return if (f.severity == "IMPORTANT") { "ADVISORY" } else { f.severity } }
   if (unrelated(prior, f)) { return "PRE-EXISTING" }
   f.severity
 }
@@ -155,7 +162,7 @@ let verify(s: State!, n: Int!, r: Review!): Review! {
   }
   # Use verification links, not matching positions: a merged finding can
   # have several different dispositions from the last build.
-  out.attention = out.findings.filter { f => f.section == "IMPORTANT" or f.advisory }.map { f =>
+  out.attention = out.findings.filter { f => f.section == "IMPORTANT" or f.section == "ADVISORY" }.map { f =>
     let priorAnswers = out.verification.filter { v => v.restatedAs.contains(f.number) }.map { v =>
       let answer = v.answer
       let disposition = if (answer == null) { "no answer recorded" } else { answerText(answer) }

@@ -135,7 +135,7 @@ type Finding {
   restates it as still open at head; 0 for a new finding.
   """
   previous: Int!
-  # Serious, but outside the incremental blocker budget. Flag for the owner.
+  # Outside this delta; not proof of pre-existence. Flag IMPORTANT for the owner.
   advisory: Boolean! = false
   restates: [Int!]! = []
   regressions: [String!]! = []
@@ -1518,7 +1518,7 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
   # Hunk context and a regression link alone don't establish delta causality.
   let issues = all.filter { f => f.fixKind != "decision" }.map { issue =>
     let f = issue
-    if (s.sinceSha != "" and f.severity == "IMPORTANT") {
+    if (s.sinceSha != "") {
       let carried = f.restates.any { n => s.previousBlockers.contains(n) }
       let cited = s.files.contains(f.path) or f.also.any { c => s.files.contains(c.path) }
       # Not caused by the delta does not mean pre-existing at the fork.
@@ -1527,10 +1527,10 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
     }
     f
   }
-  let advisory = issues.filter { f => f.advisory }
-  let defects = issues.reject { f => f.advisory }
-  let preexisting = defects.filter { f => existing(f) }
-  let current = defects.reject { f => existing(f) }
+  let advisory = issues.filter { f => f.advisory and f.severity == "IMPORTANT" }
+  let defects = issues.reject { f => f.advisory and f.severity == "IMPORTANT" }
+  let preexisting = defects.filter { f => !f.advisory and existing(f) }
+  let current = defects.reject { f => !f.advisory and existing(f) }
   let important = current.filter { f => f.severity == "IMPORTANT" }
   let concerns = current.filter { f => f.severity == "CONCERN" }
   let nits = current.filter { f => f.severity == "NIT" }

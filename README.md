@@ -470,9 +470,15 @@ until released and reopened. Existing rounds need no backfill.
   rulings. Use the original reviewer to replay unversioned incremental
   journals: the stored ruling indices depend on its screening policy.
   An unsealed run cannot pass. Submissions are screened in declared finder order.
-- Internally, POST to that collection with the subject (round, head, base,
-  since, prior round and numbers, pre-existing numbers, cap, Jev and
-  empty-range flags), finder `labels` and private `nonce`. The response
+- Internally, POST to that collection with `policy: 1`, `round`, `head`,
+  `base`, `since` (comparison head, empty for a fresh range), `maxRounds`,
+  `jev`, `emptyRange`, finder `labels` and private `nonce`. From the last
+  verdict supply `priorRound`, `previousFork` (`review.forkSha`), and
+  `previousNumbers` (all finding numbers). Its subsets are `previousBlockers`
+  (IMPORTANT section), `previousAdvisories` (`advisory: true`, including
+  lesser observations of uncertain origin) and `preexistingNumbers`
+  (PRE-EXISTING section). With no verdict use 0, empty string and empty
+  lists respectively. The response
   returns a run and separate writer tokens. Replay the same private nonce
   and subject to retry a start. POST to `.../reviews/<run>` with the bound
   token and kind `finding`, `ruling` or `complete`; only the coordinator
