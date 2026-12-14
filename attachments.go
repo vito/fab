@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -23,8 +24,8 @@ import (
 // carries the bytes: the factory's planPullRequests tool uploads each one
 // here, by workstream and the path the body names, and delivery fetches
 // them into the container where gh attaches them (`gh pr create/edit
-// --attach`, which uploads them and rewrites the references). The latest
-// upload of a path wins, so a later round's screenshot replaces the
+// --attach`, which uploads them and rewrites the references). Each new
+// plan carries a separate set, so a failed revision cannot corrupt an
 // earlier one. Files live under Runner.AttachmentsDir/<ws>/<path>, the
 // workstream's path with its slashes as "~" (wsFile).
 
@@ -68,7 +69,7 @@ func checkAttachmentPath(p string) (string, error) {
 	return typ, nil
 }
 
-func (r *Runner) attachmentFile(ctx context.Context, ws, p string) (string, error) {
+func (r *Runner) attachmentFile(ctx context.Context, ws, p, version string) (string, error) {
 	w, _, err := r.Store.Workstream(ctx, ws)
 	if err != nil {
 		return "", err
@@ -80,11 +81,22 @@ func (r *Runner) attachmentFile(ctx context.Context, ws, p string) (string, erro
 	if !validWSName(ws) {
 		return "", fmt.Errorf("%w: workstream %q", ErrNotFound, ws)
 	}
-	return filepath.Join(r.AttachmentsDir, wsFile(ws), filepath.FromSlash(p)), nil
+	root := filepath.Join(r.AttachmentsDir, wsFile(ws))
+	if version != "" {
+		if !validNonce.MatchString(version) {
+			return "", ErrBadAttachment
+		}
+		root = filepath.Join(root, ".plans", version)
+	}
+	return filepath.Join(root, filepath.FromSlash(p)), nil
 }
 
 // PutAttachment keeps an image for ws at path, replacing any earlier one.
 func (r *Runner) PutAttachment(ctx context.Context, ws, p string, data []byte) (Attachment, error) {
+	return r.saveImage(ctx, ws, p, data, "")
+}
+
+func (r *Runner) saveImage(ctx context.Context, ws, p string, data []byte, version string) (Attachment, error) {
 	typ, err := checkAttachmentPath(p)
 	if err != nil {
 		return Attachment{}, err
@@ -95,7 +107,7 @@ func (r *Runner) PutAttachment(ctx context.Context, ws, p string, data []byte) (
 	if got := http.DetectContentType(data); got != typ {
 		return Attachment{}, fmt.Errorf("%w: %s is %s, not %s", ErrBadAttachment, p, got, typ)
 	}
-	file, err := r.attachmentFile(ctx, ws, p)
+	file, err := r.attachmentFile(ctx, ws, p, version)
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -114,7 +126,17 @@ func (r *Runner) PutAttachment(ctx context.Context, ws, p string, data []byte) (
 	if err := tmp.Close(); err != nil {
 		return Attachment{}, err
 	}
-	if err := os.Rename(tmp.Name(), file); err != nil {
+	if version != "" {
+		if err := os.Link(tmp.Name(), file); err != nil {
+			if !errors.Is(err, os.ErrExist) {
+				return Attachment{}, err
+			}
+			old, err := os.ReadFile(file)
+			if err != nil || !bytes.Equal(old, data) {
+				return Attachment{}, ErrBadAttachment
+			}
+		}
+	} else if err := os.Rename(tmp.Name(), file); err != nil {
 		return Attachment{}, err
 	}
 	sum := sha256.Sum256(data)
@@ -123,11 +145,15 @@ func (r *Runner) PutAttachment(ctx context.Context, ws, p string, data []byte) (
 
 // OpenAttachment opens ws's image at path.
 func (r *Runner) OpenAttachment(ws, p string) (*os.File, string, error) {
+	return r.openImage(ws, p, "")
+}
+
+func (r *Runner) openImage(ws, p, version string) (*os.File, string, error) {
 	typ, err := checkAttachmentPath(p)
 	if err != nil {
 		return nil, "", err
 	}
-	file, err := r.attachmentFile(context.Background(), ws, p)
+	file, err := r.attachmentFile(context.Background(), ws, p, version)
 	if err != nil {
 		return nil, "", err
 	}
@@ -155,7 +181,7 @@ func (s *server) putAttachment(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, fmt.Errorf("data is not base64: %w", err))
 		return
 	}
-	a, err := s.r.PutAttachment(r.Context(), r.PathValue("ws"), in.Path, data)
+	a, err := s.r.saveImage(r.Context(), r.PathValue("ws"), in.Path, data, r.URL.Query().Get("version"))
 	if errors.Is(err, ErrBadAttachment) {
 		httpError(w, http.StatusBadRequest, err)
 		return
@@ -168,7 +194,7 @@ func (s *server) putAttachment(w http.ResponseWriter, r *http.Request) {
 
 // getAttachment: GET /v1/workstreams/{ws}/attachments?path=<path>.
 func (s *server) getAttachment(w http.ResponseWriter, r *http.Request) {
-	f, typ, err := s.r.OpenAttachment(r.PathValue("ws"), r.URL.Query().Get("path"))
+	f, typ, err := s.r.openImage(r.PathValue("ws"), r.URL.Query().Get("path"), r.URL.Query().Get("version"))
 	if errors.Is(err, ErrBadAttachment) {
 		httpError(w, http.StatusBadRequest, err)
 		return

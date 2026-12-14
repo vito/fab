@@ -62,6 +62,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/events", s.needRunner(s.workstreamEvents))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/delivery/{op}", s.callback(s.submitDelivery))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews", s.callback(s.startReview))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
@@ -493,6 +494,11 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 			parents = append(parents, a)
 		}
 	}
+	delivery, err := s.st.delivery(ctx, id, State(state), false)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	if r.Header.Get("X-Fab-Persistent") == "1" {
 		state = withoutRelays(state)
 	}
@@ -502,6 +508,7 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"workstream": ws,
 		"session":    session,
 		"state":      state,
+		"delivery":   delivery,
 		"agents":     agents,
 		"questions":  qs,
 		"reports":    reports,
