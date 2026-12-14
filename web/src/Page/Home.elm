@@ -74,7 +74,7 @@ type alias Model =
     , error : String
     , composer : Composer
     , cards : Needs.Model
-    , delete : Maybe Delete.Model
+    , delete : Delete.Model
     }
 
 
@@ -103,7 +103,7 @@ init : Shared -> Maybe Prefill -> Bool -> ( Model, Cmd Msg )
 init _ prefill jumpToNeeds =
     let
         model =
-            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing
+            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Delete.init
             , beforeJump = if jumpToNeeds then [ Board, ReadyList, NeedsList ] else []
             }
     in
@@ -315,21 +315,11 @@ update shared msg model =
             List.foldl (handleOut shared) ( { model | cards = cards }, Cmd.map NeedsMsg cmd ) outs
 
         DeleteMsg m ->
-            case model.delete of
-                Just d ->
-                    let
-                        ( d2, cmd, out ) =
-                            Delete.update m d
-                    in
-                    case out of
-                        Just _ ->
-                            ( { model | delete = Nothing }, reload model )
-
-                        Nothing ->
-                            ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )
-
-                Nothing ->
-                    ( model, Cmd.none )
+            let
+                ( d, cmd, out ) =
+                    Delete.update m model.delete
+            in
+            ( { model | delete = d }, if out == Nothing then Cmd.map DeleteMsg cmd else reload model )
 
         NoOp ->
             ( model, Cmd.none )
@@ -347,9 +337,9 @@ handleOut shared out ( model, cmd ) =
         Needs.Delete kind root ->
             let
                 ( d, dcmd ) =
-                    Delete.open kind root
+                    Delete.open kind root model.delete
             in
-            ( { model | delete = Just d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
+            ( { model | delete = d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
 
 
 
@@ -378,12 +368,7 @@ view shared model =
                     [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you. Enjoy it." } model.needs model.cards) ]
                 ]
             ]
-        , case model.delete of
-            Just d ->
-                Html.map DeleteMsg (Delete.view d)
-
-            Nothing ->
-                Ui.none
+        , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
 

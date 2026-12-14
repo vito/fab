@@ -37,7 +37,7 @@ type alias Model =
     , brief : String
     , error : String
     , cards : Needs.Model
-    , delete : Maybe Delete.Model
+    , delete : Delete.Model
     }
 
 
@@ -60,7 +60,7 @@ init : Shared -> Filters -> ( Model, Cmd Msg )
 init _ f =
     let
         model =
-            { filters = f, notes = Nothing, scopes = [], history = Nothing, brief = "", error = "", cards = Needs.init, delete = Nothing }
+            { filters = f, notes = Nothing, scopes = [], history = Nothing, brief = "", error = "", cards = Needs.init, delete = Delete.init }
     in
     ( model, Cmd.batch [ reload model, Api.getScopes GotScopes ] )
 
@@ -119,7 +119,7 @@ follow f model =
     else
         let
             m =
-                { model | filters = f, history = if f.note == model.filters.note then model.history else Nothing }
+                { model | filters = f, delete = Delete.dismiss model.delete, history = if f.note == model.filters.note then model.history else Nothing }
         in
         ( m, reload m )
 
@@ -183,14 +183,14 @@ update shared msg model =
             refilter shared { f | status = s } model
 
         Select nid ->
-            refilter shared { f | note = if nid == f.note then "" else nid } model
+            refilter shared { f | note = if nid == f.note then "" else nid } { model | delete = Delete.dismiss model.delete }
 
         OpenDelete kind root ->
             let
                 ( d, cmd ) =
-                    Delete.open kind root
+                    Delete.open kind root model.delete
             in
-            ( { model | delete = Just d }, Cmd.map DeleteMsg cmd )
+            ( { model | delete = d }, Cmd.map DeleteMsg cmd )
 
         NeedsMsg m ->
             let
@@ -209,36 +209,31 @@ update shared msg model =
                         Needs.Delete kind root ->
                             let
                                 ( d, dc ) =
-                                    Delete.open kind root
+                                    Delete.open kind root mm.delete
                             in
-                            ( { mm | delete = Just d }, Cmd.batch [ c, Cmd.map DeleteMsg dc ] )
+                            ( { mm | delete = d }, Cmd.batch [ c, Cmd.map DeleteMsg dc ] )
                 )
                 ( { model | cards = cards }, Cmd.map NeedsMsg cmd )
                 outs
 
         DeleteMsg m ->
-            case model.delete of
-                Just d ->
-                    let
-                        ( d2, cmd, out ) =
-                            Delete.update m d
-                    in
-                    case out of
-                        Just Delete.Gone ->
-                            if f.note /= "" && (f.note == d.root || String.startsWith (d.root ++ "/") f.note) then
-                                refilter shared { f | note = "" } { model | delete = Nothing }
+            let
+                ( d, cmd, out ) =
+                    Delete.update m model.delete
 
-                            else
-                                ( { model | delete = Nothing }, reload model )
+                next =
+                    { model | delete = d }
+            in
+            case out of
+                Just (Delete.Gone _ root) ->
+                    if f.note /= "" && (f.note == root || String.startsWith (root ++ "/") f.note) then
+                        refilter shared { f | note = "" } next
 
-                        Just Delete.Closed ->
-                            ( { model | delete = Nothing }, Cmd.none )
+                    else
+                        ( next, reload next )
 
-                        Nothing ->
-                            ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )
-
-                Nothing ->
-                    ( model, Cmd.none )
+                _ ->
+                    ( next, Cmd.map DeleteMsg cmd )
 
 
 resultOr : Result String String -> Result String String
@@ -341,12 +336,7 @@ view shared model =
                 Nothing ->
                     Ui.none
             ]
-        , case model.delete of
-            Just d ->
-                Html.map DeleteMsg (Delete.view d)
-
-            Nothing ->
-                Ui.none
+        , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
 

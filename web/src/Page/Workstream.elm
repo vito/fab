@@ -40,7 +40,7 @@ type alias Model =
     , queues : List Api.Queue
     , blockers : Dict String Note
     , cards : Needs.Model
-    , delete : Maybe Delete.Model
+    , delete : Delete.Model
     , open : Set String
     , transcripts : Dict String (Result String AgentDetail)
     , messages : Dict String String
@@ -102,7 +102,7 @@ init _ wsId agent =
             , queues = []
             , blockers = Dict.empty
             , cards = Needs.init
-            , delete = Nothing
+            , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
             , messages = Dict.empty
@@ -354,28 +354,22 @@ update shared msg model =
             List.foldl (handleOut shared) ( { model | cards = cards }, Cmd.map NeedsMsg cmd ) outs
 
         DeleteMsg m ->
-            case model.delete of
-                Just d ->
-                    let
-                        ( d2, cmd, out ) =
-                            Delete.update m d
-                    in
-                    case out of
-                        Just Delete.Gone ->
-                            if d.kind == "workstream" then
-                                ( { model | delete = Nothing }, Ui.navigate shared.key (Api.scopeHref (parentOf model.id)) )
+            let
+                ( d, cmd, out ) =
+                    Delete.update m model.delete
 
-                            else
-                                reload { model | delete = Nothing }
+                next =
+                    { model | delete = d }
+            in
+            case out of
+                Just (Delete.Gone "workstream" root) ->
+                    ( next, Ui.navigate shared.key (Api.scopeHref (parentOf root)) )
 
-                        Just Delete.Closed ->
-                            ( { model | delete = Nothing }, Cmd.none )
+                Just (Delete.Gone _ _) ->
+                    reload next
 
-                        Nothing ->
-                            ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )
-
-                Nothing ->
-                    ( model, Cmd.none )
+                _ ->
+                    ( next, Cmd.map DeleteMsg cmd )
 
         NoOp ->
             ( model, Cmd.none )
@@ -398,9 +392,9 @@ handleOut shared out ( model, cmd ) =
         Needs.Delete kind root ->
             let
                 ( d, dcmd ) =
-                    Delete.open kind root
+                    Delete.open kind root model.delete
             in
-            ( { model | delete = Just d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
+            ( { model | delete = d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
 
 
 parentOf : String -> String
@@ -499,12 +493,7 @@ view shared model =
 
                 Just d ->
                     page shared model d
-        , case model.delete of
-            Just dm ->
-                Html.map DeleteMsg (Delete.view dm)
-
-            Nothing ->
-                Ui.none
+        , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
 

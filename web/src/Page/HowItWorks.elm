@@ -84,7 +84,7 @@ view =
                 , topic "Failed: retry, abandon or delete?"
                     [ phase "failed"
                     , rule "Retry" "Try the failed step again. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
-                    , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays. Delete is different: for mistakes, preview what will be erased before confirming."
+                    , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays. Delete is different: for mistakes, preview what will be erased before confirming. If the set changes, review the new preview and confirm again, including any GitHub choices."
                     ]
                 , topic "How do I redirect work or interpret agent status?"
                     [ rule "Steer" "Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. When delivered, a steer (including a routed note answer) resumes a paused builder. If the builder is gone or stopped, a replacement takes over. Steering can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count."

@@ -1,4 +1,4 @@
-module Delete exposing (Model, Msg, Out(..), open, update, view)
+module Delete exposing (Model, Msg, Out(..), dismiss, init, open, update, view)
 
 {-| Deleting what should never have existed: a note, a workstream or a
 scope. The dialog shows the preview (DELETE …?preview=1): what goes, what
@@ -18,7 +18,12 @@ import Json.Decode as D
 import Ui exposing (Tone(..))
 
 
-type alias Model =
+-- Keep the generation even when closed. Main scopes it to a page visit.
+type Model
+    = Model Int (Maybe Dialog)
+
+
+type alias Dialog =
     { kind : String
     , root : String
     , state : State
@@ -38,11 +43,15 @@ type State
 
 
 type Msg
+    = ForDialog Int Event
+
+
+type Event
     = Previewed_ (Result Api.Error Api.DeletePreview)
     | Typed String
     | ClosePRs Bool
     | DeleteBranches Bool
-    | Confirm
+    | Confirm String
     | Deleted (Result Api.Error Api.DeleteResult)
     | Close
     | Finish
@@ -51,71 +60,129 @@ type Msg
 
 type Out
     = Closed
-    | Gone
+    | Gone String String
 
 
-open : String -> String -> ( Model, Cmd Msg )
-open kind root =
-    ( { kind = kind, root = root, state = Loading, typed = "", closePRs = False, deleteBranches = False, note = "" }
-    , Api.deletePreview kind root Previewed_
+init : Model
+init =
+    Model 0 Nothing
+
+
+dismiss : Model -> Model
+dismiss (Model generation _) =
+    Model generation Nothing
+
+
+open : String -> String -> Model -> ( Model, Cmd Msg )
+open kind root (Model generation _) =
+    let
+        d =
+            { kind = kind, root = root, state = Loading, typed = "", closePRs = False, deleteBranches = False, note = "" }
+    in
+    ( Model (generation + 1) (Just d)
+    , Api.deletePreview kind root (Previewed_ >> ForDialog (generation + 1))
     )
 
 
+matches : Dialog -> Api.DeletePreview -> Bool
+matches d p =
+    d.kind == p.kind && d.root == p.root && p.token /= ""
+
+
+canConfirm : Dialog -> Api.DeletePreview -> Bool
+canConfirm d p =
+    matches d p && (d.kind == "note" || String.trim d.typed == d.root)
+
+
+showPreview : Dialog -> Api.DeletePreview -> String -> Dialog
+showPreview d p note =
+    if matches d p then
+        { d | state = Previewed p, typed = "", closePRs = False, deleteBranches = False, note = note }
+
+    else
+        { d | state = Failed "The preview does not match this deletion. Close and try again." }
+
+
 update : Msg -> Model -> ( Model, Cmd Msg, Maybe Out )
-update msg model =
-    case msg of
-        Previewed_ (Ok p) ->
-            ( { model | state = Previewed p }, Cmd.none, Nothing )
+update (ForDialog request event) ((Model generation dialog) as model) =
+    case dialog of
+        Just d ->
+            if request == generation then
+                step generation event d
 
-        Previewed_ (Err e) ->
-            ( { model | state = Failed e.message }, Cmd.none, Nothing )
+            else
+                ( model, Cmd.none, Nothing )
 
-        Typed s ->
-            ( { model | typed = s }, Cmd.none, Nothing )
-
-        ClosePRs v ->
-            ( { model | closePRs = v }, Cmd.none, Nothing )
-
-        DeleteBranches v ->
-            ( { model | deleteBranches = v }, Cmd.none, Nothing )
-
-        Confirm ->
-            case model.state of
-                Previewed p ->
-                    ( { model | state = Deleting p, note = "" }
-                    , Api.deleteFor p { closeDraftPRs = model.closePRs, deleteBranches = model.deleteBranches } Deleted
-                    , Nothing
-                    )
-
-                _ ->
-                    ( model, Cmd.none, Nothing )
-
-        Deleted (Ok r) ->
-            ( { model | state = Done r }, Cmd.none, Nothing )
-
-        Deleted (Err e) ->
-            case ( Api.changedPreview e, model.state ) of
-                ( Just p, _ ) ->
-                    ( { model | state = Previewed p, note = "It changed since the preview, so nothing was deleted. Here is what would go now." }, Cmd.none, Nothing )
-
-                ( Nothing, Deleting p ) ->
-                    ( { model | state = Previewed p, note = e.message }, Cmd.none, Nothing )
-
-                _ ->
-                    ( { model | state = Failed e.message }, Cmd.none, Nothing )
-
-        Close ->
-            ( model, Cmd.none, Just Closed )
-
-        Finish ->
-            ( model, Cmd.none, Just Gone )
-
-        Ignore ->
+        Nothing ->
             ( model, Cmd.none, Nothing )
 
 
+step : Int -> Event -> Dialog -> ( Model, Cmd Msg, Maybe Out )
+step generation event d =
+    let
+        keep next =
+            ( Model generation (Just next), Cmd.none, Nothing )
+    in
+    case ( event, d.state ) of
+        ( Previewed_ (Ok p), Loading ) ->
+            keep (showPreview d p "")
+
+        ( Previewed_ (Err e), Loading ) ->
+            keep { d | state = Failed e.message }
+
+        ( Typed s, Previewed _ ) ->
+            keep { d | typed = s }
+
+        ( ClosePRs v, Previewed _ ) ->
+            keep { d | closePRs = v }
+
+        ( DeleteBranches v, Previewed _ ) ->
+            keep { d | deleteBranches = v }
+
+        ( Confirm token, Previewed p ) ->
+            if token == p.token && canConfirm d p then
+                -- Retire the rendered controls, including on a 409 with a new preview.
+                ( Model (generation + 1) (Just { d | state = Deleting p, note = "" })
+                , Api.deleteFor p { closeDraftPRs = d.closePRs, deleteBranches = d.deleteBranches } (Deleted >> ForDialog (generation + 1))
+                , Nothing
+                )
+
+            else
+                keep d
+
+        ( Deleted (Ok r), Deleting _ ) ->
+            keep { d | state = Done r }
+
+        ( Deleted (Err e), Deleting previous ) ->
+            case Api.changedPreview e of
+                Just p ->
+                    keep (showPreview d p "It changed since the preview, so nothing was deleted. Here is what would go now.")
+
+                Nothing ->
+                    keep { d | state = Previewed previous, note = e.message }
+
+        ( Close, _ ) ->
+            ( Model generation Nothing, Cmd.none, Just Closed )
+
+        ( Finish, Done _ ) ->
+            ( Model generation Nothing, Cmd.none, Just (Gone d.kind d.root) )
+
+        _ ->
+            keep d
+
+
 view : Model -> Html Msg
-view model =
+view (Model generation dialog) =
+    case dialog of
+        Just d ->
+            Html.map (ForDialog generation) (modal d)
+
+        Nothing ->
+            Ui.none
+
+
+modal : Dialog -> Html Event
+modal model =
     div [ class "modal-backdrop", onClick Close ]
         [ div
             [ class "modal"
@@ -136,7 +203,7 @@ view model =
         ]
 
 
-body : Model -> List (Html Msg)
+body : Dialog -> List (Html Event)
 body model =
     case model.state of
         Loading ->
@@ -180,7 +247,7 @@ body model =
             ]
 
 
-preview : Model -> Api.DeletePreview -> Bool -> List (Html Msg)
+preview : Dialog -> Api.DeletePreview -> Bool -> List (Html Event)
 preview model p busy =
     let
         c k =
@@ -206,7 +273,7 @@ preview model p busy =
             List.filter .deletable p.branches
 
         ready =
-            not busy && (not needsTyping || String.trim model.typed == p.root)
+            not busy && canConfirm model p
     in
     [ Ui.when (model.note /= "") (Ui.errorBanner model.note)
     , div [ class "delete-summary" ]
@@ -292,11 +359,11 @@ preview model p busy =
                             p.branches
                     )
             , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.closePRs, onCheck ClosePRs, disabled (not p.githubChecked || closable == []), attribute "data-opt" "closeDraftPRs" ] []
+                [ input [ type_ "checkbox", checked model.closePRs, onCheck ClosePRs, disabled (busy || not p.githubChecked || closable == []), attribute "data-opt" "closeDraftPRs" ] []
                 , text ("Close its open draft pull requests (" ++ String.fromInt (List.length closable) ++ ")")
                 ]
             , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.deleteBranches, onCheck DeleteBranches, disabled (not p.githubChecked || deletable == []), attribute "data-opt" "deleteBranches" ] []
+                [ input [ type_ "checkbox", checked model.deleteBranches, onCheck DeleteBranches, disabled (busy || not p.githubChecked || deletable == []), attribute "data-opt" "deleteBranches" ] []
                 , text ("Delete its fab/ branches (" ++ String.fromInt (List.length deletable) ++ ")")
                 ]
             ]
@@ -305,7 +372,8 @@ preview model p busy =
         [ if needsTyping then
             input
                 [ class "input mono grow"
-                , placeholder p.root
+                , disabled busy
+                , placeholder model.root
                 , value model.typed
                 , onInput Typed
                 , attribute "aria-label" "type the path to confirm"
@@ -318,7 +386,7 @@ preview model p busy =
           else
             span [ class "grow" ] []
         , Ui.btn "ghost" [ onClick Close ] [ text "Cancel" ]
-        , Ui.btn "danger" [ onClick Confirm, disabled (not ready), attribute "data-confirm-delete" "" ]
+        , Ui.btn "danger" [ onClick (Confirm p.token), disabled (not ready), attribute "data-confirm-delete" "" ]
             [ if busy then Ui.spinner else Ui.icon Icon.trash2, text ("Delete " ++ model.kind) ]
         ]
     , Ui.when needsTyping (div [ class "hint" ] [ text "Type its path to confirm." ])
