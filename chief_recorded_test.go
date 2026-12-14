@@ -28,14 +28,23 @@ func TestRecordedChief(t *testing.T) {
 		t.Skip("run fab-dev/recorded-chief")
 	}
 	ctx := t.Context()
+	queue, err := OpenStore(filepath.Join(t.TempDir(), "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.Close()
+	if _, err := queue.AddPrompt(ctx, "work", Prompt{ID: "approval-1", Type: "approval", Message: "PRIVATE_QUESTION", Approval: &PromptApproval{Subject: "PRIVATE_SUBJECT"}}); err != nil {
+		t.Fatal(err)
+	}
+	service := Handler(queue, &Runner{Store: queue})
 	var calls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/v1/workstreams" {
+		if r.Method != "GET" || r.URL.Path != "/v1/needs" {
 			http.Error(w, "unexpected", 400)
 			return
 		}
 		calls.Add(1)
-		fmt.Fprint(w, `{"workstreams":[]}`)
+		service.ServeHTTP(w, r)
 	}))
 	defer api.Close()
 	db := filepath.Join(t.TempDir(), "fab.db")
@@ -90,10 +99,13 @@ func TestRecordedChief(t *testing.T) {
 			}
 			msgs := d.Agent.Messages
 			if i == 0 {
-				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-1","toolName":"workstreams","arguments":"{}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
-				for _, want := range []string{"Fresh prompt!", "check-1", "list please", "reply 0", "what happened?"} {
+				if strings.Contains(string(raw), "PRIVATE_") {
+					t.Fatal("private approval reached replay")
+				}
+				for _, want := range []string{"Fresh prompt!", "approval-1", "check-1", "list please", "reply 0", "what happened?"} {
 					if !strings.Contains(string(raw), want) {
 						t.Fatalf("missing %s in reconstructed seed", want)
 					}

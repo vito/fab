@@ -145,6 +145,43 @@ func TestChiefPublicOutput(t *testing.T) {
 	}
 }
 
+func TestChiefQueueProjection(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	w, _, err := st.CreateWorkstream(ctx, Workstream{Title: "Example", Brief: "Testing", Repo: "vito/fab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"pending-card", "closed-card"} {
+		if _, err := st.AddPrompt(ctx, w.ID, Prompt{ID: id, Type: "approval", Message: "PRIVATE_QUESTION", Title: "PRIVATE_TITLE", Approval: &PromptApproval{Subject: "PRIVATE_SUBJECT"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.ResolvePrompt(ctx, w.ID, "closed-card", "answered", "you", "PRIVATE_ANSWER", ""); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(st, &Runner{Store: st})
+	for _, path := range []string{"/v1/needs", "/v1/prompts", "/v1/workstreams/" + w.ID, "/v1/workstreams/" + w.ID + "/events"} {
+		for _, persistent := range []bool{false, true} {
+			req := httptest.NewRequest("GET", path, nil)
+			if persistent {
+				req.Header.Set("X-Fab-Client", "chief")
+				req.Header.Set("X-Fab-Persistent", "1")
+			}
+			resp := httptest.NewRecorder()
+			h.ServeHTTP(resp, req)
+			body := resp.Body.String()
+			if resp.Code != 200 || !strings.Contains(body, "pending-card") || strings.Contains(body, "PRIVATE_") == persistent {
+				t.Fatalf("%s persistent=%t: %s", path, persistent, body)
+			}
+		}
+	}
+}
+
 func TestChiefPrompt(t *testing.T) {
 	ctx := t.Context()
 	srv, r := apiServer(t)

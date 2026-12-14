@@ -40,6 +40,7 @@ and the actions he asks for (start, steer, tick, note, answer).
 type Fab {
   let api: Service!
   let token: Secret
+  let persistent: Boolean! = false
 
   new(
     """
@@ -52,7 +53,10 @@ type Fab {
     Contributor's readonly role restricts the tools, not the credential.
     """
     githubToken: Secret = null,
+    """Use the prompt-safe API projection for durable conversations."""
+    persistent: Boolean! = false,
   ) {
+    self.persistent = persistent
     self.token = githubToken
     self.api = fab
     self
@@ -644,11 +648,11 @@ type Fab {
 
   # The response body of a GET, or an error with fab's message.
   let get(path: String!): String! {
-    call(api, "GET", path, "")
+    call(api, "GET", path, "", persistent)
   }
 
   let post(path: String!, body: String!): String! {
-    call(api, "POST", path, body)
+    call(api, "POST", path, body, persistent)
   }
 
   # A POST's response object under key. (fab's error is raised by post

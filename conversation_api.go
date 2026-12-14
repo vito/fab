@@ -1,11 +1,38 @@
 package fab
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
 )
+
+// Project before the chief formats tool results, including indirect reads
+// through overview, needs, workstream details and events. Keep references,
+// not questions, choices, subjects or answers. The owner UI sees full cards.
+func conversationPrompt(r *http.Request, p *PromptRecord) {
+	if r.Header.Get("X-Fab-Persistent") == "1" {
+		*p = PromptRecord{WS: p.WS, Resolution: p.Resolution, Prompt: Prompt{
+			ID: p.ID, CreatedAt: p.CreatedAt, Type: "private",
+		}}
+	}
+}
+
+func conversationFeed(r *http.Request, entries []FeedEntry) []FeedEntry {
+	if r.Header.Get("X-Fab-Persistent") == "1" {
+		for i, e := range entries {
+			if strings.HasPrefix(e.Type, "prompt.") {
+				var ref struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(e.Data, &ref)
+				entries[i].Data, _ = json.Marshal(ref)
+			}
+		}
+	}
+	return entries
+}
 
 func (s *server) conversations(w http.ResponseWriter, r *http.Request) {
 	list, err := s.st.threads(r.Context())
