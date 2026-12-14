@@ -614,6 +614,7 @@ type Factory {
       source: toolsWs, fab: api, workstream: s.workstream.wsid,
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
       preexistingNumbers: priorExisting(g),
+      previousAdvisories: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "ADVISORY" }.map { f => f.number } },
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
       previousFork: previousFork, lowerHeads: boundaries(s).map { sha => repo.ref(sha) },
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },

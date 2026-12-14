@@ -177,6 +177,7 @@ type Subject {
   """
   recheck: Boolean!
   previousBlockers: [Int!]! = []
+  previousAdvisories: [Int!]! = []
   """
   This attempt's number, including earlier incomplete attempts.
   """
@@ -516,6 +517,7 @@ type Reviewer {
     round: Int!, priorRound: Int!, previousNumbers: [Int!]!, fixed: [String!]!, preexistingNumbers: [Int!]! = [],
     briefing: String! = "", finders: Int! = 2, tools: [String!]! = [],
     since: GitRef = null, previous: String! = "", maxRounds: Int! = 3,
+    previousAdvisories: [Int!]! = [],
     previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", lowerHeads: [GitRef!]! = [],
     model: String! = "", provider: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
@@ -530,6 +532,7 @@ type Reviewer {
     }
     let s = prepare(source, head, base, since, briefing, previous, maxRounds, previousFork)
     s.previousBlockers = previousBlockers
+    s.previousAdvisories = previousAdvisories
     s.round = round
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
@@ -549,7 +552,7 @@ type Reviewer {
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
       base: base.commitSHA, since: if (since == null) { "" } else { since.commitSHA },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
-      policy: 1, previousBlockers: previousBlockers, previousFork: previousFork,
+      policy: 1, previousBlockers: previousBlockers, previousFork: previousFork, previousAdvisories: previousAdvisories,
       maxRounds: maxRounds, jev: key != null,
     }}))
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
@@ -597,6 +600,7 @@ type Reviewer {
     }
     let s = prepare(source, tip, base, since, "", if (since == null) { "" } else { "replay" }, j.maxRounds, j.previousFork)
     s.previousBlockers = j.previousBlockers
+    s.previousAdvisories = j.previousAdvisories
     s.round = j.round
     s.priorRound = j.priorRound
     s.previousNumbers = j.previousNumbers
@@ -1006,6 +1010,7 @@ type Journal {
   policy: Int! = 0
   previousFork: String! = ""
   previousBlockers: [Int!]! = []
+  previousAdvisories: [Int!]! = []
   preexistingNumbers: [Int!]! = []
   emptyRange: Boolean! = false
   jev: Boolean! = false
@@ -1509,7 +1514,7 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
   # Match factory.category: a prior defect belonging to the change stays
   # current outside a smaller delta; an unrelated observation does not.
   let existing(f: Finding!): Boolean! {
-    !f.anchored and !f.causedByChange and !f.restates.any { n => !s.preexistingNumbers.contains(n) }
+    !f.anchored and !f.causedByChange and !f.restates.any { n => !s.preexistingNumbers.contains(n) and !s.previousAdvisories.contains(n) }
   }
   # Apply once, after triage, to the same verified citations we publish.
   # Hunk context and a regression link alone don't establish delta causality.
@@ -1518,7 +1523,8 @@ let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Tri
     if (s.sinceSha != "" and f.severity == "IMPORTANT") {
       let carried = f.restates.any { n => s.previousBlockers.contains(n) }
       let cited = s.files.contains(f.path) or f.also.any { c => s.files.contains(c.path) }
-      let unrelated = !f.restates.isEmpty and existing(f)
+      # Not caused by the delta does not mean pre-existing at the fork.
+      let unrelated = !f.restates.isEmpty and f.restates.all { n => s.preexistingNumbers.contains(n) } and existing(f)
       f.advisory = !unrelated and !carried and !(f.causedByChange and cited)
     }
     f

@@ -37,6 +37,7 @@ type reviewSubject struct {
 	PreviousNumbers    []int    `json:"previousNumbers"`
 	PreviousFork       string   `json:"previousFork,omitempty"`
 	PreviousBlockers   []int    `json:"previousBlockers,omitempty"`
+	PreviousAdvisories []int    `json:"previousAdvisories,omitempty"`
 	PreexistingNumbers []int    `json:"preexistingNumbers"`
 	EmptyRange         bool     `json:"emptyRange"`
 	Jev                bool     `json:"jev"`
@@ -118,6 +119,9 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.PreviousBlockers) == 0 {
 		in.PreviousBlockers = nil // omitempty: match the stored subject on retry
+	}
+	if len(in.PreviousAdvisories) == 0 {
+		in.PreviousAdvisories = nil
 	}
 	if in.PreexistingNumbers == nil {
 		in.PreexistingNumbers = []int{}

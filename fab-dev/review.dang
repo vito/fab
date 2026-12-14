@@ -224,7 +224,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   # must not turn that advisory into a blocker.
   let third = nextState(stepOf(f, checked, settledEv(builderH), idle("rebased", "h2")))
   let rebased = journal.replace("\"previous\":1", "\"previous\":2").replace("\"previousNumbers\":[1]", "\"previousNumbers\":[1,2]")
-    .replace("\"preexistingNumbers\":[]", "\"preexistingNumbers\":[2]").replace("\"round\":2", `"round":3,"previousFork":"${sha}"`)
+    .replace("\"preexistingNumbers\":[]", "\"previousAdvisories\":[2]").replace("\"round\":2", `"round":3,"previousFork":"${sha}"`)
   let full = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: rebased)
   let result = parsed(stepOf(f, third, ev("tick"), "{\"head\":\"h2\",\"review\":" + full + "}"))
   assert(message: full) { full.contains("whole change again") and full.contains("PRE-EXISTING") and result.state.lastGate!.verdict == "PASS" }
@@ -283,6 +283,18 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
       assert(message: review) { g.verdict == "PASS" and review.contains("ADVISORY") and review.contains("private issue") }
     }
   }
+  # First added in round one, discovered during the unrelated fix in
+  # round two. At the cap, an unchanged restatement must still be visible.
+  let late = journal.replace("true", "false")
+  let pair = carried.replace("{\"actor\":\"one\",\"kind\":\"complete\"}]}", late.split("\"entries\":[")[1]!)
+  let two = replay(tip, since, pair, base.commitSHA)
+  let fixing = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + two + "}"))
+  let third = nextState(stepOf(f, fixing, settledEv(builderH), idle("answered", "h2")))
+  let restated = late.replace("\"claim\"", "\"previous\":2,\"claim\"").replace("\"run\":", `"round":3,"priorRound":2,"sealed":true,"policy":1,"previousAdvisories":[2],"previousNumbers":[1,2],"head":"${tip.commitSHA}","since":"${tip.commitSHA}","base":"${base.commitSHA}","run":`)
+  let three = reviewer.tally(source: source, head: tip, base: base, since: tip, journal: restated)
+  let state = nextState(stepOf(f, third, ev("tick"), "{\"head\":\"h2\",\"review\":" + three + "}"))
+  let cap: {{lastGate: {{verdict: String!, review: {{attention: String!}}!}}!}}! = JSON.decode(state)
+  assert(message: three) { cap.lastGate.verdict == "PASS" and cap.lastGate.review.attention.contains("ADVISORY") and cap.lastGate.review.attention.contains("Round 2 #2") }
   # Seven verified citations between two duplicates. The only delta
   # citation is outside the hunk and last for one choice of lead.
   let locs = ["same", "b", "c", "d", "e", "f", "call"].map { text, i =>
