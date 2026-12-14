@@ -104,6 +104,37 @@ try {
   await page.screenshot({ path: 'screens/how-mobile.png' });
   console.log('✔ scrolled mobile Memory → How it works opens at the top');
 
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await guide.getByText('How do I move a scope?').click();
+  await guide.getByText('Before moving.', { exact: true }).waitFor();
+  await note({ id: 'design', kind: 'TASK', text: 'Design the export screen' });
+  await note({ id: 'design/layout', kind: 'DECISION', text: 'Show totals above the table.' });
+  await nav('Scopes');
+  const design = page.locator('[data-scope="design"]');
+  await design.click();
+  await page.getByRole('button', { name: 'Move…' }).click();
+  const path = page.getByLabel('New full path');
+  const move = page.getByRole('button', { name: 'Move scope' });
+  assert(await move.isDisabled());
+  await path.fill('atlas');
+  await move.click();
+  await page.getByText(/atlas already exists/).waitFor();
+  assert(await design.isVisible());
+  const destination = 'atlas/ui/design';
+  await path.fill(destination);
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
+    await page.screenshot({ path: `screens/move-${colorScheme}.png` });
+  }
+  await move.click();
+  await page.waitForURL(u => u.searchParams.get('scope') === destination);
+  await page.locator(`.selected[data-scope="${destination}"]`).waitFor();
+  await page.locator(`[data-scope="${destination}/layout"]`).waitFor();
+  assert.equal(await design.count(), 0);
+  assert.deepEqual(errors, []);
+  console.log('✔ Move refuses a collision, follows the new path and moves the subtree');
+
   // A waiting builder links to the same answer card on both pages.
   await page.setViewportSize({ width: 1440, height: 960 });
   await visit('/');

@@ -28,17 +28,24 @@ type alias Model =
     , error : String
     , collapsed : Set String
     , cards : Needs.Model
+    , move : Maybe { path : String, saving : Bool, error : String }
     , delete : Maybe Delete.Model
     }
 
 
 type Msg
-    = GotScopes (Result Api.Error (List Scope))
+    = Loaded String Msg
+    | GotScopes (Result Api.Error (List Scope))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
     | GotBrief (Result Api.Error String)
     | Select String
     | Toggle String
+    | OpenMove
+    | CancelMove
+    | EditPath String
+    | Move
+    | Moved String (Result Api.Error String)
     | OpenDelete
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
@@ -48,7 +55,7 @@ init : Shared -> String -> ( Model, Cmd Msg )
 init _ sel =
     let
         model =
-            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing }
+            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Nothing, move = Nothing }
     in
     ( model, reload model )
 
@@ -64,7 +71,7 @@ follow sel model =
     else
         let
             m =
-                { model | selected = sel }
+                { model | selected = sel, move = Nothing }
         in
         ( m, reload m )
 
@@ -77,19 +84,28 @@ reload model =
         , Api.getReady model.selected GotReady
         , Api.getBrief [ ( "scope", model.selected ) ] GotBrief
         ]
+        |> Cmd.map (Loaded model.selected)
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     case msg of
+        Loaded selection response ->
+            -- A live reload can see the move before our POST returns.
+            if selection /= model.selected || Maybe.map .saving model.move == Just True then
+                ( model, Cmd.none )
+
+            else
+                update shared response model
+
         GotScopes (Ok ss) ->
-            -- A scope deleted (here or elsewhere): select what is left above it.
+            -- A scope deleted or moved elsewhere: select what is left above it.
             if model.selected /= "" && not (List.any (\s -> s.path == model.selected) ss) then
                 let
                     up =
                         nearest ss model.selected
                 in
-                ( { model | scopes = Just ss, selected = up }, Cmd.batch [ Ui.replace shared.key (Api.scopeHref up), reload { model | selected = up } ] )
+                ( { model | scopes = Just ss, selected = up, move = Nothing }, Cmd.batch [ Ui.replace shared.key (Api.scopeHref up), reload { model | selected = up } ] )
 
             else
                 ( { model | scopes = Just ss, error = "" }, Cmd.none )
@@ -118,7 +134,7 @@ update shared msg model =
         Select path ->
             let
                 m =
-                    { model | selected = path }
+                    { model | selected = path, move = Nothing }
             in
             ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
 
@@ -133,6 +149,41 @@ update shared msg model =
               }
             , Cmd.none
             )
+
+        OpenMove ->
+            ( { model | move = Just { path = model.selected, saving = False, error = "" } }, Cmd.none )
+
+        CancelMove ->
+            ( { model | move = Nothing }, Cmd.none )
+
+        EditPath path ->
+            ( { model | move = Maybe.map (\m -> { m | path = path, error = "" }) model.move }, Cmd.none )
+
+        Move ->
+            case model.move of
+                Just m ->
+                    if m.saving || String.trim m.path == "" || String.trim m.path == model.selected then
+                        ( model, Cmd.none )
+
+                    else
+                        ( { model | move = Just { m | saving = True, error = "" } }
+                        , Api.moveScope model.selected (String.trim m.path) (Moved model.selected)
+                        )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        Moved from result ->
+            if from /= model.selected then
+                ( model, reload model )
+
+            else
+                case result of
+                    Ok path ->
+                        update shared (Select path) { model | collapsed = Set.filter (\p -> not (String.startsWith (p ++ "/") path)) model.collapsed, scopes = Nothing }
+
+                    Err e ->
+                        ( { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }, Cmd.none )
 
         OpenDelete ->
             let
@@ -356,9 +407,29 @@ rail shared model =
                         Ui.none
                 , a [ class "btn btn-ghost btn-sm", href (Api.memoryHref [ ( "scope", model.selected ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
                 , span [ class "grow" ] []
+                , Ui.when (model.move == Nothing) (Ui.btn "ghost" [ class "btn-sm", onClick OpenMove ] [ text "Move…" ])
                 , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick OpenDelete, title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]
                 ]
             )
+        , case model.move of
+            Nothing ->
+                Ui.none
+
+            Just m ->
+                Html.form [ class "field", Html.Events.onSubmit Move ]
+                    [ Html.label [ class "field-label", Html.Attributes.for "move-to" ] [ text "New full path" ]
+                    , Html.input
+                        [ Html.Attributes.id "move-to", class "input mono", Html.Attributes.value m.path
+                        , Html.Attributes.disabled m.saving, Html.Events.onInput EditPath
+                        ]
+                        []
+                    , div [ class "hint" ] [ text "Moves everything below this path too. Choose an unused destination. Answer open questions first and wait for workstreams to finish. Git branches stay as written." ]
+                    , Ui.when (m.error /= "") (Ui.errorBanner m.error)
+                    , div [ class "scope-actions" ]
+                        [ Ui.btn "primary" [ type_ "submit", Html.Attributes.disabled (m.saving || String.trim m.path == "" || String.trim m.path == model.selected) ] [ text (if m.saving then "Moving…" else "Move scope") ]
+                        , Ui.btn "ghost" [ onClick CancelMove, Html.Attributes.disabled m.saving ] [ text "Cancel" ]
+                        ]
+                    ]
         ]
     , Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
         [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you here." } model.needs model.cards) ]
