@@ -421,6 +421,15 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let inDeliver = nextState(stepOf(f, nextState(o1), ev("tick"), gateSaid("s2", passReport)))
   let baseline: {{lastGate: {{boundaries: [String!]!}}!}}! = JSON.decode(inDeliver)
   assert { baseline.lastGate.boundaries == ["s1"] }
+  # On Retry, no new build has updated the stale heads. Persist the
+  # snapshot observed by the gate, not the builder's original plan.
+  let failed = nextState(stepOf(f, nextState(o1), ev("tick"), JSON.encode({{error: "offline"}})))
+  let retry = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), none))
+  let fresh = stackPlan("new1", "new2").trimSuffix("}") + ",\"legacyVerdict\":\"PASS\"}"
+  let retried = stepOf(f, retry, ev("tick"), fresh)
+  let snapshot: {{lastGate: {{boundaries: [String!]!, head: String!}}!}}! = JSON.decode(nextState(retried))
+  assert { snapshot.lastGate.boundaries == ["new1"] and snapshot.lastGate.head == "new2" }
+  assert { parsed(retried).state.plan!.layers.map { l => l.head } == ["new1", "new2"] }
   let acts = deliverPlanOf(f, inDeliver, "")
   assert { acts.map { a => [a.branch, a.base, a.action] } == [["fab/typo/1-core", "main", "open"], ["fab/typo/2-docs", "fab/typo/1-core", "open"]] }
   assert { acts.map { a => a.title } == ["core: fix the typo at its source", "docs: say fab, not fabb"] }

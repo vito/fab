@@ -516,17 +516,25 @@ type Reviewer {
     round: Int!, priorRound: Int!, previousNumbers: [Int!]!, fixed: [String!]!, preexistingNumbers: [Int!]! = [],
     briefing: String! = "", finders: Int! = 2, tools: [String!]! = [],
     since: GitRef = null, previous: String! = "", maxRounds: Int! = 3,
-    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", stack: Boolean! = false,
+    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", lowerHeads: [GitRef!]! = [],
     model: String! = "", provider: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
+    # A squashed top can have the same tree but a different PR base.
+    let stack = lowerHeads + [head]
+    lowerHeads.each { lower, i =>
+      let upper = stack[i + 1]!
+      if (upper.commitSHA == lower.commitSHA or !upper.contains(other: lower)) {
+        raise `Stack layer ${i + 2} must be a strict descendant of layer ${i + 1}; restack before retrying the gate`
+      }
+    }
     let s = prepare(source, head, base, since, briefing, previous, maxRounds, previousFork)
     s.previousBlockers = previousBlockers
     s.round = round
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
     s.preexistingNumbers = preexistingNumbers
-    let empty = s.files.isEmpty and previousNumbers.isEmpty and !(stack and s.sinceSha == "")
+    let empty = s.files.isEmpty and previousNumbers.isEmpty and !(!lowerHeads.isEmpty and s.sinceSha == "")
     let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
     # The private fold goes to both roles, not to the triage service.
     let task = s

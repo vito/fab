@@ -376,18 +376,21 @@ type Factory {
       return observeBuilder(s, retryGuidance(s, e), e.kind == "answered")
     }
     if (w == "gate") {
-      let head = branchHead(s)
-      if (head == "") {
-        raise `${branchOf(s)} does not exist in ${repoSlug(s.workstream.repo)}`
-      }
+      # A retry can follow a restack with no intervening builder settle.
+      let snapshot = s
+      let plan = refreshHeads(s, s.plan ?? Plan(layers: layersOf(s)))
+      let missing = plan.layers.find { l => l.head == "" }
+      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
+      snapshot.plan = plan
+      let head = plan.layers.takeLast[0]!.head
       # One selection: each read of gateRun would run the gate again.
-      let run = runGate(s, head).{{ review, agents.{{ handle, name }} }}
+      let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
       let review: Review! = JSON.decode(run.review)
-      let o = Observed(head: head, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
+      let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
       if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
         let report = "BLOCK · " + review.body
         # A kick-back follows: it needs a live builder to take it.
-        let after = s
+        let after = snapshot
         after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report)
         return liveBuilderFor(after, o, kickBackGuidance(""))
       }
@@ -490,20 +493,24 @@ type Factory {
     let notes: [String!]! = if (read.error == "") { [] } else { [`could not read builder ${h}'s tool calls (its plan and answers): ${read.error}`] }
     # The latest plan it handed over, else the one it had (an earlier
     # builder's, or none: one pull request on the work branch).
-    let planned = latestPlan(s, calls)
-    let slug = repoSlug(s.workstream.repo)
-    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
-    let top = layers.takeLast[0] ?? Layer(branch: "")
+    let planned = refreshHeads(s, latestPlan(s, calls))
+    let top = planned.layers.takeLast[0] ?? Layer(branch: "")
     Observed(
       builderState: st,
       builderReply: reply,
       builderError: why,
       head: top.head,
       baseHead: baseHead(s),
-      plan: Plan(layers: layers, byBuilder: planned.byBuilder),
+      plan: planned,
       answers: answersIn(calls),
       notes: notes,
     )
+  }
+
+  let refreshHeads(s: State!, planned: Plan!): Plan! {
+    let slug = repoSlug(s.workstream.repo)
+    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
+    Plan(layers: layers, byBuilder: planned.byBuilder)
   }
 
   let spawnBuilder(s: State!, guidance: String!): String! {
@@ -608,7 +615,7 @@ type Factory {
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
       preexistingNumbers: priorExisting(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, stack: layersOf(s).length > 1,
+      previousFork: previousFork, lowerHeads: boundaries(s).map { sha => repo.ref(sha) },
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
