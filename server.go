@@ -47,8 +47,8 @@ go build -o ~/bin/fab ./cmd/fab</pre>
 <p>The API is up meanwhile, at <a href="/v1/workstreams">/v1</a>.</p>`
 
 // Handler serves fab's public /v1 API, its reports at /r/, and the web UI,
-// a static client of the same API. Without a runner, only the session index
-// and the UI are served.
+// a static client of the same API. Without a runner the UI, session index,
+// model catalogue and read-only conversation endpoints are available.
 func Handler(st *Store, r *Runner) http.Handler {
 	s := &server{st: st, r: r}
 	if r != nil && r.Broker == nil {

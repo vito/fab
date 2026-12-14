@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -71,7 +72,14 @@ func (t thread) detail() threadDetail {
 		input := textMessage("USER", x.Input)
 		input.TurnState = x.State
 		d.Messages = append(d.Messages, input)
-		d.Messages = append(d.Messages, x.Output...)
+		for _, msg := range x.Output {
+			// Only the replay copy needs opaque provider metadata.
+			msg.Blocks = slices.Clone(msg.Blocks)
+			for i := range msg.Blocks {
+				msg.Blocks[i].Signature = ""
+			}
+			d.Messages = append(d.Messages, msg)
+		}
 	}
 	switch d.Conversation.State {
 	case "interrupted":

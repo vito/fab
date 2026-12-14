@@ -45,6 +45,55 @@ func chatState(t *testing.T, srv *httptest.Server, path, state string) threadDet
 	return d
 }
 
+func TestConversationSignatures(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.accept(ctx, "", "first", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.thread(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := h.latest()
+	x.State = "idle"
+	x.Output = []AgentMessage{{Role: "ASSISTANT", Text: "reply", Blocks: []MessageBlock{
+		{Kind: "THINKING", Text: "synthetic summary", Signature: "opaque+/="},
+		{Kind: "TEXT", Text: "reply", Signature: "other"},
+	}}}
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	srv, stop := chatServer(t, db, nil)
+	var d threadDetail
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
+	stop()
+	msg := d.Messages[1]
+	if msg.Text != "reply" || len(msg.Blocks) != 2 || msg.Blocks[0].Kind != "THINKING" || msg.Blocks[0].Text != "synthetic summary" || msg.Blocks[0].Signature != "" || msg.Blocks[1].Signature != "" {
+		t.Fatal(msg)
+	}
+	st, err = OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h, err = st.thread(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.detail()
+	blocks := h.latest().Output[0].Blocks
+	if blocks[0].Signature != "opaque+/=" || blocks[1].Signature != "other" {
+		t.Fatal("lost signatures")
+	}
+}
+
 func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
 	ctx := t.Context()
 	db := filepath.Join(t.TempDir(), "fab.db")
