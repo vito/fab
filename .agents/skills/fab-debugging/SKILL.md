@@ -52,8 +52,8 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 - **What an agent is doing:** `agent(handle: "<H>") { state transcript }` from
   any session on the engine. `messages` gives structured tool calls; the
   workstream page shows the transcript too.
-- **Interrupt it** (it parks PAUSED, and fab keeps waiting; a Steer then
-  delivers the message and resumes it): the workstream page's **pause**
+- **Interrupt it** (it parks PAUSED, and fab keeps waiting): the
+  workstream page's **Pause**
   button, `POST /v1/agents/<H>/pause` (**stop**: `/stop`), or straight to
   the engine:
   ```sh
@@ -65,6 +65,11 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   builder is stopped": Retry respawns a builder on the branch, or Steer
   respawns one carrying the steer. `$PORT`/`$TOKEN` can come from
   `sessions/<ws>.json`, or from any session, since lookup is engine-wide.
+- **Resume** (`POST /v1/agents/<H>/resume`) continues a paused agent.
+  For new guidance use **Send & resume** in its transcript. `QUEUED` is
+  not consumption. If the message went through but resume failed, use
+  Resume alone to avoid duplicates. Don't use raw engine `resume` on a
+  failed or stopped agent: that retries or relaunches it.
 - **Message vs Steer:** a message goes straight to one agent's mailbox, and
   the factory never sees it. Outside build, work it triggers isn't gated. A
   steer goes through the factory: it's added to the brief, reopens build, and
@@ -82,7 +87,7 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 | Agents' spans inside fab serve's trace; duplicated telemetry | the session inherited `TRACEPARENT`/`OTEL_*` | the holder must strip them (`SessionEnv`) |
 | Many tiny Cloud traces titled `fab: <ws>` | a step opened a fresh session for housekeeping | housekeeping joins fab serve's trace, or uses the host's `gh` |
 | A fix doesn't take effect on a running workstream | the held session kept the old factory | release the session, or restart with `--stop-holders` |
-| A builder stuck in one long DangEval (e.g. headless Chromium) | an open connection keeps it from finishing (SSE) | pause it, then steer it to a bounded approach (e.g. the browser tools) |
+| A builder stuck in one long DangEval (e.g. headless Chromium) | an open connection keeps it from finishing (SSE) | pause it, then use Send & resume to suggest a bounded approach (e.g. the browser tools) |
 | An agent's first turn failed, and the agent is now unknown | the engine seems to forget agents whose first turn fails | respawn |
 | A workstream (or note) shows BLOCKED and you can't see why | BLOCKED is derived: an open `blocking` question in its scope, or an unresolved `blockedBy` | `GET /v1/notes/<id escaped>` gives `blockedOn`; the workstream page lists "Blocked by" |
 | `invalid note: … is a workstream's TASK, which fab keeps` | an agent wrote the note at its workstream's own path | write inside it (`<ws>/<slug>`), or steer the workstream |
