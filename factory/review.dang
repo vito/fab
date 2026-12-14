@@ -41,7 +41,7 @@ let incompleteDetails(g: LastGate!): String! {
   lines += blockers.takeFirst(5).map { f => `- #${f.number} ${f.path}:${f.line} — ${excerpt(f.claim, 200)}` }
   if (!r.missing.isEmpty) { lines += ["Unfinished finders: " + r.missing.join(", ")] }
   lines += r.reviewers.filter { a => a.failed }.map { a => a.name + ": " + a.reason }
-  if (r.mode == "editor" and r.note != "") { lines += [r.note] }
+  if (r.note != "") { lines += [r.note] }
   lines += [`Full private report: gate(workstream:, round: ${g.round}).`]
   "\n" + lines.join("\n")
 }
@@ -160,18 +160,26 @@ let verify(s: State!, n: Int!, r: Review!): Review! {
       Verification(round: prior.round, finding: old.number, identities: identities(prior, old.number), answer: answer, status: status, restatedAs: mentions)
     }
   }
-  # Use verification links, not matching positions: a merged finding can
-  # have several different dispositions from the last build.
-  out.attention = out.findings.filter { f => f.section == "IMPORTANT" or f.section == "ADVISORY" }.map { f =>
-    let priorAnswers = out.verification.filter { v => v.restatedAs.contains(f.number) }.map { v =>
+  out.attention = reviewAttention(s, out, true)
+  out
+}
+
+# The decision card needs only blockers; the delivery callout also shows
+# owner advisories. Use verification links, not matching report positions.
+let reviewAttention(s: State!, r: Review!, includeAdvisories: Boolean!): String! {
+  r.findings.filter { f => f.section == "IMPORTANT" or (includeAdvisories and f.section == "ADVISORY") }.map { f =>
+    let priorAnswers = r.verification.filter { v => v.restatedAs.contains(f.number) }.map { v =>
       let answer = v.answer
       let disposition = if (answer == null) { "no answer recorded" } else { answerText(answer) }
       `Round ${v.round} #${v.finding}: ${disposition} — still open`
     }
     let status = if (priorAnswers.isEmpty) { "New · no answer yet" } else { priorAnswers.join("\n") }
-    `${f.section} #${f.number} · ${f.path}:${f.line} — ${f.claim}\n${f.worth}\n${status}`
+    let fixes = f.regressions.map { ref =>
+      let a = s.answers.find { x => reference(x.round, x.finding) == ref }
+      `Regression from ${ref}` + (if (a == null) { "" } else { ": " + answerText(a) })
+    }
+    ([`${f.section} #${f.number} · ${f.path}:${f.line} — ${f.claim}`, "Impact: " + f.worth, status] + fixes).join("\n")
   }.join("\n\n")
-  out
 }
 
 let gateFindings(g: LastGate!): [GateFinding!]! {

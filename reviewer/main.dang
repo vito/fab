@@ -357,11 +357,11 @@ type Reviewer {
 
   new(
     """
-    A TypeSafe API key for the gate's triage: with one, Jev merges the
-    finders' duplicate findings and drops the speculative, the matters of
-    taste and the ones the briefing records as intended, in one cheap
-    request, instead of an editor agent. Findings' claims, locations, quoted
-    code and the briefing are sent to TypeSafe. The key is personal:
+    A TypeSafe API key for the gate's triage: with one, Jev judges evidence,
+    impact, duplicates, speculation, taste and decided behavior in one cheap
+    request instead of an editor agent. The briefing and findings (claims,
+    stakes, locations, quoted code, reproductions and fixes) are sent to
+    TypeSafe, not the private decisions fold. The key is personal:
 
         dagger settings --global reviewer jevApiKey 'op://Private/Jev/credential'
     """
@@ -401,9 +401,9 @@ type Reviewer {
   }
 
   """
-  The editor role: instructions for a gate sub-agent that merges the
-  findings describing the same problem and drops the ones not worth the
-  author's time. Not @agent; `gate` composes it by address as
+  The editor role: instructions for a gate sub-agent that challenges
+  severity, merges reports of the same problem and drops findings not
+  worth the author's time. Not @agent; `gate` composes it by address as
   `dag://reviewer/editor`.
   """
   editor(base: LLM!): LLM! {
@@ -449,7 +449,7 @@ type Reviewer {
   a pull request's diff. One reviewer agent reviews it in a private copy of
   head, and this returns at once: its report arrives as an event message
   when it finishes, so keep working meanwhile. The report lists IMPORTANT
-  (bugs and regressions), CONCERN (design questions), NIT (quick fixes) and
+  (well-supported, material defects), CONCERN (lesser issues), NIT (quick fixes) and
   PRE-EXISTING findings, each as path:line with evidence and a suggested
   fix, or says there is nothing to fix.
 
@@ -818,12 +818,18 @@ let angleBrief(angle: String!): String! {
 }
 
 let gateStandard = """
-  A clean review is normal. A blocker costs another build, checks and review
-  (after two kick-backs it goes to the owner with the draft instead).
-  Reserve IMPORTANT for realistic failures of the brief, regressions and
-  material violations of written project rules. Name what breaks, for whom
-  and why it's worth sending back. Keep worthwhile lesser observations as
-  advisory concerns or nits. Raise one cause once, not one example per round.
+  A clean review is normal. IMPORTANT means you would advise the owner
+  not to merge until addressed. Require BOTH:
+  - Evidence: reproduced or near-certain from the code.
+  - Material impact in realistic use: what breaks, for whom, and why that
+    warrants another build, checks and review. Consider the brief, written
+    rules, scoped decisions and this project's actual deployment and users,
+    not hypothetical installations or upgrade histories.
+  Reproduction alone proves no stake. An interrupted retry that just needs
+  another manual step is usually advisory; even rare irreversible loss of
+  real data or disclosure of private information can warrant a blocker.
+  Keep worthwhile lesser findings as CONCERN or NIT. Raise one cause once,
+  not one example per round.
 """
 
 let finderTask(angle: String!, s: Subject!): String! {
@@ -1305,6 +1311,11 @@ let triageRequest(client: Dagger.Jev!, s: Subject!, kept: [Finding!]!): Dagger.J
       .withNoul("speculative_" + n, "Does " + at(i, "claim") + " describe a problem that happens only if some future caller, change or scale does something, rather than with the code as it is now?")
       .withNoul("taste_" + n, "Is " + at(i, "claim") + " about style, naming, formatting or a preference for different code, rather than about what the code does?")
       .withNoul("reproduced_" + n, "Does " + at(i, "reproduction") + " say what was run and that it showed the problem " + at(i, "claim") + " describes?")
+    if (f.severity == "IMPORTANT") {
+      req = req
+        .withNoul("certain_" + n, "Does " + at(i, "claim") + " follow with near certainty from the code and reasoning given for this finding?")
+        .withNoul("material_" + n, "Do " + at(i, "claim") + " and " + at(i, "worth") + " show who suffers material harm in realistic use under this project's constraints, enough to advise against merging until repaired? Rare irreversible loss or disclosure counts; reproduction or minor inconvenience alone does not.")
+    }
   }
   kept.each { a, i =>
     kept.each { b, j =>
@@ -1326,8 +1337,8 @@ let triageYes: Int! = 70
 #   foundational finding is speculative by nature: its finder argued a
 #   one-way door, which is worth raising before it is walked through.
 # - the rest merge where Jev calls a pair the same problem, transitively;
-#   the lead is the first reproduced member, else the most severe, else
-#   the first. In a mixed group only defects supply the lead, severity
+#   take the highest supported severity, preferring reproduced members
+#   at that tier. In a mixed group only defects supply the lead, severity
 #   and origin. Jev cannot reclassify a defect as a decision.
 let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): Triage! {
   # Every answer, read at once: a response that is not the answers raises
@@ -1373,21 +1384,26 @@ let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): T
       }
     }
   }
-  let rank(m: Int!): Int! {
-    let f = kept[m]
-    if (f == null) {
-      return 0
-    }
-    case (f.severity) { "IMPORTANT" => 3, "CONCERN" => 2, else => 1 }
+  # Qualify each member independently. Don't borrow another member's
+  # reproduction, impact or severity to build a blocker out of two concerns.
+  let tier(m: Int!): String! {
+    let f = kept[m]!
+    if (f.severity != "IMPORTANT") { return f.severity }
+    let n = toString(m)
+    let evidence = yes("reproduced_" + n) >= triageYes or yes("certain_" + n) >= triageYes
+    if (evidence and yes("material_" + n) >= triageYes) { "IMPORTANT" } else { "CONCERN" }
   }
   let problems = groups.map { g =>
     let members = g.sort
     let defects = members.reject { m => kept[m]!.fixKind == "decision" }
     let candidates = if (defects.isEmpty) { members } else { defects }
-    let reproducedFirst = candidates.find { m => yes("reproduced_" + toString(m)) >= triageYes }
-    let severest = candidates.reduce(candidates[0] ?? 0) { best, m => if (rank(m) > rank(best)) { m } else { best } }
-    let lead = reproducedFirst ?? severest
-    Ruling(findings: members.map { m => m + 1 }, lead: lead + 1, why: "Jev triage")
+    let severity = ["IMPORTANT", "CONCERN", "NIT"].find { t => candidates.any { m => tier(m) == t } } ?? "CONCERN"
+    let strongest = candidates.filter { m => tier(m) == severity }
+    let lead = strongest.find { m => yes("reproduced_" + toString(m)) >= triageYes } ?? strongest[0]!
+    let why = if (severity == "IMPORTANT") { "Jev: strong evidence and material impact" }
+      else if (candidates.any { m => kept[m]!.severity == "IMPORTANT" }) { "Jev: insufficient evidence or impact to block" }
+      else { "Jev triage" }
+    Ruling(findings: members.map { m => m + 1 }, lead: lead + 1, severity: severity, why: why)
   }
   Triage(rulings: problems + dropped)
 }
@@ -1506,7 +1522,7 @@ let toInt(s: String!): Int! {
 let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Triage!, composedFrom: [String!]!, agents: [GateAgent!]!): String! {
   let edited = applyEdit(s, screened.kept, t, mode)
   let ran = if (j.emptyRange) { [] :: [String!]! } else { ranAgents(j.labels.length, mode != "none", mode == "jev") }
-  let complete = j.sealed and screened.complete and (j.emptyRange or !j.labels.isEmpty) and (mode != "editor" or edited.note == "")
+  let complete = j.sealed and screened.complete and (j.emptyRange or !j.labels.isEmpty) and edited.note == ""
   let all = edited.findings
   let decisions = all.filter { f => f.fixKind == "decision" }
   # Match factory.category: a prior defect belonging to the change stays
@@ -1788,7 +1804,7 @@ let agentPrompt: String! = """
   commit range, in a private copy of head, and returns at once: its report
   arrives later as an event message from that agent, so keep working (or
   end your turn if you have nothing else to do). The report lists
-  IMPORTANT (bugs and regressions), CONCERN (design questions), NIT (quick
+  IMPORTANT (well-supported, material defects), CONCERN (lesser issues), NIT (quick
   fixes) and PRE-EXISTING findings, each as path:line with evidence and a
   suggested fix, or says there is nothing to fix. A thorough multi-agent
   review runs later, at the merge gate; this one is for your loop.
@@ -1859,8 +1875,10 @@ let quickPrompt: String! = """
   author has to dismiss; "nothing to fix" is a fine result.
 
   EVIDENCE IS A FILE AND A LINE: open a definition before you claim what it
-  does. SEVERITY FOLLOWS EVIDENCE: IMPORTANT only for a bug you reproduced
-  or that follows with near certainty on a realistic path.
+  does. IMPORTANT only when you would advise against merging: reproduced
+  or near-certain from code AND material in this project's realistic use.
+  Say what breaks, for whom and why it needs repair first. Rare data loss
+  can qualify; reproduction alone cannot. Keep lesser issues advisory.
 
   The report, plain text, nothing around it. The first line counts what
   you found ("1 important, 2 nits", or "Nothing to fix."); then sections
@@ -1968,12 +1986,12 @@ let finderPrompt: String! = """
   discarded, and a finding with no location that holds is dropped. A claim
   about the change's description or docs needs code that contradicts it.
 
-  SEVERITY FOLLOWS EVIDENCE:
-  - IMPORTANT: a bug or regression you reproduced, or that follows with
-    near certainty on a realistic path. Say what you ran and what happened
-    in "reproduction". Not reproduced and not certain: it is not
-    IMPORTANT.
-  - CONCERN: design guidance, framed as a question or a tradeoff for the
+  SEVERITY:
+  - IMPORTANT only if you would advise against merging: reproduced or
+    near-certain from code AND material under this project's constraints.
+    In "worth" say who suffers and why it warrants another repair round.
+  - CONCERN: useful lesser defects, even if reproduced, or design
+    guidance, framed as a question or a tradeoff for the
     author ("the cache key now ignores the locale; is that intended for
     multi-language sites?"), in one or two sentences. Report only your
     strongest few. Cite every place that shows it (up to five, the most
@@ -2077,11 +2095,15 @@ let editorPrompt: String! = """
   author reads: the strongest evidence (a reproduction over reasoning), the
   clearest trigger and consequence, the location closest to the cause.
 
-  SEVERITY is your call for each problem: IMPORTANT for a bug or
-  regression that was reproduced or follows with near certainty on a
-  realistic path; CONCERN for design guidance; NIT for a quick fix. Never
-  raise a finding to IMPORTANT without that evidence. List the problems
-  most important first.
+  CHALLENGE SEVERITY for every problem, even a singleton or restatement.
+  Keeping a correct observation does not mean blocking. Ask independently:
+  is it reproduced or near-certain from code? Is the realistic impact
+  material enough to advise against merging? Downgrade correct but
+  immaterial findings to CONCERN or NIT, even with a passing repro probe.
+  Neither a merge nor finder agreement supplies missing evidence or impact.
+  For IMPORTANT choose a lead whose claim and worth demonstrate both;
+  explain in "why" who is affected and why another repair round is needed.
+  List the problems most important first.
 
   CAUSED BY THE CHANGE is your call too: true when the change introduced
   the problem, including docs, comments or callers it leaves out of date

@@ -108,8 +108,8 @@ type FabDev {
   }
 
   """
-  Two automatic kick-backs, then draft delivery. Parked gate-cap choices
-  still wait for and honor their answers.
+  Two automatic kick-backs, then wait for the owner: continue with
+  guidance, accept the risk and deliver a draft, or stop.
   """
   factoryKickBacks(source: Workspace!): Void @check {
     print(checkFactoryKickBacks(factory(ws: source)))

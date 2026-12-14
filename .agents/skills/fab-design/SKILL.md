@@ -69,12 +69,16 @@ How a phase reacts to an event:
   then goes to gate.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
   only the delta unless the merge base changed or the stack was rewritten),
-  refreshing the same scoped decisions fold as the builder. New blockers need delta attribution and
-  a verified citation in a changed file. Escalate serious observations
-  outside the delta with IMPORTANT: owner advisory, not a kick-back.
-  - PASS → deliver.
-  - BLOCK → at most 2 kick-backs, then deliver a draft with BLOCK intact.
-    Previously parked gate-cap questions still wait on the owner.
+  refreshing the same scoped decisions fold as the builder. IMPORTANT means
+  advise against merging: reproduced or near-certain from code **and**
+  material in realistic use. Explain what breaks, for whom and why repair
+  can't wait. Keep lesser findings advisory. On incremental reviews new
+  blockers also need delta attribution and a verified citation in a changed
+  file. IMPORTANT outside the delta is an owner advisory, not a kick-back.
+  - PASS → deliver a draft.
+  - BLOCK → at most 2 automatic kick-backs, then wait on `gate-cap` with
+    blockers, impact and prior answers. Only the owner can continue with
+    guidance, accept the risk and deliver a draft with BLOCK intact, or stop.
   - Incomplete → ask whether to retry or deliver without a verdict. No
     completed finder → failed. Neither advances the review baseline.
 - **tick in deliver** opens or rewrites the PRs, then polls for merge.
