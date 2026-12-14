@@ -3,6 +3,7 @@ package fab
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -12,10 +13,15 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	list = slices.DeleteFunc(list, func(c threadSummary) bool { return !s.r.ownsThread(c.ID) })
 	writeJSON(w, http.StatusOK, map[string]any{"conversations": list})
 }
 
 func (s *server) conversation(w http.ResponseWriter, r *http.Request) {
+	if !s.r.ownsThread(r.PathValue("id")) {
+		storeError(w, ErrNotFound)
+		return
+	}
 	t, err := s.st.thread(r.Context(), r.PathValue("id"))
 	if err != nil {
 		storeError(w, err)
@@ -38,7 +44,7 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, errors.New("chief unavailable"))
 		return
 	}
-	id, err := s.st.accept(r.Context(), id, in.Text, strings.TrimSpace(in.Model))
+	id, err := s.st.accept(r.Context(), id, in.Text, strings.TrimSpace(in.Model), s.r.demoChief())
 	if err != nil {
 		conversationError(w, err)
 		return
@@ -50,7 +56,6 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.r.watchChief(t, false)
-	s.r.publish()
 	writeJSON(w, http.StatusAccepted, t.detail())
 }
 

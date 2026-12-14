@@ -45,6 +45,42 @@ func chatState(t *testing.T, srv *httptest.Server, path, state string) threadDet
 	return d
 }
 
+func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.accept(ctx, "", "owner input", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := st.thread(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := history.latest()
+	x.State, x.Handle = "paused", "live"
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	srv, stop := chatServer(t, db, DemoChief{})
+	call(t, srv, "GET", chats+"/"+id, nil, 404, nil)
+	call(t, srv, "POST", chats+"/"+id+"/messages", map[string]string{"text": "demo"}, 404, nil)
+	var d threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "demo"}, 202, &d)
+	chatState(t, srv, chats+"/"+d.Conversation.ID, "idle")
+	stop()
+	if _, err := st.accept(ctx, d.Conversation.ID, "real input", "", false); err != ErrNotFound {
+		t.Fatalf("real send to demo: %v", err)
+	}
+	if h, err := st.thread(ctx, id); err != nil || h.latest().Handle != "live" || h.latest().State != "paused" {
+		t.Fatalf("demo modified real turn: %+v %v", h, err)
+	}
+}
+
 func TestConversationDemo(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "fab.db")
 	srv, stop := chatServer(t, db, DemoChief{Settle: time.Hour})

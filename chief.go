@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -48,7 +49,6 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		for ctx.Err() == nil {
 			err := r.Store.checkpoint(ctx, x)
 			if err == nil {
-				r.publish()
 				return true
 			}
 			if errors.Is(err, errBusy) {
@@ -148,6 +148,20 @@ func (r *Runner) controlChief(ctx context.Context, id string, pause bool) error 
 	}
 }
 
+func (r *Runner) demoChief() bool {
+	if r != nil {
+		switch r.Chief.(type) {
+		case DemoChief, *DemoChief:
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) ownsThread(id string) bool {
+	return strings.HasPrefix(id, demoPrefix) == r.demoChief()
+}
+
 func (r *Runner) recoverChiefs(ctx context.Context) error {
 	if r.Chief == nil {
 		return nil
@@ -157,7 +171,7 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 		return err
 	}
 	for _, s := range list {
-		if s.active() {
+		if s.active() && r.ownsThread(s.ID) {
 			t, err := r.Store.thread(ctx, s.ID)
 			if err != nil {
 				return err

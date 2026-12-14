@@ -366,7 +366,8 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   newest activity first. `GET /v1/conversations/{id}` and successful POSTs
   return `{conversation:summary,messages:[AgentMessage],error?:string}`.
   Messages are chronological; blocks include `callId` on tool calls and
-  results. Refresh on the board's events or poll while active.
+  results. Poll while active: board SSE carries feed entries, not conversation
+  updates. Demo and real conversations are separate even in a shared home.
 - `POST /v1/conversations/{id}/pause` or `/resume` with `{}` controls the
   active turn (`running`, `waiting` or `paused`). `idle` means finished;
   `failed` and `interrupted` do **not** mean that nothing happened. Check

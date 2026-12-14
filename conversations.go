@@ -125,7 +125,14 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	return history, nil
 }
 
-func (s *Store) accept(ctx context.Context, id, text, model string) (string, error) {
+// Persist runtime ownership in the opaque ID. rand.Text uses base32, so
+// real IDs cannot have the demo prefix even when both share a database.
+const demoPrefix = "demo-"
+
+func (s *Store) accept(ctx context.Context, id, text, model string, demo bool) (string, error) {
+	if id != "" && strings.HasPrefix(id, demoPrefix) != demo {
+		return "", ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -135,6 +142,9 @@ func (s *Store) accept(ctx context.Context, id, text, model string) (string, err
 	var title, state string
 	if id == "" {
 		id = rand.Text()
+		if demo {
+			id = demoPrefix + id
+		}
 		runes := []rune(strings.Join(strings.Fields(text), " "))
 		title = string(runes[:min(len(runes), 80)])
 	} else {
