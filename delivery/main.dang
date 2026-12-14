@@ -241,7 +241,8 @@ let deliveryGuide: String! = """
   planPullRequests with the branches you pushed (bottom first) and a title
   and body for each pull request. On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
-  assignments. fab reads your tool calls, not your reply.
+  assignments. fab takes your plan and finding answers from tool calls,
+  not your report.
 
   Review does not expand the brief. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer
