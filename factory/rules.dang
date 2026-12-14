@@ -25,7 +25,7 @@ let edges: [Edge!]! = [
   Edge(from: "failed", to: "deliver"),
 ]
 
-# Automatic kick-backs before draft delivery with the verdict intact.
+# Automatic kick-backs before a completed BLOCK waits for the owner.
 let maxKickbacks: Int! = 2
 
 # Merge polls that may fail in a row (gh trouble) before deliver fails.
@@ -465,7 +465,15 @@ let gating(d: Step!, o: Observed!): Step! {
     if (r.state.round.kickbacks < maxKickbacks) {
       return kickBack(r, o, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
-    return r.move("deliver", `gate round ${n}: BLOCK at ${short(head)} after ${r.state.round.kickbacks} kick-backs; delivering a draft with unresolved findings`).andTick
+    let checked = g.review
+    let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
+    return r.ask(
+      "gate-cap",
+      `Gate round ${n}: BLOCK at ${short(head)}. Automatic repairs have stopped. Kick back once more (add guidance below), accept the risk and deliver a draft with BLOCK intact, or stop?` + "\n\n" + blockers,
+      ["Kick back once more", "Accept risk and deliver a draft", "Stop"],
+      "Kick back once more",
+      true,
+    )
   }
   r.ask(
     "gate-incomplete",
@@ -1082,7 +1090,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
     "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
-    "- Do not open pull requests: fab opens them as drafts after review (PASS or final BLOCK after two kick-backs), and links a stack. Keep private notes out of the PRs.",
+    "- Do not open pull requests: fab opens drafts after PASS or explicit owner approval, and links a stack. After two automatic kick-backs a final BLOCK waits for the owner. Keep private notes out of the PRs.",
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",

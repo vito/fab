@@ -138,7 +138,7 @@ let questionLines(q: Map[Decoded!]!, pad: String!): [String!]! {
     [pad + `answer (when the owner says): answerQuestion(id: "${str(q, "id")}", answer: …)`]
   }
   [pad + (if (k != "") { `[${k}] ` } else { "" }) + "asked " + when(str(q, "askedAt"))]
-    + [indent(clip(str(q, "text"), 700), pad)]
+    + [indent(if (k == "gate-cap") { str(q, "text") } else { clip(str(q, "text"), 700) }, pad)]
     + optionLines(strs(q, "options"), str(q, "recommended"), pad)
     + tail
 }

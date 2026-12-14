@@ -405,23 +405,32 @@ until released and reopened. Existing rounds need no backfill.
    gate records an explicit empty range without launching any agents,
    except on full stack reviews (including first reviews and restacks):
    individual layers can change even if their combined diff is empty.
-   The quick, asynchronous `review` tool is separate and unchanged.
+   The quick, asynchronous `review` tool uses the same severity standard
+   but does not run the gate.
 2. The reviewer freezes finder writes and checks quotations against the
    tree at head. A finding needs at least one verified citation. With a
-   configured key, Jev triages at the existing 70% threshold; a failed
-   request leaves findings unedited. Otherwise, with multiple finders and
-   surviving findings, an editor uses `classifyFinding` (including merges)
-   and `dismissFinding` with reasons, then `completeReview`. An unfinished
-   editor cannot discard findings. The runner seals the journal; it makes
-   no review decisions.
+   configured key, Jev checks evidence and impact separately at the 70%
+   threshold. One member must support both to keep IMPORTANT in a merge;
+   its claim and impact lead the group. A failed request leaves findings
+   unedited and the review incomplete. Without Jev, with multiple finders
+   and surviving findings, the editor challenges severity, including on
+   restatements. It uses `classifyFinding` to keep, downgrade or merge and
+   `dismissFinding` to drop, with reasons, then `completeReview`. An
+   unfinished editor cannot discard findings. The runner seals the journal;
+   it makes no review decisions.
 3. The factory records a failure if no finder finished. Missing reviewers
    or editor rulings mean INCOMPLETE: keep the evidence, ask whether to
    rerun or deliver without a verdict, and don't advance the comparison
    head. A complete review blocks only for IMPORTANT defects in the change
    (including restatements); concerns, nits, pre-existing observations and
-   decisions survive a PASS. A clean review is normal. Each kick-back costs
-   another build, checks and review: name what breaks, for whom and why
-   that matters, against the brief, real usage or written project rules.
+   decisions survive a PASS. **IMPORTANT means advise the owner not to
+   merge until fixed.** Require both evidence (reproduced or near-certain
+   from code) and material impact in realistic use. Name what breaks, for
+   whom and why another build, checks and review are warranted. Respect
+   each project's constraints. Here, protect the owner's data and running
+   work on one private installation, not hypothetical deployments. A rare
+   path to irreversible data loss or disclosure can qualify. A reproduced
+   interrupted retry that just requires repeating guidance is advisory.
 4. Every attempt refreshes the builder’s scoped decisions and inherited
    constraints for the finders and editor. First review is full. A changed
    merge base, changed intermediate stack heads or a rewritten stack top
@@ -432,15 +441,22 @@ until released and reopened. Existing rounds need no backfill.
    a changed file. A link to a fix alone isn’t enough. Use IMPORTANT for a
    serious discovery outside that scope: it surfaces as an ADVISORY for the
    owner, even on an unchanged head. Steer to request more work.
-5. After two automatic kick-backs, a completed third BLOCK goes straight
-   to draft delivery, still **BLOCK**. The workstream highlights open
-   blockers, prior dispositions and owner advisories. No automatic ready or
-   merge. A ready PR must be converted back to draft by its owner before
-   a blocked delivery can reuse it. Without a planned public description
-   the body uses a placeholder, never the builder's private reply.
-   Existing parked choices still wait for the owner. The PR footer
-   for all rounds shows locations, dispositions, fix commits and
-   verification, not private free text or notes.
+5. PASS proceeds to draft delivery. After two automatic kick-backs, a
+   completed third BLOCK waits in gate. In **Needs you**, the `gate-cap`
+   card shows each blocker, its impact and linked builder responses. Only
+   the owner can decide:
+   - **Kick back once more** with optional guidance in the answer box.
+     Free text alone also sends guidance. Another BLOCK asks again.
+   - **Accept risk and deliver a draft** without changing BLOCK or history.
+   - **Stop** the workstream without delivery (failed, no retry question).
+
+   Ticks leave open choices alone. The workstream highlights unresolved
+   blockers and owner advisories at delivery. No automatic ready or merge.
+   The owner must convert a ready PR back to draft before a blocked delivery
+   can reuse it. Without a planned public description the body uses a
+   placeholder, never the builder's private reply. The PR footer for all
+   rounds shows locations, dispositions, fix commits and verification, not
+   private free text or notes.
 
 **What the builder does on a kick-back.** The builder (including a
 replacement) answers each finding in the assigned round with `answerFinding`.

@@ -195,7 +195,7 @@ type Factory {
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
-    kick-backs; then deliver as draft with BLOCK intact. Missing reviews
+    automatic kick-backs; then ask the owner ("gate-cap"). Missing reviews
     -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
@@ -231,8 +231,9 @@ type Factory {
   - answered: "failed" Retry returns to the failed phase (resuming the
     builder, or respawning it if it is gone or stopped); Abandon stays
     failed. "gate-cap": kick back (free text: kick back with it as
-    guidance), deliver anyway, or stop. "gate-incomplete": rerun or deliver
-    anyway. "pr-closed": Reopen (also any free text) reopens the closed
+    guidance), accept risk and deliver a draft with BLOCK intact, or stop.
+    "gate-incomplete": rerun or deliver anyway. "pr-closed": Reopen
+    (also any free text) reopens the closed
     ones with gh; "Open a new PR" opens new ones for their branches;
     Abandon -> failed, without a question.
   - Errors in any effect -> failed, with a "failed" question. A message
