@@ -6,6 +6,7 @@ has the navigation, the live feed's health, and the colour scheme.
 -}
 
 import Browser
+import Browser.Dom as Dom
 import Browser.Navigation as Nav
 import Html exposing (Html, a, button, div, input, nav, span, text)
 import Html.Attributes exposing (attribute, class, classList, href, placeholder, style, title, type_, value)
@@ -113,6 +114,7 @@ type alias Model =
 type Msg
     = UrlRequested Browser.UrlRequest
     | UrlChanged Url
+    | NoOp
     | GotZone Time.Zone
     | Tick Time.Posix
     | Refresh Time.Posix
@@ -224,7 +226,7 @@ route shared url =
         )
 
     else if path == "/how-it-works" then
-        ( HowItWorks, Cmd.none )
+        ( HowItWorks, Task.perform (always NoOp) (Dom.setViewport 0 0) )
 
     else if String.startsWith "/ws/" path then
         let
@@ -377,6 +379,9 @@ update msg model =
                             route shared url
                     in
                     follow ( { model | page = page, picker = False }, cmd )
+
+        NoOp ->
+            ( model, Cmd.none )
 
         GotZone z ->
             ( { model | shared = { shared | clock = { clock | zone = z } } }, Cmd.none )

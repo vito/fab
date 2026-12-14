@@ -87,8 +87,23 @@ try {
   await decisions.locator('[data-note="fab/ui/theme-default"]').getByText('check:themes').waitFor();
   await decisions.locator(`[data-note="${question}"]`).click();
   await page.locator('.history').getByText('Which format?').waitFor();
-  assert.deepEqual(errors, []);
   console.log('✔ legacy evidence and answer history in Memory');
+
+  // The sticky nav stays available far down Memory. Don't open at the last FAQ.
+  await page.setViewportSize({ width: 375, height: 680 });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  assert(await page.evaluate(() => scrollY > innerHeight), 'expected a long, scrolled Memory page');
+  await nav('How it works');
+  const heading = guide.getByRole('heading', { name: 'How it works' });
+  await heading.waitFor();
+  await page.waitForFunction(() => scrollY === 0);
+  assert(await heading.evaluate(el => {
+    const { top, bottom } = el.getBoundingClientRect();
+    return top >= document.querySelector('.topbar').getBoundingClientRect().bottom && bottom <= innerHeight;
+  }), 'guide heading must be visible below the mobile nav');
+  await page.screenshot({ path: 'screens/how-mobile.png' });
+  assert.deepEqual(errors, []);
+  console.log('✔ scrolled mobile Memory → How it works opens at the top');
 } finally {
   await browser.close();
 }
