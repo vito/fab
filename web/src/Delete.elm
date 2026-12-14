@@ -286,7 +286,8 @@ preview model p busy =
     , div [ class "delete-summary" ]
         [ b [] [ text "This goes for good: " ]
         , text (if summary == [] then "nothing" else String.join " · " summary)
-        , span [ class "muted" ] [ text ". There is no undo; the log keeps one line saying it happened." ]
+        , span [ class "muted" ] [ text ". There is no undo; the log records the deletion." ]
+        , div [] [ text p.historyNotice ]
         ]
     , Ui.when (p.workstreams /= [])
         (div [ class "delete-sec" ]

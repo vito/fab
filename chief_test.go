@@ -319,8 +319,19 @@ func TestChiefQueueProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	w, _, err := st.CreateWorkstream(ctx, Workstream{Title: "Example", Brief: "Testing", Repo: "vito/fab"})
+	w, ev, err := st.CreateWorkstream(ctx, Workstream{Title: "Example", Brief: "Testing", Repo: "vito/fab"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	const relay = "The owner answered note example/q.\nQuestion: Format?\nAnswer: CSV\nWith totals."
+	state := InitialState(w)
+	state["workstream"].(map[string]any)["brief"] = "Testing\n" + relay + "\nLater steer."
+	state["gates"] = []any{map[string]any{"report": "Evidence:\n" + relay + "\nNext finding."}}
+	raw, _ := json.Marshal(state)
+	if err := st.ApplyStep(ctx, ev, raw, StepResult{State: State(raw)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddFeed(ctx, w.ID, "agent.sent", map[string]string{"text": relay + "\nLater message."}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"pending-card", "closed-card"} {
@@ -344,6 +355,15 @@ func TestChiefQueueProjection(t *testing.T) {
 			body := resp.Body.String()
 			if resp.Code != 200 || !strings.Contains(body, "pending-card") || strings.Contains(body, "PRIVATE_") == persistent {
 				t.Fatalf("%s persistent=%t: %s", path, persistent, body)
+			}
+			if strings.HasPrefix(path, "/v1/workstreams/") {
+				message, _ := json.Marshal(relay + "\nLater message.")
+				if !strings.Contains(body, string(message)) {
+					t.Errorf("%s persistent=%t: incomplete message", path, persistent)
+				}
+				if path == "/v1/workstreams/"+w.ID && !strings.Contains(body, string(raw)) {
+					t.Errorf("persistent=%t: incomplete brief or gate report: %s", persistent, body)
+				}
 			}
 		}
 	}

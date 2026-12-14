@@ -1457,6 +1457,7 @@ type alias DeletePreview =
     { kind : String
     , root : String
     , token : String
+    , historyNotice : String
     , notes : List DeleteNote
     , workstreams : List DeleteWorkstream
     , grants : List Grant
@@ -1474,32 +1475,12 @@ deletePreviewDecoder : Decoder DeletePreview
 deletePreviewDecoder =
     let
         refs =
-            D.map3 (\blockedBy labelled quotes -> blockedBy ++ labelled ++ quotes)
+            D.map2 (++)
                 (opt "blockedBy"
                     (D.list (D.map2 (\id drops -> id ++ " stops waiting on " ++ String.join ", " drops) (str "id") (strs "drops")))
                     []
                 )
                 (opt "labelled" (D.list (D.map2 (\id l -> id ++ " loses its label " ++ l) (str "id") (str "label"))) [])
-                (opt "quotes"
-                    (D.list
-                        (D.map3
-                            (\ws n via ->
-                                (if via == "steer" then
-                                    "the steer into " ++ ws
-
-                                 else
-                                    "a message to an agent"
-                                )
-                                    ++ " loses the question and answer of "
-                                    ++ n
-                            )
-                            (str "ws")
-                            (str "note")
-                            (str "via")
-                        )
-                    )
-                    []
-                )
 
         gh =
             opt "github"
@@ -1529,6 +1510,7 @@ deletePreviewDecoder =
             |> andMap (str "kind")
             |> andMap (str "root")
             |> andMap (str "token")
+            |> andMap (str "historyNotice")
             |> andMap
                 (opt "notes"
                     (D.list (D.map6 DeleteNote (str "id") (str "kind") (str "status") (int "revisions") (str "title") (bool "workstream")))

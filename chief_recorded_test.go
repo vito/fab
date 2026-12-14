@@ -40,10 +40,12 @@ func TestRecordedChief(t *testing.T) {
 	if _, _, err := queue.CreateWorkstream(ctx, Workstream{ID: "work", Title: "Example", Repo: "vito/fab"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.PutNote(ctx, NoteInput{ID: "work/oops", Kind: "QUESTION", Text: "PRIVATE_RELAY_Q"}); err != nil {
+	question := "Which format?"
+	answer := "CSV\n" + strings.Repeat("Include totals. ", 15) + "End of answer."
+	if _, err := runner.PutNote(ctx, NoteInput{ID: "work/oops", Kind: "QUESTION", Text: question}); err != nil {
 		t.Fatal(err)
 	}
-	if _, relay, err := runner.AnswerNote(ctx, "work/oops", "PRIVATE_RELAY_A"); err != nil || len(relay.Steered) != 1 {
+	if _, relay, err := runner.AnswerNote(ctx, "work/oops", answer); err != nil || len(relay.Steered) != 1 {
 		t.Fatal(relay, err)
 	}
 	if _, err := queue.AddPrompt(ctx, "work", Prompt{ID: "closed", Type: "approval", Message: "PRIVATE_CARD"}); err != nil {
@@ -164,7 +166,17 @@ func TestRecordedChief(t *testing.T) {
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
-				for _, want := range []string{"Fresh prompt!", "approval-1", "private prompt approval-1", "private prompt closed", "note relay omitted", "check-1", "list please", "reply 0", "what happened?"} {
+				events := replayed[3].Blocks[0].Text
+				for _, want := range []string{
+					"note.recorded: work/oops QUESTION OPEN by AGENT: " + question,
+					"note.answered: work/oops DECISION OPEN by USER: " + answer,
+					"steer: The owner answered note work/oops.\nQuestion: " + question + "\nAnswer: " + answer,
+				} {
+					if !strings.Contains(events, want) {
+						t.Fatalf("missing %q in replayed events: %s", want, events)
+					}
+				}
+				for _, want := range []string{"Fresh prompt!", "approval-1", "private prompt approval-1", "private prompt closed", "check-1", "list please", "reply 0", "what happened?"} {
 					if !strings.Contains(string(raw), want) {
 						t.Fatalf("missing %s in reconstructed seed", want)
 					}
