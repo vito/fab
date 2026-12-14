@@ -23,6 +23,22 @@ type FabDev {
       .withExec(["node", "conversations.mjs"])
   }
 
+  """Live delivery submissions and a demo stack through draft creation."""
+  deliveryWeb(source: Workspace!): Void @check {
+    print(deliveryBrowser(source).stdout)
+    null
+  }
+
+  let deliveryBrowser(source: Workspace!): Container! {
+    browser.withFile("delivery.mjs", source.file("fab-dev/delivery.mjs"))
+      .withServiceBinding("fab", demoService(source, "2s", false, Random.string, deliveryDb(source), manual: true))
+      .withExec(["node", "delivery.mjs"])
+  }
+
+  deliveryScreens(source: Workspace!): Directory! {
+    deliveryBrowser(source).directory("screens")
+  }
+
   """Submit both example documents and exercise the demo's report viewer."""
   reports(source: Workspace!): Void @check {
     let tool = Dagger.delivery(workstream: "sample", fab: deliveryFixture(source), writer: "test-sample").reportTools
@@ -482,10 +498,11 @@ type FabDev {
     demoService(source, settle, noToken, instance, null)
   }
 
-  let demoService(source: Workspace!, settle: String!, noToken: Boolean!, instance: String!, db: File): Service! {
+  let demoService(source: Workspace!, settle: String!, noToken: Boolean!, instance: String!, db: File, manual: Boolean! = false): Service! {
     # Browsers reach it as http://fab:7070 (a service binding named fab).
     # Its owner merges a delivered PR 20s after it opens, seen within 5s.
     let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--demo-merge-after", "20s", "--tick-deliver", "5s", "--listen", "0.0.0.0:7070", "--host", "fab"]
+    if (manual) { args += ["--tick=0s", "--tick-deliver=0s"] }
     if (noToken) {
       args += ["--demo-no-token"]
     }

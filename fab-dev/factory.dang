@@ -864,9 +864,13 @@ let checkFactoryImages(source: Workspace!): String! {
 }
 
 
-let deliveryFixture(source: Workspace!): Service! {
-  let db = goSource(source).withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
+let deliveryDb(source: Workspace!): File! {
+  goSource(source).withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
     .withExec(["go", "test", "-count=1", "-run=^TestSeedDelivery$", "."]).file("/tmp/fab.db")
+}
+
+let deliveryFixture(source: Workspace!): Service! {
+  let db = deliveryDb(source)
   container.from("alpine:3.22").withFile("/usr/local/bin/fab", fabBinary(source))
     .withFile("/demo/fab.db", db).withEnvVariable("FAB_HOME", "/demo").withEnvVariable("INSTANCE", Random.string)
     .withExposedPort(7070).asService(args: ["fab", "serve", "--demo", "--demo-scopes=false", "--demo-prompts=false", "--tick-deliver=0s", "--listen", "0.0.0.0:7070", "--host", "fab"]).start

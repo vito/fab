@@ -14,9 +14,9 @@ func TestSeedDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		state := `{"workstream":{"phase":"build","id":"` + id + `"},"round":{"build":2,"gate":1},"agents":[{"handle":"B-` + id + `","role":"builder"}],"lastGate":{"round":1,"review":{"findings":[{"number":1}]}}}`
+		state := `{"workstream":{"phase":"build","id":"` + id + `"},"round":{"build":2,"gate":1},"agents":[{"handle":"B-` + id + `","role":"builder"}],"gates":[{"round":1,"verdict":"BLOCK","review":{"findings":[{"number":1,"claim":"Missing default"}]}}],"lastGate":{"round":1,"review":{"findings":[{"number":1}]}}}`
 		if id == "sample" {
-			state = `{"workstream":{"phase":"deliver","id":"sample"},"round":{"build":2,"gate":1},"agents":[{"handle":"R","role":"report"}],"report":{"round":1,"status":"writing","handle":"R"}}`
+			state = `{"workstream":{"phase":"done","id":"sample"},"round":{"build":2,"gate":1},"agents":[{"handle":"R","role":"report"}],"report":{"round":1,"status":"writing","handle":"R"}}`
 		}
 		ev.writer = "test-" + id
 		if err := st.ApplyStep(t.Context(), ev, []byte(`{}`), StepResult{State: State(state)}, nil); err != nil {

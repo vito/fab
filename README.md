@@ -109,13 +109,17 @@ old one to exit (`$FAB_HOME/serve.lock`).
   gate attempt may leave an earlier, interrupted journal in the ledger.
   Restart doesn't clear a failure that was already recorded.
 - **Calls back to fab.** Reads (including chief reads, decisions and
-  attachments), review registration and submissions, `note()` and image
+  attachments), review registration, review and delivery submissions, `note()` and image
   uploads retry a brief outage in place, including refused connections,
   empty replies and HTTP 503. Each attempt gets up to 30s, with 1s, 2s,
   4s, 8s then 10s between attempts, for up to 10 minutes total. A step's
   shutdown grace still applies. Permanent refusals such as 400 or 409
-  return immediately. Registration reuses its nonce, submissions reuse
-  the run, actor and body, and uploads replace the same path. Each new
+  return immediately. Registration reuses its nonce; review submissions reuse
+  the run, actor and body. Delivery tools pin the current attempt, submit
+  with one nonce per invocation and keep images by plan revision. Success
+  means the ledger committed the submission. On the workstream page, expand
+  **Planned** for the proposed body before delivery. The next factory step
+  gets a snapshot from the ledger; transcripts are for inspection only. Each new
   `note()` gets a key so a lost response doesn't add another revision.
   Chief writes (including starts, steers and answers) are **not** retried.
   If an outcome is unknown, check the ledger before asking again. These
