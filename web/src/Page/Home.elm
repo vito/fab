@@ -59,8 +59,15 @@ emptyComposer =
     { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], model = "", status = Idle }
 
 
+type Section
+    = Board
+    | ReadyList
+    | NeedsList
+
+
 type alias Model =
     { workstreams : Maybe (List Summary)
+    , beforeJump : List Section
     , needs : List Need
     , ready : List Ready
     , models : List CatalogModel
@@ -92,11 +99,13 @@ type Msg
     | NoOp
 
 
-init : Shared -> Maybe Prefill -> ( Model, Cmd Msg )
-init _ prefill =
+init : Shared -> Maybe Prefill -> Bool -> ( Model, Cmd Msg )
+init _ prefill jumpToNeeds =
     let
         model =
-            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing }
+            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Nothing
+            , beforeJump = if jumpToNeeds then [ Board, ReadyList, NeedsList ] else []
+            }
     in
     case prefill of
         Just p ->
@@ -187,6 +196,26 @@ autoPath c =
         }
 
 
+{-| On mobile the board and Ready list push the rail down. Measure only
+once, after the initial layout has rendered, never on later feed updates.
+-}
+settled : Section -> Model -> ( Model, Cmd Msg )
+settled section model =
+    let
+        pending =
+            List.filter ((/=) section) model.beforeJump
+    in
+    ( { model | beforeJump = pending }
+    , if not (List.isEmpty model.beforeJump) && List.isEmpty pending then
+        Dom.getElement "needs-you"
+            |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
+            |> Task.attempt (always NoOp)
+
+      else
+        Cmd.none
+    )
+
+
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     let
@@ -198,22 +227,22 @@ update shared msg model =
     in
     case msg of
         GotWorkstreams (Ok ws) ->
-            ( { model | workstreams = Just ws, error = "" }, Cmd.none )
+            settled Board { model | workstreams = Just ws, error = "" }
 
         GotWorkstreams (Err e) ->
-            ( { model | error = e.message }, Cmd.none )
+            settled Board { model | error = e.message }
 
         GotNeeds (Ok n) ->
-            ( { model | needs = n, cards = Needs.sync n model.cards }, Cmd.none )
+            settled NeedsList { model | needs = n, cards = Needs.sync n model.cards }
 
         GotNeeds (Err _) ->
-            ( model, Cmd.none )
+            settled NeedsList model
 
         GotReady (Ok r) ->
-            ( { model | ready = r }, Cmd.none )
+            settled ReadyList { model | ready = r }
 
         GotReady (Err _) ->
-            ( model, Cmd.none )
+            settled ReadyList model
 
         GotModels (Ok ms) ->
             ( { model | models = ms }, Cmd.none )
@@ -333,7 +362,8 @@ view shared model =
     , body =
         [ div [ class "layout" ]
             [ div [ class "main" ]
-                [ viewComposer model.models model.composer
+                [ a [ class "chief-link", href "/conversations" ] [ Ui.icon Icon.messageCircle, text "Talk to a chief", span [ class "muted" ] [ text "Start or continue a conversation" ], Ui.icon Icon.arrowRight ]
+                , viewComposer model.models model.composer
                 , Ui.when (model.error /= "") (Ui.errorBanner model.error)
                 , case model.workstreams of
                     Nothing ->
@@ -343,7 +373,7 @@ view shared model =
                         board shared ws
                 , viewReady shared model
                 ]
-            , Html.aside [ class "rail" ]
+            , Html.aside [ class "rail", id "needs-you" ]
                 [ Ui.section { icon = Icon.inbox, title = "Needs you", count = nonZero (List.length model.needs), aside = [] }
                     [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you. Enjoy it." } model.needs model.cards) ]
                 ]

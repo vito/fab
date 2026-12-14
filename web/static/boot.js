@@ -72,11 +72,36 @@
     "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
     "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted", "scope.moved"];
 
+  // Tab-local: reloading one conversation must not pick up another tab's edits.
+  var DRAFTS = "fab-conversation-drafts";
+  function drafts() {
+    try { return JSON.parse(sessionStorage.getItem(DRAFTS) || "{}"); }
+    catch (e) { return null; }
+  }
+
   window.fab = {
     start: function () {
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
-        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now() },
+        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
+          documentId: crypto.getRandomValues(new Uint32Array(4)).join("-") },
+      });
+      // A cached document has an older Elm model than the tab's storage.
+      window.addEventListener("pageshow", function (e) {
+        if (e.persisted) app.ports.restoreDrafts.send(drafts());
+      });
+      app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
+        try {
+          var current = drafts();
+          // A receipt may run before pageshow restores the newer document's edits.
+          if (expected && current[key]?.submission !== expected) {
+            app.ports.restoreDrafts.send(current);
+            return;
+          }
+          if (draft === null) delete current[key];
+          else current[key] = draft;
+          sessionStorage.setItem(DRAFTS, JSON.stringify(current));
+        } catch (e) { app.ports.draftStorageFailed.send(null); }
       });
       dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
 
@@ -95,8 +120,19 @@
         app.ports.themeChanged.send(choice);
       });
 
-      var source = null;
-      app.ports.listen.subscribe(function (ws) {
+      var source = null, stream = "";
+      // Cached pages must not keep consuming the browser's SSE connections.
+      window.addEventListener("pagehide", function () { if (source) source.close(); });
+      window.addEventListener("pageshow", function (e) {
+        if (!e.persisted) return;
+        listen(stream);
+        // The fresh stream has no cursor for events missed while frozen.
+        // Refresh the restored page once, independently of its chat index.
+        source.addEventListener("open", function () { app.ports.feed.send("pageshow"); }, { once: true });
+      });
+      app.ports.listen.subscribe(listen);
+      function listen(ws) {
+        stream = ws;
         if (source) source.close();
         source = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
         source.onopen = function () { app.ports.live.send(true); };
@@ -104,7 +140,7 @@
         var kick = function (e) { app.ports.feed.send(e.type || "message"); };
         source.onmessage = kick;
         FEED.forEach(function (t) { source.addEventListener(t, kick); });
-      });
+      }
     },
   };
 })();

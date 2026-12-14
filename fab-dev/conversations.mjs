@@ -1,0 +1,446 @@
+// Exercise the real handlers first. Then intercept conversation requests for
+// timing and failure cases. One mobile check also delays and expands the board.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.launch({
+  executablePath: '/usr/bin/chromium', args: ['--no-sandbox'],
+  ignoreDefaultArgs: ['--disable-back-forward-cache'],
+});
+try {
+  const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
+  page.setDefaultTimeout(10000);
+  const errors = [], writes = [], otherWrites = [], reads = [];
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(...args) { super(...args); window.feed = this; }
+    };
+  });
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', r => {
+    if (r.method() !== 'GET' && !r.url().includes('/v1/conversations')) otherWrites.push(r.url());
+  });
+  const visit = path => page.goto(path, { waitUntil: 'domcontentloaded' });
+  const reload = () => page.reload({ waitUntil: 'domcontentloaded' });
+  const box = page.getByRole('textbox', { name: 'Message to chief' });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const send = button('Send');
+  const link = id => page.locator(`.chat-link[href="/conversations/${id}"]`);
+  const history = page.locator('.chat-history');
+  const shot = async name => {
+    await page.evaluate(() => document.fonts.ready);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${name}`);
+    await page.screenshot({ path: `screens/${name}.png` });
+  };
+  // No routes installed: these requests go to the demo's real database.
+  const posts = [];
+  const capture = req => {
+    if (req.method() !== 'GET') posts.push(new URL(req.url()).pathname);
+  };
+  page.on('request', capture);
+  const api = '/v1/conversations';
+  const saved = 'How is the export going?';
+  const fresh = 'What needs attention today?';
+  await visit('/conversations?kind=note&ref=atlas%2Forders');
+  assert.match(await box.inputValue(), /note \/atlas\/orders/);
+  await box.fill('Inspect the orders note');
+  await reload();
+  assert.equal(await box.inputValue(), 'Inspect the orders note');
+  await page.getByRole('link', { name: 'New', exact: true }).click();
+  await page.waitForURL('/conversations');
+  await page.locator('.chat-link').getByText(saved).waitFor();
+  assert.deepEqual(posts, []);
+  await shot('demo-new');
+  await box.fill(fresh);
+  await send.click();
+  await button('Pause').click();
+  await button('Resume').waitFor();
+  const id = new URL(page.url()).pathname.split('/').pop();
+  await box.fill('And tomorrow?');
+  assert(await send.isDisabled());
+  await shot('demo-paused');
+  await page.locator('.chat-link').getByText(saved).click();
+  await history.getByText(saved).waitFor();
+  const savedID = new URL(page.url()).pathname.split('/').pop();
+  assert.equal(await box.inputValue(), '');
+  const checkSaved = async () => {
+    await history.getByText(saved).waitFor();
+    assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+      saved, 'Reasoning', "I'll check both sources.", 'Call brief', 'Call events', 'Result events', 'Result brief', 'Reasoning',
+    ]);
+    for (const label of await history.locator('summary').all()) await label.click();
+    assert.deepEqual(await history.locator('pre').allTextContents(), [
+      'Check the brief and recent activity.', '{"scope":"atlas/export"}', '{"workstream":"atlas/export"}',
+      'The CSV build passed.', 'Include order totals.', 'Compare the output with the totals requirement.',
+    ]);
+  };
+  await checkSaved();
+  await reload();
+  await checkSaved();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await history.evaluate(el => { el.scrollTop = 0; });
+  await shot('demo-blocks');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await box.fill('Check the totals.');
+  await send.click();
+  await history.getByText('Check the totals.').waitFor();
+  await link(id).click();
+  await page.waitForURL(`/conversations/${id}`);
+  await reload();
+  await button('Resume').waitFor();
+  assert.equal(await box.inputValue(), 'And tomorrow?');
+  await button('Resume').click();
+  await history.getByText(/Demo chief · turn 1/).waitFor();
+  await send.click();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  await reload();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+    fresh, `Demo chief · turn 1. You started with: ${fresh}`, 'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
+  ]);
+  await link(savedID).click();
+  await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
+  assert.match(await history.innerText(), /interrupted/i);
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
+  page.off('request', capture);
+  console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
+
+  const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
+  const thread = (id, title, state, age) => ({
+    conversation: { id, title, state, model: 'gpt-5', updatedAt: new Date(Date.now() - age * 60000).toISOString() },
+    messages: [msg('USER', title)],
+  });
+  const a = thread('a-1', 'How should we export orders?', 'idle', 3);
+  const b = thread('b_2', 'Investigate the slow test suite', 'running', 8);
+  const c = thread('c', 'Compare cache strategies', 'waiting', 18);
+  const result = 'SKU,quantity,total\n' + 'A-121,3,12.00\n'.repeat(300) + 'END OF EXPORT';
+  const reasoning = 'The export brief may specify a file format.';
+  const longReasoning = 'Compare <formats> for the sample order.\n'.repeat(300) + 'End of comparison.';
+  const signature = 'synthetic-replay-metadata';
+  const answer = 'Use CSV for the first version. The orders team wants to open exports in a spreadsheet.';
+  const question = 'Should the file include totals or just line items?';
+  a.messages.push(
+    { role: 'ASSISTANT', text: '', blocks: [
+      { kind: 'THINKING', text: reasoning, signature },
+      { kind: 'TOOL_CALL', callId: 'one', toolName: 'brief', arguments: { scope: 'atlas/export' } },
+    ] },
+    { role: 'USER', text: '', blocks: [{ kind: 'TOOL_RESULT', callId: 'one', text: result }] },
+    { role: 'ASSISTANT', text: answer + question, blocks: [
+      { kind: 'TEXT', text: answer },
+      { kind: 'THINKING', text: longReasoning, signature },
+      { kind: 'TEXT', text: question },
+      { kind: 'THINKING', signature },
+    ] },
+  );
+  b.messages.push(msg('ASSISTANT', 'Checking the test timings.'));
+  const threads = [a, b, c];
+  let reject = false, lose = false, hold, offline = false;
+  await page.route('**/v1/conversations**', async route => {
+    const request = route.request();
+    const [, , , id, action] = new URL(request.url()).pathname.split('/');
+    const item = threads.find(d => d.conversation.id === id);
+    const reply = (json, status = 200) => route.fulfill({ status, json });
+    if (request.method() === 'GET') {
+      reads.push(id);
+      if (offline) return route.abort();
+      if (!id) return reply({ conversations: threads.map(d => d.conversation) });
+      return item ? reply(item) : reply({ error: 'No such conversation' }, 404);
+    }
+    assert.equal(request.method(), 'POST');
+    const body = request.postDataJSON();
+    writes.push({ id, action, body });
+    if (reject) return reply({ error: 'Chief is already busy' }, 409);
+    if (!id) {
+      const created = thread('new-42', body.text, 'running', 0);
+      created.conversation.model = body.model || '';
+      threads.unshift(created);
+      return reply(created, 202);
+    }
+    if (hold) await hold.promise;
+    assert(['messages', 'pause', 'resume'].includes(action));
+    if (action === 'messages') item.messages.push(msg('USER', body.text));
+    item.conversation.state = action === 'pause' ? 'paused' : 'running';
+    item.conversation.updatedAt = new Date().toISOString();
+    if (lose) return route.abort(); // committed but delivery is unconfirmed
+    return reply(item, action === 'messages' ? 202 : 200);
+  });
+
+  // These are separate documents, not SPA transitions. Back restores A's
+  // frozen Elm app, which hasn't seen B's edits.
+  await visit('/conversations/a-1');
+  await box.fill('Draft A');
+  await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  await visit('/conversations/b_2');
+  await box.fill('Draft B');
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored);
+  assert.equal(await box.inputValue(), 'Draft A');
+  await box.fill('Edit A');
+  await link('b_2').click();
+  await history.getByText(/slow test/).waitFor();
+  assert.equal(await box.inputValue(), 'Draft B');
+  await reload();
+  assert.equal(await box.inputValue(), 'Draft B');
+  await box.fill('');
+  await link('a-1').click();
+  await history.getByText(/Use CSV/).waitFor();
+  assert.equal(await box.inputValue(), 'Edit A');
+  await box.fill('');
+  console.log('✔ cross-document Back preserves both drafts in memory and storage');
+
+  await visit('/');
+  const dot = page.locator('nav .working[href="/conversations"]');
+  await dot.waitFor();
+  // Let the initial index read finish before EventSource opens.
+  const openFeed = Promise.withResolvers();
+  await page.route('**/v1/events', async route => { await openFeed.promise; await route.continue(); });
+  reads.length = 0;
+  await reload();
+  await dot.waitFor();
+  openFeed.resolve();
+  await page.locator('.live.up').waitFor();
+  await page.unroute('**/v1/events');
+  assert.deepEqual(reads, [undefined], 'one startup summary request');
+  const states = threads.map(t => t.conversation.state);
+  threads.forEach(t => { t.conversation.state = 'idle'; });
+  await page.evaluate(() => {
+    window.feed.dispatchEvent(new Event('error'));
+    window.feed.dispatchEvent(new Event('open'));
+  });
+  await dot.waitFor({ state: 'detached' });
+  threads.forEach((t, i) => { t.conversation.state = states[i]; });
+  console.log('✔ one startup read, activity on Home load, reload and reconnect');
+
+  // Home's feed is closed while the document is frozen. No later event
+  // should be necessary to see a TASK created in the meantime.
+  await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  await visit('/how-it-works');
+  const note = await page.request.post('/v1/notes', { data: {
+    id: 'atlas/while-away', kind: 'TASK', text: 'Ready while away', labels: ['repo:sample/atlas'],
+  } });
+  assert.equal(note.status(), 201);
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored);
+  await page.locator('[data-start="atlas/while-away"]').waitFor();
+  await dot.waitFor();
+  console.log('✔ cached Home refreshes both Ready and chief activity on Back');
+  await page.locator('.chief-link').click();
+  await link('a-1').waitFor();
+  const picker = page.getByLabel('Chief model');
+  await picker.waitFor();
+  await shot('starter');
+  await box.fill('Unrelated new draft');
+  for (const kind of ['note', 'scope', 'workstream']) {
+    await visit(`/conversations?kind=${kind}&ref=atlas%2Fexport`);
+    assert((await box.inputValue()).includes(`${kind} /atlas/export`));
+    await box.fill(`My ${kind} draft`);
+    await reload();
+    assert.equal(await box.inputValue(), `My ${kind} draft`);
+  }
+  await page.locator('nav [href="/conversations"]').click();
+  await page.waitForFunction(() => document.querySelector('.chat-composer textarea')?.value === 'Unrelated new draft');
+  assert.deepEqual([...writes, ...otherWrites], []);
+  console.log('✔ editable, independent Discuss drafts, no actions on visit or reload');
+
+  await box.fill('Review the migration plan');
+  const [model] = await picker.selectOption({ index: 1 });
+  await send.click();
+  await page.waitForURL('/conversations/new-42');
+  await button('Pause').waitFor();
+  assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model } }]);
+  await box.fill('One more thing');
+  assert(await send.isDisabled());
+  await button('Pause').click();
+  await button('Resume').click();
+  await button('Pause').waitFor();
+  assert.deepEqual(writes.slice(1), ['pause', 'resume'].map(action => ({ id: 'new-42', action, body: {} })));
+  assert.equal(await box.inputValue(), 'One more thing');
+  await link('a-1').click();
+  await history.getByText(/Use CSV/).waitFor();
+  const checkBlocks = async () => {
+    await history.getByText(answer).waitFor();
+    assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+      a.conversation.title, 'Reasoning', 'Call brief', 'Result brief', answer, 'Reasoning', question,
+    ]);
+    assert(!(await history.innerHTML()).includes(signature));
+    assert.equal(await history.locator('details[open]').count(), 0);
+  };
+  const reasoningLabels = history.getByText('Reasoning', { exact: true });
+  await checkBlocks();
+  await reasoningLabels.first().click();
+  await history.getByText(reasoning).waitFor();
+  await shot('reasoning');
+  await reload();
+  await checkBlocks();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await reasoningLabels.first().click();
+  await history.getByText(reasoning).waitFor();
+  await history.getByText('Call brief').click();
+  await history.getByText(/atlas\/export/).waitFor();
+  await shot('thread');
+  await reasoningLabels.last().click();
+  const longBlock = history.locator('pre').filter({ hasText: 'End of comparison.' });
+  await longBlock.waitFor();
+  assert.equal(await longBlock.textContent(), longReasoning);
+  assert(await longBlock.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+  }));
+  await history.getByText('Result brief').click();
+  assert.equal(await history.locator('pre').filter({ hasText: 'END OF EXPORT' }).textContent(), result);
+  await box.fill('Include totals');
+  await link('b_2').click();
+  await history.getByText(/slow test/).waitFor();
+  assert.equal(await box.inputValue(), '');
+  await box.fill('Only integration tests');
+  await reload();
+  assert.equal(await box.inputValue(), 'Only integration tests');
+  await history.getByText('Checking the test timings.').waitFor();
+  assert.equal(await reasoningLabels.count(), 0);
+  assert(!(await history.innerText()).includes('CSV'));
+  console.log('✔ ordered reasoning, full text after reload, no signatures or placeholders');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot('mobile');
+  await link('a-1').click();
+  await history.getByText(/Use CSV/).waitFor();
+  assert.equal(await box.inputValue(), 'Include totals');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  console.log('✔ model, create, pause/resume without send, full tool blocks, isolated threads and reload');
+
+  reject = true;
+  await send.click();
+  await page.getByText('Chief is already busy').waitFor();
+  assert.equal(await box.inputValue(), 'Include totals');
+  reject = false;
+  hold = Promise.withResolvers();
+  await send.click();
+  await page.locator('.chat-composer textarea:disabled').waitFor();
+  await link('b_2').click();
+  await history.getByText(/slow test/).waitFor();
+  hold.resolve();
+  await link('a-1').getByText('running', { exact: true }).waitFor();
+  assert.equal(await box.inputValue(), 'Only integration tests');
+  assert(!(await history.innerText()).includes('totals'));
+  assert.deepEqual(writes.at(-1), { id: 'a-1', action: 'messages', body: { text: 'Include totals' } });
+  a.conversation.state = 'interrupted';
+  a.error = 'Connection closed';
+  await link('a-1').getByText('interrupted').waitFor(); // polling, no SSE
+  await link('a-1').click();
+  await page.getByText(/Turn interrupted/).waitFor();
+  await history.getByText('Include totals', { exact: true }).waitFor();
+  assert.equal(await box.inputValue(), '');
+  await box.fill('Check progress first');
+  lose = true;
+  await send.click();
+  await page.getByText(/Outcome unknown/).waitFor();
+  lose = false;
+  await history.getByText('Check progress first').waitFor();
+  await button('Pause').click();
+  await button('Resume').click();
+  await button('Pause').waitFor();
+  a.conversation.state = 'idle';
+  await reload();
+  await page.getByText(/Outcome unknown/).waitFor();
+  assert.equal(await box.inputValue(), 'Check progress first');
+  offline = true;
+  await page.getByText(/Showing last update/).waitFor();
+  assert(await send.isDisabled());
+  offline = false;
+  a.conversation.state = 'failed';
+  a.error = 'Model unavailable';
+  await page.getByText('Model unavailable').waitFor();
+  assert.equal(await box.inputValue(), 'Check progress first');
+  assert.equal(writes.length, 8);
+  console.log('✔ busy, late receipt, background refresh, interrupted, uncertain delivery, reconnect and failure');
+
+  // Don't move a reader inspecting earlier tool results. Latest opts back in.
+  await history.getByText('Result brief').click();
+  await history.evaluate(el => { el.scrollTop = 0; });
+  const append = text => {
+    a.messages.push(msg('ASSISTANT', text));
+    a.conversation.updatedAt = new Date().toISOString();
+  };
+  append('```sql\n' + 'SELECT total FROM orders;\n'.repeat(60) + '```\nReady for review.');
+  await history.locator('.chat-code').waitFor();
+  assert(await history.locator('details[open]').count());
+  assert.equal(await history.evaluate(el => el.scrollTop), 0);
+  await button('Latest ↓').click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.chat-history');
+    return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+  });
+  await visit('/conversations/c');
+  await page.locator('.chat-progress a').waitFor();
+  await page.locator('.live.up').waitFor();
+  await link('c').waitFor();
+  reads.length = 0;
+  await page.evaluate(async () => {
+    for (let n = 0; n < 4; n++) {
+      window.feed.dispatchEvent(new Event('agent.state'));
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+  });
+  // At most one scheduled poll, never a refresh per unrelated SSE entry.
+  assert(reads.length <= 2, `unexpected conversation reads: ${JSON.stringify(reads)}`);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route('**/v1/workstreams', async route => {
+    const { workstreams } = await (await route.fetch()).json();
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await route.fulfill({ json: { workstreams: Array.from({ length: 16 }, (_, i) =>
+      ({ ...workstreams[0], id: `board-${i}`, phase: 'build' })) } });
+  });
+  await page.locator('.chat-progress a').click();
+  await page.waitForURL('/#needs-you');
+  await page.locator('[data-ws="board-15"]').waitFor();
+  await page.waitForFunction(() => {
+    const top = document.querySelector('#needs-you').getBoundingClientRect().top;
+    return top >= 56 && top < innerHeight / 2;
+  });
+  await page.unroute('**/v1/workstreams');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  console.log('✔ unrelated SSE does not refetch conversations; delayed board leaves mobile prompts in view');
+  await visit('/conversations/missing');
+  await page.getByText(/No such conversation/).waitFor();
+  assert.deepEqual(otherWrites, []);
+  await page.getByLabel('colour scheme').click();
+  await page.locator('.menu button').last().click();
+  await link('a-1').click();
+  await history.getByText(/Use CSV/).waitFor();
+  await shot('alternate');
+  await page.locator('nav [href="/"]').click();
+  await page.locator('[name=title]').fill('Keep ordinary Start');
+  await page.locator('#composer-repo').fill('sample/atlas');
+  await page.locator('#composer-start').click();
+  await page.locator('.composer-status').getByText(/Started/).waitFor();
+  assert.equal(writes.length, 8);
+
+  // The first document's send must not clear a newer edit to the same key.
+  await visit('/conversations/a-1?first');
+  await box.fill('Slow send');
+  hold = Promise.withResolvers();
+  const started = page.waitForRequest(r => r.url().endsWith('/a-1/messages') && r.method() === 'POST');
+  await send.click();
+  await started;
+  await visit('/conversations/a-1');
+  assert.equal(await box.inputValue(), 'Slow send');
+  await box.fill('Unsent after submit');
+  await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  hold.resolve();
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForFunction(() => location.search === '?first');
+  await history.getByText('Slow send').waitFor();
+  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await page.goForward({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored);
+  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await reload();
+  assert.equal(await box.inputValue(), 'Unsent after submit');
+  assert.equal(writes.length, 9);
+  console.log('✔ delayed receipt preserves the next draft across Back, Forward and reload');
+  assert.deepEqual(errors, []);
+  console.log('✔ pending prompt link, missing conversation, alternate scheme, real demo Start');
+} finally {
+  await browser.close();
+}

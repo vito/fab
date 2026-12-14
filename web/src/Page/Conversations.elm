@@ -1,0 +1,867 @@
+port module Page.Conversations exposing (Model, Msg(..), Target(..), enter, init, leave, new, subscriptions, update, view, working)
+
+{-| Only the visible transcript is resident. Drafts and writes belong to their
+own URLs, even when the owner leaves the page before a receipt comes back.
+-}
+
+import Api exposing (Conversation, ConversationAction(..), ConversationDetail)
+import Browser.Dom as Dom
+import Dict exposing (Dict)
+import Html exposing (Html, a, div, span, text)
+import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, selected, title, type_, value)
+import Html.Events exposing (onClick, onInput, onSubmit)
+import Html.Keyed as Keyed
+import Html.Lazy as Lazy
+import Icon
+import Json.Decode as D
+import Shared exposing (Shared)
+import Task
+import Time
+import Ui
+import Url
+
+
+type Target
+    = New
+    | Discuss String String
+    | Thread String
+
+
+new : String -> String -> Target
+new kind ref =
+    if List.member kind [ "note", "scope", "workstream" ] && String.trim ref /= "" then
+        Discuss kind ref
+
+    else
+        New
+
+
+url : Target -> String
+url target =
+    case target of
+        New ->
+            "/conversations"
+
+        Discuss kind ref ->
+            "/conversations?kind=" ++ kind ++ "&ref=" ++ Url.percentEncode ref
+
+        Thread name ->
+            "/conversations/" ++ Api.escape name
+
+
+type alias Draft =
+    { body : String, model : String, uncertain : Bool, submission : String }
+
+
+-- A nonempty third field makes a receipt conditional on that submission.
+port saveDraft : ( String, Maybe Draft, String ) -> Cmd msg
+
+
+port restoreDrafts : (D.Value -> msg) -> Sub msg
+
+
+port draftStorageFailed : (() -> msg) -> Sub msg
+
+
+type alias Model =
+    { active : Maybe Target
+    , drafts : Dict String Draft
+    , storageFailed : Bool
+    , documentId : String
+    , sequence : Int
+    , sending : Dict String ConversationAction
+    , errors : Dict String String
+    , models : List Api.CatalogModel
+    , threads : Maybe (List Conversation)
+    , listError : String
+    , detail : Maybe ConversationDetail
+    , detailError : String
+    , generation : Int
+    , loadingList : Bool
+    , loadingDetail : Bool
+    , atEnd : Bool
+    }
+
+
+draftsDecoder : D.Decoder (Dict String Draft)
+draftsDecoder =
+    D.dict
+        (D.map4 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool)
+            (D.oneOf [ D.field "submission" D.string, D.succeed "" ])
+        )
+
+
+init : D.Value -> Model
+init flags =
+    let
+        stored =
+            D.decodeValue (D.field "drafts" draftsDecoder) flags
+    in
+    { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
+    , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
+    , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
+    , detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
+    }
+
+
+draftFor : Target -> Model -> Draft
+draftFor target m =
+    let
+        seed =
+            case target of
+                Discuss kind ref ->
+                    "Please inspect the Fab " ++ kind ++ " /" ++ ref ++ " and discuss it with me.\n\n"
+
+                _ ->
+                    ""
+    in
+    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed "" False "")
+
+
+type Msg
+    = Refresh
+    | GotThreads Int (Result Api.Error (List Conversation))
+    | GotDetail Int String (Result Api.Error ConversationDetail)
+    | GotModels (Result Api.Error (List Api.CatalogModel))
+    | Edit Target Draft
+    | RestoreDrafts D.Value
+    | StorageFailed
+    | Send Target
+    | Control ConversationAction
+    | Receipt Target String (Result Api.Error ConversationDetail)
+    | Reading String Bool
+    | Latest String
+    | NoOp
+
+
+working : Model -> Bool
+working m =
+    List.any (\c -> List.member c.state [ "running", "waiting" ]) (Maybe.withDefault [] m.threads)
+
+
+subscriptions : Model -> Sub Msg
+subscriptions m =
+    Sub.batch
+        [ draftStorageFailed (always StorageFailed)
+        , restoreDrafts RestoreDrafts
+        , if m.active /= Nothing then
+            Time.every 5000 (always Refresh)
+
+          else
+            -- Another tab or device can start a chief while we're on Home.
+            Time.every 30000 (always Refresh)
+        ]
+
+
+{-| Fence reads on navigation and write receipts, including A → B → A.
+Within a generation allow just one outstanding read per resource.
+-}
+invalidate : Model -> Model
+invalidate m =
+    { m | generation = m.generation + 1, loadingList = False, loadingDetail = False }
+
+
+leave : Model -> ( Model, Cmd Msg )
+leave m =
+    if m.active /= Nothing then
+        ( reset m, Cmd.none )
+
+    else if m.threads == Nothing then
+        refresh ( m, Cmd.none )
+
+    else
+        ( m, Cmd.none )
+
+
+reset : Model -> Model
+reset m =
+    invalidate { m | active = Nothing, detail = Nothing, detailError = "", atEnd = True }
+
+
+enter : Target -> Model -> ( Model, Cmd Msg )
+enter target old =
+    let
+        m =
+            reset old
+
+        load =
+            case target of
+                Thread name ->
+                    fetch name { m | active = Just target }
+
+                _ ->
+                    ( { m | active = Just target }, Api.getModels GotModels )
+    in
+    refresh load |> withCmd (Task.perform (always NoOp) (Dom.setViewport 0 0))
+
+
+withCmd : Cmd Msg -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+withCmd cmd ( m, other ) =
+    ( m, Cmd.batch [ cmd, other ] )
+
+
+refresh : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+refresh ( m, cmd ) =
+    if m.loadingList then
+        ( m, cmd )
+
+    else
+        ( { m | loadingList = True }, Cmd.batch [ cmd, Api.getConversations (GotThreads m.generation) ] )
+
+
+fetch : String -> Model -> ( Model, Cmd Msg )
+fetch name m =
+    if m.loadingDetail || Dict.member (url (Thread name)) m.sending then
+        ( m, Cmd.none )
+
+    else
+        ( { m | loadingDetail = True }, Api.getConversation name (GotDetail m.generation name) )
+
+
+update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
+update shared msg m =
+    let
+        stay =
+            ( m, Cmd.none )
+    in
+    case msg of
+        Refresh ->
+            refresh stay
+
+        GotThreads gen result ->
+            if gen /= m.generation then
+                stay
+
+            else
+                let
+                    next =
+                        case result of
+                            Err e ->
+                                { m | loadingList = False, listError = e.message }
+
+                            Ok threads ->
+                                { m | loadingList = False, listError = "", threads = Just threads }
+                in
+                case m.active of
+                    Just (Thread name) ->
+                        let
+                            summary =
+                                List.filter (\c -> c.id == name) (Maybe.withDefault [] next.threads) |> List.head
+                        in
+                        -- Avoid downloading a long, idle transcript on every tick.
+                        if next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
+                            fetch name next
+
+                        else
+                            ( next, Cmd.none )
+
+                    _ ->
+                        ( next, Cmd.none )
+
+        GotDetail gen name result ->
+            if gen /= m.generation || m.active /= Just (Thread name) then
+                stay
+
+            else
+                case result of
+                    Ok d ->
+                        if d.conversation.id == name then
+                            show d { m | loadingDetail = False }
+
+                        else
+                            ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
+
+                    Err e ->
+                        ( { m | loadingDetail = False, detailError = e.message }, Cmd.none )
+
+        GotModels result ->
+            -- The conversation API accepts a model name, not a provider override.
+            ( { m | models = Result.withDefault m.models result |> List.filter (\item -> item.provider == "") }, Cmd.none )
+
+        RestoreDrafts value ->
+            case D.decodeValue draftsDecoder value of
+                Ok drafts ->
+                    refresh ( { m | drafts = drafts }, Cmd.none )
+
+                Err _ ->
+                    ( { m | storageFailed = True }, Cmd.none )
+
+        StorageFailed ->
+            ( { m | storageFailed = True }, Cmd.none )
+
+        Edit target draft ->
+            if Dict.member (url target) m.sending then
+                stay
+
+            else
+                save target "" (Just { draft | submission = "" }) m
+
+        Send target ->
+            let
+                draft =
+                    draftFor target m
+            in
+            if m.active /= Just target || String.trim draft.body == "" || not (canSend target m) then
+                stay
+
+            else
+                case target of
+                    Thread name ->
+                        submit target (Continue name draft.body) m
+
+                    _ ->
+                        submit target (Create draft.body draft.model) m
+
+        Control action ->
+            case m.detail of
+                Just d ->
+                    if control d.conversation == Just action && m.detailError == "" then
+                        submit (Thread d.conversation.id) action m
+
+                    else
+                        stay
+
+                Nothing ->
+                    stay
+
+        Receipt target submission result ->
+            if submission /= "" && (draftFor target m).submission /= submission then
+                -- This document was cached while another one edited the draft.
+                refresh ( { m | sending = Dict.remove (url target) m.sending }, Cmd.none )
+
+            else
+                receive shared target result m
+
+        Reading name atEnd ->
+            if m.active == Just (Thread name) then
+                ( { m | atEnd = atEnd }, Cmd.none )
+
+            else
+                stay
+
+        Latest name ->
+            ( { m | atEnd = True }, latest name )
+
+        NoOp ->
+            stay
+
+
+show : ConversationDetail -> Model -> ( Model, Cmd Msg )
+show d m =
+    if m.detail == Just d then
+        ( { m | detailError = "" }, Cmd.none )
+
+    else
+        ( { m | detail = Just d, detailError = "" }
+        , if m.atEnd then latest d.conversation.id else Cmd.none
+        )
+
+
+latest : String -> Cmd Msg
+latest name =
+    Dom.setViewportOf ("history-" ++ name) 0 100000000 |> Task.attempt (always NoOp)
+
+
+save : Target -> String -> Maybe Draft -> Model -> ( Model, Cmd Msg )
+save target expected draft m =
+    let
+        drafts =
+            Dict.update (url target) (always draft) m.drafts
+    in
+    ( { m | drafts = drafts }, saveDraft ( url target, draft, expected ) )
+
+
+canSend : Target -> Model -> Bool
+canSend target m =
+    case target of
+        Thread _ ->
+            m.detailError == "" && List.member (Maybe.map (\d -> d.conversation.state) m.detail) [ Just "idle", Just "interrupted", Just "failed" ]
+
+        _ ->
+            True
+
+
+control : Conversation -> Maybe ConversationAction
+control c =
+    case c.state of
+        "running" ->
+            Just (Pause c.id)
+
+        "paused" ->
+            Just (Resume c.id)
+
+        _ ->
+            Nothing
+
+
+submit : Target -> ConversationAction -> Model -> ( Model, Cmd Msg )
+submit target action m =
+    let
+        key =
+            url target
+
+        draft =
+            draftFor target m
+
+        submission =
+            if sendsMessage action then
+                m.documentId ++ ":" ++ String.fromInt m.sequence
+
+            else
+                ""
+
+        pending =
+            { draft | submission = submission }
+    in
+    if Dict.member key m.sending then
+        ( m, Cmd.none )
+
+    else
+        -- On reload before a send receipt, restore a warning, not a retry.
+        -- Keep the prior uncertainty in memory in case this attempt is refused.
+        ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors
+            , sequence = m.sequence + 1
+            , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
+          }
+        , Cmd.batch
+            [ Api.actOnConversation action (Receipt target submission)
+            , if submission /= "" then
+                saveDraft ( key, Just { pending | uncertain = True }, "" )
+
+              else
+                Cmd.none
+            ]
+        )
+
+
+sendsMessage : ConversationAction -> Bool
+sendsMessage action =
+    case action of
+        Create _ _ ->
+            True
+
+        Continue _ _ ->
+            True
+
+        _ ->
+            False
+
+
+receive : Shared -> Target -> Result Api.Error ConversationDetail -> Model -> ( Model, Cmd Msg )
+receive shared target result m =
+    let
+        key =
+            url target
+
+        visible =
+            m.active == Just target
+
+        next =
+            { m | sending = Dict.remove key m.sending }
+
+        draft =
+            draftFor target m
+
+        sent =
+            Dict.get key m.sending |> Maybe.map sendsMessage |> Maybe.withDefault False
+
+        failed message unknown =
+            let
+                problem =
+                    { next | errors = Dict.insert key message m.errors }
+            in
+            if sent then
+                save target draft.submission (Just { draft | uncertain = draft.uncertain || unknown, submission = "" }) problem |> refresh
+
+            else
+                refresh ( problem, Cmd.none )
+    in
+    case result of
+        Err e ->
+            failed e.message (e.status < 400 || e.status >= 500)
+
+        Ok d ->
+            let
+                name =
+                    d.conversation.id
+
+                ( cleared, persist ) =
+                    if sent then
+                        save target draft.submission Nothing next
+
+                    else
+                        ( next, Cmd.none )
+            in
+            case target of
+                Thread expected ->
+                    if name /= expected then
+                        failed "Received a different conversation." True
+
+                    else if visible then
+                        show d (invalidate cleared) |> withCmd persist |> refresh
+
+                    else
+                        refresh ( cleared, persist )
+
+                _ ->
+                    if visible then
+                        ( cleared, Cmd.batch [ persist, Ui.navigate shared.key (url (Thread name)) ] )
+
+                    else
+                        refresh ( cleared, persist )
+
+
+-- VIEW
+
+
+view : Shared -> Target -> Model -> { title : String, body : List (Html Msg) }
+view shared target m =
+    { title = (Maybe.map (\d -> d.conversation.title ++ " · ") m.detail |> Maybe.withDefault "") ++ "Conversations · fab"
+    , body =
+        [ div [ class "chats" ]
+            [ Html.aside [ class "chat-index" ]
+                [ div [ class "row" ]
+                    [ Html.h2 [ class "grow" ] [ text "Conversations" ]
+                    , a [ class "btn", href (url New) ] [ Ui.icon Icon.plus, text "New" ]
+                    ]
+                , Ui.when (m.listError /= "") (warning ("List refresh failed: " ++ m.listError))
+                , div [ class "chat-list" ]
+                    (case m.threads of
+                        Nothing ->
+                            [ Ui.when (m.listError == "") Ui.loading ]
+
+                        Just [] ->
+                            [ div [ class "muted" ] [ text "No conversations yet." ] ]
+
+                        Just threads ->
+                            List.map (threadLink shared m target) threads
+                    )
+                ]
+            , Keyed.node "div" [ class "chat-main" ]
+                [ ( url target
+                  , case target of
+                        Thread _ ->
+                            threadView target m
+
+                        _ ->
+                            div [ class "chat-new" ]
+                                [ Ui.icon Icon.messageCircle
+                                , Html.h1 [] [ text "Talk to a chief" ]
+                                , Html.p [ class "muted" ] [ text "Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief." ]
+                                , composer target m
+                                , Html.p [ class "small muted" ] [ text "Ready to start a workstream instead? ", a [ href "/" ] [ text "Start on Home" ] ]
+                                ]
+                  )
+                ]
+            ]
+        ]
+    }
+
+
+warning : String -> Html msg
+warning message =
+    div [ class "chat-warning", attribute "role" "alert" ] [ text message ]
+
+
+threadLink : Shared -> Model -> Target -> Conversation -> Html Msg
+threadLink shared m target c =
+    let
+        key =
+            url (Thread c.id)
+    in
+    a [ class "chat-link", classList [ ( "current", target == Thread c.id ) ], href key, title c.title ]
+        [ span [ class "chat-subject" ] [ text c.title ]
+        , span [ class "row small muted" ]
+            [ status c
+            , if Dict.member key m.errors then
+                text "Check send"
+
+              else if (draftFor (Thread c.id) m).body /= "" then
+                text "Draft"
+
+              else
+                Ui.none
+            , span [ class "grow" ] []
+            , Ui.timeAgo shared.clock c.updatedAt
+            ]
+        ]
+
+
+status : Conversation -> Html msg
+status c =
+    let
+        tone =
+            case c.state of
+                "running" ->
+                    Ui.Green
+
+                "idle" ->
+                    Ui.Muted
+
+                "failed" ->
+                    Ui.Red
+
+                _ ->
+                    Ui.Orange
+    in
+    Ui.pill tone [] [ Ui.liveDot tone (c.state == "running"), text c.state ]
+
+
+threadView : Target -> Model -> Html Msg
+threadView target m =
+    case m.detail of
+        Nothing ->
+            if m.detailError == "" then
+                Ui.loading
+
+            else
+                warning ("Cannot open conversation: " ++ m.detailError)
+
+        Just d ->
+            let
+                c =
+                    d.conversation
+
+                busy =
+                    Dict.member (url target) m.sending
+            in
+            div [ class "chat-thread" ]
+                [ div [ class "chat-heading" ]
+                    [ Html.h1 [ class "ellipsis", title c.title ] [ text c.title ]
+                    , div [ class "row small", attribute "role" "status" ]
+                        [ status c
+                        , span [ class "mono muted ellipsis" ] [ text c.model ]
+                        , span [ class "grow" ] []
+                        , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
+                        , case control c of
+                            Just action ->
+                                Ui.btn "" [ disabled (busy || m.detailError /= ""), onClick (Control action) ]
+                                    (if c.state == "paused" then
+                                        [ Ui.icon Icon.play, text "Resume" ]
+
+                                     else
+                                        [ Ui.icon Icon.pause, text "Pause" ]
+                                    )
+
+                            Nothing ->
+                                Ui.none
+                        ]
+                    ]
+                , Lazy.lazy2 history c.id d.messages
+                , div [ class "chat-foot" ]
+                    [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
+                    , progress d
+                    , composer target m
+                    ]
+                ]
+
+
+progress : ConversationDetail -> Html Msg
+progress d =
+    div [ class "chat-progress", attribute "role" "status" ]
+        [ case d.conversation.state of
+            "running" ->
+                span [ class "row" ] [ Ui.spinner, text "Chief is working… You can leave this page." ]
+
+            "waiting" ->
+                span [] [ text "Check ", a [ href "/#needs-you" ] [ text "Needs you" ], text " for pending prompts. Don’t send credentials here." ]
+
+            "paused" ->
+                text "Resume continues without sending your draft."
+
+            "interrupted" ->
+                text "Turn interrupted. Check what finished before sending further instructions."
+
+            "failed" ->
+                text "Turn failed. Check for partial work before continuing."
+
+            _ ->
+                Ui.none
+        , Ui.when (d.error /= "") (warning d.error)
+        ]
+
+
+composer : Target -> Model -> Html Msg
+composer target m =
+    let
+        draft =
+            draftFor target m
+
+        key =
+            url target
+
+        busy =
+            Dict.member key m.sending
+
+        fresh =
+            case target of
+                Thread _ ->
+                    False
+
+                _ ->
+                    True
+    in
+    Html.form [ class "chat-composer card", onSubmit (Send target) ]
+        [ case Dict.get key m.errors of
+            Just message ->
+                warning message
+
+            Nothing ->
+                Ui.none
+        , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
+        , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
+        , Html.textarea
+            [ attribute "aria-label" "Message to chief", rows (if fresh then 5 else 2)
+            , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
+            , value draft.body, disabled busy, onInput (\s -> Edit target { draft | body = s })
+            ] []
+        , div [ class "row" ]
+            [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
+                (Html.select [ class "select", attribute "aria-label" "Chief model", disabled busy, onInput (\s -> Edit target { draft | model = s }) ]
+                    (List.map (\name -> Html.option [ value name, selected (draft.model == name) ] [ text (if name == "" then "Default model" else name) ])
+                        ("" :: (if List.isEmpty m.models then [ draft.model ] else List.map .model m.models))
+                    )
+                )
+            , span [ class "grow" ] []
+            , Ui.btn "primary" [ type_ "submit", disabled (busy || not (canSend target m) || String.trim draft.body == "") ]
+                [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
+            ]
+        ]
+
+
+history : String -> List Api.Transcript -> Html Msg
+history name messages =
+    let
+        scroll =
+            D.field "target" <|
+                D.map3 (\top height total -> Reading name (top + height >= total - 24))
+                    (D.field "scrollTop" D.float)
+                    (D.field "clientHeight" D.float)
+                    (D.field "scrollHeight" D.float)
+
+        -- Results carry a call ID, not a tool name. Match within each turn:
+        -- parallel calls can finish out of order and later turns can reuse IDs.
+        remember b calls =
+            if b.kind == "TOOL_CALL" && b.callId /= "" then
+                Dict.insert b.callId b.toolName calls
+
+            else
+                calls
+
+        render item ( calls, rows ) =
+            let
+                current =
+                    if item.turnState == "" then calls else Dict.empty
+
+                resolve b =
+                    if b.kind == "TOOL_RESULT" && b.toolName == "" then
+                        { b | toolName = Dict.get b.callId current |> Maybe.withDefault "" }
+
+                    else
+                        b
+
+                row =
+                    messageView name { item | blocks = List.map resolve item.blocks }
+            in
+            ( List.foldl remember current item.blocks, row :: rows )
+
+        ( _, reversed ) =
+            List.foldl render ( Dict.empty, [] ) messages
+    in
+    div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
+        (List.reverse reversed)
+
+
+messageView : String -> Api.Transcript -> Html Msg
+messageView name item =
+    let
+        role =
+            String.toUpper item.role
+
+        label =
+            case role of
+                "USER" ->
+                    if item.turnState == "failed" || item.turnState == "interrupted" then
+                        "You · turn " ++ item.turnState
+
+                    else
+                        "You"
+
+                "ASSISTANT" ->
+                    "Chief"
+
+                _ ->
+                    role
+
+        result =
+            List.any (\b -> b.kind == "TOOL_RESULT") item.blocks
+
+        content =
+            if List.isEmpty item.blocks then
+                [ prose item.text ]
+
+            else
+                List.filterMap (block name) item.blocks
+    in
+    if role == "SYSTEM" || List.isEmpty content then
+        Ui.none
+
+    else
+        Html.article [ class "chat-message", classList [ ( "mine", role == "USER" && not result ) ] ]
+            (Ui.when (not result) (Html.strong [] [ text label ]) :: content)
+
+
+{-| Preserve the literal text, including fence markers. Never interpret HTML
+or load remote resources from a transcript.
+-}
+prose : String -> Html msg
+prose body =
+    let
+        segment i s =
+            if modBy 2 i == 0 then
+                text s
+
+            else
+                Html.code [ class "chat-code" ] [ text ("```" ++ s ++ "```") ]
+
+        parts =
+            String.split "```" body
+    in
+    if List.length parts > 1 && modBy 2 (List.length parts) == 1 then
+        div [ class "prose" ] (List.indexedMap segment parts)
+
+    else
+        Ui.textLines body
+
+
+block : String -> Api.Block -> Maybe (Html Msg)
+block name b =
+    let
+        detail label body =
+            Html.details [ class "chat-detail", classList [ ( "errored", b.errored ), ( "reasoning", b.kind == "THINKING" ) ] ]
+                [ Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text label ]
+                , Html.pre [] [ text body ]
+                ]
+
+        tool label =
+            Just (detail (label ++ "  " ++ b.toolName) (String.join "\n" (List.filter ((/=) "") [ b.arguments, b.text ])))
+    in
+    case b.kind of
+        "TEXT" ->
+            Just (prose b.text)
+
+        "THINKING" ->
+            if String.isEmpty (String.trim b.text) then
+                Nothing
+
+            else
+                Just (detail "Reasoning" b.text)
+
+        "TOOL_CALL" ->
+            tool "Call"
+
+        "TOOL_RESULT" ->
+            tool (if b.errored then "Error" else "Result")
+
+        _ ->
+            tool b.kind

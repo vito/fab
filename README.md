@@ -424,6 +424,33 @@ start a new conversation before exceeding the model context. Run
 held sessions, a database reopen and a changed system prompt, without live
 inference or owner actions.
 
+## Talk to a chief in the browser
+
+Open **Conversations** (`/conversations`) or **Talk to a chief** on Home.
+Type a question or ask for an investigation. Optionally choose a model
+(the picker lists catalogue names that need no provider override). **Send**
+starts a fresh chief. There's no repo, base, TASK or workstream to set up.
+**Discuss** links open the same box with an editable reference to inspect;
+opening the link sends nothing. For a workstream, **Start** and Ready to
+start on Home still work directly.
+
+Switch threads in the activity list, or bookmark `/conversations/<id>`.
+Read top to bottom or use **Latest** to jump to the end. Expand a tool
+call or result for details. When the provider supplies reasoning text,
+expand **Reasoning** at that point in the turn to read it in full.
+A running turn can continue while you’re elsewhere. **Pause** and
+**Resume** control that turn, not the draft. Pause waits for the current
+step to finish. Failed and interrupted turns stay marked in the transcript
+even after you continue.
+Check **Needs you** on Home for pending prompts; don't paste credentials
+into chat. When idle, send another message to the same chief.
+
+Unsent drafts are separate by thread or Discuss link and kept in this
+browser tab’s session storage (not synced between devices). Reloading
+never resends. If a turn failed or was interrupted, check for partial
+work. If delivery is uncertain, check the list and transcript before
+sending anything again.
+
 ## Drive fab from `dagger agent` (chief of staff)
 
 fab can be watched and driven from your own agent session, besides the
