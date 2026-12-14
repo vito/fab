@@ -302,7 +302,7 @@ let failureReason(message: String!): String! {
   if (lower.containsMatch(`context[ _-](length|window|limit)|max(imum)?[ _-]context|prompt (is )?too long|too many (input )?tokens|token[ _-]limit`)) {
     return "model context or token limit exceeded"
   }
-  if (lower.containsMatch(`authentication|unauthorized|invalid (api.?key|credentials?|access token)|expired (access )?token`)) {
+  if (lower.containsMatch(`authentication|unauthorized|\b(invalid|incorrect|missing|no)[ _-](x-)?api[ _-]?key|invalid (credentials?|access token)|expired (access )?token`)) {
     return "authentication error (details redacted)"
   }
   if (lower.containsMatch(`authorization|bearer|api.?key|secret|token|password|credential|sk-`)) {

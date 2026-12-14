@@ -3,7 +3,9 @@
 let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! {
   assert { reviewer.sanitizeFailure(message: "Exceeded tokens-per-minute (TPM) allowance") == "model rate limit exceeded" }
   assert { reviewer.sanitizeFailure(message: "The maximum context length is 8192 tokens") == "model context or token limit exceeded" }
-  assert { reviewer.sanitizeFailure(message: "Invalid API key: private") == "authentication error (details redacted)" }
+  ["Invalid API key: private", "Incorrect API key provided: private", "No API key provided", "missing API key", "invalid x-api-key", "{\"code\":\"invalid_api_key\"}"].each { message =>
+    assert { reviewer.sanitizeFailure(message: message) == "authentication error (details redacted)" }
+  }
   assert { reviewer.sanitizeFailure(message: "token=private") == "reviewer error (details redacted)" }
   let transient = container.from("python:3.13-alpine").withExposedPort(7070).withEnvVariable("INSTANCE", Random.string)
     .asService(args: ["python", "-c", """
