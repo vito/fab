@@ -132,9 +132,10 @@ type ReportSpec struct {
 
 // SendSpec is a message a step delivered to an agent.
 type SendSpec struct {
-	Agent   string `json:"agent"`
-	Message string `json:"message"`
-	Resume  bool   `json:"resume"`
+	Agent    string `json:"agent"`
+	Message  string `json:"message"`
+	Resume   bool   `json:"resume"`
+	Delivery string `json:"delivery,omitempty"`
 }
 
 // StepResult is what step returns.

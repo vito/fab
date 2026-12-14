@@ -285,14 +285,14 @@ type DemoAgents struct {
 
 	mu      sync.Mutex
 	since   map[string]time.Time
-	sent    map[string][]string
+	sent    map[string][]string // consumed, visible in Conversation
+	queued  map[string][]string // waiting for Resume
 	paused  map[string]bool
 	stopped map[string]bool
 }
 
+// settleAt is called with d.mu held.
 func (d *DemoAgents) settleAt(h string) time.Time {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.since == nil {
 		d.since = map[string]time.Time{}
 	}
@@ -314,7 +314,9 @@ func (d *DemoAgents) Wait(ctx context.Context, h string) (string, error) {
 		}
 		wait := 100 * time.Millisecond
 		if st == "RUNNING" {
+			d.mu.Lock()
 			wait = min(wait, time.Until(d.settleAt(h)))
+			d.mu.Unlock()
 		}
 		select {
 		case <-time.After(wait):
@@ -325,51 +327,70 @@ func (d *DemoAgents) Wait(ctx context.Context, h string) (string, error) {
 }
 
 func (d *DemoAgents) State(_ context.Context, h string) (string, error) {
-	at := d.settleAt(h)
 	d.mu.Lock()
-	stopped, paused := d.stopped[h], d.paused[h]
-	d.mu.Unlock()
+	defer d.mu.Unlock()
 	switch {
-	case stopped:
+	case d.stopped[h]:
 		return "STOPPED", nil
-	case paused:
+	case d.paused[h]:
 		return "PAUSED", nil
-	case time.Now().Before(at):
+	case time.Until(d.settleAt(h)) > 0:
 		return "RUNNING", nil
 	}
 	return "IDLE", nil
 }
 
-func (d *DemoAgents) Send(_ context.Context, h, text string) (string, error) {
+func (d *DemoAgents) Send(_ context.Context, h, text string) (MessageReceipt, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.stopped[h] {
-		return "", fmt.Errorf("agent %s is stopped", h)
+		return MessageReceipt{}, fmt.Errorf("agent %s is stopped", h)
 	}
 	if d.sent == nil {
 		d.sent = map[string][]string{}
+		d.queued = map[string][]string{}
 	}
-	d.sent[h] = append(d.sent[h], text)
-	return fmt.Sprintf("#%d", len(d.sent[h])), nil
+	receipt := MessageReceipt{Ref: fmt.Sprintf("#%d", len(d.sent[h])+len(d.queued[h])+1)}
+	if d.paused[h] {
+		d.queued[h] = append(d.queued[h], text)
+		receipt.Delivery = "QUEUED"
+	} else {
+		if time.Now().Before(d.since[h].Add(d.Settle)) {
+			receipt.Delivery = "STEERED"
+		} else {
+			receipt.Delivery = "STARTED"
+			if d.since == nil {
+				d.since = map[string]time.Time{}
+			}
+			d.since[h] = time.Now()
+		}
+		d.sent[h] = append(d.sent[h], text)
+	}
+	return receipt, nil
 }
 
-// Resume runs a paused agent for Settle again.
-func (d *DemoAgents) Resume(h string) {
+// Resume drains queued input once and runs the paused agent for Settle again.
+func (d *DemoAgents) Resume(_ context.Context, h string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.paused[h] && !d.stopped[h] {
+	if d.stopped[h] {
+		return fmt.Errorf("agent %s is stopped", h)
+	}
+	if d.paused[h] {
 		delete(d.paused, h)
-		if d.since == nil {
-			d.since = map[string]time.Time{}
+		if len(d.queued[h]) > 0 {
+			d.sent[h] = append(d.sent[h], d.queued[h]...)
+			delete(d.queued, h)
 		}
 		d.since[h] = time.Now()
 	}
+	return nil
 }
 
 func (d *DemoAgents) Pause(_ context.Context, h string) error {
-	d.settleAt(h)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.settleAt(h)
 	if d.stopped[h] {
 		return fmt.Errorf("agent %s is stopped", h)
 	}
@@ -393,8 +414,8 @@ func (d *DemoAgents) Stop(_ context.Context, h string) error {
 // Conversation makes up a plausible one: the task, a tool call and a reply
 // once the agent has settled, and whatever you sent it. A builder's hands
 // fab its plan (planPullRequests); a reporter's submits the report.
-func (d *DemoAgents) Conversation(_ context.Context, h string) (Conversation, error) {
-	settled := !time.Now().Before(d.settleAt(h))
+func (d *DemoAgents) Conversation(ctx context.Context, h string) (Conversation, error) {
+	state, _ := d.State(ctx, h)
 	d.mu.Lock()
 	sent := append([]string(nil), d.sent[h]...)
 	d.mu.Unlock()
@@ -405,7 +426,7 @@ func (d *DemoAgents) Conversation(_ context.Context, h string) (Conversation, er
 		text("SYSTEM", "You are a fab agent ("+h+"). Work on the branch you are given; push it when you're done.", nil),
 		text("USER", "Your task, from the factory: the workstream's brief.", nil),
 	}}
-	if settled {
+	if state == "IDLE" {
 		usage := &TokenUsage{InputTokens: 4210, OutputTokens: 612, CachedTokenReads: 18000, TotalTokens: 22822}
 		call, result, reply := MessageBlock{Kind: "TOOL_CALL", ToolName: "push", Arguments: json.RawMessage(`{"branch":"fab/demo/1-change"}`)},
 			"Pushed refs/heads/fab/demo/1-change.", "Done: one commit pushed to fab/demo/1-change; checks pass."

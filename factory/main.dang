@@ -172,7 +172,7 @@ type Factory {
        "reports": [{"name": "report.html", "html"}],
        "agents": [{"handle", "name", "role", "unit"}], # ran, not waited on
        "notes": ["..."],                            # history lines
-       "sends": [{"agent", "message", "resume"}],   # messages delivered (would be, with observed)
+       "sends": [{"agent", "message", "resume", "delivery"}], # delivery empty with observed
        "again": false}                              # true: persist, then step {"kind": "tick"} at once
 
   Behaviour:
@@ -268,6 +268,7 @@ type Factory {
         failures += [`${m.agent}: ${outcome.trimPrefix("FAILED: ")}`]
         undelivered += [m]
       } else {
+        m.delivery = outcome
         delivered += [m]
       }
     }
