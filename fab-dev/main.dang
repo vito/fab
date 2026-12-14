@@ -25,7 +25,7 @@ type FabDev {
 
   """Submit both example documents and exercise the demo's report viewer."""
   reports(source: Workspace!): Void @check {
-    let tool = Dagger.delivery(workstream: "sample").reportTools
+    let tool = Dagger.delivery(workstream: "sample", fab: deliveryFixture(source), writer: "test-sample").reportTools
     ["structured-findings", "page-width"].each { name =>
       print(tool.submitReport(html: source.file(`fab-dev/reports/${name}.html`).contents))
     }
@@ -285,11 +285,10 @@ type FabDev {
   }
 
   """
-  What fab reads back from an agent's tool calls (plan, answers, report),
-  on a real agent spawned from a conversation built without a model.
+  Direct plan, answer and report submissions with no agent messages.
   """
   factoryHandoff(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    print(checkFactoryHandoff(factory(ws: source)))
+    print(checkFactoryHandoff(source))
     null
   }
 
@@ -447,7 +446,7 @@ type FabDev {
   decisions, read from a fab the probe serves; under a recorded model
   (recording/…) the builder loads its tools, then, under a recording
   chosen as the workstream's model (not the session's default), calls
-  planPullRequests for real, and `factory { handoff }` reads the plan back.
+  planPullRequests for real, and the runner receives the plan.
   """
   holderSpawnsBuilder(
     source: Workspace!,

@@ -1019,6 +1019,7 @@ let planAt(s: State!, head: String!): Plan! {
   Plan(
     layers: ls.map { l => if (l.layer == top) { Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: head) } else { l } },
     byBuilder: if (p != null) { p.byBuilder } else { false },
+    images: if (p != null) { p.images } else { "" },
   )
 }
 

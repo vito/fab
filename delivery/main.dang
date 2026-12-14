@@ -1,7 +1,6 @@
 # delivery: the tools fab gives its agents to hand it their work. A builder
-# gets planPullRequests and answerFinding, a reporter submitReport; fab reads
-# these calls back from the agent's record (the factory's handoff), and they
-# change nothing else, but for the images a plan carries to fab.
+# gets planPullRequests and answerFinding, a reporter submitReport. Success
+# means the runner committed the submission, not just that a tool ran.
 #
 # A module of its own, like notes/, and on purpose: an agent's tools are
 # engine objects, re-loaded by their IDs whenever the agent steps. These
@@ -24,8 +23,7 @@ enum FindingStatus { FIXED DECLINED DEFERRED }
 
 """
 fab's delivery tools for a builder: hand fab the pull requests to open, and
-answer the review gate's findings. fab reads these calls back from the
-builder's record; they change nothing else.
+answer the review gate's findings. Both submit directly to fab.
 """
 type Delivery {
   """
@@ -33,6 +31,7 @@ type Delivery {
   """
   workstream: String!
   let fabSvc: Service = null
+  let writer: String! = ""
 
   # Public for the factory, never tools.
   let plumbing = ["workstream", "agent", "reportTools", "planProblems", "attachable"]
@@ -43,7 +42,9 @@ type Delivery {
     fab's API, where the images a plan references are carried.
     """
     fab: Service = null,
+    writer: String! = "",
   ) {
+    self.writer = writer
     self.workstream = workstream
     self.fabSvc = fab
     self
@@ -60,7 +61,7 @@ type Delivery {
   The tool fab gives the reporter of this workstream. Plumbing, as agent.
   """
   reportTools: Reporting! {
-    Reporting(workstream: workstream)
+    Reporting(workstream: workstream, fabSvc: fabSvc, writer: writer)
   }
 
   """
@@ -120,14 +121,18 @@ type Delivery {
       raise "planPullRequests: " + problems.join("; ")
     }
     let images = bodies.flatMap { b => imagesIn(b) }.uniq
-    let carried = carryImages(ws, images)
+    let attempt = pin(fabSvc, workstream, writer)
+    let nonce = Random.string
+    let carried = carryImages(ws, images, nonce)
+    let layers = branches.map { b, i => {{layer: i + 1, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, layers: layers}}))
     let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
     `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; push every branch before you finish."
   }
 
   # Upload each image the bodies reference to fab, so delivery can attach
   # it; what to add to the receipt.
-  let carryImages(ws: Workspace!, images: [String!]!): String! {
+  let carryImages(ws: Workspace!, images: [String!]!, nonce: String!): String! {
     if (images.isEmpty) {
       return ""
     }
@@ -150,7 +155,7 @@ type Delivery {
       raise "planPullRequests: " + problems.join("; ")
     }
     files.each { x =>
-      let said = uploadImage(f, workstream, x.path, x.file)
+      let said = uploadImage(f, workstream, x.path, x.file, nonce)
     }
     let count = if (images.length == 1) { "1 image" } else { `${toString(images.length)} images` }
     `, with ${count} (` + images.join(", ") + ")"
@@ -188,6 +193,9 @@ type Delivery {
     if (status != FindingStatus.FIXED and note.trimSpace == "") {
       raise "answerFinding: say why in note"
     }
+    let attempt = pin(fabSvc, workstream, writer)
+    let answer = {{round: round, finding: finding, status: toString(status), commit: c, note: note}}
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, answer: answer}}))
     `noted: round ${toString(round)} #${toString(finding)} ${toString(status)}` + (if (c == "") { "" } else { " in " + c })
   }
 }
@@ -197,6 +205,15 @@ The reporter's tool: hand fab the final report.
 """
 type Reporting {
   workstream: String!
+  let fabSvc: Service = null
+  let writer: String! = ""
+
+  new(workstream: String!, fabSvc: Service, writer: String!) {
+    self.workstream = workstream
+    self.fabSvc = fabSvc
+    self.writer = writer
+    self
+  }
 
   """
   The report tool.
@@ -216,6 +233,8 @@ type Reporting {
     if (!problems.isEmpty) {
       raise "submitReport: " + problems.join("; ")
     }
+    let attempt = pin(fabSvc, workstream, writer)
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html}}))
     `fab keeps this report for ${workstream} (${toString(html.length)} characters).`
   }
 }
@@ -248,8 +267,8 @@ let deliveryGuide: String! = """
   planPullRequests with the branches you pushed (bottom first) and a title
   and body for each pull request. On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
-  assignments. fab takes your plan and finding answers from tool calls,
-  not your report.
+  assignments. These tools submit directly to fab. Wait for a successful
+  receipt; neither a transcript nor your final reply is a submission.
 
   Review does not expand the brief. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer
@@ -325,13 +344,33 @@ let imageProblem(path: String!): String! {
   ""
 }
 
-# Build the base64 JSON once. Uploads replace the image at this path.
-let uploadImage(fab: Service!, ws: String!, path: String!, file: File!): String! {
+# A reused builder can work on successive gate rounds. Pin this invocation
+# to one attempt; callback retries reuse the same encoded submission.
+let post(fab: Service, ws: String!, op: String!, body: String!): String! {
+  if (fab == null) { raise "delivery needs fab's tunnel" }
+  let path = `/v1/workstreams/${ws.replace("/", "%2F")}/delivery/${op}`
+  let payload = directory.withNewFile("body.json", body).file("body.json")
+  JSON.decode(callback.request(fab: fab, path: path, body: payload, replay: true).contents) :: String!
+}
+
+let pin(fab: Service, ws: String!, token: String!): String! {
+  if (token == "") { raise "no delivery grant" }
+  post(fab, ws, "attempt", JSON.encode({{token: token}}))
+}
+
+let submit(fab: Service, ws: String!, body: String!): String! {
+  let result = post(fab, ws, "submit", body)
+  if (result != "accepted") { raise "missing delivery acknowledgement" }
+  result
+}
+
+# A failed revision cannot overwrite an earlier plan's files.
+let uploadImage(fab: Service!, ws: String!, path: String!, file: File!, nonce: String!): String! {
   let payload = container.from("alpine:3.22")
     .withFile("/image", file)
     .withEnvVariable("IMG_PATH", path)
     .withExec(["sh", "-ec", uploadScript], redirectStdout: "/body.json").file("/body.json")
-  let endpoint = `/v1/workstreams/${ws.replace("/", "%2F")}/attachments`
+  let endpoint = `/v1/workstreams/${ws.replace("/", "%2F")}/attachments?version=${nonce}`
   callback.request(fab: fab, path: endpoint, body: payload, replay: true).contents.trimSpace rescue {
     err: Error! => raise `could not carry image ${path} to fab: ${err.message}`
   }
