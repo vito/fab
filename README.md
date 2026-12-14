@@ -344,16 +344,15 @@ can't (neither the notes module nor the factory has a way to):
 - `DELETE /v1/scopes/{path}`: everything at or under a path, notes and
   workstreams alike.
 
-Each takes `?preview=1` first: it lists exactly what goes, what refers to
-it from outside (notes elsewhere `blockedBy` it lose that edge; legacy
-`ws:`-labelled notes lose the label; what fab relayed when the owner
-answered one of its notes, a steer into a workstream that stays or a
-message to an agent, loses the question and the answer in fab.db's
-events, steps, state, log and saved conversations, as relayed and as the
-factory quotes it, and for good: a step that was running, or a
-conversation saved again from the engine, is redacted as it is written.
-A live agent's conversation in the engine, a report already written and
-the traces keep it), and the workstreams' `fab/<path>/…`
+**Deletion does not rewrite surviving history.** A note's own feed entries
+go with it. Prior messages, including questions and answers sent to agents
+or steered into a workstream, can remain in briefs, events, reports,
+conversations and traces. Running work can save those copies again.
+Previously removed text isn't restored.
+
+Each deletion takes `?preview=1` first. The preview lists what goes, the
+changes to surviving notes (`blockedBy` edges and legacy `ws:` labels
+pointing into the set are removed), and the workstreams' `fab/<path>/…`
 branches and pull requests on GitHub, with a `token`. The deletion sends
 `{"token", "closeDraftPRs", "deleteBranches"}` back; without a token it is
 refused (428), and if what it names changed since (a note written or
@@ -362,9 +361,9 @@ workstream is stopped first: its step in flight cancelled, its live agents
 stopped, its pending prompts cancelled, its session released. GitHub is
 left alone unless the owner opts in to closing its open draft pull
 requests and deleting its branches (with the host's `gh`), and a branch
-with an open non-draft or merged pull request is never deleted. All that
-is left is one `deleted` entry in the log: the kind, the path and the
-counts, not the content. There is no undo.
+with an open non-draft or merged pull request is never deleted. A single
+`deleted` log entry records the kind, path and counts, not the content.
+There is no undo.
 
 **Upgrading a fab.db from before scopes** happens once, when fab opens it
 (`PRAGMA user_version` 1): each workstream keeps its id, now a path of one
