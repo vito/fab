@@ -99,6 +99,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/conversations/{id}/pause", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/resume", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/notes", s.needRunner(s.putNote))
+	// A distinct route so old servers can't silently ignore the retry key.
+	mux.HandleFunc("POST /v1/notes/{nonce}", s.needRunner(s.putNote))
 	mux.HandleFunc("GET /v1/notes", s.needRunner(s.listNotes))
 	mux.HandleFunc("GET /v1/notes/{id}", s.needRunner(s.getNote))
 	mux.HandleFunc("POST /v1/notes/{id}/answer", s.needRunner(s.answerNote))
@@ -746,6 +748,7 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
+	in.nonce = r.PathValue("nonce")
 	n, err := s.r.PutNote(r.Context(), in)
 	var bad ErrInvalidNote
 	if errors.As(err, &bad) {

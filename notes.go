@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,12 @@ CREATE TABLE IF NOT EXISTS note_revisions (
 	at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS note_revisions_id ON note_revisions (id, rev);
+-- Keep no copy of the note. Even after deletion the nonce is spent.
+CREATE TABLE IF NOT EXISTS note_requests (
+	nonce  TEXT PRIMARY KEY,
+	digest BLOB NOT NULL,
+	seq    INTEGER NOT NULL
+);
 `
 
 // Note is the latest revision of a note.
@@ -105,6 +112,7 @@ func (n Note) WS() string {
 // QUESTION is the owner's. Blocking and BlockedBy left out of a new
 // revision keep the last one's.
 type NoteInput struct {
+	nonce       string // keyed callback route only
 	ID          string   `json:"id"`
 	Kind        string   `json:"kind"`
 	Text        string   `json:"text"`
@@ -280,6 +288,27 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		return n, err
 	}
 	defer tx.Rollback()
+	// The immediate transaction serializes retries with the original write.
+	// Return that revision, even if someone has since edited the note.
+	var digest [sha256.Size]byte
+	if in.nonce != "" {
+		body, _ := json.Marshal(in)
+		digest = sha256.Sum256(body)
+		var record []byte
+		err := tx.QueryRowContext(ctx, `SELECT r.record FROM note_requests q
+			LEFT JOIN note_revisions r ON r.seq = q.seq AND q.digest = ? WHERE q.nonce = ?`, digest[:], in.nonce).Scan(&record)
+		switch {
+		case errors.Is(err, sql.ErrNoRows): // new request
+		case err != nil:
+			return n, err
+		case record == nil:
+			return n, ErrInvalidNote{"nonce already used or revision removed"}
+		default:
+			var saved Note
+			err := json.Unmarshal(record, &saved)
+			return saved, err
+		}
+	}
 	isWS := func(id string) (bool, error) {
 		var k int
 		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, id).Scan(&k)
@@ -356,6 +385,12 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	n, err = putNote(ctx, tx, n, "note.recorded")
 	if err != nil {
 		return n, err
+	}
+	if in.nonce != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO note_requests(nonce,digest,seq)
+			VALUES (?, ?, (SELECT seq FROM note_revisions WHERE id = ? AND rev = ?))`, in.nonce, digest[:], n.ID, n.Rev); err != nil {
+			return n, err
+		}
 	}
 	return n, tx.Commit()
 }
