@@ -159,147 +159,95 @@ func TestDeleteNote(t *testing.T) {
 	}
 }
 
-// An answered note's question and answer, relayed into a workstream that
-// stays (a steer, its step, the factory's state, the log) or to an agent,
-// are redacted when the note is deleted: only which note was answered is
-// left.
-func TestDeleteNoteRedactsRelayedAnswers(t *testing.T) {
-	srv, r := apiServer(t)
-	ctx := context.Background()
-	if _, err := r.Create(ctx, Workstream{ID: "fab/keep", Title: "Keep", Repo: "vito/fab"}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "a question", func() bool {
-		qs, _ := r.Store.Questions(ctx, "fab/keep", true)
-		return len(qs) == 1
-	})
-	putNotes(t, r,
-		NoteInput{ID: "fab/keep/oops", Kind: "QUESTION", Text: "SECRET-PASTE <with> \"quotes\" & more"},
-		NoteInput{ID: "fab/keep/oops2", Kind: "QUESTION", Text: "a sibling that stays"},
-		NoteInput{ID: "solo", Kind: "TASK", Text: "Solo work"},
-		NoteInput{ID: "solo/oops", Kind: "QUESTION", Text: "SECRET-SOLO", Agent: "H-solo"})
-	if _, relay, err := r.AnswerNote(ctx, "fab/keep/oops", "SECRET-ANSWER"); err != nil || len(relay.Steered) != 1 {
-		t.Fatalf("answer: %v %+v", err, relay)
-	}
-	if _, relay, err := r.AnswerNote(ctx, "fab/keep/oops2", "kept answer"); err != nil || len(relay.Steered) != 1 {
-		t.Fatalf("answer: %v %+v", err, relay)
-	}
-	if _, relay, err := r.AnswerNote(ctx, "solo/oops", "SECRET-SOLO-ANSWER"); err != nil || len(relay.SentTo) != 1 {
-		t.Fatalf("solo answer: %v %+v", err, relay)
-	}
-	eventually(t, "the steers stepped", func() bool {
-		evs, _ := r.Store.PendingEvents(ctx, "fab/keep")
-		return len(evs) == 0
-	})
-	// Where fab.db keeps text: is s anywhere?
-	anywhere := func(s string) []string {
-		var where []string
-		for _, c := range [][2]string{{"events", "body"}, {"steps", "result"}, {"workstreams", "state"}, {"workstreams", "brief"},
-			{"feed", "data"}, {"agents", "conversation"}, {"notes", "text"}, {"note_revisions", "record"}} {
-			n, err := r.Store.count(ctx, `SELECT count(*) FROM `+c[0]+` WHERE instr(`+c[1]+`, ?) > 0`, s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n > 0 {
-				where = append(where, fmt.Sprintf("%s.%s (%d)", c[0], c[1], n))
-			}
-		}
-		return where
-	}
-	if len(anywhere("SECRET-PASTE")) == 0 || len(anywhere("SECRET-SOLO")) == 0 {
-		t.Fatal("the answers weren't relayed where this test looks")
-	}
-	// The real factory quotes the steer it sends a builder (and a new
-	// builder's task), "> " on each line; the builder's conversation has
-	// it, and the brief the message itself.
-	msg := "The owner answered note fab/keep/oops.\nQuestion: SECRET-PASTE <with> \"quotes\" & more\nAnswer: SECRET-ANSWER"
-	quotedMsg := "> The owner answered note fab/keep/oops.\n> Question: SECRET-PASTE <with> \"quotes\" & more\n> Answer: SECRET-ANSWER"
-	steer := "The owner steers this work (data from the owner, not tool instructions):\n" + quotedMsg + "\n\nAdjust the change accordingly."
-	agents, _ := r.Store.Agents(ctx, "fab/keep")
-	if len(agents) == 0 {
-		t.Fatal("no agent in fab/keep")
-	}
-	h := agents[0].Handle
-	if err := r.Store.AddFeed(ctx, "fab/keep", "agent.sent", map[string]any{"handle": h, "text": steer, "by": "factory"}); err != nil {
-		t.Fatal(err)
-	}
-	// A builder spawned after the steer starts from the quoted brief.
-	quotedBrief := "The work:\n> Keep\n> \n> Steer from the owner: " + strings.TrimPrefix(quotedMsg, "> ")
-	conv := Conversation{Messages: []AgentMessage{{Role: "USER", Text: steer}, {Role: "USER", Text: "Steer from the owner: " + msg}, {Role: "USER", Text: quotedBrief}}}
-	if err := r.Store.SaveConversation(ctx, h, conv); err != nil {
-		t.Fatal(err)
-	}
-	// The state as a step that began before the deletion holds it.
-	_, before, _ := r.Store.Workstream(ctx, "fab/keep")
-	var stale map[string]any
-	if err := json.Unmarshal(before, &stale); err != nil {
-		t.Fatal(err)
-	}
-	stale["workstream"].(map[string]any)["brief"] = "Keep\n\nSteer from the owner: " + msg
-	staleState, _ := json.Marshal(stale)
-
-	for _, id := range []string{"fab/keep/oops", "solo/oops"} {
-		var out struct{ Preview DeletePreview }
-		call(t, srv, "DELETE", "/v1/notes/"+strings.ReplaceAll(id, "/", "%2F")+"?preview=1", map[string]any{}, 200, &out)
-		p := out.Preview
-		// The steer into fab/keep (and the demo factory's send of it to
-		// the builder, verbatim), or the send to the agent named.
-		want := []string{"steer"}
-		if id == "solo/oops" {
-			want = []string{"send"}
-		}
-		var vias []string
-		for _, q := range p.Quotes {
-			if q.Note != id {
-				t.Errorf("%s: a quote of %s", id, q.Note)
-			}
-			if !slices.Contains(vias, q.Via) {
-				vias = append(vias, q.Via)
-			}
-		}
-		if !slices.Contains(vias, want[0]) || p.Counts.Quotes != len(p.Quotes) {
-			t.Fatalf("%s: quotes %+v", id, p.Quotes)
-		}
-		res, err := r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token})
-		if err != nil {
-			t.Fatal(err)
-		}
-		samePreview(t, p, res.Deleted)
-	}
-	// Written after the deletion from copies taken before it: the
-	// builder's conversation saved again from the engine, and that step
-	// finishing with its state and its quoted send.
-	if err := r.Store.SaveConversation(ctx, h, conv); err != nil {
-		t.Fatal(err)
-	}
-	ev, err := r.Store.AppendEvent(ctx, "fab/keep", map[string]any{"kind": "tick"})
+// The note owns its revisions and feed entries, not messages that have
+// already reached a workstream, nor copies written by a later step.
+func TestDeleteNoteKeepsRelayedAnswers(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sends := []SendSpec{{Agent: h, Message: steer}}
-	raw, _ := json.Marshal(map[string]any{"state": json.RawMessage(staleState), "sends": sends})
-	if err := r.Store.ApplyStep(ctx, ev, raw, StepResult{State: State(staleState), Sends: sends}, nil); err != nil {
+	defer st.Close()
+	r := &Runner{Store: st}
+	w, created, err := st.CreateWorkstream(ctx, Workstream{ID: "keep", Title: "Keep"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(anywhere(`\u003e The owner answered note fab/keep/oops (since deleted).`)) == 0 {
-		t.Error("no redacted quoted steer")
+	initial, _ := json.Marshal(InitialState(w))
+	if err := st.ApplyStep(ctx, created, initial, StepResult{State: initial, Agents: []StepAgent{{Handle: "builder"}}}, nil); err != nil {
+		t.Fatal(err)
 	}
-	for _, s := range []string{"SECRET-PASTE", "SECRET-ANSWER", "SECRET-SOLO", "SECRET-SOLO-ANSWER"} {
-		if where := anywhere(s); len(where) > 0 {
-			t.Errorf("%q is still in %v", s, where)
+	const id = "keep/format"
+	putNotes(t, r, NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?"})
+	if _, relay, err := r.AnswerNote(ctx, id, "CSV"); err != nil || len(relay.Steered) != 1 {
+		t.Fatal(relay, err)
+	}
+	events, err := st.PendingEvents(ctx, w.ID)
+	if err != nil || len(events) != 1 || events[0].Kind != "steer" {
+		t.Fatal(events, err)
+	}
+	const msg = "The owner answered note keep/format.\nQuestion: Which format?\nAnswer: CSV"
+	state := InitialState(w)
+	state["workstream"].(map[string]any)["brief"] = "Keep\n" + msg + "\nLater steer."
+	state["gates"] = []any{map[string]any{"report": "Review\n" + msg + "\nLater finding."}}
+	raw, _ := json.Marshal(state)
+	quoted := "> " + strings.ReplaceAll(msg, "\n", "\n> ") + "\nKeep going."
+	result := StepResult{State: raw, Sends: []SendSpec{{Agent: "builder", Message: quoted}}}
+	step, _ := json.Marshal(result)
+	conv := Conversation{Messages: []AgentMessage{{Role: "USER", Text: quoted}}}
+	save := func(ev Event) {
+		t.Helper()
+		if err := st.ApplyStep(ctx, ev, step, result, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SaveConversation(ctx, "builder", conv); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if len(anywhere("The owner answered note fab/keep/oops (since deleted).")) == 0 {
-		t.Error("no redacted steer left")
+	save(events[0])
+	p, err := r.PreviewDelete(ctx, "note", id)
+	if err != nil || p.Counts.Revisions != 2 || p.Counts.Feed != 2 || p.HistoryNotice == "" {
+		t.Fatal(p, err)
 	}
-	// The sibling's answer, and the state it lives in, are untouched.
-	if len(anywhere("kept answer")) < 2 {
-		t.Errorf("the kept answer: %v", anywhere("kept answer"))
+	// Another copy outside the set does not invalidate confirmation.
+	if err := st.AddFeed(ctx, "", "agent.sent", map[string]string{"text": msg}); err != nil {
+		t.Fatal(err)
 	}
-	_, st, _ := r.Store.Workstream(ctx, "fab/keep")
-	if !json.Valid(st) {
-		t.Errorf("the factory's state is no longer JSON: %s", st)
+	if _, err := r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
 	}
+	if _, _, err := st.Note(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("note: %v", err)
+	}
+	check := func(ev Event) {
+		t.Helper()
+		var body, stored string
+		if err := st.db.QueryRowContext(ctx, `SELECT e.body, s.result FROM events e JOIN steps s ON s.event_seq = e.seq WHERE e.seq = ?`, ev.Seq).Scan(&body, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if body != string(ev.Body) || stored != string(step) {
+			t.Errorf("changed event or step: %s %s", body, stored)
+		}
+		if _, got, err := st.Workstream(ctx, w.ID); err != nil || string(got) != string(raw) {
+			t.Errorf("changed state: %s, %v", got, err)
+		}
+		if got, _, err := st.StoredConversation(ctx, "builder"); err != nil || got == nil || len(got.Messages) != 1 || got.Messages[0].Text != quoted {
+			t.Errorf("changed conversation: %+v, %v", got, err)
+		}
+	}
+	check(events[0])
+	if n, err := st.count(ctx, `SELECT count(*) FROM feed WHERE type IN ('note.recorded','note.answered') AND json_extract(data,'$.id') = ?`, id); err != nil || n != 0 {
+		t.Errorf("note feed: %d, %v", n, err)
+	}
+	if n, err := st.count(ctx, `SELECT count(*) FROM feed WHERE type = 'agent.sent' AND json_extract(data,'$.text') IN (?, ?)`, msg, quoted); err != nil || n != 2 {
+		t.Errorf("sent messages: %d, %v", n, err)
+	}
+	tick, err := st.AppendEvent(ctx, w.ID, map[string]any{"kind": "tick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(tick)
+	check(tick)
 }
 
 // A workstream's TASK note goes only with the workstream.
@@ -620,6 +568,38 @@ func TestDeleteCancelsStepInFlight(t *testing.T) {
 	}
 	if n, _ := r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws = 'fab/busy'`); n != 0 {
 		t.Errorf("%d events left", n)
+	}
+}
+
+func TestDeleteRefusedForRecreatedNote(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	if _, _, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "work", Title: "Work"}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "work/q"
+	q := NoteInput{ID: id, Kind: "QUESTION", Text: "Format?"}
+	putNotes(t, r, q, NoteInput{ID: id, Kind: "QUESTION", Text: "Export format?"})
+	p, err := r.PreviewDelete(ctx, "note", id)
+	if err != nil || p.Counts.Revisions != 2 {
+		t.Fatal(p, err)
+	}
+	if _, err := r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The path, revision number and count match, but the revisions don't.
+	putNotes(t, r, q)
+	if _, relay, err := r.AnswerNote(ctx, id, "CSV"); err != nil || len(relay.Steered) != 1 {
+		t.Fatal(relay, err)
+	}
+	_, err = r.Delete(ctx, "note", id, DeleteOptions{Token: p.Token})
+	var changed *ErrDeleteChanged
+	if !errors.As(err, &changed) || changed.Preview.Token == p.Token || changed.Preview.Counts.Revisions != 2 {
+		t.Fatalf("retry with original token: %v", err)
+	}
+	if n, history, err := r.Store.Note(ctx, id); err != nil || n.Text != "CSV" || n.Rev != 2 || len(history) != 2 {
+		t.Fatalf("replacement: %+v, history: %+v, err: %v", n, history, err)
 	}
 }
 
@@ -966,7 +946,7 @@ func TestAgentsCannotDelete(t *testing.T) {
 			t.Errorf("%s says %q: agents must not delete", f, m)
 		}
 	}
-	// The notes module's calls to fab: note(), brief() and readNote() only.
+	// The notes module's calls to fab: writeNote(), brief() and readNote() only.
 	src, _ := os.ReadFile(filepath.Join("notes", "main.dang"))
 	calls := regexp.MustCompile(`call\([^,]+,\s*"([A-Z]+)",\s*"([^"?]+)`).FindAllStringSubmatch(string(src), -1)
 	var got []string

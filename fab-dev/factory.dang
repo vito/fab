@@ -82,7 +82,7 @@ let parsed(out: String!): {{
     answers: [{{round: Int!, finding: Int!, status: String!}}!]!,
     questions: [{{id: String!, kind: String!}}!]!,
     waitingOn: [String!]!,
-    round: {{build: Int!, planReminder: Int, gate: Int!, kickbacks: Int!}}!,
+    round: {{build: Int!, repairGate: Int, planReminder: Int, gate: Int!, kickbacks: Int!}}!,
     failure: {{phase: String!, error: String!, pending: String!}},
     lastGate: {{round: Int!, head: String!, verdict: String!}},
     lastBuild: {{round: Int!, reply: String!, head: String!}},
@@ -286,8 +286,12 @@ let checkFactoryNoPlan(f: Dagger.Factory!): String! {
 
   # A review kick-back starts a new build round with its own reminder.
   let blocked = nextState(stepOf(f, nextState(fallback), ev("tick"), gateSaid("h1", blockReport)))
-  let again = stepOf(f, blocked, ev("tick"), missing)
+  let again = stepOf(f, blocked, ev("tick"), JSON.encode({{
+    builderState: "IDLE", head: "h1", answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}],
+  }}))
   assert { parsed(again).sends.length == 1 and parsed(again).state.round.planReminder == 2 }
+  # Losing the builder after a partial answer doesn't end the assignment.
+  assert { parsed(again).state.answers.length == 1 and f.replacementTask(state: nextState(again), kickback: false).contains("answerFinding(round: 1") }
   let end = parsed(stepOf(f, nextState(again), settledEv(builderH), missing))
   assert { end.sends.isEmpty and end.state.workstream.phase == "gate" and end.state.round.kickbacks == 1 }
   "no plan: one reminder per build round, then a plan or a noted fallback"
@@ -694,7 +698,8 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
 # The tools fab gives its agents check what they are handed, so a bad plan
 # or answer is the agent's tool error, not a failed step later.
 let checkFactoryTools(source: Workspace!): String! {
-  let d = Dagger.delivery(workstream: "typo")
+  let svc = deliveryFixture(source)
+  let d = Dagger.delivery(workstream: "typo", fab: svc, writer: "test-typo")
   let ok = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["x, with a [link](https://example.com) and ![a remote image](https://example.com/a.png)", "y"])
   assert(message: ok) { ok.contains("a stack of 2 pull requests") and !ok.contains("image") }
   let refused = [
@@ -719,9 +724,9 @@ let checkFactoryTools(source: Workspace!): String! {
   assert { d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: false).isEmpty }
   assert { !d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: true).isEmpty }
   assert { d.attachable(body: "![a](tmp/a.png) ![b](../b.png) ![c](https://x/c.png) ![d](notes.md) ![a](tmp/a.png)") == ["tmp/a.png"] }
-  let r = d.reportTools
+  let r = Dagger.delivery(workstream: "sample", fab: svc, writer: "test-sample").reportTools
   let kept = r.submitReport(html: "<!doctype html><title>t</title><p>ok</p>")
-  assert(message: kept) { kept.contains("typo") }
+  assert(message: kept) { kept.contains("sample") }
   let script = r.submitReport(html: "<html><script>alert(1)</script></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: script) { script.contains("no scripts") }
   let remote = r.submitReport(html: "<html><img src=\"https://x/y.png\"></html>") rescue { e: Error! => "refused: " + e.message }
@@ -729,10 +734,10 @@ let checkFactoryTools(source: Workspace!): String! {
   let link = r.submitReport(html: "<html><a href='/v1/events'>events</a></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: link) { link.contains("only in-page") }
   let local = r.submitReport(html: "<html><a href='#map'>Map</a><details id='map'><summary>Explore</summary><input type=radio></details></html>")
-  assert(message: local) { local.contains("typo") }
+  assert(message: local) { local.contains("sample") }
   let text = r.submitReport(html: "just text") rescue { e: Error! => "refused: " + e.message }
   assert(message: text) { text.contains("not an HTML document") }
-  # As tools, by the names fab reads back from an agent's messages.
+  # Only the narrow tools, no grants or plumbing.
   let dt = d.agent(base: llm).tools
   assert { dt.contains("## planPullRequests") and dt.contains("## answerFinding") and !dt.contains("## workstream") and !dt.contains("## agent") }
   assert(message: dt) { !dt.contains("## reportTools") and !dt.contains("## planProblems") and !dt.contains("## attachable") }
@@ -838,25 +843,20 @@ let checkFactoryGhEdits(source: Workspace!): String! {
 # agent's workspace and uploads it to a real fab (`fab serve --demo`), which
 # keeps it by path and refuses what is not the image it claims to be.
 let checkFactoryImages(source: Workspace!): String! {
-  let svc = notesFab(source)
-  let curl = container.from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "curl"])
-    .withServiceBinding("fab", svc)
-    .withEnvVariable("NONCE", Random.string)
-  let made = curl.withExec(["sh", "-c", "for i in $(seq 60); do curl -sf -H 'Host: localhost' http://fab:7070/v1/workstreams >/dev/null && break; sleep 1; done; curl -sS --fail-with-body -H 'Host: localhost' -H 'Content-Type: application/json' -d '{\"title\":\"Shots\",\"repo\":\"vito/fab\",\"brief\":\"x\"}' http://fab:7070/v1/workstreams"]).stdout
-  assert(message: made) { made.contains("\"id\":\"shots\"") }
+  let svc = deliveryFixture(source)
   let shots = container.from("alpine:3.22")
     .withExec(["sh", "-c", "mkdir -p /out/tmp && printf '\\211PNG\\r\\n\\032\\n' > /out/tmp/shot.png && head -c 200 /dev/zero >> /out/tmp/shot.png && echo 'not an image' > /out/tmp/fake.png"])
     .directory("/out")
   let ws = directory.withDirectory(".", shots).asWorkspace
-  let d = Dagger.delivery(workstream: "shots", fab: svc)
+  let d = Dagger.delivery(workstream: "shots", fab: svc, writer: "test-shots")
   let got = d.planPullRequests(ws: ws, branches: ["fab/shots/1-ui"], titles: ["ui: the new panel"], bodies: ["The panel, after:\n\n![after](tmp/shot.png)"])
   assert(message: got) { got.contains("with 1 image (tmp/shot.png)") }
   # Read back through the real factory GET. The fake gh reads --attach
   # from disk and returns its byte count alongside its command log.
   let shot = {{branch: "fab/shots/1-ui", body: "![after](tmp/shot.png)"}}
+  let view: {{delivery: {{plan: {{images: String!}}!}}!}}! = JSON.decode(callback.request(fab: svc, path: "/v1/workstreams/shots").contents)
   let state = JSON.encode({{workstream: {{id: "shots", title: "Shots", repo: "vito/fab", brief: "x", base: "main"}},
-    plan: {{byBuilder: true, layers: [shot]}}}})
+    plan: {{byBuilder: true, images: view.delivery.plan.images, layers: [shot]}}}})
   let edit = JSON.encode({{layer: 1, branch: shot.branch, base: "main", action: "edit", number: 3, title: "ui", body: shot.body}})
   let back = factory(ws: source, fab: svc).pullWith(state: state, action: edit, gh: fakeGh("main", false, ""))
   assert(message: back) { back.contains("--attach tmp/shot.png") and back.contains("208;") }
@@ -867,38 +867,35 @@ let checkFactoryImages(source: Workspace!): String! {
   "images: carried to fab by path and read back; a fake image and a missing one refused"
 }
 
-# What fab reads back from an agent's record, on a real (unprompted) agent:
-# a conversation of tool calls built without a model, spawned, and read by
-# handle as the factory reads a settled builder or reporter.
-let toolCall(id: String!, name: String!, args: String!): LLMContentBlockInput! {
-  LLMContentBlockInput(kind: LLMContentBlockKind.TOOL_CALL, callId: id, toolName: name, arguments: args :: Dagger.JSON!)
+
+let deliveryDb(source: Workspace!): File! {
+  goSource(source).withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
+    .withExec(["go", "test", "-count=1", "-run=^TestSeedDelivery$", "."]).file("/tmp/fab.db")
 }
 
-let checkFactoryHandoff(f: Dagger.Factory!): String! {
-  let stack = JSON.encode({{branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["Body 1.", "Body 2."]}})
-  let refused = JSON.encode({{branches: ["nope"], titles: ["t"], bodies: ["b"]}})
-  let answer = JSON.encode({{round: 1, finding: 2, status: "DECLINED", note: "a code block"}})
-  let report = JSON.encode({{html: "<!doctype html><p>report</p>"}})
-  let conv = llm
-    .withPrompt("Fix the typo.")
-    .withResponse(content: [toolCall("c1", "planPullRequests", stack)])
-    .withToolResult(callId: "c1", content: "fab will deliver a stack of 2", errored: false)
-    .withResponse(content: [toolCall("c2", "planPullRequests", refused)])
-    .withToolResult(callId: "c2", content: "planPullRequests: branch 1 ...", errored: true)
-    .withResponse(content: [toolCall("c3", "answerFinding", answer), toolCall("c4", "submitReport", report)])
-    .withToolResult(callId: "c3", content: "noted", errored: false)
-    .withToolResult(callId: "c4", content: "kept", errored: false)
-  let h = conv.spawn(name: "fab-dev-handoff").handle
-  let got: {{
-    plan: {{branches: [String!]!, titles: [String!]!, bodies: [String!]!}},
-    answers: [{{round: Int!, finding: Int!, status: String!, note: String!}}!]!,
-    report: String!,
-  }}! = JSON.decode(f.handoff(handle: h))
-  # The refused plan (its call errored) does not replace the good one.
-  assert(message: toString(got)) { got.plan!.branches == ["fab/typo/1-core", "fab/typo/2-docs"] and got.plan!.bodies == ["Body 1.", "Body 2."] }
-  assert(message: toString(got)) { got.answers.map { a => [toString(a.round), toString(a.finding), a.status, a.note] } == [["1", "2", "DECLINED", "a code block"]] }
-  assert(message: toString(got)) { got.report == "<!doctype html><p>report</p>" }
-  "handoff: the plan, answers and report read back from an agent's tool calls; failed calls ignored"
+let deliveryFixture(source: Workspace!): Service! {
+  let db = deliveryDb(source)
+  container.from("alpine:3.22").withFile("/usr/local/bin/fab", fabBinary(source))
+    .withFile("/demo/fab.db", db).withEnvVariable("FAB_HOME", "/demo").withEnvVariable("INSTANCE", Random.string)
+    .withExposedPort(7070).asService(args: ["fab", "serve", "--demo", "--demo-scopes=false", "--demo-prompts=false", "--tick-deliver=0s", "--listen", "0.0.0.0:7070", "--host", "fab"]).start
+}
+
+let checkFactoryHandoff(source: Workspace!): String! {
+  let svc = deliveryFixture(source)
+  let d = Dagger.delivery(workstream: "typo", fab: svc, writer: "test-typo")
+  let first = d.planPullRequests(ws: source, branches: ["fab/typo/1-x"], titles: ["first"], bodies: ["x"])
+  let revised = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core", "docs"], bodies: ["a", "b"])
+  let answer = d.answerFinding(round: 1, finding: 1, status: DeliveryFindingStatus.DECLINED, note: "not applicable")
+  let view: {{delivery: {{plan: {{layers: [{{title: String!}}!]!}}!, answers: [{{note: String!}}!]!}}!}}! = JSON.decode(callback.request(fab: svc, path: "/v1/workstreams/typo").contents)
+  assert { view.delivery.plan.layers.map { l => l.title } == ["core", "docs"] and view.delivery.answers[0]!.note == "not applicable" }
+  let html = "<!doctype html><p>private</p>"
+  let receipt = Dagger.delivery(workstream: "sample", fab: svc, writer: "test-sample").reportTools.submitReport(html: html)
+  let report = callback.request(fab: svc, path: "/v1/workstreams/sample").contents
+  assert { report.contains("\"submitted\":true") and !report.contains("<p>private") }
+  let state = JSON.encode({{workstream: {{id: "sample", repo: "vito/fab", phase: "deliver"}}, report: {{round: 1, handle: "gone", status: "writing"}}}})
+  let result = factory(ws: source).step(state: state, event: JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{html: html}}}}))
+  assert(message: result) { result.contains("report.html") and result.contains("private") }
+  "accepted revisions, finding and private report without agent messages"
 }
 
 # A gone builder never strands the work: a tick in intake retries the spawn
@@ -933,6 +930,7 @@ let checkFactoryRespawns(f: Dagger.Factory!): String! {
   let ka = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{spawned: fresh}})))
   assert { ka.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
   assert { ka.sends.isEmpty and ka.waits.map { w => w.agent } == [fresh] }
+  assert { kb.state.round.repairGate == 1 and ka.state.round.repairGate == 3 }
   # ... and when that spawn fails, the kick-back fails with a question.
   let ke = parsed(stepOf(f, s, answerEv("Q-1", "A"), JSON.encode({{error: "spawn failed"}})))
   assert { ke.transitions.map { t => [t.from, t.to] } == [["gate", "failed"]] and ke.state.failure!.phase == "gate" }
@@ -992,7 +990,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
    "merge base abc0000", "including earlier gate fixes", "FIXED with the pushed SHA",
    "pre-existing defects out", "essential to the brief or explicitly requested",
    "DECLINED with a concrete reason, no TASK", "DEFERRED with why", "plain TASK id",
-   "Reuse a matching open TASK", "brief(scope: <candidate id>)", "DROPPED", "kind: TASK, by: AGENT",
+   "Reuse a matching open TASK", "brief(scope: <candidate id>)", "DROPPED", "writeNote(id: ..., kind: TASK, by: AGENT",
    "repo:vito/fab", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
    "Never start follow-ups", "notes are unavailable"].each { phrase =>
     assert(message: `missing ${phrase} in:\n${live}`) { live.contains(phrase) }
@@ -1004,6 +1002,11 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let stopped = nextState(stepOf(f, nextState(again), settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
   let retry = parsed(stepOf(f, stopped, answerEv("Q-1", "Retry\nKeep legacy answers working."), JSON.encode({{spawned: "replacement"}})))
   assert { retry.sends.isEmpty and retry.waits[0]!.agent == "replacement" }
+  assert { retry.state.round.build == 3 and retry.state.round.repairGate == 2 }
+  # Steering instead of retrying starts a separate build with no assignment,
+  # even though lastGate and the kick-back count are unchanged.
+  let unrelated = parsed(stepOf(f, stopped, steerEv("Just the title."), JSON.encode({{spawned: "replacement"}})))
+  assert { unrelated.state.round.build == 4 and unrelated.state.round.repairGate == null }
   let resumed = f.replacementTask(state: stopped, kickback: false, guidance: "Guidance from the owner:\n> Keep legacy answers working.")
   assert(message: resumed) { resumed.contains(live) and resumed.contains("Guidance from the owner:\n> Keep legacy answers working.") and !resumed.contains("Historical review") }
   "scope: live and replacement builders get the same kick-back, not a new brief"
@@ -1027,6 +1030,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): String! {
       answers: [{{round: want - 1, finding: 1, status: "DEFERRED", commit: "", note: "private rationale"}},
                 {{round: want - 1, finding: 2, status: "FIXED", commit: "abc1234", note: "private fix"}}],
     }}))
+    assert { parsed(back).state.round.repairGate == null }
     s = nextState(back)
   }
 
@@ -1268,6 +1272,7 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let fresh = parsed(stepOf(f, parked, answer, JSON.encode({{spawned: "new"}})))
   assert { fresh.state.waitingOn.isEmpty and fresh.waits[0]!.agent == "new" and fresh.sends.isEmpty }
   assert { fresh.state.round.build == 2 and fresh.state.lastBuild!.round == 1 }
+  assert { fresh.state.round.repairGate == 1 and f.replacementTask(state: parked, kickback: false).contains("answerFinding(round: 1") }
   assert { fresh.state.workstream.brief.contains("Which files?") and fresh.state.workstream.brief.contains("README only") }
   assert { parsed(stepOf(f, back, settle, idle("pushed changes", "h2"))).state.workstream.phase == "gate" }
   # An earlier factory failed the same settle. The answer closes Retry/Abandon too.

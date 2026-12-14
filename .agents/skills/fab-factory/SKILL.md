@@ -14,7 +14,7 @@ in `factory/types.dang`.
 `step(state, event, provenance?, observed?)` runs in three parts:
 
 1. **Observe** (`main.dang`): effects only. Spawn or read the builder, read
-   its plan and answers from its tool calls, read branch heads, run the gate,
+   its plan and answers from the runner's delivery snapshot, read branch heads, run the gate,
    open or read PRs, spawn or read the reporter. The result is an `Observed`.
 2. **Decide** (`rules.dang`): pure functions from (state, event, observed) to
    a result. No engine calls, except the plan rules shared with `delivery/`.
@@ -84,6 +84,11 @@ owner-action changes; review using the README walkthrough and `fab-dev/lifecycle
   `fab/<ws>/<n>-<slug>`, and an id in a fab URL is escaped
   (`wsid.replace("/", "%2F")`, as the attachments calls do).
 - **Reporter** (`spawnReporter`): read-only tools plus `submitReport`.
+- **Delivery** (`delivery.go`): the runner supplies a private `event.writer`
+  for a new agent and `event.delivery` with accepted submissions. Bind the
+  grant in the delivery constructor, never in the prompt or state. Tools
+  use callback.request with an invocation nonce. Inspect transcripts for
+  context only. Check `fab-dev/{factory-handoff,delivery-web,test}`.
 - **Gate:** `reviewer/`'s gate, which reports its finder and editor handles,
   which the step returns as `agents` with `r<N>/` names.
 - **Reading agents:** `Dagger.agent(handle:)` gives state, messages

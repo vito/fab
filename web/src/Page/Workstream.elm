@@ -28,6 +28,10 @@ import When
 
 type alias Model =
     { id : String
+    , refresh : Int
+    , transcriptRequests : Dict String Int
+    , steerRequest : Int
+    , tickRequest : Int
     , detail : Maybe WorkstreamDetail
     , gone : Bool
     , error : String
@@ -36,7 +40,7 @@ type alias Model =
     , queues : List Api.Queue
     , blockers : Dict String Note
     , cards : Needs.Model
-    , delete : Maybe Delete.Model
+    , delete : Delete.Model
     , open : Set String
     , transcripts : Dict String (Result String AgentDetail)
     , messages : Dict String String
@@ -52,13 +56,14 @@ type alias Model =
 
 
 type Msg
-    = GotDetail (Result Api.Error WorkstreamDetail)
+    = Loaded Int Msg
+    | GotDetail (Result Api.Error WorkstreamDetail)
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
     | GotQueues (Result Api.Error (List Api.Queue))
     | GotBlocker String (Result Api.Error Api.NoteHistory)
     | ToggleTranscript String
-    | GotTranscript String (Result Api.Error AgentDetail)
+    | GotTranscript String Int (Result Api.Error AgentDetail)
     | SetMessage String String
     | SendMessage String Bool
     | Sent String (Result Api.Error Api.SendResult)
@@ -69,11 +74,11 @@ type Msg
     | Verbed Agent String (Result Api.Error String)
     | SetSteer String
     | SendSteer
-    | Steered (Result Api.Error ())
+    | Steered Int (Result Api.Error ())
     | ToggleRaw
     | ToggleMenu
     | Tick
-    | Ticked (Result Api.Error ())
+    | Ticked Int (Result Api.Error ())
     | OpenDelete
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
@@ -85,6 +90,10 @@ init _ wsId agent =
     let
         model =
             { id = wsId
+            , refresh = 0
+            , transcriptRequests = Dict.empty
+            , steerRequest = 0
+            , tickRequest = 0
             , detail = Nothing
             , gone = False
             , error = ""
@@ -93,7 +102,7 @@ init _ wsId agent =
             , queues = []
             , blockers = Dict.empty
             , cards = Needs.init
-            , delete = Nothing
+            , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
             , messages = Dict.empty
@@ -107,17 +116,12 @@ init _ wsId agent =
             , notice = ""
             }
     in
-    ( model
-    , Cmd.batch
-        [ reload model
-        , case agent of
-            Just h ->
-                scrollTo h
+    reload model |> withCmd (Maybe.map scrollTo agent |> Maybe.withDefault Cmd.none)
 
-            Nothing ->
-                Cmd.none
-        ]
-    )
+
+withCmd : Cmd Msg -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+withCmd extra ( model, cmd ) =
+    ( model, Cmd.batch [ extra, cmd ] )
 
 
 scrollTo : String -> Cmd Msg
@@ -128,28 +132,63 @@ scrollTo handle =
         |> Task.attempt (\_ -> NoOp)
 
 
-reload : Model -> Cmd Msg
+reload : Model -> ( Model, Cmd Msg )
 reload model =
-    Cmd.batch
-        ([ Api.getWorkstream model.id GotDetail
-         , Api.getNotes [ ( "scope", model.id ) ] GotNotes
-         , Api.getNeeds model.id GotNeeds
-         , Api.getPromptQueues GotQueues
-         ]
-            ++ List.map (\h -> Api.getAgent h (GotTranscript h)) (Set.toList model.open)
-        )
+    let
+        next =
+            model.refresh + 1
+
+        reads =
+            Cmd.batch
+                [ Api.getWorkstream model.id GotDetail
+                , Api.getNotes [ ( "scope", model.id ) ] GotNotes
+                , Api.getNeeds model.id GotNeeds
+                , Api.getPromptQueues GotQueues
+                ]
+                |> Cmd.map (Loaded next)
+    in
+    Set.foldl loadTranscript ( { model | refresh = next }, reads ) model.open
+
+
+-- Opening a transcript can also race a refresh, independently per handle.
+loadTranscript : String -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+loadTranscript h ( model, cmd ) =
+    let
+        next =
+            1 + Maybe.withDefault 0 (Dict.get h model.transcriptRequests)
+    in
+    ( { model | transcriptRequests = Dict.insert h next model.transcriptRequests }
+    , Cmd.batch [ cmd, Api.getAgent h (GotTranscript h next) ]
+    )
+
+
+hasTarget : Model -> Bool
+hasTarget model =
+    not model.gone && Maybe.map (\d -> d.ws.id) model.detail == Just model.id
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     case msg of
+        Loaded request response ->
+            if request == model.refresh then
+                update shared response model
+
+            else
+                ( model, Cmd.none )
+
         GotDetail (Ok d) ->
-            ( { model | detail = Just d, gone = False, error = "" }
-            , Cmd.batch
-                (List.map (\b -> Api.getNote b (GotBlocker b))
-                    (Maybe.map .blockedOn d.task |> Maybe.withDefault [])
+            if d.ws.id /= model.id then
+                ( { model | error = "Received a different workstream." }, Cmd.none )
+
+            else
+                ( { model | detail = Just d, gone = False, error = "" }
+                , Maybe.map .blockedOn d.task
+                    |> Maybe.withDefault []
+                    |> List.map (\b -> Api.getNote b (GotBlocker b))
+                    |> Cmd.batch
+                    |> Cmd.map (Loaded model.refresh)
                 )
-            )
 
         GotDetail (Err e) ->
             if e.status == 404 then
@@ -187,10 +226,14 @@ update shared msg model =
                 ( { model | open = Set.remove h model.open }, Cmd.none )
 
             else
-                ( { model | open = Set.insert h model.open }, Api.getAgent h (GotTranscript h) )
+                loadTranscript h ( { model | open = Set.insert h model.open }, Cmd.none )
 
-        GotTranscript h r ->
-            ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+        GotTranscript h request r ->
+            if Set.member h model.open && Dict.get h model.transcriptRequests == Just request then
+                ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
 
         SetMessage h s ->
             ( { model | messages = Dict.insert h s model.messages }, Cmd.none )
@@ -246,20 +289,28 @@ update shared msg model =
             finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
 
         SetSteer s ->
-            ( { model | steer = s }, Cmd.none )
+            ( { model | steer = s, steerStatus = "", steerRequest = model.steerRequest + 1 }, Cmd.none )
 
         SendSteer ->
-            if String.trim model.steer == "" then
+            if not (hasTarget model) || String.trim model.steer == "" then
                 ( model, Cmd.none )
 
             else
-                ( { model | steerStatus = "Sending…" }, Api.steer model.id (String.trim model.steer) Steered )
+                ( { model | steerStatus = "Sending…", steerRequest = model.steerRequest + 1 }
+                , Api.steer model.id (String.trim model.steer) (Steered (model.steerRequest + 1))
+                )
 
-        Steered (Ok ()) ->
-            ( { model | steer = "", steerStatus = "Sent to the factory." }, reload model )
+        Steered request result ->
+            if request /= model.steerRequest then
+                ( model, Cmd.none )
 
-        Steered (Err e) ->
-            ( { model | steerStatus = e.message }, Cmd.none )
+            else
+                case result of
+                    Ok () ->
+                        reload { model | steer = "", steerStatus = "Sent to the factory." }
+
+                    Err e ->
+                        ( { model | steerStatus = e.message }, Cmd.none )
 
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
@@ -268,20 +319,32 @@ update shared msg model =
             ( { model | menu = not model.menu }, Cmd.none )
 
         Tick ->
-            ( { model | menu = False, notice = "Stepping…" }, Api.tick model.id Ticked )
+            if hasTarget model then
+                ( { model | menu = False, notice = "Stepping…", tickRequest = model.tickRequest + 1 }
+                , Api.tick model.id (Ticked (model.tickRequest + 1))
+                )
 
-        Ticked (Ok ()) ->
-            ( { model | notice = "" }, reload model )
+            else
+                ( model, Cmd.none )
 
-        Ticked (Err e) ->
-            ( { model | notice = e.message }, Cmd.none )
+        Ticked request result ->
+            if request /= model.tickRequest then
+                ( model, Cmd.none )
+
+            else
+                case result of
+                    Ok () ->
+                        reload { model | notice = "" }
+
+                    Err e ->
+                        ( { model | notice = e.message }, Cmd.none )
 
         OpenDelete ->
-            let
-                ( d, cmd ) =
-                    Delete.open "workstream" model.id
-            in
-            ( { model | menu = False, delete = Just d }, Cmd.map DeleteMsg cmd )
+            if hasTarget model then
+                handleOut shared (Needs.Delete "workstream" model.id) ( { model | menu = False }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
 
         NeedsMsg m ->
             let
@@ -291,28 +354,22 @@ update shared msg model =
             List.foldl (handleOut shared) ( { model | cards = cards }, Cmd.map NeedsMsg cmd ) outs
 
         DeleteMsg m ->
-            case model.delete of
-                Just d ->
-                    let
-                        ( d2, cmd, out ) =
-                            Delete.update m d
-                    in
-                    case out of
-                        Just Delete.Gone ->
-                            if d.kind == "workstream" then
-                                ( { model | delete = Nothing }, Ui.navigate shared.key (Api.scopeHref (parentOf model.id)) )
+            let
+                ( d, cmd, out ) =
+                    Delete.update m model.delete
 
-                            else
-                                ( { model | delete = Nothing }, reload model )
+                next =
+                    { model | delete = d }
+            in
+            case out of
+                Just (Delete.Gone "workstream" root) ->
+                    ( next, Ui.navigate shared.key (Api.scopeHref (parentOf root)) )
 
-                        Just Delete.Closed ->
-                            ( { model | delete = Nothing }, Cmd.none )
+                Just (Delete.Gone _ _) ->
+                    reload next
 
-                        Nothing ->
-                            ( { model | delete = Just d2 }, Cmd.map DeleteMsg cmd )
-
-                Nothing ->
-                    ( model, Cmd.none )
+                _ ->
+                    ( next, Cmd.map DeleteMsg cmd )
 
         NoOp ->
             ( model, Cmd.none )
@@ -322,13 +379,12 @@ handleOut : Shared -> Needs.Out -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 handleOut shared out ( model, cmd ) =
     case out of
         Needs.Reload ->
-            ( model, Cmd.batch [ cmd, reload model ] )
+            reload model |> withCmd cmd
 
         Needs.ShowAgent ws handle ->
             if ws == model.id then
-                ( { model | open = Set.insert handle model.open }
-                , Cmd.batch [ cmd, Api.getAgent handle (GotTranscript handle), scrollTo handle ]
-                )
+                loadTranscript handle ( { model | open = Set.insert handle model.open }, cmd )
+                    |> withCmd (scrollTo handle)
 
             else
                 ( model, Cmd.batch [ cmd, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ handle) ] )
@@ -336,9 +392,9 @@ handleOut shared out ( model, cmd ) =
         Needs.Delete kind root ->
             let
                 ( d, dcmd ) =
-                    Delete.open kind root
+                    Delete.open kind root model.delete
             in
-            ( { model | delete = Just d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
+            ( { model | delete = d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
 
 
 parentOf : String -> String
@@ -351,7 +407,7 @@ parentOf id =
 
 
 type alias Gate =
-    { round : Int, verdict : String, report : String, head : String, attention : String }
+    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String }
 
 
 type alias FindingAnswer =
@@ -390,11 +446,17 @@ stateOf v =
                 (str "url")
                 (D.map2 Tuple.pair (str "state") (D.oneOf [ D.field "draft" D.bool, D.succeed False ]))
 
+        claims =
+            D.oneOf
+                [ D.at [ "review", "findings" ] (D.list (D.map2 Tuple.pair (int "number") (str "claim"))) |> D.map Dict.fromList
+                , D.succeed Dict.empty
+                ]
+
         dec =
             D.map5 State
-                (listOf "prs" pullDec)
+                (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
-                (listOf "gates" (D.map5 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ])))
+                (listOf "gates" (D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
     in
@@ -431,12 +493,7 @@ view shared model =
 
                 Just d ->
                     page shared model d
-        , case model.delete of
-            Just dm ->
-                Html.map DeleteMsg (Delete.view dm)
-
-            Nothing ->
-                Ui.none
+        , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
 
@@ -445,7 +502,7 @@ page : Shared -> Model -> WorkstreamDetail -> Html Msg
 page shared model d =
     let
         st =
-            stateOf d.state
+            withSubmissions d.delivery (stateOf d.state)
     in
     div []
         [ header shared model d st
@@ -657,7 +714,7 @@ startAction model h status cmd =
 
 finishAction : Model -> String -> String -> ( Model, Cmd Msg )
 finishAction model h status =
-    ( { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }, reload model )
+    reload { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }
 
 
 deliveryLabel : String -> String -> String
@@ -1129,6 +1186,15 @@ story roles questions e =
         "question.reopened" ->
             Just ( Icon.refreshCw, "tone-orange", [ text ("Reopened " ++ fieldStr "key" d ++ ": the answer's step failed") ] )
 
+        "delivery.plan" ->
+            Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned " ++ Ui.plural (fieldInt "count" d) "pull request") ] )
+
+        "delivery.answer" ->
+            Just ( Icon.shieldCheck, "tone-cyan", [ text ("Round " ++ String.fromInt (fieldInt "round" d) ++ " · #" ++ String.fromInt (fieldInt "finding" d) ++ " · " ++ fieldStr "status" d) ] )
+
+        "delivery.report" ->
+            Just ( Icon.fileText, "tone-cyan", [ text "Private report submitted" ] )
+
         "report.added" ->
             Just ( Icon.fileText, "tone-cyan", [ text "Report: ", a [ href (fieldStr "url" d), target "_blank" ] [ text (fieldStr "name" d) ] ] )
 
@@ -1311,13 +1377,73 @@ firstLine s =
     String.lines s |> List.head |> Maybe.withDefault ""
 
 
+withSubmissions : D.Value -> State -> State
+withSubmissions value_ st =
+    let
+        fresh =
+            (stateOf value_).answers
+
+        replaced a =
+            List.any (\x -> x.round == a.round && x.finding == a.finding) fresh
+    in
+    { st
+        | answers = List.filter (not << replaced) st.answers ++ fresh
+        , report = if D.decodeValue (D.field "submitted" D.bool) value_ == Ok True then "submitted" else st.report
+    }
+
+
+type alias Layer =
+    { branch : String, title : String, body : String }
+
+
+plannedPulls : WorkstreamDetail -> State -> List (Html Msg)
+plannedPulls d st =
+    let
+        layer =
+            D.map3 Layer (D.field "branch" D.string) (D.field "title" D.string) (D.field "body" D.string)
+
+        plan =
+            D.at [ "plan", "layers" ] (D.list layer)
+
+        layers =
+            D.decodeValue plan d.delivery
+                |> Result.withDefault (D.decodeValue plan d.state |> Result.withDefault [])
+
+        preview i l =
+            let
+                base =
+                    List.take i layers |> List.reverse |> List.head |> Maybe.map .branch |> Maybe.withDefault d.ws.base
+            in
+            if List.any (\pr -> pr.branch == l.branch) st.prs then
+                Nothing
+
+            else
+                Just
+                    (details [ class "planned" ]
+                        [ summary []
+                            [ span [ class "pill tone-blue" ] [ text "Planned" ]
+                            , span [ class "muted" ] [ text (" Layer " ++ String.fromInt (i + 1) ++ " of " ++ String.fromInt (List.length layers)) ]
+                            , b [] [ text l.title ]
+                            , span [ class "mono" ] [ text (l.branch ++ " → " ++ base) ]
+                            , span [ class "inspect faint" ] [ text "Show proposed body" ]
+                            ]
+                        , pre [ class "code" ] [ text l.body ]
+                        ]
+                    )
+    in
+    List.indexedMap preview layers |> List.filterMap identity
+
+
 delivery : Shared -> WorkstreamDetail -> State -> Html Msg
 delivery shared d st =
     let
+        planned =
+            plannedPulls d st
+
         final =
             List.filter (\r -> r.name == "report.html") d.reports |> List.reverse |> List.head
     in
-    Ui.when (st.prs /= [] || final /= Nothing || st.report /= "")
+    Ui.when (planned /= [] || st.prs /= [] || final /= Nothing || st.report /= "")
         (Ui.section { icon = Icon.packageCheck, title = "Delivery", count = Nothing, aside = [] }
             [ div [ class "list" ]
                 (List.map
@@ -1328,6 +1454,7 @@ delivery shared d st =
                             ]
                     )
                     st.prs
+                    ++ planned
                     ++ [ case final of
                             Just r ->
                                 div [ class "list-item" ]
@@ -1336,15 +1463,19 @@ delivery shared d st =
                                     ]
 
                             Nothing ->
-                                case st.report of
-                                    "writing" ->
-                                        div [ class "list-item hint" ] [ Ui.spinner, text "The reporter is writing the report." ]
+                                Ui.none
+                       , case st.report of
+                            "submitted" ->
+                                div [ class "list-item hint" ] [ Ui.icon Icon.check, text "Private report submitted" ]
 
-                                    "failed" ->
-                                        div [ class "list-item hint" ] [ Ui.icon Icon.circleAlert, text "The reporter wrote no report." ]
+                            "writing" ->
+                                div [ class "list-item hint" ] [ Ui.spinner, text "The reporter is writing the report." ]
 
-                                    _ ->
-                                        Ui.none
+                            "failed" ->
+                                div [ class "list-item hint" ] [ Ui.icon Icon.circleAlert, text "The reporter wrote no report." ]
+
+                            _ ->
+                                Ui.none
                        ]
                 )
             ]
@@ -1392,7 +1523,13 @@ gates d st =
                                     (List.map
                                         (\x ->
                                             div [ class "answer" ]
-                                                [ Ui.mono ("#" ++ String.fromInt x.finding)
+                                                [ case Maybe.andThen (\gate -> Dict.get x.finding gate.claims) g of
+                                                    Just claim ->
+                                                        b [ class "claim" ] [ text claim ]
+
+                                                    Nothing ->
+                                                        Ui.none
+                                                , Ui.mono ("#" ++ String.fromInt x.finding)
                                                 , Ui.pill (if x.status == "FIXED" then Green else if x.status == "DECLINED" then Muted else Yellow) [] [ text (String.toLower x.status) ]
                                                 , Ui.when (x.commit /= "") (span [ class "mono faint" ] [ text (String.left 7 x.commit) ])
                                                 , Ui.when (x.note /= "") (span [ class "muted" ] [ text x.note ])

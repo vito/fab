@@ -40,10 +40,12 @@ func TestRecordedChief(t *testing.T) {
 	if _, _, err := queue.CreateWorkstream(ctx, Workstream{ID: "work", Title: "Example", Repo: "vito/fab"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.PutNote(ctx, NoteInput{ID: "work/oops", Kind: "QUESTION", Text: "PRIVATE_RELAY_Q"}); err != nil {
+	question := "Which format?"
+	answer := "CSV\n" + strings.Repeat("Include totals. ", 15) + "End of answer."
+	if _, err := runner.PutNote(ctx, NoteInput{ID: "work/oops", Kind: "QUESTION", Text: question}); err != nil {
 		t.Fatal(err)
 	}
-	if _, relay, err := runner.AnswerNote(ctx, "work/oops", "PRIVATE_RELAY_A"); err != nil || len(relay.Steered) != 1 {
+	if _, relay, err := runner.AnswerNote(ctx, "work/oops", answer); err != nil || len(relay.Steered) != 1 {
 		t.Fatal(relay, err)
 	}
 	if _, err := queue.AddPrompt(ctx, "work", Prompt{ID: "closed", Type: "approval", Message: "PRIVATE_CARD"}); err != nil {
@@ -56,7 +58,7 @@ func TestRecordedChief(t *testing.T) {
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || (r.URL.Path != "/v1/needs" && r.URL.Path != "/v1/prompts" && r.URL.Path != "/v1/workstreams/work/events") {
+		if r.Method != "GET" || (r.URL.Path != "/v1/needs" && r.URL.Path != "/v1/prompts" && r.URL.Path != "/v1/workstreams/work/events" && r.URL.Path != "/v1/notes/work/oops") {
 			http.Error(w, "unexpected", 400)
 			return
 		}
@@ -138,6 +140,7 @@ func TestRecordedChief(t *testing.T) {
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"opaque-A+/="},{"kind":"TEXT","text":"checking","signature":"opaque-B"},{"kind":"THINKING","text":"second summary","signature":"opaque-C"},{"kind":"TOOL_CALL","signature":"opaque-D","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-2","toolName":"events","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-2","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-3","toolName":"prompts","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-3","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-4","toolName":"readNote","arguments":"{\"id\":\"/work/oops\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-4","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
 				var seed []engineMessage
@@ -145,7 +148,7 @@ func TestRecordedChief(t *testing.T) {
 					t.Fatal(err)
 				}
 				replayed, err := publicOutput(seed, "list please")
-				if err != nil || len(replayed) != 7 {
+				if err != nil || len(replayed) != 9 {
 					t.Fatal("incomplete replay", err)
 				}
 				for _, m := range []AgentMessage{history[0].Output[0], replayed[0]} {
@@ -161,15 +164,29 @@ func TestRecordedChief(t *testing.T) {
 				if !strings.Contains(replayed[5].Blocks[0].Text, "approval-1") || !strings.Contains(string(replayed[4].Blocks[0].Arguments), "workstream") {
 					t.Fatal("lost prompts listing or filter")
 				}
+				// Deleted between turns: replay the original call and result, not another read.
+				if replayed[6].Blocks[0].ToolName != "readNote" || !strings.Contains(replayed[7].Blocks[0].Text, "QUESTION OPEN by AGENT: "+question) {
+					t.Fatal("lost note call or revision history")
+				}
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
-				for _, want := range []string{"Fresh prompt!", "approval-1", "private prompt approval-1", "private prompt closed", "note relay omitted", "check-1", "list please", "reply 0", "what happened?"} {
+				events := replayed[3].Blocks[0].Text
+				for _, want := range []string{
+					"note.recorded: work/oops QUESTION OPEN by AGENT: " + question,
+					"note.answered: work/oops DECISION OPEN by USER: " + answer,
+					"steer: The owner answered note work/oops.\nQuestion: " + question + "\nAnswer: " + answer,
+				} {
+					if !strings.Contains(events, want) {
+						t.Fatalf("missing %q in replayed events: %s", want, events)
+					}
+				}
+				for _, want := range []string{"Fresh prompt!", "approval-1", "private prompt approval-1", "private prompt closed", "check-1", "list please", "reply 0", "what happened?"} {
 					if !strings.Contains(string(raw), want) {
 						t.Fatalf("missing %s in reconstructed seed", want)
 					}
 				}
-				if len(history[0].Output) != 7 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
+				if len(history[0].Output) != 9 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
 					t.Fatalf("tool exchange: %+v", history[0])
 				}
 			}
@@ -215,7 +232,7 @@ func TestRecordedChief(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				frame, ok := info.display(ctx, "GET", h)
-				if ok && frame.Step == []int{4, 1}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
+				if ok && frame.Step == []int{5, 1}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
 					t.Logf("recorded display: %+v", frame)
 					break
 				}
@@ -240,7 +257,7 @@ func TestRecordedChief(t *testing.T) {
 			}
 		}()
 	}
-	if calls.Load() != 3 {
+	if calls.Load() != 4 {
 		t.Fatalf("tool ran %d times", calls.Load())
 	}
 }

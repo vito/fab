@@ -378,25 +378,35 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	// A snapshot at step time, not when the event was queued. Older
 	// factories ignore extra fields in the event JSON.
 	body := ev.Body
+	cfg, _, _ := r.Rules.read()
+	var waitingOn []string
 	if w.Phase == "build" && (ev.Kind == "agent-settled" || ev.Kind == "tick" || ev.Kind == "steer") {
 		x, err := r.Store.NoteIndex(ctx)
 		if err != nil {
 			return err
 		}
-		if ids := x.BlockingQuestions(ev.WS); len(ids) > 0 {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(body, &fields); err != nil {
-				return err
-			}
-			fields["waitingOn"], _ = json.Marshal(ids)
-			body, err = json.Marshal(fields)
-			if err != nil {
-				return err
-			}
+		waitingOn = x.BlockingQuestions(ev.WS)
+	}
+	if len(waitingOn) > 0 || cfg.Environments != (stageEnvironments{}) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		if len(waitingOn) > 0 {
+			fields["waitingOn"], _ = json.Marshal(waitingOn)
+		}
+		fields["environments"], _ = json.Marshal(cfg.Environments)
+		body, err = json.Marshal(fields)
+		if err != nil {
+			return err
 		}
 	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
+	}
+	body, err = r.Store.deliveryEvent(ctx, &ev, State(cur), body)
+	if err != nil {
+		return fmt.Errorf("read delivery submissions: %w", err)
 	}
 	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
 	// What the step did happened in the session it ran in.

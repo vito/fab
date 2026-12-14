@@ -129,9 +129,13 @@ Round counters.
 """
 type Rounds {
   """
-  Build rounds started: 1 for the first build, +1 per kick-back.
+  Build rounds started: 1 for the first build, +1 per kick-back or new steer outside build.
   """
   build: Int! = 0
+  """
+  Gate round assigned to this build for repair, through retries and builder replacement.
+  """
+  repairGate: Int = null
   """
   Build round in which we last asked for a missing pull request plan.
   """
@@ -214,6 +218,7 @@ hands it to fab with its planPullRequests tool; without one, fab delivers a
 single pull request on the default branch (`byBuilder` false).
 """
 type Plan {
+  images: String! = "" # attachment revision; empty for legacy uploads
   layers: [Layer!]! = []
   byBuilder: Boolean! = false
 }
@@ -338,12 +343,22 @@ What happened. kind is "created", "agent-settled" (handle), "answered"
 """
 type Event {
   kind: String!
+  # Private step inputs, never part of State or the stored event.
+  writer: String! = ""
+  delivery: Submissions = null
   # Snapshot from the runner, not part of the stored event.
   waitingOn: [String!]! = []
+  environments: Environments! = Environments()
   handle: String = null
   question: String = null
   answer: String = null
   text: String = null
+}
+
+type Submissions {
+  plan: Plan = null
+  answers: [Answer!]! = []
+  html: String! = ""
 }
 
 """
@@ -482,13 +497,13 @@ type Observed {
   """
   baseHead: String = null
   """
-  The builder's delivery plan, read from its planPullRequests calls, with
+  The builder's delivery plan, from the latest accepted submission, with
   each layer's head; null when it planned nothing (then `head` is the
   default branch's head).
   """
   plan: Plan = null
   """
-  The builder's answers to gate findings (answerFinding calls), in order.
+  The builder's answers to gate findings from the runner's snapshot.
   """
   answers: [Answer!]! = []
   """

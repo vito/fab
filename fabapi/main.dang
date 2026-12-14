@@ -35,7 +35,7 @@ enum Approval { DENY ONCE SESSION FOREVER }
 
 """
 The owner's fab: what needs him, the scopes, workstreams, notes and prompts,
-and the actions he asks for (start, steer, tick, note, answer).
+and the actions he asks for (start, steer, tick, write notes, answer).
 """
 type Fab {
   let api: Service!
@@ -196,7 +196,7 @@ type Fab {
 
   """
   Enumerate current notes at or below scope, filtered before paging. Rows
-  show id, kind, stored status, author, revision and first line; note(id)
+  show id, kind, stored status, author, revision and first line; readNote(id)
   has full text and history. Offset counts matching notes, starting at 0.
   """
   notes(
@@ -286,7 +286,7 @@ type Fab {
   One note, with what fab derives for it (scope, blocked on, blocks,
   leverage) and its history, oldest revision first.
   """
-  note(
+  readNote(
     """
     Its id, a path (e.g. "fab/intake/repo-discovery").
     """
@@ -686,7 +686,7 @@ let guide: String! = """
 
   Monitor freely: overview() first, then needs(), workstreams(),
   workstream(id), scopes(), ready(), brief(scope), notes(),
-  note(id), prompts() and agentStatus(handle). Use events(workstream) for
+  readNote(id), prompts() and agentStatus(handle). Use events(workstream) for
   history, gate(workstream) for review and report(workstream) for the final
   report. Follow pagination before claiming a complete list. Report what
   needs him, most leverage first, and say what you recommend and why.

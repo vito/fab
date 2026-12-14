@@ -54,6 +54,14 @@ type fabConfig struct {
 	Prompts struct {
 		Rules []PromptRule `toml:"rules"`
 	} `toml:"prompts"`
+	Environments stageEnvironments `toml:"environments"`
+}
+
+// Overrides only: the factory chooses the default for each stage.
+type stageEnvironments struct {
+	Build  string `toml:"build" json:"build,omitempty"`
+	Gate   string `toml:"gate" json:"gate,omitempty"`
+	Report string `toml:"report" json:"report,omitempty"`
 }
 
 // Patterns is one glob or a list of them, any of which matches; in TOML
@@ -281,23 +289,28 @@ func (r PromptRule) Match(v ruleVars, p Prompt) (PromptAnswer, bool) {
 
 // ParsePromptRules reads fab.toml's rules, validated.
 func ParsePromptRules(data []byte) ([]PromptRule, error) {
+	cfg, err := parseFabConfig(data)
+	return cfg.Prompts.Rules, err
+}
+
+func parseFabConfig(data []byte) (fabConfig, error) {
 	var cfg fabConfig
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
-		return nil, err
+		return fabConfig{}, err
 	}
 	for _, k := range md.Undecoded() {
-		if len(k) > 0 && k[0] == "prompts" {
-			return nil, fmt.Errorf("unknown setting %s", k)
+		if len(k) > 0 && (k[0] == "prompts" || k[0] == "environments") {
+			return fabConfig{}, fmt.Errorf("unknown setting %s", k)
 		}
 	}
 	rules := cfg.Prompts.Rules
 	for i := range rules {
 		if err := rules[i].check(i + 1); err != nil {
-			return nil, err
+			return fabConfig{}, err
 		}
 	}
-	return rules, nil
+	return cfg, nil
 }
 
 // DefaultFabTOML is the fab.toml fab writes when there is none.
@@ -313,6 +326,13 @@ const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it 
 # [cloud]
 # org = "my-org"
 # url = "https://dagger.cloud"
+
+# Which dagger.toml environment new agents use in the target repository.
+# If the repository doesn't define one, they use its default modules.
+[environments]
+build = "dev"
+gate = "review"
+report = "report"
 
 # [[prompts.rules]] answer prompts the engine queues in workstream sessions
 # (approvals such as an agent's git push, and yes/no questions) without
@@ -362,22 +382,22 @@ type PromptRules struct {
 	mu    sync.Mutex
 	stamp string // size and mtime of what rules came from
 	gen   int    // counts the times they were read
-	rules []PromptRule
+	cfg   fabConfig
 	err   error
 }
 
 // Rules are the rules as fab.toml has them now, and why there are none if
 // it is broken.
 func (pr *PromptRules) Rules() ([]PromptRule, error) {
-	rules, _, err := pr.read()
-	return rules, err
+	cfg, _, err := pr.read()
+	return cfg.Prompts.Rules, err
 }
 
-// read is Rules, and a generation that changes each time they are read
-// afresh (so a caller can tell they may have changed).
-func (pr *PromptRules) read() ([]PromptRule, int, error) {
+// read shares one config snapshot between prompt handling and the runner.
+// The generation changes each time the file is read afresh.
+func (pr *PromptRules) read() (fabConfig, int, error) {
 	if pr == nil {
-		return nil, 0, nil
+		return fabConfig{}, 0, nil
 	}
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
@@ -386,30 +406,29 @@ func (pr *PromptRules) read() ([]PromptRule, int, error) {
 		if pr.stamp != "" || pr.gen == 0 {
 			pr.gen++
 		}
-		pr.stamp, pr.rules, pr.err = "", nil, nil
-		return nil, pr.gen, nil
+		pr.stamp, pr.cfg, pr.err = "", fabConfig{}, nil
+		return pr.cfg, pr.gen, nil
 	} else if err != nil {
-		return nil, pr.gen, err
+		return fabConfig{}, pr.gen, err
 	}
 	stamp := fmt.Sprintf("%d %s", fi.Size(), fi.ModTime().Format(time.RFC3339Nano))
 	if stamp == pr.stamp {
-		return pr.rules, pr.gen, pr.err
+		return pr.cfg, pr.gen, pr.err
 	}
 	data, err := os.ReadFile(pr.Path)
 	if err != nil {
-		return nil, pr.gen, err
+		return fabConfig{}, pr.gen, err
 	}
 	pr.stamp = stamp
 	pr.gen++
-	pr.rules, pr.err = ParsePromptRules(data)
+	pr.cfg, pr.err = parseFabConfig(data)
 	if pr.err != nil {
 		pr.err = fmt.Errorf("%s: %w", pr.Path, pr.err)
-		log.Printf("prompt rules: %v (no prompt is answered by a rule until it is fixed)", pr.err)
-		pr.rules = nil
+		log.Printf("settings: %v (using default environments and no prompt rules until fixed)", pr.err)
 	} else {
-		log.Printf("prompt rules: %d from %s", len(pr.rules), pr.Path)
+		log.Printf("prompt rules: %d from %s", len(pr.cfg.Prompts.Rules), pr.Path)
 	}
-	return pr.rules, pr.gen, pr.err
+	return pr.cfg, pr.gen, pr.err
 }
 
 // WriteDefault writes DefaultFabTOML if there is no fab.toml.

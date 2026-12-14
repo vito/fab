@@ -26,7 +26,7 @@ let eventsText(page: Map[Decoded!]!, since: Int!): String! {
   let cursor = if (entries.isEmpty) { since } else { num(entries.takeLast[0]!, "seq") }
   let more = if (flag(page, "more")) { "more" } else { "caught up" }
   ([`EVENTS · ${entries.length} after ${since} · ${more}: since ${cursor}`] + entries.map { e =>
-    `  #${num(e, "seq")} ${when(str(e, "at"))} ${str(e, "type")}: ${eventText(e)}`
+    `  #${num(e, "seq")} ${when(str(e, "at"))} ${str(e, "type")}: ${eventText(e, summary: false)}`
   }).join("\n")
 }
 

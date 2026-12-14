@@ -26,10 +26,10 @@ let checkCallbacks(svc: Service!): Void {
   assert(message: submitted) { submitted.contains("recorded") }
   let refused = coordinator.request(body: body.replace("\"abc\"", "\"xyz\"")) rescue { e: Error! => e.message }
   assert(message: refused) { refused.contains("nonce already used") and refused.contains("409") }
-  let receipt = Dagger.notes(fab: svc).note(id: "probe", kind: NotesKind.TASK, text: "Unique note")
+  let receipt = Dagger.notes(fab: svc).writeNote(id: "probe", kind: NotesKind.TASK, text: "Unique note")
   assert(message: receipt) { receipt.contains("rev 1") }
   let chief = Dagger.fab(fab: svc)
-  let read = chief.note(id: "probe")
+  let read = chief.readNote(id: "probe")
   assert(message: read) { read.contains("Unique note") }
   let lost = chief.steer(workstream: "test/gate", text: "once") rescue { e: Error! => e.message }
   assert(message: lost) { lost.contains("outcome unknown") and lost.contains("curl: (52)") }
@@ -416,13 +416,31 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   # Exercise real parallel spawn and failure handling under an empty recording.
   let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
     .withDirectory("callback", source.directory("callback"))
-    .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
+    .withNewFile("dagger.toml", """
+      [modules.reviewer]
+      source = "reviewer"
+      [modules.committer]
+      source = "github.com/vito/agents/committer"
+      [modules.contributor]
+      source = "github.com/vito/agents/contributor"
+    """).asWorkspace
   # A rewritten stack falls back to full review, even if its new tip
   # equals the base and no longer contains the previous layer.
   let tip = source.git.head
   let previous = probeTip(source)
+  # Contributor needs a git checkout even for --help.
+  let target = git("https://github.com/vito/agents").ref("322af2b1bd70168d4f02790e80e902518eb307fc").asWorkspace
+    .withDirectory("/", toolProject(false).directory("/"))
+  checkUserTools(f, target)
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
-    round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+    round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint",
+    project: f.project(base: llm(model: "recording/W10="), target: target, stage: "gate")).{{ review, agents.{{handle, failed}} }}
+  checkReadonlyGithub(Dagger.agent(handle: failed.agents[0]!.handle).seed.withPrompt("inspect PRs"))
+  failed.agents.each { agent =>
+    let tools = Dagger.agent(handle: agent.handle).snapshot.tools.split("\n").filter { l => l.hasPrefix("## ") }
+    assert { tools.contains("## auditProbe") and tools.contains("## recordFinding") and !tools.contains("## browserProbe") }
+    assert { tools.contains("## log") and tools.contains("## gh") and !tools.contains("## push") and !tools.contains("## comment") }
+  }
   assert { !failed.review.contains("private constraint") and failed.review.contains("whole change again") }
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")

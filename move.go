@@ -139,7 +139,7 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "answer_redactions"} {
+	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "delivery_grants", "submissions"} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET ws = ? WHERE ws = ?`, to, from); err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
@@ -149,7 +149,7 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 
 // moveNotes rewrites only structured paths, including in revisions and
 // entries belonging to notes outside the subtree. Former ids remain bound
-// to the same record for historical mentions, answer quotes and files.
+// to the same record for historical mentions and files.
 func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 	var conflict string
 	err := tx.QueryRowContext(ctx, `SELECT old FROM former_paths

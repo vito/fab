@@ -167,11 +167,12 @@ func (w Workstream) filesID() string {
 
 // Event is a step input, as recorded.
 type Event struct {
-	Seq  int64           `json:"seq"`
-	WS   string          `json:"ws"`
-	Kind string          `json:"kind"`
-	Body json.RawMessage `json:"body"`
-	At   time.Time       `json:"at"`
+	writer string          // transient capability for a new builder or reporter only
+	Seq    int64           `json:"seq"`
+	WS     string          `json:"ws"`
+	Kind   string          `json:"kind"`
+	Body   json.RawMessage `json:"body"`
+	At     time.Time       `json:"at"`
 }
 
 // AgentRow is an agent a step spawned, as the runner last saw it.
@@ -704,10 +705,6 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 		return err
 	}
 	defer tx.Rollback()
-	mark, err := markWrites(ctx, tx, ev.WS)
-	if err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, error, at) VALUES (?, ?, ?, ?, ?)`,
 		ev.WS, ev.Seq, string(raw), reason, now()); err != nil {
 		return err
@@ -733,9 +730,6 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 				return err
 			}
 		}
-	}
-	if err := mark.scrubWritten(ctx, tx, ev.Seq); err != nil {
-		return err
 	}
 	return tx.Commit()
 }
@@ -763,12 +757,7 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 			ev.WS, ev.Seq, string(raw), t); err != nil {
 			return err
 		}
-		// Its state is the stored one, which a deletion redacted.
 		return tx.Commit()
-	}
-	mark, err := markWrites(ctx, tx, ev.WS)
-	if err != nil {
-		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET phase = ?, state = ?, error = '', updated_at = ? WHERE id = ?`,
 		phase, string(res.State), t, ev.WS); err != nil {
@@ -812,6 +801,11 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (handle, ws, role, unit, name, trace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			a.Handle, ev.WS, a.Role, a.Unit, a.Name, where.TraceID, t, t); err != nil {
 			return err
+		}
+		if ev.writer != "" && (a.Role == "builder" || a.Role == "report") {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO delivery_grants(ws,handle,role,token) VALUES(?,?,?,?)`, ev.WS, a.Handle, a.Role, ev.writer); err != nil {
+				return err
+			}
 		}
 		if err := addFeed(ctx, tx, ev.WS, "agent.added", a); err != nil {
 			return err
@@ -896,11 +890,6 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		if _, err := appendEvent(ctx, tx, ev.WS, map[string]any{"kind": "tick"}); err != nil {
 			return err
 		}
-	}
-	// A step that began before a note's deletion carries its relayed
-	// answer still.
-	if err := mark.scrubWritten(ctx, tx, ev.Seq); err != nil {
-		return err
 	}
 	return tx.Commit()
 }
@@ -1032,31 +1021,8 @@ func (s *Store) SaveConversation(ctx context.Context, handle string, conv Conver
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var ws string
-	if err := tx.QueryRowContext(ctx, `SELECT ws FROM agents WHERE handle = ?`, handle).Scan(&ws); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
-	// The engine's copy keeps a deleted note's relayed answer: not ours.
-	rs, err := loadRedactions(ctx, tx, ws)
-	if err != nil {
-		return err
-	}
-	text := string(raw)
-	if len(rs) > 0 {
-		text = scrub(text, rs)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, text, now(), handle); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = s.db.ExecContext(ctx, `UPDATE agents SET conversation = ?, conversation_at = ? WHERE handle = ?`, string(raw), now(), handle)
+	return err
 }
 
 // StoredConversation is the last conversation kept for an agent, and when.

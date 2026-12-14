@@ -444,7 +444,7 @@ func TestBriefReadNoteHint(t *testing.T) {
 	put("atlas/export/format", strings.Repeat("x", 160)+"hidden tail")
 	for _, decisions := range []bool{false, true} {
 		b := brief(decisions)
-		if strings.Contains(b, "hidden tail") || !strings.Contains(b, `readNote(id: "/atlas/export/format")`) {
+		if strings.Contains(b, "hidden tail") || !strings.Contains(b, `Full note: readNote(id: "/atlas/export/format")`) {
 			t.Errorf("decisions=%t: want the clipped constraint's absolute id:\n%s", decisions, b)
 		}
 	}

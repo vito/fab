@@ -62,6 +62,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams", s.needRunner(s.createWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}", s.needRunner(s.getWorkstream))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/events", s.needRunner(s.workstreamEvents))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/delivery/{op}", s.callback(s.submitDelivery))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews", s.callback(s.startReview))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
@@ -493,8 +494,10 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 			parents = append(parents, a)
 		}
 	}
-	if r.Header.Get("X-Fab-Persistent") == "1" {
-		state = withoutRelays(state)
+	delivery, err := s.st.delivery(ctx, id, State(state), false)
+	if err != nil {
+		storeError(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"task":       task,
@@ -502,6 +505,7 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"workstream": ws,
 		"session":    session,
 		"state":      state,
+		"delivery":   delivery,
 		"agents":     agents,
 		"questions":  qs,
 		"reports":    reports,
@@ -756,7 +760,7 @@ func (s *server) promptQueues(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"queues": s.r.PromptQueues()})
 }
 
-// putNote records a note: the notes module's note() posts here.
+// putNote records a note: the notes module's writeNote() posts here.
 func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	var in NoteInput
 	if !readBody(w, r, &in) {

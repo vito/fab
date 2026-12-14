@@ -37,9 +37,10 @@ Dagger the way `dagger agent` uses it.
    ```
 
 3. **A GitHub token for the factory** (it opens draft PRs and reads
-   branches, and builders' read-only `gh` tools use it too; builders push
-   with their own committer tools). Without it, delivery fails and the
-   workstream asks you to retry, and builders can't read issues or PRs.
+   branches, and the builder, gate and reporter use it for read-only `gh`;
+   builders push with their own committer tools). Without it, delivery fails
+   and the workstream asks you to retry, and agents can't read issues or PRs
+   through `gh`.
    `fab probe --factory` reports who builders act as on GitHub
    (`builderGithub`):
 
@@ -109,14 +110,19 @@ old one to exit (`$FAB_HOME/serve.lock`).
   gate attempt may leave an earlier, interrupted journal in the ledger.
   Restart doesn't clear a failure that was already recorded.
 - **Calls back to fab.** Reads (including chief reads, decisions and
-  attachments), review registration and submissions, `note()` and image
-  uploads retry a brief outage in place, including refused connections,
-  empty replies and HTTP 503. Each attempt gets up to 30s, with 1s, 2s,
-  4s, 8s then 10s between attempts, for up to 10 minutes total. A step's
-  shutdown grace still applies. Permanent refusals such as 400 or 409
-  return immediately. Registration reuses its nonce, submissions reuse
-  the run, actor and body, and uploads replace the same path. Each new
-  `note()` gets a key so a lost response doesn't add another revision.
+  attachments), review registration, review and delivery submissions,
+  builder `writeNote()` calls and image uploads retry a brief outage in
+  place, including refused connections, empty replies and HTTP 503. Each
+  attempt gets up to 30s, with 1s, 2s, 4s, 8s then 10s between attempts,
+  for up to 10 minutes total. A step's shutdown grace still applies.
+  Permanent refusals such as 400 or 409 return immediately. Registration
+  reuses its nonce; review submissions reuse the run, actor and body.
+  Delivery tools pin the current attempt, submit
+  with one nonce per invocation and keep images by plan revision. Success
+  means the ledger committed the submission. On the workstream page, expand
+  **Planned** for the proposed body before delivery. The next factory step
+  gets a snapshot from the ledger; transcripts are for inspection only. Each new
+  builder `writeNote()` gets a key so a lost response doesn't add another revision.
   Chief writes (including starts, steers and answers) are **not** retried.
   If an outcome is unknown, check the ledger before asking again. These
   retries don't cover GitHub or model calls.
@@ -126,6 +132,21 @@ old one to exit (`$FAB_HOME/serve.lock`).
   settle as LOST, for the factory to decide what next. On start, fab
   releases holders of unknown workstreams, and of workstreams that need no
   session.
+- **Repository tools.** For new agents, `[environments]` in
+  `$FAB_HOME/fab.toml` maps stages to the target checkout's `dagger.toml`
+  environments. Defaults: `build = "dev"`, `gate = "review"` (both finders
+  and editor), `report = "report"`. The factory applies the session caller's
+  Dagger `[workspaces."<git remote>"]` config before looking up the environment.
+  That config can supply default settings, modules and personal environments.
+  A named environment adds to the default modules and can override settings.
+  If absent, only the default set applies. Contributor's read-only policy
+  governs `gh`, not independent repository tools: credentials configured for
+  those tools can let them write to GitHub.
+  Install project-specific `@agent` modules there, including browser tools
+  if needed. Only use trusted repositories: these modules run code and can
+  supply prompts. The factory supplies the generic tools and roles itself;
+  it skips duplicate sources and temporarily filters generic agents like
+  staff and committer from composition, not from the workspace or checks.
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
@@ -172,7 +193,7 @@ old one to exit (`$FAB_HOME/serve.lock`).
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
   reopened (or after `--stop-holders`), not on restart. For callback
-  retries, upgrade the server first (new `note()` calls need the keyed
+  retries, upgrade the server first (new `writeNote()` calls need the keyed
   route). Old holders benefit from the listener staying up during grace
   but keep their old retry policies. Let them finish normally; don't
   stop running agents to refresh their tools.
@@ -216,7 +237,7 @@ checks the submissions and exercises them in Chromium.
 
 ## Notes, scopes and leverage
 
-Agents write notes on purpose with the `notes/` module's `note()` (a
+Agents write notes on purpose with the `notes/` module's `writeNote()` (a
 QUESTION, a DECISION or a TASK; one id for life: a QUESTION is answered by
 a DECISION under its id). `brief()` summarizes a scope. For the full current
 note, use `readNote(id: "ui/naming")` or an absolute path like
@@ -226,8 +247,20 @@ with evidence. A DECISION can stand alone; evidence supports it without
 making it work. Stored OPEN and legacy DONE decisions both remain current;
 the API keeps the original statuses, filters, evidence and revisions.
 
-For chief clients, use `brief(scope)` for knowledge, `note(id)` for history
-and `ready(scope)` for work.
+Builders and chiefs use the same names, but keep different access:
+
+- Builders use `notes/`: `readNote` returns the current revision as JSON,
+  without history. `writeNote` defaults to AGENT and adds the branch label.
+- Chiefs use `fabapi/` with absolute ids. `readNote` includes revision
+  history, oldest first. Chiefs write only at the owner's request:
+  `writeNote` defaults to USER and `answerNote` answers a question.
+  Use `brief(scope)` for knowledge and `ready(scope)` for work.
+
+**Upgrading:** Held sessions keep their original tools until released
+and reopened. In those sessions and older transcripts, `note` meant a
+builder write or a chief read. Follow the session's tool list, not an old
+call or a hint for a newer tool. The next web chief turn loads fresh tools
+and replays prior calls as history, without renaming or executing them.
 
 - **Scopes are paths.** A note's id is a path and its scope is the
   parent: `fab/intake/repo-discovery` lives in `fab/intake`. Roots are
@@ -293,7 +326,7 @@ and `ready(scope)` for work.
   answers to what its TASK waited on elsewhere (blockedBy)
   (`GET /v1/brief?fold=decisions&scope=<path>`); `brief()` has the rest.
 
-In the module, ids are relative to the session's scope (`note(id:
+In `notes/`, ids are relative to the session's scope (`readNote(id:
 "parked")` in `fab/notes/dogfood` is `fab/notes/dogfood/parked`); a
 leading `/` makes one absolute, and a brief writes ids the same way. The API takes a note or workstream id as
 one path segment, its slashes escaped (`/v1/workstreams/fab%2Fnotes%2Fdogfood/steer`);
@@ -340,16 +373,15 @@ can't (neither the notes module nor the factory has a way to):
 - `DELETE /v1/scopes/{path}`: everything at or under a path, notes and
   workstreams alike.
 
-Each takes `?preview=1` first: it lists exactly what goes, what refers to
-it from outside (notes elsewhere `blockedBy` it lose that edge; legacy
-`ws:`-labelled notes lose the label; what fab relayed when the owner
-answered one of its notes, a steer into a workstream that stays or a
-message to an agent, loses the question and the answer in fab.db's
-events, steps, state, log and saved conversations, as relayed and as the
-factory quotes it, and for good: a step that was running, or a
-conversation saved again from the engine, is redacted as it is written.
-A live agent's conversation in the engine, a report already written and
-the traces keep it), and the workstreams' `fab/<path>/…`
+**Deletion does not rewrite surviving history.** A note's own feed entries
+go with it. Prior messages, including questions and answers sent to agents
+or steered into a workstream, can remain in briefs, events, reports,
+conversations and traces. Running work can save those copies again.
+Previously removed text isn't restored.
+
+Each deletion takes `?preview=1` first. The preview lists what goes, the
+changes to surviving notes (`blockedBy` edges and legacy `ws:` labels
+pointing into the set are removed), and the workstreams' `fab/<path>/…`
 branches and pull requests on GitHub, with a `token`. The deletion sends
 `{"token", "closeDraftPRs", "deleteBranches"}` back; without a token it is
 refused (428), and if what it names changed since (a note written or
@@ -358,9 +390,9 @@ workstream is stopped first: its step in flight cancelled, its live agents
 stopped, its pending prompts cancelled, its session released. GitHub is
 left alone unless the owner opts in to closing its open draft pull
 requests and deleting its branches (with the host's `gh`), and a branch
-with an open non-draft or merged pull request is never deleted. All that
-is left is one `deleted` entry in the log: the kind, the path and the
-counts, not the content. There is no undo.
+with an open non-draft or merged pull request is never deleted. A single
+`deleted` log entry records the kind, path and counts, not the content.
+There is no undo.
 
 **Upgrading a fab.db from before scopes** happens once, when fab opens it
 (`PRAGMA user_version` 1): each workstream keeps its id, now a path of one
@@ -437,10 +469,11 @@ Media and system messages are not imported. Tool exchanges are kept as
 Dagger reports them, without filtering tool names or inspecting wrappers.
 Enter secrets only through the separate prompt UI, not in chat. Queue
 answers are not copied into history from that channel.
-Persistent event views omit note bodies and relayed answers; an appended
-brief is clipped at the first relay. Explicit note reads and owner inputs
-are still durable chat text. Failure details show a category, never raw
-engine errors.
+The persistent chief sees private prompt references, not the cards or
+answers. Ordinary notes and relayed answers are different: they can enter
+chat history through events, briefs and reviews, and stay there even if
+the note is deleted. Use `events` for full messages instead of the recent
+activity summary. Failure details show a category, never raw engine errors.
 Treat chat as durable public text within this private installation: never
 paste secrets or request them in tool output. History is unbounded here;
 start a new conversation before exceeding the model context. Run
@@ -534,19 +567,20 @@ there (`dagger settings --env chief fab fab tcp://localhost:<port>`).
   ready TASKs), `needs(scope:)`, `scopes(under:, depth:)`,
   `workstreams(includeDone:)`, `ready(scope:)`, `workstream(id:)` (phase,
   brief, pull requests, agents, questions, prompts, Dagger Cloud trace
-  links, recent events), `note(id:)` with its history, `brief(scope:)`,
+  links, recent events), `readNote(id:)` with its history, `brief(scope:)`,
   `prompts(workstream:)`, `agentStatus(handle:)`.
 - **Inventory:** `notes(scope: "fab", kind: DECISION, status: OPEN, by: USER)`
   lists current records (not the abbreviated brief). Filters are optional;
   stored status is OPEN, DONE or DROPPED, with derived BLOCKED shown
   separately. Follow `offset` with the same filters (default `limit: 30`);
-  use `note(id:)` for full text.
+  use `readNote(id:)` for full text.
 - **History:** `events(workstream:, since: 0, kind: "transition")` reads up
-  to 50 matching feed summaries in order after an exclusive sequence number.
-  Continue with the printed `since` value. Omit `kind` for all entries or
-  use a feed type or event kind (`agent.state`, `steer`, etc.). Rebuild and
-  restart the server for this paged endpoint; `workstream` still shows
-  recent events on older servers. `gate(workstream:, round:)` shows a
+  to 50 matching entries in order after an exclusive sequence number.
+  Paged history includes full messages, even across multiple lines;
+  `workstream` shows only recent summaries. Continue with the printed
+  `since` value. Omit `kind` for all entries or use a feed type or event
+  kind (`agent.state`, `steer`, etc.). Rebuild and restart the server for
+  this paged endpoint. `gate(workstream:, round:)` shows a
   review attempt (latest by default), including incomplete reports. For
   verdict rounds it shows responses and which numbered items
   weren't marked fixed or resolved, including declined and deferred ones.

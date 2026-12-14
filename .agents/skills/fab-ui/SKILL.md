@@ -98,7 +98,8 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 page, the selected scope on Scopes, note cards (Needs-you, Memory) and a
 note's history on Memory (a workstream's TASK note offers to delete the
 workstream). The dialog shows `DELETE …?preview=1`, sends its token back,
-and shows the new preview if the set changed. A workstream or scope is
+and shows the new preview if the set changed. Always show the history
+notice: messages and copies can survive deletion. A workstream or scope is
 confirmed by typing its path; GitHub is touched only if ticked. Pages
 reload on the `deleted` feed entry (sent to every stream, `?ws=` too); a
 deleted workstream's page says so, and Scopes and Memory drop a selection
