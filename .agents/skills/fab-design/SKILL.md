@@ -68,8 +68,8 @@ How a phase reacts to an event:
 - **agent-settled** (builder, in build) reads its reply, plan and branches,
   then goes to gate.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
-  only the delta unless the merge base or a stack boundary moved), refreshing the same scoped
-  decisions fold as the builder. New blockers need delta attribution and
+  only the delta unless the merge base changed or the stack was rewritten),
+  refreshing the same scoped decisions fold as the builder. New blockers need delta attribution and
   a verified citation in a changed file. Escalate serious observations
   outside the delta with IMPORTANT: owner advisory, not a kick-back.
   - PASS → deliver.

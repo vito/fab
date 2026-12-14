@@ -518,26 +518,24 @@ type Reviewer {
     briefing: String! = "", finders: Int! = 2, tools: [String!]! = [],
     since: GitRef = null, previous: String! = "", maxRounds: Int! = 3,
     previousAdvisories: [Int!]! = [],
-    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", lowerHeads: [GitRef!]! = [],
+    previousFork: String! = "", previousBlockers: [Int!]! = [], decisions: String! = "", stack: Boolean! = false,
     model: String! = "", provider: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.Never) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
-    # A squashed top can have the same tree but a different PR base.
-    let stack = lowerHeads + [head]
-    lowerHeads.each { lower, i =>
-      let upper = stack[i + 1]!
-      if (upper.commitSHA == lower.commitSHA or !upper.contains(other: lower)) {
-        raise `Stack layer ${i + 2} must be a strict descendant of layer ${i + 1}; restack before retrying the gate`
-      }
+    # Only fast-forward stack updates can safely use the aggregate delta.
+    # A rewrite (including a rebase after squash merge) needs a full review.
+    let comparison = since
+    if (stack and since != null and !(head.contains(other: since) rescue { e: Error => false })) {
+      comparison = null
     }
-    let s = prepare(source, head, base, since, briefing, previous, maxRounds, previousFork)
+    let s = prepare(source, head, base, comparison, briefing, previous, maxRounds, previousFork)
     s.previousBlockers = previousBlockers
     s.previousAdvisories = previousAdvisories
     s.round = round
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
     s.preexistingNumbers = preexistingNumbers
-    let empty = s.files.isEmpty and previousNumbers.isEmpty and !(!lowerHeads.isEmpty and s.sinceSha == "")
+    let empty = s.files.isEmpty and previousNumbers.isEmpty and (!stack or s.sinceSha != "")
     let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
     # The private fold goes to both roles, not to the triage service.
     let task = s
@@ -550,7 +548,7 @@ type Reviewer {
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
     let start = recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
-      base: base.commitSHA, since: if (since == null) { "" } else { since.commitSHA },
+      base: base.commitSHA, since: if (comparison == null) { "" } else { comparison.commitSHA },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
       policy: 1, previousBlockers: previousBlockers, previousFork: previousFork, previousAdvisories: previousAdvisories,
       maxRounds: maxRounds, jev: key != null,

@@ -325,16 +325,13 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   # Exercise real parallel spawn and failure handling under an empty recording.
   let roles = directory.withDirectory("reviewer", source.directory("reviewer")).withDirectory("jev", source.directory("jev"))
     .withNewFile("dagger.toml", "[modules.reviewer]\nsource = \"reviewer\"\n").asWorkspace
-  # A restack requires review even when the aggregate diff is empty.
-  let lower = probeTip(source)
-  let tip = lower.withCommit(changes: directory.changes(directory.withNewFile("new-file.txt", "probe")), message: "remove probe", date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "test@example.org")
-  # Equal aggregate trees, but the rewritten upper no longer includes lower.
-  let bad = reviewer.gateRun(source: roles, head: source.git.head, base: source.git.head, fab: svc, workstream: "test/gate",
-    round: 2, priorRound: 1, since: tip, lowerHeads: [lower], previousNumbers: [], fixed: [], model: "recording/W10=").review rescue { e: Error => e.message }
-  assert(message: bad) { bad.contains("strict descendant") }
+  # A rewritten stack falls back to full review, even if its new tip
+  # equals the base and no longer contains the previous layer.
+  let tip = source.git.head
+  let previous = probeTip(source)
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
-    round: 2, priorRound: 1, lowerHeads: [lower], previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
-  assert { !failed.review.contains("private constraint") }
+    round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint", model: "recording/W10=").{{ review, agents.{{handle, failed}} }}
+  assert { !failed.review.contains("private constraint") and failed.review.contains("whole change again") }
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")
   assert(message: noAnswer) { parsed(noAnswer).state.workstream.phase == "failed" and parsed(noAnswer).state.failure!.error.contains("no more messages") }

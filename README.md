@@ -423,10 +423,11 @@ until released and reopened. Existing rounds need no backfill.
    another build, checks and review: name what breaks, for whom and why
    that matters, against the brief, real usage or written project rules.
 4. Every attempt refreshes the builder’s scoped decisions and inherited
-   constraints for the finders and editor. First review is full. Unless
-   the merge base or an intermediate stack head changes, follow-ups recheck earlier issues (`previous`
-   names the last verdict’s finding number) and review only the difference
-   between the two heads, even after a rewrite. After triage a new blocker
+   constraints for the finders and editor. First review is full. A changed
+   merge base, changed intermediate stack heads or a rewritten stack top
+   also triggers full review. Otherwise, follow-ups recheck earlier issues
+   (`previous` names the last verdict’s finding number) and review only the
+   difference between the two heads. After triage a new blocker
    needs both `causedByChange` **by that delta** and a verified citation in
    a changed file. A link to a fix alone isn’t enough. Use IMPORTANT for a
    serious discovery outside that scope: it surfaces as an ADVISORY for the

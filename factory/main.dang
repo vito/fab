@@ -616,7 +616,7 @@ type Factory {
       preexistingNumbers: priorExisting(g),
       previousAdvisories: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "ADVISORY" }.map { f => f.number } },
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, lowerHeads: boundaries(s).map { sha => repo.ref(sha) },
+      previousFork: previousFork, stack: layersOf(s).length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
