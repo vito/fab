@@ -402,7 +402,9 @@ until released and reopened. Existing rounds need no backfill.
    proposed fix or reason, and up to five path/line/quote citations.
    A clean review still requires `completeReview`. A reply alone never
    counts. With no files changed and no earlier findings to check, the
-   gate records an explicit empty range without launching any agents.
+   gate records an explicit empty range without launching any agents,
+   except on full stack reviews (including first reviews and restacks):
+   individual layers can change even if their combined diff is empty.
    The quick, asynchronous `review` tool is separate and unchanged.
 2. The reviewer freezes finder writes and checks quotations against the
    tree at head. A finding needs at least one verified citation. With a

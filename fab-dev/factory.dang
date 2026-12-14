@@ -662,6 +662,7 @@ let fakeGhScript: String! = """
   "pr view")
     case "$*" in
     *headRefOid*) printf '3\t%s\tOPEN\ttrue\th1\t%s\n' "$(tr '\n' ';' < /tmp/fakegh.log)" "$(cat /tmp/fakegh.base)" ;;
+    *state,isDraft,baseRefName*) echo OPEN "$([ "$CUR" = ready ] && echo false || echo true)" "$(cat /tmp/fakegh.base)" ;;
     *isDraft*) [ "$CUR" = ready ] && echo false || echo true ;;
     *baseRefName*) cat /tmp/fakegh.base ;;
     *state*) echo OPEN ;;
@@ -706,12 +707,20 @@ let checkFactoryGhEdits(source: Workspace!): String! {
   # Reusing a ready PR on BLOCK fails before rewriting it, whether
   # already tracked or discovered while opening. Polls remain read-only.
   let blocked = ws0.trimSuffix("}") + ",\"lastGate\":{\"verdict\":\"BLOCK\"}}"
-  ["open", "edit", "body", "reopen"].each { verb =>
+  ["open", "edit", "body"].each { verb =>
     let err = f.pullWith(state: blocked, action: edit.replace("edit", verb), gh: fakeGh("ready", false, "unexpected edit"))
     assert(message: err) { err.contains("convert PR #3 to draft") }
   }
   let draft = f.pullWith(state: blocked, action: edit, gh: fakeGh("runner", false, ""))
-  assert(message: draft) { draft.contains("pr edit 3") }
+  assert(message: draft) { draft.contains("pr edit 3") and draft.split("pr view 3").length == 3 }
+  let closed = nextState(stepOf(f, nextState(stepOf(f, blocked, ev("created"), JSON.encode({{spawned: builderH}}))), settledEv(builderH), idle("done", "h1")))
+  let delivering = nextState(stepOf(f, closed.replace("\"kickbacks\":0", "\"kickbacks\":2"), ev("tick"), gateSaid("h1", blockReport)))
+  let asked = nextState(stepOf(f, delivering, ev("tick"), prIn(3, "CLOSED")))
+  let err = f.pullWith(state: asked, action: edit.replace("edit", "reopen"), gh: fakeGh("ready", false, ""))
+  let failedReopen = nextState(stepOf(f, asked, answerEv("Q-1", "Reopen"), JSON.encode({{error: err}})))
+  assert(message: err) { err.contains("manually reopen PR #3") and err.contains("Retry for a new draft") and phaseOf(failedReopen) == "failed" }
+  let retry = nextState(stepOf(f, failedReopen, answerEv("Q-2", "Retry"), none))
+  assert { phaseOf(retry) == "deliver" and plan(f, retry).action == "open" }
   # gh fails: the error says what gh said.
   let failed = f.pullWith(state: ws0, action: edit, gh: fakeGh("runner", false, "HTTP 502: the server had a bad day"))
   assert(message: failed) { failed == "ERROR: HTTP 502: the server had a bad day" }

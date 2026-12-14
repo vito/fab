@@ -1126,24 +1126,29 @@ let pullScript: String! = """
     curl -sS --fail-with-body -H 'Host: localhost' -o "$p" "$ATTACH_URL?path=$p" >&2
     set -- "$@" --attach "$p"
   done
+  check_draft() {
+    if [ "$DRAFT_ONLY" = 1 ] && [ "$2" != true ]; then
+      if [ "$ACTION" = reopen ]; then
+        echo "Gate BLOCK: manually reopen PR #$1 and convert it to draft before Retry, or leave it closed and Retry for a new draft" >&2
+      else
+        echo "Gate BLOCK: convert PR #$1 to draft before retrying delivery" >&2
+      fi
+      exit 1
+    fi
+  }
   # Rewrite pull request $1's title and body (the rest: --attach args), and
   # its base only when that differs: GitHub refuses any base update to a
   # pull request in a stack, even to the base it has. A stacked one keeps
   # its base (the factory notes it), and gets its title and body.
-  check_draft() {
-    if [ "$DRAFT_ONLY" = 1 ]; then
-      draft=$(gh pr view "$1" --repo "$REPO" --json isDraft --jq .isDraft)
-      if [ "$draft" != true ]; then
-        echo "Gate BLOCK: convert PR #$1 to draft before retrying delivery" >&2
-        exit 1
-      fi
-    fi
-  }
   rewrite() {
-    check_draft "$1"
     n=$1
     shift
-    cur=$(gh pr view "$n" --repo "$REPO" --json baseRefName --jq .baseRefName)
+    info=$(gh pr view "$n" --repo "$REPO" --json state,isDraft,baseRefName --jq '[.state,.isDraft,.baseRefName] | @tsv')
+    read -r state draft cur <<EOF
+  $info
+  EOF
+    [ "$state" = OPEN ] || return 0
+    check_draft "$n" "$draft"
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1166,17 +1171,18 @@ let pullScript: String! = """
     fi
     ;;
   edit)
-    if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then
-      rewrite "$num" "$@"
+    rewrite "$num" "$@"
+    ;;
+  body|reopen)
+    if [ "$DRAFT_ONLY" = 1 ]; then
+      draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
+      check_draft "$num" "$draft"
     fi
-    ;;
-  body)
-    check_draft "$num"
-    gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
-    ;;
-  reopen)
-    check_draft "$num"
-    gh pr reopen "$num" --repo "$REPO" >&2
+    if [ "$ACTION" = body ]; then
+      gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+    else
+      gh pr reopen "$num" --repo "$REPO" >&2
+    fi
     ;;
   close)
     if [ "$(gh pr view "$num" --repo "$REPO" --json state --jq .state)" = OPEN ]; then

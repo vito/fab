@@ -158,7 +158,8 @@ owner.
 - The builder decides the PR shape and writes each title and body, handed to
   fab with `planPullRequests(branches bottom-first, titles, bodies)`. fab reads
   the tool calls back from the agent's messages, never its prose. With no
-  plan, fab falls back to one PR with the builder's report.
+  plan, fab opens one PR. Missing or blank planned bodies get a neutral
+  placeholder; the builder's report stays private.
 - **Stack:** `fab/<ws>/N-<slug>`, each layer based on the one below. fab opens
   the PRs bottom-up and runs `gh stack link`; exit 9 means stacks are off, and
   fab adds "Depends on #N" instead. Done when every layer is merged.
