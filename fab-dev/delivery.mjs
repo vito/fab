@@ -66,6 +66,50 @@ try {
   assert.equal(await cards.count(), 0);
   await shots('drafts');
   console.log('✔ planned stack through two opened drafts');
+
+  await visit('/');
+  const column = page.locator('.column[data-phase="deliver"]');
+  const card = id => column.locator(`[data-ws="atlas/${id}"]`);
+  await card('export').getByText('Gate: PASS', { exact: true }).waitFor();
+  assert.equal(await card('export').locator('a.chip-draft').count(), 2);
+
+  // The demo can't return BLOCK. Replay board summaries for all three
+  // deliveries, including an incomplete round after a prior PASS.
+  const summary = (id, title, number, gates, draft = true) => ({
+    id: `atlas/${id}`, title, phase: 'deliver', repo: 'sample/atlas', createdAt: new Date().toISOString(),
+    round: { gate: 3 }, gates,
+    prs: [{ repo: 'sample/atlas', state: 'OPEN', draft, number, url: `https://github.com/sample/atlas/pull/${number}` }],
+  });
+  const previous = { round: 2, verdict: 'PASS' };
+  await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams: [
+    summary('export', 'Export orders', 21, [{ round: 3, verdict: 'PASS' }], false),
+    summary('import', 'Import customers', 22, [previous, { round: 3, verdict: 'BLOCK' }]),
+    summary('totals', 'Show monthly totals', 23, [previous]),
+  ] } }));
+  await visit('/');
+  await card('totals').waitFor();
+  for (const [id, verdict] of [['export', 'PASS'], ['import', 'BLOCK'], ['totals', 'no verdict']]) {
+    assert.equal(await card(id).locator('.tags').innerText(), `Gate: ${verdict}`);
+  }
+  assert.doesNotMatch(await column.innerText(), /ready to merge/i);
+  await page.setViewportSize({width: 375, height: 800});
+  const shot = async theme => {
+    await page.evaluate(() => document.fonts.ready);
+    await column.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    assert(await column.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await column.screenshot({ path: `screens/gate-${theme}.png` });
+  };
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
+    await shot(colorScheme);
+  }
+  await page.getByLabel('colour scheme', { exact: true }).click();
+  await page.locator('button[title="gruvbox-dark-hard"]').click();
+  await page.locator('.menu-backdrop').click({ position: { x: 1, y: 1 } });
+  await page.locator('.picker').waitFor({ state: 'hidden' });
+  await shot('gruvbox');
+  console.log('✔ open PRs show the current gate result, not merge readiness');
 } finally {
   await browser.close();
 }

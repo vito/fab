@@ -117,6 +117,10 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "deliver" && strings.Contains(string(d.State), `"state":"OPEN"`)
 	})
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	if gates := list.Workstreams[0].Gates; len(gates) != 0 {
+		t.Fatalf("delivery without a verdict: %+v", gates)
+	}
 	// The final report, served from /r/ as a page that may not run scripts.
 	if len(d.Reports) != 1 || d.Reports[0].URL != "/r/agent-dir/report.html" {
 		t.Fatalf("reports %+v", d.Reports)
@@ -148,6 +152,10 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
 		return d.Workstream.Phase == "deliver" && len(d.Agents) == 4 && strings.Count(string(d.State), `"number"`) == 2
 	})
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	if gates := list.Workstreams[0].Gates; len(gates) != 1 || gates[0] != (GateSummary{Round: 2, Verdict: "PASS"}) {
+		t.Fatalf("delivery after steer: %+v", gates)
+	}
 	notes := 0
 	for _, e := range d.Log {
 		if e.Type == "note" && strings.Contains(string(e.Data), "use tabs") {

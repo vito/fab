@@ -303,6 +303,12 @@ func (s *server) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": Models()})
 }
 
+// GateSummary leaves the report and findings on the workstream detail page.
+type GateSummary struct {
+	Round   int    `json:"round"`
+	Verdict string `json:"verdict"`
+}
+
 // WorkstreamSummary is a workstream as the board lists it, with the parts
 // of its factory state a card shows.
 type WorkstreamSummary struct {
@@ -312,6 +318,7 @@ type WorkstreamSummary struct {
 	Agents        []AgentRow        `json:"agents"`
 	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
 	Round         json.RawMessage   `json:"round"` // state.round, verbatim
+	Gates         []GateSummary     `json:"gates"`
 	// Blocked: its TASK note is held up (derived: an open blocking
 	// question in its scope, or an unresolved blockedBy); BlockedOn says
 	// by what.
@@ -356,15 +363,19 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		var st struct {
 			PRs   []json.RawMessage `json:"prs"`
 			Round json.RawMessage   `json:"round"`
+			Gates []GateSummary     `json:"gates"`
 		}
 		json.Unmarshal(states[ws.ID], &st)
+		if st.Gates == nil {
+			st.Gates = []GateSummary{}
+		}
 		if st.PRs == nil {
 			st.PRs = []json.RawMessage{}
 		}
 		if st.Round == nil {
 			st.Round = json.RawMessage("{}")
 		}
-		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round,
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round, Gates: st.Gates,
 			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID)}
 		for _, a := range agents {
 			if a.WS == ws.ID {

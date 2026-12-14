@@ -74,6 +74,7 @@ view =
                     ]
                 , topic "What does the gate check? What if it blocks or a PR closes?"
                     [ rule "Review" "The first review covers the whole change. Follow-ups usually recheck earlier findings and review only what changed since the last verdict. A serious new finding outside that difference can surface as an advisory even on PASS."
+                    , rule "PASS" "The gate found no in-scope merge blockers. That allows delivery, not automatic approval. The final report explains risks and follow-ups. If the reporter disagrees or finds new evidence, that’s a separate assessment, not a new verdict."
                     , rule "BLOCK" "An in-scope IMPORTANT finding sends the work back to Build for fixes or explanations, then another review. After two automatic kick-backs, another BLOCK waits in Gate. In Needs you, review the impact and the builder’s replies."
                     , rule "Your choice" "Kick back once more with optional guidance (another BLOCK asks again), Accept risk and deliver a draft (the BLOCK stands), or Stop (Failed, TASK DROPPED, no retry question). To reuse a PR already marked ready after a BLOCK, convert it back to draft on GitHub."
                     , rule "No verdict" "If review returns without a verdict, choose whether to rerun the gate or deliver a draft without one. A review error can instead lead to Failed."
