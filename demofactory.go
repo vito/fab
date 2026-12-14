@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -513,19 +514,29 @@ func demoStackFindings(s demoState, layer int) string {
 	return fmt.Sprintf("- NIT #2 `view.elm:30` → **%[1]s**\n\n#### Unattributed findings\n\n- NIT #3 `README.md:8` → **%[1]s**", answer+verification)
 }
 
-// demoReport is the demo's final report, in the shape the factory asks its
-// reporter for: a caveat, a stat strip, numbered sections with before and
-// after, a table saying how each thing was measured, what is not proven,
-// the trade-offs that are the owner's call, and how to try it.
+// Standalone studies, never injected into a real reporter's prompt or output.
+//
+//go:embed fab-dev/reports/structured-findings.html
+var demoFindings string
+
+//go:embed fab-dev/reports/page-width.html
+var demoWidth string
+
 func demoReport(s demoState) string {
+	switch strings.TrimSpace(s.Workstream.Brief) {
+	case "report: structured-findings":
+		return demoFindings
+	case "report: page-width":
+		return demoWidth
+	}
 	e := html.EscapeString
 	var prs []string
 	for _, p := range s.PRs {
 		if p["number"] == nil {
 			continue
 		}
-		prs = append(prs, fmt.Sprintf(`<tr><td><code>%s</code></td><td><a href="%s">#%v</a></td><td>%s</td></tr>`,
-			e(fmt.Sprint(p["branch"])), e(fmt.Sprint(p["url"])), p["number"], e(fmt.Sprint(p["title"]))))
+		prs = append(prs, fmt.Sprintf(`<tr><td><code>%s</code></td><td>#%v</td><td>%s</td></tr>`,
+			e(fmt.Sprint(p["branch"])), p["number"], e(fmt.Sprint(p["title"]))))
 		if s.Plan != nil && len(s.Gates) > 0 && s.Gates[0].Stack {
 			for _, l := range s.Plan.Layers {
 				if l.Branch == p["branch"] {
@@ -535,48 +546,19 @@ func demoReport(s demoState) string {
 			}
 		}
 	}
-	layers := 1
-	if s.Plan != nil {
-		layers = len(s.Plan.Layers)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>%[1]s: report</title>
+	return fmt.Sprintf(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%[1]s: demo delivery</title>
 <style>
-body{font:15px/1.55 system-ui,sans-serif;max-width:46rem;margin:2.5rem auto;padding:0 1rem;color:#1d1d1b}
-h1{font-size:1.6rem;margin:0 0 .3rem}h2{font-size:1.15rem;margin:2rem 0 .5rem;border-bottom:1px solid #e3e0d8;padding-bottom:.2rem}
-.caveat{background:#fbf6e9;border:1px solid #eadfbf;border-radius:6px;padding:.7rem .9rem}
-.stats{display:flex;gap:.8rem;flex-wrap:wrap;margin:1.2rem 0}.stat{flex:1;min-width:9rem;border:1px solid #e3e0d8;border-radius:6px;padding:.6rem .8rem}
-.stat b{display:block;font-size:1.4rem}.stat span{color:#6b6a66;font-size:.85rem}
-.ba{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}.ba div{border:1px solid #e3e0d8;border-radius:6px;padding:.5rem .7rem}
-.ba h4{margin:0 0 .3rem;font-size:.8rem;text-transform:uppercase;color:#6b6a66}
-table{border-collapse:collapse;width:100%%;font-size:.92rem}th,td{text-align:left;border-bottom:1px solid #e3e0d8;padding:.35rem .5rem;vertical-align:top}
-.call{font-weight:600;color:#9a5b00}code{font-size:.9em}
+body{font:1rem/1.5 system-ui;max-width:50rem;margin:3rem auto;padding:0 1rem;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%%;table-layout:fixed}th,td{text-align:left;padding:.5rem;border-bottom:1px solid #999}
+summary{cursor:pointer}
 </style></head><body>
+<p>Simulated delivery · %[2]s</p>
 <h1>%[1]s</h1>
-<p>Demo workstream <code>%[2]s</code> on <code>%[3]s</code>. This page is made up by <code>fab serve --demo</code>; a real one is written by the reporter agent.</p>
-<p class="caveat"><b>Read this first.</b> Every result here comes from the builder's own report and the review gate's; the reporter re-read the diff but re-ran nothing. Nothing was measured on a real deployment.</p>
-<div class="stats">
-<div class="stat"><b>%[4]d</b><span>pull requests (layers of the stack)</span></div>
-<div class="stat"><b>%[5]d</b><span>gate rounds with a verdict</span></div>
-<div class="stat"><b>%[6]d</b><span>findings answered by the builder</span></div>
-</div>
-<h2>1. The change</h2>
-<div class="ba"><div><h4>Before</h4>The behaviour the brief describes.</div><div><h4>After</h4>What the pull requests change, layer by layer.</div></div>
-<h2>2. Checked how</h2>
-<table><tr><th>What</th><th>Result</th><th>How it was measured</th></tr>
-<tr><td>Unit tests</td><td>pass</td><td>The builder's run of the project's tests, as it reported it</td></tr>
-<tr><td>Review gate</td><td>PASS</td><td>2 finders and an editor per round, on the whole stack's range</td></tr></table>
-<h2>3. Not proven / not done</h2>
-<ul><li>No run against production data.</li><li>The UI layer was checked by eye, not by a test.</li></ul>
-<h2>4. Trade-offs</h2>
-<table><tr><th>Trade-off</th><th>Chosen</th><th>Your call?</th></tr>
-<tr><td>Split into a stack</td><td>%[7]s</td><td class="call">Yes</td></tr></table>
-<h2>5. Try it</h2>
-<table><tr><th>Branch</th><th>Pull request</th><th>Title</th></tr>
-%[8]s</table>
+<table><tr><th>Branch</th><th>Draft</th><th>Title</th></tr>
+%[3]s</table>
+<p>For a sample report, start another demo with the brief <code>report: structured-findings</code> or <code>report: page-width</code>.</p>
 </body></html>
-`, e(s.Workstream.Title), e(s.Workstream.ID), e(s.Workstream.Repo), layers, len(s.Gates), len(s.Answers),
-		map[bool]string{true: "a stack of " + fmt.Sprint(layers), false: "one pull request"}[layers > 1], strings.Join(prs, "\n"))
-	return b.String()
+`, e(s.Workstream.Title), e(s.Workstream.ID), strings.Join(prs, "\n"))
 }

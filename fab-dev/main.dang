@@ -1,5 +1,28 @@
 # Repository development checks for fab.
+let browser: Container! {
+  container.from("node:22-alpine")
+    .withExec(["apk", "add", "--no-cache", "chromium"])
+    .withWorkdir("/qa")
+    .withExec(["npm", "install", "--no-audit", "--no-fund", "playwright-core@1.56.1"])
+}
+
 type FabDev {
+  """Submit both example documents and exercise the demo's report viewer."""
+  reports(source: Workspace!): Void @check {
+    let tool = Dagger.delivery(workstream: "sample").reportTools
+    ["structured-findings", "page-width"].each { name =>
+      print(tool.submitReport(html: source.file(`fab-dev/reports/${name}.html`).contents))
+    }
+    print(reportBrowser(source).stdout)
+    null
+  }
+
+  let reportBrowser(source: Workspace!): Container! {
+    browser.withFile("reports.mjs", source.file("fab-dev/reports.mjs"))
+      .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
+      .withExec(["node", "reports.mjs"])
+  }
+
   # As for the builder probe, run the empty recording on a dev engine, not
   # in the calling workstream's live agent session and prompt queue.
   reviewSpawn(source: Workspace!): Void @check {
@@ -88,11 +111,7 @@ type FabDev {
   """
   lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     let phases = machineOf(factory(ws: source)).phases
-    let run = container.from("node:22-alpine")
-      .withExec(["apk", "add", "--no-cache", "chromium"])
-      .withWorkdir("/qa")
-      .withExec(["npm", "install", "--no-audit", "--no-fund", "playwright-core@1.56.1"])
-      .withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
+    let run = browser.withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
       .withEnvVariable("PHASES", JSON.encode(phases))
       .withServiceBinding("fab", demo(source, settle: "1s", instance: Random.string))
       .withExec(["node", "lifecycle.mjs"])
@@ -649,7 +668,7 @@ let goSource(source: Workspace!): Container! {
   container.from("golang:1.26-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang", "fabapi/*.dang"], exclude: ["mnt/", "tmp/"]))
+    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "fab-dev/reports/*.html", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang", "fabapi/*.dang"], exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/src")
 }
 

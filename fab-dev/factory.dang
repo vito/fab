@@ -249,7 +249,7 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r5.waits.map { w => w.agent } == [reporterH] }
 
   # The reporter settles with its report: report.html, nothing to wait on.
-  let html = "<!doctype html><title>typo</title><h1>Read this first</h1>"
+  let html = "<!doctype html><title>typo</title><details><summary>Diff</summary>fabb → fab</details>"
   let o6 = stepOf(f, nextState(o5), settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportHtml: html}}))
   let r6 = parsed(o6)
   assert { r6.transitions.isEmpty and r6.waits.isEmpty }
@@ -655,6 +655,16 @@ let checkStackFooters(f: Dagger.Factory!): String! {
 let checkFactoryReport(f: Dagger.Factory!): String! {
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
   let writing = nextState(stepOf(f, inDeliver, ev("tick"), prWithReporter(7, "OPEN")))
+  let task = f.reportTask(state: writing)
+  assert(message: task) {
+    task.contains("No template") and task.contains("submitReport(html)") and task.contains("#7")
+      and task.contains(passReport) and !task.contains("reached no verdict")
+  }
+  let attempt = nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{
+    head: "h1", review: {{run: "interrupted", answered: 1, complete: false, findings: [], missing: ["behavior"]}},
+  }})))
+  let without = f.reportTask(state: nextState(stepOf(f, attempt, answerEv("Q-1", "B"), none)))
+  assert(message: without) { without.contains("reached no verdict") and without.contains("Unfinished finders: behavior") }
   # Polls keep waiting on it.
   let polled = parsed(stepOf(f, writing, ev("tick"), prIn(7, "OPEN")))
   assert { polled.waits.map { w => w.agent } == [reporterH] }
@@ -716,6 +726,10 @@ let checkFactoryTools(source: Workspace!): String! {
   assert(message: script) { script.contains("no scripts") }
   let remote = r.submitReport(html: "<html><img src=\"https://x/y.png\"></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: remote) { remote.contains("no external resources") }
+  let link = r.submitReport(html: "<html><a href='/v1/events'>events</a></html>") rescue { e: Error! => "refused: " + e.message }
+  assert(message: link) { link.contains("only in-page") }
+  let local = r.submitReport(html: "<html><a href='#map'>Map</a><details id='map'><summary>Explore</summary><input type=radio></details></html>")
+  assert(message: local) { local.contains("typo") }
   let text = r.submitReport(html: "just text") rescue { e: Error! => "refused: " + e.message }
   assert(message: text) { text.contains("not an HTML document") }
   # As tools, by the names fab reads back from an agent's messages.

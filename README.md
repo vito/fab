@@ -177,6 +177,27 @@ Without an engine, `fab serve --demo` (add `--demo-no-token` to see
 delivery fail) drives the UI with a built-in demo factory and fake agents,
 and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 
+### The final report
+
+Open **Final report** on the workstream. The reporter designs one private
+HTML document around the change, not a copy of the PR or a fixed sequence
+of sections. It can use native interactions (e.g. radio buttons, disclosures,
+CSS selectors) without running JavaScript. Reports are served with a sandbox
+and a restrictive content policy even when opened directly. Use this viewer,
+not the raw files in `$FAB_HOME`, for agent output. PR links live on the
+workstream, outside the report.
+
+For two hand-authored examples, start workstreams in **demo mode** with
+these exact briefs, choose **Rerun the gate**, then open each report:
+
+- `report: structured-findings` — follow an illustrative finding through
+  three rounds under PR 21's rules. Expand a handoff for the tools and API.
+- `report: page-width` — see where the space goes on a wide screen (PR 28).
+
+The examples in `fab-dev/reports/` aren't templates or live runs. They go
+through the demo's regular report storage and viewer. `fab-dev/reports`
+checks the submissions and exercises them in Chromium.
+
 ## Notes, scopes and leverage
 
 Agents write notes on purpose with the `notes/` module's `note()` (a

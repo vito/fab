@@ -126,8 +126,14 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		t.Fatalf("GET report: %v %v", err, resp.Status)
 	}
 	resp.Body.Close()
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") {
-		t.Errorf("report CSP %q", csp)
+	csp := resp.Header.Get("Content-Security-Policy")
+	for _, directive := range []string{"sandbox", "default-src 'none'", "script-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "base-uri 'none'", "style-src 'unsafe-inline'", "img-src data:"} {
+		if !strings.Contains("; "+csp+";", "; "+directive+";") {
+			t.Errorf("report CSP %q missing %q", csp, directive)
+		}
+	}
+	if resp.Header.Get("Referrer-Policy") != "no-referrer" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("report headers: %v", resp.Header)
 	}
 	call(t, srv, "POST", "/v1/workstreams/"+id+"/tick", nil, 202, nil)
 	eventually(t, "done", func() bool {

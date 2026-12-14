@@ -195,7 +195,7 @@ func TestDemoStackAndReport(t *testing.T) {
 		t.Errorf("last agent %+v, want the reporter", a)
 	}
 	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
-	if err != nil || !strings.Contains(string(html), "Read this first") || !strings.Contains(string(html), "Your call?") {
+	if err != nil || !strings.Contains(string(html), "Split it") || !strings.Contains(string(html), "Simulated delivery") {
 		t.Errorf("report.html: %v %.200s", err, html)
 	}
 	previews := strings.Split(string(html), "Draft footer")

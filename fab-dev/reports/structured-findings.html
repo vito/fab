@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One defect, two numbers · Structured findings</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0 auto; max-width:66rem; padding:clamp(1rem,4vw,3rem); background:#101a28; color:#f6f4ea; font:16px/1.5 system-ui,sans-serif; overflow-wrap:anywhere }
+small, legend, h3 { color:#9eebd1; font: bold .8rem/1.5 monospace; letter-spacing:.07em; text-transform:uppercase }
+h1 { font-size:clamp(2rem,6vw,4.5rem); letter-spacing:-.055em; line-height:1.08; margin:.25em 0 }
+h2 { font-size:1.45rem; line-height:1.25; margin:.2em 0 .5em }
+h3 { margin:0 }
+p { margin:.5em 0 1em; max-width:68ch }
+code,pre { font: .92rem/1.55 monospace; white-space:pre-wrap; overflow-wrap:anywhere }
+code { color:#9eebd1 }
+fieldset { margin:2rem 0 1rem; padding:0; border:0; min-inline-size:0 }
+legend { margin-bottom:.75rem }
+nav, .split { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.5rem }
+label { cursor:pointer; border:1px solid #64798d; border-radius:8px; padding:1em; background:#192a3d; position:relative }
+label:hover,summary:hover { background:#263951 }
+input { margin:0 .45rem 0 0; accent-color:#9eebd1 }
+label:has(:focus-visible),summary:focus-visible { outline:3px solid #ffc17a; outline-offset:2px }
+label:has(:checked) { border-color:#9eebd1; box-shadow:inset 0 0 0 2px #9eebd1 }
+label:not(:last-child)::after { content:'→'; position:absolute; right:-.95rem; top:44%; z-index:1; width:1.4rem; text-align:center; background:#101a28; color:#9eebd1; border-radius:1rem }
+label b { display:block; font-size:1.25rem; margin:.5rem 0 }
+label span { color:#ffc17a; font:bold .85rem monospace }
+label:last-child span { color:#9eebd1 }
+article { margin-top:.65rem; padding:clamp(.9rem,3vw,1.7rem); border-radius:8px; background:#f6f4ea; color:#142334 }
+article h3, article code { color:#07645a }
+@supports selector(:has(*)) {
+  @media screen {
+    article { display:none }
+    fieldset:has(#one:checked) .one,fieldset:has(#two:checked) .two,fieldset:has(#three:checked) .three { display:block }
+  }
+}
+.split { grid-template-columns:1fr 1fr; gap:1.5rem }
+.split div { min-width:0 }
+pre { margin:.4rem 0; padding:.75em; border-left:3px solid #109578; background:#e7ede7 }
+.split div+div pre { background:#ede7db; border-color:#cf8536 }
+article p:last-child { margin-bottom:0 }
+section { margin-top:2rem }
+details { border-top:1px solid #42556b; padding:.4rem 0 }
+summary { cursor:pointer; padding:.5rem 0; font-weight:bold }
+summary span { float:right; color:#b6c9df; font-weight:400 }
+details pre { background:#192a3d; margin-bottom:1rem }
+footer { margin-top:1.25rem; color:#b6c9df; font-size:.9rem }
+@media(max-width:42rem) {
+  .split { grid-template-columns:1fr; gap:.5rem }
+  label { font-size:.85rem; padding:.7rem .4rem }
+  label b { font-size:1rem }
+  label span { font-size:.77rem }
+  summary span { float:none; display:block }
+}
+</style>
+</head>
+<body>
+<small>PR 21 &nbsp;/&nbsp; Structured findings &nbsp;·&nbsp; at merge 9e4b1a8</small>
+<h1>One defect, two numbers.</h1>
+<p>The gate used to read a report. Now the report is a view of records. Follow a finding from the private journal to the public footer: <strong>FIXED is the builder’s answer, not the gate’s conclusion.</strong></p>
+<fieldset>
+<legend>Pick a round · illustrative retry bug, not the PR’s own review</legend>
+<nav aria-label="Review rounds">
+<label><input type="radio" name="round" id="one">R1<b>Found · #1</b><span>BLOCK</span></label>
+<label><input type="radio" name="round" id="two" checked>R2<b>Back · #2</b><span>BLOCK</span></label>
+<label><input type="radio" name="round" id="three">R3<b>Absent</b><span>PASS</span></label>
+</nav>
+<article class="one">
+<h2>R1 · The first occurrence gives it a name.</h2>
+<p>Two finders flag a double charge on retry. The editor merges their evidence. The factory numbers the resulting problem #1. It’s an IMPORTANT defect on a changed line, so the builder gets it back.</p>
+<div class="split"><div><h3>Private · review.findings[0]</h3>
+<pre>number: 1, identities: ["1:1"]
+section: "IMPORTANT"
+sources: [1, 2]
+path: "pay.go", line: 18</pre></div>
+<div><h3>Builder → answerFinding</h3>
+<pre>round: 1, finding: 1
+status: FIXED, commit: "ac01ded"
+note: "Skip completed orders"</pre></div></div>
+<p><code>1:1</code> means first seen in round 1, position 1. The answer goes into <code>state.answers</code> under this round and number, not into the raw journal.</p>
+</article>
+<article class="two">
+<h2>R2 · Still open, even after a fix.</h2>
+<p>A concurrent retry can still charge twice. Another problem comes first this time. The finder passes <code>previous: 1</code>; the new #2 inherits <strong>1:1</strong>. The gate snapshots the earlier answer alongside what it found.</p>
+<div class="split"><div><h3>Private · review.findings[1]</h3>
+<pre>number: 2, identities: ["1:1"]
+restates: [1]
+section: "IMPORTANT"</pre></div>
+<div><h3>Public · round 1 footer line</h3>
+<pre>- IMPORTANT #1 `pay.go:18` → **fixed in ac01ded; restated in round 2**</pre></div></div>
+<p><code>verification</code> links (1, 1) → <code>RESTATED</code> as [2]. The next fix, an atomic reservation in <code>b02feed</code>, answers <strong>(2, 2)</strong>, not (1, 1).</p>
+</article>
+<article class="three">
+<h2>R3 · Not reported again ≠ proven fixed.</h2>
+<p>This review completes cleanly. The gate compares against the <em>last verdict</em>, round 2. It doesn’t rewrite round 1, even if the builder later revises an answer.</p>
+<div class="split"><div><h3>Private · verification entry</h3>
+<pre>round: 2, finding: 2
+identities: ["1:1"], restatedAs: []
+status: "RESOLVED_OR_ANSWERED"</pre></div>
+<div><h3>Public · round 2 footer line</h3>
+<pre>- IMPORTANT #2 `pay.go:20` → **fixed in b02feed; resolved or answered in round 3**</pre></div></div>
+<p>If the reservation caused a <em>different</em> bug, the finder would instead send <code>regression: "2:2"</code>. That points at the fix occurrence, not the original identity. The new bug gets its own identity and could block again.</p>
+</article>
+</fieldset>
+<section>
+<h2>Under the hood</h2>
+<p>Inspect a handoff. Signatures condensed from the merge; values above are fictional. The two stores answer different questions: what was submitted, and what actually counted?</p>
+<details><summary>Start a run <span>Coordinator → runner</span></summary>
+<p>The factory calls <code>reviewer.gateRun</code>. The coordinator starts a journal before the agents report. Each writer gets its own seat; the runner supplies attribution.</p>
+<pre>POST /v1/workstreams/{escaped-ws}/reviews
+{nonce, round, head, base, since, priorRound, maxRounds, labels,
+ previousNumbers, preexistingNumbers, emptyRange, jev}
+→ {run, coordinator, editor, finders[]}</pre>
+<p><code>reviews.go · startReview</code> stores the journal in SQLite, separate from the factory step. Same nonce and subject retries the start; changing the subject with that nonce gets 409.</p></details>
+<details><summary>Record evidence <span>Finder → recorder → journal</span></summary>
+<pre>recordFinding(claim: String!, worth: String!, severity: Severity!,
+ fix: String!, causedByChange: Boolean!, paths: [String!]!,
+ lines: [Int!]!, evidence: [String!]!, reproduction = "",
+ fixKind = CHANGE, previous = 0, regression = "")
+→ POST …/reviews/{run}
+{token, kind: "finding", finding: {claim, worth, severity, fix,
+ causedByChange, locations: [{path, line, evidence}], reproduction,
+ fixKind, previous, regression}}</pre>
+<p><code>reviewer/recorder/main.dang</code> zips 1–5 exact citations. Each finder must call <code>completeReview</code> (kind <code>complete</code>), even with zero problems. A crash after a write doesn’t erase that entry.</p></details>
+<details><summary>Freeze and screen <span>Coordinator → editor → seal</span></summary>
+<p>Freeze closes finder writes. Screening checks citations against the reviewed code in declared finder order. Editor numbers index the kept list, not arrival order. For example, <code>verifiedSources: [2, 1]</code> maps editor input 1 to journal entry 2.</p>
+<pre>classifyFinding(findings: [1, 2], lead: 1, severity: IMPORTANT,
+ causedByChange: true, why: "Same missing reservation")
+→ POST …/reviews/{run} {token, kind: "ruling", ruling: {…}}</pre>
+<p>Alternatively <code>dismissFinding(finding, why)</code> records lead 0. The editor completes; the coordinator seals the journal with outcomes. Jev can triage instead. If nothing survives screening, the editor is skipped. <code>reviewer.tally</code> can replay the journal against matching Git refs.</p></details>
+<details><summary>Decide what counts <span>Reviewer → factory → state</span></summary>
+<p><code>factory/review.dang · reviewVerdict</code> rejects mixed restatement/regression lineage as incomplete. No answers on a nonempty range means FAILED. An unfinished review is INCOMPLETE. Neither advances the baseline. Otherwise only the IMPORTANT <em>section</em> blocks: decision and pre-existing sections don’t, even at high severity.</p>
+<pre>GET /v1/workstreams/{escaped-ws}
+state.gates[].review.run ── joins by run, not round ──┐
+GET /v1/workstreams/{escaped-ws}/reviews             │
+                           journal.run ←────────────┘</pre>
+<p><code>verify</code> numbers findings and carries identities forward, retaining all on a merge. The committed step picks the authoritative run; interrupted journals can still exist for that same round.</p></details>
+<details><summary>Answer and publish <span>Builder → next gate → PR</span></summary>
+<pre>answerFinding(round: Int!, finding: Int!, status: FindingStatus!,
+ commit: String = null, note: String! = "")</pre>
+<p><code>delivery/main.dang</code> requires a SHA for FIXED or a reason for DECLINED / DEFERRED. The factory reads successful calls, not prose. The next verdict’s verification captures that answer; missing from an incomplete check can mean UNCONFIRMED.</p>
+<p><code>factory/rules.dang · footer</code> adds traces and folds verdict rounds. <code>publicFinding</code> prints section, number, safe location, disposition and verification, labeling later changes separately. No private claim, rationale or evidence goes into that line.</p></details>
+</section>
+<footer>Historical boundary · PR 21’s own published review ends at round 4, BLOCK, with an open duplicate-lineage issue and a wording nit. That footer predates the projection shown here. This walkthrough reads the merged implementation, not a replay or today’s incremental policy.</footer>
+</body>
+</html>

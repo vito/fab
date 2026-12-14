@@ -1500,21 +1500,22 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
       parts += ["", "The builder's answers:"] + mine.map { a => `- #${toString(a.finding)}: ${answerText(a)}` }
     }
   }
+  if (!gatesOf(s).any { g => g.round == s.round.gate }) {
+    parts += ["", `Gate round ${s.round.gate} reached no verdict. The owner chose draft delivery anyway.`]
+    let attempt = s.incomplete.find { g => g.round == s.round.gate }
+    if (attempt != null) { parts += [incompleteDetails(attempt)] }
+  }
   parts += ["", reportGuide]
   parts.join("\n")
 }
 
 let reportGuide: String! = """
-  How to write it:
-  - Plain, technical and candid; never marketing. Say what was measured and how, and what was not.
-  - Open with a short "Read this first" caveat: where the numbers and results come from (the builder's own reports, the gate's), what you checked yourself, what nobody ran.
-  - Lead with any final BLOCK and owner advisories. State what remains unresolved and the builder's dispositions; a draft is not approval.
-  - A headline strip of 3-5 stats that matter for this change (tests added, files, layers, findings fixed, a measured number), each with what it counts.
-  - Numbered sections, one per thing that changed, each with a short "Before" and "After".
-  - Tables where they help, with a column saying how each thing was measured or checked.
-  - An explicit "Not proven / not done" list.
-  - A trade-offs table with a "Your call?" column marking the decisions the owner should make.
-  - "Try it": the branches or pull requests, and the commands to see the change work.
-  Make it a complete HTML document with inline CSS: readable typography, a narrow column, clear tables. No scripts, no external resources (fonts, images, styles). Link the pull requests by their GitHub URLs.
+  Design a bird's-eye view for this particular change, not a longer PR description. What can the owner understand at a glance here that would be hard to piece together from the diff? Make it possible to explain how the change works to someone else.
+
+  The whole HTML document is yours. Choose the story, visual language, layout, length and whether to make it interactive. No template or required sections. For inspiration, a reader could follow one record across boundaries, selecting a handoff to see who calls what with which fields. For another change a single annotated drawing might say it all. Invent your own approach.
+
+  Ground the view in the delivered code. Distinguish illustrative examples from observations and credit evidence where it matters. Be candid and proportionate about limits. Don't bury a final BLOCK, missing verdict, owner advisory or unresolved risk; a builder's disposition isn't verification.
+
+  Keep it private, accessible and self-contained. Inline CSS, SVG and data images are fine. Native HTML and CSS interactions (e.g. radio controls with :checked, details, popovers) work in the sandbox; scripts, forms that submit, frames and network access don't. Use only in-page links; PRs are already linked on the workstream.
   When it is done, call submitReport(html) with the whole document, then reply in one line. Without submitReport there is no report.
 """

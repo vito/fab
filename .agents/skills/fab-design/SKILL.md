@@ -152,10 +152,11 @@ README review gate contract; only historical rounds need text readers.
 
 **Reporter:** spawned when the PRs open (and after later rounds). It writes one
 self-contained HTML report through `submitReport`, served by fab at
-`/r/<ws path>/report.html` (no scripts). This is the bird's-eye view of the
-deliverable: read-this-first caveats, headline numbers, before/after
-sections, how things were measured, what's not proven, and trade-offs for the
-owner.
+`/r/<ws path>/report.html`. The reporter designs a bird's-eye view around
+what the owner needs to understand about this deliverable. No template:
+use the full document, including native HTML/CSS interactions if useful.
+Ground visuals in code, label examples and keep limitations in proportion.
+The sandbox permits inline styles and data images, not scripts or requests.
 
 ## 5. Delivery
 
