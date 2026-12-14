@@ -701,7 +701,7 @@ let guide: String! = """
   secrets and deletion in the UI.
 
   Read brief() before recommending something that may already be decided.
-  Use ReadSkill(name: "managing-knowledge") when shaping work, revising
-  briefs or reconciling notes. Tools take absolute ids. Decisions aren't
+  Use ReadSkill(name: "managing-knowledge") to shape work, revise briefs,
+  reconcile notes or answer them. Tools take absolute ids. Decisions aren't
   a backlog. Don't rewrite a workstream's TASK; use steer.
 """

@@ -86,13 +86,26 @@ let checkChiefSkills(source: Workspace!): Void {
   let web = agent(f.chief(history: history, model: "recording/W10=")).seed
   assert { web.workspace.directory("/").entries.isEmpty }
 
-  # Keep the CLI's development skills but don't let workspace discovery mask
-  # a missing withSkills. Exercise the authenticated path with a fake token.
-  let project = source.withoutDirectory("fabapi/skills").withConfigEnvironment("chief")
+  # Compose the CLI's default expertise, omitting the optional host login.
+  # Binding Fab alone misses the tool prefixes introduced by other modules.
+  let project = source.withConfigEnvironment("chief").withoutConfigValue("modules.fab.settings.githubToken")
+  let entries = project.artifacts.filterUri("dag+expertise://**").asExpertise.{{id}}
+    .map { e => node(id: e.id).{{ ... on Expertise! }} }
+  let cli = llm.withWorkspace(project).compose(entries).withPrompt("skills")
+  let tools = cli.tools.split("\n").filter { l => l.hasPrefix("## ") }
+  ["staff_status", "committer_status", "fab_readNote", "fab_writeNote", "fab_answerNote"].each { name =>
+    assert(message: tools.join(", ")) { tools.contains("## " + name) }
+  }
+  assert { !tools.contains("## fab_note") }
+
+  # Also exercise the authenticated binding with a fake token. Strip the
+  # skill from its workspace so discovery can't mask a missing withSkills.
+  let base = llm.withWorkspace(project.withoutDirectory("fabapi/skills"))
   let fake = setSecret("chief-skills-test", "not-a-token")
-  let cli = fab(fab: svc, githubToken: fake).agent(base: llm.withWorkspace(project)).withPrompt("skills")
+  let authed = fab(fab: svc, githubToken: fake).agent(base: base).withPrompt("skills")
   let dev = source.directory(".agents/skills").entries.map { name => name.trimSuffix("/") }
   assert { cli.skills.{{name}}.any { s => dev.contains(s.name) } }
+  assert { authed.skills.{{name}}.any { s => dev.contains(s.name) } }
   assert { !web.skills.{{name}}.any { s => dev.contains(s.name) } }
 
   let skill = source.file("fabapi/skills/managing-knowledge/SKILL.md").contents
@@ -101,7 +114,7 @@ let checkChiefSkills(source: Workspace!): Void {
     {{kind: "TOOL_CALL", callId: "read", toolName: "ReadSkill", arguments: JSON.encode({{name: "managing-knowledge"}})}},
     {{kind: "TOOL_CALL", callId: "builtin", toolName: "ReadSkill", arguments: JSON.encode({{name: "dang-language"}})}},
   ]
-  [web, cli].each { seed =>
+  [web, cli, authed].each { seed =>
     let results = chiefToolResults(seed, calls)
     assert { !results.any { b => b.errored } }
     let list = results.find { b => b.callId == "list" }!.text

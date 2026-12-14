@@ -17,13 +17,14 @@ request to write, and recording work isn't permission to `startWorkstream`,
 
 ## Find the current story
 
-Use `scopes()` to locate the project, then `brief(scope: "/atlas/export")`
-before recommending a change. Read `note(id: "/atlas/export")` separately
-for the TASK's own brief and revision history. Chief tools take absolute
-IDs. If `format` is clipped, call `note(id: "/atlas/export/format")` even
-if the footer suggests `readNote`. A slash-led ID like `/atlas/privacy`
-is already absolute; don't prefix it again.
-Page through `notes(scope: "/atlas")` for related or missing records.
+Use the names your session exposes. With Staff and Committer, the CLI
+prefixes chief tools: `fab_readNote`, `fab_writeNote`, `fab_answerNote`.
+
+Locate the project with `scopes()`, then read `brief(scope: "/atlas/export")`
+before recommending changes. Use `readNote(id: "/atlas/export")` for the
+TASK's own brief and history. Tools take absolute IDs: for a clipped `format`,
+call `readNote(id: "/atlas/export/format")`. Don't prefix `/atlas/privacy`
+again. Page through `notes(scope: "/atlas")` for related records.
 
 ## What changed?
 
@@ -32,7 +33,7 @@ Page through `notes(scope: "/atlas")` for related or missing records.
   current goal, boundaries and acceptance criteria, not a chat log. For
   example, add “Include archived rows; exclude private fields” to the
   unstarted `/atlas/export` brief, not a second task. Separate work only
-  if it can be picked up independently. Check `note` first: never rewrite
+  if it can be picked up independently. Check `readNote` first: never rewrite
   a workstream's TASK. Inspect `workstream(id: "/atlas/export")` and use
   `steer` only on request; it reaches the builder and can reopen done work.
 - **A settled choice and why → DECISION.** Knowledge can stand alone,
@@ -58,10 +59,16 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
   options: ["CSV", "JSON"], recommended: "CSV", blocking: true)
 ```
 
-Only when the owner answers here, use `answerNote(id: "/atlas/export/format",
-answer: "CSV")` with their actual answer. This records a DECISION at the
-same ID and can notify waiting workstreams. Don't substitute `writeNote`
-or `answerQuestion` (factory questions). Check the receipt and `needs()`.
+**Before `answerNote`**, use `readNote` and `scopes()` to find enclosing
+and waiting workstreams. Check each with `workstream(id: "/atlas/export")`.
+Even answering a nonblocking question under a plain child TASK can steer
+the enclosing workstream and reopen completed work. Confirm with the owner
+before reopening it.
+
+Only if the owner answers here, record their exact answer as a DECISION at
+the same ID: `answerNote(id: "/atlas/export/format", answer: "CSV")`.
+Don't substitute `writeNote` or `answerQuestion` (factory questions).
+Check the receipt and `needs()`.
 
 ## Revise without losing the reasons
 
