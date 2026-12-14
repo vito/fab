@@ -18,6 +18,8 @@ view =
                 [ h1 [] [ text "How it works" ]
                 , p [ class "guide-lead" ] [ text "A scope groups related knowledge and work. Notes record both. A workstream carries out one task. You choose when to start and what to merge." ]
                 ]
+            , h2 [] [ text "Start with a conversation or go straight to work" ]
+            , p [] [ link "/conversations" "Conversations", text " → New opens a draft. Ask a quick question, request an investigation or explore a design. Send starts a fresh chief, without a repo or task. Pick an existing thread to continue it instead. To start a workstream directly, use Start on Home." ]
             , h2 [] [ text "An example: export orders" ]
             , ol [ class "guide-steps card" ]
                 [ step "Record the work"
@@ -35,10 +37,16 @@ view =
                 ]
             , h2 [] [ text "What changes, and who acts next?" ]
             , div [ class "guide-answers card" ]
-                [ topic "Where do notes live? Which decisions apply?"
+                [ topic "How do I continue a conversation?"
+                    [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Nothing is sent until you press Send. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
+                    , rule "History" "Choose a thread or bookmark its page. Read from the top, expand tool calls and results for details, or jump to Latest. A dot in the navigation marks running or waiting activity."
+                    , rule "While busy" "You can leave the page or draft your next message. Pause interrupts the turn; Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
+                    , rule "After a failure or interruption" "Look for partial work. If a send had an unknown outcome, check the list and transcript before sending again. Refreshing won’t resend."
+                    ]
+                , topic "Where do notes live? Which decisions apply?"
                     [ rule "Scopes" "A path groups everything below it. Its segments use lowercase letters and numbers joined by dots, dashes or underscores. A path without a note is just a folder. A note lives in its parent scope. Builders use relative IDs inside their workstream, or a leading / for absolute paths."
                     , rule "Briefs" "Select a path in Scopes and expand Brief. It draws on notes below that path, decisions in parent scopes and dependencies elsewhere. For example, a decision at atlas/locale applies to atlas/export; one inside atlas/import doesn’t automatically apply. Builders and reviewers get a decisions summary when available. Both views are short: decision text takes priority over evidence, but notes can still be cut off. Check Memory for details."
-                    , rule "Revisions" "Agents write notes. To request a new note or revision yourself, use the chief of staff (dagger agent --env chief). Reusing an ID adds history. Select the note in Memory for earlier text, labels and evidence. A branch label replaces the previous branch; other labels accumulate."
+                    , rule "Revisions" "Agents write notes. To request a new note or revision yourself, ask a chief in Conversations or use dagger --env chief agent. Reusing an ID adds history. Select the note in Memory for earlier text, labels and evidence. A branch label replaces the previous branch; other labels accumulate."
                     ]
                 , topic "How do I move a scope?"
                     [ rule "Move…" "In Scopes, select a note, folder or completed workstream. Choose Move…, enter the full new path (for example, atlas/archive/export) and confirm with Move scope. Everything below it moves too. Missing folders appear automatically. You can’t move Everything, merge into an existing path or move a scope inside itself."

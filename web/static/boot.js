@@ -72,11 +72,22 @@
     "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
     "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted", "scope.moved"];
 
+  // Tab-local: reloading one conversation must not pick up another tab's edits.
+  var DRAFTS = "fab-conversation-drafts";
+  function drafts() {
+    try { return JSON.parse(sessionStorage.getItem(DRAFTS) || "{}"); }
+    catch (e) { return null; }
+  }
+
   window.fab = {
     start: function () {
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
-        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now() },
+        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts() },
+      });
+      app.ports.saveDrafts.subscribe(function (value) {
+        try { sessionStorage.setItem(DRAFTS, JSON.stringify(Object.fromEntries(value))); }
+        catch (e) { app.ports.draftStorageFailed.send(null); }
       });
       dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
 

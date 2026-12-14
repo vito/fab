@@ -1,7 +1,7 @@
 port module Main exposing (main)
 
 {-| fab's web UI: one Elm application over the public /v1 API. The pages
-are Home, a workstream, Scopes, Memory, Sessions and How it works; the shell around them
+are Home, Conversations, a workstream, Scopes, Memory, Sessions and How it works; the shell around them
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
@@ -14,6 +14,7 @@ import Html.Attributes exposing (attribute, class, classList, href, placeholder,
 import Html.Events exposing (onClick, onInput)
 import Icon
 import Json.Decode as D
+import Page.Conversations as Chats
 import Page.Home as Home
 import Page.HowItWorks as Guide
 import Page.Memory as Memory
@@ -90,6 +91,7 @@ flagsDecoder =
 
 type Page
     = Home Home.Model
+    | Conversations Chats.Target
     | Workstream Workstream.Model
     | Scopes Scopes.Model
     | Memory Memory.Model
@@ -101,6 +103,7 @@ type Page
 type alias Model =
     { shared : Shared
     , page : Page
+    , chats : Chats.Model
     , stream : Maybe String
     , live : Bool
     , gen : Int
@@ -127,6 +130,7 @@ type Msg
     | TogglePicker
     | Filter String
     | PickTheme String
+    | ChatMsg Chats.Msg
     | HomeMsg Home.Msg
     | WorkstreamMsg Workstream.Msg
     | ScopesMsg Scopes.Msg
@@ -159,7 +163,7 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, page = page, stream = Nothing, live = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, page = page, chats = Chats.init raw, stream = Nothing, live = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -218,13 +222,24 @@ route shared url =
         ( Home m
         , Cmd.batch
             [ Cmd.map HomeMsg c
-            , if prefill /= Nothing then
+            , if url.fragment == Just "needs-you" then
+                Dom.getElement "needs-you"
+                    |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
+                    |> Task.attempt (always NoOp)
+
+              else if prefill /= Nothing then
                 Nav.replaceUrl shared.key "/"
 
               else
                 Cmd.none
             ]
         )
+
+    else if path == "/conversations" then
+        ( Conversations (Chats.new (q "kind") (q "ref")), Cmd.none )
+
+    else if String.startsWith "/conversations/" path then
+        ( Conversations (Chats.Thread (String.dropLeft (String.length "/conversations/") path |> Url.percentDecode |> Maybe.withDefault "")), Cmd.none )
 
     else if path == "/how-it-works" then
         ( HowItWorks, Task.perform (always NoOp) (Dom.setViewport 0 0) )
@@ -320,12 +335,18 @@ follow ( model, cmd ) =
 
                 _ ->
                     ""
-    in
-    if model.stream == Just want then
-        ( model, cmd )
 
-    else
-        ( { model | stream = Just want }, Cmd.batch [ cmd, listen want ] )
+        ( chats, chatCmd ) =
+            case model.page of
+                Conversations target ->
+                    Chats.enter target model.chats
+
+                _ ->
+                    ( Chats.leave model.chats, Cmd.none )
+    in
+    ( { model | stream = Just want, chats = chats }
+    , Cmd.batch [ cmd, Cmd.map ChatMsg chatCmd, if model.stream == Just want then Cmd.none else listen want ]
+    )
 
 
 reload : Page -> Cmd Msg
@@ -345,6 +366,9 @@ reload page =
 
         Sessions m ->
             Cmd.map SessionsMsg (Sessions.reload m)
+
+        Conversations _ ->
+            Task.perform (always (ChatMsg Chats.Refresh)) (Task.succeed ())
 
         HowItWorks ->
             Cmd.none
@@ -412,7 +436,11 @@ update msg model =
                 ( model, Cmd.none )
 
         Live up ->
-            ( { model | live = up }, Cmd.none )
+            if up && model.chats.active /= Nothing then
+                update (ChatMsg Chats.Refresh) { model | live = True }
+
+            else
+                ( { model | live = up }, Cmd.none )
 
         SystemDark d ->
             ( { model | dark = d }, Cmd.none )
@@ -428,6 +456,9 @@ update msg model =
 
         PickTheme slug ->
             ( { model | theme = slug }, setTheme slug )
+
+        ChatMsg m ->
+            Chats.update shared m model.chats |> Tuple.mapBoth (\x -> { model | chats = x }) (Cmd.map ChatMsg)
 
         HomeMsg m ->
             case model.page of
@@ -471,9 +502,10 @@ update msg model =
 
 
 subscriptions : Model -> Sub Msg
-subscriptions _ =
+subscriptions model =
     Sub.batch
-        [ feed Feed
+        [ Sub.map ChatMsg (Chats.subscriptions model.chats)
+        , feed Feed
         , live Live
         , systemDark SystemDark
         , themeChanged ThemeChanged
@@ -505,6 +537,9 @@ view model =
 
                 Sessions m ->
                     mapDoc SessionsMsg (Sessions.view model.shared m)
+
+                Conversations target ->
+                    mapDoc ChatMsg (Chats.view model.shared target model.chats)
 
                 HowItWorks ->
                     Guide.view
@@ -539,12 +574,17 @@ topbar : Model -> Html Msg
 topbar model =
     let
         link i label url on =
-            a [ class "nav-link", classList [ ( "on", on ) ], href url, title label, attribute "aria-label" label ] [ Ui.icon i, span [] [ text label ] ]
+            let
+                working =
+                    url == "/conversations" && Chats.working model.chats
+            in
+            a [ class "nav-link", classList [ ( "on", on ), ( "working", working ) ], href url, title (if working then "Chief running or waiting" else label), attribute "aria-label" label ] [ Ui.icon i, span [] [ text label ] ]
     in
     Html.header [ class "topbar" ]
         [ a [ class "logo", href "/", title "fab" ] [ span [ class "logo-mark" ] [ Ui.icon Icon.factory ], span [ class "logo-word" ] [ text "fab" ] ]
         , nav [ class "nav" ]
             [ link Icon.house "Home" "/" (isHome model.page)
+            , link Icon.messageCircle "Conversations" "/conversations" (model.chats.active /= Nothing)
             , link Icon.folderTree "Scopes" "/scopes" (isScopes model.page)
             , link Icon.brain "Memory" "/memory" (isMemory model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)

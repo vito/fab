@@ -333,7 +333,8 @@ view shared model =
     , body =
         [ div [ class "layout" ]
             [ div [ class "main" ]
-                [ viewComposer model.models model.composer
+                [ a [ class "chief-link", href "/conversations" ] [ Ui.icon Icon.messageCircle, text "Talk to a chief", span [ class "muted" ] [ text "Start or continue a conversation" ], Ui.icon Icon.arrowRight ]
+                , viewComposer model.models model.composer
                 , Ui.when (model.error /= "") (Ui.errorBanner model.error)
                 , case model.workstreams of
                     Nothing ->
@@ -343,7 +344,7 @@ view shared model =
                         board shared ws
                 , viewReady shared model
                 ]
-            , Html.aside [ class "rail" ]
+            , Html.aside [ class "rail", id "needs-you" ]
                 [ Ui.section { icon = Icon.inbox, title = "Needs you", count = nonZero (List.length model.needs), aside = [] }
                     [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you. Enjoy it." } model.needs model.cards) ]
                 ]

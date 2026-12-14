@@ -137,6 +137,8 @@ func webHandlers(mux *http.ServeMux, web fs.FS) {
 	mux.HandleFunc("GET /{$}", page)
 	// A workstream's page is at its path: /ws/fab/notes/dogfood.
 	mux.HandleFunc("GET /ws/{ws...}", page)
+	mux.HandleFunc("GET /conversations", page)
+	mux.HandleFunc("GET /conversations/{id}", page)
 	mux.HandleFunc("GET /scopes", page)
 	mux.HandleFunc("GET /sessions", page)
 	mux.HandleFunc("GET /memory", page)

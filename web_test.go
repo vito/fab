@@ -34,7 +34,7 @@ func TestUIPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/", "/ws/anything", "/ws/fab/notes/dogfood", "/scopes", "/scopes?scope=fab", "/sessions", "/memory?label=repo:vito/fab", "/how-it-works"} {
+	for _, p := range []string{"/", "/conversations", "/conversations/chat-23", "/ws/anything", "/ws/fab/notes/dogfood", "/scopes", "/scopes?scope=fab", "/sessions", "/memory?label=repo:vito/fab", "/how-it-works"} {
 		resp, err := http.Get(srv.URL + p)
 		if err != nil {
 			t.Fatal(err)

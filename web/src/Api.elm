@@ -7,6 +7,12 @@ module Api exposing
     , Choice
     , ChoiceOption
     , Cloud
+    , Conversation
+    , ConversationDetail
+    , ConversationAction(..)
+    , getConversations
+    , getConversation
+    , actOnConversation
     , DeleteAgent
     , DeleteBranch
     , DeleteCounts
@@ -723,6 +729,85 @@ type alias Transcript =
 transcript : Decoder Transcript
 transcript =
     D.map4 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+
+
+-- CONVERSATIONS
+
+
+type alias Conversation =
+    { id : String, title : String, state : String, model : String, updatedAt : Int }
+
+
+conversation : Decoder Conversation
+conversation =
+    D.map5 Conversation
+        (D.field "id" D.string)
+        (D.field "title" D.string)
+        (D.field "state" D.string)
+        (D.field "model" D.string)
+        (D.field "updatedAt" (D.map When.parse D.string))
+
+
+type alias ConversationDetail =
+    { conversation : Conversation, messages : List Transcript, error : String }
+
+
+conversationDetail : Decoder ConversationDetail
+conversationDetail =
+    D.map3 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+
+
+conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
+conversationRequest path payload decoder toMsg =
+    Http.request
+        { method = if payload == Nothing then "GET" else "POST"
+        , headers = []
+        , url = "/v1/conversations" ++ path
+        , body = Maybe.map Http.jsonBody payload |> Maybe.withDefault Http.emptyBody
+        , expect = expect toMsg decoder
+        , timeout = Just 20000
+        , tracker = Nothing
+        }
+
+
+getConversations : (Result Error (List Conversation) -> msg) -> Cmd msg
+getConversations =
+    conversationRequest "" Nothing (D.field "conversations" (D.list conversation))
+
+
+getConversation : String -> (Result Error ConversationDetail -> msg) -> Cmd msg
+getConversation id =
+    conversationRequest ("/" ++ escape id) Nothing conversationDetail
+
+
+type ConversationAction
+    = Create String String
+    | Continue String String
+    | Pause String
+    | Resume String
+
+
+actOnConversation : ConversationAction -> (Result Error ConversationDetail -> msg) -> Cmd msg
+actOnConversation action =
+    let
+        send path fields =
+            conversationRequest path (Just (E.object fields)) conversationDetail
+    in
+    case action of
+        Create text model ->
+            send "" (( "text", E.string text ) :: (if model == "" then [] else [ ( "model", E.string model ) ]))
+
+        Continue id text ->
+            send ("/" ++ escape id ++ "/messages") [ ( "text", E.string text ) ]
+
+        Pause id ->
+            send ("/" ++ escape id ++ "/pause") []
+
+        Resume id ->
+            send ("/" ++ escape id ++ "/resume") []
+
+
+-- AGENT DETAIL
 
 
 type alias AgentDetail =
