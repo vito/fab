@@ -130,6 +130,16 @@ old one to exit (`$FAB_HOME/serve.lock`).
   settle as LOST, for the factory to decide what next. On start, fab
   releases holders of unknown workstreams, and of workstreams that need no
   session.
+- **Repository tools.** For new agents, `[environments]` in
+  `$FAB_HOME/fab.toml` maps stages to the target checkout's `dagger.toml`
+  environments. Defaults: `build = "dev"`, `gate = "review"` (both finders
+  and editor), `report = "report"`. A named environment adds to the default
+  modules and can override settings. If absent, only the default set applies.
+  Install project-specific `@agent` modules there, including browser tools
+  if needed. Only use trusted repositories: these modules run code and can
+  supply prompts. The factory supplies the generic tools and roles itself;
+  it skips duplicate sources and temporarily filters generic agents like
+  staff and committer from composition, not from the workspace or checks.
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
