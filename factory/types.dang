@@ -273,6 +273,14 @@ type State {
   about the phase being left).
   """
   questions: [Question!]! = []
+  """
+  Blocking note ids the settled builder is waiting for, not factory questions.
+  """
+  waitingOn: [String!]! = []
+  """
+  Steers to send together when the last blocking note is answered.
+  """
+  pendingSteers: [String!]! = []
   round: Rounds! = Rounds(build: 0, gate: 0)
   """
   How many questions were ever asked; numbers the next one.
@@ -324,6 +332,8 @@ What happened. kind is "created", "agent-settled" (handle), "answered"
 """
 type Event {
   kind: String!
+  # Snapshot from the runner, not part of the stored event.
+  waitingOn: [String!]! = []
   handle: String = null
   question: String = null
   answer: String = null
