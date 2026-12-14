@@ -35,7 +35,14 @@ type displayPhase struct {
 	id          string
 	start, last uint64
 	kind        string
-	text        []byte
+}
+
+// A provider can reuse a prose phase across thinking blocks. Keep matched
+// deltas in log order even when their spans arrive in a different order.
+type displayDelta struct {
+	phase *displayPhase
+	at    uint64
+	text  string
 }
 
 type displayChunk struct {
@@ -49,6 +56,7 @@ type chiefDisplay struct {
 	step                int
 	end                 uint64
 	phases              []*displayPhase
+	deltas              []displayDelta
 	size                int
 	// The two signals are independently batched. Hold only candidate
 	// markdown briefly until we can join it to an allowed span.
@@ -150,7 +158,7 @@ func (d *chiefDisplay) span(s *trace.Span) {
 	// coalesced to just the end export, so don't count distinct digests.
 	if d.step == 0 || (d.end != 0 && s.StartTimeUnixNano > d.end) {
 		d.step++
-		d.phases, d.size, d.end = nil, 0, 0
+		d.phases, d.deltas, d.size, d.end = nil, nil, 0, 0
 	}
 	if s.StartTimeUnixNano < d.phasesStart() {
 		return
@@ -158,7 +166,7 @@ func (d *chiefDisplay) span(s *trace.Span) {
 	// Abort records exceptions on failed display phases. A provider
 	// retry isn't a new assistant message. Don't guess at alignment.
 	if slices.ContainsFunc(s.Events, func(e *trace.Span_Event) bool { return e.Name == "exception" }) {
-		d.handle, d.phases, d.pending = "", nil, nil
+		d.handle, d.phases, d.pending, d.deltas = "", nil, nil, nil
 		return
 	}
 	if s.EndTimeUnixNano >= s.StartTimeUnixNano {
@@ -228,8 +236,12 @@ func (d *chiefDisplay) append(p *displayPhase, c displayChunk) {
 	if p.kind != c.kind || c.at < p.start || c.at <= p.last || d.size+len(c.text) > maxDisplayBytes {
 		return
 	}
+	if len(d.deltas) >= 16<<10 {
+		return
+	}
 	p.last = c.at
-	p.text = append(p.text, c.text...)
+	i, _ := slices.BinarySearchFunc(d.deltas, c.at, func(delta displayDelta, at uint64) int { return cmp.Compare(delta.at, at) })
+	d.deltas = slices.Insert(d.deltas, i, displayDelta{p, c.at, c.text})
 	d.size += len(c.text)
 }
 
@@ -240,8 +252,17 @@ func (d *chiefDisplay) snapshot() displayFrame {
 	for _, p := range d.phases {
 		if p.kind == "tool" {
 			f.Tools++
-		} else if len(p.text) > 0 {
-			f.Blocks = append(f.Blocks, displayBlock{p.kind, string(p.text)})
+		}
+	}
+	var text []byte
+	for i, delta := range d.deltas {
+		text = append(text, delta.text...)
+		if i+1 == len(d.deltas) || d.deltas[i+1].phase != delta.phase {
+			f.Blocks = append(f.Blocks, displayBlock{delta.phase.kind, string(text)})
+			text = text[:0]
+			if len(f.Blocks) == maxPhases {
+				break
+			}
 		}
 	}
 	return f

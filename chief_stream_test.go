@@ -134,9 +134,22 @@ func TestLiveReply(t *testing.T) {
 	want(`{"base":3,"blocks":[{"kind":"TEXT","text":"First"}],"tools":1}`)
 	emit(chunk("reply001", "First", 4), chunk("reply001", " part", 6))
 	want(`{"base":3,"blocks":[{"kind":"TEXT","text":"First part"}],"tools":1}`)
+	// The Codex adapter can reuse the prose span after a reasoning
+	// item. Even when the thinking span is late, keep the log order.
+	thinking := response("think001", x.Handle)
+	thinking.Name = "thinking"
+	marker := &common.KeyValue{Key: "llm.thinking", Value: &common.AnyValue{Value: &common.AnyValue_BoolValue{BoolValue: true}}}
+	thinking.Attributes = append(thinking.Attributes, marker)
+	reason := chunk("think001", "Check totals.", 7)
+	reason.Attributes = append(reason.Attributes, marker, &common.KeyValue{Key: "stdio.stream", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: 1}}})
+	emit(reason)
+	post("TRACES", &trace.TracesData{ResourceSpans: []*trace.ResourceSpans{{ScopeSpans: []*trace.ScopeSpans{{Scope: scope, Spans: []*trace.Span{thinking}}}}}})
+	want(`{"base":3,"blocks":[{"kind":"TEXT","text":"First part"},{"kind":"THINKING","text":"Check totals."}],"tools":1}`)
+	emit(chunk("reply001", "Confirmed.", 8))
+	want(`{"base":3,"blocks":[{"kind":"TEXT","text":"First part"},{"kind":"THINKING","text":"Check totals."},{"kind":"TEXT","text":"Confirmed."}],"tools":1}`)
 	x.Output = []AgentMessage{textMessage("ASSISTANT", "Canonical")}
 	worker.publishCursor(3, x)
-	emit(chunk("reply001", " late", 7))
+	emit(chunk("reply001", " late", 9))
 	want(`{"base":4,"blocks":[],"tools":0}`)
 	x.State = "interrupted"
 	worker.publishCursor(3, x)
