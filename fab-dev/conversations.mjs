@@ -65,13 +65,13 @@ try {
   assert.equal(await box.inputValue(), '');
   const checkSaved = async () => {
     await history.getByText(saved).waitFor();
-    assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
-      saved, 'Reasoning', "I'll check both sources.", 'Call brief', 'Call events', 'Result events', 'Result brief', 'Reasoning',
+    assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
+      saved, 'Reasoning', "I'll check both sources.", 'Worked through 2 tool calls', 'brief', 'events', 'Reasoning',
     ]);
     for (const label of await history.locator('summary').all()) await label.click();
     assert.deepEqual(await history.locator('pre').allTextContents(), [
-      'Check the brief and recent activity.', '{"scope":"atlas/export"}', '{"workstream":"atlas/export"}',
-      'The CSV build passed.', 'Include order totals.', 'Compare the output with the totals requirement.',
+      'Check the brief and recent activity.', '{"scope":"atlas/export"}', 'Include order totals.',
+      '{"workstream":"atlas/export"}', 'The CSV build passed.', 'Compare the output with the totals requirement.',
     ]);
   };
   await checkSaved();
@@ -96,7 +96,7 @@ try {
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
   await history.getByText(/Demo chief · turn 2/).waitFor();
-  assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
+  assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
     fresh, `Demo chief · turn 1. You started with: ${fresh}`, 'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
   ]);
   await link(savedID).click();
@@ -167,7 +167,17 @@ try {
   });
 
   const review = thread('review', 'How did the migration rehearsal go?', 'idle', 1);
-  review.messages[0] = msg('USER', 'How did the **migration rehearsal** go?');
+  review.messages[0] = { ...msg('USER', 'How did the **migration rehearsal** go?'), turnState: 'idle' };
+  const call = i => ({ kind: 'TOOL_CALL', callId: `q${i}`, toolName: 'query', arguments: { batch: i } });
+  const output = i => ({ kind: 'TOOL_RESULT', callId: `q${i}`, errored: i % 10 === 0,
+    text: i % 10 === 0 ? `**Timeout** reading batch <${i}>` : `Batch ${i} balanced.` });
+  for (let i = 0; i < 31; i += 2) {
+    const pair = i === 30 ? [i] : [i, i + 1];
+    review.messages.push(
+      { role: 'ASSISTANT', blocks: [{ kind: 'THINKING', text: `Check batch ${i}.` }, ...pair.map(call)] },
+      { role: 'USER', blocks: pair.reverse().map(output) },
+    );
+  }
   review.messages.push(msg('ASSISTANT', [
     '## Ready for staging',
     'All **three batches** balanced. Keep the *old* table until the next backup.',
@@ -185,7 +195,52 @@ try {
   assert.equal(await history.locator('tbody tr').count(), 3);
   assert.equal(await history.locator('a').getAttribute('href'), 'https://example.org/orders');
   assert.equal((await history.locator('pre code').textContent()).trim(), 'SELECT COUNT(*) FROM orders;');
+  const activity = history.locator('.chat-activity > summary');
+  const summary = 'Worked through 31 tool calls · 4 errors';
+  assert.deepEqual(await history.locator('summary:visible').allInnerTexts(), [summary]);
+  assert.deepEqual(await history.locator('.chat-message > strong').allInnerTexts(), ['You', 'Chief']);
+  await history.evaluate(el => { el.scrollTop = 0; });
   await shot('review');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot('review-mobile');
+  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await activity.press('Enter');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await history.getByText('Check batch 0.').waitFor();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  const failure = history.locator('.chat-detail.errored').first();
+  assert.deepEqual(await failure.locator('pre').allTextContents(), [JSON.stringify(call(0).arguments), output(0).text]);
+  assert.equal(await failure.locator('strong').count(), 0);
+  await shot('review-expanded');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForSelector('html[data-variant="light"]');
+
+  // A new turn reuses an ID. Append a result while the reader is inside an
+  // earlier call; both the nested disclosures and focus should survive polling.
+  review.messages.push(
+    { ...msg('USER', 'Check again.'), turnState: 'running' },
+    { role: 'ASSISTANT', blocks: [call(0), { kind: 'TEXT', text: 'Checking again.' }, call(1)] },
+  );
+  review.conversation.state = 'running';
+  await button('Pause').waitFor();
+  assert.deepEqual(await activity.allInnerTexts(), [summary, 'Worked through 1 tool call', 'Worked through 1 tool call']);
+  assert.equal(await history.getByText('No result recorded').count(), 2);
+  review.messages.push({ role: 'USER', blocks: [output(1), output(0)] });
+  await history.getByText('Worked through 1 tool call · 1 error').waitFor();
+  assert.deepEqual(await history.locator('.chat-message:last-child > .prose, .chat-message:last-child > details > summary').allInnerTexts(),
+    ['Worked through 1 tool call · 1 error', 'Checking again.', 'Worked through 1 tool call']);
+  assert.equal(await history.getByText('No result recorded').count(), 0);
+  assert.equal(await activity.first().innerText(), summary);
+  assert.equal(await history.locator('details[open]').count(), 3);
+  assert(await failure.locator('summary').evaluate(el => el === document.activeElement));
+  assert.equal(await history.evaluate(el => el.scrollTop), 0);
+  assert.equal(await failure.locator('pre').count(), 2);
+  console.log('✔ 31 calls across steps, paired errors, keyboard, focus, poll, prose boundaries and reused IDs');
 
   const remote = [];
   await page.route('https://example.org/**', route => { remote.push(route.request().url()); return route.abort(); });
@@ -299,14 +354,15 @@ try {
   await history.getByText(/Use CSV/).waitFor();
   const checkBlocks = async () => {
     await history.getByText(answer).waitFor();
-    assert.deepEqual(await history.locator('.prose, summary').allInnerTexts(), [
-      a.conversation.title, 'Reasoning', 'Call brief', 'Result brief', answer, 'Reasoning', question,
+    assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
+      a.conversation.title, 'Worked through 1 tool call', 'Reasoning', 'brief', answer, 'Reasoning', question,
     ]);
     assert(!(await history.innerHTML()).includes(signature));
     assert.equal(await history.locator('details[open]').count(), 0);
   };
   const reasoningLabels = history.getByText('Reasoning', { exact: true });
   await checkBlocks();
+  await history.locator('.chat-activity > summary').click();
   await reasoningLabels.first().click();
   await history.getByText(reasoning).waitFor();
   await shot('reasoning');
@@ -314,9 +370,10 @@ try {
   await checkBlocks();
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
+  await history.locator('.chat-activity > summary').click();
   await reasoningLabels.first().click();
   await history.getByText(reasoning).waitFor();
-  await history.getByText('Call brief').click();
+  await history.getByText('brief', { exact: true }).click();
   await history.getByText(/atlas\/export/).waitFor();
   await shot('thread');
   await reasoningLabels.last().click();
@@ -327,7 +384,6 @@ try {
     el.scrollTop = el.scrollHeight;
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
   }));
-  await history.getByText('Result brief').click();
   assert.equal(await history.locator('pre').filter({ hasText: 'END OF EXPORT' }).textContent(), result);
   await box.fill('Include totals');
   await link('b_2').click();
@@ -395,7 +451,8 @@ try {
   console.log('✔ busy, late receipt, background refresh, interrupted, uncertain delivery, reconnect and failure');
 
   // Don't move a reader inspecting earlier tool results. Latest opts back in.
-  await history.getByText('Result brief').click();
+  await history.locator('.chat-activity > summary').click();
+  await history.getByText('brief', { exact: true }).click();
   await history.evaluate(el => { el.scrollTop = 0; });
   const append = text => {
     a.messages.push(msg('ASSISTANT', text));
