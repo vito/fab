@@ -58,8 +58,8 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let triage: {{complete: Boolean!, findings: [{{sources: [Int!]!}}!]!, body: String!}}! = JSON.decode(jevResult)
   assert(message: jevResult) { triage.complete and triage.findings.length == 1 and triage.findings[0]!.sources == [1, 5] and triage.body.contains("70%") }
   let state = inGate(f)
-  checkMixedTriage(source, f)
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
+  checkMixedTriage(source, f, blocked)
   assert(message: blocked) { phaseOf(blocked) == "build" }
   let partial = reviewer.tally(source: source, base: source.git.head, journal: frozen)
   let asked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + partial + "}"))
@@ -128,7 +128,7 @@ let probeTip(source: Workspace!): GitRef! {
 
 # The decision is anchored in the new file. It cannot supply severity or
 # causation to a defect outside the diff, even when Jev groups the pair.
-let checkMixedTriage(source: Workspace!, f: Dagger.Factory!): Void {
+let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): Void {
   let base = source.git.head
   let tip = probeTip(source)
   let state = inGate(f)
@@ -167,6 +167,21 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!): Void {
   checkPair([decision("IMPORTANT"), defect("IMPORTANT", false)], null, "PRE-EXISTING", "PASS")
   checkPair(pair, "record", "DECISION", "PASS")
   checkPair(pair, "", "IMPORTANT", "BLOCK")
+
+  let back = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{builderState: "IDLE", head: "h2", baseHead: "b0",
+    answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}]}})))
+  ["\"previous\":1", "\"regression\":\"1:1\""].each { link, i =>
+    let advice = decision("IMPORTANT").replace("\"claim\":", link + ",\"claim\":")
+    let journal = `{"run":"linked","round":2,"priorRound":1,"previousNumbers":[1],"head":"${tip.commitSHA}","base":"${base.commitSHA}","since":"${base.commitSHA}","sealed":true,"labels":["one","two"],"entries":[${advice},${defect("IMPORTANT", false)},{"actor":"one","kind":"complete"},{"actor":"two","kind":"complete"}]}`
+    let review = reviewer.tally(source: source, head: tip, base: base, since: base, journal: journal, triageResponse: same)
+    let after = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
+    assert(message: review) { phaseOf(after) == "deliver" and review.contains("PRE-EXISTING") }
+    if (i == 0) {
+      assert { deliverPlanOf(f, after, "")[0]!.body.contains("fixed in abc1234; restated in round 2") }
+    } else {
+      assert { review.contains("\"regressions\":[\"1:1\"]") }
+    }
+  }
   null
 }
 

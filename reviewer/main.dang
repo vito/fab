@@ -1224,7 +1224,17 @@ let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, t: Triage!, mode: String!): Ed
         dropped += [`${f.path}:${toString(f.line)} — ${clip(firstSentence(f.claim), maxGistChars)} (${f.finders.join(", ")}): ${squash(p.why)}`]
       } else {
         let others = members.reject { m => m == p.lead }.map { m => kept[m - 1]! }
-        out += [merged(hunks, kept[p.lead - 1]!, others, p.severity, p.causedByChange, p.decision)]
+        let group = [kept[p.lead - 1]!] + others
+        let defects = group.reject { f => f.fixKind == "decision" }
+        # Keep distinct advisory lineage without making it the defect's origin.
+        if (p.decision.trimSpace == "" and !defects.isEmpty) {
+          let separate = group.filter { f => f.fixKind == "decision" and (
+            f.restates.any { n => !defects.any { d => d.restates.contains(n) } } or
+            f.regressions.any { ref => !defects.any { d => d.regressions.contains(ref) } }) }
+          out += separate
+          group = group.reject { f => separate.contains(f) }
+        }
+        out += [merged(hunks, group[0]!, group.dropFirst, p.severity, p.causedByChange, p.decision)]
       }
     }
   }
