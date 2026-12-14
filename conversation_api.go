@@ -19,41 +19,6 @@ func conversationPrompt(r *http.Request, p *PromptRecord) {
 	}
 }
 
-// A relay can be deleted later. Never copy its contents into permanent
-// model history, even as part of an appended brief or a quoted steer.
-// Omit the rest of the containing string: answers can span multiple lines.
-func withoutRelays(raw json.RawMessage) json.RawMessage {
-	if !strings.Contains(string(raw), answeredNotePrefix) {
-		return raw
-	}
-	var value any
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.UseNumber()
-	if decoder.Decode(&value) != nil {
-		return nil
-	}
-	var visit func(any) any
-	visit = func(v any) any {
-		switch a := v.(type) {
-		case string:
-			if before, _, ok := strings.Cut(a, answeredNotePrefix); ok {
-				return before + "[note relay omitted]"
-			}
-		case []any:
-			for i, x := range a {
-				a[i] = visit(x)
-			}
-		case map[string]any:
-			for k, x := range a {
-				a[k] = visit(x)
-			}
-		}
-		return v
-	}
-	out, _ := json.Marshal(visit(value))
-	return out
-}
-
 func conversationFeed(r *http.Request, entries []FeedEntry) []FeedEntry {
 	if r.Header.Get("X-Fab-Persistent") == "1" {
 		for i, e := range entries {
@@ -63,14 +28,6 @@ func conversationFeed(r *http.Request, entries []FeedEntry) []FeedEntry {
 				}
 				_ = json.Unmarshal(e.Data, &ref)
 				entries[i].Data, _ = json.Marshal(ref)
-			} else if e.Type == "note.recorded" || e.Type == "note.answered" {
-				// The same page can also carry the source note revisions.
-				var note map[string]json.RawMessage
-				_ = json.Unmarshal(e.Data, &note)
-				delete(note, "text")
-				entries[i].Data, _ = json.Marshal(note)
-			} else {
-				entries[i].Data = withoutRelays(e.Data)
 			}
 		}
 	}

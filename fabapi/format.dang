@@ -414,13 +414,15 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
     .join("\n\n")
 }
 
-# A feed entry's data, in a line.
-let eventText(e: Map[Decoded!]!): String! {
+# Summarize recent activity on workstream detail. In paged history keep
+# the messages themselves, including multiline notes and steers.
+let eventText(e: Map[Decoded!]!, summary: Boolean! = true): String! {
   let t = str(e, "type")
   let d = (e["data"] :: Map[Decoded!]) rescue { err: Error! => null }
   if (d == null) {
     # A note's data is its text.
     let s = (e["data"] :: String) rescue { err: Error! => null }
+    if (!summary) { return s ?? "—" }
     return clip((s ?? "—").replace("\n", " "), 200)
   }
   let line = if (t == "transition") {
@@ -446,7 +448,8 @@ let eventText(e: Map[Decoded!]!): String! {
     let status = [str(d, "ref"), str(d, "delivery"), if (flag(d, "resume")) { "resumed" } else { "" }].filter { s => s != "" }.join(" ")
     `${str(d, "by")} → ${str(d, "handle")}` + (if (status == "") { "" } else { " " + status }) + ": " + str(d, "text")
   } else if (t == "note.recorded" or t == "note.answered") {
-    `${str(d, "id")} ${str(d, "kind")} ${str(d, "status")} by ${str(d, "by")}: ${firstLine(str(d, "text"), 100)}`
+    let text = str(d, "text")
+    `${str(d, "id")} ${str(d, "kind")} ${str(d, "status")} by ${str(d, "by")}: ` + (if (summary) { firstLine(text, 100) } else { text })
   } else if (t.hasPrefix("question.")) {
     [str(d, "key"), str(d, "text"), str(d, "answer")].filter { s => s != "" }.join(": ")
   } else {
@@ -455,6 +458,9 @@ let eventText(e: Map[Decoded!]!): String! {
     ["id", "handle", "title", "url", "error", "message"].map { key =>
       str(d, key) rescue { err: Error! => "" }
     }.filter { s => s != "" }.join(" · ")
+  }
+  if (!summary and (t == "event" or t == "agent.sent" or t == "note.recorded" or t == "note.answered" or t.hasPrefix("question."))) {
+    return line
   }
   clip(line.replace("\n", " "), 200)
 }

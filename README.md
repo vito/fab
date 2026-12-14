@@ -441,10 +441,11 @@ Media and system messages are not imported. Tool exchanges are kept as
 Dagger reports them, without filtering tool names or inspecting wrappers.
 Enter secrets only through the separate prompt UI, not in chat. Queue
 answers are not copied into history from that channel.
-Persistent event views omit note bodies and relayed answers; an appended
-brief is clipped at the first relay. Explicit note reads and owner inputs
-are still durable chat text. Failure details show a category, never raw
-engine errors.
+The persistent chief sees private prompt references, not the cards or
+answers. Ordinary notes and relayed answers are different: they can enter
+chat history through events, briefs and reviews, and stay there even if
+the note is deleted. Use `events` for full messages instead of the recent
+activity summary. Failure details show a category, never raw engine errors.
 Treat chat as durable public text within this private installation: never
 paste secrets or request them in tool output. History is unbounded here;
 start a new conversation before exceeding the model context. Run

@@ -499,9 +499,6 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	if r.Header.Get("X-Fab-Persistent") == "1" {
-		state = withoutRelays(state)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"task":       task,
 		"parents":    parents,
