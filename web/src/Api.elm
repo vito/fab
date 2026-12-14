@@ -68,6 +68,7 @@ module Api exposing
     , getGrants
     , getModels
     , getScopes
+    , moveScope
     , getSessions
     , getWorkstream
     , getWorkstreams
@@ -1164,6 +1165,11 @@ scope =
 getScopes : (Result Error (List Scope) -> msg) -> Cmd msg
 getScopes =
     get "/v1/scopes" (D.field "scopes" (D.list scope))
+
+
+moveScope : String -> String -> (Result Error String -> msg) -> Cmd msg
+moveScope from to =
+    post ("/v1/scopes/" ++ escape from ++ "/move") (E.object [ ( "to", E.string to ) ]) (str "to")
 
 
 
