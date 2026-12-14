@@ -53,7 +53,10 @@ type alias Draft =
     { body : String, model : String, uncertain : Bool }
 
 
-port saveDrafts : List ( String, Draft ) -> Cmd msg
+port saveDraft : ( String, Maybe Draft ) -> Cmd msg
+
+
+port restoreDrafts : (D.Value -> msg) -> Sub msg
 
 
 port draftStorageFailed : (() -> msg) -> Sub msg
@@ -77,14 +80,16 @@ type alias Model =
     }
 
 
+draftsDecoder : D.Decoder (Dict String Draft)
+draftsDecoder =
+    D.dict (D.map3 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool))
+
+
 init : D.Value -> Model
 init flags =
     let
-        draft =
-            D.map3 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool)
-
         stored =
-            D.decodeValue (D.field "drafts" (D.dict draft)) flags
+            D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
     { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
@@ -112,6 +117,7 @@ type Msg
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
     | Edit Target Draft
+    | RestoreDrafts D.Value
     | StorageFailed
     | Send Target
     | Control ConversationAction
@@ -130,6 +136,7 @@ subscriptions : Model -> Sub Msg
 subscriptions m =
     Sub.batch
         [ draftStorageFailed (always StorageFailed)
+        , restoreDrafts RestoreDrafts
         , if m.active /= Nothing then
             Time.every 5000 (always Refresh)
 
@@ -254,6 +261,14 @@ update shared msg m =
             -- The conversation API accepts a model name, not a provider override.
             ( { m | models = Result.withDefault m.models result |> List.filter (\item -> item.provider == "") }, Cmd.none )
 
+        RestoreDrafts value ->
+            case D.decodeValue draftsDecoder value of
+                Ok drafts ->
+                    refresh ( { m | drafts = drafts }, Cmd.none )
+
+                Err _ ->
+                    ( { m | storageFailed = True }, Cmd.none )
+
         StorageFailed ->
             ( { m | storageFailed = True }, Cmd.none )
 
@@ -331,7 +346,7 @@ save target draft m =
         drafts =
             Dict.update (url target) (always draft) m.drafts
     in
-    ( { m | drafts = drafts }, saveDrafts (Dict.toList drafts) )
+    ( { m | drafts = drafts }, saveDraft ( url target, draft ) )
 
 
 canSend : Target -> Model -> Bool
@@ -370,10 +385,31 @@ submit target action m =
         ( m, Cmd.none )
 
     else
-        -- If the tab reloads before the receipt, restore a warning, not a retry.
-        save target (Just { draft | uncertain = True })
-            { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors }
-            |> withCmd (Api.actOnConversation action (Receipt target))
+        -- On reload before a send receipt, restore a warning, not a retry.
+        -- Keep the prior uncertainty in memory in case this attempt is refused.
+        ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors }
+        , Cmd.batch
+            [ Api.actOnConversation action (Receipt target)
+            , if sendsMessage action then
+                saveDraft ( key, Just { draft | uncertain = True } )
+
+              else
+                Cmd.none
+            ]
+        )
+
+
+sendsMessage : ConversationAction -> Bool
+sendsMessage action =
+    case action of
+        Create _ _ ->
+            True
+
+        Continue _ _ ->
+            True
+
+        _ ->
+            False
 
 
 receive : Shared -> Target -> Result Api.Error ConversationDetail -> Model -> ( Model, Cmd Msg )
@@ -391,9 +427,19 @@ receive shared target result m =
         draft =
             draftFor target m
 
+        sent =
+            Dict.get key m.sending |> Maybe.map sendsMessage |> Maybe.withDefault False
+
         failed message unknown =
-            save target (Just { draft | uncertain = unknown }) { next | errors = Dict.insert key message m.errors }
-                |> refresh
+            let
+                problem =
+                    { next | errors = Dict.insert key message m.errors }
+            in
+            if sent then
+                save target (Just { draft | uncertain = draft.uncertain || unknown }) problem |> refresh
+
+            else
+                refresh ( problem, Cmd.none )
     in
     case result of
         Err e ->
@@ -405,15 +451,11 @@ receive shared target result m =
                     d.conversation.id
 
                 ( cleared, persist ) =
-                    case Dict.get key m.sending of
-                        Just (Pause _) ->
-                            save target (Just { draft | uncertain = False }) next
+                    if sent then
+                        save target Nothing next
 
-                        Just (Resume _) ->
-                            save target (Just { draft | uncertain = False }) next
-
-                        _ ->
-                            save target Nothing next
+                    else
+                        ( next, Cmd.none )
             in
             case target of
                 Thread expected ->

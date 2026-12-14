@@ -85,9 +85,17 @@
         node: document.getElementById("app"),
         flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts() },
       });
-      app.ports.saveDrafts.subscribe(function (value) {
-        try { sessionStorage.setItem(DRAFTS, JSON.stringify(Object.fromEntries(value))); }
-        catch (e) { app.ports.draftStorageFailed.send(null); }
+      // A cached document has an older Elm model than the tab's storage.
+      window.addEventListener("pageshow", function (e) {
+        if (e.persisted) app.ports.restoreDrafts.send(drafts());
+      });
+      app.ports.saveDraft.subscribe(function ([key, draft]) {
+        try {
+          var current = drafts();
+          if (draft === null) delete current[key];
+          else current[key] = draft;
+          sessionStorage.setItem(DRAFTS, JSON.stringify(current));
+        } catch (e) { app.ports.draftStorageFailed.send(null); }
       });
       dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
 
@@ -106,8 +114,13 @@
         app.ports.themeChanged.send(choice);
       });
 
-      var source = null;
-      app.ports.listen.subscribe(function (ws) {
+      var source = null, stream = "";
+      // Cached pages must not keep consuming the browser's SSE connections.
+      window.addEventListener("pagehide", function () { if (source) source.close(); });
+      window.addEventListener("pageshow", function (e) { if (e.persisted) listen(stream); });
+      app.ports.listen.subscribe(listen);
+      function listen(ws) {
+        stream = ws;
         if (source) source.close();
         source = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
         source.onopen = function () { app.ports.live.send(true); };
@@ -115,7 +128,7 @@
         var kick = function (e) { app.ports.feed.send(e.type || "message"); };
         source.onmessage = kick;
         FEED.forEach(function (t) { source.addEventListener(t, kick); });
-      });
+      }
     },
   };
 })();

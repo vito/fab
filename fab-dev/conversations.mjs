@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
+const browser = await chromium.launch({
+  executablePath: '/usr/bin/chromium', args: ['--no-sandbox'],
+  ignoreDefaultArgs: ['--disable-back-forward-cache'],
+});
 try {
   const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
   page.setDefaultTimeout(10000);
@@ -54,7 +57,6 @@ try {
     const body = request.postDataJSON();
     writes.push({ id, action, body });
     if (reject) return reply({ error: 'Chief is already busy' }, 409);
-    if (lose) return route.abort();
     if (!id) {
       const fresh = thread('new-42', body.text, 'running', 0);
       fresh.conversation.model = body.model || '';
@@ -66,8 +68,32 @@ try {
     if (action === 'messages') item.messages.push(msg('USER', body.text));
     item.conversation.state = action === 'pause' ? 'paused' : 'running';
     item.conversation.updatedAt = new Date().toISOString();
+    if (lose) return route.abort(); // committed but delivery is unconfirmed
     return reply(item);
   });
+
+  // These are separate documents, not SPA transitions. Back restores A's
+  // frozen Elm app, which hasn't seen B's edits.
+  await visit('/conversations/a-1');
+  await box.fill('Draft A');
+  await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  await visit('/conversations/b_2');
+  await box.fill('Draft B');
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored);
+  assert.equal(await box.inputValue(), 'Draft A');
+  await box.fill('Edit A');
+  await link('b_2').click();
+  await history.getByText(/slow test/).waitFor();
+  assert.equal(await box.inputValue(), 'Draft B');
+  await reload();
+  assert.equal(await box.inputValue(), 'Draft B');
+  await box.fill('');
+  await link('a-1').click();
+  await history.getByText(/Use CSV/).waitFor();
+  assert.equal(await box.inputValue(), 'Edit A');
+  await box.fill('');
+  console.log('✔ cross-document Back preserves both drafts in memory and storage');
 
   await visit('/');
   await page.locator('.chief-link').click();
@@ -153,6 +179,11 @@ try {
   await send.click();
   await page.getByText(/Outcome unknown/).waitFor();
   lose = false;
+  await history.getByText('Check progress first').waitFor();
+  await button('Pause').click();
+  await button('Resume').click();
+  await button('Pause').waitFor();
+  a.conversation.state = 'idle';
   await reload();
   await page.getByText(/Outcome unknown/).waitFor();
   assert.equal(await box.inputValue(), 'Check progress first');
@@ -164,7 +195,7 @@ try {
   a.error = 'Model unavailable';
   await page.getByText('Model unavailable').waitFor();
   assert.equal(await box.inputValue(), 'Check progress first');
-  assert.equal(writes.length, 6);
+  assert.equal(writes.length, 8);
   console.log('✔ busy, late receipt, background refresh, interrupted, uncertain delivery, reconnect and failure');
 
   // Don't move a reader inspecting earlier tool results. Latest opts back in.
@@ -200,7 +231,7 @@ try {
   await page.locator('#composer-repo').fill('sample/atlas');
   await page.locator('#composer-start').click();
   await page.locator('.composer-status').getByText(/Started/).waitFor();
-  assert.equal(writes.length, 6);
+  assert.equal(writes.length, 8);
   assert.deepEqual(errors, []);
   console.log('✔ pending prompt link, missing conversation, alternate scheme, real demo Start');
 } finally {
