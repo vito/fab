@@ -166,6 +166,45 @@ try {
     return reply(item, action === 'messages' ? 202 : 200);
   });
 
+  const review = thread('review', 'How did the migration rehearsal go?', 'idle', 1);
+  review.messages[0] = msg('USER', 'How did the **migration rehearsal** go?');
+  review.messages.push(msg('ASSISTANT', [
+    '## Ready for staging',
+    'All **three batches** balanced. Keep the *old* table until the next backup.',
+    '- Check `order_id` against the [reference](https://example.org/orders).\n- Compare totals before cutover.',
+    '| Batch | Orders | Difference |\n| --- | ---: | ---: |\n| North | 512 | 0 |\n| South | 384 | 0 |\n| West | 256 | 0 |',
+    '```sql\nSELECT COUNT(*) FROM orders;\n```',
+  ].join('\n\n')));
+  threads.unshift(review);
+  await visit('/conversations/review');
+  await history.getByRole('heading', { name: 'Ready for staging' }).waitFor();
+  assert.equal(await history.locator('.mine p strong').textContent(), 'migration rehearsal');
+  assert.equal(await history.locator('em').textContent(), 'old');
+  assert.equal(await history.locator('li').count(), 2);
+  assert.equal(await history.locator('li code').textContent(), 'order_id');
+  assert.equal(await history.locator('tbody tr').count(), 3);
+  assert.equal(await history.locator('a').getAttribute('href'), 'https://example.org/orders');
+  assert.equal((await history.locator('pre code').textContent()).trim(), 'SELECT COUNT(*) FROM orders;');
+  await shot('review');
+
+  const remote = [];
+  await page.route('https://example.org/**', route => { remote.push(route.request().url()); return route.abort(); });
+  review.messages.push(
+    msg('ASSISTANT', '![diagram](https://example.org/image) [unsafe](javascript:void) [file](data:text/plain,hello)'),
+    msg('ASSISTANT', '<img src="https://example.org/raw">'),
+    msg('ASSISTANT', '<b>not markup</b>'),
+    msg('ASSISTANT', '1. Done\n2. ' + 'long'.repeat(200)),
+  );
+  await reload();
+  await history.locator('ol').waitFor();
+  assert.equal(await history.locator('img, b').count(), 0);
+  assert.equal(await history.locator('a').count(), 1);
+  assert.match(await history.innerText(), /diagram/);
+  assert.deepEqual(remote, []);
+  await page.unroute('https://example.org/**');
+  threads.shift();
+  console.log('✔ Markdown in both roles, code, table, no raw HTML, unsafe links or image requests');
+
   // These are separate documents, not SPA transitions. Back restores A's
   // frozen Elm app, which hasn't seen B's edits.
   await visit('/conversations/a-1');

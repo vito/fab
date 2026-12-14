@@ -14,6 +14,8 @@ import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Json.Decode as D
+import Markdown.Parser
+import Markdown.Renderer as Markdown
 import Shared exposing (Shared)
 import Task
 import Time
@@ -811,27 +813,37 @@ messageView name item =
             (Ui.when (not result) (Html.strong [] [ text label ]) :: content)
 
 
-{-| Preserve the literal text, including fence markers. Never interpret HTML
-or load remote resources from a transcript.
+{-| Render to Elm nodes, never HTML strings. The default renderer has no
+allowed HTML tags. Unsupported markup falls back to literal text.
 -}
 prose : String -> Html msg
 prose body =
     let
-        segment i s =
-            if modBy 2 i == 0 then
-                text s
+        base =
+            Markdown.defaultHtmlRenderer
 
-            else
-                Html.code [ class "chat-code" ] [ text ("```" ++ s ++ "```") ]
+        link info children =
+            case Url.fromString info.destination of
+                Just _ ->
+                    -- Only absolute HTTP(S) links, and only on explicit navigation.
+                    a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
 
-        parts =
-            String.split "```" body
+                Nothing ->
+                    span [] children
+
+        renderer =
+            { base
+                | link = link
+                , image = \image -> text image.alt
+                , codeBlock = \code -> Html.pre [ class "chat-code" ] [ Html.code [] [ text code.body ] ]
+                , table = \children -> div [ class "chat-table" ] [ Html.table [] children ]
+            }
     in
-    if List.length parts > 1 && modBy 2 (List.length parts) == 1 then
-        div [ class "prose" ] (List.indexedMap segment parts)
-
-    else
-        Ui.textLines body
+    Markdown.Parser.parse body
+        |> Result.toMaybe
+        |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe)
+        |> Maybe.map (div [ class "prose markdown" ])
+        |> Maybe.withDefault (Ui.textLines body)
 
 
 block : String -> Api.Block -> Maybe (Html Msg)
