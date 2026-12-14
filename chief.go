@@ -181,8 +181,8 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			}
 		}
 		if cmd != nil {
-			// Acknowledged, not necessarily parked yet: a pause waits
-			// for the current step, a resume may already have finished.
+			// Acknowledge after observing the agent. A resume may
+			// already have finished the turn.
 			cmd.result <- nil
 			cmd = nil
 		}

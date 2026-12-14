@@ -168,9 +168,7 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 	defer cancel()
 	query := resumeQuery
 	if pause {
-		// Park at a step boundary. Interrupting a tool in flight could cause
-		// resume to issue the same effect again.
-		query = `query($h:String!){ agent(handle:$h){ pause(interrupt:false) } }`
+		query = pauseQuery
 	} else if !c.fresh {
 		if state, err := c.state(ctx); err != nil || state != "PAUSED" {
 			return errBusy

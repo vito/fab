@@ -27,6 +27,11 @@ func TestRecordedChief(t *testing.T) {
 	if os.Getenv("FAB_RECORDED_CHIEF") != "1" {
 		t.Skip("run fab-dev/recorded-chief")
 	}
+	t.Run("interrupt", func(t *testing.T) { runRecordedChief(t, true) })
+	t.Run("replay", func(t *testing.T) { runRecordedChief(t, false) })
+}
+
+func runRecordedChief(t *testing.T, interrupt bool) {
 	ctx := t.Context()
 	queue, err := OpenStore(filepath.Join(t.TempDir(), "queue.db"))
 	if err != nil {
@@ -230,6 +235,30 @@ func TestRecordedChief(t *testing.T) {
 				case <-wait.Done():
 					t.Fatal("tool did not start")
 				}
+				if interrupt {
+					// Don't release the tool until Dagger has paused the turn.
+					pause, cancel := context.WithTimeout(wait, 5*time.Second)
+					defer cancel()
+					if state, _, err := c.observe(pause); err != nil || state != "running" {
+						t.Fatal("blocked tool", state, err)
+					}
+					if err := c.control(pause, true); err != nil {
+						t.Fatal(err)
+					}
+					eventually(t, "pause during tool call", func() bool {
+						state, _, err := c.observe(pause)
+						return err == nil && state == "paused"
+					})
+					close(release)
+					if err := c.control(wait, false); err != nil {
+						t.Fatal(err)
+					}
+					eventually(t, "resumed reply", func() bool {
+						state, out, err := c.observe(wait)
+						return err == nil && state == "idle" && len(out) > 0 && out[len(out)-1].Text == "reply 0"
+					})
+					return
+				}
 				deadline := time.Now().Add(5 * time.Second)
 				for {
 					frame, ok := info.display(ctx, "GET", h)
@@ -294,6 +323,9 @@ func TestRecordedChief(t *testing.T) {
 				t.Fatal(err)
 			}
 		}()
+		if interrupt {
+			break // Only the replay case needs a second turn.
+		}
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("tool ran %d times", calls.Load())

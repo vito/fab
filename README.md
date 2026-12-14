@@ -532,8 +532,9 @@ No changes to an already-held session: new tools arrive on the next turn.
 
 The server commits the input before launch and records the handle before
 starting the agent. It polls for committed steps and retires the holder
-after settlement. Pause parks **after** the current step, not by canceling
-an in-flight tool; poll until paused. Pending prompts are in Needs you,
+after settlement. Pause asks Dagger to interrupt the current step with
+`pause(interrupt: true)`; poll until `paused`. Resume continues the same
+agent without sending a message. Pending prompts are in Needs you,
 not answered by grants or rules. Their private cards live in memory and
 are refreshed from the queue on reattachment. A paused turn still holds
 a session. On restart the server observes known handles only. If the
@@ -606,9 +607,9 @@ where the provider supplied it, inside the activity or alongside the reply.
 You can read along as the chief replies. Unfinished text may change or
 disappear. If streaming is unavailable, replies still appear step by step.
 A running turn can continue while you’re elsewhere. **Pause** and
-**Resume** control that turn, not the draft. Pause waits for the current
-step to finish. Failed and interrupted turns stay marked in the transcript
-even after you continue.
+**Resume** control that turn, not the draft. Pause interrupts even an
+in-flight tool call, but it can’t undo actions already taken. Failed and
+interrupted turns stay marked in the transcript even after you continue.
 Check **Needs you** on Home for pending prompts; don't paste credentials
 into chat. **Send** while the chief works to steer the next available
 step without interrupting this one. Paused? Messages queue until **Resume**.
