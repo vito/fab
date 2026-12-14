@@ -23,6 +23,14 @@ import (
 // blockedBy notes in other scopes; what is BLOCKED, and how much an answer
 // unblocks (its leverage), is derived, never written (NoteIndex).
 const notesSchema = `
+-- Reserved, not aliases for lookup. A workstream keeps its files at
+-- its original path so moving it needs no filesystem transaction.
+CREATE TABLE IF NOT EXISTS former_paths (
+	old   TEXT PRIMARY KEY,
+	id    TEXT NOT NULL,
+	files INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS former_paths_id ON former_paths (id);
 CREATE TABLE IF NOT EXISTS notes (
 	id          TEXT PRIMARY KEY,
 	rev         INTEGER NOT NULL,
@@ -310,6 +318,13 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		var reserved bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM former_paths WHERE old = ?)`, n.ID).Scan(&reserved); err != nil {
+			return n, err
+		}
+		if reserved {
+			return n, ErrInvalidNote{n.ID + " is reserved by a previous move"}
+		}
 		// Ids from before paths stay revisable; a new one must be a path.
 		if err := ValidPath(n.ID); err != nil {
 			return n, ErrInvalidNote{"id " + err.Error()}

@@ -124,6 +124,8 @@ var migrations = []string{
 	// Scopes: blocking questions, and what a note waits on elsewhere.
 	`ALTER TABLE notes ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE notes ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'`,
+	// Archive titles use the path at session start, even after a move.
+	`ALTER TABLE ws_sessions ADD COLUMN original TEXT NOT NULL DEFAULT ''`,
 	// The model a workstream's agents converse with.
 	`ALTER TABLE workstreams ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workstreams ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
@@ -149,6 +151,14 @@ type Workstream struct {
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	original  string   // before a move; files stay there
+}
+
+func (w Workstream) filesID() string {
+	if w.original != "" {
+		return w.original
+	}
+	return w.ID
 }
 
 // Event is a step input, as recorded.
@@ -308,6 +318,7 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 		if slug {
 			q = `SELECT (SELECT count(*) FROM workstreams WHERE id = ?1 OR id LIKE ?2) + (SELECT count(*) FROM notes WHERE id = ?1 OR id LIKE ?2)`
 		}
+		q = `SELECT (` + q + `) + EXISTS(SELECT 1 FROM former_paths WHERE old = ?1)`
 		err := tx.QueryRowContext(ctx, q, id, id+"/%").Scan(&n)
 		return n > 0, err
 	}
@@ -585,12 +596,13 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider`
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider,
+	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), '')`
 
 func scanWS(sc interface{ Scan(...any) error }) (Workstream, error) {
 	var w Workstream
 	var c, u string
-	err := sc.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider)
+	err := sc.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original)
 	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
 	return w, err
 }
@@ -636,7 +648,7 @@ func (s *Store) Workstream(ctx context.Context, id string) (Workstream, json.Raw
 	row := s.db.QueryRowContext(ctx, `SELECT `+wsCols+`, state FROM workstreams WHERE id = ?`, id)
 	var w Workstream
 	var c, u, state string
-	err := row.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &state)
+	err := row.Scan(&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, nil, ErrNotFound
 	}
@@ -1192,11 +1204,11 @@ func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
 
 func reportURL(ws, name string) string { return "/r/" + ws + "/" + name }
 
-// Feed returns entries after seq, of ws if set (and every deletion, which
-// may be of ws: its own entries go with it), oldest first, at most limit.
+// Feed returns entries after seq, of ws if set (plus moves and deletions,
+// since ws's own entries go with it), oldest first, at most limit.
 func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]FeedEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
-		WHERE seq > ?1 AND (?2 = '' OR ws = ?2 OR type = 'deleted') ORDER BY seq LIMIT ?3`, after, ws, limit)
+		WHERE seq > ?1 AND (?2 = '' OR ws = ?2 OR type IN ('deleted','scope.moved')) ORDER BY seq LIMIT ?3`, after, ws, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1314,7 +1326,7 @@ func (s *Store) FillSessionTraces(ctx context.Context) (int, error) {
 	}
 	defer tx.Rollback()
 	// Each unnamed ended session, and when the session before it started.
-	rows, err := tx.QueryContext(ctx, `SELECT w.n, w.ws, w.started_at,
+	rows, err := tx.QueryContext(ctx, `SELECT w.n, coalesce(nullif(w.original,''),w.ws), w.started_at,
 			coalesce((SELECT max(p.started_at) FROM ws_sessions p WHERE p.ws = w.ws AND p.started_at < w.started_at), '')
 		FROM ws_sessions w
 		WHERE w.trace_id = '' AND w.housekeeping = 0 AND w.ended_at IS NOT NULL`)

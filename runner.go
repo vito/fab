@@ -103,8 +103,8 @@ type Runner struct {
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
 	deleting   map[string]bool
-	deleteMu   sync.Mutex // one deletion at a time
-	controls   sync.Map   // handle -> in-flight owner control; don't race Resume with Stop
+	deleteMu   sync.RWMutex // moves and deletions exclude each other and answer relays
+	controls   sync.Map     // handle -> in-flight owner control; don't race Resume with Stop
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -396,7 +396,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err := Validate(State(cur), res, m); err != nil {
 		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
 	}
-	reports, err := r.writeReports(ev.WS, res.Reports)
+	reports, err := r.writeReports(w, res.Reports)
 	if err != nil {
 		return err
 	}
@@ -612,10 +612,11 @@ func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string
 	return nil
 }
 
-func (r *Runner) writeReports(ws string, specs []ReportSpec) ([]Report, error) {
+func (r *Runner) writeReports(w Workstream, specs []ReportSpec) ([]Report, error) {
+	ws := w.ID
 	var out []Report
 	for _, s := range specs {
-		dir := filepath.Join(r.ReportsDir, wsFile(ws))
+		dir := filepath.Join(r.ReportsDir, wsFile(w.filesID()))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
@@ -934,6 +935,9 @@ type NoteRelay struct {
 // question outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
 	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, Ready: []string{}, SentTo: []string{}}
+	// Keep the paths the index names valid until the steers are recorded.
+	r.deleteMu.RLock()
+	defer r.deleteMu.RUnlock()
 	// What it holds up, as of before the answer resolves it.
 	x, err := r.Store.NoteIndex(ctx)
 	if err != nil {
