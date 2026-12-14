@@ -28,6 +28,10 @@ import When
 
 type alias Model =
     { id : String
+    , refresh : Int
+    , transcriptRequests : Dict String Int
+    , steerRequest : Int
+    , tickRequest : Int
     , detail : Maybe WorkstreamDetail
     , gone : Bool
     , error : String
@@ -52,13 +56,14 @@ type alias Model =
 
 
 type Msg
-    = GotDetail (Result Api.Error WorkstreamDetail)
+    = Loaded Int Msg
+    | GotDetail (Result Api.Error WorkstreamDetail)
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
     | GotQueues (Result Api.Error (List Api.Queue))
     | GotBlocker String (Result Api.Error Api.NoteHistory)
     | ToggleTranscript String
-    | GotTranscript String (Result Api.Error AgentDetail)
+    | GotTranscript String Int (Result Api.Error AgentDetail)
     | SetMessage String String
     | SendMessage String Bool
     | Sent String (Result Api.Error Api.SendResult)
@@ -69,11 +74,11 @@ type Msg
     | Verbed Agent String (Result Api.Error String)
     | SetSteer String
     | SendSteer
-    | Steered (Result Api.Error ())
+    | Steered Int (Result Api.Error ())
     | ToggleRaw
     | ToggleMenu
     | Tick
-    | Ticked (Result Api.Error ())
+    | Ticked Int (Result Api.Error ())
     | OpenDelete
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
@@ -85,6 +90,10 @@ init _ wsId agent =
     let
         model =
             { id = wsId
+            , refresh = 0
+            , transcriptRequests = Dict.empty
+            , steerRequest = 0
+            , tickRequest = 0
             , detail = Nothing
             , gone = False
             , error = ""
@@ -107,17 +116,12 @@ init _ wsId agent =
             , notice = ""
             }
     in
-    ( model
-    , Cmd.batch
-        [ reload model
-        , case agent of
-            Just h ->
-                scrollTo h
+    reload model |> withCmd (Maybe.map scrollTo agent |> Maybe.withDefault Cmd.none)
 
-            Nothing ->
-                Cmd.none
-        ]
-    )
+
+withCmd : Cmd Msg -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+withCmd extra ( model, cmd ) =
+    ( model, Cmd.batch [ extra, cmd ] )
 
 
 scrollTo : String -> Cmd Msg
@@ -128,28 +132,63 @@ scrollTo handle =
         |> Task.attempt (\_ -> NoOp)
 
 
-reload : Model -> Cmd Msg
+reload : Model -> ( Model, Cmd Msg )
 reload model =
-    Cmd.batch
-        ([ Api.getWorkstream model.id GotDetail
-         , Api.getNotes [ ( "scope", model.id ) ] GotNotes
-         , Api.getNeeds model.id GotNeeds
-         , Api.getPromptQueues GotQueues
-         ]
-            ++ List.map (\h -> Api.getAgent h (GotTranscript h)) (Set.toList model.open)
-        )
+    let
+        next =
+            model.refresh + 1
+
+        reads =
+            Cmd.batch
+                [ Api.getWorkstream model.id GotDetail
+                , Api.getNotes [ ( "scope", model.id ) ] GotNotes
+                , Api.getNeeds model.id GotNeeds
+                , Api.getPromptQueues GotQueues
+                ]
+                |> Cmd.map (Loaded next)
+    in
+    Set.foldl loadTranscript ( { model | refresh = next }, reads ) model.open
+
+
+-- Opening a transcript can also race a refresh, independently per handle.
+loadTranscript : String -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+loadTranscript h ( model, cmd ) =
+    let
+        next =
+            1 + Maybe.withDefault 0 (Dict.get h model.transcriptRequests)
+    in
+    ( { model | transcriptRequests = Dict.insert h next model.transcriptRequests }
+    , Cmd.batch [ cmd, Api.getAgent h (GotTranscript h next) ]
+    )
+
+
+hasTarget : Model -> Bool
+hasTarget model =
+    not model.gone && Maybe.map (\d -> d.ws.id) model.detail == Just model.id
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     case msg of
+        Loaded request response ->
+            if request == model.refresh then
+                update shared response model
+
+            else
+                ( model, Cmd.none )
+
         GotDetail (Ok d) ->
-            ( { model | detail = Just d, gone = False, error = "" }
-            , Cmd.batch
-                (List.map (\b -> Api.getNote b (GotBlocker b))
-                    (Maybe.map .blockedOn d.task |> Maybe.withDefault [])
+            if d.ws.id /= model.id then
+                ( { model | error = "Received a different workstream." }, Cmd.none )
+
+            else
+                ( { model | detail = Just d, gone = False, error = "" }
+                , Maybe.map .blockedOn d.task
+                    |> Maybe.withDefault []
+                    |> List.map (\b -> Api.getNote b (GotBlocker b))
+                    |> Cmd.batch
+                    |> Cmd.map (Loaded model.refresh)
                 )
-            )
 
         GotDetail (Err e) ->
             if e.status == 404 then
@@ -187,10 +226,14 @@ update shared msg model =
                 ( { model | open = Set.remove h model.open }, Cmd.none )
 
             else
-                ( { model | open = Set.insert h model.open }, Api.getAgent h (GotTranscript h) )
+                loadTranscript h ( { model | open = Set.insert h model.open }, Cmd.none )
 
-        GotTranscript h r ->
-            ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+        GotTranscript h request r ->
+            if Set.member h model.open && Dict.get h model.transcriptRequests == Just request then
+                ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
 
         SetMessage h s ->
             ( { model | messages = Dict.insert h s model.messages }, Cmd.none )
@@ -246,20 +289,28 @@ update shared msg model =
             finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
 
         SetSteer s ->
-            ( { model | steer = s }, Cmd.none )
+            ( { model | steer = s, steerStatus = "", steerRequest = model.steerRequest + 1 }, Cmd.none )
 
         SendSteer ->
-            if String.trim model.steer == "" then
+            if not (hasTarget model) || String.trim model.steer == "" then
                 ( model, Cmd.none )
 
             else
-                ( { model | steerStatus = "Sending…" }, Api.steer model.id (String.trim model.steer) Steered )
+                ( { model | steerStatus = "Sending…", steerRequest = model.steerRequest + 1 }
+                , Api.steer model.id (String.trim model.steer) (Steered (model.steerRequest + 1))
+                )
 
-        Steered (Ok ()) ->
-            ( { model | steer = "", steerStatus = "Sent to the factory." }, reload model )
+        Steered request result ->
+            if request /= model.steerRequest then
+                ( model, Cmd.none )
 
-        Steered (Err e) ->
-            ( { model | steerStatus = e.message }, Cmd.none )
+            else
+                case result of
+                    Ok () ->
+                        reload { model | steer = "", steerStatus = "Sent to the factory." }
+
+                    Err e ->
+                        ( { model | steerStatus = e.message }, Cmd.none )
 
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
@@ -268,20 +319,32 @@ update shared msg model =
             ( { model | menu = not model.menu }, Cmd.none )
 
         Tick ->
-            ( { model | menu = False, notice = "Stepping…" }, Api.tick model.id Ticked )
+            if hasTarget model then
+                ( { model | menu = False, notice = "Stepping…", tickRequest = model.tickRequest + 1 }
+                , Api.tick model.id (Ticked (model.tickRequest + 1))
+                )
 
-        Ticked (Ok ()) ->
-            ( { model | notice = "" }, reload model )
+            else
+                ( model, Cmd.none )
 
-        Ticked (Err e) ->
-            ( { model | notice = e.message }, Cmd.none )
+        Ticked request result ->
+            if request /= model.tickRequest then
+                ( model, Cmd.none )
+
+            else
+                case result of
+                    Ok () ->
+                        reload { model | notice = "" }
+
+                    Err e ->
+                        ( { model | notice = e.message }, Cmd.none )
 
         OpenDelete ->
-            let
-                ( d, cmd ) =
-                    Delete.open "workstream" model.id
-            in
-            ( { model | menu = False, delete = Just d }, Cmd.map DeleteMsg cmd )
+            if hasTarget model then
+                handleOut shared (Needs.Delete "workstream" model.id) ( { model | menu = False }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
 
         NeedsMsg m ->
             let
@@ -303,7 +366,7 @@ update shared msg model =
                                 ( { model | delete = Nothing }, Ui.navigate shared.key (Api.scopeHref (parentOf model.id)) )
 
                             else
-                                ( { model | delete = Nothing }, reload model )
+                                reload { model | delete = Nothing }
 
                         Just Delete.Closed ->
                             ( { model | delete = Nothing }, Cmd.none )
@@ -322,13 +385,12 @@ handleOut : Shared -> Needs.Out -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 handleOut shared out ( model, cmd ) =
     case out of
         Needs.Reload ->
-            ( model, Cmd.batch [ cmd, reload model ] )
+            reload model |> withCmd cmd
 
         Needs.ShowAgent ws handle ->
             if ws == model.id then
-                ( { model | open = Set.insert handle model.open }
-                , Cmd.batch [ cmd, Api.getAgent handle (GotTranscript handle), scrollTo handle ]
-                )
+                loadTranscript handle ( { model | open = Set.insert handle model.open }, cmd )
+                    |> withCmd (scrollTo handle)
 
             else
                 ( model, Cmd.batch [ cmd, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ handle) ] )
@@ -663,7 +725,7 @@ startAction model h status cmd =
 
 finishAction : Model -> String -> String -> ( Model, Cmd Msg )
 finishAction model h status =
-    ( { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }, reload model )
+    reload { model | pending = Set.remove h model.pending, agentStatus = Dict.insert h status model.agentStatus }
 
 
 deliveryLabel : String -> String -> String
