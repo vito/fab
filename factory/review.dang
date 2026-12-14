@@ -74,6 +74,7 @@ type Problem {
   causedByChange: Boolean!
   anchored: Boolean!
   advisory: Boolean! = false
+  preexisting: Boolean! = false
   also: [Location!]! = []
   unverified: [String!]! = []
   finders: [String!]!
@@ -96,13 +97,19 @@ type Verification {
 
 let priorExisting(prior: LastGate): [Int!]! {
   if (prior == null) { return [] }
+  let r = prior.review
+  if (r != null) { return r.findings.filter { f => f.preexisting or f.section == "PRE-EXISTING" }.map { f => f.number } }
   gateFindings(prior).filter { f => f.section == "PRE-EXISTING" }.map { f => f.number }
+}
+
+let unrelated(prior: LastGate, f: Problem!): Boolean! {
+  !f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) }
 }
 
 let category(prior: LastGate, f: Problem!): String! {
   if (f.fixKind == "decision") { return "DECISION" }
   if (f.advisory) { return "ADVISORY" }
-  if (!f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) }) { return "PRE-EXISTING" }
+  if (unrelated(prior, f)) { return "PRE-EXISTING" }
   f.severity
 }
 
@@ -134,6 +141,8 @@ let verify(s: State!, n: Int!, r: Review!): Review! {
     let f = p
     f.number = i + 1
     f.section = category(prior, p)
+    # Escalation is presentation, not a change in the defect's origin.
+    f.preexisting = f.fixKind != "decision" and unrelated(prior, p)
     f.identities = if (prior != null and !p.restates.isEmpty) {
       p.restates.flatMap { k => identities(prior, k) }.uniq
     } else { [reference(n, i + 1)] }

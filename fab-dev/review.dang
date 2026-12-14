@@ -220,6 +220,14 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("answered", "h1")))
   let checked = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h1\",\"review\":" + again + "}"))
   assert { phaseOf(checked) == "build" and checked.contains("RESTATED") }
+  # #2 was discovered outside the delta. Restating it on a moved base
+  # must not turn that advisory into a blocker.
+  let third = nextState(stepOf(f, checked, settledEv(builderH), idle("rebased", "h2")))
+  let rebased = journal.replace("\"previous\":1", "\"previous\":2").replace("\"previousNumbers\":[1]", "\"previousNumbers\":[1,2]")
+    .replace("\"preexistingNumbers\":[]", "\"preexistingNumbers\":[2]").replace("\"round\":2", `"round":3,"previousFork":"${sha}"`)
+  let full = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: rebased)
+  let result = parsed(stepOf(f, third, ev("tick"), "{\"head\":\"h2\",\"review\":" + full + "}"))
+  assert(message: full) { full.contains("whole change again") and full.contains("PRE-EXISTING") and result.state.lastGate!.verdict == "PASS" }
   let failed = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("\"failed\":false", "\"failed\":true"))
   assert(message: failed) { failed.contains("\"answered\":0") and failed.contains("\"complete\":false") }
   let stale = journal.replace("\"preexistingNumbers\":[]", "\"preexistingNumbers\":[1]")
@@ -241,7 +249,8 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
 let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
   let base = source.git.head
   let heads = ["before", "after"].map { value =>
-    let files = directory.withNewFile("stable", "same\n").withNewFile("changed", value + "\n")
+    let files = directory.withNewFile("stable", "same\nb\nc\nd\ne\nf\n").withNewFile("changed", value + "\n")
+      .withNewFile("caller", "call\n1\n2\n3\n4\n5\n6\n7\n8\n" + value + "\n")
     base.withCommit(changes: files.changes(from: directory), message: value, date: "2026-01-01T00:00:00Z", authorName: "test", authorEmail: "test@example.org")
   }
   let since = heads[0]!
@@ -273,6 +282,24 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
     } else {
       assert(message: review) { g.verdict == "PASS" and review.contains("ADVISORY") and review.contains("private issue") }
     }
+  }
+  # Seven verified citations between two duplicates. The only delta
+  # citation is outside the hunk and last for one choice of lead.
+  let locs = ["same", "b", "c", "d", "e", "f", "call"].map { text, i =>
+    {{path: if (i == 6) { "caller" } else { "stable" }, line: if (i == 6) { 1 } else { i + 1 }, evidence: text}}
+  }
+  [1, 2].each { lead =>
+    let entries = ["one", "two"].flatMap { label =>
+      let locations = if (label == "one") { locs.takeFirst(5) } else { locs.dropFirst(5) }
+      [JSON.encode({{actor: label, kind: "finding", finding: {{claim: "bug", worth: "impact", severity: "IMPORTANT", fixKind: "change", fix: "fix", causedByChange: true, locations}}}}),
+       JSON.encode({{actor: label, kind: "complete"}})]
+    } + [JSON.encode({{actor: "editor", kind: "ruling", ruling: {{findings: [1,2], lead, severity: "IMPORTANT", causedByChange: true, why: "same"}}}}),
+      JSON.encode({{actor: "editor", kind: "complete"}})]
+    let pair = `{"run":"pair","labels":["one","two"],"entries":[` + entries.join(",") + "]}"
+    let merged = replay(tip, since, pair, base.commitSHA)
+    let data: {{complete: Boolean!, findings: [{{path: String!, anchored: Boolean!, advisory: Boolean!}}!]!}}! = JSON.decode(merged)
+    let first = data.findings[0]!
+    assert(message: merged) { data.complete and data.findings.length == 1 and first.path == "caller" and !first.anchored and !first.advisory }
   }
   let same = replay(tip, tip, changed, base.commitSHA)
   assert(message: same) { same.contains("ADVISORY") and same.contains("no new commits") }

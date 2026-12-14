@@ -757,7 +757,7 @@ let roundContext(s: Subject!): String! {
     [`This is round ${n} of a review. The merge base or stack boundaries changed. Review the whole change again, including each layer even if the aggregate diff is empty; the author has fixed or answered the previous findings (answers are in the briefing).`]
   }
   if (s.sinceSha != "") {
-    lines += ["For NEW findings causedByChange means caused by this delta. Cite a changed file and explain the causal link. Observations only in unchanged files are advisory; for a serious discovery use IMPORTANT to flag it for the owner, not to trigger another build."]
+    lines += ["For new issues and promotions of previous non-blockers, causedByChange means caused by this delta. Cite a changed file and explain the causal link. Observations only in unchanged files are advisory; for a serious discovery use IMPORTANT to flag it for the owner, not to trigger another build."]
   }
   if (s.previous != "") {
     lines += [
@@ -892,7 +892,7 @@ let editorTask(s: Subject!, kept: [Finding!]!): String! {
   let parts: [String!]! = [
     "Edit these review findings for the change's author.",
     gateStandard,
-    if (s.sinceSha == "") { "" } else { `For new issues judge causedByChange against ${s.sinceSha}..${s.headSha} only. Keep serious discoveries outside that delta for owner review.` },
+    if (s.sinceSha == "") { "" } else { `For new issues and promotions judge causedByChange against ${s.sinceSha}..${s.headSha} only. Keep serious discoveries outside that delta for owner review.` },
     "",
     `The change under review is the commit range ${s.forkSha}..${s.headSha}. Your workspace is a private copy of head (${s.headSha}); its history includes the merge base.` +
       (if (s.round == 1) { "" } else { ` This is round ${toString(s.round)} of the review: a finding that restates one of the previous round's says so.` }),
@@ -1229,7 +1229,7 @@ let conflict(group: [Finding!]!): Boolean! {
   group.any { f => !f.restates.isEmpty } and group.any { f => !f.regressions.isEmpty }
 }
 
-let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, t: Triage!, mode: String!): Edited! {
+let applyEdit(s: Subject!, kept: [Finding!]!, t: Triage!, mode: String!): Edited! {
   if (mode == "none" or t.note != "") { return Edited(findings: kept, note: t.note) }
   let used: [Int!]! = []
   let out: [Finding!]! = []
@@ -1253,7 +1253,7 @@ let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, t: Triage!, mode: String!): Ed
           out += separate
           group = group.reject { f => separate.contains(f) }
         }
-        out += [merged(hunks, group[0]!, group.dropFirst, p.severity, p.causedByChange, p.decision)]
+        out += [merged(s, group[0]!, group.dropFirst, p.severity, p.causedByChange, p.decision)]
       }
     }
   }
@@ -1385,7 +1385,8 @@ let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): T
 # Retain attribution to every submission, but take the defect's evidence,
 # severity, origin (including hunk placement) and lineage from defects only.
 # Otherwise advice could supply the missing half of a blocker.
-let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String!, caused: Boolean, decision: String!): Finding! {
+let merged(s: Subject!, rep: Finding!, others: [Finding!]!, severity: String!, caused: Boolean, decision: String!): Finding! {
+  let hunks = s.hunks
   let members = [rep] + others
   let record = squash(decision)
   let defects = members.reject { f => f.fixKind == "decision" }
@@ -1400,7 +1401,10 @@ let merged(hunks: [Hunk!]!, rep: Finding!, others: [Finding!]!, severity: String
     }
   }
   let inside = cites.filter { c => inHunks(hunks, c.path, c.line) }
-  let primary = inside[0] ?? Citation(path: lead.path, line: lead.line, evidence: lead.evidence)
+  # Keep a verified delta citation even when the lead's locations fill
+  # the secondary citation budget and the changed line is outside a hunk.
+  let delta = cites.find { c => s.sinceSha != "" and s.files.contains(c.path) }
+  let primary = inside[0] ?? delta ?? Citation(path: lead.path, line: lead.line, evidence: lead.evidence)
   let said = severity.trimSpace.toUpper
   let tier = if (said == "IMPORTANT" or said == "CONCERN" or said == "NIT") {
     said
@@ -1489,7 +1493,7 @@ let toInt(s: String!): Int! {
 # One ordering for both the data and its legacy text projection. No verdict:
 # the factory supplies that from the ordered findings and completion state.
 let project(s: Subject!, j: Journal!, screened: Screened!, mode: String!, t: Triage!, composedFrom: [String!]!, agents: [GateAgent!]!): String! {
-  let edited = applyEdit(s.hunks, screened.kept, t, mode)
+  let edited = applyEdit(s, screened.kept, t, mode)
   let ran = if (j.emptyRange) { [] :: [String!]! } else { ranAgents(j.labels.length, mode != "none", mode == "jev") }
   let complete = j.sealed and screened.complete and (j.emptyRange or !j.labels.isEmpty) and (mode != "editor" or edited.note == "")
   let all = edited.findings
@@ -1966,8 +1970,9 @@ let finderPrompt: String! = """
   causedByChange: true when the change causes the finding, even if the
   cited line is outside the diff (docs or comments it leaves out of date, a
   caller it breaks, an old limitation it turns from an error into a wrong
-  result); false when the problem was already there at the merge
-  base.
+  result). Compare against the merge base on full reviews. On incremental
+  reviews use only the delta specified in the task, including for promotions
+  of earlier non-blockers. A file touched by an unrelated fix is not cause.
 
   ONE PROBLEM PER FINDING: the same problem showing in several places is
   one finding citing them all; two different problems on the same line
@@ -2069,8 +2074,10 @@ let editorPrompt: String! = """
   CAUSED BY THE CHANGE is your call too: true when the change introduced
   the problem, including docs, comments or callers it leaves out of date
   and an old limitation it turns from an error into a wrong result; false
-  when it was already there at the merge base. Check the merge base when
-  a finding cites code the diff does not touch.
+  when already present at the comparison head. Compare against the merge
+  base on full reviews, but only the task's delta on incremental reviews,
+  including promotions of earlier non-blockers. A touched file alone is
+  not attribution.
 
   Your workspace is a private copy of the head commit with the merge base
   in its history. Read the cited code, and the docs a finding may be
