@@ -188,8 +188,7 @@ type Factory {
     answers (from its tool calls) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. No plan: one pull request on the
-    work branch, titled after the workstream, its body the builder's
-    report.
+    work branch, titled after the workstream, with no description.
   - tick in gate: runs the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what
@@ -727,8 +726,7 @@ type Factory {
     # The images the builder's own body references: fetched from fab, where
     # its planPullRequests carried them, for gh to attach in their place.
     # Only when gh writes the body, and only from a plan the builder gave
-    # (planProblems checked those paths): a fallback body (the builder's
-    # report) or the footer may quote Markdown images fab never carried.
+    # (planProblems checked those paths).
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
     let writes = a.action == "open" or a.action == "edit" or a.action == "body"
@@ -745,7 +743,10 @@ type Factory {
     }
     let fake = fakeGh
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
+    let g = s.lastGate
+    let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and (writes or a.action == "reopen")
     let ctr = withGh
+      .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
@@ -758,6 +759,9 @@ type Factory {
     let out = scriptOutput(ctr, pullScript).trimSpace
     let fields = out.split("\t")
     let n = (fields[0] ?? "").toInt rescue { err: Error => raise `gh gave no pull request number: ${out}` }
+    if (draftOnly and fields[2] == "OPEN" and fields[3] != "true") {
+      raise `Gate BLOCK: convert PR #${n} to draft before retrying delivery`
+    }
     Pull(
       repo: slug,
       branch: a.branch,
@@ -1117,7 +1121,17 @@ let pullScript: String! = """
   # its base only when that differs: GitHub refuses any base update to a
   # pull request in a stack, even to the base it has. A stacked one keeps
   # its base (the factory notes it), and gets its title and body.
+  check_draft() {
+    if [ "$DRAFT_ONLY" = 1 ]; then
+      draft=$(gh pr view "$1" --repo "$REPO" --json isDraft --jq .isDraft)
+      if [ "$draft" != true ]; then
+        echo "Gate BLOCK: convert PR #$1 to draft before retrying delivery" >&2
+        exit 1
+      fi
+    fi
+  }
   rewrite() {
+    check_draft "$1"
     n=$1
     shift
     cur=$(gh pr view "$n" --repo "$REPO" --json baseRefName --jq .baseRefName)
@@ -1148,9 +1162,11 @@ let pullScript: String! = """
     fi
     ;;
   body)
+    check_draft "$num"
     gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
     ;;
   reopen)
+    check_draft "$num"
     gh pr reopen "$num" --repo "$REPO" >&2
     ;;
   close)

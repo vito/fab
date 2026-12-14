@@ -430,7 +430,7 @@ let building(d: Step!, o: Observed!): Step! {
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
   let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
-  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and the builder's report") }
+  let noted = if (plan.byBuilder) { r } else { r.note("the builder planned no pull request (planPullRequests): fab will open one with the workstream's title and no description") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
 
@@ -744,16 +744,11 @@ let layerTitle(s: State!, l: Layer!): String! {
   if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title.trimSpace }
 }
 
-# A pull request's body: the builder's (its report, when it planned
-# nothing), a "Depends on" line where stacks are not enabled, and fab's
-# footer. Never the owner's brief.
+# Only the planned description is public. Never fall back to a private
+# builder report or the owner's brief.
 let layerBody(s: State!, l: Layer!, foot: String!): String! {
   let own = l.body.trimSpace
-  let text = if (own != "") { own } else {
-    let b = s.lastBuild
-    let reply = if (b != null) { b.reply.trimSpace } else { "" }
-    if (reply != "") { reply } else { "(No description: the builder gave none.)" }
-  }
+  let text = if (own != "") { own } else { "(No description supplied.)" }
   let parts: [String!]! = []
   if (s.stack == "unsupported" and l.layer > 1) {
     let below = layersOf(s)[l.layer - 2]

@@ -528,7 +528,7 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
     ],
   }})
   let body = deliverPlanOf(f, delivering, prov)[0]!.body
-  assert(message: body) { body.hasPrefix("fixed\n") }
+  assert(message: body) { body.hasPrefix("(No description supplied.)\n") }
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
@@ -651,6 +651,7 @@ let fakeGhScript: String! = """
   "pr view")
     case "$*" in
     *headRefOid*) printf '3\t%s\tOPEN\ttrue\th1\t%s\n' "$(tr '\n' ';' < /tmp/fakegh.log)" "$(cat /tmp/fakegh.base)" ;;
+    *isDraft*) [ "$CUR" = ready ] && echo false || echo true ;;
     *baseRefName*) cat /tmp/fakegh.base ;;
     *state*) echo OPEN ;;
     esac ;;
@@ -691,6 +692,15 @@ let checkFactoryGhEdits(source: Workspace!): String! {
   # Another base, in a stack: the base stays; title and body still go.
   let kept = ghEdited(f, edit, fakeGh("old", true, ""))
   assert(message: kept.url) { kept.base == "old" and kept.url.contains("--base runner") and kept.url.contains("pr edit 3 --repo vito/fab --title t") }
+  # Reusing a ready PR on BLOCK fails before rewriting it, whether
+  # already tracked or discovered while opening. Polls remain read-only.
+  let blocked = ws0.trimSuffix("}") + ",\"lastGate\":{\"verdict\":\"BLOCK\"}}"
+  ["open", "edit", "body", "reopen"].each { verb =>
+    let err = f.pullWith(state: blocked, action: edit.replace("edit", verb), gh: fakeGh("ready", false, "unexpected edit"))
+    assert(message: err) { err.contains("convert PR #3 to draft") }
+  }
+  let draft = f.pullWith(state: blocked, action: edit, gh: fakeGh("runner", false, ""))
+  assert(message: draft) { draft.contains("pr edit 3") }
   # gh fails: the error says what gh said.
   let failed = f.pullWith(state: ws0, action: edit, gh: fakeGh("runner", false, "HTTP 502: the server had a bad day"))
   assert(message: failed) { failed == "ERROR: HTTP 502: the server had a bad day" }
@@ -824,7 +834,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
     assert { r.state.lastGate!.verdict == "BLOCK" }
     round += 1
     let back = stepOf(f, nextState(out), settledEv(builderH), JSON.encode({{
-      builderState: "IDLE", builderReply: "fixed", head: "h" + toString(round), baseHead: "b0",
+      builderState: "IDLE", builderReply: "private report", head: "h" + toString(round), baseHead: "b0",
       answers: [{{round: want - 1, finding: 1, status: "DEFERRED", note: "private rationale"}}],
     }}))
     s = nextState(back)
@@ -848,6 +858,10 @@ let checkFactoryKickBacks(f: Dagger.Factory!): String! {
   assert(message: summary) { summary.contains("private issue") and summary.contains("Round 2 #1: deferred: private rationale — still open") }
   let body = plan(f, nextState(o)).body
   assert(message: body) { body.contains("Review gate round 3: BLOCK") and body.contains("IMPORTANT #1 `a:3`") and !body.contains("private") }
+
+  let blank = s.replace("\"byBuilder\":false", "\"byBuilder\":true").replace("\"body\":\"\"", "\"body\":\"   \"")
+  let planned = nextState(stepOf(f, blank, ev("tick"), final))
+  assert { parsed(stepOf(f, blank, ev("tick"), final)).state.plan!.byBuilder and plan(f, planned).body == body }
 
   # A workstream parked by the previous factory still owns this choice.
   let asked = parkedCap(nextState(o))

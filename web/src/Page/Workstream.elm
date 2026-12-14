@@ -451,7 +451,10 @@ page shared model d =
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
                 , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
                     g :: _ ->
-                        Ui.when (List.member d.ws.phase [ "deliver", "done", "failed" ])
+                        Ui.when
+                            (List.member d.ws.phase [ "deliver", "done" ]
+                                || (d.ws.phase == "failed" && D.decodeValue (D.at [ "failure", "phase" ] D.string) d.state == Ok "deliver")
+                            )
                             (Ui.section
                                 { icon = Icon.shieldCheck
                                 , title = if g.verdict == "BLOCK" then "Unresolved at draft delivery" else "Review advisories"
