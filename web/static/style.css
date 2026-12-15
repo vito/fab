@@ -660,8 +660,9 @@ pre.code {
 .planned pre { margin: 8px 0 0; white-space: pre-wrap; max-height: 22rem; overflow: auto; }
 .planned[open] .inspect { display: none; }
 .answer .claim { flex-basis: 100%; overflow-wrap: anywhere; }
-.round { border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); }
-.round > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer; }
+.rounds { border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
+.round + .round { border-top: 1px solid var(--border-soft); }
+.round > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 9px; font-size: 12px; }
 .round > summary::before { content: '▸'; color: var(--fg-muted); }
 .round[open] > summary::before { content: '▾'; }
 .round[open] > summary { border-bottom: 1px solid var(--border-soft); }
@@ -719,7 +720,21 @@ pre.brief { max-height: 560px; }
 [data-variant="dark"] .review-history { --red: #ff9292; --yellow: #f6d15b; --green: #76d69f; }
 .review-history .pill.tone-yellow { background: color-mix(in srgb, #f4c41d 25%, transparent); }
 .review-history .pill { height: auto; min-height: 21px; white-space: normal; }
-.finding-caption { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 10px; }
+.finding-caption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin: 4px 0; font-size: 13px; }
+.rail .finding-list { gap: 0; }
+.finding.compact { padding: 0; font-size: 13px; }
+.compact + .compact { border-top: 1px solid var(--border-soft); }
+.compact > summary { padding: 7px 4px 7px 20px; position: relative; }
+.compact > summary::before { content: '▸'; position: absolute; left: 3px; color: var(--fg-muted); }
+.compact[open] > summary::before { content: '▾'; }
+.compact > summary:hover, .round > summary:hover { background: var(--hover); border-radius: 6px; }
+.finding-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; font-size: 12px; font-weight: 550; }
+.finding-meta > :last-child { margin-left: auto; font-weight: 400; }
+.compact .finding-claim { margin: 2px 0 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
+.compact:not([open]) .finding-claim { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.compact[open] { padding-bottom: 10px; }
+.compact .btn { white-space: normal; height: auto; min-height: 28px; }
+.compact .prose { max-height: 22rem; overflow: auto; }
 .finding-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .finding { padding: 13px 16px; }
 .finding-claim { display: block; font-size: 15px; font-weight: 600; margin: 7px 0 3px; }

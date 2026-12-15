@@ -839,9 +839,10 @@ the reason and plain TASK id. If notes are unavailable, lookup is inconclusive
 or the write isn't confirmed, explain the limitation instead and include the
 follow-up details in the report. Don't risk a duplicate or block delivery.
 
-**Finding follow-ups.** On a workstream look below Gate rounds for its
-consolidated findings, active first by severity. Expand a finding’s evidence
-for its history, or a round for reviewers, traces and the original report.
+**Finding follow-ups.** In the workstream sidebar, Gate rounds sits between
+Delivery and Notes. Findings appear once across rounds, active first by
+severity. Expand a finding for its history, evidence and follow-up actions,
+or a round for reviewers, traces and the original report.
 Green FIXED is a builder claim; only a later completed review can report
 resolved or answered. DECLINED is not a reviewer dismissal. Last observed
 can include newer partial evidence without changing the verdict.

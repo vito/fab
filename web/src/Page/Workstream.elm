@@ -653,6 +653,16 @@ page shared model d =
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                , steerBox model
+                , agentsSection shared model d
+                , activity shared model d
+                ]
+            , Html.aside [ class "rail" ]
+                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
+                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                , blockedBy d model
+                , delivery shared d st
+                , gates model.findings d st
                 , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
                     g :: _ ->
                         Ui.when
@@ -671,16 +681,6 @@ page shared model d =
 
                     [] ->
                         Ui.none
-                , gates model.findings d st
-                , steerBox model
-                , agentsSection shared model d
-                , activity shared model d
-                ]
-            , Html.aside [ class "rail" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
-                , blockedBy d model
-                , delivery shared d st
                 , notesSection model
                 , detailsSection shared model d
                 ]
@@ -1714,7 +1714,7 @@ gates findings d st =
     in
     Ui.when (not (List.isEmpty rounds))
         (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [ Findings.link d.ws.id ] }
-            [ div [ class "list" ]
+            [ div [ class "rounds" ]
                 (List.map
                     (\n ->
                         let
@@ -1736,9 +1736,8 @@ gates findings d st =
 
                                     Nothing ->
                                         Ui.pill Muted [] [ text "no verdict" ]
-                                , Ui.when (mine /= []) (span [ class "muted" ] [ text (Ui.plural (List.length mine) "answer") ])
-                                , Ui.when (finders /= []) (span [ class "muted" ] [ text (Ui.plural (List.length finders) "reviewer") ])
                                 , span [ class "grow" ] []
+                                , Ui.when (mine /= []) (span [ class "muted" ] [ text (Ui.plural (List.length mine) "answer") ])
                                 , span [ class "mono muted" ] [ text (Maybe.map (.head >> String.left 8) g |> Maybe.withDefault "") ]
                                 ]
                             , Ui.when (finders /= [])

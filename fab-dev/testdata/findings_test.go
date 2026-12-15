@@ -39,7 +39,31 @@ func TestSeedFindings(t *testing.T) {
 	 "answers":[{"round":1,"finding":2,"status":"FIXED","commit":"62c640c"},{"round":2,"finding":1,"status":"FIXED","commit":"bee8110"},
 	 {"round":3,"finding":1,"status":"DEFERRED","note":"Follow up in /atlas/cursor"},{"round":3,"finding":3,"status":"DECLINED","note":"Expiry is outside this change."},{"round":3,"finding":4,"status":"FIXED","commit":"332504a"}]
 	}`
-	if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: State(state)}, nil); err != nil {
+	result := StepResult{
+		State: State(state),
+		Agents: []StepAgent{
+			{Handle: "builder", Role: "builder"},
+			{Handle: "gate1", Role: "gate", Name: "r1/editor"},
+			{Handle: "gate2", Role: "gate", Name: "r2/editor"},
+			{Handle: "gate3a", Role: "gate", Name: "r3/behavior"},
+			{Handle: "gate3b", Role: "gate", Name: "r3/general"},
+			{Handle: "gate3c", Role: "gate", Name: "r3/editor"},
+		},
+		Transitions: []Transition{
+			{From: "build", To: "gate", Reason: "Check the revised reconnect logic"},
+			{From: "gate", To: "deliver", Reason: "Round 3 passed"},
+			{From: "deliver", To: "done", Reason: "Pull request merged"},
+		},
+	}
+	if err := st.ApplyStep(ctx, ev, []byte(`{}`), result, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range result.Agents {
+		if _, err := st.SetAgentState(ctx, agent.Handle, "IDLE", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.PutNote(ctx, NoteInput{Kind: "DECISION", ID: id + "/drafts", Text: "Keep unsent drafts local to each tab."}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.PutNote(ctx, NoteInput{Kind: "TASK", ID: "atlas/cursor", Text: "Keep the cursor steady"}); err != nil {

@@ -154,7 +154,7 @@ review embedded m =
                     )
                 , if embedded then
                     Ui.when (not (List.isEmpty results))
-                        (div [ class "finding-caption" ] [ Html.strong [] [ text "Review findings" ], span [ class "muted small" ] [ text "Historical observations, not rechecked" ] ])
+                        (div [ class "finding-caption" ] [ Html.strong [] [ text "Review findings" ], span [ class "muted small" ] [ text "As observed at review" ] ])
 
                   else
                     div [ class "finding-count" ] [ text (if List.isEmpty results then "No matching structured findings" else String.fromInt (List.length results) ++ " matching") ]
@@ -196,15 +196,18 @@ row embedded m f =
             else
                 ""
 
+        severity =
+            Ui.pill (if fixed && collapsed f then Ui.Green else tone) [] [ text f.severity ]
+
         heading =
             span [ class "scope-actions small" ]
-                [ Ui.pill (if fixed && collapsed f then Ui.Green else tone) [] [ text f.severity ]
+                [ severity
                 , Ui.when (f.open && (not fixed || f.status == "Reopened")) (Html.strong [] [ text f.status ])
                 , Ui.when (not f.open && f.checked == 0) (Html.strong [] [ text f.status ])
                 , Ui.when (outcome /= "") (span [ class (if fixed then "finding-fixed" else "muted") ] [ text outcome ])
                 , span [ class "grow" ] []
                 , span [ class "muted" ] [ text ("First found · Round " ++ String.fromInt f.first) ]
-                , Ui.when (not embedded) (a [ class "mono", href (Api.wsHref f.ws) ] [ text (f.ws ++ " · " ++ f.phase) ])
+                , a [ class "mono", href (Api.wsHref f.ws) ] [ text (f.ws ++ " · " ++ f.phase) ]
                 ]
 
         body =
@@ -219,12 +222,43 @@ row embedded m f =
         claim =
             span [ class "finding-claim" ] [ text f.claim ]
     in
-    if collapsed f then
+    if embedded then
+        details [ class (if fixed && collapsed f then "finding compact fixed" else "finding compact") ]
+            (summary []
+                [ span [ class "finding-meta" ]
+                    [ severity
+                    , span [] [ text (shortOutcome f) ]
+                    , Ui.when (not (List.isEmpty f.tasks)) (span [] [ text "Linked" ])
+                    , span [ class "muted" ] [ text ("From R" ++ String.fromInt f.first) ]
+                    ]
+                , claim
+                ]
+                :: Ui.when (outcome /= "") (div [ class "small muted" ] [ text outcome ])
+                :: body
+            )
+
+    else if collapsed f then
         details [ class (if fixed then "finding card settled fixed" else "finding card settled") ]
             (summary [] [ heading, claim ] :: body)
 
     else
         div [ class "finding card" ] (heading :: claim :: body)
+
+
+shortOutcome : Finding -> String
+shortOutcome f =
+    if f.response == "FIXED" && collapsed f && f.status /= "Dismissed" then
+        if f.checked > 0 then
+            "FIXED · checked R" ++ String.fromInt f.checked
+
+        else
+            "FIXED · unverified"
+
+    else if f.response /= "" && List.member f.status [ "Open", "Still open" ] then
+        f.response
+
+    else
+        f.status
 
 
 actions : Model -> Finding -> Html Msg
