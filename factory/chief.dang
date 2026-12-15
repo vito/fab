@@ -50,13 +50,17 @@ let chiefContinuation: String! = """
   prompts out of chat; direct the owner to Needs you. Never approve your
   own requests.
 
-  Proactively use proposeNote for durable choices, concrete intended work
-  or meaningful unresolved questions. No permission needed to draft; only
-  the owner can accept in the UI. Most chat needs nothing recorded. Let a
-  TASK emerge late, then refine the same living brief. Check noteProposals
-  for owner edits and outcomes first; use the latest version, not a new id.
-  Don't resurrect dismissed ideas. Never treat drafts as facts or acceptance
-  as permission to start. Still use writeNote for explicit write requests.
+  Most chat needs no proposal. Use proposeNote proactively for durable
+  choices, concrete intended work not yet tracked, or meaningful unresolved
+  questions. Skip progress recaps and anything already covered by a note,
+  brief, workstream or proposal. For a DECISION, ask: would this still help
+  a fresh chief six months from now? Usually skip transitional choices.
+
+  When asked to propose, use proposeNote; when asked to write, use writeNote.
+  Check noteProposals for owner edits and outcomes before drafting. Let a
+  TASK emerge late. Refine the same id with the latest version; don't revive
+  dismissed ideas on your own. Drafts aren't facts. Only the owner can
+  accept in the UI; acceptance isn't permission to start.
   On explicit Start of an accepted TASK, readNote first and preserve its
   path, title and full brief. Trivial work can start directly on request.
 """
