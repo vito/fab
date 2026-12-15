@@ -154,9 +154,20 @@ question =
         , text = "Which format?", options = [ "CSV", "JSON" ], recommended = "CSV" }
 
 
-cancelled : Note
-cancelled =
-    { question | id = "atlas/export/cancelled", text = "Include cancelled orders?", options = [ "Yes", "No" ], recommended = "" }
+cancelledId : String
+cancelledId =
+    "atlas/export/cancelled"
+
+
+exampleBranch : Model -> String
+exampleBranch m =
+    "fab/atlas/export/1-" ++ Ui.slug (taskAt m).text
+
+
+builderQuestion : Model -> Note
+builderQuestion m =
+    { question | id = cancelledId, text = "Include cancelled orders?", options = [ "Yes", "No" ], recommended = ""
+        , labels = [ "branch:" ++ exampleBranch m ] }
 
 
 answeredNote : Note -> String -> Note
@@ -169,6 +180,7 @@ answeredNote n choice =
 builderNote : Model -> Maybe Note
 builderNote m =
     let
+        cancelled = builderQuestion m
         find frames =
             case frames of
                 Waiting :: _ -> Just cancelled
@@ -191,7 +203,7 @@ taskAt m =
     case m.frames of
         Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
         Abandoned :: _ -> { n | status = "DROPPED", rev = n.rev + 1 }
-        Waiting :: _ -> { n | blocked = True, blockedOn = [ cancelled.id ] }
+        Waiting :: _ -> { n | blocked = True, blockedOn = [ cancelledId ] }
         [] -> { original | blocked = m.answer == "", blockedOn = if m.answer == "" then [ question.id ] else [] }
         _ -> n
 
@@ -368,14 +380,16 @@ scopes m =
         , if m.scope == "atlas" then
             div [ class "row choose-brief" ] [ text "Preview a brief", Ui.btn "" [ onClick (select "export") ] [ text "export" ], Ui.btn "" [ onClick (select "import") ] [ text "import" ] ]
           else
-            div [ class "brief-sample card" ]
-                [ strong [] [ Ui.icon Icon.notebookPen, text " Brief · ", Ui.mono chosen.id ]
-                , line Icon.listTodo chosen.text
-                , line Icon.lightbulb utc.text
-                , line (if detail.kind == "QUESTION" then Icon.circleQuestionMark else Icon.lightbulb) detail.text
-                , case ( m.scope, builderNote m ) of
-                    ( "export", Just n ) -> line (if n.blocking then Icon.circleQuestionMark else Icon.lightbulb) ("Cancelled · " ++ n.text)
-                    _ -> Ui.none
+            div [ class "brief-preview" ]
+                [ Html.h2 [] [ text chosen.text ]
+                , div [ class "brief-sample card" ]
+                    [ strong [] [ Ui.icon Icon.notebookPen, text " Brief · ", Ui.mono chosen.id ]
+                    , line Icon.lightbulb utc.text
+                    , line (if detail.kind == "QUESTION" then Icon.circleQuestionMark else Icon.lightbulb) detail.text
+                    , case ( m.scope, builderNote m ) of
+                        ( "export", Just n ) -> line (if n.blocking then Icon.circleQuestionMark else Icon.lightbulb) ("Cancelled · " ++ n.text)
+                        _ -> Ui.none
+                    ]
                 ]
         ]
 
@@ -423,7 +437,7 @@ inspector m n schema =
 
             Just previous ->
                 let
-                    prior = if n.id == cancelled.id then cancelled else question
+                    prior = if n.id == cancelledId then builderQuestion m else question
                     shown = if previous then prior else n
                 in
                 div [ class "schema" ]
@@ -454,7 +468,7 @@ noteSchema started n =
         -- The question holds up export (weight 3 with an idle builder,
         -- otherwise 1) and transitively docs/help (weight 1).
         leverage =
-            if n.blocking then (if n.id == cancelled.id then 4 else 2)
+            if n.blocking then (if n.id == cancelledId then 4 else 2)
             else if openTask then 1
             else 0
         timestamp rev = Encode.string ("2026-01-01T12:0" ++ String.fromInt (rev - 1) ++ ":00Z")
@@ -526,8 +540,8 @@ inspectNote m n =
             [ Memory.annotatedCard (leader "Revision") n [] cardEvidence (revisionText n)
             ]
         , if n.blocking then
-            Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelled.id then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]
-          else if n.id == cancelled.id || not (List.isEmpty m.frames) then
+            Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelledId then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]
+          else if n.id == cancelledId || not (List.isEmpty m.frames) then
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = Workstreams } ] [ text "View workstream", Ui.icon Icon.arrowRight ]
           else
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = Unblock } ] [ text (if m.answer == "" then "See the question" else "See ready task"), Ui.icon Icon.arrowRight ]
@@ -860,7 +874,8 @@ activity m step =
                     , Ui.mono (if fixed then "\"Lee, Jo\"" else "Lee"), Ui.mono (if fixed then "42" else "Jo")
                     , Ui.when (not fixed) (Ui.mono "42") ]
         number = (pulls m.frames).number
-        pr state = Ui.pullBadge span (Api.Pull m.repo "export" "main" 1 (taskAt m).text number "" state (state == "OPEN"))
+        cancelled = builderQuestion m
+        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (state == "OPEN"))
         building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Test, push & review" ]
         review result = head Icon.shieldCheck "Review" (Ui.verdict result)
     in
@@ -884,8 +899,8 @@ activity m step =
                 , div [ class "small muted" ] [ Ui.icon Icon.check, text " Read brief · Recorded a question" ]
                 , Needs.questionNote { zone = Time.utc, now = 60000 }
                     cancelled Ui.none
-                    [ div [ class "need-foot mono" ] [ text cancelled.id ]
-                    , Needs.optionButtons cancelled.id cancelled.options "" (\choice -> advance { m | paused = False } (Resumed choice)) False ]
+                    [ div [ class "need-foot mono" ] [ text cancelledId ]
+                    , Needs.optionButtons cancelledId cancelled.options "" (\choice -> advance { m | paused = False } (Resumed choice)) False ]
                 ]
             Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
             Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]

@@ -25,7 +25,7 @@
 .guide .options { display: flex; gap: 12px; }
 .guide .options .btn { flex: 1; height: 38px; font-size: 15px; }
 .guide .pair, .guide .launch { width: min(368px, 100%); position: relative; margin: 30px auto 66px; }
-.guide :is(.launch, .proposal-text, .brief-sample, .ready-title, .atlas .tags) { overflow-wrap: anywhere; }
+.guide :is(.launch, .proposal-text, .brief-preview, .ready-title, .note-card .label, .evidence) { overflow-wrap: anywhere; }
 .guide .task-slot > *, .guide .answer-slot > * { min-height: 176px; justify-content: space-between; }
 .guide .answer-slot .btn-ghost { margin-left: -12px; color: var(--accent); }
 .guide .tether { display: grid; height: 104px; place-items: center; position: relative; color: var(--red); }
@@ -255,8 +255,9 @@
 .guide .branch.in-brief { border-color: var(--accent); }
 .guide .branch.recede { opacity: .48; }
 .guide .branch.recede:hover, .guide .branch.recede:focus-within { opacity: 1; }
-.guide .brief-sample, .guide .choose-brief { width: 258px; position: relative; }
-.guide .brief-sample { padding: 20px; display: grid; gap: 14px; }
+.guide .brief-preview, .guide .choose-brief { width: 258px; position: relative; }
+.guide .brief-preview h2 { margin: 0 0 12px; font-size: 18px; }
+.guide .brief-sample { position: relative; padding: 20px; display: grid; gap: 14px; }
 .guide .brief-sample::before { content: ''; position: absolute; width: 60px; top: 50%; right: 100%; border-top: 1px dashed var(--ink); }
 .guide .scope-frame { position: relative; }
 .guide .scope-frame:has(.external-wait) { margin-bottom: 106px; }
@@ -304,7 +305,6 @@
   .guide .atlas .note-card { padding: 8px; }
   .guide .atlas .note-card-text { font-size: 14px; }
   .guide .atlas .note-card-id { font-size: 10px; }
-  .guide .atlas .tags .pill:not(:first-child) { display: none; }
   .guide .atlas .note-card-id { min-height: 30px; }
   .guide .anatomy { width: min(270px, calc(100vw - 120px)); }
   .guide .latest .row { gap: 4px; }

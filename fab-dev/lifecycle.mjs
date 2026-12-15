@@ -46,7 +46,19 @@ try {
   await press('Accept');
   assert.match(await guide.locator('.deferred').innerText(), /not started.*CSV or JSON.*later.*atlas\/export\/format/s);
   await press('See in Atlas');
-  assert.match(await guide.locator('.brief-sample').innerText(), /Use UTC.*Which format/s);
+  const sampleBrief = guide.locator('.brief-sample');
+  const scopeTask = guide.locator('.atlas [data-note="atlas/export"]');
+  const checkBrief = async (title, detail) => {
+    assert.equal(await guide.locator('.atlas h2').innerText(), title);
+    const notes = await sampleBrief.innerText();
+    assert(!notes.includes(title));
+    assert.match(notes, /Use UTC/);
+    assert(notes.includes(detail));
+    assert.doesNotMatch(notes, /Skip blanks/);
+  };
+  await checkBrief('Export orders', 'Which format?');
+  assert(await scopeTask.getByText('blocked', { exact: true }).isVisible());
+  assert(await guide.locator('.atlas').getByText('blocking', { exact: true }).isVisible());
   await press('Next: Notes');
   // Read the displayed JSON examples, not a second test fixture. Compare
   // them below with the stored revision and the matching demo NoteView.
@@ -228,6 +240,13 @@ try {
     if (action === 'Yes') assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes.*decision/s);
   }
   assert.match(await activity.innerText(), /Ready/);
+  await page.setViewportSize({width: 375, height: 800});
+  await press('Scopes');
+  assert(await scopeTask.getByText('dropped', { exact: true }).isVisible());
+  assert.match(await guide.locator('.external-wait:visible').innerText(), /docs\/help.*Ready/s);
+  await checkBrief('Export orders', 'CSV');
+  await page.setViewportSize({width: 1280, height: 900});
+  await press('Workstreams');
   await press('Review blocks');
   await press('Pause');
   await page.waitForTimeout(3600);
@@ -266,11 +285,7 @@ try {
   assert.equal(restarted.computed.workstream, undefined);
   await press('Conversations');
   await press('See in Atlas');
-  const sampleBrief = guide.locator('.brief-sample');
-  assert.match(await sampleBrief.innerText(), /Download orders/);
-  assert.doesNotMatch(await sampleBrief.innerText(), /Skip blanks/);
-  assert((await sampleBrief.innerText()).includes(title));
-  assert.match(await sampleBrief.innerText(), /Download orders.*JSON/s);
+  await checkBrief(title, 'JSON');
   await press('Workstreams');
   await selectRepo();
   await press('Start');
@@ -329,13 +344,22 @@ try {
   assert.equal(completedTask.stored.text, title);
   assert.equal(completedTask.computed.workstream, true);
   assert.deepEqual(completedTask.stored.evidence, [pullUrl(42), pullUrl(43)]);
-  await page.setViewportSize({width: 1280, height: 900});
+  await page.setViewportSize({width: 375, height: 800});
+  await press('Scopes');
+  assert(await scopeTask.getByText('done', { exact: true }).isVisible());
+  const branchLabel = 'branch:fab/atlas/export/1-download-orders-for-customers-in-every-r';
+  assert.equal(await cancelled.locator('.label').innerText(), branchLabel);
+  assert(await cancelled.evaluate(card => card.scrollWidth <= card.clientWidth));
   await press('Notes');
   const builderAnswer = await inspect('atlas/export/cancelled');
   assert.equal(builderAnswer.computed.answeredQuestion, 'Include cancelled orders?');
   assert.equal(builderAnswer.stored.text, 'No');
+  assert.deepEqual(builderAnswer.stored.labels, [branchLabel]);
   await press('1 · Question');
-  assert.deepEqual((await schema()).stored.options, ['Yes', 'No']);
+  const builderQuestion = await schema();
+  assert.deepEqual(builderQuestion.stored.options, ['Yes', 'No']);
+  assert.deepEqual(builderQuestion.stored.labels, [branchLabel]);
+  await page.setViewportSize({width: 1280, height: 900});
   await press('Reset example');
   assert.equal(await guide.locator('a').count(), 0);
   assert.deepEqual(mutations, []);
@@ -370,7 +394,7 @@ try {
   const brief = page.locator('pre.brief').filter({ hasText: 'Which format?' });
   await brief.waitFor();
   assert.match(await brief.innerText(), /Use UTC/);
-  assert.doesNotMatch(await brief.innerText(), /Skip blanks/);
+  assert.doesNotMatch(await brief.innerText(), /Skip blanks|Export orders/);
   await nav('Home');
   const card = page.locator(`[data-note="${question}"]`);
   await card.waitFor();
@@ -411,10 +435,12 @@ try {
   assert.equal(completed.by, 'USER');
   assert(!(await read('docs/help')).note.blocked);
   assert(completed.evidence.length > 0);
+  for (const url of completed.evidence) assert.match(url, /^https:\/\/github\.com\/sample\/atlas\/pull\/\d+$/);
   console.log('✔ explicit Start → adoption → gate rerun → delivery → simulated owner merge → DONE with evidence');
   const followUp = 'docs/help/cancelled';
   await note({ id: followUp, kind: 'QUESTION', text: 'Export cancelled?' });
-  await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'] });
+  const labels = ['branch:fab/docs/help/1-document-export'];
+  await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
   await nav('Memory');
   await page.locator(`[data-note="${followUp}"]`).getByText('Yes', { exact: true }).click();
   const decisions = page.locator('[data-col=decisions]');
@@ -426,6 +452,7 @@ try {
   await page.reload();
   assert.equal(await decision.locator('.note-card-question').innerText(), 'Include cancelled orders?');
   assert.equal(await decision.locator('.note-card-text').innerText(), 'Yes');
+  assert.equal(await decision.locator('.label').innerText(), labels[0]);
   const standalone = page.locator('.mem-board [data-note="atlas/locale"]');
   assert.equal(await standalone.locator('.note-card-text').innerText(), 'Use UTC');
   assert.equal(await standalone.locator('.note-card-question').count(), 0);
