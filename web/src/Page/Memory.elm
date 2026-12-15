@@ -1,4 +1,4 @@
-module Page.Memory exposing (Filters, Model, Msg, follow, init, reload, update, view)
+module Page.Memory exposing (Filters, Model, Msg, card, follow, init, reload, update, view)
 
 {-| Memory: questions, tasks, owner decisions and agents' readings, filtered by scope or
 label, kind and status; a note's history; the brief agents get.
@@ -391,7 +391,7 @@ filtersBar model =
         ]
 
 
-badges : Note -> List (Html Msg)
+badges : Note -> List (Html msg)
 badges n =
     List.filter ((/=) Ui.none)
         [ Ui.pill Muted [] [ text (String.toLower n.kind) ]
@@ -410,13 +410,23 @@ noteCard shared model n =
             [ Html.map NeedsMsg (Needs.viewNoteCard shared.clock model.cards n) ]
 
     else
-        div [ class "note-card", classList [ ( "selected", n.id == model.filters.note ) ], onClick (Select n.id), attribute "data-note" n.id ]
+        card n [ classList [ ( "selected", n.id == model.filters.note ) ], onClick (Select n.id) ] evidence (span [ class "faint" ] [ text (revision shared.clock.now n) ])
+
+
+revision : Int -> Note -> String
+revision now n =
+    "rev " ++ String.fromInt n.rev ++ " · " ++ When.ago now n.updatedAt
+
+
+card : Note -> List (Html.Attribute msg) -> (String -> Html msg) -> Html msg -> Html msg
+card n attrs proof foot =
+        div (class "note-card" :: attribute "data-note" n.id :: attrs)
             [ div [ class "note-card-id mono" ] [ text n.id ]
             , div [ class "note-card-text" ] [ text n.text ]
             , div [ class "tags" ] (badges n)
-            , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map evidence n.evidence)))
+            , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map proof n.evidence)))
             , Ui.when (n.labels /= []) (div [ class "tags" ] (List.map (\l -> span [ class "label" ] [ text l ]) n.labels))
-            , div [ class "note-card-foot" ] [ span [ class "faint" ] [ text ("rev " ++ String.fromInt n.rev ++ " · " ++ When.ago shared.clock.now n.updatedAt) ] ]
+            , div [ class "note-card-foot" ] [ foot ]
             ]
 
 
