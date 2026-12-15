@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), init, panel, reference, update)
+module Proposals exposing (Model, Msg(..), init, panel, recovery, reference, update)
 
 import Api exposing (Note, Proposal)
 import Browser.Dom as Dom
@@ -15,7 +15,7 @@ type alias Model =
     { open : Bool
     , previous : List String
     , seen : Dict String String
-    , edits : Dict String Proposal
+    , edits : Dict Int Proposal
     , errors : Dict String String
     , busy : List String
     }
@@ -30,7 +30,7 @@ type Msg
     = Open String
     | Close
     | Edit Proposal
-    | Cancel String
+    | Cancel Proposal
     | Submit String Proposal
     | Saved String Proposal (Result Api.Error Proposal)
     | Focused
@@ -71,10 +71,10 @@ update thread proposals msg m =
             ( m, Cmd.none )
 
         Edit p ->
-            ( { m | edits = Dict.insert p.note.id p m.edits }, Cmd.none )
+            ( { m | edits = Dict.insert p.slot p m.edits }, Cmd.none )
 
-        Cancel path ->
-            ( { m | edits = Dict.remove path m.edits, errors = Dict.remove path m.errors }, Cmd.none )
+        Cancel p ->
+            ( { m | edits = Dict.remove p.slot m.edits, errors = Dict.remove p.note.id m.errors }, Cmd.none )
 
         Submit action p ->
             ( { m | busy = p.version :: m.busy, errors = Dict.remove p.note.id m.errors }
@@ -93,7 +93,7 @@ update thread proposals msg m =
                 case result of
                     Ok saved ->
                         if saved.state == "pending" then
-                            update thread proposals (Cancel p.note.id) { done | seen = Dict.insert p.note.id saved.version done.seen }
+                            update thread proposals (Cancel p) { done | seen = Dict.insert p.note.id saved.version done.seen }
 
                         else
                             -- Leave the controls disabled in place until detail
@@ -127,6 +127,13 @@ reference p =
             span [ class "proposal-ref small muted" ] [ text ("Dismissed " ++ label) ]
 
 
+recovery : Model -> List Proposal -> Maybe Proposal
+recovery m proposals =
+    proposals
+        |> List.filter (\p -> p.state /= "pending" && Dict.member p.slot m.edits)
+        |> List.head
+
+
 panel : Model -> List Proposal -> Html Msg
 panel m proposals =
     let
@@ -135,33 +142,25 @@ panel m proposals =
 
         -- Keep receipts in their original slots for this review session.
         visible =
-            List.filter (\p -> not (List.member p.version m.previous)) proposals
-
-        orphaned =
-            Dict.values m.edits
-                |> List.filter (\draft -> not (List.any (\p -> p.note.id == draft.note.id) pending))
-
-        recover draft =
-            ( "local-" ++ draft.version
-            , Html.article [ class "card proposal", id ("proposal-" ++ draft.version), attribute "tabindex" "-1" ]
-                [ Html.strong [] [ text ("/" ++ draft.note.id) ]
-                , problem "This proposal was reviewed elsewhere. Copy any unsaved edits before discarding them."
-                , editor False draft
-                , Ui.btn "" [ onClick (Cancel draft.note.id) ] [ text "Discard local edits" ]
-                ]
-            )
+            List.filter (\p -> Dict.member p.slot m.edits || not (List.member p.version m.previous)) proposals
     in
-    if not m.open || (List.isEmpty visible && List.isEmpty orphaned) then
+    if not m.open || (List.isEmpty pending && Dict.isEmpty m.edits) then
         Ui.none
 
     else
         Html.aside [ class "proposal-panel", attribute "aria-label" "Pending proposals" ]
             [ div [ class "row" ]
                 [ Html.h2 [ class "grow" ] [ text ("Proposals · " ++ String.fromInt (List.length pending)) ]
+                , case recovery m proposals of
+                    Just p ->
+                        Ui.btn "" [ onClick (Open p.version) ] [ text "Unsaved edits" ]
+
+                    Nothing ->
+                        Ui.none
                 , Ui.btn "ghost" [ onClick Close ] [ text "Close ×" ]
                 ]
             , div [ class "small muted" ] [ text "Accept saves a note. Start is separate." ]
-            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( p.version, card m p )) visible ++ List.map recover orphaned)
+            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( String.fromInt p.slot, card m p )) visible)
             ]
 
 
@@ -170,6 +169,11 @@ card m p =
     let
         n =
             p.note
+
+        -- Revisions always retain base labels. Submit only additions;
+        -- the server also handles a new branch replacing the old one.
+        additions =
+            List.filter (\l -> not (List.member l (inheritedLabels p))) n.labels
 
         busy =
             List.member p.version m.busy
@@ -185,14 +189,14 @@ card m p =
     Html.article [ class "card proposal", attribute "data-path" n.id ]
         [ div [ id ("proposal-" ++ p.version), attribute "tabindex" "-1", class "row small" ] [ Ui.pill Ui.Green [] [ text n.kind ], span [ class "muted" ] [ text badge ] ]
         , Html.strong [ class "mono" ] [ text ("/" ++ n.id) ]
-        , case ( p.state, Dict.get n.id m.edits ) of
+        , case ( p.state, Dict.get p.slot m.edits ) of
             ( "pending", Just draft ) ->
                 div []
                     [ editor busy draft
                     , Ui.when (draft.version /= p.version) (problem "The draft changed. Copy your edits and cancel to review the new version.")
                     , div [ class "row" ]
                         [ Ui.btn "primary" [ disabled (busy || draft.version /= p.version), onClick (Submit "edit" draft) ] [ text "Save draft" ]
-                        , Ui.btn "ghost" [ disabled busy, onClick (Cancel n.id) ] [ text "Cancel" ]
+                        , Ui.btn "ghost" [ disabled busy, onClick (Cancel p) ] [ text "Cancel" ]
                         ]
                     ]
 
@@ -206,9 +210,16 @@ card m p =
                       else
                         div [ class "row" ]
                             [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text "Accept" ]
-                            , Ui.btn "" [ disabled busy, onClick (Edit p) ] [ text "Edit" ]
+                            , Ui.btn "" [ disabled busy, onClick (Edit { p | note = { n | labels = additions } }) ] [ text "Edit" ]
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]
+                    ]
+
+            ( _, Just draft ) ->
+                div []
+                    [ problem "This proposal was reviewed elsewhere. Copy any unsaved edits before discarding them."
+                    , editor False draft
+                    , Ui.btn "" [ onClick (Cancel p) ] [ text "Discard local edits" ]
                     ]
 
             _ ->
@@ -335,6 +346,11 @@ textDiff before after =
         ++ lines div "" end
 
 
+inheritedLabels : Proposal -> List String
+inheritedLabels p =
+    Maybe.map .labels p.base |> Maybe.withDefault []
+
+
 editor : Bool -> Proposal -> Html Msg
 editor busy p =
     let
@@ -391,6 +407,12 @@ editor busy p =
                 , list "Options" n.options (\xs -> { n | options = xs })
                 , field "Recommended" 1 n.recommended (\s -> { n | recommended = s })
                 ]
+            )
+        , Ui.when (not (List.isEmpty (inheritedLabels p)))
+            (div [ class "retained-labels" ]
+                (text "Labels are retained. Add a branch: label to replace the current branch."
+                    :: List.map (\l -> div [ class "proposal-item mono" ] [ text l ]) (inheritedLabels p)
+                )
             )
         , list "Labels" n.labels (\xs -> { n | labels = xs })
         , list "Evidence" n.evidence (\xs -> { n | evidence = xs })

@@ -759,12 +759,12 @@ conversation =
 
 
 type alias Proposal =
-    { version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String }
+    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String }
 
 
 proposal : Decoder Proposal
 proposal =
-    D.map6 Proposal (D.field "version" D.string) (D.field "state" D.string)
+    D.map6 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
         (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
 
 
@@ -803,7 +803,11 @@ type alias ConversationDetail =
 conversationDetail : Decoder ConversationDetail
 conversationDetail =
     D.map4 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
-        (D.oneOf [ D.field "proposals" (D.list proposal), D.succeed [] ])
+        -- Append-only history: a slot stays with the proposal through
+        -- revisions and settlement, even if the path is proposed again.
+        (opt "proposals" (D.list proposal) []
+            |> D.map (List.indexedMap (\i p -> { p | slot = i }))
+        )
 
 
 conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg

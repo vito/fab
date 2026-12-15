@@ -767,12 +767,14 @@ threadView target m =
                                     [ text ("Proposals · " ++ String.fromInt c.pending) ]
 
                             Nothing ->
-                                case List.head (Dict.values m.review.edits) of
-                                    Just draft ->
-                                        Ui.btn "" [ id "proposal-toggle", onClick (Review (Proposals.Open draft.version)) ] [ text "Unsaved edits" ]
+                                Ui.none
+                        , case Proposals.recovery m.review d.proposals of
+                            Just draft ->
+                                Ui.when (not m.review.open)
+                                    (Ui.btn "" [ onClick (Review (Proposals.Open draft.version)) ] [ text "Unsaved edits" ])
 
-                                    Nothing ->
-                                        Ui.none
+                            Nothing ->
+                                Ui.none
                         ]
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c

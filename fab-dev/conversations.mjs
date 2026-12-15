@@ -222,6 +222,52 @@ try {
     await button('Proposals · ' + notes.length).click();
     return path + '/proposals';
   };
+  const double = await probe([
+    { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
+    { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
+  ]);
+  const noteCards = panel.locator('.proposal');
+  await noteCards.first().getByText('Edit', { exact: true }).click();
+  await panel.getByLabel('Note text').fill('Edited Small task\nShort brief');
+  const saveBox = await button('Save draft').boundingBox();
+  await page.mouse.dblclick(saveBox.x + 27, saveBox.y + 15, { delay: 120 });
+  await panel.getByText(/Edited Small task/).waitFor();
+  const readDouble = async () => (await page.request.get(double)).json();
+  const afterSave = await readDouble();
+  assert.deepEqual(afterSave.map(p => p.state), ['pending', 'pending']);
+  const editRemote = (p, text) => postJSON(double + '/edit', { version: p.version, note: { ...p.note, text } });
+  const blue = await editRemote(afterSave[1], 'Use blue.');
+  await button('Review update ↑').dblclick({ delay: 120 });
+  await noteCards.last().getByText('Accept').waitFor();
+  assert.deepEqual((await readDouble()).map(p => p.state), ['pending', 'pending']);
+
+  await noteCards.first().getByText('Edit', { exact: true }).click();
+  await panel.getByLabel('Note text').fill('Keep these local edits');
+  await editRemote(blue, 'Long brief\n' + 'Requirement\n'.repeat(92));
+  await postJSON(double + '/dismiss', afterSave[0]);
+  const warning = noteCards.first().getByRole('alert');
+  await warning.filter({ hasText: 'reviewed elsewhere' }).waitFor();
+  assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
+  await button('Close ×').click();
+  await button('Proposals · 1').waitFor();
+  await button('Unsaved edits').click();
+  assert.equal(await noteCards.first().getByLabel('Note text').inputValue(), 'Keep these local edits');
+  assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
+  await button('Discard local edits').click();
+
+  const labeled = { id: 'probe/labels', kind: 'TASK', text: 'Example', labels: ['repo:sample/atlas', 'branch:old'] };
+  await postJSON('/v1/notes', labeled);
+  const labelsPath = await probe([{ ...labeled, text: 'Revised task' }]);
+  await button('Edit').click();
+  await panel.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
+  assert.equal(await button('Remove').count(), 0);
+  await button('+ Labels').click();
+  await panel.getByLabel('Labels 1').fill('branch:new');
+  await button('Save draft').click();
+  await panel.locator('ins').getByText(/branch:new/).waitFor();
+  assert.deepEqual((await (await page.request.get(labelsPath)).json())[0].note.labels, ['repo:sample/atlas', 'branch:new']);
+  console.log('✔ repeat clicks on Save and Review update, in-place recovery with pending work, retained labels and branch replacement');
+
   const pair = await probe(['a', 'b'].map(id => ({ kind: 'TASK', id: 'probe/' + id, text: 'Small task' })));
   await panel.waitFor();
   const [firstCard, nextCard] = await panel.locator('.proposal').all();
