@@ -470,6 +470,12 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
 - `POST /v1/conversations/{id}/rename` with `{"title":"Export review"}`
   returns the trimmed `{title}` (400 if blank). This works even during a
   reply and doesn’t change `updatedAt` or start a turn.
+- Owner search: `GET /v1/conversations/search?q=…` → `{hits,more}`. Literal,
+  case-insensitive (1–256 characters). Add `activity=true` for tool names,
+  arguments, results and visible reasoning. Hits have `id,title,kind`,
+  `before,match,after` and zero-based `message,block` in the detail response
+  (both −1 for titles). One hit per matching title or block, in conversation
+  list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
@@ -570,6 +576,13 @@ changed since acceptance, **Review history** replaces **Start…**. For other
 notes, use the **Accepted** link in Conversations to see history.
 You can still ask the chief
 to write a note directly or explicitly start work without a proposal.
+
+Search the Conversations list for a phrase in saved titles, your messages
+or chief replies. Check **Include tools and reasoning** to also search tool
+names, arguments, results and visible reasoning. Select a match to see it
+highlighted in the saved text (including Markdown source); **Back to results**
+returns to the same list. Clear the search field to see all conversations.
+Search stays in the page, not in thread links or the chief's context.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
 Use **Rename** beside the title, then **Enter** to save or **Escape** to

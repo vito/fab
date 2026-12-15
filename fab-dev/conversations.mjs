@@ -56,6 +56,63 @@ try {
   await page.locator('.chat-link').getByText(saved).waitFor();
   assert.deepEqual(posts, []);
   await shot('demo-new');
+
+  // No transcript has been loaded yet. Search the saved dialogue, then
+  // open matches in paired activity without losing the result list.
+  const search = page.getByRole('searchbox', { name: 'Search conversations' });
+  const include = page.getByLabel('Include tools and reasoning');
+  const hits = page.locator('.chat-results button.chat-link');
+  const match = page.locator('#chat-match');
+  const focused = async selector => page.waitForSelector(`${selector}:focus`);
+  await search.fill('existing orders');
+  await hits.getByText('Chief').click();
+  await focused('#chat-match');
+  assert.equal(await match.textContent(), 'existing orders');
+  assert.match(await hits.innerText(), /before imports\?/);
+  await shot('search-dialogue');
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert.equal(await search.inputValue(), 'existing orders');
+  await search.fill('totals');
+  await page.getByText('No matches.', { exact: true }).waitFor();
+  await include.check();
+  await hits.getByText('Tool result').click();
+  await focused('#chat-match');
+  assert.equal(await history.locator('.chat-activity[open] .chat-detail[open] summary').innerText(), 'brief');
+  assert.equal(await match.textContent(), 'totals');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('search-result');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await hits.getByText('Reasoning').click();
+  await focused('.reasoning[open] #chat-match');
+  await shot('search-mobile');
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert(await include.isChecked());
+  assert.equal(await search.inputValue(), 'totals');
+  await search.fill('workstream');
+  await hits.getByText('Tool call · Arguments').click();
+  await focused('.chat-detail[open] #chat-match');
+  assert.equal(await match.textContent(), 'workstream');
+  await search.fill('events');
+  await hits.getByText('Tool call', { exact: true }).click();
+  await focused('.chat-detail[open] summary #chat-match');
+  await include.uncheck();
+  await search.fill('the export going');
+  await hits.getByText('Title').click();
+  await focused('h1 #chat-match');
+  await hits.getByText('You').click();
+  await focused('.mine #chat-match');
+  await search.clear();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.getByRole('link', { name: 'New', exact: true }).click();
+  await page.waitForURL('/conversations');
+  await page.locator('.chat-new textarea').waitFor();
+  assert.deepEqual(posts, []);
+  console.log('✔ search: saved dialogue, nested result, reasoning, arguments, tool name, title and input; return on mobile');
+
   const height = field => field.evaluate(el => el.clientHeight);
   const checkGrowth = async field => {
     await field.fill('one');
@@ -127,6 +184,16 @@ try {
   await titleInput.fill(`  ${renamed}  `);
   await titleInput.press('Enter');
   await checkTitle(id, renamed);
+  await search.fill('priorities');
+  await hits.getByText('Title').click();
+  await focused('h1 #chat-match');
+  await rename.click();
+  assert.equal(await titleInput.inputValue(), renamed);
+  await titleInput.press('Escape');
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert.equal(await search.inputValue(), 'priorities');
+  await search.clear();
   assert.equal(await box.inputValue(), 'And tomorrow?');
   await page.locator('.chat-link').getByText(saved).click();
   await history.getByText(saved).waitFor();
@@ -187,7 +254,12 @@ try {
   await page.getByRole('alert').filter({ hasText: 'Try again' }).waitFor();
   assert.equal(await titleInput.inputValue(), 'Export status');
   assert.equal(await link(savedID).locator('.chat-subject').textContent(), saved);
+  await search.fill('export status');
+  await page.getByText('No matches.', { exact: true }).waitFor();
   await button('Save').click();
+  await hits.getByText('Title').waitFor();
+  assert.equal(await hits.locator('.chat-subject').textContent(), 'Export status');
+  await search.clear();
   await checkTitle(savedID, 'Export status');
   console.log('✔ rename: blank, Escape, Enter, retained draft, reload, later turn and retry');
   console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
@@ -470,6 +542,43 @@ try {
     if (lose) return route.abort(); // committed but delivery is unconfirmed
     return reply(item, action === 'messages' ? 202 : 200);
   });
+
+  // Late search responses must not replace a newer query. Opening a hit
+  // deep inside a long tool result scrolls both the history and the result.
+  const delayed = Promise.withResolvers();
+  const searchPath = '**/v1/conversations/search?*';
+  await page.route(searchPath, async route => {
+    if (new URL(route.request().url()).searchParams.get('q') === 'old') {
+      await delayed.promise;
+      return route.fulfill({ json: { hits: [], more: false } });
+    }
+    const hit = { ...a.conversation, message: 2, block: 0, kind: 'result', match: 'END OF EXPORT' };
+    return route.fulfill({ json: { hits: [hit], more: false } });
+  });
+  await visit('/conversations');
+  await include.check();
+  const oldRequest = page.waitForRequest('**/search?q=old&*');
+  await search.fill('old');
+  await oldRequest;
+  await search.fill('end of export');
+  await hits.click();
+  await focused('#chat-match');
+  const late = page.waitForResponse('**/search?q=old&*');
+  delayed.resolve();
+  await late;
+  await page.waitForFunction(() => {
+    const mark = document.getElementById('chat-match');
+    if (!mark) return false;
+    const pos = mark.getBoundingClientRect();
+    return ['pre', '.chat-history'].every(selector => {
+      const rect = mark.closest(selector).getBoundingClientRect();
+      return pos.top >= rect.top && pos.bottom <= rect.bottom;
+    });
+  });
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert.equal(await search.inputValue(), 'end of export');
+  await page.unroute(searchPath);
 
   const review = thread('review', 'How did the migration rehearsal go?', 'idle', 1);
   review.messages[0] = { ...msg('USER', 'How did the **migration rehearsal** go?'), turnState: 'idle' };

@@ -96,6 +96,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// one is always a single segment, its slashes escaped (%2F), so a route
 	// like /v1/workstreams/{ws}/steer stays unambiguous.
 	mux.HandleFunc("GET /v1/conversations", s.conversations)
+	mux.HandleFunc("GET /v1/conversations/search", s.searchConversations)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
 	mux.HandleFunc("GET /v1/conversations/{id}/live", s.needRunner(s.liveReply))
 	mux.HandleFunc("POST /v1/conversations", s.needRunner(s.sendConversation))

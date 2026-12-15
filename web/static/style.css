@@ -142,6 +142,16 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-index { display: flex; flex-direction: column; min-height: 0; gap: 12px; border-right: 1px solid var(--border); padding-right: 16px; }
 .chat-index h2 { font-size: 17px; }
 .chat-list { overflow: auto; }
+.chat-query { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg-muted); }
+.chat-query:focus-within { border-color: var(--accent); }
+.chat-query .input-bare { color: var(--fg); }
+.chat-search label { margin-top: 8px; cursor: pointer; }
+.chat-search input { accent-color: var(--accent); }
+.chat-results { overflow-wrap: anywhere; }
+button.chat-link { width: 100%; text-align: left; border: none; background: transparent; cursor: pointer; }
+.chat-results .chat-subject { display: block; margin: 2px 0; }
+.chats mark { color: var(--fg); background: color-mix(in srgb, var(--yellow) 45%, var(--surface)); border-radius: 2px; }
+#chat-match { outline: 2px solid var(--accent); }
 .chat-link { display: block; padding: 13px 12px; border-radius: var(--radius); color: var(--fg); }
 .chat-link:hover { background: var(--hover); text-decoration: none; }
 .chat-link.current { background: color-mix(in srgb, var(--accent) 14%, transparent); }
@@ -156,7 +166,7 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-title { flex: 1 1 240px; min-width: 0; }
 .chat-title .row { flex-wrap: nowrap; min-height: 34px; margin-bottom: 4px; }
 .chat-title .input { flex: 1; min-width: 0; font-size: 16px; }
-.chat-heading h1 { font-size: 20px; min-width: 0; }
+.chat-heading h1 { overflow-wrap: anywhere; font-size: 20px; min-width: 0; }
 #proposal-toggle { flex-shrink: 0; }
 .proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
 .proposal-ref, .btn.proposal-ref { display: flex; gap: 10px; flex-wrap: wrap; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; margin-bottom: 6px; }
