@@ -81,8 +81,15 @@ def summarize(data):
         status, scores, details = score(row)
         totals[status] += 1
         totals.update('issues-' + value for value in scores.values())
-        sections = ', '.join(f['section'] for f in (result.get('gate') or {}).get('review', {}).get('findings', []))
-        label = 'INCOMPLETE' if status == 'INCOMPLETE' else f"{actual} {status} {scores} [{sections}]"
+        label = 'INCOMPLETE'
+        if status != 'INCOMPLETE':
+            # The same effective section can mask different editor judgments,
+            # especially on a pre-existing issue or an incremental review.
+            review = result['gate']['review']
+            rulings = sorted(f"#{r['lead']} {r['severity']} caused={r.get('causedByChange')}"
+                             for r in review['rulings'] if r['lead'])
+            sections = ', '.join(f['section'] for f in review['findings'])
+            label = f"{actual} {status} {scores} rulings [{', '.join(rulings)}] sections [{sections}]"
         changes[row['name']][label] += 1
         lines.append(f"\n{row['name']} expected {expected or 'manual'}: {label} · {elapsed.total_seconds()}s")
         if result.get('usage'):
