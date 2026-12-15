@@ -84,22 +84,12 @@ prose editing paths body =
             , tableHeaderCell = base.tableHeaderCell >> wrap
             , html = Markdown.Html.oneOf []
             }
-
-        -- elm-markdown merges inline tokens recursively. Bound both the input
-        -- and potential tokens before parsing: a dense JSON paste can otherwise
-        -- overflow the JS stack instead of returning a parse error.
-        delimiter c =
-            String.contains (String.fromChar c) "[]`*_~<>\n\u{000D}"
     in
-    if String.length body > 32768 || String.length (String.filter delimiter body) > 512 then
-        Ui.textLines body
+    case Markdown.Parser.parse body |> Result.toMaybe |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe) of
+        Just (first :: rest) ->
+            div [ class "prose markdown" ] (childrenOf True (first :: rest))
 
-    else
-        case Markdown.Parser.parse body |> Result.toMaybe |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe) of
-            Just (first :: rest) ->
-                div [ class "prose markdown" ] (childrenOf True (first :: rest))
-
-            _ ->
-                -- Even a successful parse can consume a whole log line as a
-                -- link definition, or discard an HTML comment.
-                Ui.textLines body
+        _ ->
+            -- Even a successful parse can consume a whole log line as a
+            -- link definition, or discard an HTML comment.
+            Ui.textLines body
