@@ -5,6 +5,8 @@
 @import "@fontsource-variable/inter/index.css";
 @import "@fontsource-variable/jetbrains-mono/index.css";
 
+@import "./guide.css";
+
 /* Rosé Pine Dawn, until boot.js sets the scheme (or without JS). */
 :root {
   --base00: #faf4ed; --base01: #fffaf3; --base02: #f2e9de; --base03: #9893a5;
@@ -261,38 +263,6 @@ details > summary::-webkit-details-marker { display: none; }
   .chief-link .muted { display: none; }
 }
 
-/* How it works */
-.guide { line-height: 1.6; font-size: 14px; overflow-wrap: anywhere; }
-.guide :is(h1, h2, h3, p) { margin: 0; }
-.guide h1 { font-size: 30px; letter-spacing: -.04em; }
-.guide .guide-lead { font-size: 16px; max-width: 76ch; }
-.guide h2 { margin-top: 8px; font-size: 18px; letter-spacing: -.02em; }
-.guide h3 { font-size: 15px; margin-bottom: 10px; }
-.guide-steps { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0; margin: 0; list-style: none; counter-reset: step; }
-.guide-steps li { padding: 20px; counter-increment: step; }
-.guide-steps li + li { border-left: 1px solid var(--border-soft); }
-.guide-steps h3::before { content: counter(step); display: inline-block; text-align: center; width: 24px; margin-right: 10px; border-radius: 50%; color: var(--on-accent); background: var(--accent); }
-.guide .mono { background: var(--hover); border-radius: 4px; padding: 1px 4px; font-size: 13px; }
-.guide a { text-decoration: underline; text-underline-offset: 3px; }
-.guide-track { display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; }
-.guide-phase { position: relative; }
-.guide-track .guide-phase:not(:last-child)::after { content: '→'; position: absolute; right: 0; top: 0; color: var(--fg-muted); }
-.guide-phase p { margin-top: 8px; }
-.guide-next { display: flex; gap: 12px; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--accent) 10%, transparent); padding: 14px 20px; }
-.guide-next .icon { color: var(--accent); margin-top: 4px; flex: none; }
-.guide-answers details { padding: 0 20px; }
-.guide-answers details + details { border-top: 1px solid var(--border-soft); }
-.guide-answers summary { font-weight: 600; padding: 14px 0; }
-.guide-answers summary::after { content: '+'; float: right; color: var(--accent); }
-.guide-answers details[open] summary::after { content: '−'; }
-.guide-answers summary:hover { color: var(--accent); }
-.guide-answers p { max-width: 82ch; padding-bottom: 14px; }
-@media (max-width: 800px) {
-  .guide-steps, .guide-track { grid-template-columns: 1fr; }
-  .guide-track { gap: 14px; }
-  .guide-steps li + li { border-left: none; border-top: 1px solid var(--border-soft); }
-  .guide-track .guide-phase:not(:last-child)::after { content: none; }
-}
 @media (max-width: 580px) {
   .topbar { gap: 6px; padding: 0 8px; }
   .nav-link { padding: 0 8px; }

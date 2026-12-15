@@ -1,152 +1,359 @@
 module Page.HowItWorks exposing (view)
 
-{-| Owner's guide. Change with the behavior, not after it. See fab-dev/lifecycle.
+{-| Owner's guide. Keep the stills and the map in step with the product.
+See fab-dev/lifecycle and the review walkthrough in README.
 -}
 
-import Html exposing (Html, a, details, div, h1, h2, h3, li, ol, p, span, strong, summary, text)
-import Html.Attributes exposing (attribute, class, href)
+import Html exposing (Html, a, div, h1, h2, h3, li, p, span, strong, text, ul)
+import Html.Attributes exposing (attribute, class, classList, disabled, href)
+import Html.Events exposing (onClick)
 import Icon
 import Ui
 
 
-view : { title : String, body : List (Html msg) }
-view =
+-- A strip of stills, not a second factory. The only message is a frame number.
+
+
+type alias Frame =
+    { phase : String, title : String, caption : String, next : String }
+
+
+first : Frame
+first =
+    Frame "" "Which format: CSV or JSON?"
+        "Your chief recorded the task, then a blocking question below it. You answer in Home → Needs you."
+        "Answer CSV"
+
+
+frames : List Frame
+frames =
+    [ first
+    , Frame "" "One answer, no workstream"
+        "CSV replaces the question at the same ID. That clears the last blocker. Nothing starts. Use Start… to fill the form."
+        "Prefill Start…"
+    , Frame "" "Check the path before starting"
+        "You can still edit: sample/atlas · main · Export orders · Include totals. Keep atlas/export to adopt the task."
+        "Start"
+    , Frame "intake" "Same task, now a workstream"
+        "You pressed Start. Fab adopts the TASK with your submitted brief. Here it records a USER revision and keeps the task OPEN."
+        "Launch builder"
+    , Frame "build" "The builder adds CSV export"
+        "The builder codes, tests, pushes a branch and submits a PR plan. A plan isn’t a pull request. Fab checks the push when the turn ends."
+        "Check push"
+    , Frame "gate" "Review · round 1"
+        "Reviewers check the whole change. An order with a comma in its name breaks the CSV. The gate flags this as IMPORTANT."
+        "BLOCK · kick back"
+    , Frame "build" "Back to the builder"
+        "The first kick-back is automatic. The builder quotes fields, adds a test, pushes and answers the finding. No owner action."
+        "Check fix"
+    , Frame "gate" "Review · round 2"
+        "Reviewers recheck the finding and the changes since the last verdict. The new test passes and the gate clears the fix."
+        "PASS"
+    , Frame "deliver" "Approved for delivery, not merged"
+        "Fab can now open draft PR #42. It includes review findings and trace links. Even a PASS can carry advisories."
+        "Open draft"
+    , Frame "deliver" "Draft #42 waits for you"
+        "Still in Deliver. You review the draft, mark it ready and merge on GitHub. Fab never merges for you."
+        "Merge on GitHub"
+    , Frame "deliver" "Merged, but not yet observed"
+        "GitHub shows #42 merged. The task is still OPEN until Fab sees the merge. For a stack it checks every layer."
+        "Check merge"
+    , Frame "done" "The task now has proof"
+        "Fab records the merged PR as evidence. The docs task is Ready, not started. You can stop here or Steer: “Add refunds too.”"
+        "Steer · add refunds"
+    , Frame "build" "Reopened, not a new task"
+        "The steer extends the brief and starts another build round. The old merge stays in history. Docs waits again."
+        "Replay"
+    ]
+
+
+view : Int -> { title : String, body : List (Html Int) }
+view index =
+    let
+        frame =
+            List.drop index frames |> List.head |> Maybe.withDefault first
+    in
     { title = "How it works · fab"
     , body =
         [ div [ class "guide narrow" ]
             [ div []
                 [ h1 [] [ text "How it works" ]
-                , p [ class "guide-lead" ] [ text "A scope groups related knowledge and work. Notes record both. A workstream carries out one task. You choose when to start and what to merge." ]
+                , p [] [ text "Notes describe the work. A workstream carries out one task. You choose when to start and what to merge." ]
                 ]
-            , h2 [] [ text "Start with a conversation or go straight to work" ]
-            , p [] [ link "/conversations" "Conversations", text " → New opens a draft. Ask a quick question, request an investigation or explore a design. Send starts a fresh chief, without a repo or task. Pick an existing thread to continue it instead. To start a workstream directly, use Start on Home." ]
-            , p [] [ text "A chief can propose notes as you talk. The conversation list counts pending proposals. Click Review beside a reply to compare, edit, accept or dismiss each one. Save draft keeps your changes for review; only Accept records a note. You can still ask the chief to write directly. Accepting a TASK never starts work. Accept the TASK before questions that belong to it. Check readiness takes you to Scopes; if the task is ready but its brief has changed, Review history replaces the Start link. For other notes, the Accepted link opens history." ]
-            , h2 [] [ text "An example: export orders" ]
-            , ol [ class "guide-steps card" ]
-                [ step "Record the work"
-                    [ text "Ask your chief of staff to write a TASK at ", Ui.mono "atlas/export", text ". First line: “Export orders”. Below it, describe the export. Find the OPEN task under ", Ui.mono "atlas", text " in ", link "/scopes" "Scopes", text "." ]
-                , step "Resolve the question"
-                    [ text "Ask the chief to file “Which format?” (CSV or JSON) as a blocking QUESTION at ", Ui.mono "atlas/export/format", text ". The task now shows BLOCKED. In ", link "/" "Home", text " → Needs you, answer “CSV”. The same note becomes a DECISION. See both revisions in ", link "/memory" "Memory", text "." ]
-                , step "Start when ready"
-                    [ text "With nothing else in the way, Export orders appears in Ready to start. Click Start… to fill the form. Check the repo, base and brief. Press Start to adopt the TASK at ", Ui.mono "atlas/export", text ". Nothing starts just because you answered." ]
-                ]
-            , h2 [] [ text "Follow the workstream" ]
-            , div [ class "guide-track" ] (List.map phase Ui.mainPhases)
-            , div [ class "guide-next" ]
-                [ Ui.icon Icon.gitPullRequest
-                , span [] [ strong [] [ text "Your turn at delivery. " ], text "Open the workstream from Home. Check review advisories even on PASS. Use Steer if you want more work. Follow the PR links to review the draft, mark it ready and merge on GitHub. Fab never merges for you." ]
-                ]
-            , h2 [] [ text "What changes, and who acts next?" ]
-            , div [ class "guide-answers card" ]
-                [ topic "How do I continue a conversation?"
-                    [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Enter adds a line. Click Send or press Ctrl+Enter to send a new message or reply. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
-                    , rule "History" "Choose a thread or bookmark its page. Read from the top or jump to Latest. Expand the tool count, then a call to see its arguments and result. Open Reasoning where the provider supplied it. A dot in the navigation marks running or waiting activity."
-                    , rule "While busy" "You can read along as the chief replies, leave the page or draft your next message. Pause takes effect after the current step. Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
-                    , rule "After a failure or interruption" "Look for partial work. If a send had an unknown outcome, check the list and transcript before sending again. Refreshing won’t resend."
+            , Ui.card [ class "example" ]
+                [ controls index frame
+                , div [ class "views" ]
+                    [ tree (index == 0)
+                    , record index frame
+                    , snapshot index frame
                     ]
-                , topic "Where do notes live? Which decisions apply?"
-                    [ rule "Scopes" "A path groups everything below it. Its segments use lowercase letters and numbers joined by dots, dashes or underscores. A path without a note is just a folder. A note lives in its parent scope. Builders use relative IDs inside their workstream, or a leading / for absolute paths."
-                    , rule "Briefs" "Select a path in Scopes and expand Brief. It draws on notes below that path, decisions in parent scopes and dependencies elsewhere. For example, a decision at atlas/locale applies to atlas/export; one inside atlas/import doesn’t automatically apply. Builders and reviewers get a decisions summary when available. Both views are short: decision text takes priority over evidence, but notes can still be cut off. Check Memory for details."
-                    , rule "Revisions" "Agents write notes. To request a new note or revision yourself, ask a chief in Conversations or use dagger --env chief agent. Reusing an ID adds history. Select the note in Memory for earlier text, labels and evidence. A branch label replaces the previous branch; other labels accumulate."
-                    ]
-                , topic "How do I move a scope?"
-                    [ rule "Move…" "In Scopes, select a note, folder or completed workstream. Choose Move…, enter the full new path (for example, atlas/archive/export) and confirm with Move scope. Everything below it moves too. Missing folders appear automatically. You can’t move Everything, merge into an existing path or move a scope inside itself."
-                    , rule "Before moving" "Answer every open question in the subtree, even nonblocking ones, to keep each answer with its task. Workstreams in the subtree or above either path must be Done, with no live session, active agents or pending work. A refusal changes nothing."
-                    , rule "After moving" "Use the new paths for notes, workstreams and reports. Revisions, dependencies in both directions, completion evidence, activity and session traces follow the move. Git branches and references in prose stay as written. Former IDs are reserved, not redirects."
-                    ]
-                , topic "What do OPEN, DONE and DROPPED mean?"
-                    [ rule "TASK" "Intended work. For a plain task, record completion as DONE with evidence such as a commit, PR, check or trace span. Fab keeps a workstream’s TASK OPEN while work runs and marks it DONE on completion. DROPPED retires a note without claiming completion; use Memory’s status filter to find it."
-                    , rule "QUESTION" "Uncertainty about a TASK. Ask below an existing task or record one first. The nearest TASK above owns it, even across folders. Answer open questions before removing that task or inserting a closer one. You can still answer older questions without a task."
-                    , rule "DECISION" "Knowledge, not a promise of work. It can stand alone. Your answer is recorded as USER; an agent’s reading is marked AGENT. Evidence can support either. Stored OPEN and older DONE decisions both count until revised or dropped. If work follows, update or add a TASK."
-                    ]
-                , topic "Why isn’t a task Ready?"
-                    [ rule "BLOCKED" "A blocking question holds up its nearest enclosing TASK if that task is open. A nonblocking question doesn’t do that. A task or follow-up question can also name open questions or tasks anywhere via blockedBy. For example, docs/help can wait on atlas/export/format. Answering “CSV” clears that dependency. The open task’s brief can still show the answer. A dropped task stops blocking too, without delivering anything."
-                    , rule "Ready" "Home and Scopes derive this list, not a stored status. Look for an open, unblocked TASK with no workstream at its path and no pr: label. An open task or active workstream below it also keeps it off the list unless that work waits on it. Work that would unblock more comes first, then older tasks."
-                    , rule "Starting" "Ready is a suggestion, not a lock. You can also start directly from Home. A new path creates a TASK; an existing TASK can be adopted with the submitted title and brief. Keep its exact path to adopt it. Workstream paths can’t have segments starting with digits followed by a dash."
-                    ]
-                , topic "Needs you: note, factory question or prompt?"
-                    [ rule "Order" "Home ranks by leverage: how much waits on an answer, including indirect dependencies. Idle workstreams can weigh more. Older requests break ties."
-                    , rule "Note" "You answer both design and engineering questions. Answering clears that blocker, not others. The answer goes as a steer to the enclosing workstream (even for nonblocking questions) and those whose tasks it directly blocked. With no such destination it can go to a named agent. A BLOCKED badge is derived from notes, not a command to pause a running builder."
-                    , rule "Waiting on you" "If a builder ends its turn normally without pushing and its own TASK has blocking questions, it stays in Build, even after a kick-back. Follow the question links on Home or the workstream to answer in Needs you. Tick won’t restart it. Steers are saved until the last answer. Fab keeps the session for unpushed work; if it’s gone, a replacement starts from the branch (or base) with the brief and answers."
-                    , rule "Planned" "Delivery shows the latest PR plan as soon as Fab saves it, even while the builder is working. Expand a dotted card to read the proposed body. These are not GitHub PRs or requests for approval. Draft links replace them after delivery."
-                    , rule "Missing PR plan" "Unless the builder is waiting on you, Fab asks it once per Build round for missing PR details. This doesn’t count as a review kick-back. If there’s still no plan, look for a note in the history: Fab uses the work branch, the workstream title and a placeholder instead of the builder’s private report."
-                    , rule "Factory question" "A choice about execution, such as Retry. Pick an offered action. This directs the run; it doesn’t create a DECISION. Tick in the workstream menu asks the factory to step now; it won’t advance past an open factory question."
-                    , rule "Prompt" "An engine request for input or permission, such as approval to push. Rules or remembered grants can answer approvals. Respond to pending cards to release the waiting caller. See Sessions for queues and grants."
-                    ]
-                , topic "What does the gate check? What if it blocks or a PR closes?"
-                    [ rule "Review" "The first review covers the whole change. Follow-ups usually recheck earlier findings and review only what changed since the last verdict. A serious new finding outside that difference can surface as an advisory even on PASS."
-                    , rule "PASS" "The gate found no in-scope merge blockers. The same standard applies to drafts. Repository checks and approval rules still apply, and only you decide whether to merge. The final report explains what changed and what was verified without issuing a second recommendation."
-                    , rule "BLOCK" "An in-scope IMPORTANT finding sends the work back to Build for fixes or explanations, then another review. After two automatic kick-backs, another BLOCK waits in Gate. In Needs you, review the impact and the builder’s replies."
-                    , rule "Your choice" "Kick back once more with optional guidance (another BLOCK asks again), Accept risk and deliver a draft (the BLOCK stands), or Stop (Failed, TASK DROPPED, no retry question). To reuse a PR already marked ready after a BLOCK, convert it back to draft on GitHub."
-                    , rule "No verdict" "If review returns without a verdict, choose whether to rerun the gate or deliver a draft without one. A review error can instead lead to Failed."
-                    , rule "Submissions" "Expand a gate round to see the builder’s answers as Fab accepts them. Activity records submissions, including the private report; open the final report from Delivery once the reporter settles. Fab uses saved submissions, not the transcript, even after a restart."
-                    , rule "PR stacks" "One gate reviews the stack from base to top. Each draft shows all trace links but only its own findings and how the builder addressed them. Look on the top PR for a separate list of findings with no clear layer. If a later plan drops a branch, Fab closes its open PR."
-                    , rule "Closed without merging" "Choose Reopen, Open a new PR or Abandon. If the change spans a stack of PRs, Fab checks for every layer to merge. A reporter can finish later; the report isn’t the merge signal."
-                    ]
-                , topic "Failed: retry, abandon or delete?"
-                    [ phase "failed"
-                    , rule "Retry" "Try the failed step again. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
-                    , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays. For mistakes, Delete previews which records will be erased before you confirm. Messages and copies in other workstreams and conversations can remain. If the set changes, review the new preview and confirm again, including any GitHub choices."
-                    ]
-                , topic "How do I redirect work or interpret agent status?"
-                    [ rule "Steer" "Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. When delivered, a steer (including a routed note answer) resumes a paused builder. If the builder is gone or stopped, a replacement takes over. Steering can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count."
-                    , rule "Upgrade session" "Open More on the workstream to check whether its held session can be replaced now. Finish turns, messages, prompts and builds first. The builder must be idle and clean at the pushed head. Upgrade session loads the deployed tools and factory, ends the old agents and keeps their transcripts and traces. It doesn’t answer questions or start work. For a failed gate, choose Retry separately to resume review. A later steer or kick-back starts a new builder on the branch if needed."
-                    , rule "Agents" "Running, waiting for input, paused and idle describe an agent, not a workstream phase. Pause interrupts one agent. If the factory was waiting for it, it keeps waiting. Stopping an awaited builder can lead to Failed."
-                    , rule "Resume" "In the workstream’s Agents list, click Resume on a paused agent to continue with any queued messages. This sends nothing new. To add guidance, open its transcript and use Send & resume. This sends one direct message, then resumes that same agent. Neither action changes the brief or requests another review."
-                    , rule "Check Activity" "“Steered the running turn” on a direct message isn’t a workstream Steer. “Queued” means accepted, not necessarily read. A plain send doesn’t resume a paused agent. If the message was accepted but resuming failed and the agent is still paused, click Resume. Don’t resend the message."
-                    , p [] [ link "/sessions" "Sessions", text " shows where agents run and links to traces. An active session hosts agents; it can end while a PR waits for merge. The run and its notes survive; later work can open a fresh session." ]
+                , div [ class "routing" ]
+                    [ Ui.icon Icon.navigation
+                    , p []
+                        [ strong [] [ text "What if a workstream already exists? " ]
+                        , text "An answer also steers the nearest enclosing workstream and those whose tasks it directly blocked. Even answering a nonblocking question under a new child task can send a Done export back to Build."
+                        ]
                     ]
                 ]
+            , mapView frame.phase
+            , operations
             ]
         ]
     }
 
 
-link : String -> String -> Html msg
-link path label =
-    a [ href path ] [ text label ]
-
-
-step : String -> List (Html msg) -> Html msg
-step name body =
-    li [] [ h3 [] [ text name ], p [] body ]
-
-
-topic : String -> List (Html msg) -> Html msg
-topic question answers =
-    details [] (summary [] [ text question ] :: answers)
-
-
-rule : String -> String -> Html msg
-rule label explanation =
-    p [] [ strong [] [ text (label ++ ". ") ], text explanation ]
-
-
-phase : String -> Html msg
-phase key =
+controls : Int -> Frame -> Html Int
+controls index frame =
     let
-        explain description =
-            div [ class "guide-phase", attribute "data-explains" key ]
-                [ Ui.phasePill key, p [] [ text description ] ]
+        count =
+            List.length frames
+
+        previous =
+            List.take index frames |> List.reverse |> List.head |> Maybe.withDefault first
+
+        cursor =
+            if frame.phase == "" then
+                [ Ui.mono "atlas/export", text "· No workstream" ]
+
+            else
+                [ Ui.mono "atlas/export"
+                , Ui.when (previous.phase /= "") (Ui.phasePill previous.phase)
+                , text previous.next
+                , Ui.icon Icon.arrowRight
+                , Ui.phasePill frame.phase
+                ]
     in
-    case key of
-        "intake" ->
-            explain "Fab takes your brief and starts a builder."
+    div [ class "story" ]
+        [ div [ class "row" ]
+            [ h2 [ class "grow" ] [ Ui.mono "atlas/export", text " · Export orders" ]
+            , span [] [ text "Local example · no live changes" ]
+            ]
+        , div [ class "scene" ]
+            [ div [ attribute "role" "status", attribute "aria-atomic" "true" ]
+                [ h3 [] [ text (String.fromInt (index + 1) ++ " / " ++ String.fromInt count ++ "  ·  " ++ frame.title) ]
+                , p [] [ text frame.caption ]
+                , div [ class "row current" ] cursor
+                ]
+            , div [ class "row" ]
+                [ Ui.btn "ghost" [ onClick 0, disabled (index == 0), attribute "aria-label" "Reset example" ] [ Ui.icon Icon.refreshCw ]
+                , Ui.btn "" [ onClick (index - 1), disabled (index == 0) ] [ text "Back" ]
+                , Ui.btn "primary" [ onClick (modBy count (index + 1)), class "advance" ] [ text frame.next, Ui.icon Icon.arrowRight ]
+                ]
+            ]
+        ]
 
-        "build" ->
-            explain "The builder codes and checks the CSV export. When its turn ends, Fab checks for a pushed change."
 
-        "gate" ->
-            explain "Reviewers check the change. A pass sends it to delivery."
+tree : Bool -> Html msg
+tree asking =
+    let
+        node icon name label children =
+            li []
+                [ div [ class "row", classList [ ( "focus-note", name == "format" ) ] ] [ Ui.icon icon, Ui.mono name, text label ]
+                , Ui.when (not (List.isEmpty children)) (ul [] children)
+                ]
+    in
+    div []
+        [ h3 [] [ Ui.iconLabel Icon.folderTree "Scopes" ]
+        , ul [ class "paths" ]
+            [ node Icon.folderOpen "atlas" ""
+                [ node Icon.lightbulb "locale" "Use UTC" []
+                , node Icon.listTodo "export" "TASK"
+                    [ if asking then
+                        node Icon.circleQuestionMark "format" "QUESTION" []
 
-        "deliver" ->
-            explain "Fab opens draft pull requests or updates existing ones. You review and merge."
+                      else
+                        node Icon.lightbulb "format" "DECISION" []
+                    ]
+                , node Icon.folder "import" "" [ node Icon.lightbulb "dates" "Skip blanks" [] ]
+                ]
+            ]
+        , p [] [ strong [] [ text "Inherited. " ], text "A note lives in its parent scope. Export gets decisions from above (locale), not inside a sibling (import/dates)." ]
+        ]
 
-        "done" ->
-            explain "Fab sees the merge and marks the TASK DONE with PR evidence."
 
-        "failed" ->
-            explain "A launch, build, review or delivery error can put the run here. While Retry or Abandon is pending in Needs you, the TASK stays OPEN."
+record : Int -> Frame -> Html msg
+record index frame =
+    let
+        field label value =
+            div [ class "row" ] [ span [ class "grow" ] [ text label ], Ui.mono value ]
 
-        _ ->
-            Ui.none
+        asking =
+            index == 0
+
+        done =
+            frame.phase == "done"
+    in
+    div [ class "record" ]
+        [ h3 [] [ Ui.iconLabel Icon.brain "Recorded in Memory" ]
+        , Ui.mono "atlas/export/format"
+        , if asking then
+            div []
+                [ field "Kind" "QUESTION"
+                , field "Author · status" "AGENT · OPEN"
+                , field "Revision 1" "Which format?"
+                , field "Blocking" "true"
+                ]
+
+          else
+            div []
+                [ field "Kind" "DECISION"
+                , field "Author · status" "USER · OPEN"
+                , field "Revision 2" "CSV"
+                , p [] [ Ui.icon Icon.history, text " 1 · QUESTION by AGENT · Which format?" ]
+                ]
+        , div [ class "task-note" ]
+            [ Ui.mono "atlas/export"
+            , field
+                (if frame.phase == "" then
+                    "TASK · AGENT"
+
+                 else
+                    "TASK · USER"
+                )
+                (if done then "DONE" else "OPEN")
+            , field "Evidence" (if done then "sample/atlas#42" else "None")
+            , Ui.when (index == List.length frames - 1) (p [] [ Ui.icon Icon.history, text " DONE · sample/atlas#42" ])
+            ]
+        ]
+
+
+snapshot : Int -> Frame -> Html msg
+snapshot index frame =
+    let
+        blocked =
+            Ui.pill Ui.Red [] [ Ui.icon Icon.lock, text "Blocked" ]
+
+        ready =
+            Ui.pill Ui.Green [] [ Ui.icon Icon.play, text "Ready" ]
+    in
+    div []
+        [ h3 [] [ Ui.iconLabel Icon.zap "Derived, not stored" ]
+        , div [ class "row export-state" ]
+            [ Ui.mono "atlas/export"
+            , if index == 0 then
+                blocked
+
+              else if frame.phase == "" then
+                ready
+
+              else
+                text "Off Ready list"
+            ]
+        , p []
+            [ text
+                (if index == 0 then
+                    "A blocking question holds up its nearest TASK above, if open. A nonblocking one doesn’t."
+
+                 else if frame.phase == "" then
+                    "No more blockers. Ready is a suggestion, not a lock."
+
+                 else
+                    "There’s already a workstream at this path."
+                )
+            ]
+        , div [ class "dependency" ]
+            [ div [ class "row" ] [ Ui.mono "docs/help", if frame.phase == "done" then ready else blocked ]
+            , p [] [ strong [] [ text "Recorded link: " ], Ui.mono "blockedBy → atlas/export" ]
+            , p []
+                [ text
+                    (if frame.phase == "done" then
+                        "The link stays, but the task it names is DONE. Nothing starts in docs."
+
+                     else
+                        "This TASK waits on the open export task, not just its question."
+                    )
+                ]
+            ]
+        , p [] [ text "Tasks and follow-up questions can name open tasks or questions across scopes this way." ]
+        ]
+
+
+mapView : String -> Html msg
+mapView current =
+    let
+        edge to cause =
+            div [ class "route", attribute "data-to" to ]
+                [ span [] [ text cause ], Ui.icon Icon.arrowRight, Ui.phasePill to ]
+
+        phase key description routes stay =
+            div [ class "source", classList [ ( "here", key == current ) ], attribute "data-from" key ]
+                [ div []
+                    [ Ui.phasePill key
+                    , Ui.when (key == current) (strong [] [ text " Now" ])
+                    , p [] [ text description ]
+                    ]
+                , div [ class "routes" ] routes
+                , div [ class "hold" ] [ strong [] [ text "Stays here · " ], text stay ]
+                ]
+    in
+    div []
+        [ h2 [] [ Ui.iconLabel Icon.factory "Factory map", text " · ", Ui.mono "atlas/export" ]
+        , p [] [ text "Start enters Intake. Read each row from the current phase through the action to the next phase." ]
+        , div [ class "guide-map card" ]
+            [ phase "intake" "Fab takes your brief."
+                [ edge "build" "Fab launches builder"
+                , edge "failed" "Launch fails"
+                ]
+                "Before a builder exists, Steer only adds to the brief."
+            , phase "build" "The builder implements, checks and pushes."
+                [ edge "gate" "Turn ends with valid pushed work, even if Blocked"
+                , edge "failed" "Builder fails, plan is invalid or a required push is missing without a wait"
+                ]
+                "Blocked doesn’t pause work. After a normal turn with no new push, Fab waits for this TASK’s own blocking questions, not cross-scope links. Tick won’t restart it. Steers queue until the last answer."
+            , phase "gate" "Reviewers check the stack. An in-scope IMPORTANT finding means BLOCK."
+                [ edge "deliver" "PASS · Accept risk and deliver a draft (BLOCK stands) · Deliver anyway as a draft (no verdict)"
+                , edge "build" "Automatic kick-back · Kick back once more · Steer"
+                , edge "failed" "Review fails · Stop drops task"
+                ]
+                "After two automatic kick-backs, each further BLOCK waits for you. Choose another repair with optional guidance, accept risk or stop. Incomplete? Rerun the gate or deliver without a verdict."
+            , phase "deliver" "Fab opens drafts or updates existing PRs. You merge on GitHub."
+                [ edge "done" "Fab sees every layer merged at its head"
+                , edge "build" "Steer"
+                , edge "failed" "Delivery fails · Abandon after PR closure (task dropped)"
+                ]
+                "Waiting for merges. Closed without merging? You choose Reopen or Open a new PR to continue, or Abandon to retire the work."
+            , phase "done" "Fab marks the TASK DONE with PR evidence."
+                [ edge "build" "Steer reopens task" ]
+                "The reporter can still finish. Its report isn’t the merge signal."
+            , phase "failed" "After an error the TASK stays OPEN while you choose Retry or Abandon."
+                [ edge "build" "Retry launch or build · Steer with a builder on record"
+                , edge "gate" "Retry review"
+                , edge "deliver" "Retry delivery"
+                ]
+                "Abandon drops the task but keeps history. No retry question after abandonment or gate Stop. DROPPED releases docs/help just like DONE, even though nothing shipped."
+            ]
+        ]
+
+
+operations : Html msg
+operations =
+    let
+        link path label =
+            a [ href path ] [ text label ]
+    in
+    div [ class "context" ]
+        [ div []
+            [ h2 [] [ link "/conversations" "Conversations", text " → ", link "/scopes" "Scopes" ]
+            , p [] [ text "Ask a chief to write notes or review proposals. Accept records a note; Save draft doesn’t. Record the TASK before its questions. Decisions can stand alone. Check Brief for inherited constraints and dependencies, ", link "/memory" "Memory", text " for full revisions." ]
+            ]
+        , div []
+            [ h2 [] [ link "/" "Home", text " · Ready to start" ]
+            , p [] [ text "Look for an OPEN, unblocked TASK without a workstream or pr: label. Open tasks or active workstreams below it exclude it unless they wait on it. You can also start directly: a fresh path creates a TASK." ]
+            ]
+        , div []
+            [ h2 [] [ text "Needs you · three different waits" ]
+            , p [] [ text "Answer a note to record a decision. Choose a factory action to direct the run (Tick waits too). Answer a prompt to release an engine call, like permission to push. Pause and Resume affect one agent, not the phase." ]
+            ]
+        , div []
+            [ h2 [] [ text "Workstream · Steer vs message" ]
+            , p [] [ text "Steer changes the brief, resumes or replaces the builder and clears factory choices on phase change. From Deliver or Done it resets the kick-back count. Messaging one agent doesn’t request another review." ]
+            ]
+        , div []
+            [ h2 [] [ text "Build · missing PR plan" ]
+            , p [] [ text "Unless waiting on your answers, Fab asks the builder once per round. Still missing? It tries the work branch with a placeholder description. This reminder doesn’t count as a kick-back." ]
+            ]
+        , div []
+            [ h2 [] [ text "Scopes · Move…" ]
+            , p [] [ text "Move a whole subtree to an unused path. Answer all open questions there first. Workstreams in it or above either path must be Done and quiet. History and dependencies follow; branches and references in prose don’t." ]
+            ]
+        ]

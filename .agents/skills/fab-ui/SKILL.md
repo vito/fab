@@ -41,7 +41,8 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 - **How it works** (`/how-it-works`, `Page/HowItWorks.elm`): the owner’s
   guide. Keep it current in every change to lifecycle semantics, states
   or owner actions. Review against the README walkthrough and run
-  `fab-dev/lifecycle` (real browser, demo ledger, factory phase coverage).
+  `fab-dev/{lifecycle,factory-kick-backs}` (local guide, demo ledger,
+  factory phases, edges and actions).
 - **Home** (`/`): the composer (title, repo, base, brief and the **path**,
   prefilled as `<repo name>/<slug of the title>`; a suggestion not typed is
   sent `unique`, so fab suffixes it if taken; the fields beyond the title

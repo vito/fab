@@ -828,22 +828,28 @@ is the owner's guide. Update it in the same change as any lifecycle,
 state or owner action change. Reviewers should request a correction if a
 step, exception or next action doesn't match what ships.
 
-- Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. The gate
-  check compares the actual escalation options with the guide. Chromium
-  compares the rendered phase explanations to `factory.machine` and walks
-  the example against a fresh demo, including a gate rerun and a
-  **simulated** owner merge.
-- Walk the page as an owner. In the demo, use the `atlas/export` fixtures
-  in `fab-dev/lifecycle.mjs` or substitute a fresh task and question. Can
-  you find the blocker, answer it, see both revisions, tell what became
-  ready, and adopt the same path only after pressing Start? Compare the
-  workstream activity and Memory evidence with each step.
-- Expand each exception. Compare the actions with `factory/rules.dang`
-  and the `fab-dev/factory-*` cases (especially steer, kick-backs, closed
-  PRs, retry and abandonment). Check TASK effects in `ledger.go`, routing
-  in `runner.go`, derived badges in `scopes.go` and actual UI controls.
-  The demo is not the production factory. Include walkthrough results and
-  light/dark screenshots in review.
+- Start with the still and the hardest counterexample. Can you distinguish
+  recorded notes, derived badges and the factory phase without clicking?
+  Try answering under a completed workstream or dropping the last dependency
+  on paper. Surface surprising outcomes for design review; don't adjust the
+  rules to fit the drawing.
+- Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. Chromium
+  compares the visible map with `factory.machine` (phases **and** edges),
+  gate choices with their actual destinations, and the local walkthrough
+  with `step` on canned observations. Step with the keyboard on a narrow
+  screen. Back and Reset must only change the illustration.
+- Separately, follow `atlas/export` in a fresh demo (`fab-dev/lifecycle.mjs`).
+  Check the inherited decision and the sibling exclusion in Brief, then
+  compare the two blocked tasks before and after CSV. Verify both revisions,
+  prefill without a start, adoption at the same path and completion evidence.
+  The demo scripts a gate **rerun** and **simulates** the owner merge; it
+  isn't evidence for the automatic kick-back.
+- Check causes and waits too. Compare each row with `factory/rules.dang`,
+  the relevant `fab-dev/factory-*` checks (especially waiting, steer,
+  kick-backs, closed PRs, retry and abandonment) and actual controls. Check
+  TASK effects in `ledger.go`, routing in `runner.go` and derived badges in
+  `scopes.go`. Include walkthrough results and light/dark and mobile stills
+  in review.
 
 ### Checks
 
