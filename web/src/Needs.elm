@@ -26,7 +26,7 @@ stays (with where the answer went) until you dismiss it.
 import Api exposing (Need, NeedItem(..), Note, Prompt, Question)
 import Dict exposing (Dict)
 import Html exposing (Html, a, button, div, input, label, p, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, checked, class, classList, disabled, href, name, placeholder, rows, title, type_, value)
+import Html.Attributes exposing (attribute, checked, class, classList, disabled, href, name, placeholder, rel, rows, target, title, type_, value)
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
@@ -119,7 +119,7 @@ cardKey nd =
         NeedNote n ->
             noteKey n
 
-        NeedPrompt pr ->
+        NeedPrompt _ pr ->
             "p:" ++ pr.ws ++ "/" ++ pr.id
 
 
@@ -349,8 +349,8 @@ viewNeed clock showWs model nd =
         NeedNote n ->
             noteCard clock model (Just nd) n
 
-        NeedPrompt pr ->
-            promptCard clock showWs model nd pr
+        NeedPrompt links pr ->
+            promptCard clock showWs model nd links pr
 
 
 {-| head is a card's first line: what it is, where, and when.
@@ -693,8 +693,8 @@ orDefault d s =
         s
 
 
-requesterView : Prompt -> Html Msg
-requesterView pr =
+requesterView : Maybe Api.Cloud -> Prompt -> Html Msg
+requesterView links pr =
     let
         r =
             pr.requester
@@ -709,15 +709,22 @@ requesterView pr =
 
         parts =
             List.filter ((/=) "") [ r.module_, r.function ]
+
+        inspect =
+            case Api.conversationUrl links pr.traceId pr.spanId of
+                Just link ->
+                    a [ class "link-btn", href link.url, target "_blank", rel "noopener noreferrer", title "Inspect the request in Dagger Cloud" ]
+                        [ Ui.icon Icon.cloud, text (if link.anchored then "View call" else "View trace") ]
+
+                Nothing ->
+                    Ui.none
     in
     div [ class "requester" ]
-        (who
-            :: List.map (\s -> span [ class "mono faint", title r.moduleRef ] [ text s ]) parts
-        )
+        ([ who ] ++ List.map (\s -> span [ class "mono faint", title r.moduleRef ] [ text s ]) parts ++ [ inspect ])
 
 
-promptCard : Clock -> Bool -> Model -> Need -> Prompt -> Html Msg
-promptCard clock showWs model nd pr =
+promptCard : Clock -> Bool -> Model -> Need -> Maybe Api.Cloud -> Prompt -> Html Msg
+promptCard clock showWs model nd links pr =
     let
         key =
             "p:" ++ pr.ws ++ "/" ++ pr.id
@@ -759,7 +766,7 @@ promptCard clock showWs model nd pr =
                 [ Ui.when (pr.title /= "") (p [ class "need-title" ] [ text pr.title ])
                 , p [ class "need-text" ] [ text pr.message ]
                 ]
-        , requesterView pr
+        , requesterView links pr
         , holds nd
         , controls
         , status key model

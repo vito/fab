@@ -712,7 +712,7 @@ stay : String -> String
 stay here =
     case here of
         "intake" -> "Steer adds to the brief"
-        "build" -> "No push + own blocking question: wait. Steers queue until last answer."
+        "build" -> "No push + own blocking question: wait. Steers queue until last answer. On prompts, use View call when available to inspect inputs before answering."
         "gate" -> "Third BLOCK: owner decides. No verdict: Rerun the gate."
         "deliver" -> "Owner merges · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
         "done" -> "Reporter may still be writing"

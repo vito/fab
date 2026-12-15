@@ -4,6 +4,7 @@ module Ui exposing
     , avatar
     , btn
     , card
+    , cloudIcon
     , cloudLink
     , crumbs
     , empty
@@ -453,11 +454,13 @@ type alias Pull =
 cloudLink : Maybe Api.Cloud -> String -> String -> String -> Maybe (Html msg)
 cloudLink cloud traceId spanId what =
     Api.cloudUrl cloud traceId spanId
-        |> Maybe.map
-            (\url ->
-                a [ class "cloud-link", href url, target "_blank", rel "noopener", title ("Dagger Cloud: " ++ what) ]
-                    [ icon Icon.cloud ]
-            )
+        |> Maybe.map (cloudIcon what)
+
+
+cloudIcon : String -> String -> Html msg
+cloudIcon what url =
+    a [ class "cloud-link", href url, target "_blank", rel "noopener noreferrer", title ("Dagger Cloud: " ++ what) ]
+        [ icon Icon.cloud ]
 
 
 {-| crumbs is a path, each scope above the last a link into the scopes

@@ -176,7 +176,11 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
-  session's queue for you to answer in fab's UI. A dagger CLI without the
+  session's queue for you to answer in fab's UI. On a workstream prompt,
+  **View call** opens the requesting span in Dagger Cloud's Conversation
+  view so you can check the inputs before answering. Activity keeps the
+  link after resolution. With just a trace ID you get **View trace**;
+  without a trace or Cloud org there's no link. A dagger CLI without the
   flag gets a session without the queue, as before; the Sessions page says
   which sessions queue their prompts, and why not. The opt-in is sealed when
   a session opens, so a session held since before it stays without one
@@ -866,6 +870,7 @@ step, exception or next action doesn't match what ships.
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
 as builders get them),
 `fab-dev/prompts-api` fab's prompt API over the demo,
+`fab-dev/prompt-links` the Cloud links on prompt cards and in Activity,
 `fab-dev/scopes-api` scopes, Needs-you's leverage and answer routing over
 the demo, `fab-dev/ready-api` the Ready list, and `fab-dev/delete-api`
 deleting a workstream, a note and a scope over the demo. `crossSessionProbe`,
