@@ -14,6 +14,9 @@ module Api exposing
     , reviewProposal
     , ConversationAction(..)
     , getConversations
+    , ConversationHit
+    , SearchResults
+    , searchConversations
     , getConversation
     , renameConversation
     , actOnConversation
@@ -841,6 +844,30 @@ conversationRequest path payload decoder toMsg =
 getConversations : (Result Error (List Conversation) -> msg) -> Cmd msg
 getConversations =
     conversationRequest "" Nothing (D.field "conversations" (D.list conversation))
+
+
+type alias ConversationHit =
+    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String }
+
+
+type alias SearchResults =
+    { hits : List ConversationHit, more : Bool }
+
+
+searchConversations : String -> Bool -> Int -> (Result Error SearchResults -> msg) -> Cmd msg
+searchConversations term activity offset =
+    let
+        hit =
+            D.map8 ConversationHit
+                (D.field "id" D.string) (D.field "title" D.string)
+                (D.field "message" D.int) (D.field "block" D.int)
+                (D.field "kind" D.string) (str "before") (D.field "match" D.string) (str "after")
+
+        params =
+            query [ ( "q", term ), ( "activity", if activity then "true" else "" ), ( "offset", String.fromInt offset ) ]
+    in
+    conversationRequest ("/search" ++ params) Nothing
+        (D.map2 SearchResults (D.field "hits" (D.list hit)) (D.field "more" D.bool))
 
 
 getConversation : String -> (Result Error ConversationDetail -> msg) -> Cmd msg

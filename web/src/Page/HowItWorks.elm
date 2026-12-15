@@ -344,6 +344,8 @@ conversation m =
                     ]
                 ]
           else proposal
+        , Html.p [ class "small muted" ]
+            [ text "Find this discussion later in Conversations. Search saved titles and messages, or include tool calls, results and visible reasoning. Select a match to read it in context." ]
         ]
 
 

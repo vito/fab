@@ -162,6 +162,20 @@
       }
       app.ports.watchReply.subscribe(watchReply);
 
+      // After Elm paints, reveal the match through both disclosure levels
+      // and any nested scrollers (e.g. a long result inside the history).
+      app.ports.revealChat.subscribe(function (id) {
+        requestAnimationFrame(function () {
+          const target = document.getElementById(id);
+          if (!target) return;
+          for (let node = target.parentElement; node; node = node.parentElement) {
+            if (node.tagName === 'DETAILS') node.open = true;
+          }
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'center' });
+        });
+      });
+
       // Keep the requested scope even when navigating in a hidden tab.
       var source = null, stream = null, catchUp = false;
       app.ports.listen.subscribe(listen);

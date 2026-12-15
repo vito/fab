@@ -577,6 +577,13 @@ notes, use the **Accepted** link in Conversations to see history.
 You can still ask the chief
 to write a note directly or explicitly start work without a proposal.
 
+Search the Conversations list for a phrase in saved titles, your messages
+or chief replies. Check **Include tools and reasoning** to also search tool
+names, arguments, results and visible reasoning. Select a match to see it
+highlighted in the saved text (including Markdown source); **Back to results**
+returns to the same list. Clear the search field to see all conversations.
+Search stays in the page, not in thread links or the chief's context.
+
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
 Use **Rename** beside the title, then **Enter** to save or **Escape** to
 cancel. This keeps the same bookmark, messages and draft, even mid-reply.
