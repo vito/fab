@@ -260,8 +260,9 @@ type Fab {
     let page = decode(get("/v1/conversations/excerpt?id=" + esc(id) + "&turn=" + toString(turn) + "&offset=" + toString(offset)))
     let next = num(page, "next")
     let lines = [historyWarning, `[source](${str(page, "source")}) · ${str(page, "state")} · offset ${offset}`]
-    if (str(page, "owner") != "") { lines += ["Owner: " + JSON.encode(str(page, "owner"))] }
-    if (str(page, "chief") != "") { lines += ["Chief: " + JSON.encode(str(page, "chief"))] }
+    lines += objs(page, "messages").map { m =>
+      (if (str(m, "kind") == "user") { "Owner: " } else { "Chief: " }) + JSON.encode(str(m, "text"))
+    }
     if (next > 0) { lines += [`More: conversationExcerpt with offset ${next}`] }
     lines.join("\n")
   }

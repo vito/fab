@@ -34,7 +34,7 @@ func recallOffset(r *http.Request) (int, error) {
 	return int(n), err
 }
 
-// Offsets count Unicode characters across the two fields, not bytes or
+// Offsets count Unicode characters across messages, not bytes or
 // synthetic role labels. Preserve authorship even deep into a long turn.
 func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -65,19 +65,26 @@ func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	owner, chief := []rune(x.Input), []rune(x.replyText())
-	if offset >= len(owner)+len(chief) {
+	var messages []speech
+	end := offset + excerptSize
+	base, next := 0, 0
+	for _, part := range x.dialogue() {
+		text := []rune(part.Text)
+		if base < end && base+len(text) > offset {
+			part.Text = string(text[max(0, offset-base):min(len(text), end-base)])
+			messages = append(messages, part)
+		}
+		base += len(text)
+		if base > end {
+			next = end
+			break
+		}
+	}
+	if len(messages) == 0 {
 		httpError(w, 400, errors.New("offset beyond turn"))
 		return
 	}
-	end := offset + excerptSize
-	next := 0
-	if end < len(owner)+len(chief) {
-		next = end
-	}
 	writeJSON(w, 200, map[string]any{
-		"owner": string(owner[min(len(owner), offset):min(len(owner), end)]),
-		"chief": string(chief[max(0, offset-len(owner)):min(len(chief), max(0, end-len(owner)))]),
-		"state": x.State, "source": x.source(), "next": next,
+		"messages": messages, "state": x.State, "source": x.source(), "next": next,
 	})
 }

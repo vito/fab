@@ -73,6 +73,82 @@ func TestRecallPathLocation(t *testing.T) {
 	}
 }
 
+func TestRecallConfirmedFollowup(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	for _, path := range []string{"atlas/export", "atlas/private"} {
+		if _, err := s.PutNote(ctx, NoteInput{ID: path, Kind: "TASK", Text: "Orders"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := s.accept(ctx, "", "First", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1, Followups: []followup{{Text: "uncertain /atlas/private"}}}
+	if err := s.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.accept(ctx, id, "Second", "", false); err != nil {
+		t.Fatal(err)
+	}
+	guide := textMessage("USER", "Check /atlas/export")
+	guide.SendState, guide.SendIndex = "confirmed", 1
+	x.Number, x.State = 2, "paused"
+	x.Followups = []followup{{Text: guide.Text, Ref: "#1"}, {Text: "pending /atlas/private", Ref: "#2"}}
+	x.Output = []AgentMessage{
+		textMessage("ASSISTANT", strings.Repeat("語", 3000)),
+		textMessage("USER", "internal /atlas/private"),
+		guide,
+		textMessage("ASSISTANT", "Checked /atlas/export"),
+	}
+	if err := s.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(s, nil))
+	defer srv.Close()
+	var detail threadDetail
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
+	if len(detail.Related) != 1 || detail.Related[0].Turn != 2 || detail.Related[0].Path != "atlas/export" {
+		t.Fatal(detail.Related)
+	}
+	search := func(query string) []conversationHit {
+		var page conversationResults
+		call(t, srv, "GET", chats+"/search?"+query, nil, 200, &page)
+		return page.Hits
+	}
+	if hits := search("q=Check"); len(hits) != 2 || hits[0].Followup != 2 || detail.Messages[hits[0].Message].Text != guide.Text {
+		t.Fatal(hits)
+	}
+	for _, q := range []string{"path=atlas/private", "recall=true&path=atlas/private", "recall=true&q=private"} {
+		if hits := search(q); len(hits) != 0 {
+			t.Fatal(q, hits)
+		}
+	}
+	for _, q := range []string{"path=atlas/export", "recall=true&path=atlas/export", "recall=true&q=Check"} {
+		hits := search(q)
+		if len(hits) != 1 || hits[0].Kind != "user" || hits[0].Turn != 2 || hits[0].Before+hits[0].Match+hits[0].After != guide.Text {
+			t.Fatal(q, hits)
+		}
+		h := hits[0]
+		if !strings.HasPrefix(q, "recall") {
+			if detail.Messages[h.Message].Text != "Second" {
+				t.Fatal(h)
+			}
+			continue
+		}
+		if h.Source != "/conversations/"+id+"?turn=2" || h.Offset == 0 || h.Followup != 0 {
+			t.Fatal(h)
+		}
+		var excerpt struct{ Messages []speech }
+		call(t, srv, "GET", fmt.Sprintf("%s/excerpt?id=%s&turn=2&offset=%d", chats, id, h.Offset), nil, 200, &excerpt)
+		m := excerpt.Messages
+		if len(m) != 3 || m[0].Kind != "chief" || m[1] != (speech{"user", guide.Text}) || m[2] != (speech{"chief", "Checked /atlas/export"}) {
+			t.Fatal(m)
+		}
+	}
+}
+
 func TestRecallAcrossThreads(t *testing.T) {
 	ctx := t.Context()
 	db := filepath.Join(t.TempDir(), "fab.db")
@@ -188,15 +264,16 @@ func TestRecallAcrossThreads(t *testing.T) {
 		t.Fatal(h)
 	}
 	var page struct {
-		Owner, Chief, Source string
-		Next                 int
+		Messages []speech
+		Source   string
+		Next     int
 	}
 	call(t, srv, "GET", fmt.Sprintf("%s/excerpt?id=%s&turn=2&offset=%d", chats, id, h.Offset), nil, 200, &page)
-	if page.Source != h.Source || !strings.Contains(page.Chief, "CAFÉ") || page.Next != h.Offset+excerptSize || utf8.RuneCountInString(page.Chief) != excerptSize || page.Owner != "" {
+	if page.Source != h.Source || page.Next != h.Offset+excerptSize || len(page.Messages) != 1 || page.Messages[0].Kind != "chief" || !strings.Contains(page.Messages[0].Text, "CAFÉ") || utf8.RuneCountInString(page.Messages[0].Text) != excerptSize {
 		t.Fatal(page)
 	}
 	call(t, srv, "GET", chats+"/excerpt?id="+id+"&turn=1", nil, 200, &page)
-	if page.Owner != detail.Messages[0].Text || page.Chief != "" {
+	if len(page.Messages) != 1 || page.Messages[0] != (speech{"user", detail.Messages[0].Text}) {
 		t.Fatal(page)
 	}
 	call(t, srv, "GET", chats+"/excerpt?id="+demo+"&turn=1", nil, 404, nil)

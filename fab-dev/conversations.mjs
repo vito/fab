@@ -197,7 +197,7 @@ try {
   await box.press('Control+Enter');
   assert.equal((await queued).postDataJSON().pausedTurn, 1);
   await history.getByText('You · #1 · Pending').waitFor();
-  await box.fill('Check the CSV totals too.');
+  await box.fill('Check the CSV totals too for /atlas/import.');
   await send.click();
   await history.getByText('You · #2 · Pending').waitFor();
   await button('Resume').waitFor();
@@ -286,6 +286,11 @@ try {
   await focused('.mine #chat-match');
   assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Pending');
   await shot('queued-search');
+  const lookup = async query => (await (await page.request.get(`${api}/search?${query}`)).json()).hits;
+  assert.deepEqual(await lookup('path=atlas/import'), []);
+  assert.deepEqual(await lookup('recall=true&q=CSV%20totals%20too'), []);
+  assert.deepEqual(await lookup('recall=true&q=tomorrow'), []); // unsent composer
+  assert.equal(await page.locator('.chat-related').count(), 0);
   await box.clear();
   await button('Resume').click();
   await history.getByText('You · #2 · Confirmed').waitFor();
@@ -294,6 +299,9 @@ try {
   await page.waitForSelector('html[data-variant="dark"]');
   await shot('confirmed-search');
   await page.emulateMedia({ colorScheme: 'light' });
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert.equal(await search.inputValue(), 'CSV totals too');
   await search.clear();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await box.fill('And tomorrow?');
@@ -303,9 +311,32 @@ try {
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await checkTitle(id, renamed);
   assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
-    fresh, 'Focus on the export.', 'Check the CSV totals too.', `Demo chief · turn 1. You started with: ${fresh}`,
+    fresh, 'Focus on the export.', 'Check the CSV totals too for /atlas/import.', `Demo chief · turn 1. You started with: ${fresh}`,
     'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
   ]);
+  assert.equal(await history.locator('.chat-source').count(), 2);
+  assert.equal(await history.locator(`#turn-${id}-2 .prose`).innerText(), 'And tomorrow?');
+  const [recalled] = await lookup('recall=true&q=CSV%20totals%20too');
+  assert.equal(recalled.kind, 'user');
+  assert.equal(recalled.source, `/conversations/${id}?turn=1`);
+  const excerpt = await (await page.request.get(`${api}/excerpt?id=${id}&turn=1`)).json();
+  assert.deepEqual(excerpt.messages[2], { kind: 'user', text: 'Check the CSV totals too for /atlas/import.' });
+  await page.locator('.chat-related summary').click();
+  await page.locator('.chat-related').getByText('TASK /atlas/import').click();
+  await page.getByRole('link', { name: 'Discussions', exact: true }).click();
+  await hits.getByText('Mentioned · Turn 1 · You').click();
+  await focused(`#turn-${id}-1`);
+  assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, recalled.source);
+  await shot('followup-discussions');
+  await search.fill('CSV totals too');
+  await hits.getByText('You', { exact: true }).click();
+  await focused('.mine #chat-match');
+  assert.equal(new URL(page.url()).search, '');
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  await button('Back to results').click();
+  await focused('#chat-result');
+  await search.clear();
+  console.log('✔ only confirmed follow-ups enter Related, Discussions and recall; phrase jumps keep send identity');
   await link(savedID).click();
   await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
   assert.match(await history.innerText(), /interrupted/i);

@@ -100,9 +100,9 @@ func TestConversationSearch(t *testing.T) {
 	for _, private := range []string{"hidden", "Trace", "lookup", "found"} {
 		search(private, "&recall=true")
 	}
-	var excerpt struct{ Chief string }
+	var excerpt struct{ Messages []speech }
 	call(t, srv, "GET", chats+"/excerpt?id="+id+"&turn=1", nil, 200, &excerpt)
-	if excerpt.Chief != strings.Repeat("🍐", 90)+"[Ä]"+strings.Repeat("界", 90) {
+	if len(excerpt.Messages) != 2 || excerpt.Messages[1] != (speech{"chief", strings.Repeat("🍐", 90) + "[Ä]" + strings.Repeat("界", 90)}) {
 		t.Fatal(excerpt)
 	}
 	for name, value := range map[string]string{"X-Fab-Persistent": "1", "X-Fab-Client": "chief"} {

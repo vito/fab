@@ -511,13 +511,17 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   confirmation. One hit per matching title or block, in conversation
   list then transcript order. Pass `offset` to skip hits (50 per page).
   Use `path=…` instead of `q` for one hit per related turn, with `relation`
-  and a one-based `turn`. The path need not appear in the text.
+  and a one-based `turn`. The path need not appear in the text. Pending and
+  uncertain sends are searchable by the owner, but only confirmed follow-ups
+  count as dialogue for Related, Discussions and chief recall. They belong
+  to the turn in which they were sent.
 - `recall=true` restricts the same endpoint to owner input, chief prose and
   accepted proposal links. Required for chief clients. No titles or activity;
   ten matching turns per page with source URLs. For more context use
   `GET /v1/conversations/excerpt?id=…&turn=…&offset=…` with a hit's character
-  offset (default 0). This returns up to 2400 characters across `owner` and
-  `chief` with `state`, `source` and `next` (0 at end).
+  offset (default 0). This returns up to 2400 characters in chronological
+  `messages:[{kind,text}]` (`user` or `chief`) with `state`, `source` and
+  `next` (0 at end).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?,finding?,suggested?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to

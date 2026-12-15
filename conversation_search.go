@@ -153,16 +153,15 @@ func (q conversationSearch) search(t thread, ps []proposal, yield func(conversat
 			message += 1 + len(x.Output) + len(x.outstanding())
 		} else {
 			base := 0
-			for i, body := range []string{x.Input, x.replyText()} {
-				if loc := q.pattern.FindStringIndex(body); loc != nil {
-					kind := []string{"user", "chief"}[i]
-					h := matchHit(-1, -1, kind, body, loc)
-					if !yield(h.forRecall(x, base+utf8.RuneCountInString(body[:loc[0]]))) {
+			for _, part := range x.dialogue() {
+				if loc := q.pattern.FindStringIndex(part.Text); loc != nil {
+					h := matchHit(-1, -1, part.Kind, part.Text, loc)
+					if !yield(h.forRecall(x, base+utf8.RuneCountInString(part.Text[:loc[0]]))) {
 						return
 					}
 					break
 				}
-				base += utf8.RuneCountInString(body)
+				base += utf8.RuneCountInString(part.Text)
 			}
 		}
 	}
@@ -177,14 +176,13 @@ func matchHit(i, j int, kind, body string, loc []int) conversationHit {
 // A relationship may have no literal in the dialogue. Anchor it at the
 // turn's input and quote prose only, even for a successful tool action.
 func (q conversationSearch) pathHit(x turn, message int, ref discussionRef) conversationHit {
-	kind, body, base := "user", x.Input, 0
-	if ref.chief {
-		kind, body, base = "chief", x.replyText(), utf8.RuneCountInString(x.Input)
+	if ref.part.Kind == "" {
+		ref.part = speech{"user", x.Input}
 	}
-	h := matchHit(message, -1, kind, body, []int{ref.pos, ref.end})
+	h := matchHit(message, -1, ref.part.Kind, ref.part.Text, []int{ref.pos, ref.end})
 	h.Turn, h.Relation = x.Number, ref.relation
 	if q.recall {
-		h = h.forRecall(x, base+utf8.RuneCountInString(body[:ref.pos]))
+		h = h.forRecall(x, ref.base+utf8.RuneCountInString(ref.part.Text[:ref.pos]))
 	}
 	return h
 }

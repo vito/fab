@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Resolve paths against current objects, not against a copy of notes made
@@ -91,21 +92,30 @@ func (s *Store) related(ctx context.Context, t thread, ps []proposal) ([]discuss
 	return out, nil
 }
 
-// Only owner input and assistant prose are searchable. In particular, the
-// engine also uses USER for tool results. Do not promote them (including
-// earlier recall results), reasoning, or proposal bodies into the corpus.
-func (x turn) replyText() string {
-	var parts []string
+type speech struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// Relationships and recall share this chronological projection. A mailbox
+// receipt isn't dialogue, and USER alone can mean a tool result.
+func (x turn) dialogue() []speech {
+	parts := []speech{{"user", x.Input}}
 	for _, msg := range x.Output {
-		if msg.Role == "ASSISTANT" {
-			for _, b := range searchBlocks(msg) {
-				if b.Kind == "TEXT" && b.Text != "" {
-					parts = append(parts, b.Text)
-				}
+		kind := "chief"
+		switch {
+		case msg.Role == "USER" && msg.SendState == "confirmed":
+			kind = "user"
+		case msg.Role != "ASSISTANT":
+			continue
+		}
+		for _, b := range searchBlocks(msg) {
+			if b.Kind == "TEXT" && b.Text != "" {
+				parts = append(parts, speech{kind, b.Text})
 			}
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	return parts
 }
 
 // Match whole paths, not prefixes, URLs, or ordinary single words. A
@@ -116,22 +126,26 @@ var pathToken = regexp.MustCompile(`[\pL\pN/._-]+`)
 // With no mention, the zero location is the start of the owner's input.
 type discussionRef struct {
 	relation string
-	chief    bool
-	pos, end int // byte offsets in this speaker's prose
+	part     speech
+	base     int // characters before this part of the turn
+	pos, end int // byte offsets within part.Text
 }
 
 func (x turn) references(paths formerPaths, ps []proposal, actions bool) map[string]discussionRef {
 	refs := map[string]discussionRef{}
-	for i, text := range []string{x.Input, x.replyText()} {
+	base := 0
+	for _, part := range x.dialogue() {
+		text := part.Text
 		for _, span := range pathToken.FindAllStringIndex(text, -1) {
 			token := text[span[0]:span[1]]
 			if strings.Contains(token, "/") && !strings.HasPrefix(token, "//") {
 				path := paths.current(strings.Trim(strings.TrimSuffix(token, "."), "/"))
 				if _, seen := refs[path]; !seen {
-					refs[path] = discussionRef{relation: "Mentioned", chief: i == 1, pos: span[0], end: span[0] + len(strings.TrimSuffix(token, "."))}
+					refs[path] = discussionRef{relation: "Mentioned", part: part, base: base, pos: span[0], end: span[0] + len(strings.TrimSuffix(token, "."))}
 				}
 			}
 		}
+		base += utf8.RuneCountInString(text)
 	}
 	for _, p := range ps {
 		if p.State == "accepted" && slices.Contains(p.Turns, x.Number) {
