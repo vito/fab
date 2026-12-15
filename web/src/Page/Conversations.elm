@@ -17,6 +17,7 @@ import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Json.Decode as D
+import NoteCompletion as Paths
 import Prose exposing (prose)
 import Proposals
 import Related
@@ -104,6 +105,7 @@ type alias Model =
     , models : List Api.CatalogModel
     , threads : Maybe (List Conversation)
     , listError : String
+    , paths : Paths.Model
     , search : Search.Model
     , preview : Maybe Preview
     , outgoing : Maybe Preview
@@ -135,7 +137,7 @@ init flags =
     in
     { active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , search = Search.init
+    , paths = Paths.init, search = Search.init
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
     , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
@@ -170,6 +172,7 @@ type Msg
     | SaveTitle String
     | TitleSaved String (Result Api.Error String)
     | Edit Target Draft
+    | Complete Target Paths.Msg
     | RestoreDrafts D.Value
     | StorageFailed
     | Uploads Target (List String)
@@ -232,7 +235,7 @@ leave m =
 
 reset : Model -> Model
 reset m =
-    invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+    invalidate { m | active = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
 
 
 enter : Target -> Int -> String -> Model -> ( Model, Cmd Msg )
@@ -429,7 +432,7 @@ update shared msg m =
         RestoreDrafts value ->
             case D.decodeValue draftsDecoder value of
                 Ok drafts ->
-                    refresh ( { m | drafts = drafts }, Cmd.none )
+                    refresh ( { m | drafts = drafts, paths = Paths.close m.paths }, Cmd.none )
 
                 Err _ ->
                     ( { m | storageFailed = True }, Cmd.none )
@@ -498,6 +501,30 @@ update shared msg m =
 
                     _ ->
                         refresh ( invalidateReads updated, Cmd.none )
+
+        Complete target event ->
+            if m.active /= Just target || Dict.member (url target) m.sending then
+                stay
+
+            else
+                let
+                    ( paths, cmd ) =
+                        Paths.update event m.paths
+
+                    next =
+                        { m | paths = paths }
+                in
+                withCmd (Cmd.map (Complete target) cmd) <|
+                    case event of
+                        Paths.Input body _ ->
+                            let
+                                draft =
+                                    draftFor target m
+                            in
+                            update shared (Edit target { draft | body = body }) next
+
+                        _ ->
+                            ( next, Cmd.none )
 
         Edit target draft ->
             if Dict.member (url target) m.sending then
@@ -851,6 +878,7 @@ submit target action m =
         -- On reload before a send receipt, restore a warning, not a retry.
         -- Keep the prior uncertainty in memory in case this attempt is refused.
         ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors
+            , paths = Paths.close m.paths
             , sequence = m.sequence + 1
             , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
           }
@@ -1259,10 +1287,11 @@ composer target m =
                     , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
                     [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
         , Ui.growingTextarea draft.body
-            [ attribute "aria-label" "Message to chief", rows 2
-            , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
-            , disabled busy, onInput (\s -> Edit target { draft | body = s })
-            ]
+            ([ attribute "aria-label" "Message to chief", rows 2
+             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
+             , disabled busy
+             ] ++ Paths.attributes (Complete target) m.paths)
+            (Paths.view draft.body m.paths)
         , div [ class "row" ]
             [ Html.label [ class "private-upload" ]
                 [ text "Attach or paste PNG/JPEG"

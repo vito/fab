@@ -118,6 +118,98 @@ for (const name of ['submit', 'keydown']) {
   }, true);
 }
 
+// The mirror gives us the typed path's actual line boxes, even inside a
+// wrapped, scrolling draft. Float the list outside the footer's scroll clip.
+function positionNoteOptions() {
+  const list = document.getElementById('note-options');
+  if (!list) return;
+  const mirror = list.parentElement.querySelector('.note-mirror');
+  const box = list.parentElement.querySelector('textarea');
+  mirror.style.width = box.clientWidth + 'px';
+  mirror.scrollTop = box.scrollTop;
+  const anchor = mirror.querySelector('.chat-object');
+  const lastLine = () => Array.from(anchor.getClientRects()).at(-1);
+  let line = lastLine();
+  const bounds = box.getBoundingClientRect();
+  // A preview can lower the reply's height cap without scrolling its caret.
+  // Correct only on shrink, never when the user scrolls away from the token.
+  if (line && box === document.activeElement && bounds.height < Number(mirror.dataset.fieldHeight) && line.bottom > bounds.bottom) {
+    box.scrollTop += Math.ceil(line.bottom - bounds.bottom);
+    mirror.scrollTop = box.scrollTop;
+    line = lastLine();
+  }
+  mirror.dataset.fieldHeight = bounds.height;
+  const top = window.visualViewport.offsetTop;
+  const bottom = top + window.visualViewport.height;
+  if (!line || line.bottom < Math.max(top, bounds.top) || line.top > Math.min(bottom, bounds.bottom)) {
+    // Release arrow keys as well as Enter once the anchor has scrolled away.
+    box.dispatchEvent(new Event('dismisspaths'));
+    return;
+  }
+  const above = line.top - top;
+  const below = bottom - line.bottom;
+  const up = below < Math.min(innerHeight * 0.28 + 12, above);
+  list.style.setProperty('--room', Math.max(0, (up ? above : below) - 12) + 'px');
+  list.style.left = Math.max(8, Math.min(line.left - 28, document.documentElement.clientWidth - list.offsetWidth - 8)) + 'px';
+  list.style.top = (up ? line.top - list.offsetHeight - 4 : line.bottom + 4) + 'px';
+  list.style.visibility = 'visible';
+}
+document.addEventListener('scroll', e => {
+  if (e.target.id !== 'note-options') positionNoteOptions();
+}, true);
+window.visualViewport.addEventListener('resize', positionNoteOptions);
+window.visualViewport.addEventListener('scroll', positionNoteOptions);
+
+// Replace synchronously: a round trip through an Elm port can race the next
+// keystroke. Keep the textarea focused and take the normal draft input path.
+function insertNotePath(event, option) {
+  const box = document.querySelector('.chat-composer textarea:focus');
+  const {start, caret, end} = option.parentElement.dataset;
+  if (!box || box.disabled || box.selectionStart !== +caret || box.selectionEnd !== +caret) return;
+  event.preventDefault();
+  if (event.type === 'click' && event.detail) {
+    noteClick = { x: event.clientX, y: event.clientY, at: event.timeStamp };
+  }
+
+  // Unlike setRangeText, native insertText participates in undo/redo.
+  // Mark its synchronous input so the inserted slash doesn't reopen the list.
+  box.setSelectionRange(+start, +end);
+  const completed = e => { e.completed = true; };
+  box.addEventListener('input', completed, true);
+  try {
+    if (document.execCommand?.('insertText', false, option.dataset.path)) return;
+  } finally {
+    box.removeEventListener('input', completed, true);
+  }
+  box.setRangeText(option.dataset.path, +start, +end, 'end');
+  box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
+}
+// A second click can land on Send (or another action) as the list vanishes.
+// The target change can reset click.detail to 1. Leave keyboard clicks alone.
+let noteClick;
+for (const name of ['mousedown', 'click']) {
+  document.addEventListener(name, e => {
+    if (!noteClick || !e.detail || e.timeStamp - noteClick.at >= 600) return;
+    // Trust the browser's double-tap distance even when a finger drifts.
+    if (e.detail === 1 && Math.hypot(e.clientX - noteClick.x, e.clientY - noteClick.y) >= 12) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+}
+document.addEventListener('mousedown', e => {
+  if (e.target.closest('#note-options')) e.preventDefault();
+});
+document.addEventListener('click', e => {
+  const option = e.target.closest('#note-options [role=option]');
+  if (option) insertNotePath(e, option);
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.isComposing ||
+      !e.target.matches?.('.chat-composer textarea')) return;
+  const option = document.querySelector('#note-options [aria-selected=true]');
+  if (option && getComputedStyle(option).visibility === 'visible') insertNotePath(e, option);
+});
+
 // boot.js: what fab's Elm app can't do itself. Loaded in <head>, after
 // themes.js, so the page paints in its colour scheme; fab.start() runs the
 // app once app.js is loaded and wires its ports:
@@ -227,6 +319,19 @@ for (const name of ['submit', 'keydown']) {
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());
       });
+      // Image previews can move the field without a scroll or viewport change.
+      // Observe the list too, so its removal ends the observation.
+      const noteLayout = new ResizeObserver(revealNoteOption);
+      function revealNoteOption() {
+        const list = document.getElementById('note-options');
+        if (!list) return noteLayout.disconnect();
+        noteLayout.observe(list);
+        noteLayout.observe(list.closest('.chat-composer'));
+        noteLayout.observe(list.parentElement);
+        positionNoteOptions();
+        list.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
+      }
+      app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(revealNoteOption));
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
         try {
           var current = drafts();

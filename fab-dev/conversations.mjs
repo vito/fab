@@ -67,6 +67,180 @@ try {
   assert.deepEqual(posts, []);
   await shot('demo-new');
 
+  // Real current notes: prefer the basename to an earlier parent hit, and
+  // distinguish identical basenames by path and title. Don't offer namespaces.
+  for (const [id, text] of [
+    ['alpha/conver/check', 'Check the inputs'],
+    ['atlas/gate/convergence', 'Review changes since the last round'],
+    ['billing/gate/convergence', 'Reconcile account totals'],
+    ['atlas/go.mod', 'Dependency versions'],
+  ]) {
+    const note = await page.request.post('/v1/notes', { data: { id, text, kind: 'DECISION' } });
+    assert.equal(note.status(), 201);
+  }
+  const paths = page.getByRole('listbox', { name: 'Note paths' });
+  const selectedPath = paths.getByRole('option', { selected: true });
+  const noPaths = () => paths.waitFor({ state: 'detached' });
+  const partialPath = page.locator('.note-mirror .chat-object');
+  const pathStyle = el => [getComputedStyle(el).color, getComputedStyle(el).textDecorationLine];
+  async function checkInline(token) {
+    await paths.waitFor();
+    assert.equal(await partialPath.textContent(), token);
+    assert.deepEqual(await partialPath.evaluate(pathStyle), await selectedPath.locator('.chat-object').evaluate(pathStyle));
+    assert.doesNotMatch(await paths.innerText(), /\b(DECISION|TASK|QUESTION)\b/);
+    const line = await partialPath.boundingBox(), list = await paths.boundingBox();
+    assert(list.x <= line.x && line.x <= list.x + list.width);
+    assert(Math.min(Math.abs(line.y - list.y - list.height), Math.abs(list.y - line.y - line.height)) < 10);
+    assert(list.x >= 0 && list.x + list.width <= page.viewportSize().width);
+  }
+  await box.fill('/');
+  await paths.waitFor();
+  assert.equal(await paths.getByText('/alpha/conver', { exact: true }).count(), 0);
+  await box.pressSequentially('conver');
+  assert.match(await selectedPath.innerText(), /\/atlas\/gate\/convergence[\s\S]*Review changes/);
+  await box.press('ArrowDown');
+  assert.match(await selectedPath.innerText(), /\/billing\/gate\/convergence[\s\S]*Reconcile account/);
+  await checkInline('/conver');
+  await shot('note-paths');
+  await box.press('Escape');
+  await noPaths();
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), '/conver\n');
+  const scopeReads = [];
+  const trackScopes = req => {
+    if (new URL(req.url()).pathname === '/v1/scopes') scopeReads.push(req);
+  };
+  page.on('request', trackScopes);
+  await box.pressSequentially('/go');
+  await paths.getByText('/atlas/go.mod').waitFor();
+  await box.press('.');
+  await noPaths();
+  await box.pressSequentially('mod');
+  await paths.getByText('/atlas/go.mod').waitFor();
+  assert.equal(scopeReads.length, 1);
+  await box.press('Enter');
+  await noPaths();
+  await box.press('.');
+  assert.equal(await box.inputValue(), '/conver\n/atlas/go.mod.');
+  await noPaths();
+  assert.equal(scopeReads.length, 1, 'punctuation after completion must not start a lookup');
+  for (const literal of ['https://example.org/conver', '//example.org/conver', 'a/conver', '1/2',
+                         'https://example.org?q=(/conver', 'See //example.org?q=(/conver']) {
+    await box.fill(literal);
+    await noPaths();
+    await box.press('Enter');
+    assert.equal(await box.inputValue(), literal + '\n');
+  }
+  page.off('request', trackScopes);
+  assert.equal(scopeReads.length, 1, 'literal URLs must not start a lookup');
+  await box.fill('Literal /conver');
+  await paths.waitFor();
+  await box.press('Home');
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), '\nLiteral /conver');
+  const beforePath = 'Check /atlas/import first.\nThen 🔎 (';
+  const afterPath = '). Keep this suffix.';
+  await box.fill(beforePath + 'obsolete' + afterPath);
+  await box.evaluate((el, n) => el.setSelectionRange(n, n), beforePath.length);
+  await box.pressSequentially('/bill/verg');
+  await selectedPath.getByText('/billing/gate/convergence').waitFor();
+  assert.equal(await paths.getByRole('option').count(), 1);
+  await box.press('Enter');
+  await noPaths();
+  const completed = beforePath + '/billing/gate/convergence';
+  assert.equal(await box.inputValue(), completed + afterPath);
+  assert(await box.evaluate(el => el === document.activeElement));
+  const checkDraft = async expected => {
+    assert.equal(await box.inputValue(), expected);
+    await page.waitForFunction(body => JSON.parse(sessionStorage.getItem('fab-conversation-drafts'))['/conversations'].body === body, expected);
+  };
+  await box.press('Control+z');
+  await checkDraft(beforePath + '/bill/vergobsolete' + afterPath);
+  await box.press('Control+y');
+  await checkDraft(completed + afterPath);
+  await noPaths();
+  await page.keyboard.type(' now');
+  await checkDraft(completed + ' now' + afterPath);
+  await reload();
+  assert.equal(await box.inputValue(), completed + ' now' + afterPath);
+
+  // Pasting an image moves the field even though the viewport hasn't changed.
+  const previewPNG = {
+    name: 'preview.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+  };
+  const pastePNG = () => box.evaluate((el, bytes) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([new Uint8Array(bytes)], 'paste.png', {type: 'image/png'}));
+    el.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, clipboardData}));
+  }, [...previewPNG.buffer]);
+  const thumb = page.locator('.chat-composer .private-thumb');
+  await box.fill('Look at /');
+  await paths.waitFor();
+  const beforePaste = await partialPath.boundingBox();
+  await pastePNG();
+  await thumb.waitFor();
+  assert((await partialPath.boundingBox()).y > beforePaste.y);
+  await checkInline('/');
+  await thumb.click();
+  await thumb.waitFor({ state: 'detached' });
+
+  // Put the second suggestion over Send. Its removal after the first click
+  // must not let the second click through to the exposed button.
+  const widePrefix = 'W'.repeat(34) + ' ';
+  await box.fill(widePrefix + '/conver');
+  const secondOption = paths.getByRole('option').nth(1);
+  await secondOption.waitFor();
+  const sendRect = await send.boundingBox(), optionRect = await secondOption.boundingBox();
+  const x = sendRect.x + sendRect.width / 2, y = optionRect.y + 6;
+  assert(x > optionRect.x && x < optionRect.x + optionRect.width && y > sendRect.y && y < sendRect.y + sendRect.height);
+  await page.mouse.dblclick(x, y, { delay: 75 });
+  await noPaths();
+  assert(await send.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
+  await checkDraft(widePrefix + '/billing/gate/convergence');
+  await box.clear();
+
+  // A finger can travel farther than the mouse proximity guard between taps.
+  const touch = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  touch.on('request', capture);
+  await touch.goto(page.url(), { waitUntil: 'domcontentloaded' });
+  const touchBox = touch.locator('.chat-composer textarea');
+  await touchBox.fill('Look at /');
+  await touch.locator('#note-options').waitFor();
+  await touch.evaluate(() => document.fonts.ready);
+  const touchSend = touch.getByRole('button', { name: 'Send', exact: true });
+  const rect = await touchSend.boundingBox();
+  const tx = rect.x + rect.width / 2, ty = rect.y + rect.height / 2;
+  await touch.touchscreen.tap(tx, ty);
+  await touch.waitForTimeout(100);
+  assert(await touchSend.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [tx + 14, ty]));
+  await touch.evaluate(() => document.addEventListener('submit', () => { window.submitted = true; }, true));
+  await touch.touchscreen.tap(tx + 14, ty);
+  assert.equal(await touch.evaluate(() => !!window.submitted), false);
+  assert.match(await touchBox.inputValue(), /^Look at \/.+/);
+  await touch.close();
+
+  // Keep the last keyboard choice visible as the viewport shortens.
+  await page.setViewportSize({ width: 375, height: 640 });
+  await box.fill('See /');
+  await paths.waitFor();
+  await box.press('ArrowUp');
+  const lastPath = await paths.getByRole('option').last().getAttribute('data-path');
+  assert.equal(await selectedPath.getAttribute('data-path'), lastPath);
+  await page.setViewportSize({ width: 375, height: 360 });
+  await page.waitForFunction(() => {
+    const list = document.querySelector('#note-options');
+    const bounds = list.getBoundingClientRect();
+    const item = list.querySelector('[aria-selected=true]').getBoundingClientRect();
+    return bounds.height < 110 && item.top >= bounds.top && item.bottom <= bounds.bottom;
+  });
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), 'See ' + lastPath);
+  await box.clear();
+  await page.setViewportSize({ width: 1280, height: 840 });
+  assert.deepEqual(posts, []);
+  console.log('✔ slash lookup, basename ranking, segment narrowing, Escape, literals and in-place draft insertion');
+
   // No transcript has been loaded yet. Search the saved dialogue, then
   // open matches in paired activity without losing the result list.
   const search = page.getByRole('searchbox', { name: 'Search conversations' });
@@ -184,14 +358,17 @@ try {
     // Chromium can leave a few pixels of leading below the visible caret.
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
   });
+  await box.pressSequentially('Review /conver');
+  await checkInline('/conver');
+  assert.equal(await page.locator('.note-mirror').evaluate(el => el.scrollTop), await box.evaluate(el => el.scrollTop));
+  await box.evaluate(el => { el.scrollTop = 0; });
+  await partialPath.waitFor({ state: 'detached' });
+  await box.press('ArrowUp');
+  assert(await box.evaluate(el => el.selectionStart < el.value.length && el.scrollTop > 0));
   const inFooter = el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom;
   assert(await send.evaluate(inFooter));
   // A draft with images can't queue. Don't strand the paused turn behind
   // a disabled Send, even with a full textarea and a narrow viewport.
-  const previewPNG = {
-    name: 'preview.png', mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
-  };
   await checkFooter(send);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
   await chooser.setFiles(previewPNG);
@@ -201,6 +378,21 @@ try {
   await checkFooter(button('Resume'));
   assert(await button('Resume').evaluate(inFooter));
   await page.locator('.chat-composer .private-thumb').click();
+  await send.waitFor();
+  // A pasted image lowers the reply height cap. Unlike deliberate scrolling,
+  // that resize must keep both the focused line and completion visible.
+  await box.fill('hello\n'.repeat(25) + '/conver');
+  await checkInline('/conver');
+  const beforeShrink = await box.boundingBox();
+  await pastePNG();
+  await thumb.waitFor();
+  await checkInline('/conver');
+  const afterShrink = await box.boundingBox(), anchor = await partialPath.boundingBox();
+  assert(afterShrink.height < beforeShrink.height);
+  assert(anchor.y >= afterShrink.y && anchor.y + anchor.height <= afterShrink.y + afterShrink.height + 1);
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), 'hello\n'.repeat(25) + '/atlas/gate/convergence');
+  await thumb.click();
   await send.waitFor();
   // Two pastes in one event loop turn: the second arrives before FileReader completes.
   let pasteWarning;
@@ -225,7 +417,17 @@ try {
   await box.press('Control+Enter');
   assert.equal((await queued).postDataJSON().pausedTurn, 1);
   await history.getByText('You · #1 · Pending').waitFor();
-  await box.fill('Check the CSV totals too for /atlas/import.');
+  // Complete by pointer while paused. Only Send may queue this follow-up;
+  // after confirmation follow its exact path through Related and Discussions.
+  await box.fill('Check the CSV totals too for /imp');
+  await checkInline('/imp');
+  const draftStyle = await partialPath.evaluate(pathStyle);
+  await paths.getByText('/atlas/import').click();
+  await noPaths();
+  assert(await box.evaluate(el => el === document.activeElement));
+  await page.keyboard.type('.');
+  assert.equal(await box.inputValue(), 'Check the CSV totals too for /atlas/import.');
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/messages`]);
   await send.click();
   await history.getByText('You · #2 · Pending').waitFor();
   await button('Resume').waitFor();
@@ -352,6 +554,8 @@ try {
   const related = page.locator('.chat-related');
   const toggleRelated = related.locator(':scope > summary');
   assert.equal(await history.locator('.mine .chat-object').innerText(), '/atlas/import');
+  assert.deepEqual(await history.locator('.mine .chat-object').evaluate(pathStyle), draftStyle);
+  assert.deepEqual(await lookup('path=imp'), []);
   await toggleRelated.click();
   await related.getByText('Mentions · 1').click();
   await related.getByText('TASK /atlas/import').click();

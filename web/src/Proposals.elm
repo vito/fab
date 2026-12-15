@@ -538,7 +538,7 @@ editor busy p =
         field label height current apply =
             Html.label []
                 [ text label
-                , Ui.growingTextarea current [ class "input", disabled busy, rows height, onInput (apply >> set) ]
+                , Ui.growingTextarea current [ class "input", disabled busy, rows height, onInput (apply >> set) ] []
                 ]
 
         list label current apply =
