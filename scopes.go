@@ -572,6 +572,7 @@ type ScopeNode struct {
 	Kind    string `json:"kind,omitempty"`
 	Status  string `json:"status,omitempty"`
 	Title   string `json:"title,omitempty"`
+	HasBody bool   `json:"hasBody,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Blocked bool   `json:"blocked,omitempty"`
 	// Ready: a TASK ready to start (NoteIndex.Ready).
@@ -609,6 +610,7 @@ func (x *NoteIndex) Scopes() []ScopeNode {
 	for id, n := range x.Notes {
 		node := get(id)
 		node.Kind, node.Status, node.Title = n.Kind, n.Status, firstLine(n.Text)
+		node.HasBody = strings.Contains(strings.TrimSpace(n.Text), "\n")
 		node.Blocked = n.Kind == "TASK" && x.Blocked(id)
 		node.Ready = x.Ready(id)
 		lev := 0

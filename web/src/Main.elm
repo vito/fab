@@ -104,6 +104,9 @@ type Page
 
 type alias Model =
     { shared : Shared
+    , url : Url
+    , reading : Maybe (Result Api.Error Api.NoteHistory)
+    , request : Int
     , page : Page
     , visit : Int
     , chats : Chats.Model
@@ -123,6 +126,9 @@ type Msg
     = UrlRequested Browser.UrlRequest
     | UrlChanged Url
     | OnPage Int PageMsg
+    | ReadNote Int (Result Api.Error Api.NoteHistory)
+    | CloseNote
+    | DeleteNote Api.Note
     | GotZone Time.Zone
     | Tick Time.Posix
     | Refresh Time.Posix
@@ -174,10 +180,11 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
+        |> loadReader
 
 
 
@@ -287,7 +294,6 @@ memoryFilters url =
     , label = q "label"
     , kind = q "kind"
     , status = q "status"
-    , note = q "note"
     }
 
 
@@ -387,6 +393,100 @@ reload model =
 
 
 
+-- Note links overlay the current visit, including its drafts and scroll
+-- position. Keep accepting /memory?note= links from other views.
+noteId : Url -> String
+noteId url =
+    case url.fragment of
+        Just hash ->
+            if String.startsWith "note=" hash then
+                String.dropLeft 5 hash |> Url.percentDecode |> Maybe.withDefault ""
+
+            else
+                ""
+
+        Nothing ->
+            query url "note"
+
+
+changeUrl : Url -> Model -> ( Model, Cmd Msg )
+changeUrl url model =
+    let
+        next =
+            { model | url = url, reading = Nothing, picker = False }
+
+        overlay =
+            (noteId url /= "" || noteId model.url /= "") && url.path == model.url.path && url.query == model.url.query
+    in
+    (if overlay then
+        ( next, Cmd.none )
+
+     else
+        case within model.page url of
+            Just page ->
+                setPage next page
+
+            Nothing ->
+                route model.shared url
+                    |> setPage { next | visit = model.visit + 1, gen = model.gen + 1 }
+                    |> follow
+    )
+        |> loadReader
+
+
+loadReader : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+loadReader ( model, cmd ) =
+    let
+        id = noteId model.url
+        request = model.request + 1
+    in
+    if id == "" then
+        ( model, cmd )
+
+    else
+        ( { model | request = request }, Cmd.batch [ cmd, Api.getNote id (ReadNote request) ] )
+
+
+closeReader : Model -> Cmd Msg
+closeReader model =
+    let
+        url = model.url
+        params = Maybe.withDefault "" url.query |> String.split "&" |> List.filter (not << String.startsWith "note=") |> String.join "&"
+    in
+    Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
+
+
+reader : Model -> Html Msg
+reader model =
+    let
+        id = noteId model.url
+        delete =
+            case model.page of
+                Memory _ -> Just DeleteNote
+                _ -> Nothing
+    in
+    if id == "" then
+        Ui.none
+
+    else
+        Html.node "note-reader" []
+            [ Html.node "dialog"
+                [ class "reader", attribute "aria-label" ("Note " ++ id)
+                , Html.Events.preventDefaultOn "cancel" (D.succeed ( CloseNote, True ))
+                ]
+                [ div [ class "reader-bar" ]
+                    [ Ui.icon Icon.notebookPen
+                    , span [ class "mono grow" ] [ text id ]
+                    , button [ class "btn btn-ghost", onClick CloseNote, attribute "aria-label" "Close note" ] [ Ui.icon Icon.x ]
+                    ]
+                , case model.reading of
+                    Nothing -> Ui.loading
+                    Just (Err e) -> Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
+                    Just (Ok h) -> Memory.reader model.shared delete h
+                ]
+            ]
+
+
 -- UPDATE
 
 
@@ -411,15 +511,24 @@ update msg model =
             ( model, Nav.load href )
 
         UrlChanged url ->
-            case within model.page url of
-                Just next ->
-                    setPage model next
+            changeUrl url model
 
-                Nothing ->
-                    -- A fresh model, even for A → B → A. Retire any pending debounce too.
-                    route shared url
-                        |> setPage { model | visit = model.visit + 1, gen = model.gen + 1, picker = False }
-                        |> follow
+        ReadNote request result ->
+            if request == model.request then
+                ( { model | reading = Just result }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
+
+        CloseNote ->
+            ( model, closeReader model )
+
+        DeleteNote n ->
+            let
+                ( next, cmd ) =
+                    update (OnPage model.visit (MemoryMsg (Memory.openDelete n))) model
+            in
+            ( next, Cmd.batch [ cmd, closeReader model ] )
 
         GotZone z ->
             ( { model | shared = { shared | clock = { clock | zone = z } } }, Cmd.none )
@@ -428,14 +537,14 @@ update msg model =
             ( { model | shared = { shared | clock = { clock | now = Time.posixToMillis t } } }, Cmd.none )
 
         Refresh _ ->
-            reload model
+            reload model |> loadReader
 
         Feed _ ->
             ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
 
         Debounced gen ->
             if gen == model.gen then
-                reload model
+                reload model |> loadReader
 
             else
                 ( model, Cmd.none )
@@ -569,6 +678,7 @@ view model =
         [ div [ class "app" ]
             [ topbar model
             , Html.main_ [ class "page" ] doc.body
+            , reader model
             ]
         ]
     }

@@ -390,7 +390,7 @@ try {
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
   await scope.click();
-  await page.locator('summary').filter({ hasText: 'Brief' }).click();
+  await page.locator('summary').filter({ hasText: 'Scope context' }).click();
   const brief = page.locator('pre.brief').filter({ hasText: 'Which format?' });
   await brief.waitFor();
   assert.match(await brief.innerText(), /Use UTC/);
@@ -465,7 +465,23 @@ try {
   assert.equal((await read(followUp)).history[2].text, 'Yes');
   await decisions.locator('[data-note="fab/ui/theme-default"]').getByText('check:themes').waitFor();
   await decisions.locator(`[data-note="${question}"]`).click();
-  await page.locator('.history').getByText('Which format?').waitFor();
+  await page.locator('.history > .note-body').getByText('Which format?').waitFor();
+  const reader = page.locator('dialog.reader');
+  assert.equal(await reader.locator('.history > .note-body .note-card-text').innerText(), 'CSV');
+  await page.keyboard.press('Escape');
+  await decision.click();
+  await reader.getByText('Only partials', {exact:true}).waitFor();
+  assert.equal(await reader.locator('.history > .note-body .note-card-question').count(), 0);
+  const answered = reader.locator('.rev').first();
+  await answered.locator('summary').click();
+  assert.equal(await answered.locator('.note-card-question').innerText(), 'Include cancelled orders?');
+  assert.equal(await answered.locator('.note-card-text').innerText(), 'Yes');
+  await reader.getByLabel('Close note').click();
+  await standalone.click();
+  await reader.getByText('Use UTC', {exact:true}).waitFor();
+  assert.equal(await reader.locator('.note-card-question').count(), 0);
+  await page.goBack();
+  await reader.waitFor({state:'hidden'});
   console.log('✔ legacy evidence and answer history in Memory');
 
   // The sticky nav stays available far down Memory. Start at the first still.

@@ -1428,13 +1428,13 @@ story roles questions e =
             Just ( Icon.notebookPen, "tone-muted", [ span [ class "muted" ] [ text (D.decodeValue D.string d |> Result.withDefault (E.encode 0 d)) ] ] )
 
         "note.recorded" ->
-            Just ( Icon.notebookPen, "tone-purple", [ b [] [ text (String.toLower (fieldStr "kind" d)) ], text " ", a [ class "mono", href (Api.scopeHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
+            Just ( Icon.notebookPen, "tone-purple", [ b [] [ text (String.toLower (fieldStr "kind" d)) ], text " ", a [ class "mono", href (Api.readHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
 
         "note.answered" ->
             Just ( Icon.check, "tone-green", [ text "You decided ", span [ class "mono" ] [ text (fieldStr "id" d) ], text ": ", quote 200 (fieldStr "text" d) ] )
 
         "note.ready" ->
-            Just ( Icon.rocket, "tone-green", [ a [ class "mono", href (Api.scopeHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text " is ready to start, unblocked by your answer" ] )
+            Just ( Icon.rocket, "tone-green", [ a [ class "mono", href (Api.readHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text " is ready to start, unblocked by your answer" ] )
 
         "note.relay-failed" ->
             Just ( Icon.circleAlert, "tone-red", [ text ("Your answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
@@ -1585,7 +1585,7 @@ blockedBy d model =
                                 in
                                 div [ class "list-item" ]
                                     [ Ui.pill Red [] [ text (Maybe.map (.kind >> String.toLower) n |> Maybe.withDefault "note") ]
-                                    , a [ class "mono", href (Api.noteHref bid (Maybe.map .workstream n |> Maybe.withDefault False)) ] [ text bid ]
+                                    , a [ class "mono", href (Api.readHref bid) ] [ text bid ]
                                     , span [ class "muted ellipsis" ] [ text (Maybe.map (.text >> firstLine) n |> Maybe.withDefault "") ]
                                     ]
                             )
@@ -1804,11 +1804,12 @@ notesSection model =
             [ div [ class "list" ]
                 (List.map
                     (\n ->
-                        div [] [ a [ class "list-item note-line", href (Api.noteHref n.id n.workstream), title n.text ]
+                        div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title n.text ]
                             [ noteIcon n
                             , span [ class "note-line-text" ]
-                                [ span [ class "ellipsis" ] [ text (firstLine n.text) ]
-                                , span [ class "mono faint" ] [ text (rel n) ]
+                                [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (firstLine n.answeredQuestion) ])
+                                , span [ class "ellipsis" ] [ text (firstLine n.text) ]
+                                , span [ class "mono faint" ] [ text (rel n), Ui.when (Api.hasBody n.text) (text " · more") ]
                                 ]
                             , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])
                             ]
