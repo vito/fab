@@ -294,7 +294,11 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-composer:focus-within { border-color: var(--accent); }
 .chat-composer .growing { margin-bottom: 8px; font: 15px/1.6 var(--sans); }
 .chat-composer textarea { background: none; color: inherit; outline: none; border: 0; padding: 2px; }
-.chat-composer .select { max-width: calc(100% - 110px); }
+.chat-composer .private-upload { padding-block: 6px; }
+.chat-composer .private-upload input { height: 100%; }
+.chat-actions { margin-left: auto; flex-wrap: nowrap; min-width: 0; }
+.chat-actions .select { min-width: 0; }
+.chat-actions .btn { flex: none; }
 .chat-composer .btn-icon svg { fill: currentColor; }
 @media (max-width: 800px) {
   .chats { display: flex; flex-direction: column-reverse; height: auto; gap: 18px; }
@@ -308,6 +312,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
   .chat-message.mine { margin-left: 4%; }
 }
 @media (max-width: 380px) {
+  .chat-composer { padding: 8px; }
   .nav-link { padding: 0 6px; }
   .chief-link .muted { display: none; }
 }

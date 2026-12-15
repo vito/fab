@@ -30,6 +30,16 @@ try {
   const box = page.getByRole('textbox', { name: 'Message to chief' });
   const button = name => page.getByRole('button', { name, exact: true });
   const send = button('Send');
+  const upload = page.locator('.chat-composer .private-upload');
+  const checkFooter = async action => {
+    assert.equal(await upload.textContent(), 'Attach or paste PNG/JPEG');
+    const field = await box.boundingBox();
+    const label = await upload.boundingBox();
+    const control = await action.boundingBox();
+    assert(label.y >= field.y + field.height && label.x === field.x);
+    assert(Math.abs(control.x + control.width - field.x - field.width) < 1);
+    assert(label.x + label.width < control.x || label.y + label.height < control.y);
+  };
   const link = id => page.locator(`.chat-link[href="/conversations/${id}"]`);
   const history = page.locator('.chat-history');
   const shot = async name => {
@@ -138,7 +148,15 @@ try {
   assert.equal(await box.inputValue(), wrapped);
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await height(box), mobileHeight);
+  const picker = page.getByLabel('Chief model');
+  await picker.waitFor();
+  await checkFooter(send);
+  const modelBox = await picker.boundingBox();
+  const uploadBox = await upload.boundingBox();
+  assert(modelBox.y > uploadBox.y + uploadBox.height);
+  assert(modelBox.width > 120 && modelBox.x + modelBox.width < (await send.boundingBox()).x);
   await page.setViewportSize({ width: 1280, height: 840 });
+  await checkFooter(send);
   await box.fill(fresh);
   await box.press('Control+Enter');
   await button('Interrupt').waitFor();
@@ -147,7 +165,11 @@ try {
   await send.waitFor();
   await shot('interrupt-draft');
   await box.clear();
+  await button('Interrupt').waitFor();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await checkFooter(button('Interrupt'));
   await button('Interrupt').click();
+  await page.setViewportSize({ width: 1280, height: 840 });
   await button('Resume').waitFor();
   const id = new URL(page.url()).pathname.split('/').pop();
   await checkGrowth(box);
@@ -170,8 +192,13 @@ try {
     name: 'preview.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
   };
-  await page.locator('.private-upload input').setInputFiles(previewPNG);
+  await checkFooter(send);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
+  await chooser.setFiles(previewPNG);
   await button('Resume').waitFor();
+  assert(await button('Resume').evaluate(inFooter));
+  await page.setViewportSize({ width: 320, height: 568 });
+  await checkFooter(button('Resume'));
   assert(await button('Resume').evaluate(inFooter));
   await page.locator('.chat-composer .private-thumb').click();
   await send.waitFor();
@@ -1206,7 +1233,6 @@ try {
   console.log('✔ cached Home refreshes both Ready and chief activity on Back');
   await page.locator('.chief-link').click();
   await link('a-1').waitFor();
-  const picker = page.getByLabel('Chief model');
   await picker.waitFor();
   await shot('starter');
   await box.fill('Unrelated new draft');
