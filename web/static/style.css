@@ -260,6 +260,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-composer .growing { margin-bottom: 8px; font: 15px/1.6 var(--sans); }
 .chat-composer textarea { background: none; color: inherit; outline: none; border: 0; padding: 2px; }
 .chat-composer .select { max-width: calc(100% - 110px); }
+.chat-composer .btn-icon svg { fill: currentColor; }
 @media (max-width: 800px) {
   .chats { display: flex; flex-direction: column-reverse; height: auto; gap: 18px; }
   .chat-index { border-right: none; padding: 0; }
