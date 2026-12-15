@@ -807,7 +807,9 @@ type Operation
 
 
 type alias Proposal =
-    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String, operation : Operation, reason : String, suggested : List String }
+    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
+    , operation : Operation, reason : String, suggested : List String, snapshot : String
+    }
 
 
 operation : Decoder Operation
@@ -836,6 +838,7 @@ proposal =
         (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
         operation (str "reason")
         |> andMap (D.oneOf [ D.field "suggested" (D.list D.string), D.succeed [] ])
+        |> andMap (str "snapshot")
 
 
 reviewProposal : String -> String -> Proposal -> String -> (Result Error Proposal -> msg) -> Cmd msg

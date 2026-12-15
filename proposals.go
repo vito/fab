@@ -16,6 +16,7 @@ import (
 // next checkpoint (or even if the chief never returns). Turns are anchors
 // for references, not commands to replay.
 type proposal struct {
+	Snapshot     string       `json:"snapshot,omitempty"` // generated evidence, not owner text
 	Suggested    []string     `json:"suggested,omitempty"`
 	Finding      string       `json:"finding,omitempty"`
 	Version      string       `json:"version"`
@@ -273,11 +274,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			if p.Note.Kind != "TASK" || p.Note.Status != "OPEN" {
 				return p, ErrInvalidNote{"a finding follow-up must be an open TASK"}
 			}
-			p.Suggested = source.Suggested
-			p.Note.Text = source.withContext(p.Note.Text)
-			if !slices.Contains(p.Note.Evidence, source.sourceEvidence()) {
-				p.Note.Evidence = append(p.Note.Evidence, source.sourceEvidence())
-			}
+			p.refreshHistory(source)
 		}
 	case "dismiss":
 		p.State = "dismissed"

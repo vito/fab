@@ -263,6 +263,49 @@ func TestRejectSuggestedFollowUp(t *testing.T) {
 	}
 }
 
+func TestRefreshFindingProposal(t *testing.T) {
+	st := findingFixture(t)
+	ctx := t.Context()
+	id, err := st.accept(ctx, "", "Discuss", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := proposalRequest{Turn: 1, Finding: streamWS + "@1:1", Note: NoteInput{ID: "new/fix", Kind: "TASK", Text: "Investigate"}}
+	p, err := st.changeProposal(ctx, id, "propose", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNote(ctx, NoteInput{ID: "other/possible", Kind: "TASK", Text: "Possible"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=json_insert(state,'$.answers[#]',json('{"round":3,"finding":2,"status":"DEFERRED","note":"See /other/possible"}'))`); err != nil {
+		t.Fatal(err)
+	}
+	req.Version = p.Version
+	if _, err := st.changeProposal(ctx, id, "accept", req); err == nil {
+		t.Fatal("accepted stale suggestions")
+	}
+	req.Note.Text = "Owner: " + p.Note.Text
+	req.Note.Evidence = append(p.Note.Evidence, "owner link")
+	p, err = st.changeProposal(ctx, id, "edit", req)
+	if err != nil || len(p.Suggested) != 1 {
+		t.Fatal(err, p)
+	}
+	req.Version, req.Rejected = p.Version, p.Suggested
+	p, err = st.changeProposal(ctx, id, "accept", req)
+	if err != nil || len(p.Note.Evidence) != 2 || p.Note.Evidence[0] != "owner link" || !strings.Contains(p.Note.Evidence[1], "DEFERRED") {
+		t.Fatal(err, p)
+	}
+	x, err := st.NoteIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := x.ReadyTasks("new")[0]
+	if r.Title != "Owner: Investigate" || strings.Count(r.Brief, "five tabs") != 1 || !strings.Contains(r.Brief, "DEFERRED") {
+		t.Fatal(r)
+	}
+}
+
 func TestFindingProposal(t *testing.T) {
 	st := findingFixture(t)
 	defer checkAdoption(t, st)
