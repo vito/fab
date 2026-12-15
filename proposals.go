@@ -90,7 +90,7 @@ func proposedParent(ctx context.Context, q interface {
 		var actual, pending bool
 		err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id=? AND kind='TASK'),
 			EXISTS(SELECT 1 FROM conversation_proposals WHERE conversation=? AND target=? AND pending
-			AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&actual, &pending)
+			AND json_extract(record,'$.operation') IS NULL AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&actual, &pending)
 		if err != nil || actual {
 			return "", err
 		}

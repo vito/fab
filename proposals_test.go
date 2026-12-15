@@ -229,6 +229,8 @@ func TestProposalConflictsAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed", Kind: "TASK", Text: "Replace"}}, ErrInvalidNote{})
+	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed"}, Operation: "move", To: "elsewhere"}, ErrInvalidNote{})
+	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed"}, Operation: "deletion"}, ErrInvalidNote{})
 	for _, bad := range []NoteInput{
 		{ID: "other/q", Kind: "QUESTION", Text: "Orphan?"},
 		{ID: "other", Kind: "TASK", Text: "Missing dependency", BlockedBy: []string{"missing"}},

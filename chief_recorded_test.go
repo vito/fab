@@ -184,6 +184,12 @@ func TestRecordedChief(t *testing.T) {
 				// A fresh chief refining the draft omits by. It must not overwrite
 				// the first turn's explicit owner attribution with a tool default.
 				msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"refine","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Revised\",\"version\":\"%s\"}"}]}`, ps[0].Version)), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"refine","text":"result"}]}`))
+				putNotes(t, &Runner{Store: st}, NoteInput{ID: "atlas/old", Kind: "TASK", Text: "Rename"}, NoteInput{ID: "atlas/temp", Kind: "DECISION", Text: "Temporary"})
+				msgs = append(msgs,
+					json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"rename","toolName":"proposeNoteMove","arguments":"{\"id\":\"/atlas/old\",\"to\":\"/atlas/new\",\"reason\":\"Clearer\"}"}]}`),
+					json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"rename","text":"result"}]}`),
+					json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"remove","toolName":"proposeNoteDeletion","arguments":"{\"id\":\"/atlas/temp\",\"reason\":\"Obsolete\"}"}]}`),
+					json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"remove","text":"result"}]}`))
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
@@ -259,7 +265,7 @@ func TestRecordedChief(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				frame, ok := info.display(ctx, "GET", h)
-				if ok && frame.Step == []int{6, 2}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
+				if ok && frame.Step == []int{6, 4}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
 					t.Logf("recorded display: %+v", frame)
 					break
 				}
@@ -276,10 +282,11 @@ func TestRecordedChief(t *testing.T) {
 			}
 			if i == 1 {
 				ps, err := st.proposals(ctx, id)
-				if err != nil || len(ps) != 1 || ps[0].Note.Text != "Revised" || ps[0].Note.By != "USER" {
-					t.Fatalf("proposal refinement: %v %v", ps, err)
+				if err != nil || len(ps) != 3 || ps[0].Note.Text != "Revised" || ps[0].Note.By != "USER" ||
+					ps[1].Move == nil || ps[1].Move.To != "atlas/new" || ps[2].Operation != "deletion" || ps[2].Note.ID != "atlas/temp" {
+					t.Fatalf("proposal refinement and operations: %v %v", ps, err)
 				}
-				if len(out) != 3 || len(out[2].Blocks) != 1 || out[2].Blocks[0].Kind != "TEXT" {
+				if len(out) != 7 || len(out[6].Blocks) != 1 || out[6].Blocks[0].Kind != "TEXT" {
 					t.Fatal("unexpected blocks on plain model reply")
 				}
 			}
