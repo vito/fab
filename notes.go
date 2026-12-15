@@ -288,6 +288,15 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		return n, err
 	}
 	defer tx.Rollback()
+	n, err = recordNote(ctx, tx, in, n)
+	if err != nil {
+		return n, err
+	}
+	return n, tx.Commit()
+}
+
+// recordNote also runs inside the transaction consuming a reviewed proposal.
+func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, error) {
 	// The immediate transaction serializes retries with the original write.
 	// Return that revision, even if someone has since edited the note.
 	var digest [sha256.Size]byte
@@ -392,7 +401,7 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 			return n, err
 		}
 	}
-	return n, tx.Commit()
+	return n, nil
 }
 
 // questionOwners reads just enough of the transaction's snapshot to use

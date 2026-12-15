@@ -20,6 +20,7 @@ view =
                 ]
             , h2 [] [ text "Start with a conversation or go straight to work" ]
             , p [] [ link "/conversations" "Conversations", text " → New opens a draft. Ask a quick question, request an investigation or explore a design. Send starts a fresh chief, without a repo or task. Pick an existing thread to continue it instead. To start a workstream directly, use Start on Home." ]
+            , p [] [ text "A chief can propose notes as you talk. The conversation list counts pending proposals. Click Review beside a reply to compare, edit, accept or dismiss each one. Save draft keeps your changes for review; only Accept records a note. You can still ask the chief to write directly. Accepting a TASK never starts work. Accept the TASK before questions that belong to it. Check readiness takes you to Scopes; if the task is ready but its brief has changed, Review history replaces the Start link. For other notes, the Accepted link opens history." ]
             , h2 [] [ text "An example: export orders" ]
             , ol [ class "guide-steps card" ]
                 [ step "Record the work"

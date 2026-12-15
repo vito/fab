@@ -10,6 +10,8 @@ module Api exposing
     , Cloud
     , Conversation
     , ConversationDetail
+    , Proposal
+    , reviewProposal
     , ConversationAction(..)
     , getConversations
     , getConversation
@@ -84,6 +86,7 @@ module Api exposing
     , tick
     , wsHref
     , scopeHref
+    , revisionKey
     , memoryHref
     , noteHref
     , short
@@ -741,26 +744,70 @@ transcript =
 
 
 type alias Conversation =
-    { id : String, title : String, state : String, model : String, updatedAt : Int }
+    { id : String, title : String, state : String, model : String, updatedAt : Int, pending : Int }
 
 
 conversation : Decoder Conversation
 conversation =
-    D.map5 Conversation
+    D.map6 Conversation
         (D.field "id" D.string)
         (D.field "title" D.string)
         (D.field "state" D.string)
         (D.field "model" D.string)
         (D.field "updatedAt" (D.map When.parse D.string))
+        (int "pending")
+
+
+type alias Proposal =
+    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String }
+
+
+proposal : Decoder Proposal
+proposal =
+    D.map6 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
+        (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
+
+
+reviewProposal : String -> String -> Proposal -> (Result Error Proposal -> msg) -> Cmd msg
+reviewProposal thread action p =
+    let
+        n =
+            p.note
+
+        items =
+            List.filter (String.trim >> (/=) "") >> E.list E.string
+
+        fields =
+            if action == "edit" then
+                [ ( "kind", E.string n.kind ), ( "text", E.string n.text )
+                , ( "status", E.string n.status ), ( "by", E.string n.by )
+                , ( "evidence", items n.evidence ), ( "labels", items n.labels )
+                , ( "blockedBy", items n.blockedBy ), ( "blocking", E.bool n.blocking )
+                , ( "design", E.bool n.design ), ( "options", items n.options )
+                , ( "recommended", E.string n.recommended )
+                ]
+
+            else
+                []
+
+        payload =
+            E.object [ ( "version", E.string p.version ), ( "note", E.object (( "id", E.string n.id ) :: fields) ) ]
+    in
+    conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
 
 
 type alias ConversationDetail =
-    { conversation : Conversation, messages : List Transcript, error : String }
+    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal }
 
 
 conversationDetail : Decoder ConversationDetail
 conversationDetail =
-    D.map3 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+    D.map4 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+        -- Append-only history: a slot stays with the proposal through
+        -- revisions and settlement, even if the path is proposed again.
+        (opt "proposals" (D.list proposal) []
+            |> D.map (List.indexedMap (\i p -> { p | slot = i }))
+        )
 
 
 conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
@@ -1056,6 +1103,7 @@ type alias Note =
     , workstream : Bool
     , blocked : Bool
     , blockedOn : List String
+    , blockedBy : List String
     , blocks : List String
     , leverage : Int
     }
@@ -1083,6 +1131,7 @@ note =
         |> andMap (bool "workstream")
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
+        |> andMap (strs "blockedBy")
         |> andMap (strs "blocks")
         |> andMap (int "leverage")
 
@@ -1182,8 +1231,15 @@ getNeeds inScope =
     get ("/v1/needs" ++ query [ ( "scope", inScope ) ]) (D.field "needs" (D.list need))
 
 
+revisionKey : { a | rev : Int, updatedAt : Int } -> String
+revisionKey n =
+    String.fromInt n.rev ++ "-" ++ String.fromInt n.updatedAt
+
+
 type alias Ready =
     { id : String
+    , rev : Int
+    , updatedAt : Int
     , scope : String
     , title : String
     , brief : String
@@ -1199,6 +1255,8 @@ ready : Decoder Ready
 ready =
     D.succeed Ready
         |> andMap (str "id")
+        |> andMap (int "rev")
+        |> andMap (time "updatedAt")
         |> andMap (str "scope")
         |> andMap (str "title")
         |> andMap (str "brief")

@@ -416,13 +416,29 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   `{"text":"…"}`. Both return 202 with the accepted input. One active turn
   per thread: 409 if busy. Each POST is a **new** input: after a lost
   response check history before sending anything again.
-- `GET /v1/conversations` → `{conversations:[{id,title,state,model,updatedAt}]}`,
-  newest activity first. `GET /v1/conversations/{id}` and successful POSTs
-  return `{conversation:summary,messages:[AgentMessage],error?:string}`.
+- `GET /v1/conversations` → `{conversations:[{id,title,state,model,updatedAt,pending}]}`,
+  newest activity first. `pending` counts drafts, not notes. A refinement
+  changes `updatedAt` even when the count stays the same.
+  `GET /v1/conversations/{id}` and successful message and control POSTs
+  return `{conversation:summary,messages:[AgentMessage],proposals:[Proposal],error?:string}`.
   Messages are chronological; accepted user inputs retain `turnState` even
   after continuation. Blocks include `callId` on tool calls and
   results. Poll while active; demo and real conversations are separate even
   in a shared home.
+- `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
+  `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
+  or `dismissed`; `base` is the original note or null. The chief POSTs to
+  that same route with `{turn,note,version?}` during the active turn. Omit
+  `version` only the first time at a path, otherwise use the latest version
+  there, even after review.
+- Owner review: `POST /v1/conversations/{id}/proposals/edit` with
+  `{version,note}` (same `note.id`, full new text and kind), or `/accept`
+  or `/dismiss` there with `{"version":"…","note":{"id":"atlas/export"}}`.
+  Each returns the updated proposal with a new opaque version. Only accept
+  writes a note, from the stored draft. On 409 refresh the conversation
+  and review again, never retry with a substituted version. If the base
+  note changed, dismiss and propose again. Accept a prerequisite TASK
+  before its QUESTION.
 - `GET /v1/conversations/{id}/live` is optional SSE for the visible running
   turn. Each `{base,blocks,tools}` replaces the entire preview after `base`
   committed messages. Only show it at that exact transcript length. On a
@@ -494,6 +510,20 @@ starts a fresh chief. There's no repo, base, TASK or workstream to set up.
 **Discuss** links open the same box with an editable reference to inspect;
 opening the link sends nothing. For a workstream, **Start** and Ready to
 start on Home still work directly.
+
+The chief can propose TASKs, DECISIONs and QUESTIONs as you talk, or
+revise a pending draft. Check the pending count beside each conversation.
+**Review** beside a reply opens the proposals panel (a drawer on smaller
+screens). **Edit → Save draft** saves your version for review in `fab.db`.
+**Dismiss** sets it aside. Only **Accept** records a note. A changed draft
+needs fresh review; if the underlying note changed, dismiss the stale draft
+and ask for a fresh proposal. Accept an enclosing TASK before its QUESTION.
+**Check readiness** leads to its scope; **Start…** fills Home's form with
+the TASK's brief, without starting anything. If the TASK is ready but has
+changed since acceptance, **Review history** replaces **Start…**. For other
+notes, use the **Accepted** link in Conversations to see history.
+You can still ask the chief
+to write a note directly or explicitly start work without a proposal.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
 Read top to bottom or use **Latest** to jump to the end. Expand the tool

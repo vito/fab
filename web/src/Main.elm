@@ -257,7 +257,7 @@ route shared url =
         ( Workstream m, Cmd.map WorkstreamMsg c )
 
     else if path == "/scopes" then
-        Scopes.init shared (q "scope") |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
+        Scopes.init shared (q "scope") (q "reviewed") |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
 
     else if path == "/memory" then
         Memory.init shared (memoryFilters url)
@@ -293,7 +293,7 @@ within page url =
     case page of
         Scopes m ->
             if url.path == "/scopes" then
-                Just (Scopes.follow (query url "scope") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
+                Just (Scopes.follow (query url "scope") (query url "reviewed") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
 
             else
                 Nothing

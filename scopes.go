@@ -488,8 +488,10 @@ func (x *NoteIndex) Ready(id string) bool {
 
 // ReadyTask is a TASK the owner could start a workstream at now (Ready).
 type ReadyTask struct {
-	ID    string `json:"id"`
-	Scope string `json:"scope"`
+	ID        string    `json:"id"`
+	Scope     string    `json:"scope"`
+	Rev       int       `json:"rev"`
+	UpdatedAt time.Time `json:"updatedAt"`
 	// Title is the TASK's first line; Brief the rest of its text, which a
 	// workstream started there keeps.
 	Title string `json:"title"`
@@ -520,7 +522,7 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 			continue
 		}
 		_, rest, _ := strings.Cut(strings.TrimSpace(n.Text), "\n")
-		r := ReadyTask{ID: id, Scope: ScopeOf(id), Title: firstLine(n.Text), Brief: strings.TrimSpace(rest),
+		r := ReadyTask{ID: id, Scope: ScopeOf(id), Rev: n.Rev, UpdatedAt: n.UpdatedAt, Title: firstLine(n.Text), Brief: strings.TrimSpace(rest),
 			Repos: repoLabels(n.Labels), Unblocks: x.Blocks(id), Waiting: len(waiting), Leverage: x.Leverage(id), At: n.CreatedAt}
 		out = append(out, r)
 	}

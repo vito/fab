@@ -28,6 +28,15 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS conversation_busy ON conversation_turns(id)
 	WHERE state IN ('running','waiting','paused');
+CREATE TABLE IF NOT EXISTS conversation_proposals (
+	seq INTEGER PRIMARY KEY,
+	conversation TEXT NOT NULL,
+	target TEXT NOT NULL,
+	pending INTEGER NOT NULL,
+	record TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON conversation_proposals(conversation,target) WHERE pending;
+CREATE INDEX IF NOT EXISTS proposal_history ON conversation_proposals(conversation,target);
 `
 
 var errBusy = errors.New("conversation is busy or not in the requested state")
@@ -38,6 +47,7 @@ type threadSummary struct {
 	Model     string `json:"model"`
 	State     string `json:"state"`
 	UpdatedAt string `json:"updatedAt"`
+	Pending   int    `json:"pending"`
 }
 
 func (s threadSummary) active() bool {
@@ -63,6 +73,7 @@ func textMessage(role, text string) AgentMessage {
 type threadDetail struct {
 	Conversation threadSummary  `json:"conversation"`
 	Messages     []AgentMessage `json:"messages"`
+	Proposals    []proposal     `json:"proposals"`
 	Error        string         `json:"error,omitempty"`
 }
 
@@ -95,7 +106,8 @@ func (t thread) detail() threadDetail {
 }
 
 func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at FROM conversation_turns AS t
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at,
+		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending) FROM conversation_turns AS t
 		WHERE turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=t.id) ORDER BY updated_at DESC,id`)
 	if err != nil {
 		return nil, err
@@ -104,7 +116,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	list := []threadSummary{}
 	for rows.Next() {
 		var c threadSummary
-		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt, &c.Pending); err != nil {
 			return nil, err
 		}
 		list = append(list, c)

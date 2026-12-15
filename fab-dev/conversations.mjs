@@ -111,6 +111,201 @@ try {
   page.off('request', capture);
   console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
 
+  // Review against the real ledger, including another conversation at rest.
+  const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
+  const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
+  await exportsLink.getByText('2 pending').click();
+  await backupLink.getByText('1 pending').waitFor();
+  const panel = page.locator('.proposal-panel');
+  const taskCard = panel.locator('[data-path="atlas/export"]');
+  await history.getByText(/TASK .*Review/).click();
+  await taskCard.getByText('Revision of r1').waitFor();
+  assert.match(await taskCard.innerText(), /− atlas\/import/);
+  assert.match(await taskCard.innerText(), /− Include all fields/);
+  assert(await taskCard.evaluate(el => el.contains(document.activeElement)));
+  assert((await panel.boundingBox()).x > (await history.boundingBox()).x + 300);
+  await shot('proposals-desktop');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'fixed');
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await shot('proposals-drawer');
+  await button('Close ×').click();
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await button('Proposals · 2').click();
+  // A second reviewer changes the draft without changing the count.
+  const proposalsURL = api + '/' + new URL(page.url()).pathname.split('/').pop() + '/proposals';
+  const [pending] = await (await page.request.get(proposalsURL)).json();
+  const changed = await page.request.post(proposalsURL + '/edit', { data: {
+    version: pending.version, note: { ...pending.note, text: 'Changed title\n' + 'Requirement\n'.repeat(92) },
+  } });
+  assert.equal(changed.status(), 200);
+  await taskCard.getByText('Review update ↑').waitFor();
+  assert.equal(await taskCard.getByText('Accept').count(), 0);
+  await taskCard.getByText('Review update ↑').click();
+  await page.waitForFunction(() => {
+    const heading = document.querySelector('.proposal .row');
+    return heading === document.activeElement && heading.getBoundingClientRect().top >= 0;
+  });
+  assert((await taskCard.getByText('Accept').boundingBox()).y > 840);
+  await taskCard.getByText('Edit').click();
+  const reviewed = 'Include public orders only.\nKeep the totals.';
+  await taskCard.getByLabel('Note text').fill('Export orders\n\n' + reviewed);
+  await button('Save draft').click();
+  await taskCard.getByText(/Keep the totals/).waitFor();
+  await backupLink.click();
+  await history.getByText(/weekly snapshots\?/).waitFor();
+  await reload();
+  await button('Proposals · 1').click();
+  await button('Dismiss').click();
+  await history.getByText(/Dismissed DECISION/).waitFor();
+  await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
+  await exportsLink.getByText('2 pending').click();
+  await button('Proposals · 2').click();
+  await taskCard.getByText(/Keep the totals/).waitFor();
+  const exportNote = async () => (await page.request.get('/v1/notes/atlas%2Fexport')).json();
+  assert.equal((await exportNote()).history.length, 1);
+  await box.fill('What about returns?');
+  await send.click();
+  await button('Pause').waitFor();
+  await page.waitForFunction(() => window.reply?.readyState === EventSource.CLOSED);
+  await page.evaluate(() => {
+    window.beforeReview = window.reply;
+    const frame = { base: 3, tools: 0, blocks: [{ kind: 'TEXT', text: 'Checking returns…' }] };
+    window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+  });
+  await history.getByText('Checking returns…').waitFor();
+  await taskCard.getByText('Accept').click();
+  await exportsLink.getByText('1 pending').waitFor();
+  await history.getByText(/Accepted TASK/).waitFor();
+  assert(await history.getByText('Checking returns…').isVisible());
+  assert(await page.evaluate(() => window.reply === window.beforeReview));
+  assert.equal((await exportNote()).history.length, 2);
+  assert.deepEqual((await exportNote()).note.blockedBy, []);
+  await button('Dismiss').click();
+  await history.getByText(/Dismissed DECISION/).waitFor();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  await reload();
+  await history.getByText('Check readiness →').click();
+  await page.locator('[data-start="atlas/export"]').click();
+  assert.equal(await page.getByLabel('brief', { exact: true }).inputValue(), reviewed);
+  assert.deepEqual(otherWrites, []);
+  console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
+
+  const postJSON = async (path, data) => {
+    const res = await page.request.post(path, { data });
+    assert(res.ok(), await res.text());
+    return res.json();
+  };
+  await postJSON('/v1/notes', { id: 'atlas/export', kind: 'TASK', text: 'Export orders\nAnother version' });
+  await visit(proposalsURL.replace('/v1', '').replace('/proposals', ''));
+  await history.getByText('Check readiness →').click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  const selectedScope = page.locator('.selected[data-scope="atlas/export"]');
+  assert.match(await selectedScope.getAttribute('href'), /reviewed=/);
+  await selectedScope.click();
+  const staleReady = page.locator('[data-ready="atlas/export"]');
+  await staleReady.getByText(/brief changed after acceptance/).waitFor();
+  assert.equal(await staleReady.locator('[data-start]').count(), 0);
+  assert.match(await staleReady.getByText('Review history').getAttribute('href'), /note=atlas%2Fexport/i);
+
+  assert.match(page.url(), /reviewed=/);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  const probe = async notes => {
+    const { conversation } = await postJSON(api, { text: 'Review ' + notes[0].id });
+    const path = api + '/' + conversation.id;
+    await postJSON(path + '/pause', {});
+    for (const note of notes) await postJSON(path + '/proposals', { turn: 1, note });
+    await visit('/conversations/' + conversation.id);
+    await button('Proposals · ' + notes.length).click();
+    return path + '/proposals';
+  };
+  const double = await probe([
+    { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
+    { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
+  ]);
+  const noteCards = panel.locator('.proposal');
+  await noteCards.first().getByText('Edit', { exact: true }).click();
+  await panel.getByLabel('Note text').fill('Edited Small task\nShort brief');
+  const saveBox = await button('Save draft').boundingBox();
+  await page.mouse.dblclick(saveBox.x + 27, saveBox.y + 15, { delay: 120 });
+  await panel.getByText(/Edited Small task/).waitFor();
+  const readDouble = async () => (await page.request.get(double)).json();
+  const afterSave = await readDouble();
+  assert.deepEqual(afterSave.map(p => p.state), ['pending', 'pending']);
+  const editRemote = (p, text) => postJSON(double + '/edit', { version: p.version, note: { ...p.note, text } });
+  const blue = await editRemote(afterSave[1], 'Use blue.');
+  await button('Review update ↑').dblclick({ delay: 120 });
+  await noteCards.last().getByText('Accept').waitFor();
+  assert.deepEqual((await readDouble()).map(p => p.state), ['pending', 'pending']);
+
+  await noteCards.first().getByText('Edit', { exact: true }).click();
+  await panel.getByLabel('Note text').fill('Keep these local edits');
+  await editRemote(blue, 'Long brief\n' + 'Requirement\n'.repeat(92));
+  await postJSON(double + '/dismiss', afterSave[0]);
+  const warning = noteCards.first().getByRole('alert');
+  await warning.filter({ hasText: 'reviewed elsewhere' }).waitFor();
+  assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
+  await button('Close ×').click();
+  await button('Proposals · 1').waitFor();
+  await button('Unsaved edits').click();
+  assert.equal(await noteCards.first().getByLabel('Note text').inputValue(), 'Keep these local edits');
+  assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
+  await button('Discard local edits').click();
+
+  const labeled = { id: 'probe/labels', kind: 'TASK', text: 'Example', labels: ['repo:sample/atlas', 'branch:old'] };
+  await postJSON('/v1/notes', labeled);
+  const labelsPath = await probe([{ ...labeled, text: 'Revised task' }]);
+  await button('Edit').click();
+  await panel.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
+  assert.equal(await button('Remove').count(), 0);
+  await button('+ Labels').click();
+  await panel.getByLabel('Labels 1').fill('branch:new');
+  await button('Save draft').click();
+  await panel.locator('ins').getByText(/branch:new/).waitFor();
+  assert.deepEqual((await (await page.request.get(labelsPath)).json())[0].note.labels, ['repo:sample/atlas', 'branch:new']);
+  console.log('✔ repeat clicks on Save and Review update, in-place recovery with pending work, retained labels and branch replacement');
+
+  const pair = await probe(['a', 'b'].map(id => ({ kind: 'TASK', id: 'probe/' + id, text: 'Small task' })));
+  await panel.waitFor();
+  const [firstCard, nextCard] = await panel.locator('.proposal').all();
+  assert.equal((await firstCard.boundingBox()).height, (await nextCard.boundingBox()).height);
+  const acceptBox = await firstCard.getByText('Accept').boundingBox();
+  await page.mouse.dblclick(acceptBox.x + 25, acceptBox.y + 15, { delay: 120 });
+  await panel.getByText('Accepted', { exact: true }).waitFor();
+  const pairAfter = await (await page.request.get(pair)).json();
+  assert.deepEqual(pairAfter.map(p => p.state), ['accepted', 'pending']);
+  await button('Edit').click();
+  await panel.getByLabel('Note text').fill('More unsaved words');
+  await postJSON(pair + '/accept', pairAfter[1]);
+  await panel.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
+  await button('Close ×').click();
+  await button('Unsaved edits').click();
+  assert.equal(await panel.getByLabel('Note text').inputValue(), 'More unsaved words');
+  await button('Discard local edits').click();
+  await panel.waitFor({ state: 'hidden' });
+  const format = { kind: 'QUESTION', id: 'probe/a/format', text: 'Format?' };
+  await postJSON('/v1/notes', { ...format, options: ['CSV', 'JSON'] });
+  await probe([{ ...format, options: ['CSV\nJSON'] }]);
+  await panel.locator('ins .proposal-item').waitFor();
+  assert.equal(await panel.locator('del .proposal-item').count(), 2);
+  await button('Edit').click();
+  assert.equal(await panel.getByLabel('Options 1').inputValue(), 'CSV\nJSON');
+  await panel.getByLabel('Note text').fill('Which format?');
+  await button('Save draft').click();
+  await panel.getByText('Which format?', { exact: false }).waitFor();
+  await button('Accept').click();
+  await history.getByText(/Accepted QUESTION/).waitFor();
+  assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);
+  await probe([{ kind: 'TASK', id: 'probe/b/child', text: 'Export' },
+    { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
+  const questionCard = panel.locator('[data-path="probe/b/child/q"]');
+  await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
+  assert(await questionCard.getByRole('button', { name: 'Accept' }).isDisabled());
+  console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
+
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({
     conversation: { id, title, state, model: 'gpt-5', updatedAt: new Date(Date.now() - age * 60000).toISOString() },

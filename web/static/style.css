@@ -151,7 +151,37 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-new .chat-composer { margin: 20px 0 14px; }
 .chat-thread { height: 100%; display: flex; flex-direction: column; }
 .chat-heading { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-.chat-heading h1 { font-size: 20px; margin-bottom: 4px; }
+.chat-heading h1 { font-size: 20px; margin-bottom: 4px; min-width: 0; }
+#proposal-toggle { flex-shrink: 0; }
+.proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
+.proposal-ref, .btn.proposal-ref { display: flex; gap: 10px; flex-wrap: wrap; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; margin-bottom: 6px; }
+.btn.proposal-ref { height: auto; padding-block: 6px; color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }
+.proposal-panel { display: flex; flex-direction: column; min-height: 0; gap: 8px; border-left: 1px solid var(--border); padding-left: 16px; }
+.proposal-panel h2 { font-size: 17px; }
+.proposal-cards { overflow: auto; overscroll-behavior: contain; padding: 4px; }
+.proposal { padding: 14px; margin-bottom: 14px; overflow-wrap: anywhere; font-size: 13px; }
+.proposal-receipt > strong { min-height: 32px; }
+.proposal-receipt .proposal-diff { opacity: .7; }
+.proposal:has(> :focus) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.proposal .row { flex-wrap: wrap; gap: 6px; }
+.proposal strong { display: block; margin-top: 6px; }
+.proposal-diff { margin: 12px 0; white-space: pre-wrap; }
+.proposal-text { line-height: 1.55; font-size: 14px; margin-bottom: 10px; }
+.proposal-field { display: grid; grid-template-columns: 94px minmax(0, 1fr); border-top: 1px solid var(--border-soft); padding: 4px 0; }
+.proposal del, .proposal ins { display: block; padding-inline: 5px; text-decoration: none; }
+.proposal del { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.proposal ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.proposal-item { border-left: 2px solid var(--border); padding-left: 5px; margin-block: 2px; }
+.proposal-items { margin-block: 10px; }
+.proposal-items > div { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.proposal-editor label { display: block; margin: 10px 0; }
+.proposal-editor .input { display: block; width: 100%; resize: vertical; }
+@media (min-width: 1060px) {
+  .chats:has(.proposal-panel) { max-width: 1520px; grid-template-columns: minmax(220px, 20%) minmax(0, 1fr) minmax(350px, 31%); gap: 20px; }
+}
+@media (max-width: 1059px) {
+  .proposal-panel { position: fixed; inset: 0 0 0 auto; z-index: 100; width: min(440px, 96vw); padding: 16px 8px; background: var(--bg); box-shadow: var(--shadow-lg), 0 0 0 100vmax color-mix(in srgb, var(--fg) 16%, transparent); }
+}
 .chat-heading .mono { font-size: 12px; max-width: 45%; }
 .chat-history { overflow-y: auto; padding: 8px 14px 16px 2px; flex: 1; min-height: 100px; }
 /* The preview node moves below the saved reply on handoff. Anchor to the

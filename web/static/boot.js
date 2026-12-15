@@ -82,6 +82,22 @@
 
   window.fab = {
     start: function () {
+      // Review controls can move between the clicks of one double-click
+      // (Save collapses an editor, Review update reveals Accept). Browsers
+      // can reset click.detail when the target changes. Also check position
+      // and time across controls. Keyboard clicks have no pointer detail.
+      let reviewClick;
+      document.addEventListener("click", function (e) {
+        if (!e.detail || !e.target.closest?.(".proposal-panel button, button.proposal-ref, #proposal-toggle")) return;
+        const previous = reviewClick;
+        reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+        if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
+            Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
         flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),

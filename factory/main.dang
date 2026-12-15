@@ -92,11 +92,11 @@ type Factory {
   Seed one chief turn without starting it. Only the runner supplies the
   service; neither the role nor its management tools go to builders.
   """
-  chief(history: String!, model: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  chief(history: String!, model: String!, conversation: String! = "", turn: Int! = 0): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let f = fabSvc
     if (f == null) { raise "chief needs a service" }
     let base = if (model == "") { llm } else { llm(model: model) }
-    let chief = Dagger.fab(fab: f, githubToken: token, persistent: true)
+    let chief = Dagger.fab(fab: f, githubToken: token, persistent: true, conversation: conversation, turn: turn)
       .agent(base: base.withWorkspace(directory.asWorkspace))
       .withSystemPrompt(chiefContinuation)
     replayChief(chief, history).spawn(name: "chief").handle
