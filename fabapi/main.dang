@@ -371,13 +371,14 @@ type Fab {
   """
   proposeNote(
     id: String!, kind: Kind!, text: String!, version: String = null,
-    by: Author! = Author.AGENT, status: Status = null, evidence: [String!] = null,
+    by: Author = null, status: Status = null, evidence: [String!] = null,
     options: [String!] = null, recommended: String = null, design: Boolean = null,
     blocking: Boolean = null, blockedBy: [String!] = null, labels: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
     let body = JSON.encode({{turn: turnNumber, version: version, note: {{
-      id: clean(id), kind: toString(kind), text: text, by: toString(by),
+      id: clean(id), kind: toString(kind), text: text,
+      by: if (by == null) { null } else { toString(by) },
       status: if (status == null) { "" } else { toString(status) },
       evidence: evidence, options: options, recommended: recommended, design: design,
       blocking: blocking, blockedBy: blockedBy, labels: labels,

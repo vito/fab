@@ -148,7 +148,7 @@ func TestRecordedChief(t *testing.T) {
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-2","toolName":"events","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-2","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-3","toolName":"prompts","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-3","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-4","toolName":"readNote","arguments":"{\"id\":\"/work/oops\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-4","text":"result"}]}`))
-				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"draft","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Export\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"draft","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"draft","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Export\",\"by\":\"USER\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"draft","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
 				var seed []engineMessage
@@ -180,6 +180,9 @@ func TestRecordedChief(t *testing.T) {
 				if err != nil || len(ps) != 1 || ps[0].Note.ID != "atlas/export" || !strings.Contains(string(raw), ps[0].Version) {
 					t.Fatalf("proposal missing after restart: %v %v %s", ps, err, replayed[9].Blocks[0].Text)
 				}
+				// A fresh chief refining the draft omits by. It must not overwrite
+				// the first turn's explicit owner attribution with a tool default.
+				msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"refine","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Revised\",\"version\":\"%s\"}"}]}`, ps[0].Version)), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"refine","text":"result"}]}`))
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
@@ -244,7 +247,7 @@ func TestRecordedChief(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				frame, ok := info.display(ctx, "GET", h)
-				if ok && frame.Step == []int{6, 1}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
+				if ok && frame.Step == []int{6, 2}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
 					t.Logf("recorded display: %+v", frame)
 					break
 				}
@@ -259,8 +262,14 @@ func TestRecordedChief(t *testing.T) {
 				held.Client.Query(ctx, `query($h:String!){agent(handle:$h){error}}`, map[string]any{"h": h}, &why)
 				t.Fatalf("%s %v %+v: %s", state, err, out, why.Agent.Error)
 			}
-			if i == 1 && (len(out) != 1 || len(out[0].Blocks) != 1 || out[0].Blocks[0].Kind != "TEXT") {
-				t.Fatal("unexpected blocks on plain model reply")
+			if i == 1 {
+				ps, err := st.proposals(ctx, id)
+				if err != nil || len(ps) != 1 || ps[0].Note.Text != "Revised" || ps[0].Note.By != "USER" {
+					t.Fatalf("proposal refinement: %v %v", ps, err)
+				}
+				if len(out) != 3 || len(out[2].Blocks) != 1 || out[2].Blocks[0].Kind != "TEXT" {
+					t.Fatal("unexpected blocks on plain model reply")
+				}
 			}
 			x := history.latest()
 			x.State, x.Output = state, out
