@@ -30,7 +30,7 @@ type Msg
     | Path String
     | Brief String
     | Cancel
-    | Submit
+    | Submit (List String)
     | Saved (Result Api.Error String)
 
 
@@ -78,7 +78,7 @@ update shared msg m =
             ( { m | error = e.message }, Cmd.none )
 
         Draft f action ->
-            ( { m | reference = f.ref, action = action, error = "", task = List.head f.suggested |> Maybe.withDefault "", brief = f.claim }, Cmd.none )
+            ( { m | reference = f.ref, action = action, error = "", task = if action == "link" then List.head f.suggested |> Maybe.withDefault "" else "", brief = f.claim }, Cmd.none )
 
         Path path ->
             ( { m | task = path }, Cmd.none )
@@ -89,8 +89,8 @@ update shared msg m =
         Cancel ->
             ( { m | reference = "", error = "" }, Cmd.none )
 
-        Submit ->
-            ( { m | busy = True, error = "" }, Api.followUp m.reference m.action m.task m.brief Saved )
+        Submit rejected ->
+            ( { m | busy = True, error = "" }, Api.followUp m.reference m.action m.task m.brief rejected Saved )
 
         Saved (Err e) ->
             ( { m | busy = False, error = e.message }, Cmd.none )
@@ -162,30 +162,30 @@ row m f =
                 ++ (if List.isEmpty f.tasks then
                         links "Check deferral · /" f.suggested
                             ++ [ Ui.btn "ghost" [ class "btn-sm", disabled m.busy, onClick (Draft f "link") ] [ text "Link existing" ]
-                               , Ui.when (List.isEmpty f.suggested) (Ui.btn "ghost" [ class "btn-sm", disabled m.busy, onClick (Draft f "create") ] [ text "Promote to TASK" ])
+                               , Ui.btn "ghost" [ class "btn-sm", disabled m.busy, onClick (Draft f "create") ] [ text "Promote to TASK" ]
                                ]
 
                     else
                         []
                    )
             )
-        , Ui.when (f.ref == m.reference) (editor m)
+        , Ui.when (f.ref == m.reference) (editor m f.suggested)
         ]
 
 
-editor : Model -> Html Msg
-editor m =
+editor : Model -> List String -> Html Msg
+editor m suggested =
     let
         creating =
             m.action == "create"
     in
-    Html.form [ class "field", onSubmit Submit ]
+    Html.form [ class "field", onSubmit (Submit suggested) ]
         [ label [] [ text (if creating then "New TASK path" else "Existing TASK path"), input [ class "input mono", placeholder "scope/short-slug", onInput Path, value m.task, disabled m.busy ] [] ]
         , Ui.when creating (label [] [ text "Title and brief", Html.textarea [ class "input", rows 3, value m.brief, onInput Brief, disabled m.busy ] [] ])
         , div [ class "hint" ] [ text (if creating then "Includes review evidence. Creates an open TASK without starting work." else "Links this finding without changing the TASK.") ]
         , Ui.when (m.error /= "") (Ui.errorBanner m.error)
         , div [ class "scope-actions" ]
-            [ Ui.btn "primary" [ type_ "submit", disabled (m.busy || String.trim m.task == "" || (creating && String.trim m.brief == "")) ] [ text (if creating then "Create TASK" else "Link TASK") ]
+            [ Ui.btn "primary" [ type_ "submit", disabled (m.busy || String.trim m.task == "" || (creating && String.trim m.brief == "")) ] [ text (if not creating then "Link TASK" else if List.isEmpty suggested then "Create TASK" else "Reject matches and create separate TASK") ]
             , Ui.btn "ghost" [ type_ "button", disabled m.busy, onClick Cancel ] [ text "Cancel" ]
             ]
         ]

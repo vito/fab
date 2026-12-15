@@ -490,9 +490,14 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   confirmation. One hit per matching title or block, in conversation
   list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
-  `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
+  `{version,state,turns,base,note,prerequisite?,finding?,suggested?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
-  that same route with `{turn,note,version?}` during the active turn. Omit
+  that same route with `{turn,note,version?,finding?}` during the active turn.
+  `finding` is the exact ref returned by `findings` for a new OPEN TASK only.
+  It persists across edits and refinements; acceptance links it atomically.
+  If `suggested` lists possible existing TASKs, check them before accepting:
+  only if none matches, send `rejected` with that exact list on `/accept`.
+  The server rechecks those paths and refuses any explicit link. Omit
   `version` only the first time at a path, otherwise use the latest version
   there, even after review. For existing notes, send just `note.id` with
   `operation: "move"` and `to` (full new path, including for renames), or
@@ -851,6 +856,8 @@ Discuss opens a draft. To propose a new TASK use `proposeNote` with the
 in Findings. Check Memory and any deferral first. Link existing uses a
 TASK path without revising its note. Explicit links follow scope moves;
 matching paths mentioned in DEFERRED answers are suggestions, not links.
+Review them before rejecting matches and creating separate work. New TASKs
+carry the source and historical evidence into the editable start brief.
 Neither findings nor proposals enter Ready; a new TASK follows normal
 readiness rules. No action here starts work or changes the gate.
 

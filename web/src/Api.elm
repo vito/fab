@@ -807,7 +807,7 @@ type Operation
 
 
 type alias Proposal =
-    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String, operation : Operation, reason : String }
+    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String, operation : Operation, reason : String, suggested : List String }
 
 
 operation : Decoder Operation
@@ -835,6 +835,7 @@ proposal =
     D.map8 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
         (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
         operation (str "reason")
+        |> andMap (D.oneOf [ D.field "suggested" (D.list D.string), D.succeed [] ])
 
 
 reviewProposal : String -> String -> Proposal -> String -> (Result Error Proposal -> msg) -> Cmd msg
@@ -871,7 +872,12 @@ reviewProposal thread action p token =
                     [ ( "operation", E.string "deletion" ), ( "token", E.string token ) ]
 
         payload =
-            E.object ([ ( "version", E.string p.version ), ( "note", E.object (( "id", E.string n.id ) :: fields) ) ] ++ confirmation)
+            E.object
+                ([ ( "version", E.string p.version )
+                 , ( "rejected", E.list E.string (if action == "accept" then p.suggested else []) )
+                 , ( "note", E.object (( "id", E.string n.id ) :: fields) )
+                 ] ++ confirmation
+                )
     in
     conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
 
@@ -1281,10 +1287,10 @@ getFindings params =
     get ("/v1/findings" ++ params) (D.map2 Tuple.pair (D.field "findings" (D.list row)) (D.field "gaps" (D.list D.string)))
 
 
-followUp : String -> String -> String -> String -> (Result Error String -> msg) -> Cmd msg
-followUp ref action task brief =
+followUp : String -> String -> String -> String -> List String -> (Result Error String -> msg) -> Cmd msg
+followUp ref action task brief rejected =
     post "/v1/findings"
-        (E.object [ ( "ref", E.string ref ), ( "action", E.string action ), ( "task", E.string task ), ( "text", E.string brief ) ]) D.string
+        (E.object [ ( "rejected", E.list E.string rejected ), ( "ref", E.string ref ), ( "action", E.string action ), ( "task", E.string task ), ( "text", E.string brief ) ]) D.string
 
 
 getNotes : List ( String, String ) -> (Result Error (List Note) -> msg) -> Cmd msg

@@ -336,13 +336,19 @@ card m p =
             ( "pending", Nothing ) ->
                 div []
                     [ diff p.base n
+                    , Ui.when (not (List.isEmpty p.suggested))
+                        (div [ class "hint" ]
+                            (text "Check possible follow-ups first. Only accept if none covers this finding: "
+                                :: List.map (\path -> a [ href (Api.memoryHref [ ( "note", path ) ]) ] [ text (" /" ++ path) ]) p.suggested
+                            )
+                        )
                     , Ui.when (p.prerequisite /= "") (div [ class "hint" ] [ text ("Accept TASK /" ++ p.prerequisite ++ " first.") ])
                     , if Dict.get n.id m.seen /= Just p.version then
                         Ui.btn "" [ onClick (Open p.version) ] [ text "Review update ↑" ]
 
                       else
                         div [ class "row" ]
-                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text "Accept" ]
+                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text (if List.isEmpty p.suggested then "Accept" else "Reject matches and accept separate TASK") ]
                             , Ui.btn "" [ disabled busy, onClick (Edit { p | note = { n | labels = additions } }) ] [ text "Edit" ]
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]
