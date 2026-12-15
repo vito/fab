@@ -70,6 +70,45 @@ func TestConversationProposal(t *testing.T) {
 	}
 }
 
+func TestProposalsRaceAcrossConversations(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	var ids, versions [2]string
+	const path = "atlas/privacy"
+	for i, text := range []string{"Exclude private data", "Only export public records"} {
+		id, err := s.accept(ctx, "", text, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: path, Kind: "DECISION", Text: text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i], versions[i] = id, p.Version
+	}
+	accept := func(i, j int) error {
+		_, err := s.changeProposal(ctx, ids[i], "accept", proposalRequest{Version: versions[j], Note: NoteInput{ID: path}})
+		return err
+	}
+	if err := accept(0, 1); !errors.Is(err, errProposalChanged) {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	for i := range ids {
+		go func() { results <- accept(i, i) }()
+	}
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, errBaseChanged) {
+		t.Fatal(a, b)
+	}
+	if _, hist, err := s.Note(ctx, path); err != nil || len(hist) != 1 {
+		t.Fatal(hist, err)
+	}
+}
+
 func TestProposalConflictsAndValidation(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
@@ -127,6 +166,10 @@ func TestProposalConflictsAndValidation(t *testing.T) {
 	if err != nil || len(hist) != 2 || n.Agent != "waiting" || !n.Blocking || !n.Design {
 		t.Fatal(hist, err)
 	}
+	if _, _, err := s.CreateWorkstream(ctx, Workstream{ID: "managed", Title: "Example", Repo: "sample/atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed", Kind: "TASK", Text: "Replace"}}, ErrInvalidNote{})
 	for _, bad := range []NoteInput{
 		{ID: "other/q", Kind: "QUESTION", Text: "Orphan?"},
 		{ID: "other", Kind: "TASK", Text: "Missing dependency", BlockedBy: []string{"missing"}},

@@ -156,6 +156,13 @@ func (s *Store) changeProposal(ctx context.Context, id, action string, req propo
 			return p, err
 		}
 		if fresh {
+			var managed bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?)`, target).Scan(&managed); err != nil {
+				return p, err
+			}
+			if managed {
+				return p, ErrInvalidNote{"cannot propose a revision to a workstream's TASK"}
+			}
 			p = proposal{State: "pending", Base: base, Note: n}
 		} else if !reflect.DeepEqual(p.Base, base) {
 			return p, errBaseChanged
@@ -236,7 +243,7 @@ func (s *server) propose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reviewProposal(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Fab-Persistent") != "" {
+	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") == "chief" {
 		httpError(w, 403, errors.New("only the owner reviews proposals"))
 		return
 	}
