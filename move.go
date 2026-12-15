@@ -15,15 +15,6 @@ var errMoveConflict = errors.New("cannot move scope")
 // steer either leaves a pending event (refusing the move) or finds no such
 // workstream. Serialize with deletion, which also acts outside the DB.
 func (r *Runner) MoveScope(ctx context.Context, from, to string) error {
-	if err := ValidPath(from); err != nil {
-		return err
-	}
-	if err := ValidPath(to); err != nil {
-		return err
-	}
-	if InScope(to, from) {
-		return fmt.Errorf("%w: %s is at or inside %s", errMoveConflict, to, from)
-	}
 	if !r.deleteMu.TryLock() {
 		return fmt.Errorf("%w: another move, deletion, preflight or answer is in progress; try again", errMoveConflict)
 	}
@@ -34,35 +25,75 @@ func (r *Runner) MoveScope(ctx context.Context, from, to string) error {
 	}
 	defer tx.Rollback()
 
+	wss, err := r.planMove(ctx, tx, from, to)
+	if err != nil {
+		return err
+	}
+	if err := applyMove(ctx, tx, from, to, wss); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, ws := range wss {
+		r.forgetWorkstream(ws)
+	}
+	r.publish()
+	return nil
+}
+
+func (r *Runner) planMove(ctx context.Context, tx *sql.Tx, from, to string) ([]string, error) {
+	if err := ValidPath(from); err != nil {
+		return nil, err
+	}
+	if err := ValidPath(to); err != nil {
+		return nil, err
+	}
+	if InScope(to, from) {
+		return nil, fmt.Errorf("%w: %s is at or inside %s", errMoveConflict, to, from)
+	}
 	// A namespace needn't have a note of its own. GLOB, not LIKE: '_'
 	// is literal in paths, and no glob metacharacter is valid in one.
 	var exists, taken bool
 	if err := tx.QueryRowContext(ctx, `WITH paths AS (SELECT id FROM notes UNION ALL SELECT id FROM workstreams)
 		SELECT EXISTS(SELECT 1 FROM paths WHERE id = ?1 OR id GLOB ?1 || '/*'),
 		       EXISTS(SELECT 1 FROM paths WHERE id = ?2 OR id GLOB ?2 || '/*')`, from, to).Scan(&exists, &taken); err != nil {
-		return err
+		return nil, err
 	}
 	if !exists {
-		return fmt.Errorf("scope %s: %w", from, ErrNotFound)
+		return nil, fmt.Errorf("scope %s: %w", from, ErrNotFound)
 	}
 	if taken {
-		return fmt.Errorf("%w: %s already exists", errMoveConflict, to)
+		return nil, fmt.Errorf("%w: %s already exists", errMoveConflict, to)
 	}
 	wss, err := r.movableWorkstreams(ctx, tx, from, to)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Even a non-blocking open question belongs to its nearest TASK and
 	// may route an answer to a workstream or waiting agent. Don't move it.
 	owners, err := questionOwners(ctx, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for id, n := range owners.Notes {
 		if InScope(id, from) && n.NeedsAnswer() {
-			return fmt.Errorf("%w: answer open QUESTION %s before moving it", errMoveConflict, id)
+			return nil, fmt.Errorf("%w: answer open QUESTION %s before moving it", errMoveConflict, id)
 		}
 	}
+	var conflict string
+	err = tx.QueryRowContext(ctx, `SELECT old FROM former_paths
+		WHERE (old = ?2 OR old GLOB ?2 || '/*') AND id <> ?1 || substr(old,length(?2)+1) LIMIT 1`, from, to).Scan(&conflict)
+	if err == nil {
+		return nil, fmt.Errorf("%w: %s is reserved by a previous move", errMoveConflict, conflict)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return wss, nil
+}
+
+func applyMove(ctx context.Context, tx *sql.Tx, from, to string, wss []string) error {
 	if err := moveNotes(ctx, tx, from, to); err != nil {
 		return err
 	}
@@ -74,13 +105,6 @@ func (r *Runner) MoveScope(ctx context.Context, from, to string) error {
 	if err := addFeed(ctx, tx, "", "scope.moved", map[string]string{"from": from, "to": to}); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	for _, ws := range wss {
-		r.forgetWorkstream(ws)
-	}
-	r.publish()
 	return nil
 }
 
@@ -151,15 +175,6 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 // entries belonging to notes outside the subtree. Former ids remain bound
 // to the same record for historical mentions and files.
 func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
-	var conflict string
-	err := tx.QueryRowContext(ctx, `SELECT old FROM former_paths
-		WHERE (old = ?2 OR old GLOB ?2 || '/*') AND id <> ?1 || substr(old,length(?2)+1) LIMIT 1`, from, to).Scan(&conflict)
-	if err == nil {
-		return fmt.Errorf("%w: %s is reserved by a previous move", errMoveConflict, conflict)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
 	for _, q := range []string{
 		`INSERT INTO former_paths (old, id, files)
 		 SELECT id, id, EXISTS(SELECT 1 FROM workstreams WHERE workstreams.id = paths.id)
