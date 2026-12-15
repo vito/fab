@@ -375,8 +375,14 @@ textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height:
 /* Grow with edits, restored values and rewraps. Beyond the cap, let the
    native textarea scroll the caret without pushing the controls away. */
 .growing { display: block; --field-limit: 32dvh; }
-/* Reserve space in the thread footer for status, padding and Send. */
-.chat-thread .growing { --field-limit: clamp(4lh, 60dvh - 220px, 32dvh); }
+/* Reserve room for status, the upload label (two lines on mobile), and
+   the active Send, Interrupt or Resume control in the thread footer. */
+.chat-thread .growing { --field-limit: clamp(3lh, 60dvh - 270px, 32dvh); }
+.chat-thread .private-gallery:not(:empty) ~ .growing { --field-limit: clamp(2lh, 60dvh - 340px, 32dvh); }
+@media (max-height: 760px) {
+  .chat-composer .private-thumb { display: flex; align-items: center; gap: 4px; flex-basis: auto; }
+  .chat-composer .private-thumb img { width: 48px; height: 36px; }
+}
 .proposal-editor :where(.growing) { font: 13.5px/1.5 var(--sans); --field-limit: 40dvh; }
 .growing textarea, .growing::after {
   display: block; width: 100%; min-width: 0; font: inherit;
