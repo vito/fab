@@ -8,6 +8,7 @@ module Ui exposing
     , crumbs
     , empty
     , errorBanner
+    , growingTextarea
     , icon
     , iconLabel
     , liveDot
@@ -47,6 +48,12 @@ import Icon exposing (Icon)
 import Json.Decode as D
 import Svg.Attributes as SA
 import When exposing (Clock)
+
+
+growingTextarea : String -> List (Attribute msg) -> Html msg
+growingTextarea body attrs =
+    span [ class "growing", attribute "data-value" body ]
+        [ Html.textarea (Html.Attributes.value body :: attrs) [] ]
 
 
 icon : Icon -> Html msg

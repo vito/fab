@@ -56,13 +56,54 @@ try {
   await page.locator('.chat-link').getByText(saved).waitFor();
   assert.deepEqual(posts, []);
   await shot('demo-new');
+  const height = field => field.evaluate(el => el.clientHeight);
+  const checkGrowth = async field => {
+    await field.fill('one');
+    const short = await height(field);
+    await field.press('Enter');
+    await field.pressSequentially('two');
+    await field.press('Enter');
+    assert.equal(await field.inputValue(), 'one\ntwo\n');
+    assert(await height(field) > short);
+    await field.press('Control+a');
+    await field.press('Backspace');
+    assert.equal(await height(field), short);
+  };
+  await checkGrowth(box);
+  await box.press('Control+Enter'); // blank
+  const wrapped = 'Next milestone and date. '.repeat(9);
+  await box.fill(wrapped);
+  const desktopHeight = await height(box);
+  await page.setViewportSize({ width: 375, height: 640 });
+  const mobileHeight = await height(box);
+  assert(mobileHeight > desktopHeight);
+  await reload();
+  assert.equal(await box.inputValue(), wrapped);
+  await page.evaluate(() => document.fonts.ready);
+  assert.equal(await height(box), mobileHeight);
+  await page.setViewportSize({ width: 1280, height: 840 });
   await box.fill(fresh);
-  await send.click();
+  await box.press('Control+Enter');
   await button('Pause').click();
   await button('Resume').waitFor();
   const id = new URL(page.url()).pathname.split('/').pop();
+  await checkGrowth(box);
+  await page.setViewportSize({ width: 375, height: 640 });
+  await box.fill('a line\n'.repeat(60));
+  await box.press('Control+a');
+  await box.press('Control+x');
+  await box.press('Control+v');
+  assert.equal(await box.inputValue(), 'a line\n'.repeat(60));
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.chat-composer textarea');
+    // Chromium can leave a few pixels of leading below the visible caret.
+    return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+  });
+  assert(await send.evaluate(el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom));
+  await page.setViewportSize({ width: 1280, height: 840 });
   await box.fill('And tomorrow?');
   assert(await send.isDisabled());
+  await box.press('Control+Enter');
   await shot('demo-paused');
   await page.locator('.chat-link').getByText(saved).click();
   await history.getByText(saved).waitFor();
@@ -88,7 +129,10 @@ try {
   await shot('demo-blocks');
   await page.emulateMedia({ colorScheme: 'light' });
   await box.fill('Check the totals.');
-  await send.click();
+  await box.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true });
+  await box.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+  assert(await send.isEnabled());
+  await box.press('Control+Enter');
   await history.getByText('Check the totals.').waitFor();
   await link(id).click();
   await page.waitForURL(`/conversations/${id}`);
@@ -151,8 +195,17 @@ try {
   });
   assert((await taskCard.getByText('Accept').boundingBox()).y > 840);
   await taskCard.getByText('Edit').click();
+  const noteText = taskCard.getByLabel('Note text');
+  const restoredHeight = await height(noteText);
+  await checkGrowth(noteText);
+  assert(await height(noteText) < restoredHeight);
+  await box.fill('Leave unsent');
+  await noteText.fill('Local changes');
+  await noteText.press('Control+Enter');
+  assert.equal(await box.inputValue(), 'Leave unsent');
+  assert.equal(await noteText.inputValue(), 'Local changes');
   const reviewed = 'Include public orders only.\nKeep the totals.';
-  await taskCard.getByLabel('Note text').fill('Export orders\n\n' + reviewed);
+  await noteText.fill('Export orders\n\n' + reviewed);
   await button('Save draft').click();
   await taskCard.getByText(/Keep the totals/).waitFor();
   await backupLink.click();
@@ -292,7 +345,13 @@ try {
   await panel.locator('ins .proposal-item').waitFor();
   assert.equal(await panel.locator('del .proposal-item').count(), 2);
   await button('Edit').click();
-  assert.equal(await panel.getByLabel('Options 1').inputValue(), 'CSV\nJSON');
+  const option = panel.getByLabel('Options 1');
+  assert.equal(await option.inputValue(), 'CSV\nJSON');
+  await page.setViewportSize({ width: 375, height: 640 });
+  await checkGrowth(option);
+  await option.fill('CSV\nJSON');
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 840 });
   await panel.getByLabel('Note text').fill('Which format?');
   await button('Save draft').click();
   await panel.getByText('Which format?', { exact: false }).waitFor();
@@ -905,6 +964,9 @@ async function liveTabs(browser) {
       const [stream] = replies;
       push(stream, frame(text));
       await tab.waitForFunction(() => document.querySelector('.chat-preview')?.offsetHeight > 2000);
+      // The initial preview requests Latest on the next animation frame.
+      // Start reading only once that scroll has actually happened.
+      if (!terminal) await tab.waitForFunction(() => document.querySelector('.chat-history').scrollTop > 1000);
       const offset = await history.evaluate(h => {
         const preview = h.querySelector('.chat-preview');
         h.scrollTop += preview.getBoundingClientRect().top - h.getBoundingClientRect().top + 100;

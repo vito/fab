@@ -4,7 +4,7 @@ import Api exposing (Note, Proposal)
 import Browser.Dom as Dom
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
-import Html.Attributes exposing (attribute, checked, class, disabled, href, id, rows, selected, type_, value)
+import Html.Attributes exposing (attribute, checked, class, disabled, href, id, rows, selected, type_)
 import Html.Events exposing (onCheck, onClick, onInput)
 import Html.Keyed as Keyed
 import Task
@@ -363,7 +363,7 @@ editor busy p =
         field label height current apply =
             Html.label []
                 [ text label
-                , Html.textarea [ class "input", disabled busy, rows height, value current, onInput (apply >> set) ] []
+                , Ui.growingTextarea current [ class "input", disabled busy, rows height, onInput (apply >> set) ]
                 ]
 
         list label current apply =
