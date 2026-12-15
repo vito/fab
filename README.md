@@ -327,6 +327,13 @@ and replays prior calls as history, without renaming or executing them.
   path may not have a segment like `<n>-<slug>`, so a child's branches
   never clash with a parent's. Starting a workstream where a TASK already
   is makes that TASK the workstream's.
+- **Reading notes.** Open a note in Scopes, Memory or a workstream to
+  read the Markdown, evidence and earlier revisions. Copy the URL to share
+  that view; close it or press Escape to return. On a workstream, **Read
+  task** shows the TASK record. **Current factory brief** shows the launch
+  request and subsequent steers in order. This is the brief the factory
+  keeps, not a delivery receipt from a running builder. **Scope context**
+  in Scopes and Memory is a separate summary of relevant knowledge.
 - **Every new QUESTION belongs to its nearest TASK ancestor.** Intermediate
   scopes are fine. Answer open questions before removing their TASK or
   inserting a closer TASK. Older questions without a TASK still take answers.

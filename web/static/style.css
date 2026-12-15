@@ -486,6 +486,21 @@ pre.code {
 
 .page-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 4px; }
 .page-head + .layout { margin-top: 22px; }
+.instructions { position: relative; margin-top: 6px; font-size: 14px; }
+.instructions summary, .task-link { display: flex; gap: 8px; align-items: center; min-height: 46px; padding: 10px 15px; }
+.instructions summary { margin-right: 165px; flex-wrap: wrap; }
+.instructions details[open] summary .icon { transform: rotate(90deg); }
+.task-link { position: absolute; top: 0; right: 0; font-weight: 550; font-size: 13px; }
+.instruction-body { border-top: 1px solid var(--border-soft); padding: 20px; }
+.instruction { max-width: 74ch; margin-inline: auto; font-size: 16px; line-height: 1.6; }
+.instruction + .instruction { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border-soft); }
+.instruction-label { font-weight: 650; font-size: 13px; color: var(--fg-muted); margin-bottom: 8px; }
+@media (max-width: 600px) {
+  .instructions summary { margin-right: 0; }
+  .instructions summary .muted { width: 100%; margin-left: 22px; }
+  .instructions .task-link { position: static; border-top: 1px solid var(--border-soft); }
+  .instruction-body { padding: 14px; }
+}
 .page-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .page-title { font-size: 26px; line-height: 1.2; letter-spacing: -0.02em; }
 .page-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; color: var(--fg-muted); font-size: 13px; }

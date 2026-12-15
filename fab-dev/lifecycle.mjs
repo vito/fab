@@ -611,6 +611,47 @@ try {
   assert.equal(await page.locator('.history .private-thumb').count(), 32);
   assert.deepEqual(errors, []);
   console.log('✔ keyboard and mobile previews, return to answer and revisit both revisions');
+
+  const download = 'atlas/download', titleText = 'Download orders';
+  const diagram = 'Orders ──→ Date filter ──→ ' + ' '.repeat(42) + 'CSV';
+  const original = `**Monthly export**\n\n\`\`\`text\n${diagram}\n\`\`\`\n\n` + 'Keep this paragraph.\n\n'.repeat(75) + 'End of task.';
+  const create = await page.request.post('/v1/workstreams', { data: { path: download, title: titleText, repo: 'sample/atlas', brief: original } });
+  assert.equal(create.status(), 201, await create.text());
+  await visit(`/scopes?scope=${download}`);
+  const openTask = page.locator(`[data-scope="${download}"] + a`);
+  assert.equal(await openTask.innerText(), 'Full note');
+  await openTask.click();
+  await reader.getByText('End of task.').waitFor();
+  assert.equal(await reader.locator('pre code').innerText().then(s => s.trim()), diagram);
+  assert(await reader.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.reload();
+  await reader.getByText('Monthly export').waitFor();
+  await reader.getByLabel('Close note').click();
+  await page.locator(`[data-scope="${download}"].selected`).waitFor();
+  await visit(`/ws/${download}`);
+  const instructions = page.locator('.instructions');
+  await instructions.locator('summary').click();
+  assert.equal(await instructions.locator('.instruction').count(), 1);
+  for (const text of ['Full steer. '.repeat(60) + '**End of first steer**', '```\nSteer from the owner: example\n```\n\nSecond steer.']) {
+    const res = await page.request.post(`/v1/workstreams/${encodeURIComponent(download)}/steer`, {data: {text}});
+    assert.equal(res.status(), 202, await res.text());
+  }
+  await instructions.getByText('2 steers').waitFor();
+  assert.deepEqual(await instructions.locator('.instruction-label').allTextContents(), ['Original request', 'Steer 1', 'Steer 2']);
+  assert.equal(await instructions.getByText('End of task.').count(), 1);
+  await instructions.locator('strong').filter({hasText: 'End of first steer'}).waitFor();
+  await instructions.getByText('Second steer.').waitFor();
+  assert(await instructions.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const steerDraft = page.locator('.steer-input');
+  await steerDraft.fill('Keep this draft');
+  await instructions.locator('.task-link').click();
+  await reader.getByText('End of task.').waitFor();
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  assert.equal(await steerDraft.inputValue(), 'Keep this draft');
+  assert(await instructions.locator('details[open]').count());
+  assert.deepEqual(errors, []);
+  console.log('✔ mobile long TASK, deep link, diagrams, two full steers and retained draft');
 } finally {
   await browser.close();
 }

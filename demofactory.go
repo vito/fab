@@ -431,6 +431,11 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			}
 		}
 	case "steer":
+		ev.Text = strings.TrimSpace(ev.Text)
+		if ev.Text == "" {
+			break
+		}
+		s.Workstream.Brief = strings.TrimSpace(s.Workstream.Brief + "\n\nSteer from the owner: " + ev.Text)
 		note("steer: " + ev.Text)
 		if len(s.WaitingOn) > 0 {
 			s.WaitingOn = ev.WaitingOn

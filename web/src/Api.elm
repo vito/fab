@@ -682,6 +682,7 @@ feedEntry =
 type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
+    , steers : List String
     , parents : List String
     , session : String
     , state : D.Value
@@ -701,6 +702,7 @@ workstreamDetail =
     D.succeed WorkstreamDetail
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
+        |> andMap (strs "steers")
         |> andMap (strs "parents")
         |> andMap (str "session")
         |> andMap (opt "state" D.value E.null)

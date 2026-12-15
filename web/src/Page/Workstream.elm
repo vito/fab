@@ -21,6 +21,7 @@ import Json.Decode as D
 import Json.Encode as E
 import Needs
 import Process
+import Prose
 import Set exposing (Set)
 import Shared exposing (Shared)
 import Task
@@ -771,6 +772,7 @@ header shared model d st =
                 ++ List.map Ui.prChip st.prs
             )
         , stepper w.phase st.round
+        , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
             Upgrading ->
@@ -791,6 +793,73 @@ header shared model d st =
 
             _ ->
                 Ui.none
+        ]
+
+
+-- The TASK and workstream keep the launch request. Only factory state
+-- tells us the effective brief. Use event boundaries for Markdown only
+-- when the complete sequence agrees: a steer can quote the delimiter,
+-- and the ledger may have advanced since the state was read.
+instructions : WorkstreamDetail -> Html Msg
+instructions d =
+    let
+        original =
+            String.trim d.ws.brief
+
+        current =
+            D.decodeValue (D.at [ "workstream", "brief" ] D.string) d.state |> Result.toMaybe |> Maybe.map String.trim
+
+        steers =
+            List.map String.trim d.steers |> List.filter ((/=) "")
+
+        combined =
+            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\nSteer from the owner: " ++ s) steers))
+
+        section label body =
+            div [ class "instruction" ]
+                [ div [ class "instruction-label" ] [ text label ]
+                , if body == "" then span [ class "muted" ] [ text "No additional instructions." ] else Prose.markdown body
+                ]
+
+        request =
+            section (if original == "" then "Original request · title only" else "Original request") original
+
+        ( status, parts ) =
+            case current of
+                Nothing ->
+                    ( "Factory brief unavailable", [ request ] )
+
+                Just brief ->
+                    if brief == original then
+                        ( if brief == "" then "Title only" else "Original request", [ request ] )
+
+                    else if brief == combined then
+                        ( Ui.plural (List.length steers) "steer"
+                        , request :: List.indexedMap (\i -> section ("Steer " ++ String.fromInt (i + 1))) steers
+                        )
+
+                    else
+                        ( "Updated", [ request, section "Current factory brief" brief ] )
+
+        taskLink =
+            case d.task of
+                Just n ->
+                    a [ class "task-link", href (Api.readHref n.id) ]
+                        [ Ui.icon Icon.listTodo, text (if Api.hasBody n.text then "Read task" else "Task · title only") ]
+
+                Nothing ->
+                    Ui.none
+    in
+    div [ class "instructions card" ]
+        [ details []
+            [ summary []
+                [ Ui.icon Icon.chevronRight
+                , Html.strong [] [ text (if current == Nothing then "Original request" else "Current factory brief") ]
+                , span [ class "muted" ] [ text status ]
+                ]
+            , div [ class "instruction-body" ] parts
+            ]
+        , taskLink
         ]
 
 
