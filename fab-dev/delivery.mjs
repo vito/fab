@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 
 const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
 try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1320, height: 960 } });
+  const page = await browser.newPage({ baseURL: 'http://fab:7070', timezoneId: 'UTC', viewport: { width: 1320, height: 960 } });
   const visit = path => page.goto(path, {waitUntil:'domcontentloaded'});
   page.setDefaultTimeout(10000);
   const post = async (path, data) => {
@@ -75,19 +75,43 @@ try {
 
   // The demo can't return BLOCK. Replay board summaries for all three
   // deliveries, including an incomplete round after a prior PASS.
-  const summary = (id, title, number, gates, draft = true) => ({
-    id: `atlas/${id}`, title, phase: 'deliver', repo: 'sample/atlas', createdAt: new Date().toISOString(),
+  await page.clock.setFixedTime(new Date('2026-12-15T14:00:00Z'));
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url) { super(url); window.feed = this; }
+    };
+  });
+  const summary = (id, title, number, createdAt, gates, draft = true) => ({
+    id: `atlas/${id}`, title, phase: 'deliver', repo: 'sample/atlas', createdAt, updatedAt: createdAt,
     round: { gate: 3 }, gates,
     prs: [{ repo: 'sample/atlas', state: 'OPEN', draft, number, url: `https://github.com/sample/atlas/pull/${number}` }],
   });
   const previous = { round: 2, verdict: 'PASS' };
-  await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams: [
-    summary('export', 'Export orders', 21, [{ round: 3, verdict: 'PASS' }], false),
-    summary('import', 'Import customers', 22, [previous, { round: 3, verdict: 'BLOCK' }]),
-    summary('totals', 'Show monthly totals', 23, [previous]),
-  ] } }));
+  // Keep the API's creation order even when the oldest workstream returns to Deliver.
+  const oldest = summary('export', 'Export orders', 21, '2026-12-15T03:30:00Z', [{ round: 3, verdict: 'PASS' }], false);
+  const workstreams = [
+    summary('totals', 'Show monthly totals', 23, '2026-12-15T13:45:00Z', [previous]),
+    summary('import', 'Import customers', 22, '2026-12-15T12:00:00Z', [previous, { round: 3, verdict: 'BLOCK' }]),
+    oldest,
+  ];
+  oldest.phase = 'build';
+  await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams } }));
   await visit('/');
-  await card('totals').waitFor();
+  await page.locator('[data-phase="build"] [data-ws="atlas/export"]').waitFor();
+  oldest.phase = 'deliver';
+  oldest.updatedAt = '2026-12-15T13:56:00Z';
+  await page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
+  const checkRecency = async () => {
+    await card('export').waitFor();
+    assert.deepEqual(await column.locator('[data-ws]').evaluateAll(cards => cards.map(c => c.dataset.ws)),
+      ['atlas/export', 'atlas/totals', 'atlas/import']);
+    assert.equal(await card('export').locator('.ws-card-meta span').last().innerText(), '4m ago');
+    assert.match(await card('export').getAttribute('title'), /started Dec 15, 03:30 · elapsed 10h 30m/);
+  };
+  await checkRecency();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await checkRecency();
+  console.log('✔ older workstream leads Deliver by last update, live and after reload');
   for (const [id, verdict] of [['export', 'PASS'], ['import', 'BLOCK'], ['totals', 'no verdict']]) {
     assert.equal(await card(id).locator('.tags').innerText(), `Gate: ${verdict}`);
   }
