@@ -537,7 +537,8 @@ inference or owner actions.
 Open **Conversations** (`/conversations`) or **Talk to a chief** on Home.
 Type a question or ask for an investigation. Optionally choose a model
 (the picker lists catalogue names that need no provider override). **Send**
-starts a fresh chief. There's no repo, base, TASK or workstream to set up.
+starts a fresh chief. In both new conversations and replies, **Ctrl+Enter**
+sends and **Enter** adds a line. There's no repo, base, TASK or workstream to set up.
 **Discuss** links open the same box with an editable reference to inspect;
 opening the link sends nothing. For a workstream, **Start** and Ready to
 start on Home still work directly.

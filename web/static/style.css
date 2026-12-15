@@ -173,9 +173,8 @@ details > summary::-webkit-details-marker { display: none; }
 .proposal ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .proposal-item { border-left: 2px solid var(--border); padding-left: 5px; margin-block: 2px; }
 .proposal-items { margin-block: 10px; }
-.proposal-items > div { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.proposal-items > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .proposal-editor label { display: block; margin: 10px 0; }
-.proposal-editor .input { display: block; width: 100%; resize: vertical; }
 @media (min-width: 1060px) {
   .chats:has(.proposal-panel) { max-width: 1520px; grid-template-columns: minmax(220px, 20%) minmax(0, 1fr) minmax(350px, 31%); gap: 20px; }
 }
@@ -208,9 +207,10 @@ details > summary::-webkit-details-marker { display: none; }
 .markdown code { white-space: pre-wrap; font: .9em var(--mono); background: var(--sunken); border-radius: 4px; padding: .1em .3em; }
 .markdown pre code { font: inherit; padding: 0; }
 .chat-table { overflow-x: auto; }
-.chat-table table { border-collapse: collapse; font-size: .94em; text-align: left; }
-.chat-table :is(th, td) { border: 1px solid var(--border); padding: .35em .8em; overflow-wrap: normal; }
-.chat-table th { background: var(--sunken); }
+.chat-table table { width: 100%; border-collapse: collapse; font-size: .94em; text-align: left; }
+.chat-table :is(th, td) { padding: .7em 1em; overflow-wrap: normal; vertical-align: top; }
+.chat-table th { font-weight: 650; background: var(--sunken); border-bottom: 1px solid var(--border); }
+.chat-table tbody tr + tr { border-top: 1px solid var(--border-soft); }
 .chat-activity { margin: 4px 0 12px; font-size: 14px; }
 .chat-activity > summary { padding: 5px 0; font-weight: 500; }
 .chat-detail { border-left: 2px solid var(--border); font: 13px/1.6 var(--mono); margin-top: 6px; overflow-wrap: anywhere; }
@@ -225,16 +225,25 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-message details[open] > summary .icon { transform: rotate(90deg); }
 .chat-message span.errored, .chat-detail.errored summary { color: var(--red); }
 .chat-detail pre, .chat-code { display: block; margin: 0; font: 13px/1.6 var(--mono); overflow-wrap: anywhere; overflow: auto; max-height: 38vh; white-space: pre-wrap; background: var(--sunken); padding: 12px; }
-.markdown > * + *, .markdown :is(li, blockquote) > * + p { margin-top: .7em; }
+/* Put the gap on the following block only. Lists stay with their lead-in;
+   headings start a new section and stay with the content below. */
+.markdown, .markdown :is(li, blockquote) {
+  & > * + * { margin-top: 1em; }
+  & > * + :where(.chat-table), & > :where(.chat-table) + * { margin-top: 1.2em; }
+  & > :where(h1, h2, h3, h4, h5, h6) + * { margin-top: .5em; }
+  & > * + :where(h1, h2, h3, h4, h5, h6) { margin-top: 1.4em; }
+  & > :where(p) + :where(ul, ol) { margin-top: .3em; }
+}
 .markdown .chat-code { border-radius: var(--radius); }
 .chat-detail.reasoning { border-color: var(--accent); }
 .chat-detail.reasoning, .chat-detail.reasoning pre { font: 14px/1.6 var(--sans); }
-.chat-foot { max-height: 50%; overflow: auto; padding: 4px; }
+.chat-foot { max-height: 60%; overflow: auto; padding: 4px; }
 .chat-progress { font-size: 13px; padding: 6px 4px; color: var(--fg-muted); }
 .chat-warning { color: var(--red); padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; white-space: pre-wrap; max-height: 20vh; overflow: auto; }
 .chat-composer { padding: 12px; }
 .chat-composer:focus-within { border-color: var(--accent); }
-.chat-composer textarea { display: block; width: 100%; background: none; color: inherit; font: 15px/1.6 var(--sans); outline: none; resize: vertical; max-height: 32vh; min-height: 3em; border: 0; margin-bottom: 8px; }
+.chat-composer .growing { margin-bottom: 8px; font: 15px/1.6 var(--sans); }
+.chat-composer textarea { background: none; color: inherit; outline: none; border: 0; padding: 2px; }
 .chat-composer .select { max-width: calc(100% - 110px); }
 @media (max-width: 800px) {
   .chats { display: flex; flex-direction: column-reverse; height: auto; gap: 18px; }
@@ -243,7 +252,7 @@ details > summary::-webkit-details-marker { display: none; }
   .chat-thread { height: calc(100dvh - 148px); min-height: 400px; }
   .chat-heading h1 { font-size: 17px; }
   .chat-heading .mono { max-width: 28%; }
-  .chat-composer textarea { font-size: 16px; }
+  .chat-composer .growing, .proposal-editor .growing { font-size: 16px; }
   .chat-history { padding-right: 2px; }
   .chat-message.mine { margin-left: 4%; }
 }
@@ -355,6 +364,25 @@ a.pill:hover { text-decoration: none; filter: brightness(1.05); }
   font: inherit; font-size: 13.5px; outline: none; transition: border-color .12s, box-shadow .12s;
 }
 textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height: 1.5; }
+
+/* Grow with edits, restored values and rewraps. Beyond the cap, let the
+   native textarea scroll the caret without pushing the controls away. */
+.growing { display: block; --field-limit: 32dvh; }
+/* Reserve space in the thread footer for status, padding and Send. */
+.chat-thread .growing { --field-limit: clamp(4lh, 60dvh - 220px, 32dvh); }
+.proposal-editor :where(.growing) { font: 13.5px/1.5 var(--sans); --field-limit: 40dvh; }
+.growing textarea, .growing::after {
+  display: block; width: 100%; min-width: 0; font: inherit;
+  field-sizing: content; resize: none; max-height: var(--field-limit); overflow: auto;
+}
+.chat-composer .growing textarea { min-height: calc(2lh + 4px); }
+@supports not (field-sizing: content) {
+  /* Size the wrapper with an invisible copy, including a trailing blank line. */
+  .growing { position: relative; }
+  .growing::after { content: attr(data-value) "\200B"; visibility: hidden; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; padding: 2px; min-height: calc(2lh + 4px); }
+  .proposal-editor .growing::after { padding: 9px 12px; min-height: 0; }
+  .growing textarea { position: absolute; inset: 0; height: 100%; }
+}
 .input:focus, .select:focus { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .input::placeholder, .input-bare::placeholder { color: var(--fg-faint); }
 /* A multiline secret is masked as it is typed, as a password field is. */

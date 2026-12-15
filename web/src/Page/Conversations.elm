@@ -829,6 +829,27 @@ progress d =
         ]
 
 
+sendShortcut : Target -> Html.Attribute Msg
+sendShortcut target =
+    Html.Events.preventDefaultOn "keydown"
+        (D.map7
+            (\key ctrl alt shift meta composing repeat ->
+                if key == "Enter" && ctrl && not (alt || shift || meta || composing) then
+                    ( if repeat then NoOp else Send target, True )
+
+                else
+                    ( NoOp, False )
+            )
+            (D.field "key" D.string)
+            (D.field "ctrlKey" D.bool)
+            (D.field "altKey" D.bool)
+            (D.field "shiftKey" D.bool)
+            (D.field "metaKey" D.bool)
+            (D.field "isComposing" D.bool)
+            (D.field "repeat" D.bool)
+        )
+
+
 composer : Target -> Model -> Html Msg
 composer target m =
     let
@@ -858,11 +879,11 @@ composer target m =
                 Ui.none
         , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
         , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
-        , Html.textarea
-            [ attribute "aria-label" "Message to chief", rows (if fresh then 5 else 2)
+        , Ui.growingTextarea draft.body
+            [ attribute "aria-label" "Message to chief", rows 2
             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
-            , value draft.body, disabled busy, onInput (\s -> Edit target { draft | body = s })
-            ] []
+            , sendShortcut target, disabled busy, onInput (\s -> Edit target { draft | body = s })
+            ]
         , div [ class "row" ]
             [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
                 (Html.select [ class "select", attribute "aria-label" "Chief model", disabled busy, onInput (\s -> Edit target { draft | model = s }) ]
@@ -871,7 +892,10 @@ composer target m =
                     )
                 )
             , span [ class "grow" ] []
-            , Ui.btn "primary" [ type_ "submit", disabled (busy || not (canSend target m) || String.trim draft.body == "") ]
+            , Ui.btn "primary"
+                [ type_ "submit", title "Send (Ctrl+Enter)", attribute "aria-keyshortcuts" "Control+Enter"
+                , disabled (busy || not (canSend target m) || String.trim draft.body == "")
+                ]
                 [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
             ]
         ]

@@ -39,7 +39,7 @@ view =
             , h2 [] [ text "What changes, and who acts next?" ]
             , div [ class "guide-answers card" ]
                 [ topic "How do I continue a conversation?"
-                    [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Nothing is sent until you press Send. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
+                    [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Enter adds a line. Click Send or press Ctrl+Enter to send a new message or reply. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
                     , rule "History" "Choose a thread or bookmark its page. Read from the top or jump to Latest. Expand the tool count, then a call to see its arguments and result. Open Reasoning where the provider supplied it. A dot in the navigation marks running or waiting activity."
                     , rule "While busy" "You can read along as the chief replies, leave the page or draft your next message. Pause takes effect after the current step. Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
                     , rule "After a failure or interruption" "Look for partial work. If a send had an unknown outcome, check the list and transcript before sending again. Refreshing won’t resend."
