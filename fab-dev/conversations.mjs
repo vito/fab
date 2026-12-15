@@ -174,6 +174,22 @@ try {
   assert(await button('Resume').evaluate(inFooter));
   await page.locator('.chat-composer .private-thumb').click();
   await send.waitFor();
+  // Two pastes in one event loop turn: the second arrives before FileReader completes.
+  let pasteWarning;
+  page.once('dialog', async dialog => {
+    pasteWarning = dialog.message();
+    await dialog.dismiss();
+  });
+  await box.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(['preview'], 'paste.png', {type: 'image/png'}));
+    for (let i = 0; i < 2; i++) {
+      el.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, clipboardData}));
+    }
+  });
+  assert.match(pasteWarning, /paste again/i);
+  await page.locator('.chat-composer .private-thumb').click();
+  await send.waitFor();
   await page.setViewportSize({ width: 1280, height: 840 });
   const queued = page.waitForRequest(r => r.url().endsWith(`/${id}/messages`) && r.method() === 'POST');
   await box.fill('Focus on the export.');

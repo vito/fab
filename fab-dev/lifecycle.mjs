@@ -571,9 +571,17 @@ try {
   const gallery = page.locator('[data-note="gallery/layout"]');
   const thumb = gallery.locator('.private-thumb').first();
   await thumb.click();
+  // Polling can reuse the same thumbnail elements for a newer revision.
+  const originalSrc = await gallery.locator('.private-thumb img').last().evaluate(img => {
+    const src = img.src;
+    img.src = src + '#replacement';
+    img.alt = 'Replacement';
+    return src;
+  });
   await page.keyboard.press('ArrowLeft');
   const viewer = page.locator('dialog.private-viewer');
   await viewer.locator('img').evaluate(img => img.decode());
+  assert.equal(await viewer.locator('img').evaluate(img => img.src), originalSrc);
   assert.match(await viewer.innerText(), /16 \/ 16\s+Preview 16/);
   await viewer.getByText('Next', {exact: true}).click();
   await page.keyboard.press('Escape');

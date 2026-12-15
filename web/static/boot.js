@@ -4,7 +4,9 @@ document.addEventListener('click', event => {
   const button = event.target.closest('.private-thumb');
   if (!button || button.closest('.chat-composer')) return;
   event.preventDefault();
-  const series = Array.from(button.parentElement.querySelectorAll('img'));
+  const thumbnails = Array.from(button.parentElement.querySelectorAll('img'));
+  const initial = thumbnails.indexOf(button.querySelector('img'));
+  const series = thumbnails.map(({src, alt}) => ({src, alt}));
   const viewer = document.createElement('dialog');
   viewer.className = 'private-viewer';
   viewer.setAttribute('aria-label', 'Image viewer');
@@ -47,7 +49,7 @@ document.addEventListener('click', event => {
   };
   viewer.append(frame, caption, nav);
   document.body.append(viewer);
-  show(series.indexOf(button.querySelector('img')));
+  show(initial);
   viewer.showModal();
   close.focus();
 });
@@ -55,7 +57,11 @@ document.addEventListener('click', event => {
 // Only the in-memory draft sees file contents, never session storage.
 async function attachImages(input, files) {
   const draft = input.dataset.draft;
-  if (input.disabled || input.dataset.reading) return;
+  if (input.dataset.reading) {
+    alert('These images were not added. Wait for the previous previews, then select or paste again.');
+    return;
+  }
+  if (input.disabled) return;
   if (files.length + input.form.querySelectorAll('.private-thumb').length > 16 ||
       files.some(f => !['image/png', 'image/jpeg'].includes(f.type) || f.size > 5242880)) {
     alert('Choose up to 16 PNG or JPEG images of at most 5 MiB each.');
