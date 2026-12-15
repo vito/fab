@@ -167,12 +167,13 @@ card m p =
             Nothing ->
                 div []
                     [ diff p.base n
+                    , Ui.when (p.prerequisite /= "") (div [ class "hint" ] [ text ("Accept TASK /" ++ p.prerequisite ++ " first.") ])
                     , if Dict.get n.id m.seen /= Just p.version then
                         Ui.btn "" [ onClick (Open p.version) ] [ text "Review update ↑" ]
 
                       else
                         div [ class "row" ]
-                            [ Ui.btn "primary" [ disabled busy, onClick (Submit "accept" p) ] [ text "Accept" ]
+                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text "Accept" ]
                             , Ui.btn "" [ disabled busy, onClick (Edit p) ] [ text "Edit" ]
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]

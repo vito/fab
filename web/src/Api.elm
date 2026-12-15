@@ -758,13 +758,13 @@ conversation =
 
 
 type alias Proposal =
-    { version : String, state : String, turns : List Int, base : Maybe Note, note : Note }
+    { version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String }
 
 
 proposal : Decoder Proposal
 proposal =
-    D.map5 Proposal (D.field "version" D.string) (D.field "state" D.string)
-        (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note)
+    D.map6 Proposal (D.field "version" D.string) (D.field "state" D.string)
+        (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
 
 
 reviewProposal : String -> String -> Proposal -> (Result Error Proposal -> msg) -> Cmd msg

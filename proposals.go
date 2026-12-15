@@ -16,11 +16,12 @@ import (
 // next checkpoint (or even if the chief never returns). Turns are anchors
 // for references, not commands to replay.
 type proposal struct {
-	Version string `json:"version"`
-	State   string `json:"state"`
-	Turns   []int  `json:"turns"`
-	Base    *Note  `json:"base"`
-	Note    Note   `json:"note"`
+	Version      string `json:"version"`
+	State        string `json:"state"`
+	Turns        []int  `json:"turns"`
+	Base         *Note  `json:"base"`
+	Note         Note   `json:"note"`
+	Prerequisite string `json:"prerequisite,omitempty"` // derived only for display
 }
 
 type proposalRequest struct {
@@ -52,7 +53,39 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, p := range out {
+		if p.State == "pending" && p.Note.NeedsAnswer() {
+			out[i].Prerequisite, err = proposedParent(ctx, s.db, id, p.Note.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+// Check ancestors nearest first. A real TASK wins over a proposal revising
+// it. Don't let accepting a question first give it to a more distant TASK:
+// that ownership would then prevent inserting the intended TASK.
+func proposedParent(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, conversation, path string) (string, error) {
+	for _, id := range Ancestors(path) {
+		var actual, pending bool
+		err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id=? AND kind='TASK'),
+			EXISTS(SELECT 1 FROM conversation_proposals WHERE conversation=? AND target=? AND pending
+			AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&actual, &pending)
+		if err != nil || actual {
+			return "", err
+		}
+		if pending {
+			return id, nil
+		}
+	}
+	return "", nil
 }
 
 // Materialize defaults now so the owner reviews the effective revision.
@@ -194,6 +227,15 @@ func (s *Store) changeProposal(ctx context.Context, id, action string, req propo
 		n, err = in.normalize()
 		if err != nil {
 			return p, err
+		}
+		if n.NeedsAnswer() {
+			parent, err := proposedParent(ctx, tx, id, target)
+			if err != nil {
+				return p, err
+			}
+			if parent != "" {
+				return p, ErrInvalidNote{"accept TASK /" + parent + " first"}
+			}
 		}
 		p.Note, err = recordNote(ctx, tx, in, n)
 		if err != nil {

@@ -70,6 +70,44 @@ func TestConversationProposal(t *testing.T) {
 	}
 }
 
+func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	if _, err := s.PutNote(ctx, NoteInput{ID: "atlas", Kind: "TASK", Text: "Atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.accept(ctx, "", "Export", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := func(n NoteInput) proposalRequest {
+		p, err := s.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proposalRequest{Version: p.Version, Note: n}
+	}
+	blocking := true
+	q := draft(NoteInput{ID: "atlas/export/format", Kind: "QUESTION", Text: "Format?", Blocking: &blocking})
+	task := draft(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export"})
+	ps, err := s.proposals(ctx, id)
+	if err != nil || ps[0].Prerequisite != task.Note.ID {
+		t.Fatal(ps, err)
+	}
+	if _, err := s.changeProposal(ctx, id, "accept", q); err == nil {
+		t.Fatal("attached question to umbrella task")
+	}
+	for _, req := range []proposalRequest{task, q} {
+		if _, err := s.changeProposal(ctx, id, "accept", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, err := s.NoteIndex(ctx)
+	if err != nil || !slices.Equal(x.Blocks(q.Note.ID), []string{task.Note.ID}) {
+		t.Fatal(x, err)
+	}
+}
+
 func TestProposalsRaceAcrossConversations(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
