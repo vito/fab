@@ -746,20 +746,48 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
 
 ### Evaluating editor judgment
 
-Run from a local checkout with Dagger configured for your model and Git
-access to both repositories. These calls send private historical material
-to that model. They are **manual**; a suite runs serially, up to 16 model
-steps per nonempty sample. Watch for Dagger approval prompts (especially
-with Git-loaded modules). Use a fresh CLI session, not a production holder.
+Live evaluations are **opt-in**. A builder can run them in its existing
+session when changing the gate. They send private historical material to
+the model and need Git access to both repositories. Keep `gpt-6.3-astra`
+(the default) fixed for baseline comparisons; pass `model:` only for a
+separate experiment. `dagger check fab-dev/editor-eval-check` exercises
+every pin with recordings, never live inference.
+
+Use `Timeout` with the following arguments. `at` matters: run the function
+in the module's scope with `DangEval` rather than invoking the installed
+Git-loaded module over the API, which can time out on the first live step.
+This runs the whole trial, including scoring, without an owner terminal.
+
+```json
+{"tool":"DangEval","duration":"5m","arguments":{"at":"fab-dev","source":"print(FabDev().editorEval(ws, only: \"41-repair\"))"}}
+```
+
+Add `repeat: 2` to sample variation. Omit `only:` for the whole suite
+(including manual cases); budget more time as it runs serially, up to 16
+model steps per nonempty trial. For comparisons, use the same tool and
+`at` with this source at the first revision:
+
+```dang
+let data = FabDev().editorEval(ws, only: "41-repair", repeat: 2, raw: true)
+directory.withNewFile("before.json", data).file("before.json").id
+```
+
+After committing the change in the same session, substitute the returned
+File ID below. The ID is temporary; neither file enters the checkout.
+
+```dang
+let before = node(id: "FILE_ID").{{ ... on File! }}
+let data = FabDev().editorEval(ws, only: "41-repair", repeat: 2, raw: true)
+let after = directory.withNewFile("after.json", data).file("after.json")
+print(FabDev().editorCompare(ws, before, after))
+```
+
+Local CLI equivalents with a configured Dagger client:
 
 ```sh
-dagger check fab-dev/editor-eval-check  # recording only, exercises every pin
-dagger call fab-dev editor-eval --model "$MODEL" --only 41-repair --repeat 2
-dagger call fab-dev editor-eval --model "$MODEL"   # whole suite
-
-# At the first revision, then again at the second with a different filename:
-dagger call fab-dev editor-eval --model "$MODEL" --repeat 2 --raw >before.json
-# ...switch revision and write after.json...
+dagger call fab-dev editor-eval --only 41-repair --repeat 2
+# At each revision, saving the second as after.json:
+dagger call fab-dev editor-eval --repeat 2 --raw >before.json
 dagger call fab-dev editor-compare --before ./before.json --after ./after.json
 ```
 
@@ -785,10 +813,12 @@ also scored alongside a regression in `44-delete`.
 The harness feeds the existing demo journal, screens citations, and binds
 the production editor task, role, file, read-only git and ruling tools to a
 fresh conversation at the reviewed commit. No finder, project extras,
-GitHub tools, builder or delivery. Only local reads and journal calls may
-continue: Dagger's built-ins still exist, so the step loop rejects other
-calls **after execution but before returning results to the model**. This
-is context isolation, not a sandbox for hostile input. The sealed journal
+GitHub tools, builder or delivery. Only local reads (including commits
+between base and head), local task management and journal calls may
+continue. A tool error can carry the parent briefing in its trace, so the
+step loop stops on **any** errored tool result or disallowed call, after
+execution but before the next inference. That sample is INCOMPLETE.
+This is context isolation, not a sandbox for hostile input. The sealed journal
 goes through `tally` and the canned factory gate check path. The current
 cases carry previous numbers, blockers and delta where applicable; none
 requires prior advisory or pre-existing lineage. Extend the fixture state

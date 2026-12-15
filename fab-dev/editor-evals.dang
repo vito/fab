@@ -165,7 +165,9 @@ let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned:
   if (!findings.isEmpty) {
     let seed = reviewer.replayEditor(source: editorRoles(source), head: head, base: base, since: since, journal: frozen,
       briefing: dir.file(c.input + ".txt").contents, fab: svc, endpoint: endpoint, token: g.editor, model: model)
-    if (seed.model != model) { raise "editor model mismatch: " + seed.model }
+    if (seed.model != model and seed.provider + "/" + seed.model != model) {
+      raise "editor model mismatch: " + seed.provider + "/" + seed.model
+    }
     let commits = head.log(base: base).{{sha}}.map { commit => commit.sha }
     let pins = ([x.head, x.base, x.since] + commits).uniq
     let turn = editorTurn(seed, canned, findings.length, pins)
