@@ -1,0 +1,75 @@
+diff --git a/reviewer/main.dang b/reviewer/main.dang
+index 4869467..dcb0cc1 100644
+--- a/reviewer/main.dang
++++ b/reviewer/main.dang
+@@ -912,9 +912,13 @@ let quickTask(s: Subject!): String! {
+ # under its own number.
+ let editorTask(s: Subject!, kept: [Finding!]!): String! {
+   let parts: [String!]! = [
+-    "Edit these review findings for the change's author.",
++    "Would you advise the owner to merge this change? Express your judgment only through rulings on the supplied findings.",
+     gateStandard,
+-    if (s.sinceSha == "") { "" } else { `For new issues and promotions judge causedByChange against ${s.sinceSha}..${s.headSha} only. Keep serious discoveries outside that delta for owner review.` },
++    if (s.sinceSha == "") { "" } else {
++      `For new issues and promotions judge causedByChange against ${s.sinceSha}..${s.headSha} only. Keep serious discoveries outside that delta for owner review.` +
++      "\nFiles in this delta: " + s.files.join(", ") +
++      "\nPrevious blockers eligible to carry forward if still material (previous numbers, not votes): " + JSON.encode(s.previousBlockers)
++    },
+     "",
+     `The change under review is the commit range ${s.forkSha}..${s.headSha}. Your workspace is a private copy of head (${s.headSha}); its history includes the merge base.` +
+       (if (s.round == 1) { "" } else { ` This is round ${toString(s.round)} of the review: a finding that restates one of the previous round's says so.` }),
+@@ -2043,14 +2047,14 @@ let finderPrompt: String! = """
+ 
+ # Instructions for the editor.
+ let editorPrompt: String! = """
+-  You edit the findings of a code review before the change's author reads
+-  them. Several finders reviewed the same change in parallel, each trying
+-  to break it, so one problem often comes back more than once, and some
+-  findings are not worth the author's time. The findings come to you
+-  numbered; each has passed a mechanical check that the code it quotes
+-  exists at head. You decide what the author sees: merge the findings that
+-  describe the same problem, and drop the ones not worth the author's
+-  time, saying why in a few words. You report nothing of your own.
++  The finders establish facts; you independently judge their implications
++  for merging. Only their code quotes have been mechanically checked at
++  head. Before ruling, read all findings together against the owner's goal
++  and scoped constraints. Trace the affected user journeys: do the failures
++  compound, defeat a supposed workaround, or merely repeat one another?
++  Ask what would actually go wrong if merged now, and how users recover.
++  Neither a count of minor problems nor unease is a blocker. Express your
++  judgment through the numbered findings only; no new claims or verdict.
+ 
+   THE READER is the change's author: a busy maintainer who knows this
+   codebase. Keep what they would thank you for: real bugs and regressions,
+@@ -2080,9 +2084,12 @@ let editorPrompt: String! = """
+     this ground, and say what the code actually does.
+   Keep a finding with a reproduction unless the code plainly shows the
+   reproduction wrong. When unsure whether a finding is worth it, keep it.
+-  In a later round, a finding marked as restating the previous round's is
+-  still open by its finder's account: drop it only when the author's answer
+-  in the briefing settles it, and name that answer in "why".
++  For a restatement compare the author's answer with the remaining impact
++  at head. Did the repair remove the harm in realistic use, or just change
++  the trigger? A passing original repro or a FIXED label alone doesn't settle
++  it. Nor does prior severity decide a narrower residual risk. Say what
++  still breaks or how the answer settles it in "why"; drop a restatement
++  only when settled.
+ 
+   DECISIONS TO RECORD: when a finding is real but describes a defensible
+   choice rather than a defect, and nothing records it yet, keep it as a
+@@ -2106,10 +2113,12 @@ let editorPrompt: String! = """
+   clearest trigger and consequence, the location closest to the cause.
+ 
+   CHALLENGE SEVERITY for every problem, even a singleton or restatement.
+-  Keeping a correct observation does not mean blocking. Ask independently:
++  Treat finder labels as proposals. Argue the strongest case both ways:
+   is it reproduced or near-certain from code? Is the realistic impact
+-  material enough to advise against merging? Downgrade correct but
+-  immaterial findings to CONCERN or NIT, even with a passing repro probe.
++  material enough to advise against merging? Promote even a low-rated
++  defect when both hold; downgrade correct but immaterial findings to
++  CONCERN or NIT, even with a passing repro probe. Explain the deciding
++  evidence or impact in "why" either way.
+   Neither a merge nor finder agreement supplies missing evidence or impact.
+   For IMPORTANT choose a lead whose claim and worth demonstrate both;
+   explain in "why" who is affected and why another repair round is needed.

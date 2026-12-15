@@ -834,6 +834,28 @@ startup; token counts are provider-reported, not dollar estimates. A failed
 or incomplete sample is neither a correct PASS nor a scored error. Cancelling
 the whole call loses the batch. Use `--only` for expensive cases.
 
+Two **experimental**, unapplied patches in `fab-dev/editor-evals/` preserve
+editor variants against `3113c8c`. `01-judgment.patch` asks for an independent
+merge assessment across the submissions, adds delta files and previous
+blocker numbers, and tests the remaining harm of a repair. On top of that,
+`02-recovery.patch` hides finder severity and asks whether a user could
+recognize and use a workaround in time. Neither runs in checks or production.
+To replay with `DangEval` at `fab-dev`, start from a clean checkout with
+the same reviewer and apply one or both in order to a **temporary** workspace:
+
+```dang
+let first = ws.withPatchFile(ws.file("fab-dev/editor-evals/01-judgment.patch"))
+let second = first.withPatchFile(ws.file("fab-dev/editor-evals/02-recovery.patch"))
+let candidate = ws.withCommit(changes: second.changes, message: "reviewer: test recovery judgment", date: currentTimestamp)
+let data = FabDev().editorEval(candidate, repeat: 2, raw: true)
+directory.withNewFile("after.json", data).file("after.json").id
+```
+
+Use `first.changes` instead for the first variant. Compare each to an
+unmodified run with the same repeat count. The frequency table separates
+editor rulings (lead input number, severity and attribution) from effective
+sections: an IMPORTANT ruling need not become a blocker. Inspect both.
+
 `fab-dev/editor-evals/` contains **reconstructed** submissions, not whole
 review runs. The `.txt` is the historical editor's quoted briefing unwrapped,
 including the builder update, scoped decisions and any repair answers it saw.

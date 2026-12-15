@@ -1,0 +1,33 @@
+diff --git a/reviewer/main.dang b/reviewer/main.dang
+index dcb0cc1..d6879ad 100644
+--- a/reviewer/main.dang
++++ b/reviewer/main.dang
+@@ -935,7 +935,7 @@ let editorTask(s: Subject!, kept: [Finding!]!): String! {
+     let restates = if (!f.regressions.isEmpty) { ", NEW regression from fix for " + f.regressions.join(", ") } else if (f.previous > 0) { `, restating the previous round's #${toString(f.previous)}, still open` } else { "" }
+     parts += [
+       "",
+-      `#${toString(i + 1)} ${f.severity} (finder: ${f.finders.join(", ")}${restates})`,
++      `#${toString(i + 1)} (finder: ${f.finders.join(", ")}${restates})`,
+       "claim: " + f.claim,
+     ]
+     if (f.worth != "") {
+@@ -2113,11 +2113,15 @@ let editorPrompt: String! = """
+   clearest trigger and consequence, the location closest to the cause.
+ 
+   CHALLENGE SEVERITY for every problem, even a singleton or restatement.
+-  Treat finder labels as proposals. Argue the strongest case both ways:
++  Assign severity from scratch. Argue the strongest case both ways:
+   is it reproduced or near-certain from code? Is the realistic impact
+-  material enough to advise against merging? Promote even a low-rated
+-  defect when both hold; downgrade correct but immaterial findings to
+-  CONCERN or NIT, even with a passing repro probe. Explain the deciding
++  material enough to advise against merging? Judge the outcome, not
++  whether a component eventually recovers. For any claimed workaround,
++  could the affected user know to use it and achieve their goal in time
++  without knowing the implementation? Conversely, if a normal fallback
++  preserves that outcome, don't mistake a real failure for material harm.
++  Require IMPORTANT when both tests hold even for a tentatively worded
++  defect; keep lesser issues as CONCERN or NIT. Explain the deciding
+   evidence or impact in "why" either way.
+   Neither a merge nor finder agreement supplies missing evidence or impact.
+   For IMPORTANT choose a lead whose claim and worth demonstrate both;
