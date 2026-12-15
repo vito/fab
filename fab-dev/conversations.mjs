@@ -527,7 +527,7 @@ try {
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], 'Review /jump/here');
   await button('Resume').click();
   await history.getByText(/Demo chief · turn 1/).waitFor();
-  await box.fill('Another look at /jump/here');
+  await box.fill('Another look at /jump/here and /fab/intake/triage-box');
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await panel.getByText('Edit', { exact: true }).click();
@@ -535,7 +535,21 @@ try {
   await unsaved.fill('Not saved yet');
   const related = page.locator('.chat-related');
   await related.locator('summary').click();
-  await related.getByText('Turn 2').click();
+  const original = page.url();
+  for (const object of [related.getByText('TASK /jump/here').first(), related.getByText('Workstream →')]) {
+    const destination = new URL(await object.getAttribute('href'), original).href;
+    const opened = page.context().waitForEvent('page', { timeout: 5000 });
+    await object.click();
+    const tab = await opened;
+    await tab.waitForURL(destination, { waitUntil: 'domcontentloaded' });
+    await tab.getByRole('link', { name: 'Discussions', exact: true }).first().waitFor();
+    assert(await tab.evaluate(() => window.opener === null));
+    await tab.close();
+    assert.equal(page.url(), original);
+    assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  }
+  console.log('✔ Related opens notes and workstreams separately while a proposal is being edited');
+  await related.getByText('Turn 2').first().click();
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
   assert.equal(await unsaved.inputValue(), 'Not saved yet');
   await related.getByText('Turn 1').click();

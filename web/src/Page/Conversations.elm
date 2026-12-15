@@ -1162,7 +1162,7 @@ threadView target m =
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
                         ]
-                    , Lazy.lazy2 related c.id d.related
+                    , Lazy.lazy3 related c.id d.related (not (Dict.isEmpty m.review.edits))
                     ]
                 , Lazy.lazy5 history c.id d.messages d.proposals (visiblePreview d m) hit
                 , div [ class "chat-foot" ]
@@ -1173,9 +1173,18 @@ threadView target m =
                 ]
 
 
-related : String -> List Api.Related -> Html Msg
-related name links =
+related : String -> List Api.Related -> Bool -> Html Msg
+related name links editing =
     let
+        -- Leaving this thread discards the proposal editor. Keep it in
+        -- this tab while the owner checks an object, even with the panel closed.
+        objectAttrs =
+            if editing then
+                [ attribute "target" "_blank", attribute "rel" "noopener", title "Open in a new tab to keep proposal edits" ]
+
+            else
+                []
+
         item ref =
             let
                 turn = String.fromInt ref.turn
@@ -1185,8 +1194,8 @@ related name links =
             div [ class "row" ]
                 [ a [ href (url (Thread name) ++ "?turn=" ++ turn) ] [ text ("Turn " ++ turn) ]
                 , span [ class "muted" ] [ text ref.relation ]
-                , a [ href destination ] [ text (ref.kind ++ " /" ++ ref.path) ]
-                , Ui.when ref.workstream (a [ href (Api.wsHref ref.path) ] [ text "Workstream →" ])
+                , a (href destination :: objectAttrs) [ text (ref.kind ++ " /" ++ ref.path) ]
+                , Ui.when ref.workstream (a (href (Api.wsHref ref.path) :: objectAttrs) [ text "Workstream →" ])
                 ]
     in
     Ui.when (not (List.isEmpty links))
