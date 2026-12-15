@@ -118,6 +118,38 @@ for (const name of ['submit', 'keydown']) {
   }, true);
 }
 
+// The mirror gives us the typed path's actual line boxes, even inside a
+// wrapped, scrolling draft. Float the list outside the footer's scroll clip.
+function positionNoteOptions() {
+  const list = document.getElementById('note-options');
+  if (!list) return;
+  const mirror = list.parentElement.querySelector('.note-mirror');
+  const box = list.parentElement.querySelector('textarea');
+  mirror.style.width = box.clientWidth + 'px';
+  mirror.scrollTop = box.scrollTop;
+  const lines = mirror.querySelector('.chat-object').getClientRects();
+  const line = lines[lines.length - 1];
+  const bounds = box.getBoundingClientRect();
+  const top = window.visualViewport.offsetTop;
+  const bottom = top + window.visualViewport.height;
+  if (!line || line.bottom < Math.max(top, bounds.top) || line.top > Math.min(bottom, bounds.bottom)) {
+    list.style.visibility = 'hidden';
+    return;
+  }
+  const above = line.top - top;
+  const below = bottom - line.bottom;
+  const up = below < Math.min(innerHeight * 0.28 + 12, above);
+  list.style.setProperty('--room', Math.max(0, (up ? above : below) - 12) + 'px');
+  list.style.left = Math.max(8, Math.min(line.left - 28, document.documentElement.clientWidth - list.offsetWidth - 8)) + 'px';
+  list.style.top = (up ? line.top - list.offsetHeight - 4 : line.bottom + 4) + 'px';
+  list.style.visibility = 'visible';
+}
+document.addEventListener('scroll', e => {
+  if (e.target.id !== 'note-options') positionNoteOptions();
+}, true);
+window.visualViewport.addEventListener('resize', positionNoteOptions);
+window.visualViewport.addEventListener('scroll', positionNoteOptions);
+
 // Replace synchronously: a round trip through an Elm port can race the next
 // keystroke. Keep the textarea focused and take the normal draft input path.
 function insertNotePath(event, option) {
@@ -139,7 +171,7 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.isComposing ||
       !e.target.matches?.('.chat-composer textarea')) return;
   const option = document.querySelector('#note-options [aria-selected=true]');
-  if (option) insertNotePath(e, option);
+  if (option && getComputedStyle(option).visibility === 'visible') insertNotePath(e, option);
 });
 
 // boot.js: what fab's Elm app can't do itself. Loaded in <head>, after
@@ -252,6 +284,7 @@ document.addEventListener('keydown', e => {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());
       });
       app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(() => {
+        positionNoteOptions();
         document.querySelector('#note-options [aria-selected=true]')?.scrollIntoView({block:'nearest'});
       }));
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {

@@ -80,6 +80,18 @@ try {
   const paths = page.getByRole('listbox', { name: 'Note paths' });
   const selectedPath = paths.getByRole('option', { selected: true });
   const noPaths = () => paths.waitFor({ state: 'detached' });
+  const partialPath = page.locator('.note-mirror .chat-object');
+  const pathStyle = el => [getComputedStyle(el).color, getComputedStyle(el).textDecorationLine];
+  async function checkInline(token) {
+    await paths.waitFor();
+    assert.equal(await partialPath.textContent(), token);
+    assert.deepEqual(await partialPath.evaluate(pathStyle), await selectedPath.locator('.chat-object').evaluate(pathStyle));
+    assert.doesNotMatch(await paths.innerText(), /\b(DECISION|TASK|QUESTION)\b/);
+    const line = await partialPath.boundingBox(), list = await paths.boundingBox();
+    assert(list.x <= line.x && line.x <= list.x + list.width);
+    assert(Math.min(Math.abs(line.y - list.y - list.height), Math.abs(list.y - line.y - line.height)) < 10);
+    assert(list.x >= 0 && list.x + list.width <= page.viewportSize().width);
+  }
   await box.fill('/');
   await paths.waitFor();
   assert.equal(await paths.getByText('/alpha/conver', { exact: true }).count(), 0);
@@ -87,6 +99,7 @@ try {
   assert.match(await selectedPath.innerText(), /\/atlas\/gate\/convergence[\s\S]*Review changes/);
   await box.press('ArrowDown');
   assert.match(await selectedPath.innerText(), /\/billing\/gate\/convergence[\s\S]*Reconcile account/);
+  await checkInline('/conver');
   await shot('note-paths');
   await box.press('Escape');
   await noPaths();
@@ -241,6 +254,11 @@ try {
     // Chromium can leave a few pixels of leading below the visible caret.
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
   });
+  await box.pressSequentially('Review /conver');
+  await checkInline('/conver');
+  assert.equal(await page.locator('.note-mirror').evaluate(el => el.scrollTop), await box.evaluate(el => el.scrollTop));
+  await box.press('Escape');
+  await partialPath.waitFor({ state: 'detached' });
   const inFooter = el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom;
   assert(await send.evaluate(inFooter));
   // A draft with images can't queue. Don't strand the paused turn behind
@@ -285,6 +303,8 @@ try {
   // Complete by pointer while paused. Only Send may queue this follow-up;
   // after confirmation follow its exact path through Related and Discussions.
   await box.fill('Check the CSV totals too for /imp');
+  await checkInline('/imp');
+  const draftStyle = await partialPath.evaluate(pathStyle);
   await paths.getByText('/atlas/import').click();
   await noPaths();
   assert(await box.evaluate(el => el === document.activeElement));
@@ -417,6 +437,7 @@ try {
   const related = page.locator('.chat-related');
   const toggleRelated = related.locator(':scope > summary');
   assert.equal(await history.locator('.mine .chat-object').innerText(), '/atlas/import');
+  assert.deepEqual(await history.locator('.mine .chat-object').evaluate(pathStyle), draftStyle);
   assert.deepEqual(await lookup('path=imp'), []);
   await toggleRelated.click();
   await related.getByText('Mentions · 1').click();

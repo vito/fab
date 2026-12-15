@@ -59,10 +59,10 @@ moveHint =
     div [ class "hint" ] [ text "Moves everything below this path too. Revisions and references follow. Git branches stay as written." ]
 
 
-growingTextarea : String -> List (Attribute msg) -> Html msg
-growingTextarea body attrs =
+growingTextarea : String -> List (Attribute msg) -> List (Html msg) -> Html msg
+growingTextarea body attrs decorations =
     span [ class "growing", attribute "data-value" body ]
-        [ Html.textarea (Html.Attributes.value body :: attrs) [] ]
+        (Html.textarea (Html.Attributes.value body :: attrs) [] :: decorations)
 
 
 icon : Icon -> Html msg

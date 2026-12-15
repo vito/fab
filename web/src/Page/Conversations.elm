@@ -1032,7 +1032,6 @@ view shared target m =
                                 , Html.h1 [] [ text "Talk to a chief" ]
                                 , Html.p [ class "muted" ] [ text "Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief." ]
                                 , composer target m
-                                , Html.map (Complete target) (Paths.view m.paths)
                                 , Html.p [ class "small muted" ] [ text "Ready to start a workstream instead? ", a [ href "/" ] [ text "Start on Home" ] ]
                                 ]
                   )
@@ -1194,7 +1193,6 @@ threadView target m =
                     , Lazy.lazy3 related c.id d.related (not (Dict.isEmpty m.review.edits))
                     ]
                 , Lazy.lazy7 history c.id d.messages d.proposals (visiblePreview d m) hit d.related (not (Dict.isEmpty m.review.edits))
-                , Html.map (Complete target) (Paths.view m.paths)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress d
@@ -1293,6 +1291,7 @@ composer target m =
              , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
              , disabled busy
              ] ++ Paths.attributes (Complete target) m.paths)
+            (Paths.view draft.body m.paths)
         , div [ class "row" ]
             [ Html.label [ class "private-upload" ]
                 [ text "Attach or paste PNG/JPEG"

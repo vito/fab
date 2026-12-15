@@ -189,7 +189,9 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-source:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .chat-related summary::before { content: ''; display: inline-block; border: 4px solid transparent; border-right: 0; border-left: 6px solid currentColor; margin: 0 7px 0 2px; }
 .chat-related[open] > summary::before, .chat-related details[open] > summary::before { transform: rotate(90deg); }
-.markdown a.chat-object { color: color-mix(in srgb, var(--green), var(--fg) 36%); }
+.markdown a.chat-object, .chat-composer .chat-object {
+  color: color-mix(in srgb, var(--green), var(--fg) 36%); text-decoration: underline; text-underline-offset: 2px;
+}
 .chat-related details { margin-top: 5px; }
 .chat-related details .row { padding-left: 14px; }
 .chat-related .chat-turns { margin: 0; }
@@ -292,24 +294,28 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-warning { color: var(--red); padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; white-space: pre-wrap; max-height: 20vh; overflow: auto; }
 .chat-composer { padding: 12px; }
 .chat-composer:focus-within { border-color: var(--accent); }
-.chat-composer .growing { margin-bottom: 8px; font: 15px/1.6 var(--sans); }
-.chat-composer textarea { background: none; color: inherit; outline: none; border: 0; padding: 2px; }
+.chat-composer .growing { position: relative; margin-bottom: 8px; font: 15px/1.6 var(--sans); }
+.chat-composer textarea { background: none; color: inherit; outline: none; border: 0; }
 .chat-composer .private-upload { padding-block: 6px; }
 .chat-composer .private-upload input { height: 100%; }
 .chat-actions { margin-left: auto; flex-wrap: nowrap; min-width: 0; }
 .chat-actions .select { min-width: 0; }
 .chat-actions .btn { flex: none; }
 .chat-composer .btn-icon svg { fill: currentColor; }
-/* Anchor outside the scrolling reply footer. Never resize the transcript. */
-.note-popup { position: relative; z-index: 2; }
-.note-popup .card { position: absolute; inset-inline: 0; bottom: 2px; padding: 6px; box-shadow: var(--shadow-lg); }
-.chat-new .note-popup .card { top: -8px; bottom: auto; }
-.note-popup .card > .row { padding: 4px 10px 8px; }
-#note-options { max-height: min(28dvh, 280px); overflow: auto; overscroll-behavior: contain; }
-#note-options [role=option] { padding: 7px 10px; border-radius: var(--radius); cursor: pointer; overflow-wrap: anywhere; }
-#note-options [aria-selected=true] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-#note-options [role=option]:hover { box-shadow: inset 0 0 0 1px var(--accent); }
-#note-options .row { flex-wrap: nowrap; white-space: nowrap; }
+/* While suggesting, paint the text separately from the native caret. */
+.chat-composer textarea, .note-mirror { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; }
+.chat-composer textarea[aria-controls="note-options"] { color: transparent; caret-color: var(--fg); forced-color-adjust: none; }
+.note-mirror { position: absolute; inset: 0; pointer-events: none; user-select: none; overflow: hidden; }
+.note-mirror::after { content: "\200B"; }
+#note-options {
+  position: fixed; visibility: hidden; z-index: 21; width: min(22rem, 100vw - 16px); max-height: min(28dvh, var(--room));
+  overflow: auto; overscroll-behavior: contain; background: var(--surface); border: 1px solid var(--border-soft);
+  padding: 3px; border-radius: var(--radius); box-shadow: var(--shadow); font: 14px/1.45 var(--sans);
+}
+#note-options [role=option] { display: block; padding: 4px 8px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+#note-options [aria-selected=true] { background: color-mix(in srgb, var(--green) 13%, transparent); }
+#note-options [role=option]:hover { background-color: var(--hover); }
+#note-options .small { display: block; padding-left: 1.35em; }
 @media (max-width: 800px) {
   .chats { display: flex; flex-direction: column-reverse; height: auto; gap: 18px; }
   .chat-index { border-right: none; padding: 0; }

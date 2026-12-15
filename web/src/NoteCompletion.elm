@@ -5,9 +5,10 @@ note titles without the full bodies; namespaces without notes have no kind.
 -}
 
 import Api exposing (Scope)
-import Html exposing (Html, div, span, text)
+import Html exposing (Html, span, text)
 import Html.Attributes exposing (attribute, class, id)
 import Html.Events as Events
+import Icon
 import Json.Decode as D
 import Regex
 import Ui
@@ -215,29 +216,31 @@ attributes wrap m =
                 [ attribute "aria-controls" "note-options", attribute "aria-activedescendant" (optionId m.index) ])
 
 
-view : Model -> Html Msg
-view m =
+view : String -> Model -> List (Html msg)
+view body m =
     let
         option i note =
-            div [ id (optionId i), attribute "role" "option", attribute "aria-selected" (if i == m.index then "true" else "false")
-                , attribute "data-path" ("/" ++ note.path) ]
-                [ div [ class "mono" ] [ text ("/" ++ note.path) ]
-                , div [ class "row small muted" ]
-                    [ span [] [ text note.kind ], span [ class "ellipsis" ] [ text note.title ] ]
+            span [ id (optionId i), attribute "role" "option", attribute "aria-selected" (if i == m.index then "true" else "false")
+                 , attribute "data-path" ("/" ++ note.path) ]
+                [ span [ class "chat-object" ]
+                    [ Ui.icon (if note.phase == "" then Icon.fileText else Icon.gitBranch), text ("/" ++ note.path) ]
+                , span [ class "small muted ellipsis" ] [ text note.title ]
                 ]
     in
     case ( m.token, m.hits ) of
         ( Just t, _ :: _ ) ->
-            div [ class "note-popup" ]
-                [ div [ class "card" ]
-                    [ div [ class "row small muted" ]
-                        [ Html.strong [ class "grow" ] [ text "Note paths" ], text "↑ ↓ choose · Enter insert · Esc dismiss" ]
-                    , div [ id "note-options", attribute "role" "listbox", attribute "aria-label" "Note paths"
-                          , attribute "data-start" (String.fromInt t.start), attribute "data-end" (String.fromInt t.end)
-                          , attribute "data-caret" (String.fromInt t.caret) ]
-                        (List.indexedMap option m.hits)
-                    ]
+            -- Mirror the draft only while suggesting. No extra glyphs here:
+            -- line breaks and the native caret must still match the textarea.
+            [ span [ class "note-mirror", attribute "aria-hidden" "true" ]
+                [ text (String.left t.start body)
+                , span [ class "chat-object" ] [ text (String.slice t.start t.caret body) ]
+                , text (String.dropLeft t.caret body)
                 ]
+            , span [ id "note-options", attribute "role" "listbox", attribute "aria-label" "Note paths"
+                   , attribute "data-start" (String.fromInt t.start), attribute "data-end" (String.fromInt t.end)
+                   , attribute "data-caret" (String.fromInt t.caret) ]
+                (List.indexedMap option m.hits)
+            ]
 
         _ ->
-            Ui.none
+            []
