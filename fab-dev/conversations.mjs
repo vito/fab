@@ -439,10 +439,15 @@ try {
     );
   }
   review.messages.push(msg('ASSISTANT', [
+    'All **three batches** balanced. The retries succeeded.',
     '## Ready for staging',
-    'All **three batches** balanced. Keep the *old* table until the next backup.',
+    'Before switching the dashboard:',
     '- Check `order_id` against the [reference](https://example.org/orders).\n- Compare totals before cutover.',
+    'Keep the *old* table until the next backup.',
+    'Here are the results by region:',
     '| Batch | Orders | Difference |\n| --- | ---: | ---: |\n| North | 512 | 0 |\n| South | 384 | 0 |\n| West | 256 | 0 |',
+    'Expect **1,152 orders** in the new table.',
+    '### Verify the count',
     '```sql\nSELECT COUNT(*) FROM orders;\n```',
   ].join('\n\n')));
   threads.unshift(review);
@@ -460,13 +465,31 @@ try {
   assert.deepEqual(await history.locator('summary:visible').allInnerTexts(), [summary]);
   assert.deepEqual(await history.locator('.chat-message > strong').allInnerTexts(), ['You', 'Chief']);
   await history.evaluate(el => { el.scrollTop = 0; });
-  await shot('review');
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.waitForSelector('html[data-variant="dark"]');
-  await page.setViewportSize({ width: 375, height: 812 });
-  await shot('review-mobile');
-  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const mixed = history.locator('.chat-message:not(.mine) .markdown');
+  for (const [size, width, height] of [['desktop', 1280, 1040], ['mobile', 375, 812]]) {
+    await page.setViewportSize({ width, height });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
+      await mixed.evaluate(el => el.scrollIntoView({ block: 'start' }));
+      await shot(`review-${size}-${colorScheme}`);
+      assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await mixed.evaluate(el => {
+        const gap = selector => {
+          const block = el.querySelector(selector);
+          return block.getBoundingClientRect().top - block.previousElementSibling.getBoundingClientRect().bottom;
+        };
+        const paragraph = gap('p + p');
+        if (!(gap('p + h2') > paragraph && paragraph > gap('h2 + p') && gap('h2 + p') > 0 &&
+              gap('p + ul') < paragraph && gap('ul + p') >= paragraph &&
+              gap('p + .chat-table') >= paragraph && gap('.chat-table + p') >= paragraph)) {
+          throw new Error('Mixed Markdown lost its block spacing');
+        }
+      });
+    }
+  }
   await page.setViewportSize({ width: 1280, height: 840 });
+  await history.evaluate(el => { el.scrollTop = 0; });
   await activity.press('Enter');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Space');
@@ -510,11 +533,19 @@ try {
     msg('ASSISTANT', '<b>not markup</b>'),
     msg('ASSISTANT', '3. Deploy\n4. ' + 'long'.repeat(200)),
     msg('ASSISTANT', 'Use `echo "a   b"`.'),
+    msg('ASSISTANT', '| Region | Orders |\n| --- | ---: |\n| ' + 'region'.repeat(30) + ' | 100 |'),
     msg('ASSISTANT', '[INFO]: completed'),
     msg('ASSISTANT', '<!-- use a heading -->'),
   );
   await reload();
   assert.equal(await history.locator('ol').evaluate(el => el.start), 3);
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert(await history.locator('.chat-table').last().evaluate(el => {
+    el.scrollLeft = 100;
+    return el.scrollLeft > 0 && document.documentElement.scrollWidth <= innerWidth;
+  }));
+  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 840 });
   assert.equal(await history.locator('p code').innerText(), 'echo "a   b"');
   assert.deepEqual((await history.locator('.prose').allInnerTexts()).slice(-2), ['[INFO]: completed', '<!-- use a heading -->']);
   assert.equal(await history.locator('img, b').count(), 0);

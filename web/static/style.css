@@ -207,9 +207,10 @@ details > summary::-webkit-details-marker { display: none; }
 .markdown code { white-space: pre-wrap; font: .9em var(--mono); background: var(--sunken); border-radius: 4px; padding: .1em .3em; }
 .markdown pre code { font: inherit; padding: 0; }
 .chat-table { overflow-x: auto; }
-.chat-table table { border-collapse: collapse; font-size: .94em; text-align: left; }
-.chat-table :is(th, td) { border: 1px solid var(--border); padding: .35em .8em; overflow-wrap: normal; }
-.chat-table th { background: var(--sunken); }
+.chat-table table { width: 100%; border-collapse: collapse; font-size: .94em; text-align: left; }
+.chat-table :is(th, td) { padding: .7em 1em; overflow-wrap: normal; vertical-align: top; }
+.chat-table th { font-weight: 650; background: var(--sunken); border-bottom: 1px solid var(--border); }
+.chat-table tbody tr + tr { border-top: 1px solid var(--border-soft); }
 .chat-activity { margin: 4px 0 12px; font-size: 14px; }
 .chat-activity > summary { padding: 5px 0; font-weight: 500; }
 .chat-detail { border-left: 2px solid var(--border); font: 13px/1.6 var(--mono); margin-top: 6px; overflow-wrap: anywhere; }
@@ -224,7 +225,15 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-message details[open] > summary .icon { transform: rotate(90deg); }
 .chat-message span.errored, .chat-detail.errored summary { color: var(--red); }
 .chat-detail pre, .chat-code { display: block; margin: 0; font: 13px/1.6 var(--mono); overflow-wrap: anywhere; overflow: auto; max-height: 38vh; white-space: pre-wrap; background: var(--sunken); padding: 12px; }
-.markdown > * + *, .markdown :is(li, blockquote) > * + p { margin-top: .7em; }
+/* Put the gap on the following block only. Lists stay with their lead-in;
+   headings start a new section and stay with the content below. */
+.markdown, .markdown :is(li, blockquote) {
+  & > * + * { margin-top: 1em; }
+  & > * + :where(.chat-table), & > :where(.chat-table) + * { margin-top: 1.2em; }
+  & > :where(h1, h2, h3, h4, h5, h6) + * { margin-top: .5em; }
+  & > * + :where(h1, h2, h3, h4, h5, h6) { margin-top: 1.4em; }
+  & > :where(p) + :where(ul, ol) { margin-top: .3em; }
+}
 .markdown .chat-code { border-radius: var(--radius); }
 .chat-detail.reasoning { border-color: var(--accent); }
 .chat-detail.reasoning, .chat-detail.reasoning pre { font: 14px/1.6 var(--sans); }
