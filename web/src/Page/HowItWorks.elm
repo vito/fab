@@ -67,7 +67,8 @@ type alias Model =
     , inspecting : Maybe String
     , accepted : Bool
     , edit : Maybe String
-    , task : Note
+    , proposal : Note
+    , repo : String
     , scope : String
     , generation : Int
     }
@@ -77,7 +78,7 @@ init : Model
 init =
     { scene = Conversations, answer = "", connections = False, history = False
     , frames = [], paused = False, inspecting = Nothing, accepted = False
-    , edit = Nothing, task = export, scope = "atlas", generation = 0
+    , edit = Nothing, proposal = export, repo = "", scope = "atlas", generation = 0
     }
 
 
@@ -179,13 +180,14 @@ builderNote m =
 taskAt : Model -> Note
 taskAt m =
     let
-        original = m.task
-        -- Start adds the selected repository to this unlabelled task.
-        adopted = { original | by = "USER", rev = 2 }
-        n = if List.member Reopened m.frames then { adopted | text = original.text ++ " + refunds", rev = 4 } else adopted
+        -- Jumping ahead previews a recorded task without accepting a draft.
+        original = if m.accepted then m.proposal else export
+        -- Choosing a repo changes the labels, so adoption writes a revision.
+        n = { original | by = "USER", labels = [ "repo:" ++ m.repo ], rev = if List.member Reopened m.frames then 4 else 2 }
+        evidence = List.range 42 (prNumber m) |> List.map (\num -> m.repo ++ "#" ++ String.fromInt num)
     in
     case m.frames of
-        Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = [ "sample/atlas#" ++ String.fromInt (prNumber m) ] }
+        Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
         Abandoned :: _ -> { n | status = "DROPPED", rev = n.rev + 1 }
         Waiting :: _ -> { n | blocked = True, blockedOn = [ cancelled.id ] }
         [] -> { original | blocked = m.answer == "", blockedOn = if m.answer == "" then [ question.id ] else [] }
@@ -224,7 +226,7 @@ view m =
                         , tab "Notes" (not working && not (List.member m.scene [ Conversations, Scopes ])) { m | scene = Notes }
                         , tab "Workstreams" working work
                         ]
-                    , div [ class "row" ] [ text "Local example", Ui.btn "ghost" [ onClick init, attribute "aria-label" "Reset example", title "Reset example" ] [ Ui.icon Icon.refreshCw ] ]
+                    , div [ class "row" ] [ text (if m.scene /= Conversations && not m.accepted then "Local preview" else "Local example"), Ui.btn "ghost" [ onClick init, attribute "aria-label" "Reset example", title "Reset example" ] [ Ui.icon Icon.refreshCw ] ]
                     ]
                 , div [ class "paper" ]
                     [ case m.scene of
@@ -257,20 +259,25 @@ pressed yes =
 
 note : Note -> Html Model
 note n =
-    Memory.card n [] Ui.mono (span [ class "muted" ] [ text ("rev " ++ String.fromInt n.rev ++ " · just now") ])
+    Memory.card n [] Ui.mono (revisionText n)
+
+
+revisionText : Note -> Html msg
+revisionText n =
+    span [ class "muted" ] [ text ("rev " ++ String.fromInt n.rev ++ " · just now") ]
 
 
 conversation : Model -> Html Model
 conversation m =
     let
-        task = m.task
+        task = m.proposal
         proposal =
             Proposals.presentation task "local" "Proposed note"
                 (case m.edit of
                     Just draft ->
-                        [ Html.input [ class "input", attribute "aria-label" "Task title", Html.Attributes.value draft, Html.Attributes.maxlength 25, Html.Events.onInput (\s -> { m | edit = Just s }) ] []
+                        [ Html.input [ class "input", attribute "aria-label" "Task title", Html.Attributes.value draft, Html.Events.onInput (\s -> { m | edit = Just s }) ] []
                         , div [ class "row" ]
-                            [ Ui.btn "primary" [ disabled (String.trim draft == ""), onClick { m | task = { task | text = String.trim draft }, edit = Nothing } ] [ text "Save draft" ]
+                            [ Ui.btn "primary" [ disabled (String.trim draft == ""), onClick { m | proposal = { task | text = String.trim draft }, edit = Nothing } ] [ text "Save draft" ]
                             , Ui.btn "ghost" [ onClick { m | edit = Nothing } ] [ text "Cancel" ] ] ]
                     Nothing ->
                         [ Proposals.diff Nothing task
@@ -351,7 +358,7 @@ kinds m =
             div [ class "kind-item" ]
                 [ Ui.iconLabel icon meaning
                 , note n
-                , Ui.btn "ghost" [ onClick { m | scene = target } ] [ text (if n.kind == "QUESTION" then "Answer" else "Inspect"), Ui.icon Icon.arrowRight ]
+                , Ui.btn "ghost" [ onClick { m | scene = target, inspecting = Nothing } ] [ text (if n.kind == "QUESTION" then "Answer" else "Inspect"), Ui.icon Icon.arrowRight ]
                 ]
     in
     div [ class "kinds", classList [ ( "with-builder", builderNote m /= Nothing ) ] ]
@@ -364,16 +371,24 @@ kinds m =
         ]
 
 
+leader : String -> Memory.Field -> Html msg
+leader revision field =
+    let
+        label side copy = span [ class ("leader " ++ side) ] [ text copy ]
+    in
+    case field of
+        Memory.Path -> label "path" "Unique path"
+        Memory.Content -> label "content" "Content"
+        Memory.Kind -> label "kind" "Kind"
+        Memory.Author -> label "author" "Author"
+        Memory.Revision -> label "history-label" revision
+
+
 inspectNote : Model -> Note -> Html Model
 inspectNote m n =
     div [ class "anatomy" ]
         [ div [ class "latest" ]
-            [ note n
-            , span [ class "leader path" ] [ text "Unique path" ]
-            , span [ class "leader content" ] [ text "Content" ]
-            , span [ class "leader kind" ] [ text "Kind" ]
-            , span [ class "leader author" ] [ text "Author" ]
-            , span [ class "leader history-label" ] [ text "Revision" ]
+            [ Memory.annotatedCard (leader "Revision") n [] Ui.mono (revisionText n)
             ]
         , if n.id == cancelled.id || not (List.isEmpty m.frames) then
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = Workstreams } ] [ text "View workstream", Ui.icon Icon.arrowRight ]
@@ -385,7 +400,7 @@ inspectNote m n =
 formatQuestion : Model -> Html Model
 formatQuestion m =
     Needs.questionNote { zone = Time.utc, now = 60000 } question Ui.none
-        [ Needs.optionButtons question.id question.options question.recommended (\a -> { m | answer = a, accepted = True }) False
+        [ Needs.optionButtons question.id question.options question.recommended (\a -> { m | answer = a }) False
         , div [ class "need-foot mono" ] [ text question.id ]
         ]
 
@@ -394,8 +409,8 @@ pair : Model -> Html Model
 pair m =
     let
         asking = m.answer == ""
-        taskNote = m.task
-        ready = Api.Ready export.id 1 60000 "atlas" m.task.text "" [] [ "docs/help" ] 1 1 60000
+        taskNote = taskAt m
+        ready = Api.Ready export.id 1 60000 "atlas" taskNote.text "" [] [ "docs/help" ] 1 1 60000
         docs = { export | id = "docs/help", text = "Document exports", blocked = True, blockedBy = [ export.id ], blockedOn = [ export.id ] }
         locale = { export | id = "atlas/locale", kind = "DECISION", by = "USER", text = "Use UTC" }
     in
@@ -404,14 +419,12 @@ pair m =
             (div [ class "inherited" ] [ note locale, span [] [ text "inherited from atlas" ] ])
         , div [ class "task-slot", attribute "role" "status" ]
             [ if asking then
-                note { taskNote | blocked = True, blockedOn = [ question.id ] }
+                note taskNote
               else
                 Home.card ready Nothing (Ui.mono export.id)
                     (div [ class "row" ] [ Ui.pill Green [] [ Ui.icon Icon.play, text "Ready" ], span [ class "muted small" ] [ text "Not started" ] ])
                     { m | scene = Workstreams }
             ]
-        , Ui.when m.connections
-            (div [ class "dependent" ] [ span [] [ text "explicit dependency" ], note docs ])
         , div [ class "tether", classList [ ( "resolved", not asking ) ] ]
             [ span [] (if asking then [ text "blocked by" ] else [ Ui.icon Icon.zap, text "Unblocked" ]) ]
         , div [ class "answer-slot" ]
@@ -421,6 +434,8 @@ pair m =
                 Memory.card (formatNote m) [] Ui.mono
                     (div [ class "row" ] [ Ui.btn "ghost" [ onClick { m | scene = Anatomy } ] [ Ui.icon Icon.history, text "rev 2 · just now", Ui.icon Icon.chevronRight ], Needs.answeredLabel ])
             ]
+        , Ui.when m.connections
+            (div [ class "dependent" ] [ span [] [ text "waits for atlas/export" ], note docs ])
         , Ui.when m.connections (connections asking)
         , Ui.btn "ghost" [ onClick { m | connections = not m.connections }, pressed m.connections, class "links-toggle" ]
             [ Ui.icon Icon.folderTree, text (if m.connections then "Hide connections" else "Show connections") ]
@@ -444,20 +459,12 @@ connections asking =
 
 anatomy : Model -> Html Model
 anatomy m =
-    let
-        label side copy = span [ class ("leader " ++ side) ] [ text copy ]
-    in
     div [ class "anatomy", classList [ ( "spread", m.history ) ] ]
         [ div [ class "prev-rev" ] [ note question ]
         , div [ class "latest" ]
-            [ Memory.card (formatNote m) [] Ui.mono
+            [ Memory.annotatedCard (leader "History") (formatNote m) [] Ui.mono
                 (div [ class "row" ] [ Ui.btn "" [ onClick { m | history = not m.history }, pressed m.history ]
                     [ Ui.icon Icon.history, text "rev 2 · just now", Ui.icon Icon.chevronDown ] ])
-            , label "path" "Unique path"
-            , label "content" "Content"
-            , label "kind" "Kind"
-            , label "author" "Author"
-            , label "history-label" "History"
             ]
         , Ui.btn "ghost" [ class "to-task", onClick { m | scene = if List.isEmpty m.frames then Unblock else Workstreams } ] [ text "Back to task", Ui.icon Icon.arrowRight ]
         ]
@@ -478,16 +485,23 @@ launch m =
 composer : Model -> Html Model
 composer m =
     div [ class "launch" ]
-        [ note m.task
-        , div [ class "tether" ] [ span [] [ text "prefills" ] ]
+        [ note (taskAt m)
+        , div [ class "tether" ] [ span [] [ text "prefills title & path" ] ]
         , div [ class "ready-card" ]
             [ strong [] [ text "Start a workstream" ]
             , Ui.mono export.id
-            , div [ class "row muted" ] [ Ui.icon Icon.gitBranch, text "sample/atlas · main" ]
-            , div [] [ text m.task.text, text " · ", Ui.mono m.answer ]
+            , div [] [ text (taskAt m).text ]
+            , Html.label [ class "row" ]
+                [ text "Repo"
+                , Html.select [ class "select", Html.Events.onInput (\repo -> { m | repo = repo }) ]
+                    [ Html.option [ attribute "value" "", Html.Attributes.selected (m.repo == "") ] [ text "Choose repo" ]
+                    , Html.option [ Html.Attributes.selected (m.repo == "sample/atlas") ] [ text "sample/atlas" ]
+                    ]
+                , Ui.icon Icon.gitBranch, Ui.mono "main"
+                ]
             , div [ class "row" ]
                 [ Ui.btn "ghost" [ onClick { m | scene = Unblock } ] [ text "Cancel" ]
-                , Ui.btn "primary" [ onClick { m | frames = [ Intake ], paused = False, inspecting = Nothing, accepted = True } ] [ Ui.icon Icon.play, text "Start" ]
+                , Ui.btn "primary" [ disabled (m.repo == ""), onClick { m | frames = [ Intake ], paused = False, inspecting = Nothing } ] [ Ui.icon Icon.play, text "Start" ]
                 ]
             ]
         ]
@@ -577,10 +591,10 @@ graph m step =
             button [ class "cause", onClick (focus edge.to), attribute "data-destination" edge.to ] [ span [] [ text edge.cause ], Ui.icon Icon.arrowRight, Ui.phasePill edge.to ]
     in
     div [ class "map" ]
-        [ div [ class "track", classList [ ( "kick", step == Block || step == Repair ), ( "retry", failed ), ( "steering", step == Done || step == Reopened ), ( "inspecting", inspecting ) ] ]
+        [ div [ class "track" ] [ div [ class "origin" ] [ note (taskAt m) ] ]
+        , div [ class "track", classList [ ( "kick", step == Block || step == Repair ), ( "retry", failed ), ( "steering", step == Done || step == Reopened ), ( "inspecting", inspecting ) ] ]
             [ div [ class "drawing" ]
-                [ div [ class "origin" ] [ note (taskAt m) ]
-                , Svg.svg [ S.viewBox "0 0 360 410", S.width "360", S.height "410", attribute "aria-hidden" "true" ]
+                [ Svg.svg [ S.viewBox "0 0 360 410", S.width "360", S.height "410", attribute "aria-hidden" "true" ]
                     (Svg.defs []
                         [ Svg.marker [ S.id "tip", S.markerWidth "7", S.markerHeight "7", S.refX "6", S.refY "3", S.orient "auto" ]
                             [ Svg.path [ S.d "M0 0 L6 3 L0 6Z", S.fill "context-stroke" ] [] ] ]
@@ -679,7 +693,7 @@ activity m step =
             Draft result -> [ head Icon.gitPullRequestDraft "Draft" turn, div [ class "row" ] [ pr False, text result ], owner "Merge on GitHub" Merged ]
             Merged -> [ head Icon.gitMerge "Merged" (pr True), auto "Check every PR" ]
             Done -> [ head Icon.circleCheck "Evidence saved" (pr True), docs True, Ui.when (not (List.member Reopened m.frames)) (owner "Steer · add refunds" Reopened) ]
-            Reopened -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Reopened" ]), Ui.iconLabel Icon.history ("#" ++ String.fromInt (prNumber m - 1) ++ " in history"), docs False, auto "Push & review" ]
+            Reopened -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Reopened" ]), Ui.iconLabel Icon.notebookPen "Brief · add refunds", Ui.iconLabel Icon.history ("#" ++ String.fromInt (prNumber m - 1) ++ " in history"), docs False, auto "Push & review" ]
             Failed -> [ head Icon.triangleAlert "Build failed" turn, docs False, div [ class "row" ] [ owner "Retry" CleanBuild, owner "Abandon" Abandoned ] ]
             Abandoned -> [ head Icon.circleStop "Task dropped" (Ui.pill Muted [] [ text "Not merged" ]), docs True ]
             Waiting ->

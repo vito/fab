@@ -25,7 +25,8 @@
 .guide .options { display: flex; gap: 12px; }
 .guide .options .btn { flex: 1; height: 38px; font-size: 15px; }
 .guide .pair, .guide .launch { width: min(368px, 100%); position: relative; margin: 30px auto 66px; }
-.guide .task-slot > *, .guide .answer-slot > * { height: 176px; justify-content: space-between; }
+.guide :is(.launch, .proposal-text, .brief-sample, .ready-title, .atlas .tags) { overflow-wrap: anywhere; }
+.guide .task-slot > *, .guide .answer-slot > * { min-height: 176px; justify-content: space-between; }
 .guide .answer-slot .btn-ghost { margin-left: -12px; color: var(--accent); }
 .guide .tether { display: grid; height: 104px; place-items: center; position: relative; color: var(--red); }
 .guide .tether::before { content: ''; position: absolute; top: 0; left: 50%; height: 100%; width: 1.5px; background: currentColor; transition: height .32s; }
@@ -47,9 +48,13 @@
 .guide .inherited > span { border-bottom: 1px dashed var(--ink); }
 
 /* Anatomy */
-.guide .anatomy { position: relative; width: min(398px, 100%); margin-bottom: 72px; }
+.guide .anatomy { position: relative; width: min(398px, 100%); margin: 104px auto 184px; }
+.guide .latest :is(.note-card-id,.note-card-text,.note-card-foot,.note-badges .pill) { position: relative; }
+.guide .latest .note-badges { display: grid; grid-template-columns: auto auto; justify-items: start; }
+.guide .latest .note-badges .pill:nth-child(2) { justify-self: end; }
+.guide .prev-rev .note-card { height: 100%; }
 .guide .latest, .guide .prev-rev { position: relative; transition: transform .35s; }
-.guide .latest .note-card, .guide .prev-rev .note-card { padding: 30px; height: 258px; justify-content: space-between; border-radius: 20px; }
+.guide .latest .note-card, .guide .prev-rev .note-card { padding: 30px; min-height: 258px; justify-content: space-between; border-radius: 20px; }
 .guide .latest .note-card-id { font-size: 17px; }
 .guide .latest .note-card-text { font-size: 36px; }
 .guide .latest .pill { font-size: 16px; height: 30px; padding-inline: 12px; }
@@ -57,18 +62,17 @@
 .guide .latest .btn { font-size: 15px; }
 .guide .prev-rev { position: absolute; inset: 0; transform: translate(6px,9px) rotate(2deg); }
 .guide .anatomy:not(.spread) .prev-rev .note-card > * { visibility: hidden; }
-.guide .leader { position: absolute; display: flex; align-items: center; font-weight: 550; font-size: 16px; gap: 10px; white-space: nowrap; }
+.guide .leader { position: absolute; color: var(--fg); font-family: inherit; letter-spacing: normal; line-height: 1.4; display: flex; align-items: center; font-weight: 550; font-size: 16px; gap: 10px; white-space: nowrap; }
 .guide .leader::after { content: ''; height: 1px; width: 114px; background: var(--ink); }
 .guide .leader::before { content: ''; position: absolute; right: -3px; height: 7px; width: 7px; border-radius: 50%; background: var(--fg-muted); }
-.guide .leader.path, .guide .leader.history-label { flex-direction: column; left: 48px; bottom: calc(100% - 23px); }
+.guide .leader.path, .guide .leader.history-label { flex-direction: column; left: 24px; bottom: calc(100% + 8px); }
 .guide .leader:is(.path,.history-label)::after { width: 1px; height: 78px; }
 .guide .leader.path::before { bottom: -3px; right: auto; }
-.guide .leader.content { right: calc(100% - 18px); top: 82px; }
-.guide .leader.kind { right: calc(100% - 18px); top: 150px; }
-.guide .leader.author { left: 218px; top: 150px; flex-direction: row-reverse; }
-.guide .leader.author::after { width: 254px; }
+.guide .leader:is(.content,.kind,.author) { top: 50%; transform: translateY(-50%); }
+.guide .leader.content, .guide .leader.kind { right: calc(100% + 8px); }
+.guide .leader.author { left: calc(100% + 8px); flex-direction: row-reverse; }
 .guide .leader.author::before { left: -3px; }
-.guide .leader.history-label { flex-direction: column-reverse; bottom: auto; top: 236px; left: 76px; }
+.guide .leader.history-label { flex-direction: column-reverse; bottom: auto; top: calc(100% + 8px); left: 34px; }
 .guide .history-label::before { top: -3px; right: auto; }
 .guide .spread .prev-rev { transform: translate(-54%, -15%); }
 .guide .spread .latest { transform: translate(54%, 15%); }
@@ -78,7 +82,7 @@
 /* Workstream */
 .guide .map { margin: 20px 0; }
 .guide .track { width: 732px; position: relative; }
-.guide .drawing { width: 360px; padding-top: 116px; position: relative; }
+.guide .drawing { width: 360px; position: relative; }
 .guide .station { border: none; padding: 0; background: var(--bg); cursor: pointer; border-radius: 99px; }
 .guide .station:hover { box-shadow: 0 0 0 3px var(--border); }
 .guide .scope-tree { position: absolute; left: -320px; top: 55%; line-height: 2; font-size: 13px; }
@@ -96,7 +100,7 @@
 .guide .cause:hover { background: var(--hover); }
 .guide .cause > span:first-child { flex: 1; }
 .guide .routes { gap: 10px; padding: 15px; }
-.guide .origin { width: 284px; position: absolute; top: 116px; transform: translateY(-100%); left: 28px; }
+.guide .origin { width: 284px; margin-left: 28px; }
 .guide .origin .note-card { padding: 12px 20px; gap: 5px; }
 .guide .origin .note-card-text { font-size: 18px; }
 .guide .origin .note-card-foot { display: none; }
@@ -109,7 +113,7 @@
   .guide .kick:not(.inspecting) .drawing .gate-build { stroke-dasharray: 10 4; animation: return-flow .9s linear 3; }
   @keyframes return-flow { to { stroke-dashoffset: -42; } }
 }
-.guide .station, .guide .path-label, .guide .pointer { position: absolute; margin-top: 116px; }
+.guide .station, .guide .path-label, .guide .pointer { position: absolute; }
 .guide .station { transform: translate(-50%,-50%); }
 .guide .station .pill { font-size: 15px; height: 32px; padding: 0 12px; }
 .guide .station.active .pill { color: var(--fg); background: color-mix(in srgb, var(--tone) 25%, var(--surface)); outline: 2px solid var(--tone); box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 23%, transparent); }
@@ -151,7 +155,7 @@
   .guide .chapters button { font-size: 13px; padding: 7px 9px; }
   .guide .track { width: min(360px, 100%); margin: auto; }
   .guide .map { min-width: 0; width: 100%; }
-  .guide .drawing { zoom: .72; margin: 0 auto; }
+  .guide .drawing, .guide .origin { zoom: .72; margin: 0 auto; }
   .guide .drawing .station .pill { font-size: 18px; }
   .guide .path-label { font-size: 15px; }
   .guide .scenarios { gap: 3px; }
@@ -168,13 +172,8 @@
   .guide .latest .note-card, .guide .prev-rev .note-card { padding: 20px; }
   .guide .latest .note-card-id, .guide .latest .pill { font-size: 13px; }
   .guide .latest .note-card-text { font-size: 28px; }
-  .guide .leader.content, .guide .leader.kind { right: calc(100% - 14px); }
-  .guide .leader::after { width: 12px; }
-  .guide .leader.author { left: 183px; top: 148px; }
-  .guide .leader.author::after { width: 74px; }
-  .guide .leader.path { bottom: calc(100% - 13px); }
-  .guide .leader.kind { top: 148px; }
-  .guide .leader.content { top: 82px; }
+  .guide .leader::after { width: 18px; }
+  .guide .latest .tags { gap: 6px; }
   .guide .spread { margin-top: 30px; }
   .guide .spread .prev-rev, .guide .spread .latest { position: relative; transform: none; margin-bottom: 14px; }
   .guide .spread .to-task { top: 100%; }
@@ -202,7 +201,6 @@
 .guide .filed .note-card-foot { display:none; }
 .guide .filed .pill { font-size:11px; height:21px; }
 .guide .icon-label { display: inline-flex; align-items: center; gap: 6px; }
-.guide .origin .note-card-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .guide .kind-item { min-width:0; }
 .guide .kind-item .note-card { overflow-wrap:anywhere; }
 @media (min-width: 961px) {
@@ -273,7 +271,7 @@
   .guide .atlas .note-card-id { font-size: 10px; }
   .guide .atlas .tags .pill:not(:first-child) { display: none; }
   .guide .atlas .note-card-id { min-height: 30px; }
-  .guide .leader.author::after { width: max(12px, calc(37vw - 78px)); }
+  .guide .anatomy { width: min(270px, calc(100vw - 120px)); }
   .guide .latest .row { gap: 4px; }
   .guide .latest .btn { font-size: 13px; padding-inline: 8px; }
 }
@@ -284,7 +282,6 @@
   .guide .latest .note-card-text { font-size: 22px; }
   .guide .latest .pill { padding-inline: 7px; }
   .guide .latest .tags { gap: 4px; }
-  .guide .leader.author { left: 162px; }
   .guide .external-wait { left: 27%; }
 }
 @media (prefers-reduced-motion: reduce) {
