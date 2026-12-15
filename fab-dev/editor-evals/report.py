@@ -111,7 +111,52 @@ def fingerprint(name):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
+def matched(runs, held_out):
+    """Pair by case and repeat position, never by surviving result order."""
+    first = runs[0]
+    names = [r['name'] for r in first['rows']]
+    digests = {name: fingerprint(name) for name in names}
+    if not held_out <= {cases[n]['input'] for n in names}:
+        raise ValueError('missing held-out input')
+    for run in runs:
+        if (run['model'] != first['model'] or run['revision'] != first['revision']
+                or run.get('fixtures') != digests or [r['name'] for r in run['rows']] != names):
+            raise ValueError('expected identical revision, model, fixtures and case sequence')
+    common = [all(score(r)[0] != 'INCOMPLETE' for r in rows)
+              for rows in zip(*(run['rows'] for run in runs))]
+    for run in runs:
+        print(run['arm'], run['revision'], run['model'])
+        for subset in ('all', 'matched'):
+            stats = collections.defaultdict(collections.Counter)
+            for i, row in enumerate(run['rows']):
+                if subset == 'matched' and not common[i]:
+                    continue
+                case = cases[row['name']]
+                expected, issues, _ = expectations(case)
+                group = ('manual' if expected is None else 'held-out' if case['input'] in held_out
+                         else 'familiar')
+                counts = stats[group]
+                status, scores, _ = score(row)
+                if status == 'INCOMPLETE':
+                    print(f"  incomplete row {i+1}: {row['name']}")
+                    continue
+                counts['complete'] += 1
+                counts.update(value[1] for value in issues.values())
+                counts.update(scores.values())
+                review = row['result']['gate']['review']
+                counts['raw'] += sum(r['severity'] == 'IMPORTANT' for r in review['rulings'])
+                counts['effective'] += sum(f['section'] == 'IMPORTANT' for f in review['findings'])
+                counts['tokens'] += (row['result']['usage'] or {}).get('totalTokens', 0)
+            for group, s in stats.items():
+                print(f"  {subset} {group}: {s['complete']} complete, missed {s['missed']}/{s['BLOCK']}, "
+                      f"unnecessary {s['unnecessary']}/{s['PASS']}, IMPORTANT {s['raw']} → {s['effective']}, "
+                      f"{s['tokens']} tokens")
+
+
 def main():
+    if sys.argv[1] == 'matched':
+        matched([load(path) for path in sys.argv[3:]], set(filter(None, sys.argv[2].split(','))))
+        return
     runs = [load(path) for path in sys.argv[2:]]
     summaries = []
     for run in runs:

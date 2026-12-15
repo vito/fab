@@ -834,6 +834,64 @@ startup; token counts are provider-reported, not dollar estimates. A failed
 or incomplete sample is neither a correct PASS nor a scored error. Cancelling
 the whole call loses the batch. Use `--only` for expensive cases.
 
+#### Isolating editor instructions
+
+Use a clean checkout with **no patches**. Four opt-in `arm:` values use
+one production seed per trial:
+
+- `production`: unchanged role and task.
+- `hidden`: remove only severity from numbered finder headers. Keep the
+  wording, worth, attribution and prior repair context, even if suggestive.
+- `recovery`: add only the practical fallback question to the task.
+- `reporter`: ask for owner-facing advice rather than edits for the author.
+  This tests framing, **not** the real downstream report: same evidence,
+  inspection tools, scope rules and per-problem rulings; no current gate
+  report, verdict, PR context, independent new findings or HTML stage.
+
+First preflight all four with recordings via `DangEval` at `fab-dev`:
+
+```dang
+assert { ws.changes.isEmpty }
+editorArms.each { arm =>
+  print(arm)
+  let run = FabDev().evaluate(ws, "recording/W10=", "", 1, true, arm)
+  print(evalReport(ws).withNewFile("run.json", run).withExec(["python", "check.py"]).stdout)
+}
+```
+
+This checks the assembled system messages, task and selected finding
+headers, and runs through the real ruling tools and scorer. The same prompt
+checks run before each live inference loop. Freeze inputs, key, arms and
+budget before opening live results. At the same revision, run once per arm
+(substitute the name; allow e.g. `25m` per invocation):
+
+```dang
+let data = FabDev().editorEval(ws, arm: "production", repeat: 2, raw: true)
+print(directory.withNewFile("run", data).file("run").id)
+```
+
+Supply those file IDs in the order above in the same session. `matched`
+requires the same revision, model, fixture fingerprints and sample sequence.
+It shows all available results and the intersection of completed case/repeat
+positions, not pairs of identical random seeds. Tokens include cache reads
+but exclude incomplete trials. IMPORTANT counts are ruling groups → effective
+blocking groups; error denominators are expected issues, not cases. Use
+`editorCompare` above to inspect individual reasons and variation.
+
+```dang
+let c = evalReport(ws)
+let ids: [ID!]! = ["PRODUCTION_ID", "HIDDEN_ID", "RECOVERY_ID", "REPORTER_ID"]
+ids.each { id, i => c = c.withFile(editorArms[i]!, node(id: id).{{ ... on File! }}) }
+print(c.withExec(["python", "report.py", "matched", "55-proposals"] + editorArms).stdout)
+```
+
+The comma-separated held-out input list here identifies three selections
+from **one** additional repair round, not independent holdouts. Their keys
+are provisional judgments. They were fresh for the four-arm comparison;
+use new pins for future confirmation.
+
+#### Earlier combined experiments
+
 Two **experimental**, unapplied patches in `fab-dev/editor-evals/` preserve
 editor variants against `3113c8c`. `01-judgment.patch` asks for an independent
 merge assessment across the submissions, adds delta files and previous
