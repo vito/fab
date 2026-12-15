@@ -552,6 +552,51 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 	return n, hist, rows.Err()
 }
 
+// Only the revision that actually answered the question gets its context.
+// A later edit may no longer say what the owner answered.
+func (v *NoteView) withPrevious(prev Note) {
+	if v.Kind == "DECISION" && v.By == "USER" && prev.NeedsAnswer() && prev.ID == v.ID && prev.Rev+1 == v.Rev {
+		v.AnsweredQuestion = prev.Text
+	}
+}
+
+// attachQuestions looks up just the candidate predecessors in one indexed
+// join. Use the revisions being displayed, not a fresh read of the heads.
+func (s *Store) attachQuestions(ctx context.Context, views []NoteView) error {
+	wanted := map[string]int{}
+	byID := map[string]*NoteView{}
+	for i := range views {
+		v := &views[i]
+		if v.Kind == "DECISION" && v.By == "USER" && v.Rev > 1 {
+			wanted[v.ID] = v.Rev - 1
+			byID[v.ID] = v
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	ids, _ := json.Marshal(wanted)
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.record FROM json_each(?) w
+		CROSS JOIN note_revisions r ON r.id = w.key AND r.rev = w.value`, string(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		var prev Note
+		if err := json.Unmarshal(raw, &prev); err != nil {
+			return err
+		}
+		byID[id].withPrevious(prev)
+	}
+	return rows.Err()
+}
+
 // NoteQuery filters Notes.
 type NoteQuery struct {
 	Label  string // carries this label

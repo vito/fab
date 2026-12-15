@@ -139,7 +139,7 @@ update msg current =
 export : Note
 export =
     { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
-    , rev = 1, by = "AGENT", agent = "", labels = [], evidence = [], options = [], recommended = ""
+    , rev = 1, by = "AGENT", agent = "", answeredQuestion = "", labels = [], evidence = [], options = [], recommended = ""
     , createdAt = 60000, updatedAt = 60000, design = False, workstream = False
     , blocking = False, blocked = False, blockedOn = [], blockedBy = [], blocks = [], leverage = 0
     }
@@ -158,7 +158,7 @@ cancelled =
 
 answeredNote : Note -> String -> Note
 answeredNote n choice =
-    { n | kind = "DECISION", rev = 2, by = "USER", text = choice, blocking = False, options = [], recommended = "" }
+    { n | kind = "DECISION", rev = 2, by = "USER", text = choice, answeredQuestion = n.text, blocking = False, options = [], recommended = "" }
 
 
 -- The timeline is newest first. All four chapters look at this same
@@ -359,7 +359,7 @@ kinds m =
         , if m.answer == "" then item question Icon.circleQuestionMark "Uncertainty" Unblock else item (formatNote m) Icon.history "Your answer" Anatomy
         , item utc Icon.lightbulb "Knowledge" (Inspect utc)
         , case builderNote m of
-            Just n -> item n Icon.bot "Include cancelled orders?" (if n.blocking then Workstreams else Inspect n)
+            Just n -> item n Icon.bot "From the builder" (if n.blocking then Workstreams else Inspect n)
             Nothing -> Ui.none
         ]
 

@@ -1098,7 +1098,8 @@ alwaysAllow p ruleScope save =
 
 
 type alias Note =
-    { id : String
+    { answeredQuestion : String
+    , id : String
     , rev : Int
     , kind : String
     , text : String
@@ -1126,6 +1127,7 @@ type alias Note =
 note : Decoder Note
 note =
     D.succeed Note
+        |> andMap (str "answeredQuestion")
         |> andMap (str "id")
         |> andMap (int "rev")
         |> andMap (str "kind")

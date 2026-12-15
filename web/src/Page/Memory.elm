@@ -422,6 +422,8 @@ card : Note -> List (Html.Attribute msg) -> (String -> Html msg) -> Html msg -> 
 card n attrs proof foot =
         div (class "note-card" :: attribute "data-note" n.id :: attrs)
             [ div [ class "note-card-id mono" ] [ text n.id ]
+            , Ui.when (n.answeredQuestion /= "")
+                (div [ class "note-card-question" ] [ Ui.icon Icon.circleQuestionMark, span [] [ text n.answeredQuestion ] ])
             , div [ class "note-card-text" ] [ text n.text ]
             , div [ class "tags" ] (badges n)
             , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map proof n.evidence)))

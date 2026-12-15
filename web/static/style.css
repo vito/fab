@@ -693,6 +693,10 @@ pre.brief { max-height: 560px; }
 .note-card.selected, .selectable.selected > .need { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
 .selectable { cursor: pointer; }
 .note-card-id { font-size: 11px; color: var(--fg-faint); overflow-wrap: anywhere; }
+.note-card-question { display: flex; align-items: baseline; gap: 6px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-muted); }
+.note-card-question .icon { flex: none; align-self: flex-start; margin-top: .2em; }
+.note-card-question + .note-card-text { position: relative; padding-left: 25px; }
+.note-card-question + .note-card-text::before { content: ''; position: absolute; left: 7px; top: -3px; width: 11px; height: calc(.7em + 3px); border: solid var(--fg-faint); border-width: 0 0 1px 1px; border-bottom-left-radius: 4px; }
 .note-card-text { font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-card-foot { font-size: 11.5px; }
 .evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }

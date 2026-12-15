@@ -832,6 +832,10 @@ func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 	for i, n := range notes {
 		out[i] = x.View(n)
 	}
+	if err := s.st.attachQuestions(r.Context(), out); err != nil {
+		storeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"notes": out})
 }
 
@@ -846,7 +850,11 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": x.View(n), "history": hist})
+	view := x.View(n)
+	for _, prev := range hist {
+		view.withPrevious(prev)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"note": view, "history": hist})
 }
 
 // needs is what waits on the owner, ranked: factory questions, open
