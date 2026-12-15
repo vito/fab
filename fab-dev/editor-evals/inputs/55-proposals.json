@@ -1,0 +1,91 @@
+{
+  "repo": "vito/fab",
+  "editorSpan": "209f8f0954b20c15",
+  "origin": "reconstructed",
+  "base": "578c359d54fd1c37f3c309abc47d25542096b117",
+  "head": "d0f35367c37ef304ac2177dbeb4441b7c5a0d43c",
+  "round": 2,
+  "previousNumbers": [1,2,3,4,5,6,7,8,9],
+  "previousBlockers": [1],
+  "since": "81a58f17f598c7eef93594c354fe51fbd611c905",
+  "findings": [
+    {
+      "original": 3,
+      "actor": "general",
+      "finding": {
+        "claim": "If another tab settles the draft being edited, the recovery warning and fields move below every other proposal. With another long draft pending, the editor is replaced by “Accepted” and even reopening the panel gives no visible indication of unsaved edits.",
+        "worth": "Owners can leave the conversation without realizing their local edits still need copying.",
+        "severity": "CONCERN",
+        "fix": "Render recovery in place of the settled card and show an unsaved-edits indicator alongside the pending count, linking to recovery even when other drafts remain.",
+        "fixKind": "change",
+        "reproduction": "Chromium repro.mjs against FabDev.demo: remotely accepted the first of two TASKs during editing; the alert was at y=1330 in a panel ending at y=824, and y=1075 after reopening via “Proposals · 1”.",
+        "causedByChange": true,
+        "regression": "1:2",
+        "locations": [
+          {"path":"web/src/Proposals.elm","line":164,"evidence":", Keyed.node \"div\" [ class \"proposal-cards\" ] (List.map (\\p -> ( p.version, card m p )) visible ++ List.map recover orphaned)"},
+          {"path":"web/src/Page/Conversations.elm","line":764,"evidence":", case List.filter (\\p -> p.state == \"pending\") d.proposals |> List.head of"},
+          {"path":"web/src/Page/Conversations.elm","line":208,"evidence":"invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = \"\", atEnd = True }"}
+        ]
+      }
+    },
+    {
+      "original": 4,
+      "actor": "general",
+      "finding": {
+        "claim": "The README promises a history link when an accepted TASK changes, but Scopes checks revisions only for Ready tasks. A revised task with a blocking question has no history link or warning there.",
+        "worth": "Owners checking a blocked task won’t find the advertised history shortcut.",
+        "severity": "NIT",
+        "fix": "Qualify the README: if the task is ready but has changed, Review history replaces Start…. For other tasks, use the Accepted link in Conversations.",
+        "fixKind": "change",
+        "reproduction": "Chromium repro.mjs: revised an accepted TASK, added a blocking QUESTION, then followed Check readiness; the rail displayed the question and Brief but no Review history.",
+        "causedByChange": true,
+        "regression": "1:6",
+        "locations": [
+          {"path":"README.md","line":518,"evidence":"the TASK's brief, without starting anything. If that TASK has changed"},
+          {"path":"web/src/Page/Scopes.elm","line":435,"evidence":", if r.id == model.selected && model.reviewed /= \"\" && Api.revisionKey r /= model.reviewed then"},
+          {"path":"scopes.go","line":479,"evidence":"if !ok || n.Kind != \"TASK\" || !n.open() || x.Blocked(id) || x.underway[id] {"}
+        ]
+      }
+    },
+    {
+      "original": 6,
+      "actor": "behavior",
+      "finding": {
+        "claim": "Double-clicking Save draft on a two-line TASK now accepts the next one-line DECISION. Replacing empty metadata textareas with Add buttons moves Save up by 134px. On save the editor collapses without a receipt, putting the next enabled Accept under the pointer.",
+        "worth": "A draft-only action can publish an unreviewed constraint to the owner’s builders.",
+        "severity": "IMPORTANT",
+        "fix": "Keep the saved editor’s space until explicit review, or suppress rapid repeat activations across panel controls, including Save draft and Review update. Test double-clicking Save with two short proposals.",
+        "fixKind": "change",
+        "reproduction": "Chromium repro.mjs against each demo at 1280×840, TASK “Small task\\nShort brief” followed by DECISION “Skip tests.”, prepend “Edited ” then mouse.dblclick(Save.x+27, Save.y+15, {delay:120}): 81a58f1 sent only edit a1 (both pending); head sent edit a1 then accept b1 (pending, accepted).",
+        "causedByChange": true,
+        "regression": "1:7",
+        "locations": [
+          {"path":"web/src/Proposals.elm","line":367,"evidence":"++ [ Ui.btn \"\" [ disabled busy, onClick (set (apply (current ++ [ \"\" ]))) ] [ text (\"+ \" ++ label) ] ]"},
+          {"path":"web/src/Proposals.elm","line":96,"evidence":"update thread proposals (Cancel p.note.id) { done | seen = Dict.insert p.note.id saved.version done.seen }"},
+          {"path":"web/src/Proposals.elm","line":194,"evidence":"[ Ui.btn \"primary\" [ disabled (busy || draft.version /= p.version), onClick (Submit \"edit\" draft) ] [ text \"Save draft\" ]"},
+          {"path":"web/src/Proposals.elm","line":208,"evidence":"[ Ui.btn \"primary\" [ disabled (busy || p.prerequisite /= \"\"), onClick (Submit \"accept\" p) ] [ text \"Accept\" ]"}
+        ]
+      }
+    },
+    {
+      "original": 7,
+      "actor": "behavior",
+      "finding": {
+        "claim": "On a phone, tapping the already selected TASK after Check readiness removes the revision check. The warning is below the scope tree, so the owner can miss it entirely and get Start… for a different brief without ever leaving that scope.",
+        "worth": "Owners can prefill unreviewed changes, though they still confirm Start separately.",
+        "severity": "CONCERN",
+        "fix": "Keep reviewed and its URL parameter when reselecting the same scope. Only clear it when switching paths. Cover reselecting the highlighted node before scrolling to Ready.",
+        "fixKind": "change",
+        "reproduction": "At 375×812 in Chromium against the demo, after revising an accepted TASK and following Check readiness, its node was at y=204 and warning at y=1527; tapping the node then Start… prefilled “Substituted brief”.",
+        "causedByChange": false,
+        "previous": 6,
+        "locations": [
+          {"path":"web/src/Page/Scopes.elm","line":139,"evidence":"{ model | selected = path, reviewed = \"\", ready = [], move = Nothing, delete = Delete.dismiss model.delete }"},
+          {"path":"web/src/Page/Scopes.elm","line":342,"evidence":", Html.Events.preventDefaultOn \"click\" (Json.succeed ( Select s.path, True ))"},
+          {"path":"web/src/Page/Scopes.elm","line":435,"evidence":", if r.id == model.selected && model.reviewed /= \"\" && Api.revisionKey r /= model.reviewed then"},
+          {"path":"web/static/style.css","line":125,"evidence":".layout, .layout-wide-rail { grid-template-columns: minmax(0, 1fr); }"}
+        ]
+      }
+    }
+  ]
+}

@@ -23,6 +23,9 @@ assert score(rows['46-reopen'])[0] == 'inspect'
 assert score(rows['41-repair'])[0] == 'correct'
 assert score(rows['47-refresh'])[1] == {'steer': 'correct', 'refresh': 'missed'}
 assert score(rows['44-race'])[1] == {'concurrency': 'unnecessary'}
+assert score(rows['55-save'])[1] == {'recovery': 'unnecessary', 'approval': 'missed'}
+assert score(rows['55-prefill'])[1] == {'prefill': 'unnecessary'}
+assert score(rows['55-history'])[1] == {'history': 'unnecessary'}
 
 # A severity change can disappear in the projection. Count it in the
 # distribution, not as a verdict change or an unnecessary blocker.

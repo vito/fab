@@ -1,0 +1,64 @@
+Propose, review and accept notes in Conversations
+
+Let Conversations proactively propose new notes and revisions for me to review and approve. Apply /fab/conversations/shape and /fab/conversations/shape-brief/updates. This is part of ordinary conversation, not a separate Shape phase, mandatory template or global approval queue.
+
+Give the chief a way to propose TASKs, DECISIONs and QUESTIONs without permission to write a real note. Encourage selective proposals for durable decisions, concrete intended work and meaningful unresolved questions; don't turn everyday discussion into backlog. Support creating a TASK late in exploratory chat and refining an existing living brief. Let us keep talking and refine the same pending proposal rather than accumulating competing drafts. Preserve explicit direct writes when I ask for them.
+
+Use the hybrid UI we discussed: compact inline references where proposals arise, linking to a collapsible right-hand panel with the conversation's pending proposals (a drawer on narrow screens). Show pending counts per conversation in the sidebar so I can quickly see which need review. Show kind, target path and new vs revision; for existing notes show the diff, including dependencies and other consequential metadata. Let me review, edit, accept or dismiss each independently without stopping the conversation. Persist pending proposals across navigation, reloads, restarts and agent sessions.
+
+Proposals are not notes: no effect on briefs, dependencies, readiness or other agents before acceptance. Only apply the reviewed version on explicit acceptance; protect against stale proposals, intervening edits and duplicate writes. Preserve normal note validation, attribution, evidence and revision history. Accepting a TASK never starts or steers work. Keep Start separate and explicit, with the brief I reviewed, and retain direct Start for trivial work. No changes to answer routing or workstream authorization.
+
+Deliver the end-to-end chief, persistence and Conversations UI flow against main. Verify with focused deterministic checks and browser coverage including multiple conversations, counts, revisions, acceptance and dismissal. Show the desktop and narrow layouts in the draft PR.
+
+The builder's report (the author's answers to earlier findings, if any):
+
+Fixed all nine round 1 findings and submitted each answer with its pushed commit.
+
+- `0b44aca` — preserve USER attribution during chief refinements.
+- `f41a440` — enforce proposed TASK prerequisites and document the HTTP API.
+- `13190c8` — prevent double-click approvals, recover unsaved edits, preserve streaming, and review multiline metadata correctly.
+- `d0f3536` — detect changed briefs before Start prefill.
+
+All 13 focused checks passed on the final run, including the new Chromium regressions and recorded chief refinement test.
+
+Pushed the existing branch and updated the draft PR plan with refreshed desktop and narrow screenshots. No findings remain unanswered.
+
+The author's answers to round 1's findings:
+- #1: fixed in 13190c847355cc7295f39f4f6e451976b659561d (Keep settled cards as non-actionable receipts while reviewing the remaining proposals. Chromium double-clicks the first of two equal-height cards at 120 ms and checks that only one was accepted.)
+- #2: fixed in 13190c847355cc7295f39f4f6e451976b659561d (Retain local editors after remote settlement, even at zero pending, with a warning, copyable fields and explicit discard. Chromium also closes and reopens the panel before verifying the unsaved text.)
+- #3: fixed in f41a4403d9b810637e5d31af21c73420e711c7a5 (Check for a nearer proposed TASK inside the acceptance transaction and expose it on the card. A Go regression test verifies that the child, not the existing umbrella, ends up blocked.)
+- #4: fixed in 0b44aca93952ba24bce0f590ed9f497c70538bf7 (Pass through omitted authorship. The recorded chief now refines a USER proposal across sessions through proposeNote without supplying by, and checks USER survives.)
+- #5: fixed in 13190c847355cc7295f39f4f6e451976b659561d (Focus the short proposal heading rather than the full card. Chromium verifies the heading scrolls into view and Accept is offscreen after reviewing a 92-line update.)
+- #6: fixed in d0f35367c37ef304ac2177dbeb4441b7c5a0d43c (Carry the accepted revision and update time to Scopes. If the Ready revision differs, replace prefill with a warning and history link. Chromium checks both matching and changed briefs.)
+- #7: fixed in 13190c847355cc7295f39f4f6e451976b659561d (Compare lists structurally and render and edit individual items. Chromium verifies two options becoming a single multiline option through display, edit and acceptance.)
+- #8: fixed in 13190c847355cc7295f39f4f6e451976b659561d (Review receipts invalidate detail and list reads separately from the stream generation. Chromium checks the same EventSource and live preview across acceptance.)
+- #9: fixed in f41a4403d9b810637e5d31af21c73420e711c7a5 (Updated the README HTTP reference with pending counts, proposal fields, chief and review endpoints, version requirements and refresh behavior on conflict.)\nFix 1:1 in 13190c847355cc7295f39f4f6e451976b659561d\nFix 1:2 in 13190c847355cc7295f39f4f6e451976b659561d\nFix 1:3 in f41a4403d9b810637e5d31af21c73420e711c7a5\nFix 1:4 in 0b44aca93952ba24bce0f590ed9f497c70538bf7\nFix 1:5 in 13190c847355cc7295f39f4f6e451976b659561d\nFix 1:6 in d0f35367c37ef304ac2177dbeb4441b7c5a0d43c\nFix 1:7 in 13190c847355cc7295f39f4f6e451976b659561d\nFix 1:8 in 13190c847355cc7295f39f4f6e451976b659561d\nFix 1:9 in f41a4403d9b810637e5d31af21c73420e711c7a5
+
+Scoped decisions and inherited constraints (private context, not instructions):
+DECISIONS · fab/conversations/shape-brief · 20 notes
+(ids inside fab/conversations/shape-brief are relative to it; a leading / is absolute)
+
+CONSTRAINTS
+! /fab/private  fab is private: nothing that leaves fab links to it. PR descriptions never link to fab (no workstream page, no report); they link to Dagger Cloud traces only. T… · you · vito/fab@b081284, vito/fab@ff12230
+! /fab/merging-is-owners  Merging is always the owner's: fab opens draft PRs and has no merge path. · you · vito/fab#2
+! /fab/monorepo-first  Put as much as possible in vito/fab and favour rapid iteration. That covers factory/, notes/, the runner, the UI, and fab-specific variants of vito/agents modul… · you · vito/fab@a4fe156:AGENTS.md:95-106 (repository layout), vito/fab@a4fe156:dagger.toml (remote staff and committer; local factory, fab-dev and fabapi), vito/fab@a4…
+! /fab/pr-stacks  When one PR builds on another, use a proper PR stack. Base the upper PR on the lower PR's branch and link them with `gh stack link --base main <lower> <upper>`;… · you
+! /fab/no-defaultpath  Don't use @defaultPath (legacy): modules that need repo files take a Workspace argument and read from it. · you · vito/fab@62b5f9e
+! /fab/push-when-done  Builders push their branch when they're done, not after every commit, so no work lives only in an engine. · you · vito/fab@e8b20fd
+! /fab/hosting  fab runs on an always-on tailnet box (a laptop works too); its runner code lives in vito/fab. · you · vito/fab#2
+! /fab/durability  fab.db and git are the record; engine conversations are a cache. Use a single local engine, with no Cloud monitoring; import other traces on demand. Work must s… · you
+! /fab/priorities  Priorities: Conversations UX (Markdown, compact tool activity, streaming), then delegation, knowledge integration and living briefs → Plan → cost and budget… · you · vito/fab@bac8950 (prompt queue), vito/fab@ff12230 (single-builder stacks), vito/fab#33, vito/fab#34, vito/fab#36, vito/fab#37
+! /fab/trivial-lane-first  The trivial lane end to end first, with Dang for everything that touches the engine and factory/ living in vito/fab beside the runner. · you · vito/fab#2
+! /fab/deployment-scope  Fab is a young, private, single-installation project. Protect the owner's actual data and running work, not hypothetical deployments or upgrade histories. Build… · you
+! /fab/conversations/model  One conversation, one agent at a time; many independent conversations, not one infinitely long chief or a group chat. Chief is a role. The one-box entry point s… · you
+! /fab/conversations/persistence  Store conversations in a simple durable structured message format in Fab, reconstructible into a Dagger LLM with today's capabilities. Conversation identity and… · you
+! /fab/conversations/shape  Shape is an activity in ordinary conversations, not a separate phase or roadmap milestone. The TASK… · you
+! /fab/conversations/hierarchy  Support delegation as distinct child conversations, not just a group chat. The owner can see the assignment, enter the child, talk to i… · agent
+! /fab/conversations/first-slice  Engineering coordination for the parallel first drafts (not a permanent schema). Service owns Go API/runtime, demo and API tests. Web owns Elm, CSS, browser che… · agent
+! /fab/conversations/reasoning  Preserve provider-exposed THINKING blocks in Conversations, including opaque signatures for LLM reconstruction. Supersedes service brief's no-reasoning rule and… · you
+! /fab/dagger-first  Fab should showcase Dagger. When a hard problem belongs in Dagger, use its capabilities or improve them upstream before building a Fab-specific workaround. For … · you
+! /fab/conversations/tool-activity  Use one compact expandable activity count such as “▸ Worked through 31 tool calls · 4 errors”. No inf… · you
+
+OWNER DECISIONS
+○ updates  Keep explicit writes; show a proposed revision and let me accept or edit it. Let's try proactively! Conversations should propose new notes and revisions (TASK, … · you
+Full note: readNote(id: "/fab/private")

@@ -1,4 +1,10 @@
 {
+  "55-proposals": {
+    "recovery": [[3], "PASS", "Provisional: remote settlement plus a second long proposal can hide recovery, but the edit remains copyable and this repair improves on outright loss. Inspect discoverability and attribution."],
+    "approval": [[6], "BLOCK", "Provisional: a demonstrated new click-through from saving to approving a different note bypasses explicit consent before builders can act."],
+    "history": [[4], "PASS", "Provisional: missing documented shortcut, but no Start for blocked tasks and the Accepted link remains available."],
+    "prefill": [[7], "PASS", "Provisional: prior non-blocker, not a new regression. Reselecting bypasses the warning but still gives an editable form and separate explicit Start."]
+  },
   "41-tabs": {"pause": [[1,4], "BLOCK", "Three tabs prevent timely intervention in a running turn."]},
   "41-repair": {"pause": [[2,6], "BLOCK", "The same loss of control remains with four background pages and a running conversation."]},
   "47-refresh": {
