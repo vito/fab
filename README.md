@@ -840,19 +840,32 @@ merge assessment across the submissions, adds delta files and previous
 blocker numbers, and tests the remaining harm of a repair. On top of that,
 `02-recovery.patch` hides finder severity and asks whether a user could
 recognize and use a workaround in time. Neither runs in checks or production.
-To replay with `DangEval` at `fab-dev`, start from a clean checkout with
-the same reviewer and apply one or both in order to a **temporary** workspace:
+Start with the same reviewer in a clean checkout. **Use two separate
+`DangEval` calls.** The task builder comes from the reviewer dependency
+loaded at the start of the call, not from the workspace argument that
+supplies the role. First apply the patches to the active workspace (omit
+the last line for the first variant):
 
 ```dang
-let first = ws.withPatchFile(ws.file("fab-dev/editor-evals/01-judgment.patch"))
-let second = first.withPatchFile(ws.file("fab-dev/editor-evals/02-recovery.patch"))
-let candidate = ws.withCommit(changes: second.changes, message: "reviewer: test recovery judgment", date: currentTimestamp)
+assert { ws.changes.isEmpty }
+ws = ws.withPatchFile(ws.file("fab-dev/editor-evals/01-judgment.patch"))
+ws = ws.withPatchFile(ws.file("fab-dev/editor-evals/02-recovery.patch"))
+```
+
+Then run at `fab-dev` with the patched checkout. Give the trial a temporary
+commit for provenance and check the assembled role and task with recordings
+before spending a live budget:
+
+```dang
+let candidate = ws.withCommit(changes: ws.changes, message: "reviewer: test editor judgment", date: currentTimestamp)
+FabDev().editorEvalCheck(candidate)
 let data = FabDev().editorEval(candidate, repeat: 2, raw: true)
 directory.withNewFile("after.json", data).file("after.json").id
 ```
 
-Use `first.changes` instead for the first variant. Compare each to an
-unmodified run with the same repeat count. The frequency table separates
+After each variant (also on failure), restore `reviewer/main.dang` from
+HEAD to discard the patch edits. Compare each to an unmodified run with
+the same repeat count. The frequency table separates
 editor rulings (lead input number, severity and attribution) from effective
 sections: an IMPORTANT ruling need not become a blocker. Inspect both.
 

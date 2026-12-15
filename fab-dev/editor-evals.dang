@@ -101,6 +101,15 @@ let editorTurn(seed: LLM!, canned: Boolean!, count: Int!, pins: [String!]!): LLM
     assert(message: tools) { tools.contains("## classifyFinding") and tools.contains("## show") and tools.contains("## read") and !tools.contains("## gh") and !tools.contains("## recordFinding") }
     let prompt = turn.messages.{{role, content.{{text}}}}.flatMap { m => m.content.map { b => b.text } }.join("\n")
     assert { prompt.contains(pins[0]!) and prompt.contains("Scoped decisions") and !prompt.contains("editor-evals/key.json") }
+    # The role comes from the source workspace, the task from the loaded
+    # reviewer dependency. Check the pair on the incremental repair fixture.
+    if (pins[0]!.hasPrefix("87560d0") and prompt.contains("The finders establish facts;")) {
+      let recovery = prompt.contains("Assign severity from scratch.")
+      assert { prompt.contains("Would you advise the owner to merge this change?") }
+      assert { prompt.contains("Files in this delta: ") }
+      assert { prompt.contains("Previous blockers eligible to carry forward if still material (previous numbers, not votes): [1]") }
+      assert { prompt.contains(if (recovery) { "#1 (finder: general," } else { "#1 CONCERN (finder: general," }) }
+    }
     assert { turn.workspace.git.head.commitSha == pins[0]! }
     let numbers: [Int!]! = []
     loop { if (numbers.length == count) { break }; numbers += [numbers.length + 1] }
