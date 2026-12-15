@@ -888,7 +888,14 @@ activity m step =
             Repair -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Repair" ]), strong [] [ text (if m.answer == "JSON" then "Remove trailing comma" else "Quote the customer name") ], row True, auto "Push fix & recheck" ]
             Pass -> [ review "PASS", Ui.iconLabel Icon.check "Export test passed", auto "Approve draft delivery" ]
             Opening result -> [ head Icon.factory "Delivery" (Ui.pill Muted [] [ text result ]), auto "Open draft on GitHub" ]
-            Draft result -> [ head Icon.gitPullRequestDraft "Draft" turn, div [ class "row" ] [ pr "OPEN", text result ], owner "Mark ready & merge on GitHub" Merged ]
+            Draft result ->
+                [ head Icon.gitPullRequestDraft "Draft" turn
+                , div [ class "row" ] [ pr "OPEN", text result ]
+                , Ui.when (result == "PASS")
+                    (div [ class "small" ]
+                        [ text "The gate found no in-scope merge blockers. The same standard applies to drafts. Repository checks and approvals still apply. Only you decide whether to merge. The final report explains the evidence; it isn’t a second verdict." ])
+                , owner "Mark ready & merge on GitHub" Merged
+                ]
             Merged -> [ head Icon.gitMerge "Merged" (pr "MERGED"), auto "Check every PR" ]
             Done -> [ head Icon.circleCheck "Evidence saved" (pr "MERGED"), docs True, Ui.when (not (List.member Reopened m.frames)) (owner "Steer · add refunds" Reopened) ]
             Reopened -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Reopened" ]), Ui.iconLabel Icon.notebookPen "Brief · add refunds", Ui.iconLabel Icon.history ("#" ++ String.fromInt (number - 1) ++ " in history"), docs False, auto "Push & review" ]
