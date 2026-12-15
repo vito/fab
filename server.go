@@ -909,7 +909,7 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 			out = append(out, nd)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"needs": out})
+	writeJSON(w, http.StatusOK, map[string]any{"needs": out, "cloud": s.r.cloudLinks()})
 }
 
 // ready is the TASKs ready to start (NoteIndex.Ready: open, not blocked,
