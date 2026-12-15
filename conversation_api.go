@@ -102,6 +102,30 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 	s.writeThread(w, r, http.StatusAccepted, t)
 }
 
+func (s *server) renameConversation(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	var in struct {
+		Title string `json:"title"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		httpError(w, http.StatusBadRequest, errors.New("title required"))
+		return
+	}
+	if err := s.st.renameThread(r.Context(), id, in.Title); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, in)
+}
+
 func (s *server) controlConversation(w http.ResponseWriter, r *http.Request) {
 	if err := s.r.controlChief(r.Context(), r.PathValue("id"), strings.HasSuffix(r.Pattern, "/pause")); err != nil {
 		conversationError(w, err)
