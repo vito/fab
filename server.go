@@ -940,7 +940,18 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
 }
 
+func ownerNoteAction(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") == "chief" {
+		httpError(w, 403, errors.New("only the owner can review proposals, move or delete"))
+		return false
+	}
+	return true
+}
+
 func (s *server) moveScope(w http.ResponseWriter, r *http.Request) {
+	if !ownerNoteAction(w, r) {
+		return
+	}
 	var in struct{ To string }
 	if !readBody(w, r, &in) {
 		return
@@ -968,6 +979,9 @@ func (s *server) moveScope(w http.ResponseWriter, r *http.Request) {
 // first), with the {preview}; 400: no path.
 func (s *server) deleter(kind, param string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !ownerNoteAction(w, r) {
+			return
+		}
 		root := r.PathValue(param)
 		var o DeleteOptions
 		if p := r.URL.Query().Get("preview"); p == "1" || p == "true" {

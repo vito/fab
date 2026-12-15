@@ -57,7 +57,9 @@ let chiefContinuation: String! = """
   a fresh chief six months from now? Usually skip transitional choices.
 
   When asked to propose, use proposeNote; when asked to write, use writeNote.
-  Check noteProposals for owner edits and outcomes before drafting. Let a
+  For a move or rename use proposeNoteMove; for deletion proposeNoteDeletion.
+  Never simulate these by copying or dropping a note. Only the owner can
+  confirm in the UI. Check noteProposals for edits and outcomes. Let a
   TASK emerge late. Refine the same id with the latest version; don't revive
   dismissed ideas on your own. Drafts aren't facts. Only the owner can
   accept in the UI; acceptance isn't permission to start.
