@@ -127,9 +127,18 @@ function positionNoteOptions() {
   const box = list.parentElement.querySelector('textarea');
   mirror.style.width = box.clientWidth + 'px';
   mirror.scrollTop = box.scrollTop;
-  const lines = mirror.querySelector('.chat-object').getClientRects();
-  const line = lines[lines.length - 1];
+  const anchor = mirror.querySelector('.chat-object');
+  const lastLine = () => Array.from(anchor.getClientRects()).at(-1);
+  let line = lastLine();
   const bounds = box.getBoundingClientRect();
+  // A preview can lower the reply's height cap without scrolling its caret.
+  // Correct only on shrink, never when the user scrolls away from the token.
+  if (line && box === document.activeElement && bounds.height < Number(mirror.dataset.fieldHeight) && line.bottom > bounds.bottom) {
+    box.scrollTop += Math.ceil(line.bottom - bounds.bottom);
+    mirror.scrollTop = box.scrollTop;
+    line = lastLine();
+  }
+  mirror.dataset.fieldHeight = bounds.height;
   const top = window.visualViewport.offsetTop;
   const bottom = top + window.visualViewport.height;
   if (!line || line.bottom < Math.max(top, bounds.top) || line.top > Math.min(bottom, bounds.bottom)) {
@@ -180,8 +189,9 @@ function insertNotePath(event, option) {
 let noteClick;
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
-    if (!noteClick || !e.detail || e.timeStamp - noteClick.at >= 600 ||
-        Math.hypot(e.clientX - noteClick.x, e.clientY - noteClick.y) >= 12) return;
+    if (!noteClick || !e.detail || e.timeStamp - noteClick.at >= 600) return;
+    // Trust the browser's double-tap distance even when a finger drifts.
+    if (e.detail === 1 && Math.hypot(e.clientX - noteClick.x, e.clientY - noteClick.y) >= 12) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
@@ -311,18 +321,17 @@ document.addEventListener('keydown', e => {
       });
       // Image previews can move the field without a scroll or viewport change.
       // Observe the list too, so its removal ends the observation.
-      const noteLayout = new ResizeObserver(() => {
-        if (document.getElementById('note-options')) positionNoteOptions();
-        else noteLayout.disconnect();
-      });
-      app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(() => {
+      const noteLayout = new ResizeObserver(revealNoteOption);
+      function revealNoteOption() {
         const list = document.getElementById('note-options');
-        if (!list) return;
+        if (!list) return noteLayout.disconnect();
         noteLayout.observe(list);
         noteLayout.observe(list.closest('.chat-composer'));
+        noteLayout.observe(list.parentElement);
         positionNoteOptions();
         list.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
-      }));
+      }
+      app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(revealNoteOption));
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
         try {
           var current = drafts();

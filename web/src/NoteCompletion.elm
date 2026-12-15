@@ -116,6 +116,11 @@ rank parts segments =
             Nothing
 
 
+trailingDot : Token -> Bool
+trailingDot token =
+    token.end == token.caret && String.endsWith "." token.query
+
+
 suggest : Token -> Model -> ( Model, Cmd Msg )
 suggest token m =
     let
@@ -129,7 +134,7 @@ suggest token m =
         hits =
             -- A sentence may have ended, but a dotted name may continue.
             -- Hide suggestions without discarding this lookup.
-            if token.end == token.caret && String.endsWith "." token.query then
+            if trailingDot token then
                 []
 
             else
@@ -148,11 +153,11 @@ update msg m =
             update Dismiss m
 
         Cursor (Just token) ->
-            if m.token == Nothing then
-                ( { m | token = Just token, serial = m.serial + 1 }, Api.getScopes (Loaded (m.serial + 1)) )
-
-            else if m.token == Just token then
+            if m.token == Just token || (m.token == Nothing && trailingDot token) then
                 ( m, Cmd.none )
+
+            else if m.token == Nothing then
+                ( { m | token = Just token, serial = m.serial + 1 }, Api.getScopes (Loaded (m.serial + 1)) )
 
             else
                 suggest token m

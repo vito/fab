@@ -118,8 +118,12 @@ try {
   await box.pressSequentially('mod');
   await paths.getByText('/atlas/go.mod').waitFor();
   assert.equal(scopeReads.length, 1);
-  await box.press('Escape');
+  await box.press('Enter');
   await noPaths();
+  await box.press('.');
+  assert.equal(await box.inputValue(), '/conver\n/atlas/go.mod.');
+  await noPaths();
+  assert.equal(scopeReads.length, 1, 'punctuation after completion must not start a lookup');
   for (const literal of ['https://example.org/conver', '//example.org/conver', 'a/conver', '1/2',
                          'https://example.org?q=(/conver', 'See //example.org?q=(/conver']) {
     await box.fill(literal);
@@ -165,15 +169,16 @@ try {
     name: 'preview.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
   };
-  await box.fill('Look at /');
-  await paths.waitFor();
-  const beforePaste = await partialPath.boundingBox();
-  await box.evaluate((el, bytes) => {
+  const pastePNG = () => box.evaluate((el, bytes) => {
     const clipboardData = new DataTransfer();
     clipboardData.items.add(new File([new Uint8Array(bytes)], 'paste.png', {type: 'image/png'}));
     el.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, clipboardData}));
   }, [...previewPNG.buffer]);
   const thumb = page.locator('.chat-composer .private-thumb');
+  await box.fill('Look at /');
+  await paths.waitFor();
+  const beforePaste = await partialPath.boundingBox();
+  await pastePNG();
   await thumb.waitFor();
   assert((await partialPath.boundingBox()).y > beforePaste.y);
   await checkInline('/');
@@ -194,6 +199,45 @@ try {
   assert(await send.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
   await checkDraft(widePrefix + '/billing/gate/convergence');
   await box.clear();
+
+  // A finger can travel farther than the mouse proximity guard between taps.
+  const touch = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  touch.on('request', capture);
+  await touch.goto(page.url(), { waitUntil: 'domcontentloaded' });
+  const touchBox = touch.locator('.chat-composer textarea');
+  await touchBox.fill('Look at /');
+  await touch.locator('#note-options').waitFor();
+  await touch.evaluate(() => document.fonts.ready);
+  const touchSend = touch.getByRole('button', { name: 'Send', exact: true });
+  const rect = await touchSend.boundingBox();
+  const tx = rect.x + rect.width / 2, ty = rect.y + rect.height / 2;
+  await touch.touchscreen.tap(tx, ty);
+  await touch.waitForTimeout(100);
+  assert(await touchSend.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [tx + 14, ty]));
+  await touch.evaluate(() => document.addEventListener('submit', () => { window.submitted = true; }, true));
+  await touch.touchscreen.tap(tx + 14, ty);
+  assert.equal(await touch.evaluate(() => !!window.submitted), false);
+  assert.match(await touchBox.inputValue(), /^Look at \/.+/);
+  await touch.close();
+
+  // Keep the last keyboard choice visible as the viewport shortens.
+  await page.setViewportSize({ width: 375, height: 640 });
+  await box.fill('See /');
+  await paths.waitFor();
+  await box.press('ArrowUp');
+  const lastPath = await paths.getByRole('option').last().getAttribute('data-path');
+  assert.equal(await selectedPath.getAttribute('data-path'), lastPath);
+  await page.setViewportSize({ width: 375, height: 360 });
+  await page.waitForFunction(() => {
+    const list = document.querySelector('#note-options');
+    const bounds = list.getBoundingClientRect();
+    const item = list.querySelector('[aria-selected=true]').getBoundingClientRect();
+    return bounds.height < 110 && item.top >= bounds.top && item.bottom <= bounds.bottom;
+  });
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), 'See ' + lastPath);
+  await box.clear();
+  await page.setViewportSize({ width: 1280, height: 840 });
   assert.deepEqual(posts, []);
   console.log('✔ slash lookup, basename ranking, segment narrowing, Escape, literals and in-place draft insertion');
 
@@ -334,6 +378,21 @@ try {
   await checkFooter(button('Resume'));
   assert(await button('Resume').evaluate(inFooter));
   await page.locator('.chat-composer .private-thumb').click();
+  await send.waitFor();
+  // A pasted image lowers the reply height cap. Unlike deliberate scrolling,
+  // that resize must keep both the focused line and completion visible.
+  await box.fill('hello\n'.repeat(25) + '/conver');
+  await checkInline('/conver');
+  const beforeShrink = await box.boundingBox();
+  await pastePNG();
+  await thumb.waitFor();
+  await checkInline('/conver');
+  const afterShrink = await box.boundingBox(), anchor = await partialPath.boundingBox();
+  assert(afterShrink.height < beforeShrink.height);
+  assert(anchor.y >= afterShrink.y && anchor.y + anchor.height <= afterShrink.y + afterShrink.height + 1);
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), 'hello\n'.repeat(25) + '/atlas/gate/convergence');
+  await thumb.click();
   await send.waitFor();
   // Two pastes in one event loop turn: the second arrives before FileReader completes.
   let pasteWarning;
