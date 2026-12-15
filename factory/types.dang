@@ -277,6 +277,9 @@ step; the step returns the next one.
 type State {
   schema: Int! = 1
   workstream: Workstream!
+  # Does this repository require Git authentication? Unknown on older
+  # workstreams and until the first token-configured build.
+  privateRepo: Boolean = null
   agents: [AgentRef!]! = []
   prs: [Pull!]! = []
   """

@@ -180,7 +180,13 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
   let repo = f.checkoutWith(server, fake)
   let initial = repo.ref(base).asWorkspace
   assert { initial.file("dagger.toml").contents.trimSpace == "# fixture" }
-  let head = repo.ref(tip)
+  # Later stages use the stored access decision with a fresh ref. An
+  # explicit false must not fall back to discovery, even on this server.
+  let cachedPublic = f.checkoutWith(server, fake, privateRepo: false).head.commitSha rescue {
+    err: Error! => err.message
+  }
+  assert(message: cachedPublic) { cachedPublic.contains("git authentication failed") }
+  let head = f.checkoutWith(server, fake, privateRepo: true).ref(tip)
   let resume = head.asWorkspace
   assert { resume.file("result").contents.trimSpace == "changed" }
   # A builder can commit locally and still read history and its origin.
@@ -190,9 +196,21 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
   assert { committed.head.log(limit: 3).{{message}}.length == 3 }
   assert { head.commonAncestor(repo.ref(base)).commitSha == base }
   server.stop
-  let public = fixture.asService(args: serve).start
+  # Advance the remote after a pinned public checkout. A Dagger HEAD
+  # probe during checkout would have cached the pre-push refs.
+  let public = fixture.withNewFile("/www/cgi-bin/advance", """
+    #!/bin/sh
+    git --git-dir=/repos/repo.git branch pushed work || exit 1
+    printf 'Content-Type: text/plain\n\nadvanced\n'
+  """, permissions: 493).asService(args: serve).start
+  let checkout = f.checkoutWith(public, fake).ref(base).asWorkspace
+  assert { checkout.git.head.commitSha == base }
+  let committedPublic = probeTip(checkout).asRepository
+  let changed = container.from("alpine:3.22").withServiceBinding("fixture", public)
+    .withExec(["wget", "-qO-", "http://fixture:8080/cgi-bin/advance"]).stdout
+  assert { changed.trimSpace == "advanced" }
+  assert { committedPublic.remote("origin").repository.branch("pushed").commitSha == tip }
   assert { f.checkoutWith(public).ref(base).asWorkspace.git.head.commitSha == base }
-  assert { f.checkoutWith(public, fake).head.commitSha == tip }
   public.stop
   null
 }
@@ -248,7 +266,8 @@ let prWithReporter(n: Int!, st: String!): String! {
 
 # intake -> build -> gate -> deliver -> done, with the final report.
 let checkFactoryHappyPath(f: Dagger.Factory!): String! {
-  let o1 = stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}}))
+  let initial = JSON.decode(ws0) :: Map[Decoded!]!
+  let o1 = stepOf(f, JSON.encode(initial.with("privateRepo", JSON.decode("true") :: Decoded!)), ev("created"), JSON.encode({{spawned: builderH}}))
   let r1 = parsed(o1)
   assert { r1.transitions.map { t => [t.from, t.to] } == [["intake", "build"]] }
   assert { r1.waits.map { w => w.agent } == [builderH] }
@@ -298,6 +317,9 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r4.reports.isEmpty and !r4.again }
   assert { r4.waits.map { w => w.agent } == [reporterH] }
   assert { r4.state.report!.status == "writing" and r4.state.report!.round == 1 }
+  # The reporter inherits the build's access decision through the gate.
+  let saved: {{privateRepo: Boolean}}! = JSON.decode(nextState(o4))
+  assert { saved.privateRepo == true }
   assert { r4.state.agents.map { a => a.role } == ["builder", "report"] }
   assert { r4.state.synced == 1 }
 
