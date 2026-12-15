@@ -701,6 +701,22 @@ pre.brief { max-height: 560px; }
 /* ---------- memory ---------- */
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.findings { max-width: 980px; overflow-wrap: anywhere; }
+.findings .filters { margin: 20px 0 16px; align-items: end; gap: 14px; }
+.findings label { font-size: 13px; font-weight: 500; }
+.findings .input { display: block; margin-top: 4px; width: 100%; }
+.findings .filters label.grow { flex: 1 1 220px; }
+.findings .filters label:has([type=checkbox]) { line-height: 32px; }
+.findings summary { cursor: pointer; font-size: 13px; }
+.findings summary:hover { color: var(--accent); }
+.finding-count { margin: 20px 0 10px; font-weight: 600; }
+.finding { margin-bottom: 12px; padding: 16px 20px; }
+.finding-state { color: var(--accent); font-weight: 600; margin-right: 6px; }
+.finding-claim { font-size: 16px; font-weight: 600; margin: 10px 0 4px; }
+.finding details { margin: 14px 0 8px; }
+.finding .prose { font-size: 13px; line-height: 1.6; padding: 14px 0; }
+.finding .field { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .filter { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 11px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-soft); color: var(--fg-faint); min-width: 200px; }
 .filter:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
 .segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--sunken); border: 1px solid var(--border-soft); }

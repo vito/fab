@@ -32,6 +32,9 @@ module Api exposing
     , EngineSession
     , Error
     , FeedEntry
+    , Finding
+    , getFindings
+    , followUp
     , Grant
     , Need
     , NeedItem(..)
@@ -1251,6 +1254,37 @@ note =
         |> andMap (strs "blockedBy")
         |> andMap (strs "blocks")
         |> andMap (int "leverage")
+
+
+type alias Finding =
+    { ref : String, ws : String, phase : String, claim : String, status : String, severity : String
+    , last : String, detail : String, tasks : List String, suggested : List String
+    }
+
+
+getFindings : String -> (Result Error ( List Finding, List String ) -> msg) -> Cmd msg
+getFindings params =
+    let
+        row =
+            D.succeed Finding
+                |> andMap (D.field "ref" D.string)
+                |> andMap (D.field "ws" D.string)
+                |> andMap (D.field "phase" D.string)
+                |> andMap (D.field "claim" D.string)
+                |> andMap (D.field "status" D.string)
+                |> andMap (D.field "severity" D.string)
+                |> andMap (D.field "last" D.string)
+                |> andMap (D.field "detail" D.string)
+                |> andMap (D.field "tasks" (D.list D.string))
+                |> andMap (D.field "suggested" (D.list D.string))
+    in
+    get ("/v1/findings" ++ params) (D.map2 Tuple.pair (D.field "findings" (D.list row)) (D.field "gaps" (D.list D.string)))
+
+
+followUp : String -> String -> String -> String -> (Result Error String -> msg) -> Cmd msg
+followUp ref action task brief =
+    post "/v1/findings"
+        (E.object [ ( "ref", E.string ref ), ( "action", E.string action ), ( "task", E.string task ), ( "text", E.string brief ) ]) D.string
 
 
 getNotes : List ( String, String ) -> (Result Error (List Note) -> msg) -> Cmd msg

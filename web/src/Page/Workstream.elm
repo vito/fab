@@ -15,6 +15,7 @@ import Html.Attributes exposing (attribute, class, classList, disabled, href, id
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
+import Page.Findings as Findings
 import Json.Decode as D
 import Json.Encode as E
 import Needs
@@ -1682,7 +1683,7 @@ gates d st =
             List.reverse (List.range 1 st.round.gate)
     in
     Ui.when (not (List.isEmpty rounds))
-        (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [] }
+        (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [ Findings.link d.ws.id ] }
             [ div [ class "list" ]
                 (List.map
                     (\n ->

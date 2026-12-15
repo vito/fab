@@ -12,6 +12,7 @@ import Html.Attributes exposing (attribute, class, classList, href, style, title
 import Html.Events exposing (onClick)
 import Html.Keyed as Keyed
 import Icon
+import Page.Findings as Findings
 import Json.Decode as Json
 import Needs
 import Set exposing (Set)
@@ -393,7 +394,8 @@ rail shared model =
             Nothing ->
                 Ui.none
         , div [ class "scope-actions" ]
-            (if model.selected == "" then
+            (Findings.link model.selected ::
+             (if model.selected == "" then
                 [ a [ class "btn btn-ghost btn-sm", href (Api.memoryHref []) ] [ Ui.icon Icon.brain, text "All notes" ] ]
 
              else
@@ -409,7 +411,7 @@ rail shared model =
                 , Ui.when (model.move == Nothing) (Ui.btn "ghost" [ class "btn-sm", onClick OpenMove ] [ text "Move…" ])
                 , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick (OpenDelete model.selected), title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]
                 ]
-            )
+            ))
         , case model.move of
             Nothing ->
                 Ui.none

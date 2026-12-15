@@ -17,6 +17,7 @@ import Json.Decode as D
 import Page.Conversations as Chats
 import Page.Home as Home
 import Page.HowItWorks as Guide
+import Page.Findings as Findings
 import Page.Memory as Memory
 import Page.Scopes as Scopes
 import Page.Sessions as Sessions
@@ -95,6 +96,7 @@ type Page
     | Workstream Workstream.Model
     | Scopes Scopes.Model
     | Memory Memory.Model
+    | Findings Findings.Model
     | Sessions Sessions.Model
     | HowItWorks Guide.Model
     | NotFound
@@ -142,6 +144,7 @@ type PageMsg
     | WorkstreamMsg Workstream.Msg
     | ScopesMsg Scopes.Msg
     | MemoryMsg Memory.Msg
+    | FindingsMsg Findings.Msg
     | SessionsMsg Sessions.Msg
     | GuideStep Guide.Msg
 
@@ -259,6 +262,9 @@ route shared url =
 
     else if path == "/scopes" then
         Scopes.init shared (q "scope") (q "reviewed") |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
+
+    else if path == "/findings" then
+        Findings.init (q "scope") (q "q") (q "all" == "1") |> Tuple.mapBoth Findings (Cmd.map FindingsMsg)
 
     else if path == "/memory" then
         Memory.init shared (memoryFilters url)
@@ -485,6 +491,9 @@ updatePage shared event page =
         ( ScopesMsg m, Scopes p ) ->
             Scopes.update shared m p |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
 
+        ( FindingsMsg m, Findings p ) ->
+            Findings.update shared m p |> Tuple.mapBoth Findings (Cmd.map FindingsMsg)
+
         ( MemoryMsg m, Memory p ) ->
             Memory.update shared m p |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
@@ -528,6 +537,9 @@ view model =
 
                 Scopes m ->
                     mapDoc (ScopesMsg >> OnPage model.visit) (Scopes.view model.shared m)
+
+                Findings m ->
+                    mapDoc (FindingsMsg >> OnPage model.visit) (Findings.view m)
 
                 Memory m ->
                     mapDoc (MemoryMsg >> OnPage model.visit) (Memory.view model.shared m)

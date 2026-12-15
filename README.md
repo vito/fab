@@ -834,6 +834,26 @@ the reason and plain TASK id. If notes are unavailable, lookup is inconclusive
 or the write isn't confirmed, explain the limitation instead and include the
 follow-up details in the report. Don't risk a duplicate or block delivery.
 
+**Finding follow-ups.** In Scopes select a path → Findings (also beside Gate
+rounds). Search all words across rounds, for example `stuck tabs` or `Pause`
+under `fab/conversations`. In Conversations use
+`findings(scope: "fab/conversations", query: "stuck tabs")`, then
+`findings(ref: "<workstream>@<firstRound>:<firstNumber>")`. Both use
+`GET /v1/findings?scope=…&q=…`; `all=1` (chief: `all: true`) includes
+resolved or answered and dismissed history. Dismissed journal inputs use
+`round:d<position>`. Incomplete evidence is partial; text-only reports are
+not searched. A restatement after FIXED is shown as reopened, not proof
+of a new regression. Check the observation head and round, independent
+finders and subsequent fixes and steers before deciding what still applies.
+
+Discuss opens a draft. To propose a new TASK use `proposeNote` with the
+`finding` ref; only acceptance creates and links it. Or promote directly
+in Findings. Check Memory and any deferral first. Link existing uses a
+TASK path without revising its note. Explicit links follow scope moves;
+matching paths mentioned in DEFERRED answers are suggestions, not links.
+Neither findings nor proposals enter Ready; a new TASK follows normal
+readiness rules. No action here starts work or changes the gate.
+
 **Private data contract** (escape `/` in `<ws>` as `%2F`):
 
 - `GET /v1/workstreams/<ws>` → `state.gates[]` holds verdict rounds;
