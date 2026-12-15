@@ -114,7 +114,7 @@ type alias Model =
     , streamGeneration : Int
     , loadingList : Bool
     , loadingDetail : Bool
-    , sourceTurn : Int
+    , pendingTurn : Int
     , atEnd : Bool
     }
 
@@ -137,7 +137,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , search = Search.init
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, sourceTurn = 0
+    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -232,7 +232,7 @@ leave m =
 
 reset : Model -> Model
 reset m =
-    invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = "", atEnd = True }
+    invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
 
 
 enter : Target -> Int -> String -> Model -> ( Model, Cmd Msg )
@@ -254,13 +254,34 @@ enterThread target turn old =
         ( Thread name, Just d ) ->
             -- A turn link (including Back) changes the reading position,
             -- not the thread. Keep local proposal edits and the live stream.
-            if old.active == Just target && d.conversation.id == name then
-                ( { old | sourceTurn = turn, atEnd = turn <= 0 }
-                , if turn > 0 then focusTurn name turn else latest name
-                )
+            if old.active /= Just target || d.conversation.id /= name then
+                openTarget target turn old
 
             else
-                openTarget target turn old
+                let
+                    next =
+                        { old | pendingTurn = 0, atEnd = False }
+                in
+                if turn > 0 then
+                    if turn <= turnNumber d then
+                        ( next, focusTurn name turn )
+
+                    else
+                        -- Search saw a turn before this tab's next poll. Fence
+                        -- any detail request that predates the search result.
+                        fetch name (invalidateReads { next | pendingTurn = turn })
+
+                else
+                    case phraseSelection name next of
+                        Just hit ->
+                            if hasHit hit next.detail then
+                                ( next, revealChat "chat-match" )
+
+                            else
+                                fetch name next
+
+                        Nothing ->
+                            ( { next | atEnd = True }, latest name )
 
         _ ->
             openTarget target turn old
@@ -275,7 +296,7 @@ openTarget target turn old =
         load =
             case target of
                 Thread name ->
-                    fetch name { m | active = Just target, sourceTurn = turn, atEnd = turn <= 0 && selection name m == Nothing }
+                    fetch name { m | active = Just target, pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing }
 
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
@@ -576,12 +597,9 @@ update shared msg m =
                         ( next, Ui.navigate shared.key (url (Thread hit.id) ++ "?turn=" ++ String.fromInt hit.turn) )
 
                     else if m.active == Just (Thread hit.id) then
-                        if hasHit hit m.detail then
-                            ( { next | atEnd = False }, revealChat "chat-match" )
-
-                        else
-                            -- Search can see a saved step before the next poll.
-                            fetch hit.id { next | atEnd = False }
+                        -- Replace any old ?turn= anchor. The phrase stays in
+                        -- memory; enterThread reveals the selected match.
+                        ( next, Nav.replaceUrl shared.key (url (Thread hit.id)) )
 
                     else
                         ( next, Ui.navigate shared.key (url (Thread hit.id)) )
@@ -597,10 +615,10 @@ update shared msg m =
                             )
 
         BackToResults ->
-            ( m, revealChat "chat-result" )
+            ( { m | pendingTurn = 0 }, revealChat "chat-result" )
 
         Latest name ->
-            ( { m | atEnd = True }, latest name )
+            ( { m | pendingTurn = 0, atEnd = True }, latest name )
 
         RelatedOpened name ->
             -- Moving or deleting a note doesn't change the thread summary.
@@ -636,6 +654,16 @@ editTitle name m change =
 selection : String -> Model -> Maybe Api.ConversationHit
 selection name m =
     m.search.selected |> Maybe.andThen (\hit -> if hit.id == name then Just hit else Nothing)
+
+
+-- Related results point to turn anchors, not highlighted blocks.
+phraseSelection : String -> Model -> Maybe Api.ConversationHit
+phraseSelection name m =
+    if m.search.path == "" then
+        selection name m
+
+    else
+        Nothing
 
 
 hasHit : Api.ConversationHit -> Maybe ConversationDetail -> Bool
@@ -676,6 +704,9 @@ locateHit messages hit =
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
 show d m =
     let
+        jump =
+            m.pendingTurn > 0 && m.pendingTurn <= turnNumber d
+
         watch =
             if d.conversation.state == "running" then
                 watchReply (Just ( d.conversation.id, m.streamGeneration, turnNumber d ))
@@ -689,12 +720,14 @@ show d m =
     else
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
               , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits then Proposals.init else m.review
+              , pendingTurn = if jump then 0 else m.pendingTurn
           }
         , Cmd.batch
             [ watch
-            , if m.detail == Nothing && m.sourceTurn > 0 then
-                focusTurn d.conversation.id m.sourceTurn
-              else if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (selection d.conversation.id m) == Just True then
+            , if jump then
+                focusTurn d.conversation.id m.pendingTurn
+
+              else if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (phraseSelection d.conversation.id m) == Just True then
                 revealChat "chat-match"
 
               else if m.atEnd then

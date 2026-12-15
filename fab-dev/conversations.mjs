@@ -549,6 +549,57 @@ try {
   await panel.getByText('Not saved yet').waitFor();
   console.log('✔ Related refresh keeps Save busy and a late receipt preserves newer edits');
 
+  // Keep the index poll on the old summary. A second client adds a turn
+  // that Related search can see but this transcript hasn't loaded yet.
+  const jumpURL = new URL(page.url()).pathname;
+  const jumpID = jumpURL.split('/').pop();
+  let index = await page.request.get(api);
+  await page.route(api, route => route.fulfill({ response: index }));
+  await visit('/conversations?path=jump%2Fthere');
+  const turnHit = n => hits.filter({ hasText: `Turn ${n}` });
+  const atTurn = n => focused(`#turn-${jumpID}-${n}`);
+  await turnHit(1).click();
+  await atTurn(1);
+  await postJSON(`/v1${jumpURL}/messages`, { text: 'Third look at /jump/there' });
+  await search.press('Enter');
+  await turnHit(3).waitFor();
+  assert.equal(await history.getByText(/Third look/).count(), 0);
+  await turnHit(3).click();
+  await atTurn(3);
+  await page.waitForURL(`${jumpURL}?turn=3`);
+  console.log('✔ Related fetches and focuses a turn newer than the open transcript');
+
+  // Switch away from the next jump while its detail is still in flight.
+  await history.getByText(/Demo chief · turn 3/).waitFor();
+  index = await page.request.get(api);
+  const releaseDetail = Promise.withResolvers();
+  await postJSON(`/v1${jumpURL}/messages`, { text: 'Fourth look at /jump/there' });
+  await search.press('Enter');
+  await turnHit(4).waitFor();
+  await page.route(`/v1${jumpURL}`, async route => {
+    await releaseDetail.promise;
+    await route.continue();
+  }, { times: 1 });
+  const requested = page.waitForRequest(`/v1${jumpURL}`);
+  await turnHit(4).click();
+  await requested;
+  await turnHit(1).click();
+  await atTurn(1);
+  releaseDetail.resolve();
+  await history.getByText(/Fourth look/).waitFor();
+  await atTurn(1);
+  await page.unroute(api);
+  await page.waitForURL(`${jumpURL}?turn=1`);
+  await search.fill('Another look');
+  await hits.filter({ hasText: 'You' }).click();
+  await focused('#chat-match');
+  assert.equal(await match.textContent(), 'Another look');
+  assert.equal(page.url(), new URL(jumpURL, page.url()).href);
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert.equal(await search.inputValue(), 'Another look');
+  console.log('✔ navigation retires pending jumps; phrase replaces turn URL without exposing search');
+
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
