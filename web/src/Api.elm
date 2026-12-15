@@ -867,7 +867,7 @@ getConversations =
 
 
 type alias ConversationHit =
-    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String }
+    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String, followup : Int }
 
 
 type alias SearchResults =
@@ -882,6 +882,7 @@ searchConversations term activity offset =
                 (D.field "id" D.string) (D.field "title" D.string)
                 (D.field "message" D.int) (D.field "block" D.int)
                 (D.field "kind" D.string) (str "before") (D.field "match" D.string) (str "after")
+                |> D.map2 (\ordinal build -> build ordinal) (int "followup")
 
         params =
             query [ ( "q", term ), ( "activity", if activity then "true" else "" ), ( "offset", String.fromInt offset ) ]

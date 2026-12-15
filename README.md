@@ -485,7 +485,9 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   case-insensitive (1–256 characters). Add `activity=true` for tool names,
   arguments, results and visible reasoning. Hits have `id,title,kind`,
   `before,match,after` and zero-based `message,block` in the detail response
-  (both −1 for titles). One hit per matching title or block, in conversation
+  (both −1 for titles). For follow-ups, `followup` counts sends across the
+  thread from 1, even if a new step shifts the message position before
+  confirmation. One hit per matching title or block, in conversation
   list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`

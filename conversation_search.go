@@ -21,6 +21,9 @@ type conversationHit struct {
 	Before  string `json:"before"`
 	Match   string `json:"match"`
 	After   string `json:"after"`
+	// Unlike the message position, this one-based count across the thread
+	// stays fixed when a step lands ahead of a pending send.
+	Followup int `json:"followup,omitempty"`
 }
 
 type conversationResults struct {
@@ -69,7 +72,7 @@ func (s *server) searchConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		// Scan one public detail at a time. Never match the storage JSON,
 		// replay metadata or pending proposals.
-		t.detail().search(pattern, activity, func(i, j int, kind, body string, loc []int) bool {
+		t.detail().search(pattern, activity, func(i, j, followup int, kind, body string, loc []int) bool {
 			if offset > 0 {
 				offset--
 				return true
@@ -80,7 +83,7 @@ func (s *server) searchConversations(w http.ResponseWriter, r *http.Request) {
 			}
 			before, after := excerpt(body[:loc[0]], body[loc[1]:])
 			results.Hits = append(results.Hits, conversationHit{
-				ID: c.ID, Title: c.Title, Message: i, Block: j, Kind: kind,
+				ID: c.ID, Title: c.Title, Message: i, Block: j, Kind: kind, Followup: followup,
 				Before: before, Match: strings.Clone(body[loc[0]:loc[1]]), After: after,
 			})
 			return true
@@ -92,11 +95,17 @@ func (s *server) searchConversations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, results)
 }
 
-func (d threadDetail) search(pattern *regexp.Regexp, activity bool, yield func(int, int, string, string, []int) bool) {
-	if loc := pattern.FindStringIndex(d.Conversation.Title); loc != nil && !yield(-1, -1, "title", d.Conversation.Title, loc) {
+func (d threadDetail) search(pattern *regexp.Regexp, activity bool, yield func(int, int, int, string, string, []int) bool) {
+	if loc := pattern.FindStringIndex(d.Conversation.Title); loc != nil && !yield(-1, -1, 0, "title", d.Conversation.Title, loc) {
 		return
 	}
+	sends := 0
 	for i, msg := range d.Messages {
+		followup := 0
+		if msg.SendState != "" {
+			sends++
+			followup = sends
+		}
 		if msg.Role != "USER" && msg.Role != "ASSISTANT" {
 			continue
 		}
@@ -122,7 +131,7 @@ func (d threadDetail) search(pattern *regexp.Regexp, activity bool, yield func(i
 			default:
 				continue
 			}
-			if loc := pattern.FindStringIndex(body); loc != nil && !yield(i, j, kind, body, loc) {
+			if loc := pattern.FindStringIndex(body); loc != nil && !yield(i, j, followup, kind, body, loc) {
 				return
 			}
 		}

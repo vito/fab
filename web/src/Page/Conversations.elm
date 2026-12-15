@@ -579,12 +579,37 @@ selection name m =
 
 hasHit : Api.ConversationHit -> Maybe ConversationDetail -> Bool
 hasHit hit detail =
-    case detail of
-        Just d ->
-            hit.message < List.length d.messages
+    Maybe.andThen (\d -> locateHit d.messages hit) detail /= Nothing
 
-        Nothing ->
-            False
+
+-- A saved step can land before a receipt after the search snapshot.
+-- Count sends in order, including uncertain attempts without a ref.
+locateHit : List Api.Transcript -> Api.ConversationHit -> Maybe Api.ConversationHit
+locateHit messages hit =
+    let
+        find i remaining items =
+            case items of
+                [] ->
+                    Nothing
+
+                item :: rest ->
+                    if item.sendState == "" then
+                        find (i + 1) remaining rest
+
+                    else if remaining == 1 then
+                        Just { hit | message = i }
+
+                    else
+                        find (i + 1) (remaining - 1) rest
+    in
+    if hit.followup > 0 then
+        find 0 hit.followup messages
+
+    else if hit.message < 0 || (List.drop hit.message messages |> List.head |> Maybe.map .sendState) == Just "" then
+        Just hit
+
+    else
+        Nothing
 
 
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
@@ -1168,8 +1193,11 @@ splitReceipts messages =
 
 
 history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Maybe Api.ConversationHit -> Html Msg
-history name messages proposals preview hit =
+history name messages proposals preview selected =
     let
+        hit =
+            Maybe.andThen (locateHit messages) selected
+
         ( saved, receipts ) =
             if preview == Nothing then ( messages, [] ) else splitReceipts messages
 

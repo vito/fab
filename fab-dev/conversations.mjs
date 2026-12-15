@@ -239,8 +239,19 @@ try {
   await checkTitle(id, renamed);
   assert.equal(await box.inputValue(), 'And tomorrow?');
   assert.deepEqual(await history.locator('strong').allTextContents(), ['You', 'You · #1 · Pending', 'You · #2 · Pending']);
+  await search.fill('CSV totals too');
+  await hits.getByText('You').click();
+  await focused('.mine #chat-match');
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Pending');
+  await shot('queued-search');
   await button('Resume').click();
   await history.getByText('You · #2 · Confirmed').waitFor();
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('confirmed-search');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await search.clear();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
@@ -591,6 +602,24 @@ try {
   await focused('#chat-result');
   assert.equal(await search.inputValue(), 'end of export');
   await page.unroute(searchPath);
+
+  // The result was captured with two receipts immediately after the input.
+  // By the time it opens a step has landed ahead of both identical sends.
+  const moved = thread('moved', 'Check timings', 'idle', 1);
+  const repeated = 'Check the slowest timing';
+  moved.messages.push(msg('ASSISTANT', repeated),
+    { ...msg('USER', repeated), sendState: 'uncertain' },
+    { ...msg('USER', repeated), sendState: 'confirmed', ref: '#2' });
+  threads.push(moved);
+  await page.route(searchPath, route => route.fulfill({ json: { more: false, hits: [
+    { ...moved.conversation, message: 2, block: 0, kind: 'user', followup: 2, match: repeated },
+  ] } }), { times: 1 });
+  await search.fill(repeated);
+  await hits.click();
+  await focused('.mine #chat-match');
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  threads.pop();
+  console.log('✔ search follows a queued message past a new step and an identical uncertain send');
 
   const review = thread('review', 'How did the migration rehearsal go?', 'idle', 1);
   review.messages[0] = { ...msg('USER', 'How did the **migration rehearsal** go?'), turnState: 'idle' };
