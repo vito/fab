@@ -241,14 +241,14 @@ func TestRejectSuggestedFollowUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := proposalRequest{Turn: 1, Finding: in.Ref, Note: NoteInput{ID: in.Task, Kind: "TASK", Text: in.Text}}
-			p, err := st.changeProposal(ctx, id, "propose", req)
+			p, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", req)
 			if err != nil || len(p.Suggested) != 1 {
 				t.Fatal(err, p)
 			}
 			req.Version = p.Version
 			save = func(paths []string) error {
 				req.Rejected = paths
-				_, err := st.changeProposal(ctx, id, "accept", req)
+				_, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", req)
 				return err
 			}
 		} else {
@@ -271,7 +271,7 @@ func TestRefreshFindingProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := proposalRequest{Turn: 1, Finding: streamWS + "@1:1", Note: NoteInput{ID: "new/fix", Kind: "TASK", Text: "Investigate"}}
-	p, err := st.changeProposal(ctx, id, "propose", req)
+	p, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,17 +282,17 @@ func TestRefreshFindingProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Version = p.Version
-	if _, err := st.changeProposal(ctx, id, "accept", req); err == nil {
+	if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", req); err == nil {
 		t.Fatal("accepted stale suggestions")
 	}
 	req.Note.Text = "Owner: " + p.Note.Text
 	req.Note.Evidence = append(p.Note.Evidence, "owner link")
-	p, err = st.changeProposal(ctx, id, "edit", req)
+	p, err = (&Runner{Store: st}).changeProposal(ctx, id, "edit", req)
 	if err != nil || len(p.Suggested) != 1 {
 		t.Fatal(err, p)
 	}
 	req.Version, req.Rejected = p.Version, p.Suggested
-	p, err = st.changeProposal(ctx, id, "accept", req)
+	p, err = (&Runner{Store: st}).changeProposal(ctx, id, "accept", req)
 	if err != nil || len(p.Note.Evidence) != 2 || p.Note.Evidence[0] != "owner link" || !strings.Contains(p.Note.Evidence[1], "DEFERRED") {
 		t.Fatal(err, p)
 	}
@@ -316,7 +316,7 @@ func TestFindingProposal(t *testing.T) {
 	}
 	propose := func(task string) proposalRequest {
 		req := proposalRequest{Turn: 1, Finding: streamWS + "@1:1", Note: NoteInput{ID: task, Kind: "TASK", Text: "Investigate"}}
-		p, err := st.changeProposal(ctx, id, "propose", req)
+		p, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", req)
 		if err != nil || len(p.Note.Evidence) != 1 {
 			t.Fatal(err, p)
 		}
@@ -327,10 +327,10 @@ func TestFindingProposal(t *testing.T) {
 	if len(queryFindings(t, st, "q=pause").Rows[0].Tasks) != 0 {
 		t.Fatal("linked pending draft")
 	}
-	if _, err := st.changeProposal(ctx, id, "accept", a); err != nil {
+	if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.changeProposal(ctx, id, "accept", b); err == nil {
+	if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", b); err == nil {
 		t.Fatal("accepted duplicate")
 	}
 	if got := queryFindings(t, st, "ref="+streamWS+"@1:3").Rows[0].Tasks; len(got) != 1 || got[0] != "new/one" {
