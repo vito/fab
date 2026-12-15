@@ -40,7 +40,7 @@ type chiefWorker struct {
 // Only race retirement up to the handoff. If the worker finished before
 // receiving the command, start a normal turn (or use its successor). Once
 // handed off, even a lost acknowledgement must never trigger another send.
-func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTurn int) (thread, error) {
+func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTurn int, uploads ...ImageUpload) (thread, error) {
 	if id != "" && !r.ownsThread(id) {
 		return nil, ErrNotFound
 	}
@@ -52,7 +52,7 @@ func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTu
 			if pausedTurn != 0 {
 				return nil, errBusy
 			}
-			id, err := r.Store.accept(ctx, id, text, model, r.demoChief())
+			id, err := r.Store.accept(ctx, id, text, model, r.demoChief(), uploads...)
 			if err != nil {
 				return nil, err
 			}
@@ -64,6 +64,9 @@ func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTu
 			return t, err
 		}
 		r.chiefStart.Unlock()
+		if len(uploads) > 0 {
+			return nil, ErrInvalidNote{"send images when the current turn finishes"}
+		}
 		w := v.(*chiefWorker)
 		err := w.command(ctx, chiefCommand{text: text, pausedTurn: pausedTurn})
 		if err == errRetired {

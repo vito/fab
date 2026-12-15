@@ -23,6 +23,7 @@ stays (with where the answer went) until you dismiss it.
 
 -}
 
+import Images
 import Api exposing (Need, NeedItem(..), Note, Prompt, Question)
 import Dict exposing (Dict)
 import Html exposing (Html, a, button, div, input, label, p, pre, span, text, textarea)
@@ -586,6 +587,7 @@ questionNote clock n location controls =
             ]
             n.createdAt
             :: p [ class "need-text" ] [ text n.text ]
+            :: Images.gallery n.images
             :: controls
         )
 
@@ -626,6 +628,7 @@ viewAnswered x =
             , button [ type_ "button", class "link-btn", onClick (Dismiss x.note.id), title "dismiss" ] [ Ui.icon Icon.x ]
             ]
         , p [ class "need-text muted" ] [ text x.note.text ]
+        , Images.gallery x.note.images
         , div [ class "answer-quote" ] [ text x.answer ]
         , line Icon.navigation "Steered into " o.steered Api.wsHref
         , line Icon.rocket "Ready to start: " o.ready Api.scopeHref

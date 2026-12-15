@@ -162,6 +162,10 @@ func (p *proposal) revise(in NoteInput) error {
 		return ErrInvalidNote{"legacy ws: labels can redirect a note"}
 	}
 	n.BlockedBy = nonNil(n.BlockedBy)
+	n.Images = in.Images
+	if n.Images == nil {
+		n.Images = old.Images
+	}
 	p.Note = n
 	return nil
 }
@@ -276,6 +280,21 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			}
 			p.refreshHistory(source)
 		}
+		if err = checkImages(ctx, tx, p.Note.Images); err != nil {
+			return p, err
+		}
+		for _, img := range p.Note.Images {
+			if p.Base != nil && slices.ContainsFunc(p.Base.Images, func(b ImageRef) bool { return b.ID == img.ID }) {
+				continue
+			}
+			var submitted bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns t,json_each(t.images) i WHERE t.id=? AND i.value ->> 'id'=?)`, id, img.ID).Scan(&submitted); err != nil {
+				return p, err
+			}
+			if !submitted {
+				return p, ErrInvalidNote{"image not submitted in this conversation"}
+			}
+		}
 	case "dismiss":
 		p.State = "dismissed"
 	case "accept":
@@ -293,7 +312,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		// accept request. Run the same ownership, path and dependency checks
 		// as PutNote, including any TASKs accepted since this was drafted.
 		n := p.Note
-		in := NoteInput{ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
+		in := NoteInput{Images: append([]ImageRef{}, n.Images...), ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
 			Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Blocking: &n.Blocking,
 			Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true}
 		n, err = in.normalize()

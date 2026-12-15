@@ -9,12 +9,29 @@ type ChiefBlock {
   errored: Boolean! = false
 }
 
+type PrivateImage {
+  imageId: String! @JSON.field(name: "id")
+  type: String!
+  caption: String!
+}
+
+let imageBlocks(fab: Service!, images: [PrivateImage!]!): [LLMContentBlockInput!]! {
+  let blocks = [] :: [LLMContentBlockInput!]!
+  images.each { img, i =>
+    let file = callback.request(fab: fab, path: "/v1/images/" + img.imageId)
+    blocks += [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: `Private image ${i + 1} (${img.imageId}): ${img.caption}`),
+      LLMContentBlockInput(kind: LLMContentBlockKind.IMAGE, file: file, mimeType: img.type)]
+  }
+  blocks
+}
+
 type ChiefMessage {
+  images: [PrivateImage!]! = []
   role: String!
   blocks: [ChiefBlock!]!
 }
 
-let replayChief(base: LLM!, history: String!): LLM! {
+let replayChief(base: LLM!, history: String!, fab: Service!): LLM! {
   let messages = JSON.decode(history) :: [ChiefMessage!]!
   messages.reduce(base) { chat, m =>
     if (m.role == "ASSISTANT") {
@@ -32,7 +49,9 @@ let replayChief(base: LLM!, history: String!): LLM! {
         if (b.kind == "TOOL_RESULT") {
           c.withToolResult(callId: b.callId, content: b.text, errored: b.errored)
         } else {
-          c.withPrompt(b.text)
+          if (m.images.isEmpty) { c.withPrompt(b.text) } else {
+            c.withContent([LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: b.text)] + imageBlocks(fab, m.images))
+          }
         }
       }
     }
@@ -40,7 +59,7 @@ let replayChief(base: LLM!, history: String!): LLM! {
 }
 
 let chiefContinuation: String! = """
-  This is a persistent text conversation, with a fresh empty workspace at
+  This is a persistent conversation, with a fresh empty workspace at
   each turn. Use explicit refs for source reads. There is no default GitHub
   repository: use --repo owner/name for gh pr and issue reads, explicit repo
   paths for gh api, and full PR URLs for reviewComments. Only the last
@@ -50,7 +69,7 @@ let chiefContinuation: String! = """
   before retrying. Keep credentials and private prompts out of chat;
   direct the owner to Needs you. Never approve your own requests.
 
-  Most chat needs no proposal. Use proposeNote proactively for durable
+  Owner images are private. Include relevant ones by id with captions in proposals; do not publish them. Most chat needs no proposal. Use proposeNote proactively for durable
   choices, concrete intended work not yet tracked, or meaningful unresolved
   questions. Skip progress recaps and anything already covered by a note,
   brief, workstream or proposal. For a DECISION, ask: would this still help

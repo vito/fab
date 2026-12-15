@@ -99,7 +99,7 @@ type Factory {
     let chief = Dagger.fab(fab: f, githubToken: token, persistent: true, conversation: conversation, turn: turn)
       .agent(base: base.withWorkspace(directory.asWorkspace))
       .withSystemPrompt(chiefContinuation)
-    replayChief(chief, history).spawn(name: "chief").handle
+    replayChief(chief, history, f).spawn(name: "chief").handle
   }
 
   # All three stages' GitHub tools (contributor's read-only role), with this
@@ -616,10 +616,11 @@ type Factory {
     }
     base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).agent(base: base)
     let decided = scopeDecisions(s)
+    let media = if (s.workstream.images.isEmpty) { [] :: [LLMContentBlockInput!]! } else { imageBlocks(f!, s.workstream.images) }
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided, kickback)).ref
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided, kickback), content: media).ref
     handle
   }
 

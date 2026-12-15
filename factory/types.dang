@@ -12,6 +12,7 @@ type Workstream {
   id).
   """
   wsid: String! @JSON.field(name: "id")
+  images: [PrivateImage!]! = []
   title: String! = ""
   """
   What to build, in the owner's words (plus any steers given before a builder

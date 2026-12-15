@@ -2,6 +2,7 @@ module Proposals exposing (Model, Msg(..), diff, init, panel, presentation, reco
 
 import Api exposing (Note, Operation(..), Proposal)
 import Delete
+import Images
 import Browser.Dom as Dom
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
@@ -454,6 +455,7 @@ diff base n =
                     [ text n.text ]
             )
         , Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
+        , Images.gallery n.images
         , change "By" .by
         , change "Status" .status
         , items "Blocked by" .blockedBy
@@ -560,6 +562,10 @@ editor busy p =
     in
     div [ class "proposal-editor small" ]
         [ Ui.when (p.snapshot /= "") (div [ class "hint" ] [ text "Saving refreshes the review history and evidence. Review them before accepting." ])
+        , Images.gallery n.images
+        , div [ class "row" ] (List.indexedMap (\i _ ->
+            Ui.btn "" [ disabled busy, onClick (set { n | images = List.take i n.images ++ List.drop (i + 1) n.images }) ]
+                [ text ("Remove image " ++ String.fromInt (i + 1)) ]) n.images)
         , field "Note text" 6 n.text (\s -> { n | text = s })
         , div [ class "row" ]
             [ choice "By" [ "AGENT", "USER" ] n.by (\s -> { n | by = s })

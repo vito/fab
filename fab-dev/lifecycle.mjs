@@ -559,6 +559,42 @@ try {
   assert.equal(await page.locator('.waiting-on').count(), 0);
   assert.deepEqual(errors, []);
   console.log('✔ waiting in Build → Needs you from board and workstream → answer → Gate');
+
+  const uploads = Array.from({length: 16}, (_, i) => ({
+    type: 'image/png', caption: `Preview ${i + 1}`,
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  }));
+  await note({ id: 'gallery', kind: 'TASK', text: 'Review screenshots' });
+  await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
+  await page.setViewportSize({width: 390, height: 760});
+  await visit('/');
+  const gallery = page.locator('[data-note="gallery/layout"]');
+  const thumb = gallery.locator('.private-thumb').first();
+  await thumb.click();
+  // Polling can reuse the same thumbnail elements for a newer revision.
+  const originalSrc = await gallery.locator('.private-thumb img').last().evaluate(img => {
+    const src = img.src;
+    img.src = src + '#replacement';
+    img.alt = 'Replacement';
+    return src;
+  });
+  await page.keyboard.press('ArrowLeft');
+  const viewer = page.locator('dialog.private-viewer');
+  await viewer.locator('img').evaluate(img => img.decode());
+  assert.equal(await viewer.locator('img').evaluate(img => img.src), originalSrc);
+  assert.match(await viewer.innerText(), /16 \/ 16\s+Preview 16/);
+  await viewer.getByText('Next', {exact: true}).click();
+  await page.keyboard.press('Escape');
+  assert(await thumb.evaluate(el => el === document.activeElement));
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/answer') && r.ok()),
+    gallery.getByText('Last layout', {exact: true}).click(),
+  ]);
+  await visit('/memory?note=gallery%2Flayout');
+  await page.locator('.history .private-thumb').first().waitFor();
+  assert.equal(await page.locator('.history .private-thumb').count(), 32);
+  assert.deepEqual(errors, []);
+  console.log('✔ keyboard and mobile previews, return to answer and revisit both revisions');
 } finally {
   await browser.close();
 }

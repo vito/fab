@@ -1,6 +1,20 @@
 # Internal transport for calls back through fab's tunnel. Never wrap a
 # larger exec (especially a gh command) in the retry loop.
 type Callback {
+  # Decode current references once, from the same response as the text.
+  noteContent(fab: Service!, body: String!, text: String!, images: [Int!] = null): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
+    let view: {{note: {{images: [{{id: String!, type: String!, caption: String!}}!]}}!}}! = JSON.decode(body)
+    let refs = view.note.images ?? []
+    let result = llmContent.withText(text)
+    let selected = images ?? refs.map { ref, i => i + 1 }
+    selected.each { pos =>
+      if (pos < 1 or pos > refs.length) { raise `No image ${pos} on this revision` }
+      let ref = refs[pos - 1]!
+      result = result.withText(`Image ${pos}: ${ref.caption}`).withFile(request(fab: fab, path: "/v1/images/" + ref.id), mimeType: ref.type)
+    }
+    result
+  }
+
   # Also exercised against a refused socket and a fake clock in fab-dev.
   client: Container! {
     container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])

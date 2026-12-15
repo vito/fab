@@ -64,7 +64,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/proposals") {
+		if strings.HasPrefix(r.URL.Path, "/v1/images/") || r.URL.Path == "/v1/brief" || (r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/proposals")) {
 			st := drafts.Load()
 			Handler(st, &Runner{Store: st}).ServeHTTP(w, r)
 			return
@@ -113,7 +113,11 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			defer st.Close()
 			drafts.Store(st)
-			id, err = st.accept(ctx, id, input, "recording/W10=", false)
+			var uploads []ImageUpload
+			if i == 0 {
+				uploads = []ImageUpload{screenshot(t, 3)}
+			}
+			id, err = st.accept(ctx, id, input, "recording/W10=", false, uploads...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,20 +145,26 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 					Seed     struct{ Tools, Model string }
 				}
 			}
-			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model} messages{role content{kind callId text toolName arguments errored signature}}}}`, map[string]any{"h": h}, &d); err != nil {
+			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model} messages{role content{kind callId text toolName arguments errored signature mimeType data}}}}`, map[string]any{"h": h}, &d); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") || !strings.HasPrefix(d.Agent.Seed.Model, "recording/") {
 				t.Fatal("wrong chief tools or model")
 			}
 			msgs := d.Agent.Messages
+			imageData := base64.StdEncoding.EncodeToString(screenshot(t, 3).Data)
+			encoded, _ := json.Marshal(msgs)
+			if !strings.Contains(string(encoded), imageData) {
+				t.Fatal("missing chat screenshot")
+			}
+
 			if i == 0 {
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"opaque-A+/="},{"kind":"TEXT","text":"checking","signature":"opaque-B"},{"kind":"THINKING","text":"second summary","signature":"opaque-C"},{"kind":"TOOL_CALL","signature":"opaque-D","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"USER","content":[{"kind":"TEXT","text":"include events"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TEXT","text":"and prompts"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-2","toolName":"events","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-2","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-3","toolName":"prompts","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-3","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-4","toolName":"readNote","arguments":"{\"id\":\"/work/oops\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-4","text":"result"}]}`))
-				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"draft","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Export\",\"by\":\"USER\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"draft","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"draft","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Export\",\"by\":\"USER\",\"imageIds\":[\"`+history[0].Images[0].ID+`\"],\"captions\":[\"Source screenshot\"]}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"draft","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
 				var seed []engineMessage
@@ -297,7 +307,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			if i == 1 {
 				ps, err := st.proposals(ctx, id)
-				if err != nil || len(ps) != 3 || ps[0].Note.Text != "Revised" || ps[0].Note.By != "USER" ||
+				if err != nil || len(ps) != 3 || len(ps[0].Note.Images) != 1 || ps[0].Note.Text != "Revised" || ps[0].Note.By != "USER" ||
 					ps[1].Move == nil || ps[1].Move.To != "atlas/new" || ps[2].Operation != "deletion" || ps[2].Note.ID != "atlas/temp" {
 					t.Fatalf("proposal refinement and operations: %v %v", ps, err)
 				}
@@ -314,6 +324,19 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			if err := st.checkpoint(ctx, x); err != nil {
 				t.Fatal(err)
+			}
+			if i == 1 {
+				ps, err := st.proposals(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", proposalRequest{Version: ps[0].Version, Note: NoteInput{ID: "atlas/export"}}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.db.Exec(`DELETE FROM conversation_proposals; DELETE FROM conversation_turns;`); err != nil {
+					t.Fatal(err)
+				}
+				verifyImageBuilder(t, st, f, held.Client, imageData)
 			}
 		}()
 		if interrupt {
@@ -395,4 +418,52 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 		return len(out) > 0 && out[len(out)-1].Text == "reply 0"
 	})
 	check("idle", "confirmed")
+}
+
+// Even after deleting the source, a real builder gets the screenshot with
+// its very first task, before the empty recording can issue any tool call.
+func verifyImageBuilder(t *testing.T, st *Store, f *EngineFactory, client *Client, data string) {
+	ctx := t.Context()
+	w, _, err := st.CreateWorkstream(ctx, Workstream{ID: "atlas/export", Title: "Revised", Repo: "vito/fab", Base: "main", Model: "recording/W10="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, state, err := st.Workstream(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := f.Step(ctx, w.ID, State(state), json.RawMessage(`{"kind":"created","delivery":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result StepResult
+	if err := json.Unmarshal(raw, &result); err != nil || len(result.State.Agents()) == 0 {
+		t.Fatalf("builder not started: %s", raw)
+	}
+	var d struct {
+		Agent struct {
+			Messages []struct {
+				Role    string
+				Content []struct{ Kind, Text, Data string }
+			}
+		}
+	}
+	err = client.Query(ctx, `query($h:String!){agent(handle:$h){messages{role content{kind text data}}}}`, map[string]any{"h": result.State.Agents()[0].Handle}, &d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range d.Agent.Messages {
+		if msg.Role != "USER" {
+			continue
+		}
+		var text string
+		for _, block := range msg.Content {
+			text += block.Text
+			if block.Kind == "IMAGE" && block.Data == data && strings.Contains(text, "Source screenshot") && strings.Contains(text, "atlas/export") {
+				return
+			}
+		}
+		break
+	}
+	t.Fatal("missing image in builder's opening task")
 }

@@ -1,3 +1,111 @@
+// Full-size previews live outside the Elm tree. Snapshot the series when
+// opened so polling can't replace the reviewed revision mid-browse.
+document.addEventListener('click', event => {
+  const button = event.target.closest('.private-thumb');
+  if (!button || button.closest('.chat-composer')) return;
+  event.preventDefault();
+  const thumbnails = Array.from(button.parentElement.querySelectorAll('img'));
+  const initial = thumbnails.indexOf(button.querySelector('img'));
+  const series = thumbnails.map(({src, alt}) => ({src, alt}));
+  const viewer = document.createElement('dialog');
+  viewer.className = 'private-viewer';
+  viewer.setAttribute('aria-label', 'Image viewer');
+  const frame = document.createElement('div');
+  const image = new Image();
+  frame.append(image);
+  const caption = document.createElement('p');
+  caption.setAttribute('aria-live', 'polite');
+  const nav = document.createElement('nav');
+  function control(label, action) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.onclick = action;
+    nav.append(b);
+    return b;
+  }
+  let index;
+  const zoom = control('Actual size', () => {
+    zoom.textContent = image.classList.toggle('actual') ? 'Fit' : 'Actual size';
+  });
+  control('Previous', () => show(index - 1));
+  control('Next', () => show(index + 1));
+  const close = control('Close', () => viewer.close());
+  function show(i) {
+    index = (i + series.length) % series.length;
+    image.src = series[index].src;
+    image.alt = series[index].alt;
+    frame.scrollTo(0, 0);
+    caption.textContent = `${index + 1} / ${series.length}  ${image.alt}`;
+  }
+  viewer.onkeydown = e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      show(index + (e.key === 'ArrowRight' ? 1 : -1));
+    }
+  };
+  viewer.onclose = () => {
+    viewer.remove();
+    button.focus({preventScroll:true});
+  };
+  viewer.append(frame, caption, nav);
+  document.body.append(viewer);
+  show(initial);
+  viewer.showModal();
+  close.focus();
+});
+
+// Only the in-memory draft sees file contents, never session storage.
+async function attachImages(input, files) {
+  const draft = input.dataset.draft;
+  if (input.dataset.reading) {
+    alert('These images were not added. Wait for the previous previews, then select or paste again.');
+    return;
+  }
+  if (input.disabled) return;
+  if (files.length + input.form.querySelectorAll('.private-thumb').length > 16 ||
+      files.some(f => !['image/png', 'image/jpeg'].includes(f.type) || f.size > 5242880)) {
+    alert('Choose up to 16 PNG or JPEG images of at most 5 MiB each.');
+    return;
+  }
+  input.dataset.reading = 'true';
+  try {
+    const detail = await Promise.all(files.map(file => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    })));
+    if (input.isConnected && input.dataset.draft === draft) {
+      input.dispatchEvent(new CustomEvent('images', {detail}));
+    }
+  } catch {
+    alert('Could not read the selected images.');
+  } finally {
+    delete input.dataset.reading;
+  }
+}
+document.addEventListener('change', e => {
+  if (!e.target.matches('.private-upload input')) return;
+  attachImages(e.target, Array.from(e.target.files));
+  e.target.value = '';
+});
+document.addEventListener('paste', e => {
+  const input = e.target.closest('.chat-composer')?.querySelector('.private-upload input');
+  if (input && e.clipboardData.files.length) {
+    e.preventDefault();
+    attachImages(input, Array.from(e.clipboardData.files));
+  }
+});
+for (const name of ['submit', 'keydown']) {
+  document.addEventListener(name, e => {
+    if (name === 'keydown' && e.key !== 'Enter') return;
+    if (e.target.closest?.('.chat-composer')?.querySelector('[data-reading]')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+}
+
 // boot.js: what fab's Elm app can't do itself. Loaded in <head>, after
 // themes.js, so the page paints in its colour scheme; fab.start() runs the
 // app once app.js is loaded and wires its ports:

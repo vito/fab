@@ -5,6 +5,7 @@ your pause, resume, stop and messages), what happened, what needs you, and what
 it delivered.
 -}
 
+import Images
 import Api exposing (Agent, AgentDetail, FeedEntry, Need, Note, WorkstreamDetail)
 import Browser.Dom as Dom
 import Delete
@@ -1802,7 +1803,7 @@ notesSection model =
             [ div [ class "list" ]
                 (List.map
                     (\n ->
-                        a [ class "list-item note-line", href (Api.noteHref n.id n.workstream), title n.text ]
+                        div [] [ a [ class "list-item note-line", href (Api.noteHref n.id n.workstream), title n.text ]
                             [ noteIcon n
                             , span [ class "note-line-text" ]
                                 [ span [ class "ellipsis" ] [ text (firstLine n.text) ]
@@ -1810,6 +1811,7 @@ notesSection model =
                                 ]
                             , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])
                             ]
+                            , Images.gallery n.images ]
                     )
                     shown
                 )

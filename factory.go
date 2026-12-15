@@ -83,6 +83,9 @@ func InitialState(w Workstream) map[string]any {
 		"id": w.ID, "title": w.Title, "brief": w.Brief,
 		"repo": w.Repo, "base": w.Base, "phase": w.Phase,
 	}
+	if len(w.Images) > 0 {
+		ws["images"] = w.Images
+	}
 	// The model its agents get; none: the engine's default.
 	if w.Model != "" {
 		ws["model"] = w.Model
@@ -142,8 +145,8 @@ type SendSpec struct {
 type StepResult struct {
 	// State is stored verbatim and passed back whole: the module keeps its
 	// own fields in it.
-	State       State          `json:"state"`
-	Transitions []Transition   `json:"transitions"`
+	State       State        `json:"state"`
+	Transitions []Transition `json:"transitions"`
 	// Waits is the whole set of agents to wait on now, replacing the last.
 	Waits     []Wait         `json:"waits"`
 	Questions []QuestionSpec `json:"questions"`
@@ -372,7 +375,9 @@ func (f *EngineFactory) fab(ctx context.Context, c *Client) (string, error) {
 	if host == "" {
 		host = "localhost"
 	}
-	var d struct{ Host struct{ Service struct{ ID string } } }
+	var d struct {
+		Host struct{ Service struct{ ID string } }
+	}
 	if err := c.Query(ctx, `query($host: String!, $port: Int!) { host { service(host: $host, ports: [{frontend: $port, backend: $port}]) { id } } }`,
 		map[string]any{"host": host, "port": f.FabPort}, &d); err != nil {
 		return "", fmt.Errorf("tunnel to fab: %w", err)

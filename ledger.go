@@ -112,6 +112,9 @@ CREATE INDEX IF NOT EXISTS ws_sessions_ws ON ws_sessions (ws, n);
 // migrations add columns newer than an existing fab.db's tables; a
 // "duplicate column" error means it is already there.
 var migrations = []string{
+	`ALTER TABLE notes ADD COLUMN images TEXT NOT NULL DEFAULT 'null'`,
+	`ALTER TABLE conversation_turns ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`,
+	privateImageSchema,
 	`ALTER TABLE conversation_turns ADD COLUMN followups TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE conversation_turns ADD COLUMN failure TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
@@ -135,15 +138,16 @@ var migrations = []string{
 
 // Workstream is one thing asked of the factory.
 type Workstream struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Brief     string    `json:"brief"`
-	Repo      string    `json:"repo"`
-	Base      string    `json:"base"`
-	Phase     string    `json:"phase"`
-	Error     string    `json:"error,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Images    []ImageRef `json:"images,omitempty"`
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	Brief     string     `json:"brief"`
+	Repo      string     `json:"repo"`
+	Base      string     `json:"base"`
+	Phase     string     `json:"phase"`
+	Error     string     `json:"error,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 	// Model is what its agents (builders, the gate's, the reporter)
 	// converse with, as Dagger's llm(model:) takes it; "" for the engine's
 	// default. Provider serves it ("": inferred from its name). Chosen at
@@ -357,6 +361,11 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	w.Phase = "intake"
 	t := now()
 	w.CreatedAt, w.UpdatedAt = parseT(t), parseT(t)
+	task, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, w.ID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return w, Event{}, err
+	}
+	w.Images = task.Images
 	state, err := json.Marshal(InitialState(w))
 	if err != nil {
 		return w, Event{}, err
@@ -604,14 +613,18 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 
 const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider,
 	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
-	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END`
+	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null')`
 
 func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error) {
 	var w Workstream
 	var c, u string
+	var images string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original, &waiting}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.original, &waiting, &images}
 	err := sc.Scan(append(cols, extra...)...)
+	if err == nil {
+		err = json.Unmarshal([]byte(images), &w.Images)
+	}
 	if err == nil && waiting.Valid {
 		err = json.Unmarshal([]byte(waiting.String), &w.WaitingOn)
 	}

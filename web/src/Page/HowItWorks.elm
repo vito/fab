@@ -142,7 +142,7 @@ update msg current =
 export : Note
 export =
     { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
-    , rev = 1, by = "AGENT", agent = "", answeredQuestion = "", labels = [], evidence = [], options = [], recommended = ""
+    , rev = 1, by = "AGENT", agent = "", images = [], answeredQuestion = "", labels = [], evidence = [], options = [], recommended = ""
     , createdAt = 60000, updatedAt = 60000, design = False, workstream = False
     , blocking = False, blocked = False, blockedOn = [], blockedBy = [], blocks = [], leverage = 0
     }

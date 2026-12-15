@@ -162,7 +162,34 @@ try {
     // Chromium can leave a few pixels of leading below the visible caret.
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
   });
-  assert(await send.evaluate(el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom));
+  const inFooter = el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom;
+  assert(await send.evaluate(inFooter));
+  // A draft with images can't queue. Don't strand the paused turn behind
+  // a disabled Send, even with a full textarea and a narrow viewport.
+  await page.locator('.private-upload input').setInputFiles({
+    name: 'preview.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+  });
+  await button('Resume').waitFor();
+  assert(await button('Resume').evaluate(inFooter));
+  await page.locator('.chat-composer .private-thumb').click();
+  await send.waitFor();
+  // Two pastes in one event loop turn: the second arrives before FileReader completes.
+  let pasteWarning;
+  page.once('dialog', async dialog => {
+    pasteWarning = dialog.message();
+    await dialog.dismiss();
+  });
+  await box.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(['preview'], 'paste.png', {type: 'image/png'}));
+    for (let i = 0; i < 2; i++) {
+      el.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, clipboardData}));
+    }
+  });
+  assert.match(pasteWarning, /paste again/i);
+  await page.locator('.chat-composer .private-thumb').click();
+  await send.waitFor();
   await page.setViewportSize({ width: 1280, height: 840 });
   const queued = page.waitForRequest(r => r.url().endsWith(`/${id}/messages`) && r.method() === 'POST');
   await box.fill('Focus on the export.');

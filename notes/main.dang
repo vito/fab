@@ -155,9 +155,21 @@ type Notes {
     here replaces the session's.
     """
     labels: [String!] = null,
+    """Up to 16 ordered private workspace PNG/JPEG paths (5 MiB each), e.g. mounted screenshots. Omit to preserve, [] clears."""
+    images: [String!] = null,
+    """One short caption per path."""
+    captions: [String!] = null,
+    ws: Workspace = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, labels)
     let f = fab
+    if (images != null or captions != null) {
+      if (f == null or ws == null or images == null) { raise "Images need paths, workspace and service" }
+      let payload = imageBody(ws!, JSON.encode(rec), images!, captions ?? [])
+      let response = callback.request(fab: f!, path: "/v1/notes/" + Random.string, body: payload, replay: true)
+      let saved: {{receipt: String!}}! = JSON.decode(response.contents)
+      return saved.receipt
+    }
     if (f == null) {
       return `noted ${rec.noteId}: ${rec.kind} ${rec.status} (no fab: the trace is the record)`
     }
@@ -203,17 +215,19 @@ type Notes {
     ("/fab/intake/repo-discovery"). Keep the slash on inherited constraints.
     """
     id: String!,
-  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    """Current images, one-based. Omit for all; [] for text only."""
+    images: [Int!] = null,
+  ): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
     let nid = resolve(id, "id")
     let f = fab
     if (f == null) {
-      return `Cannot read /${nid}: this session has no fab to read notes from.`
+      return llmContent.withText(`Cannot read /${nid}: this session has no fab to read notes from.`)
     }
     # The whole id is one path segment. The response also carries history;
     # return only the current view, including fields derived by fab.
     let res = call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F"), "")
     let view: {{note: Decoded!}}! = JSON.decode(res)
-    JSON.encode(view.note)
+    callback.noteContent(fab: f, body: res, text: JSON.encode(view.note), images: images)
   }
 
   # An id as given, made absolute: relative to the scope unless it starts

@@ -4,6 +4,7 @@ port module Page.Conversations exposing (Model, Msg(..), Target(..), article, en
 own URLs, even when the owner leaves the page before a receipt comes back.
 -}
 
+import Images
 import Api exposing (Conversation, ConversationAction(..), ConversationDetail)
 import Browser.Dom as Dom
 import ConversationSearch as Search
@@ -92,6 +93,7 @@ type alias TitleEdit =
 type alias Model =
     { active : Maybe Target
     , titles : Dict String TitleEdit
+    , uploads : Dict String (List String)
     , drafts : Dict String Draft
     , storageFailed : Bool
     , documentId : String
@@ -129,7 +131,7 @@ init flags =
         stored =
             D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
-    { active = Nothing, titles = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
+    { active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , search = Search.init
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
@@ -168,6 +170,7 @@ type Msg
     | Edit Target Draft
     | RestoreDrafts D.Value
     | StorageFailed
+    | Uploads Target (List String)
     | Send Target
     | Control ConversationAction
     | Receipt Target String (Result Api.Error ConversationDetail)
@@ -448,12 +451,15 @@ update shared msg m =
             else
                 save target "" (Just { draft | submission = "" }) m
 
+        Uploads target urls ->
+            ( { m | uploads = Dict.insert (url target) urls m.uploads }, Cmd.none )
+
         Send target ->
             let
                 draft =
                     draftFor target m
             in
-            if m.active /= Just target || String.trim draft.body == "" || not (canSend target m) then
+            if m.active /= Just target || (String.trim draft.body == "" && List.isEmpty (imagesFor target m)) || not (canSend target m) then
                 stay
 
             else
@@ -690,11 +696,19 @@ save target expected draft m =
     ( { m | drafts = drafts }, saveDraft ( url target, draft, expected ) )
 
 
+imagesFor : Target -> Model -> List String
+imagesFor target m =
+    Dict.get (url target) m.uploads |> Maybe.withDefault []
+
+
 canSend : Target -> Model -> Bool
 canSend target m =
     case target of
         Thread name ->
             m.detailError == "" && Maybe.map (\d -> d.conversation.id) m.detail == Just name
+                && (List.isEmpty (imagesFor target m)
+                        || Maybe.map (\d -> List.member d.conversation.state [ "running", "waiting", "paused" ]) m.detail == Just False
+                   )
 
         _ ->
             True
@@ -704,7 +718,9 @@ control : Target -> Model -> Maybe ConversationAction
 control target m =
     case ( target, m.detail ) of
         ( Thread name, Just d ) ->
-            if name /= d.conversation.id || String.trim (draftFor target m).body /= "" then
+            -- Only text can queue. Keep Interrupt/Resume available while
+            -- a draft with images waits for the next turn.
+            if name /= d.conversation.id || (String.trim (draftFor target m).body /= "" && List.isEmpty (imagesFor target m)) then
                 Nothing
 
             else
@@ -752,7 +768,7 @@ submit target action m =
             , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
           }
         , Cmd.batch
-            [ Api.actOnConversation action (Receipt target submission)
+            [ Api.actOnConversation (if submission == "" then [] else imagesFor target m) action (Receipt target submission)
             , if submission /= "" then
                 saveDraft ( key, Just { pending | uncertain = True }, "" )
 
@@ -815,7 +831,7 @@ receive shared target result m =
 
                 ( cleared, persist ) =
                     if sent then
-                        save target draft.submission Nothing next
+                        save target draft.submission Nothing { next | uploads = Dict.remove (url target) next.uploads }
 
                     else
                         ( next, Cmd.none )
@@ -1144,6 +1160,16 @@ composer target m =
                 Ui.none
         , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
         , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
+        , div [ class "private-gallery" ]
+            (List.indexedMap (\i src ->
+                Html.button [ class "private-thumb", type_ "button", disabled busy
+                    , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
+                    [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
+        , Html.label [ class "private-upload" ]
+            [ text "Attach or paste PNG/JPEG · 5 MiB each · between turns"
+            , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
+                , attribute "data-draft" (url target)
+                , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
         , Ui.growingTextarea draft.body
             [ attribute "aria-label" "Message to chief", rows 2
             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
@@ -1174,7 +1200,7 @@ composer target m =
                 Nothing ->
                     Ui.btn "primary"
                         [ type_ "submit", title "Send (Ctrl+Enter)", attribute "aria-keyshortcuts" "Control+Enter"
-                        , disabled (busy || not (canSend target m) || String.trim draft.body == "")
+                        , disabled (busy || not (canSend target m) || (String.trim draft.body == "" && List.isEmpty (imagesFor target m)))
                         ]
                         [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
             ]
@@ -1248,10 +1274,10 @@ committed name messages proposals hit =
     let
         rowView row =
             case row of
-                Input state body ->
+                Input state body images ->
                     article True
                         (if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You")
-                        [ dialogue body ]
+                        [ dialogue body, Images.gallery images ]
 
                 Followup item located ->
                     let
@@ -1285,7 +1311,7 @@ committed name messages proposals hit =
         -- Anchor even when a tool result never made it to the transcript.
         append row ( turn, acc ) =
             case row of
-                Input _ _ ->
+                Input _ _ _ ->
                     ( turn + 1, rowView row :: List.reverse (refs turn) ++ acc )
 
                 -- Follow-ups do not advance proposal turn numbers.
@@ -1319,7 +1345,7 @@ dialogue b =
 
 
 type Row
-    = Input String Located
+    = Input String Located (List Images.Image)
     | Followup Api.Transcript Located
     | Reply (List Located)
 
@@ -1346,7 +1372,7 @@ collect selected ( i, item ) rows =
                     Followup item located :: rest
 
                 else
-                    Input item.turnState located :: rest
+                    Input item.turnState located item.images :: rest
 
             else if List.member b.kind [ "TEXT", "THINKING" ] && String.trim b.text == "" then
                 rest
