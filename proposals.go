@@ -24,6 +24,12 @@ type proposal struct {
 	Prerequisite string `json:"prerequisite,omitempty"` // derived only for display
 }
 
+// Only a new or reopened question acquires an owner. Revising an open
+// question cannot change its owner, even if a nearer TASK is proposed.
+func (p proposal) asksQuestion() bool {
+	return p.Note.NeedsAnswer() && (p.Base == nil || !p.Base.NeedsAnswer())
+}
+
 type proposalRequest struct {
 	Turn    int       `json:"turn"`
 	Version string    `json:"version"`
@@ -57,7 +63,7 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 		return nil, err
 	}
 	for i, p := range out {
-		if p.State == "pending" && p.Note.NeedsAnswer() {
+		if p.State == "pending" && p.asksQuestion() {
 			out[i].Prerequisite, err = proposedParent(ctx, s.db, id, p.Note.ID)
 			if err != nil {
 				return nil, err
@@ -228,7 +234,7 @@ func (s *Store) changeProposal(ctx context.Context, id, action string, req propo
 		if err != nil {
 			return p, err
 		}
-		if n.NeedsAnswer() {
+		if p.asksQuestion() {
 			parent, err := proposedParent(ctx, tx, id, target)
 			if err != nil {
 				return p, err

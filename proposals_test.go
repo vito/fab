@@ -106,6 +106,27 @@ func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	if err != nil || !slices.Equal(x.Blocks(q.Note.ID), []string{task.Note.ID}) {
 		t.Fatal(x, err)
 	}
+
+	// An open question already belongs to atlas. A proposed nearer TASK
+	// cannot take it over and must not prevent editing the question.
+	open := NoteInput{ID: "atlas/import/format", Kind: "QUESTION", Text: "Format?", Blocking: &blocking}
+	if _, err := s.PutNote(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	draft(NoteInput{ID: "atlas/import", Kind: "TASK", Text: "Import"})
+	open.Text = "Which format?"
+	edit := draft(open)
+	ps, err = s.proposals(ctx, id)
+	if err != nil || len(ps) != 4 || ps[3].Prerequisite != "" {
+		t.Fatal(ps, err)
+	}
+	if _, err := s.changeProposal(ctx, id, "accept", edit); err != nil {
+		t.Fatal(err)
+	}
+	x, err = s.NoteIndex(ctx)
+	if err != nil || !slices.Equal(x.Blocks(open.ID), []string{"atlas"}) {
+		t.Fatal(x, err)
+	}
 }
 
 func TestProposalsRaceAcrossConversations(t *testing.T) {
