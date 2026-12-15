@@ -1261,44 +1261,45 @@ composer target m =
                 Html.button [ class "private-thumb", type_ "button", disabled busy
                     , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
                     [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
-        , Html.label [ class "private-upload" ]
-            [ text "Attach or paste PNG/JPEG · 5 MiB each · between turns"
-            , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
-                , attribute "data-draft" (url target)
-                , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
         , Ui.growingTextarea draft.body
             [ attribute "aria-label" "Message to chief", rows 2
             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
             , disabled busy, onInput (\s -> Edit target { draft | body = s })
             ]
         , div [ class "row" ]
-            [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
-                (Html.select [ class "select", attribute "aria-label" "Chief model", disabled busy, onInput (\s -> Edit target { draft | model = s }) ]
-                    (List.map (\name -> Html.option [ value name, selected (draft.model == name) ] [ text (if name == "" then "Default model" else name) ])
-                        ("" :: (if List.isEmpty m.models then [ draft.model ] else List.map .model m.models))
+            [ Html.label [ class "private-upload" ]
+                [ text "Attach or paste PNG/JPEG"
+                , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
+                    , attribute "data-draft" key
+                    , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
+            , div [ class "row chat-actions" ]
+                [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
+                    (Html.select [ class "select", attribute "aria-label" "Chief model", disabled busy, onInput (\s -> Edit target { draft | model = s }) ]
+                        (List.map (\name -> Html.option [ value name, selected (draft.model == name) ] [ text (if name == "" then "Default model" else name) ])
+                            ("" :: (if List.isEmpty m.models then [ draft.model ] else List.map .model m.models))
+                        )
                     )
-                )
-            , span [ class "grow" ] []
-            , case control target m of
-                Just action ->
-                    let
-                        attrs =
-                            [ disabled (busy || m.detailError /= ""), onClick (Control action) ]
-                    in
-                    case action of
-                        Pause _ ->
-                            Ui.btn "primary" (class "btn-icon" :: title "Interrupt" :: attribute "aria-label" "Interrupt" :: attrs)
-                                [ Ui.icon Icon.square ]
+                , case control target m of
+                    Just action ->
+                        let
+                            attrs =
+                                [ disabled (busy || m.detailError /= ""), onClick (Control action) ]
+                        in
+                        case action of
+                            Pause _ ->
+                                Ui.btn "primary" (class "btn-icon" :: title "Interrupt" :: attribute "aria-label" "Interrupt" :: attrs)
+                                    [ Ui.icon Icon.square ]
 
-                        _ ->
-                            Ui.btn "primary" attrs [ Ui.icon Icon.play, text "Resume" ]
+                            _ ->
+                                Ui.btn "primary" attrs [ Ui.icon Icon.play, text "Resume" ]
 
-                Nothing ->
-                    Ui.btn "primary"
-                        [ type_ "submit", title "Send (Ctrl+Enter)", attribute "aria-keyshortcuts" "Control+Enter"
-                        , disabled (busy || not (canSend target m) || (String.trim draft.body == "" && List.isEmpty (imagesFor target m)))
-                        ]
-                        [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
+                    Nothing ->
+                        Ui.btn "primary"
+                            [ type_ "submit", title "Send (Ctrl+Enter)", attribute "aria-keyshortcuts" "Control+Enter"
+                            , disabled (busy || not (canSend target m) || (String.trim draft.body == "" && List.isEmpty (imagesFor target m)))
+                            ]
+                            [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
+                ]
             ]
         ]
 
