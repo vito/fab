@@ -1099,21 +1099,29 @@ try {
   await page.unroute('https://example.org/**');
   console.log('✔ Markdown in both roles, numbering, code spacing, table, literal fallback and no raw HTML, unsafe links or image requests');
 
-  const paste = 'Can you check this?\n' + JSON.stringify(Array.from({ length: 2000 }, (_, i) => [i, i + 1]));
-  review.messages.push({ ...msg('USER', paste), turnState: 'running' });
-  const checkPaste = async () => {
+  // One structured reply exceeding both former cutoffs: 32,768 characters and 512 delimiters.
+  const batches = Array.from({ length: 160 }, (_, i) => [
+    `## Batch ${i + 1}`,
+    `All **${500 + i} orders** matched the source records. The totals include refunds and exclude cancelled orders.`,
+    '- Compare `order_id` values against the export.\n- Keep the staging copy until the next backup finishes.',
+  ].join('\n\n'));
+  review.messages.push(msg('ASSISTANT', batches.join('\n\n')));
+  const checkReport = async () => {
     await button('Interrupt').waitFor();
-    assert.equal(await history.locator('.mine .prose').last().innerText(), paste);
+    const report = history.locator('.chat-message:not(.mine) .prose').last();
+    assert.equal(await report.locator('h2').count(), batches.length);
+    assert.equal(await report.locator('p strong').last().innerText(), '659 orders');
+    assert.equal(await report.locator('li code').last().innerText(), 'order_id');
     assert(await box.isEditable());
   };
   await reload();
-  await checkPaste();
+  await checkReport();
   await link('a-1').click();
   await history.getByText(answer).waitFor();
   await link('review').click();
-  await checkPaste();
+  await checkReport();
   threads.shift();
-  console.log('✔ dense JSON remains readable after reload and reopening a running thread');
+  console.log('✔ long structured reply renders as Markdown after reload and reopening a running thread');
 
   // Synthetic snapshots, dispatched on the actual EventSource after the
   // 204 fallback. The recording check covers Dagger's exporter separately.
