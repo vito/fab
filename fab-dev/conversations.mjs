@@ -202,11 +202,17 @@ try {
   await postJSON('/v1/notes', { id: 'atlas/export', kind: 'TASK', text: 'Export orders\nAnother version' });
   await visit(proposalsURL.replace('/v1', '').replace('/proposals', ''));
   await history.getByText('Check readiness →').click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  const selectedScope = page.locator('.selected[data-scope="atlas/export"]');
+  assert.match(await selectedScope.getAttribute('href'), /reviewed=/);
+  await selectedScope.click();
   const staleReady = page.locator('[data-ready="atlas/export"]');
   await staleReady.getByText(/brief changed after acceptance/).waitFor();
   assert.equal(await staleReady.locator('[data-start]').count(), 0);
   assert.match(await staleReady.getByText('Review history').getAttribute('href'), /note=atlas%2Fexport/i);
 
+  assert.match(page.url(), /reviewed=/);
+  await page.setViewportSize({ width: 1280, height: 840 });
   const probe = async notes => {
     const { conversation } = await postJSON(api, { text: 'Review ' + notes[0].id });
     const path = api + '/' + conversation.id;

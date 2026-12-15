@@ -134,11 +134,15 @@ update shared msg model =
             ( { model | brief = e.message }, Cmd.none )
 
         Select path ->
-            let
-                m =
-                    { model | selected = path, reviewed = "", ready = [], move = Nothing, delete = Delete.dismiss model.delete }
-            in
-            ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
+            if path == model.selected then
+                ( { model | move = Nothing, delete = Delete.dismiss model.delete }, reload model )
+
+            else
+                let
+                    m =
+                        { model | selected = path, reviewed = "", ready = [], move = Nothing, delete = Delete.dismiss model.delete }
+                in
+                ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
 
         Toggle path ->
             ( { model
@@ -337,7 +341,13 @@ node model ss s =
         , a
             [ class "node"
             , classList [ ( "selected", s.path == model.selected ), ( "namespace", s.kind == "" && s.phase == "" ) ]
-            , href (Api.scopeHref s.path)
+            , href
+                (if s.path == model.selected && model.reviewed /= "" then
+                    "/scopes" ++ B.toQuery [ B.string "scope" s.path, B.string "reviewed" model.reviewed ]
+
+                 else
+                    Api.scopeHref s.path
+                )
             , attribute "data-scope" s.path
             , Html.Events.preventDefaultOn "click" (Json.succeed ( Select s.path, True ))
             ]
