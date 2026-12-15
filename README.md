@@ -515,7 +515,8 @@ screens). **Edit → Save draft** saves your version for review in `fab.db`.
 needs fresh review; if the underlying note changed, dismiss the stale draft
 and ask for a fresh proposal. Accept an enclosing TASK before its QUESTION.
 **Check readiness** leads to its scope; **Start…** fills Home's form with
-the TASK's brief, without starting anything. You can still ask the chief
+the TASK's brief, without starting anything. If that TASK has changed
+since acceptance, Scopes points to its history instead. You can still ask the chief
 to write a note directly or explicitly start work without a proposal.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.

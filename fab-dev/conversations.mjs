@@ -199,6 +199,14 @@ try {
     assert(res.ok(), await res.text());
     return res.json();
   };
+  await postJSON('/v1/notes', { id: 'atlas/export', kind: 'TASK', text: 'Export orders\nAnother version' });
+  await visit(proposalsURL.replace('/v1', '').replace('/proposals', ''));
+  await history.getByText('Check readiness →').click();
+  const staleReady = page.locator('[data-ready="atlas/export"]');
+  await staleReady.getByText(/brief changed after acceptance/).waitFor();
+  assert.equal(await staleReady.locator('[data-start]').count(), 0);
+  assert.match(await staleReady.getByText('Review history').getAttribute('href'), /note=atlas%2Fexport/i);
+
   const probe = async notes => {
     const { conversation } = await postJSON(api, { text: 'Review ' + notes[0].id });
     const path = api + '/' + conversation.id;
@@ -239,7 +247,12 @@ try {
   await button('Accept').click();
   await history.getByText(/Accepted QUESTION/).waitFor();
   assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);
-  console.log('✔ double-click isolation, external acceptance during edits, multiline option boundaries');
+  await probe([{ kind: 'TASK', id: 'probe/b/child', text: 'Export' },
+    { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
+  const questionCard = panel.locator('[data-path="probe/b/child/q"]');
+  await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
+  assert(await questionCard.getByRole('button', { name: 'Accept' }).isDisabled());
+  console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
 
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({

@@ -22,6 +22,7 @@ import Url.Builder as B
 
 type alias Model =
     { selected : String
+    , reviewed : String
     , scopes : Maybe (List Scope)
     , needs : List Need
     , ready : List Ready
@@ -52,11 +53,11 @@ type Msg
     | DeleteMsg Delete.Msg
 
 
-init : Shared -> String -> ( Model, Cmd Msg )
-init _ sel =
+init : Shared -> String -> String -> ( Model, Cmd Msg )
+init _ sel reviewed =
     let
         model =
-            { selected = sel, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Delete.init, move = Nothing }
+            { selected = sel, reviewed = reviewed, scopes = Nothing, needs = [], ready = [], brief = "", error = "", collapsed = Set.empty, cards = Needs.init, delete = Delete.init, move = Nothing }
     in
     ( model, reload model )
 
@@ -64,15 +65,15 @@ init _ sel =
 {-| follow selects the scope the URL names: a link to another scope within
 the page (a breadcrumb, a card's scope) changes only the URL.
 -}
-follow : String -> Model -> ( Model, Cmd Msg )
-follow sel model =
-    if sel == model.selected then
+follow : String -> String -> Model -> ( Model, Cmd Msg )
+follow sel reviewed model =
+    if sel == model.selected && reviewed == model.reviewed then
         ( model, Cmd.none )
 
     else
         let
             m =
-                { model | selected = sel, move = Nothing, delete = Delete.dismiss model.delete }
+                { model | selected = sel, reviewed = reviewed, ready = [], move = Nothing, delete = Delete.dismiss model.delete }
         in
         ( m, reload m )
 
@@ -135,7 +136,7 @@ update shared msg model =
         Select path ->
             let
                 m =
-                    { model | selected = path, move = Nothing, delete = Delete.dismiss model.delete }
+                    { model | selected = path, reviewed = "", ready = [], move = Nothing, delete = Delete.dismiss model.delete }
             in
             ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
 
@@ -431,7 +432,14 @@ rail shared model =
                                 [ span [ class "ellipsis" ] [ text r.title ]
                                 , span [ class "mono faint" ] [ text r.id ]
                                 ]
-                            , a [ class "btn btn-sm", href (startHref r), attribute "data-start" r.id, title "open Home's composer, prefilled" ] [ Ui.icon Icon.play, text "Start…" ]
+                            , if r.id == model.selected && model.reviewed /= "" && Api.revisionKey r /= model.reviewed then
+                                span [ class "small", attribute "role" "alert" ]
+                                    [ text "This brief changed after acceptance. "
+                                    , a [ href (Api.memoryHref [ ( "note", r.id ) ]) ] [ text "Review history" ]
+                                    ]
+
+                              else
+                                a [ class "btn btn-sm", href (startHref r), attribute "data-start" r.id, title "open Home's composer, prefilled" ] [ Ui.icon Icon.play, text "Start…" ]
                             ]
                     )
                     model.ready

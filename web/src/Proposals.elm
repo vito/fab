@@ -120,7 +120,7 @@ reference p =
         "accepted" ->
             span [ class "proposal-ref small" ]
                 [ a [ href (Api.memoryHref [ ( "note", n.id ) ]) ] [ text ("Accepted " ++ label) ]
-                , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id) ] [ text "Check readiness →" ])
+                , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
                 ]
 
         _ ->

@@ -86,6 +86,7 @@ module Api exposing
     , tick
     , wsHref
     , scopeHref
+    , revisionKey
     , memoryHref
     , noteHref
     , short
@@ -1226,8 +1227,15 @@ getNeeds inScope =
     get ("/v1/needs" ++ query [ ( "scope", inScope ) ]) (D.field "needs" (D.list need))
 
 
+revisionKey : { a | rev : Int, updatedAt : Int } -> String
+revisionKey n =
+    String.fromInt n.rev ++ "-" ++ String.fromInt n.updatedAt
+
+
 type alias Ready =
     { id : String
+    , rev : Int
+    , updatedAt : Int
     , scope : String
     , title : String
     , brief : String
@@ -1243,6 +1251,8 @@ ready : Decoder Ready
 ready =
     D.succeed Ready
         |> andMap (str "id")
+        |> andMap (int "rev")
+        |> andMap (time "updatedAt")
         |> andMap (str "scope")
         |> andMap (str "title")
         |> andMap (str "brief")
