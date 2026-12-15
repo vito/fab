@@ -640,9 +640,14 @@ type FabDev {
     null
   }
 
+  """Inert service addressable from the CLI chief's test configuration."""
+  chiefSkillsService: Service! {
+    container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
+  }
+
   """List and read skills through recorded web and CLI chief turns."""
   chiefSkills(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    checkChiefSkills(source)
+    checkChiefSkills(source, chiefSkillsService)
   }
 
   """Exercise gh through a recorded web chief turn without a GitHub login or API call."""
