@@ -12,11 +12,12 @@ import (
 // Resolve paths against current objects, not against a copy of notes made
 // when the conversation ran. A TASK and its execution share a single path.
 type discussionLink struct {
-	Turn       int    `json:"turn"`
-	Path       string `json:"path"`
-	Kind       string `json:"kind"`
-	Workstream bool   `json:"workstream"`
-	Relation   string `json:"relation"`
+	Turn       int      `json:"turn"`
+	Path       string   `json:"path"`
+	Kind       string   `json:"kind"`
+	Workstream bool     `json:"workstream"`
+	Relation   string   `json:"relation"`
+	Mentions   []string `json:"mentions,omitempty"` // actual spellings, including former paths
 }
 
 // Scope moves reserve the old ids for historical mentions. Resolve them
@@ -78,7 +79,7 @@ func (s *Store) related(ctx context.Context, t thread, ps []proposal) ([]discuss
 		refs := x.references(paths, ps, true)
 		for path, ref := range refs {
 			if link, ok := objects[path]; ok {
-				link.Turn, link.Relation = x.Number, ref.relation
+				link.Turn, link.Relation, link.Mentions = x.Number, ref.relation, ref.mentions
 				out = append(out, link)
 			}
 		}
@@ -120,12 +121,55 @@ func (x turn) dialogue() []speech {
 
 // Match whole paths, not prefixes, URLs, or ordinary single words. A
 // single-segment name needs a leading slash, as in a sent Discuss draft.
-var pathToken = regexp.MustCompile(`[\pL\pN/._-]+`)
+// Consume URLs whole, including query strings, instead of recognizing
+// paths in them. Only the second alternative can be a mention.
+var pathToken = regexp.MustCompile(`(?:[a-zA-Z][\w+.-]*:)?//\S+|([\pL\pN/._~-]+)`)
+
+// Keep positions in the original source for Discussions and recall. A
+// fenced sample isn't prose; inline code, often used for ids, is.
+func mentions(text string, visit func(token string, pos int)) {
+	fence := ""
+	offset := 0
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		start := offset
+		offset += len(line)
+		trim := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trim, fence) && strings.Trim(trim, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+			fence = trim[:len(trim)-len(strings.TrimLeft(trim, trim[:1]))]
+			continue
+		}
+		if !strings.Contains(line, "/") {
+			continue
+		}
+		for _, span := range pathToken.FindAllStringSubmatchIndex(line, -1) {
+			if span[2] < 0 {
+				continue
+			}
+			raw := line[span[2]:span[3]]
+			token := strings.TrimRight(raw, ".")
+			pos := span[2]
+			for len(token) > 2 && (token[0] == '_' || token[0] == '~') && token[0] == token[len(token)-1] {
+				token = token[1 : len(token)-1]
+				pos++
+			}
+			if strings.Contains(token, "/") && ValidPath(strings.TrimPrefix(token, "/")) == nil {
+				visit(token, start+pos)
+			}
+		}
+	}
+}
 
 // Keep the first prose location even if a call supplies a stronger relation.
 // With no mention, the zero location is the start of the owner's input.
 type discussionRef struct {
 	relation string
+	mentions []string
 	part     speech
 	base     int // characters before this part of the turn
 	pos, end int // byte offsets within part.Text
@@ -136,15 +180,17 @@ func (x turn) references(paths formerPaths, ps []proposal, actions bool) map[str
 	base := 0
 	for _, part := range x.dialogue() {
 		text := part.Text
-		for _, span := range pathToken.FindAllStringIndex(text, -1) {
-			token := text[span[0]:span[1]]
-			if strings.Contains(token, "/") && !strings.HasPrefix(token, "//") {
-				path := paths.current(strings.Trim(strings.TrimSuffix(token, "."), "/"))
-				if _, seen := refs[path]; !seen {
-					refs[path] = discussionRef{relation: "Mentioned", part: part, base: base, pos: span[0], end: span[0] + len(strings.TrimSuffix(token, "."))}
-				}
+		mentions(text, func(token string, pos int) {
+			path := paths.current(strings.TrimPrefix(token, "/"))
+			ref, seen := refs[path]
+			if !seen {
+				ref = discussionRef{relation: "Mentioned", part: part, base: base, pos: pos, end: pos + len(token)}
 			}
-		}
+			if !slices.Contains(ref.mentions, token) {
+				ref.mentions = append(ref.mentions, token)
+				refs[path] = ref
+			}
+		})
 		base += utf8.RuneCountInString(text)
 	}
 	for _, p := range ps {

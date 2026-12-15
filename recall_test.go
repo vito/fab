@@ -54,6 +54,29 @@ func TestRecallWorkstreamActions(t *testing.T) {
 	}
 }
 
+func TestRelatedSpellings(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	for _, id := range []string{"atlas/new_name", "atlas/sample", "atlas/link"} {
+		if _, err := s.PutNote(ctx, NoteInput{ID: id, Kind: "DECISION", Text: "Policy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (&Runner{Store: s}).MoveScope(ctx, "atlas/new_name", "atlas/final"); err != nil {
+		t.Fatal(err)
+	}
+	x := turn{Input: "Use `/atlas/new_name`, **atlas/final**. Not /atlas/final/missing or ~/atlas/link.\n" +
+		"https://docs.example:80/atlas/link?q=/atlas/link\n```sh\n/atlas/sample\n```\n",
+		Output: []AgentMessage{textMessage("ASSISTANT", "In /atlas: /atlas/new_name and /atlas/final.")}}
+	links, err := s.related(ctx, thread{x}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 2 || links[0].Kind != "scope" || links[1].Path != "atlas/final" || strings.Join(links[1].Mentions, ",") != "/atlas/new_name,atlas/final,/atlas/final" {
+		t.Fatal(links)
+	}
+}
+
 func TestRecallPathLocation(t *testing.T) {
 	const path = "atlas/export"
 	paths := formerPaths{"old/orders": path}
@@ -168,11 +191,11 @@ func TestRecallAcrossThreads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/policy", Kind: "DECISION", Text: "hidden draft"}})
+	p, err := (&Runner{Store: s}).changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/policy", Kind: "DECISION", Text: "hidden draft"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.changeProposal(ctx, id, "accept", proposalRequest{Version: p.Version, Note: NoteInput{ID: p.Note.ID}}); err != nil {
+	if _, err := (&Runner{Store: s}).changeProposal(ctx, id, "accept", proposalRequest{Version: p.Version, Note: NoteInput{ID: p.Note.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	x := turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1, Output: []AgentMessage{
