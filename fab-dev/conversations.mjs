@@ -520,6 +520,35 @@ try {
   assert.equal(await unsaved.inputValue(), 'Not saved yet');
   console.log('✔ same-thread jumps, Back and refreshed paths preserve proposal edits');
 
+  // Save commits before the receipt reaches this tab. Opening Related
+  // refreshes the version under the still-open editor.
+  await related.locator('summary').click();
+  const savedVersion = Promise.withResolvers(), releaseSave = Promise.withResolvers();
+  await page.route('**/proposals/edit', async route => {
+    const response = await route.fetch();
+    savedVersion.resolve((await response.json()).version);
+    await releaseSave.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await button('Save draft').click();
+  const version = await savedVersion.promise;
+  await related.locator('summary').click();
+  await panel.locator(`[id="proposal-${version}"]`).waitFor();
+  assert(await unsaved.isDisabled());
+  assert(await panel.getByText('Cancel', { exact: true }).isDisabled());
+  // Even an input event already in flight must survive the late receipt.
+  await unsaved.evaluate(el => {
+    el.value = 'Newer local changes';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  releaseSave.resolve();
+  await panel.getByText(/The draft changed/).waitFor();
+  assert(await unsaved.isEnabled());
+  assert.equal(await unsaved.inputValue(), 'Newer local changes');
+  await button('Cancel').click();
+  await panel.getByText('Not saved yet').waitFor();
+  console.log('✔ Related refresh keeps Save busy and a late receipt preserves newer edits');
+
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
