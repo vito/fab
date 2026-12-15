@@ -57,6 +57,13 @@ type FabDev {
     null
   }
 
+  """Completed three-round delivery for review history and follow-up checks."""
+  findingsDemo(source: Workspace!): Service! {
+    let db = goSource(source).withFile("seed_test.go", source.file("fab-dev/testdata/findings_test.go"))
+      .withExec(["go", "test", "-count=1", "-run=^TestSeedFindings$", "."]).file("/tmp/fab.db")
+    demoService(source, "2s", false, Random.string, db, manual: true)
+  }
+
   let deliveryBrowser(source: Workspace!): Container! {
     browser.withFile("delivery.mjs", source.file("fab-dev/delivery.mjs"))
       .withServiceBinding("fab", demoService(source, "2s", false, Random.string, deliveryDb(source), manual: true))
@@ -647,6 +654,11 @@ type FabDev {
     let svc = demo(source, settle: "3s", instance: Random.string)
     checkChiefSurface(source, svc)
     print(checkChief(svc))
+    let chief = fab(fab: findingsDemo(source))
+    let results = chief.findings(scope: "/atlas/conversations", query: "stuck tabs")
+    assert(message: results) { results.contains("1 matches") and results.contains("atlas/conversations/streaming@1:1 · done · Reopened") and results.contains("last observed Round 3 #2 · PASS") }
+    let history = chief.findings(ref: "atlas/conversations/streaming@1:1")
+    assert(message: history) { history.contains("Open five tabs") and history.contains("FIXED bee8110") and history.contains("RESTATED") }
     null
   }
 
