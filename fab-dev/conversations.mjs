@@ -122,7 +122,7 @@ try {
   await taskCard.getByText('Revision of r1').waitFor();
   assert.match(await taskCard.innerText(), /− atlas\/import/);
   assert.match(await taskCard.innerText(), /− Include all fields/);
-  assert(await taskCard.evaluate(el => el === document.activeElement));
+  assert(await taskCard.evaluate(el => el.contains(document.activeElement)));
   assert((await panel.boundingBox()).x > (await history.boundingBox()).x + 300);
   await shot('proposals-desktop');
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -139,12 +139,17 @@ try {
   const proposalsURL = api + '/' + new URL(page.url()).pathname.split('/').pop() + '/proposals';
   const [pending] = await (await page.request.get(proposalsURL)).json();
   const changed = await page.request.post(proposalsURL + '/edit', { data: {
-    version: pending.version, note: { ...pending.note, text: 'Export orders\n\nInclude public orders only.' },
+    version: pending.version, note: { ...pending.note, text: 'Changed title\n' + 'Requirement\n'.repeat(92) },
   } });
   assert.equal(changed.status(), 200);
   await taskCard.getByText('Review update ↑').waitFor();
   assert.equal(await taskCard.getByText('Accept').count(), 0);
   await taskCard.getByText('Review update ↑').click();
+  await page.waitForFunction(() => {
+    const heading = document.querySelector('.proposal .row');
+    return heading === document.activeElement && heading.getBoundingClientRect().top >= 0;
+  });
+  assert((await taskCard.getByText('Accept').boundingBox()).y > 840);
   await taskCard.getByText('Edit').click();
   const reviewed = 'Include public orders only.\nKeep the totals.';
   await taskCard.getByLabel('Note text').fill('Export orders\n\n' + reviewed);
@@ -165,9 +170,18 @@ try {
   await box.fill('What about returns?');
   await send.click();
   await button('Pause').waitFor();
+  await page.waitForFunction(() => window.reply?.readyState === EventSource.CLOSED);
+  await page.evaluate(() => {
+    window.beforeReview = window.reply;
+    const frame = { base: 3, tools: 0, blocks: [{ kind: 'TEXT', text: 'Checking returns…' }] };
+    window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+  });
+  await history.getByText('Checking returns…').waitFor();
   await taskCard.getByText('Accept').click();
   await exportsLink.getByText('1 pending').waitFor();
   await history.getByText(/Accepted TASK/).waitFor();
+  assert(await history.getByText('Checking returns…').isVisible());
+  assert(await page.evaluate(() => window.reply === window.beforeReview));
   assert.equal((await exportNote()).history.length, 2);
   assert.deepEqual((await exportNote()).note.blockedBy, []);
   await button('Dismiss').click();
@@ -179,6 +193,53 @@ try {
   assert.equal(await page.getByLabel('brief', { exact: true }).inputValue(), reviewed);
   assert.deepEqual(otherWrites, []);
   console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
+
+  const postJSON = async (path, data) => {
+    const res = await page.request.post(path, { data });
+    assert(res.ok(), await res.text());
+    return res.json();
+  };
+  const probe = async notes => {
+    const { conversation } = await postJSON(api, { text: 'Review ' + notes[0].id });
+    const path = api + '/' + conversation.id;
+    await postJSON(path + '/pause', {});
+    for (const note of notes) await postJSON(path + '/proposals', { turn: 1, note });
+    await visit('/conversations/' + conversation.id);
+    await button('Proposals · ' + notes.length).click();
+    return path + '/proposals';
+  };
+  const pair = await probe(['a', 'b'].map(id => ({ kind: 'TASK', id: 'probe/' + id, text: 'Small task' })));
+  await panel.waitFor();
+  const [firstCard, nextCard] = await panel.locator('.proposal').all();
+  assert.equal((await firstCard.boundingBox()).height, (await nextCard.boundingBox()).height);
+  const acceptBox = await firstCard.getByText('Accept').boundingBox();
+  await page.mouse.dblclick(acceptBox.x + 25, acceptBox.y + 15, { delay: 120 });
+  await panel.getByText('Accepted', { exact: true }).waitFor();
+  const pairAfter = await (await page.request.get(pair)).json();
+  assert.deepEqual(pairAfter.map(p => p.state), ['accepted', 'pending']);
+  await button('Edit').click();
+  await panel.getByLabel('Note text').fill('More unsaved words');
+  await postJSON(pair + '/accept', pairAfter[1]);
+  await panel.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
+  await button('Close ×').click();
+  await button('Unsaved edits').click();
+  assert.equal(await panel.getByLabel('Note text').inputValue(), 'More unsaved words');
+  await button('Discard local edits').click();
+  await panel.waitFor({ state: 'hidden' });
+  const format = { kind: 'QUESTION', id: 'probe/a/format', text: 'Format?' };
+  await postJSON('/v1/notes', { ...format, options: ['CSV', 'JSON'] });
+  await probe([{ ...format, options: ['CSV\nJSON'] }]);
+  await panel.locator('ins .proposal-item').waitFor();
+  assert.equal(await panel.locator('del .proposal-item').count(), 2);
+  await button('Edit').click();
+  assert.equal(await panel.getByLabel('Options 1').inputValue(), 'CSV\nJSON');
+  await panel.getByLabel('Note text').fill('Which format?');
+  await button('Save draft').click();
+  await panel.getByText('Which format?', { exact: false }).waitFor();
+  await button('Accept').click();
+  await history.getByText(/Accepted QUESTION/).waitFor();
+  assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);
+  console.log('✔ double-click isolation, external acceptance during edits, multiline option boundaries');
 
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({

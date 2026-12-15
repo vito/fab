@@ -160,7 +160,9 @@ details > summary::-webkit-details-marker { display: none; }
 .proposal-panel h2 { font-size: 17px; }
 .proposal-cards { overflow: auto; overscroll-behavior: contain; padding: 4px; }
 .proposal { padding: 14px; margin-bottom: 14px; overflow-wrap: anywhere; font-size: 13px; }
-.proposal:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.proposal-receipt > strong { min-height: 32px; }
+.proposal-receipt .proposal-diff { opacity: .7; }
+.proposal:has(> :focus) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .proposal .row { flex-wrap: wrap; gap: 6px; }
 .proposal strong { display: block; margin-top: 6px; }
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
@@ -169,6 +171,9 @@ details > summary::-webkit-details-marker { display: none; }
 .proposal del, .proposal ins { display: block; padding-inline: 5px; text-decoration: none; }
 .proposal del { background: color-mix(in srgb, var(--red) 16%, transparent); }
 .proposal ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.proposal-item { border-left: 2px solid var(--border); padding-left: 5px; margin-block: 2px; }
+.proposal-items { margin-block: 10px; }
+.proposal-items > div { display: grid; grid-template-columns: 1fr auto; align-items: center; }
 .proposal-editor label { display: block; margin: 10px 0; }
 .proposal-editor .input { display: block; width: 100%; resize: vertical; }
 @media (min-width: 1060px) {

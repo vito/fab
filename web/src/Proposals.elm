@@ -13,6 +13,7 @@ import Ui
 
 type alias Model =
     { open : Bool
+    , previous : List String
     , seen : Dict String String
     , edits : Dict String Proposal
     , errors : Dict String String
@@ -22,7 +23,7 @@ type alias Model =
 
 init : Model
 init =
-    Model False Dict.empty Dict.empty Dict.empty []
+    Model False [] Dict.empty Dict.empty Dict.empty []
 
 
 type Msg
@@ -53,8 +54,15 @@ update thread proposals msg m =
                         )
                         m.seen
                         proposals
+
+                previous =
+                    if m.open then
+                        m.previous
+
+                    else
+                        List.filter (\p -> p.state /= "pending") proposals |> List.map .version
             in
-            ( { m | open = True, seen = seen }, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) )
+            ( { m | open = True, seen = seen, previous = previous }, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) )
 
         Close ->
             ( { m | open = False }, Dom.focus "proposal-toggle" |> Task.attempt (always Focused) )
@@ -84,7 +92,13 @@ update thread proposals msg m =
             else
                 case result of
                     Ok saved ->
-                        update thread proposals (Cancel p.note.id) { done | seen = Dict.insert p.note.id saved.version done.seen }
+                        if saved.state == "pending" then
+                            update thread proposals (Cancel p.note.id) { done | seen = Dict.insert p.note.id saved.version done.seen }
+
+                        else
+                            -- Leave the controls disabled in place until detail
+                            -- refreshes. Don't move a second Accept into reach.
+                            ( m, Cmd.none )
 
                     Err e ->
                         ( { done | errors = Dict.insert p.note.id e.message m.errors }, Cmd.none )
@@ -118,8 +132,26 @@ panel m proposals =
     let
         pending =
             List.filter (\p -> p.state == "pending") proposals
+
+        -- Keep receipts in their original slots for this review session.
+        visible =
+            List.filter (\p -> not (List.member p.version m.previous)) proposals
+
+        orphaned =
+            Dict.values m.edits
+                |> List.filter (\draft -> not (List.any (\p -> p.note.id == draft.note.id) pending))
+
+        recover draft =
+            ( "local-" ++ draft.version
+            , Html.article [ class "card proposal", id ("proposal-" ++ draft.version), attribute "tabindex" "-1" ]
+                [ Html.strong [] [ text ("/" ++ draft.note.id) ]
+                , problem "This proposal was reviewed elsewhere. Copy any unsaved edits before discarding them."
+                , editor False draft
+                , Ui.btn "" [ onClick (Cancel draft.note.id) ] [ text "Discard local edits" ]
+                ]
+            )
     in
-    if not m.open || List.isEmpty pending then
+    if not m.open || (List.isEmpty visible && List.isEmpty orphaned) then
         Ui.none
 
     else
@@ -129,7 +161,7 @@ panel m proposals =
                 , Ui.btn "ghost" [ onClick Close ] [ text "Close ×" ]
                 ]
             , div [ class "small muted" ] [ text "Accept saves a note. Start is separate." ]
-            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( p.version, card m p )) pending)
+            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( p.version, card m p )) visible ++ List.map recover orphaned)
             ]
 
 
@@ -150,11 +182,11 @@ card m p =
                 Nothing ->
                     "New"
     in
-    Html.article [ id ("proposal-" ++ p.version), class "card proposal", attribute "tabindex" "-1", attribute "data-path" n.id ]
-        [ div [ class "row small" ] [ Ui.pill Ui.Green [] [ text n.kind ], span [ class "muted" ] [ text badge ] ]
+    Html.article [ class "card proposal", attribute "data-path" n.id ]
+        [ div [ id ("proposal-" ++ p.version), attribute "tabindex" "-1", class "row small" ] [ Ui.pill Ui.Green [] [ text n.kind ], span [ class "muted" ] [ text badge ] ]
         , Html.strong [ class "mono" ] [ text ("/" ++ n.id) ]
-        , case Dict.get n.id m.edits of
-            Just draft ->
+        , case ( p.state, Dict.get n.id m.edits ) of
+            ( "pending", Just draft ) ->
                 div []
                     [ editor busy draft
                     , Ui.when (draft.version /= p.version) (problem "The draft changed. Copy your edits and cancel to review the new version.")
@@ -164,7 +196,7 @@ card m p =
                         ]
                     ]
 
-            Nothing ->
+            ( "pending", Nothing ) ->
                 div []
                     [ diff p.base n
                     , Ui.when (p.prerequisite /= "") (div [ class "hint" ] [ text ("Accept TASK /" ++ p.prerequisite ++ " first.") ])
@@ -178,7 +210,13 @@ card m p =
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]
                     ]
-        , Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none
+
+            _ ->
+                div [ class "proposal-receipt" ]
+                    [ diff p.base n
+                    , Html.strong [ class "row" ] [ text (if p.state == "accepted" then "Accepted" else "Dismissed") ]
+                    ]
+        , Ui.when (p.state == "pending") (Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
         ]
 
 
@@ -211,6 +249,36 @@ diff base n =
                         div [] [ text after ]
                     ]
 
+        items name get =
+            let
+                before =
+                    Maybe.map get base |> Maybe.withDefault []
+
+                after =
+                    get n
+
+                show tag mark values =
+                    tag []
+                        (if List.isEmpty values then
+                            [ text (mark ++ "None") ]
+
+                         else
+                            List.map (\s -> div [ class "proposal-item" ] [ text (mark ++ s) ]) values
+                        )
+            in
+            if List.isEmpty before && List.isEmpty after then
+                Ui.none
+
+            else
+                div [ class "proposal-field" ]
+                    [ span [ class "muted" ] [ text name ]
+                    , if base /= Nothing && before /= after then
+                        div [] [ show Html.del "− " before, show Html.ins "+ " after ]
+
+                      else
+                        show div "" after
+                    ]
+
         blank s =
             if s == "" then "None" else s
 
@@ -229,14 +297,14 @@ diff base n =
         , Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
         , change "By" .by
         , change "Status" .status
-        , change "Blocked by" (.blockedBy >> String.join "\n")
+        , items "Blocked by" .blockedBy
         , change "Blocking" (flag .blocking)
         , change "Design" (flag .design)
-        , change "Options" (.options >> String.join "\n")
+        , items "Options" .options
         , change "Recommend" .recommended
         , change "Recipient" .agent
-        , change "Labels" (.labels >> String.join "\n")
-        , change "Evidence" (.evidence >> String.join "\n")
+        , items "Labels" .labels
+        , items "Evidence" .evidence
         ]
 
 
@@ -283,8 +351,21 @@ editor busy p =
                 ]
 
         list label current apply =
-            field (label ++ " · one per line") 2 (String.join "\n" current)
-                (String.lines >> apply)
+            let
+                item index s =
+                    let
+                        replace values =
+                            apply (List.take index current ++ values ++ List.drop (index + 1) current)
+                    in
+                    div []
+                        [ field (label ++ " " ++ String.fromInt (index + 1)) 2 s (List.singleton >> replace)
+                        , Ui.btn "ghost" [ disabled busy, onClick (set (replace [])) ] [ text "Remove" ]
+                        ]
+            in
+            div [ class "proposal-items" ]
+                (List.indexedMap item current
+                    ++ [ Ui.btn "" [ disabled busy, onClick (set (apply (current ++ [ "" ]))) ] [ text ("+ " ++ label) ] ]
+                )
 
         choice label options current apply =
             Html.label []

@@ -98,6 +98,7 @@ type alias Model =
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
+    , streamGeneration : Int
     , loadingList : Bool
     , loadingDetail : Bool
     , atEnd : Bool
@@ -121,7 +122,7 @@ init flags =
     { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
+    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True
     }
 
 
@@ -182,7 +183,12 @@ Within a generation allow just one outstanding read per resource.
 -}
 invalidate : Model -> Model
 invalidate m =
-    { m | generation = m.generation + 1, preview = Nothing, outgoing = Nothing, loadingList = False, loadingDetail = False }
+    invalidateReads { m | streamGeneration = m.streamGeneration + 1, preview = Nothing, outgoing = Nothing }
+
+
+invalidateReads : Model -> Model
+invalidateReads m =
+    { m | generation = m.generation + 1, loadingList = False, loadingDetail = False }
 
 
 leave : Model -> ( Model, Cmd Msg )
@@ -285,7 +291,7 @@ update shared msg m =
         PreviewChanged ( gen, raw ) ->
             case m.detail of
                 Just d ->
-                    if gen /= m.generation || d.conversation.state /= "running" then
+                    if gen /= m.streamGeneration || d.conversation.state /= "running" then
                         stay
 
                     else
@@ -416,7 +422,7 @@ update shared msg m =
             case action of
                 Proposals.Saved owner _ _ ->
                     if thread == owner then
-                        refresh (fetch thread (invalidate next))
+                        refresh (fetch thread (invalidateReads next))
 
                     else
                         refresh stay
@@ -436,7 +442,7 @@ show d m =
     let
         watch =
             if d.conversation.state == "running" then
-                watchReply (Just ( d.conversation.id, m.generation, List.length (List.filter (\item -> item.turnState /= "") d.messages) ))
+                watchReply (Just ( d.conversation.id, m.streamGeneration, List.length (List.filter (\item -> item.turnState /= "") d.messages) ))
 
             else
                 watchReply Nothing
@@ -446,7 +452,7 @@ show d m =
 
     else
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
-              , review = if d.conversation.pending == 0 then Proposals.init else m.review
+              , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits then Proposals.init else m.review
           }
         , Cmd.batch [ watch, if m.atEnd then latest d.conversation.id else Cmd.none ]
         )
@@ -761,7 +767,12 @@ threadView target m =
                                     [ text ("Proposals · " ++ String.fromInt c.pending) ]
 
                             Nothing ->
-                                Ui.none
+                                case List.head (Dict.values m.review.edits) of
+                                    Just draft ->
+                                        Ui.btn "" [ id "proposal-toggle", onClick (Review (Proposals.Open draft.version)) ] [ text "Unsaved edits" ]
+
+                                    Nothing ->
+                                        Ui.none
                         ]
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c
