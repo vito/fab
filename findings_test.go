@@ -123,8 +123,51 @@ func TestFindingPromotion(t *testing.T) {
 		t.Fatal(err, evidence)
 	}
 }
+func TestFollowUpProtectsNotes(t *testing.T) {
+	st := findingFixture(t)
+	ctx := t.Context()
+	decision := NoteInput{Kind: "DECISION", ID: "proj/decision", Text: "Keep this"}
+	if _, err := st.PutNote(ctx, decision); err != nil {
+		t.Fatal(err)
+	}
+	in := followUpRequest{Ref: streamWS + "@1:1", Task: "/ proj/decision", Action: "create", Text: "freeze"}
+	if err := st.followUp(ctx, in); err == nil {
+		t.Fatal("bad path accepted")
+	}
+	if n, _, err := st.Note(ctx, decision.ID); err != nil || n.Kind != "DECISION" || n.Rev != 1 {
+		t.Fatal(n, err)
+	}
+	in.Task = "/proj/first"
+	if err := st.followUp(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	decision.ID = "proj/first"
+	if _, err := st.PutNote(ctx, decision); err != nil {
+		t.Fatal(err)
+	}
+	in.Task = "proj/next"
+	if err := st.followUp(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	checkAdoption(t, st)
+}
+
+func checkAdoption(t *testing.T, st *Store) {
+	t.Helper()
+	x, err := st.NoteIndex(t.Context())
+	if err != nil || len(x.ReadyTasks("")) != 1 {
+		t.Fatal(err, x)
+	}
+	r := x.ReadyTasks("")[0]
+	w, _, err := st.CreateWorkstream(t.Context(), Workstream{ID: r.ID, Title: r.Title, Brief: r.Brief})
+	if err != nil || !strings.Contains(w.Brief, streamWS+"@1:1") || !strings.Contains(w.Brief, "five tabs") {
+		t.Fatal(err, w)
+	}
+}
+
 func TestFindingProposal(t *testing.T) {
 	st := findingFixture(t)
+	defer checkAdoption(t, st)
 	ctx := t.Context()
 	id, err := st.accept(ctx, "", "discuss", "", false)
 	if err != nil {

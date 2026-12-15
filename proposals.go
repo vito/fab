@@ -268,6 +268,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			if p.Note.Kind != "TASK" || p.Note.Status != "OPEN" {
 				return p, ErrInvalidNote{"a finding follow-up must be an open TASK"}
 			}
+			p.Note.Text = source.withContext(p.Note.Text)
 			if !slices.Contains(p.Note.Evidence, source.sourceEvidence()) {
 				p.Note.Evidence = append(p.Note.Evidence, source.sourceEvidence())
 			}

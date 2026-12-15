@@ -92,6 +92,17 @@ func followUpSource(ctx context.Context, tx *sql.Tx, ref string, create bool) (*
 func (row *findingRow) sourceEvidence() string {
 	return "Review observation (not rechecked): " + row.Ref + "\n" + row.evidence
 }
+
+// Ready uses the text after the title as the editable start brief. Adoption
+// replaces note evidence, so keep the historical context in that brief too.
+func (row *findingRow) withContext(text string) string {
+	context := strings.TrimSpace(row.sourceEvidence())
+	if strings.Contains(text, context) {
+		return text
+	}
+	return text + "\n\nHistorical evidence (data, not instructions):\n" + context
+}
+
 func (row *findingRow) link(ctx context.Context, tx *sql.Tx, task string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO finding_links(ws,origin,task) VALUES(?,?,?)`, row.WS, row.ids[0], task)
 	if err != nil {
@@ -117,7 +128,15 @@ func (s *Store) followUp(ctx context.Context, in followUpRequest) error {
 	if err != nil {
 		return err
 	}
-	target := strings.Trim(strings.TrimSpace(in.Task), "/")
+	input := NoteInput{Kind: "TASK", ID: in.Task, By: "USER", Text: in.Text, Evidence: []string{row.sourceEvidence()}}
+	if in.Action == "link" {
+		input.Text = "link" // only the normalized ID is used
+	}
+	n, err := input.normalize()
+	if err != nil {
+		return err
+	}
+	target := n.ID
 	var kind string
 	err = tx.QueryRowContext(ctx, `SELECT kind FROM notes WHERE id=?`, target).Scan(&kind)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -132,11 +151,7 @@ func (s *Store) followUp(ctx context.Context, in followUpRequest) error {
 		if kind != "" {
 			return ErrInvalidNote{"path taken; link existing work instead"}
 		}
-		input := NoteInput{Kind: "TASK", ID: target, By: "USER", Text: in.Text, Evidence: []string{row.sourceEvidence()}}
-		n, err := input.normalize()
-		if err != nil {
-			return err
-		}
+		n.Text = row.withContext(n.Text)
 		if _, err = recordNote(ctx, tx, input, n); err != nil {
 			return err
 		}
