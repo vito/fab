@@ -130,6 +130,46 @@ func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedFollowups(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "fab.db")
+	srv, stop := chatServer(t, db, DemoChief{Settle: time.Hour})
+	var d threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "start"}, 202, &d)
+	id := d.Conversation.ID
+	url := chats + "/" + id
+	call(t, srv, "POST", url+"/pause", nil, 200, nil)
+	call(t, srv, "POST", url+"/messages", map[string]string{"text": "pending"}, 202, nil)
+	stop()
+
+	// Simulate shutdown after committing another intent, before its ref.
+	ctx := t.Context()
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h, err := st.thread(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := h.latest()
+	x.Followups = append(x.Followups, followup{Text: "lost"})
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ = chatServer(t, db, DemoChief{})
+	d = chatState(t, srv, url, "interrupted")
+	if len(d.Messages) != 3 || d.Messages[1].Ref != "#1" || d.Messages[1].SendState != "uncertain" || d.Messages[2].SendState != "uncertain" {
+		t.Fatal(d)
+	}
+	call(t, srv, "POST", url+"/messages", map[string]string{"text": "continue"}, 202, nil)
+	d = chatState(t, srv, url, "idle")
+	h, err = st.thread(ctx, id)
+	if err != nil || len(d.Messages) != 5 || d.Messages[2].Text != "lost" || len(h.replay()) != 4 {
+		t.Fatal(err, d, h.replay())
+	}
+}
+
 func TestConversationDemo(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "fab.db")
 	srv, stop := chatServer(t, db, DemoChief{Settle: time.Hour})
@@ -141,15 +181,24 @@ func TestConversationDemo(t *testing.T) {
 	if a.Conversation.State != "running" || len(a.Messages) != 1 || a.Messages[0].Blocks[0].Text != "first" {
 		t.Fatalf("accepted: %+v", a)
 	}
-	call(t, srv, "POST", path+"/messages", map[string]string{"text": "busy"}, 409, nil)
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "first"}, 202, nil)
 	call(t, srv, "POST", path+"/pause", nil, 200, nil)
-	chatState(t, srv, path, "paused")
+	for _, text := range []string{"second", "third"} {
+		call(t, srv, "POST", path+"/messages", map[string]string{"text": text}, 202, nil)
+	}
+	during := chatState(t, srv, path, "paused")
+	if len(during.Messages) != 4 || during.Messages[1].SendState != "confirmed" || during.Messages[2].Ref != "#2" || during.Messages[2].SendState != "pending" || during.Messages[3].Ref != "#3" || during.Messages[3].SendState != "pending" {
+		t.Fatal(during)
+	}
 	call(t, srv, "POST", path+"/resume", nil, 200, nil)
-	chatState(t, srv, path, "running")
+	after := chatState(t, srv, path, "running")
+	if len(after.Messages) != 4 || after.Messages[2].Text != "second" || after.Messages[2].SendState != "confirmed" || after.Messages[3].Text != "third" || after.Messages[3].SendState != "confirmed" {
+		t.Fatal(after)
+	}
 	call(t, srv, "POST", chats, map[string]string{"text": "second"}, 202, &b)
 	stop()
 	srv, _ = chatServer(t, db, DemoChief{})
-	if d := chatState(t, srv, path, "interrupted"); d.Error == "" || len(d.Messages) != 1 {
+	if d := chatState(t, srv, path, "interrupted"); d.Error == "" || len(d.Messages) != 4 || d.Messages[3].Ref != "#3" {
 		t.Fatalf("restart: %+v", d)
 	}
 	other := chats + "/" + b.Conversation.ID
@@ -157,7 +206,7 @@ func TestConversationDemo(t *testing.T) {
 	call(t, srv, "POST", path+"/resume", nil, 409, nil)
 	call(t, srv, "POST", path+"/messages", map[string]string{"text": "now?"}, 202, nil)
 	d := chatState(t, srv, path, "idle")
-	if len(d.Messages) != 3 || d.Messages[0].TurnState != "interrupted" || d.Messages[1].TurnState != "idle" || !strings.Contains(d.Messages[2].Text, "first") || d.Conversation.Model != "specific" {
+	if len(d.Messages) != 6 || d.Messages[0].TurnState != "interrupted" || d.Messages[4].TurnState != "idle" || !strings.Contains(d.Messages[5].Text, "first") || d.Conversation.Model != "specific" {
 		t.Fatalf("continued: %+v", d)
 	}
 	if d := chatState(t, srv, other, "interrupted"); len(d.Messages) != 1 || d.Messages[0].Text != "second" {

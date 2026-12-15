@@ -87,18 +87,11 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, errors.New("chief unavailable"))
 		return
 	}
-	id, err := s.st.accept(r.Context(), id, in.Text, strings.TrimSpace(in.Model), s.r.demoChief())
+	t, err := s.r.sendChief(r.Context(), id, in.Text, strings.TrimSpace(in.Model))
 	if err != nil {
 		conversationError(w, err)
 		return
 	}
-	// After commit a disconnected browser cannot cancel dispatch.
-	t, err := s.st.thread(s.r.ctx, id)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	s.r.watchChief(t, false)
 	s.writeThread(w, r, http.StatusAccepted, t)
 }
 

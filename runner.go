@@ -50,7 +50,8 @@ type Runner struct {
 	Factory    Factory
 	Agents     Agents
 	Chief      chiefRuntime
-	chiefs     sync.Map // conversation id -> current worker
+	chiefStart sync.Mutex // publish worker with accepted turn
+	chiefs     sync.Map   // conversation id -> current worker
 	Sessions   Sessions // released when a workstream ends, if set
 	ReportsDir string
 	// AttachmentsDir keeps the images builders' pull request plans

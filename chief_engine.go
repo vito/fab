@@ -28,6 +28,8 @@ type engineTurn struct {
 	fresh               bool
 	parked              string
 	parkedOutput        []AgentMessage
+	priorInputs         int // earlier seed prompts identical to this turn's input
+	settling            bool
 }
 
 func (e EngineChief) canStart() bool { return e.Factory.FabPort != 0 }
@@ -36,6 +38,16 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	x := t.latest()
 	f := e.Factory
 	c := &engineTurn{store: e.Store, name: x.session(), input: x.Input, handle: x.Handle, fresh: !attach}
+	for _, prior := range t[:len(t)-1] {
+		if prior.Input == x.Input {
+			c.priorInputs++
+		}
+		for _, m := range prior.Output {
+			if m.SendState == "confirmed" && m.Text == x.Input {
+				c.priorInputs++
+			}
+		}
+	}
 	if attach {
 		hs, ok := f.Sessions.(heldSessioner)
 		if !ok {
@@ -169,21 +181,38 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 	return c.client.Query(ctx, query, map[string]any{"h": c.handle}, nil)
 }
 
-const chiefMessages = `query($h:String!){ agent(handle:$h){ messages {role content {kind text signature toolName arguments callId errored content { kind text }}} } }`
+// Request only the immediate ref: delivery can block on the in-flight
+// step, and even QUEUED is a historical classification, not live state.
+func (c *engineTurn) send(ctx context.Context, text string) string {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	c.parked, c.settling = "", false
+	id, err := sendMessage(ctx, c.client, c.handle, text)
+	if err != nil {
+		return ""
+	}
+	var receipt struct{ Node MessageReceipt }
+	// No receipt is ambiguous. Observe instead of retrying.
+	_ = c.client.Query(ctx, `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref } } }`, map[string]any{"id": id}, &receipt)
+	return receipt.Node.Ref
+}
+
+const chiefMessages = `query($h:String!){ agent(handle:$h){ messages {role origin {kind ref} content {kind text signature toolName arguments callId errored content { kind text }}} } }`
 
 type engineMessage struct {
 	Role    string
+	Origin  struct{ Kind, Ref string }
 	Content []struct {
 		MessageBlock
 		Content []MessageBlock
 	}
 }
 
-func (c *engineTurn) observe(ctx context.Context) (string, []AgentMessage, error) {
+func (c *engineTurn) observe(ctx context.Context, sends ...followup) (string, []AgentMessage, error) {
 	// Only retry reads, never spawn, resume or any owner action. A transient
 	// failure reading the transcript is not evidence the agent stopped.
 	for delay := time.Second; ; delay *= 2 {
-		state, out, err := c.observeOnce(ctx)
+		state, out, err := c.observeOnce(ctx, sends)
 		if err == nil || delay > 4*time.Second {
 			return state, out, err
 		}
@@ -195,7 +224,7 @@ func (c *engineTurn) observe(ctx context.Context) (string, []AgentMessage, error
 	}
 }
 
-func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, error) {
+func (c *engineTurn) observeOnce(ctx context.Context, sends []followup) (string, []AgentMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// Read state first: if settled, the messages read afterwards must
@@ -206,6 +235,9 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	}
 	// The engine can report RUNNING while a tool waits on the queue.
 	// Check the pending ID before fetching the (possibly large) history.
+	if state != "IDLE" {
+		c.settling = false
+	}
 	park := ""
 	switch state {
 	case "PAUSED":
@@ -229,7 +261,7 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	if err := c.client.Query(ctx, chiefMessages, map[string]any{"h": c.handle}, &data); err != nil {
 		return "", nil, err
 	}
-	out, err := publicOutput(data.Agent.Messages, c.input)
+	out, err := c.project(data.Agent.Messages, sends)
 	if err != nil {
 		return "", nil, err
 	}
@@ -239,8 +271,17 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	}
 	switch state {
 	case "IDLE":
+		// A last-step send can open another engine turn between reads.
+		// Check again on the next poll rather than retiring on the old
+		// reply. Stable IDLE leaves any missing sends visibly uncertain.
+		complete := len(out) > 0 && out[len(out)-1].Role == "ASSISTANT" && out[len(out)-1].Text != ""
+		observed := turn{Followups: sends, Output: out}
+		if len(sends) > 0 && !c.settling && (!complete || len(observed.outstanding()) > 0) {
+			c.settling = true
+			return "running", out, nil
+		}
 		// A spawn before its first resume can also be IDLE.
-		if len(out) > 0 && out[len(out)-1].Role == "ASSISTANT" && out[len(out)-1].Text != "" {
+		if complete {
 			return "idle", out, nil
 		}
 	case "FAILED":
@@ -251,15 +292,46 @@ func (c *engineTurn) observeOnce(ctx context.Context) (string, []AgentMessage, e
 	return "interrupted", out, nil
 }
 
-// Look back to the exact accepted input, not a count of seed messages:
-// system prompts may change, and replay may add interruption markers.
-// Keep provider-exposed blocks in order. Only TEXT contributes to the
-// visible reply. System, media and injected user prompts are not replayed.
 func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error) {
-	start := -1
+	return (&engineTurn{input: input}).project(messages, nil)
+}
+
+// Client sends can appear as plain USER prompts with no origin. Match only
+// submitted text in order, preferring a recorded origin when present. An
+// unknown send may be absent; never skip a known mailbox entry by text.
+func matchFollowup(m engineMessage, sends []followup) (int, bool) {
+	if m.Role != "USER" || len(m.Content) != 1 || m.Content[0].Kind != "TEXT" || (m.Origin.Kind != "" && m.Origin.Kind != "USER") {
+		return 0, false
+	}
+	if m.Origin.Ref != "" {
+		for i, f := range sends {
+			if f.Ref == m.Origin.Ref {
+				return i, true
+			}
+		}
+	}
+	for i, f := range sends {
+		if f.Text == m.Content[0].Text && (m.Origin.Ref == "" || f.Ref == "") {
+			return i, true
+		}
+		if f.Ref != "" {
+			break
+		}
+	}
+	return 0, false
+}
+
+// Anchor on the seed occurrence, not the last matching text: a follow-up
+// can repeat it. System prompts and interruption markers may change length.
+func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]AgentMessage, error) {
+	start, skip := -1, c.priorInputs
 	for i, m := range messages {
-		if m.Role == "USER" && len(m.Content) == 1 && m.Content[0].Kind == "TEXT" && m.Content[0].Text == input {
-			start = i + 1
+		if m.Role == "USER" && m.Origin.Kind == "" && len(m.Content) == 1 && m.Content[0].Kind == "TEXT" && m.Content[0].Text == c.input {
+			if skip == 0 {
+				start = i + 1
+				break
+			}
+			skip--
 		}
 	}
 	if start < 0 {
@@ -267,7 +339,18 @@ func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error
 	}
 	var out []AgentMessage
 	calls := map[string]bool{}
+	next := 0
 	for _, m := range messages[start:] {
+		if i, ok := matchFollowup(m, sends[next:]); ok {
+			next += i + 1
+			msg := textMessage("USER", m.Content[0].Text)
+			msg.Ref, msg.SendState, msg.SendIndex = sends[next-1].Ref, "confirmed", next
+			if m.Origin.Ref != "" {
+				msg.Ref = m.Origin.Ref
+			}
+			out = append(out, msg)
+			continue
+		}
 		msg := AgentMessage{Role: m.Role}
 		var texts []string
 		for _, raw := range m.Content {
