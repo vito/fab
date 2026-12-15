@@ -90,7 +90,7 @@ func followUpSource(ctx context.Context, tx *sql.Tx, ref string, create bool) (*
 }
 
 func (row *findingRow) sourceEvidence() string {
-	return "Review observation (not rechecked): " + row.Ref + "\n" + row.Detail
+	return "Review observation (not rechecked): " + row.Ref + "\n" + row.evidence
 }
 func (row *findingRow) link(ctx context.Context, tx *sql.Tx, task string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO finding_links(ws,origin,task) VALUES(?,?,?)`, row.WS, row.ids[0], task)

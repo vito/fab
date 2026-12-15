@@ -50,6 +50,7 @@ type reviewHistory struct {
 }
 
 type findingRow struct {
+	evidence  string
 	Ref       string   `json:"ref"`
 	WS        string   `json:"ws"`
 	Phase     string   `json:"phase"`
@@ -74,7 +75,10 @@ func occurrence(round, number int) string { return fmt.Sprintf("%d:%d", round, n
 
 func (p reviewedProblem) describe() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s · %s · %s:%d", p.Section, p.Severity, p.Path, p.Line)
+	if p.Section != "" && p.Section != p.Severity {
+		fmt.Fprintf(&b, "%s · ", p.Section)
+	}
+	fmt.Fprintf(&b, "%s · %s:%d", p.Severity, p.Path, p.Line)
 	if p.Layer > 0 {
 		fmt.Fprintf(&b, " · layer %d", p.Layer)
 	}
@@ -179,6 +183,31 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 	for i, a := range h.Answers {
 		answers[occurrence(a.Round, a.Finding)] = &h.Answers[i]
 	}
+	if len(rounds) == 0 {
+		return nil
+	}
+	// Delivery accepts answers before the next step incorporates them in state.
+	submitted, err := tx.QueryContext(ctx, `SELECT payload FROM submissions WHERE ws=? AND slot LIKE 'answer:%' ORDER BY seq`, ws)
+	if err != nil {
+		return err
+	}
+	defer submitted.Close()
+	for submitted.Next() {
+		var raw []byte
+		var a disposition
+		if err := submitted.Scan(&raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return err
+		}
+		answers[occurrence(a.Round, a.Finding)] = &a
+	}
+	if err := submitted.Err(); err != nil {
+		return err
+	}
+	var progress strings.Builder
+	byOccurrence := map[string]*findingRow{}
 	var rows []*findingRow
 	add := func(row *findingRow) {
 		if row.Ref == "" {
@@ -201,6 +230,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		if err != nil {
 			return err
 		}
+		settled, restated, afterFix, regressions := 0, 0, 0, 0
 		reopened := map[*findingRow]bool{}
 		for _, v := range rev.Verification {
 			key := occurrence(v.Round, v.Finding)
@@ -223,11 +253,18 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			if !complete {
 				continue
 			}
-			if v.Status == "RESOLVED_OR_ANSWERED" && row.lastRound <= v.Round {
+			if v.Status == "RESTATED" {
+				restated++
+			}
+			// Verification addresses the previous verdict, even if an
+			// incomplete attempt observed the same identity in between.
+			if v.Status == "RESOLVED_OR_ANSWERED" {
+				settled++
 				row.Status = "Resolved or answered"
 				row.Open = false
 			}
 			if v.Status == "RESTATED" && v.Answer != nil && v.Answer.Status == "FIXED" {
+				afterFix++
 				reopened[row] = true
 			}
 		}
@@ -250,7 +287,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			if f == nil {
 				continue
 			}
-			row := byID[occurrence(j.PriorRound, f.Previous)]
+			row := byOccurrence[occurrence(j.PriorRound, f.Previous)]
 			if row == nil {
 				row = group([]string{fmt.Sprintf("%d:d%d", g.Round, pos)})
 				row.Status = "Dismissed"
@@ -271,6 +308,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			add(row)
 			key := occurrence(g.Round, p.Number)
 			status := "Still open"
+			byOccurrence[key] = row
 			switch {
 			case !complete:
 				status = "Partial observation"
@@ -300,11 +338,35 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				row.Last += " · " + at.UTC().Format(time.RFC3339)
 			}
 			row.Detail += "\n" + row.Last + " · " + status + "\n" + p.describe()
+			// The editor can merge independent discoveries. Only the first
+			// reproduction fits in Problem; retain distinct supporting reports.
+			for _, pos := range p.Sources {
+				if pos < 1 || pos > len(j.Entries) {
+					continue
+				}
+				e := j.Entries[pos-1]
+				f := e.Finding
+				if f == nil {
+					continue
+				}
+				if f.Claim != "" && f.Claim != p.Claim {
+					row.Detail += e.Actor + ": " + f.Claim + "\n"
+				}
+				if f.Reproduction != "" && f.Reproduction != p.Reproduction {
+					row.Detail += e.Actor + " reproduction: " + f.Reproduction + "\n"
+				}
+			}
+			if len(p.Regressions) > 0 {
+				regressions++
+			}
 			for _, ref := range p.Regressions {
 				row.Detail += "Introduced by fix for " + ref + "\n"
 				row.answer("Earlier fix", answers[ref])
 			}
 			row.answer("Builder", answers[key])
+		}
+		if complete && (len(rev.Verification) > 0 || regressions > 0) {
+			fmt.Fprintf(&progress, "\nWorkstream round %d · %s: %d resolved or answered, %d restated (%d after FIXED), %d introduced by fixes.\n", g.Round, g.Verdict, settled, restated, afterFix, regressions)
 		}
 	}
 	if len(rows) == 0 {
@@ -315,7 +377,9 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		return err
 	}
 	for _, row := range rows {
-		row.Detail = "Origins: " + strings.Join(row.ids, ", ") + "\n" + row.Detail + contextText
+		row.Detail = "Origins: " + strings.Join(row.ids, ", ") + "\n" + row.Detail
+		row.evidence = row.Detail
+		row.Detail += progress.String() + contextText
 		page.Rows = append(page.Rows, row)
 	}
 	return nil
@@ -324,7 +388,10 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 // Guidance is timeline context, never proof that a defect was caused by a
 // changed requirement (or that another kick-back will help).
 func steerHistory(ctx context.Context, tx *sql.Tx, ws string) (string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT e.at,json_extract(e.body,'$.text') FROM events e JOIN steps s ON s.event_seq=e.seq WHERE e.ws=? AND e.kind='steer' AND s.error='' ORDER BY e.seq`, ws)
+	rows, err := tx.QueryContext(ctx, `SELECT e.at,CASE e.kind WHEN 'steer' THEN json_extract(e.body,'$.text') ELSE 'Gate decision: '||q.answer END
+	FROM events e JOIN steps s ON s.event_seq=e.seq
+	LEFT JOIN questions q ON e.kind='answered' AND q.ws=e.ws AND q.key=json_extract(e.body,'$.question')
+	WHERE e.ws=? AND (e.kind='steer' OR q.kind='gate-cap') AND s.error='' ORDER BY e.seq`, ws)
 	if err != nil {
 		return "", err
 	}

@@ -39,7 +39,7 @@ func findingFixture(t *testing.T) *Store {
 	if _, err := st.db.Exec(`UPDATE workstreams SET state=?,phase='done'`, streamingReview); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.db.Exec(`INSERT INTO reviews VALUES(?, 'a','unused','','{}'),(?, 'b','run','','{"entries":[{"at":"2026-08-01T10:00:00Z"},{"finding":{"claim":"noise"}}]}')`, streamWS, streamWS); err != nil {
+	if _, err := st.db.Exec(`INSERT INTO reviews VALUES(?, 'a','unused','','{}'),(?, 'b','run','','{"entries":[{"at":"2026-08-01T10:00:00Z","finding":{"reproduction":"additional steps"}},{"finding":{"claim":"noise"}}]}')`, streamWS, streamWS); err != nil {
 		t.Fatal(err)
 	}
 	return st
@@ -66,7 +66,7 @@ func TestFindingHistory(t *testing.T) {
 		if row.Status != "Reopened" || row.Phase != "done" || !strings.Contains(row.Last, "PASS · bbb · 2026-") {
 			t.Fatal(row)
 		}
-		for _, want := range []string{"five tabs", "UNCONFIRMED", "Independent finders: 2", "FIXED abc1234", "RESTATED"} {
+		for _, want := range []string{"five tabs", "additional steps", "1 after FIXED", "UNCONFIRMED", "Independent finders: 2", "FIXED abc1234", "RESTATED"} {
 			if !strings.Contains(row.Detail, want) {
 				t.Fatal(row.Detail)
 			}
