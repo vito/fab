@@ -151,21 +151,23 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   scopes (blocking questions, cross-scope `blockedBy`) for Needs-you's
   ranking and the Scopes page, TASKs ready to start (one readied by a
   seeded answer), and decisions (including a legacy DONE one). Create
-  workstreams from the composer to walk the phases. From a sandbox, bind
-  `fab-dev`'s `demo(source)` service (it builds your workspace) as `fab`,
-  and open `http://fab:7070`.
-- Screenshot light and dark (the default schemes) and one other scheme.
-  Bound every attempt: a page holding the SSE stream
-  open never "finishes loading", so don't wait on network idle. If the repo
-  has no browser tools, `install("github.com/vito/agents/browser")` and use
-  its `run`/`viewScreenshot`. Then `mountArtifacts`, and reference the images
-  in the PR body by their `tmp/browser/...` paths through `planPullRequests`.
-  Restore `dagger.toml` before committing, so the install isn't committed.
+  workstreams from the composer to walk the phases.
+- Builders get the browser tools from `[modules.browser]` in this repo's
+  default `dagger.toml` modules. Use `run` with `service: "dag://fab-dev/demo"`
+  (builds your workspace), `serviceHostname: "fab"` and `url: "http://fab:7070"`.
+  In the script, `await page.goto(baseURL)` and wait for the UI you're
+  checking, not network idle: the SSE stream stays open. Set `timeoutMs`.
+- Capture light and dark (the default schemes) and one other scheme. Let
+  fonts and theme transitions settle before `await screenshot("light.png")`;
+  use a distinct name for each view. Inspect each image with
+  `viewScreenshot(run: <handle>, path: "light.png")`.
+  Check layout, clipping and contrast; fix issues and recapture as needed.
+- Then mount the images worth showing with `mountArtifacts(run: <handle>,
+  path: "light.png")`. Reference the returned paths in the `planPullRequests`
+  body, e.g. `![Light](tmp/browser/<handle>/light.png)`. Don't commit images.
 - `fab-dev/prompts-api` checks the prompt endpoints over the demo,
   `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,
   `fab-dev/ready-api` the Ready list and starting
   from it,
   `fab-dev/delete-api` deletion, and
   `web_test.go` the pages' server side.
-- Restore `dagger.toml` and `dagger.lock` before committing if you
-  installed the browser tools.

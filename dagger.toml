@@ -4,6 +4,9 @@ source = "github.com/vito/agents/staff"
 [modules.committer]
 source = "github.com/vito/agents/committer"
 
+[modules.browser]
+source = "github.com/vito/agents/browser"
+
 [modules.fab-dev]
 source = "fab-dev"
 

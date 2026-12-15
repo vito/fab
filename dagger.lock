@@ -2,6 +2,7 @@
 # Any Dagger command may update this file; always commit it with your changes.
 # Run `dagger lock update` to refresh the pinned versions.
 [["version","2"]]
+["","git-latest",["github.com/vito/agents",["tagPrefix","browser"]],"refs/tags/v0.0.12"]
 ["","git-latest",["github.com/vito/agents",["tagPrefix","committer"]],"refs/tags/v0.0.12"]
 ["","git-latest",["github.com/vito/agents",["tagPrefix","staff"]],"refs/tags/v0.0.12"]
 ["","git-sha",["github.com/vito/agents","refs/tags/v0.0.12"],"bdd7239241c9a9e3864f5dca970e67548ee2950c"]
