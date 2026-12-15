@@ -1878,7 +1878,7 @@ notesSection model =
                             , span [ class "note-line-text" ]
                                 [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (firstLine n.answeredQuestion) ])
                                 , span [ class "ellipsis" ] [ text (firstLine n.text) ]
-                                , span [ class "mono faint" ] [ text (rel n), Ui.when (Api.hasBody n.text) (text " · more") ]
+                                , span [ class "mono faint" ] [ text (rel n), text (if Api.hasBody n.text then " · more" else if n.kind == "TASK" then " · title only" else "") ]
                                 ]
                             , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])
                             ]

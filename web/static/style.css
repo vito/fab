@@ -827,7 +827,8 @@ pre.brief { max-height: 560px; }
 .scope-reader { display: inline-flex; gap: 5px; align-items: center; padding: 6px; font-size: 12px; font-weight: 550; flex: none; }
 .node-wrap .scope-reader { min-width: 70px; justify-content: end; }
 .node-name { overflow: hidden; }
-.node-seg { text-overflow: ellipsis; overflow: hidden; }
+.node-seg { text-overflow: ellipsis; overflow: hidden; flex-shrink: 0; max-width: 100%; }
+.note-card .label, .need-foot { overflow-wrap: anywhere; }
 .mem-board .note-card { position: relative; }
 .mem-board .note-card :is(.note-card-text, .note-card-question > div, .evidence) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .note-card-question { margin-bottom: 5px; }
@@ -853,7 +854,9 @@ html:has(.reader[open]) { overflow: hidden; }
 .proof { padding: 10px 14px; background: var(--sunken); border-radius: 8px; font-size: 13px; line-height: 1.7; }
 :is(.note-body, .instructions) .chat-code, :is(.note-body, .instructions) .chat-code code { white-space: pre; overflow-wrap: normal; }
 .rev { border-top: 1px solid var(--border-soft); }
-.rev summary { padding: 10px 0; }
+.rev summary { display: flex; align-items: center; gap: 6px; padding: 12px 0; }
+.rev summary:hover { color: var(--accent); }
+.rev[open] summary > .icon { transform: rotate(90deg); }
 .rev .note-body { padding: 8px 0 18px; }
 .rev-head { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
 @media (max-width: 600px) {

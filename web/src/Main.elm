@@ -107,6 +107,7 @@ type alias Model =
     , url : Url
     , reading : Maybe (Result Api.Error Api.NoteHistory)
     , request : Int
+    , pushedReader : Bool
     , page : Page
     , visit : Int
     , chats : Chats.Model
@@ -180,7 +181,7 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, url = url, reading = Nothing, request = 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, pushedReader = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -413,7 +414,7 @@ changeUrl : Url -> Model -> ( Model, Cmd Msg )
 changeUrl url model =
     let
         next =
-            { model | url = url, reading = Nothing, picker = False }
+            { model | url = url, reading = Nothing, picker = False, pushedReader = model.pushedReader && overlay && noteId url /= "" }
 
         overlay =
             (noteId url /= "" || noteId model.url /= "") && url.path == model.url.path && url.query == model.url.query
@@ -453,7 +454,11 @@ closeReader model =
         url = model.url
         params = Maybe.withDefault "" url.query |> String.split "&" |> List.filter (not << String.startsWith "note=") |> String.join "&"
     in
-    Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
+    if model.pushedReader then
+        Nav.back model.shared.key 1
+
+    else
+        Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
 
 
 reader : Model -> Html Msg
@@ -505,7 +510,9 @@ update msg model =
                 ( model, Nav.load (Url.toString url) )
 
             else
-                ( { model | picker = False }, Nav.pushUrl shared.key (Url.toString url) )
+                ( { model | picker = False, pushedReader = noteId url /= "" && noteId model.url == "" }
+                , Nav.pushUrl shared.key (Url.toString url)
+                )
 
         UrlRequested (Browser.External href) ->
             ( model, Nav.load href )
@@ -514,7 +521,7 @@ update msg model =
             changeUrl url model
 
         ReadNote request result ->
-            if request == model.request then
+            if request == model.request && noteId model.url /= "" then
                 ( { model | reading = Just result }, Cmd.none )
 
             else

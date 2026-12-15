@@ -391,7 +391,7 @@ noteCard shared model n =
     else
         card n [] evidence
             (a [ class "read-card", href (Api.readHref n.id) ]
-                [ text (if Api.hasBody n.text then "Read full note" else "Read note")
+                [ text (if Api.hasBody n.text then "Read full note" else if n.kind == "TASK" then "Title only · View note" else "Read note")
                 , span [ class "faint" ] [ text (revision shared.clock.now n) ]
                 ]
             )
@@ -498,7 +498,7 @@ reader shared delete h =
         row r =
             ( String.fromInt r.rev
             , details [ class "rev" ]
-                [ summary [] [ heading r ]
+                [ summary [] [ Ui.icon Icon.chevronRight, heading r ]
                 , body r
                 ]
             )
