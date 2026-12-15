@@ -15,6 +15,7 @@ module Api exposing
     , ConversationAction(..)
     , getConversations
     , getConversation
+    , renameConversation
     , actOnConversation
     , DeleteAgent
     , DeleteBranch
@@ -845,6 +846,11 @@ getConversations =
 getConversation : String -> (Result Error ConversationDetail -> msg) -> Cmd msg
 getConversation id =
     conversationRequest ("/" ++ escape id) Nothing conversationDetail
+
+
+renameConversation : String -> String -> (Result Error String -> msg) -> Cmd msg
+renameConversation id title =
+    conversationRequest ("/" ++ escape id ++ "/rename") (Just (E.object [ ( "title", E.string title ) ])) (D.field "title" D.string)
 
 
 type ConversationAction

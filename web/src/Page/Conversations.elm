@@ -81,8 +81,13 @@ previewDecoder =
     D.map3 Preview (D.field "base" D.int) (D.field "blocks" (D.list Api.block)) (D.field "tools" D.int)
 
 
+type alias TitleEdit =
+    { value : String, saving : Bool, error : String }
+
+
 type alias Model =
     { active : Maybe Target
+    , titles : Dict String TitleEdit
     , drafts : Dict String Draft
     , storageFailed : Bool
     , documentId : String
@@ -119,7 +124,7 @@ init flags =
         stored =
             D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
-    { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
+    { active = Nothing, titles = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
     , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True
@@ -146,6 +151,11 @@ type Msg
     | PreviewChanged ( Int, D.Value )
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
+    | Rename Conversation
+    | EditTitle String String
+    | CancelRename String
+    | SaveTitle String
+    | TitleSaved String (Result Api.Error String)
     | Edit Target Draft
     | RestoreDrafts D.Value
     | StorageFailed
@@ -358,6 +368,62 @@ update shared msg m =
         StorageFailed ->
             ( { m | storageFailed = True }, Cmd.none )
 
+        Rename c ->
+            ( { m | titles = Dict.insert c.id (TitleEdit c.title False "") m.titles }
+            , Dom.focus "chat-title" |> Task.attempt (always NoOp)
+            )
+
+        EditTitle name input ->
+            editTitle name m <| \_ ->
+                ( { m | titles = Dict.insert name (TitleEdit input False "") m.titles }, Cmd.none )
+
+        CancelRename name ->
+            editTitle name m <| \_ ->
+                ( { m | titles = Dict.remove name m.titles }
+                , Dom.focus "chat-rename" |> Task.attempt (always NoOp)
+                )
+
+        SaveTitle name ->
+            editTitle name m <| \edit ->
+                if String.trim edit.value == "" then
+                    stay
+
+                else
+                    ( { m | titles = Dict.insert name { edit | saving = True, error = "" } m.titles }
+                    , Api.renameConversation name edit.value (TitleSaved name)
+                    )
+
+        TitleSaved name (Err e) ->
+            let
+                failed edit =
+                    { edit | saving = False, error = e.message }
+            in
+            ( { m | titles = Dict.update name (Maybe.map failed) m.titles }, Cmd.none )
+
+        TitleSaved name (Ok saved) ->
+            let
+                rename c =
+                    if c.id == name then
+                        { c | title = saved }
+
+                    else
+                        c
+
+                updated =
+                    { m | titles = Dict.remove name m.titles
+                        , threads = Maybe.map (List.map rename) m.threads
+                        , detail = Maybe.map (\d -> { d | conversation = rename d.conversation }) m.detail
+                    }
+            in
+            -- Fence older reads, not the running reply or its preview.
+            -- Restart any interrupted detail load (possibly another thread).
+            case ( m.loadingDetail, m.active ) of
+                ( True, Just (Thread active) ) ->
+                    refresh (fetch active (invalidateReads updated))
+
+                _ ->
+                    refresh ( invalidateReads updated, Cmd.none )
+
         Edit target draft ->
             if Dict.member (url target) m.sending then
                 stay
@@ -435,6 +501,20 @@ update shared msg m =
 
         NoOp ->
             stay
+
+
+editTitle : String -> Model -> (TitleEdit -> ( Model, Cmd Msg )) -> ( Model, Cmd Msg )
+editTitle name m change =
+    case Dict.get name m.titles of
+        Just edit ->
+            if edit.saving then
+                ( m, Cmd.none )
+
+            else
+                change edit
+
+        Nothing ->
+            ( m, Cmd.none )
 
 
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
@@ -623,7 +703,16 @@ receive shared target result m =
                         failed "Received a different conversation." True
 
                     else if visible then
-                        show d (invalidate cleared) |> withCmd persist |> refresh
+                        -- A send or control may have been accepted before a
+                        -- rename. It owns the transcript, never the title.
+                        let
+                            c =
+                                d.conversation
+
+                            current =
+                                Maybe.map (.conversation >> .title) m.detail |> Maybe.withDefault c.title
+                        in
+                        show { d | conversation = { c | title = current } } (invalidate cleared) |> withCmd persist |> refresh
 
                     else
                         refresh ( cleared, persist )
@@ -739,6 +828,46 @@ status c =
     Ui.pill tone [] [ Ui.liveDot tone (c.state == "running"), text c.state ]
 
 
+threadTitle : Conversation -> Maybe TitleEdit -> Html Msg
+threadTitle c editing =
+    case editing of
+        Nothing ->
+            div [ class "chat-title" ]
+                [ div [ class "row" ]
+                    [ Html.h1 [ class "ellipsis", title c.title ] [ text c.title ]
+                    , Ui.btn "ghost" [ id "chat-rename", onClick (Rename c) ] [ text "Rename" ]
+                    ]
+                ]
+
+        Just edit ->
+            let
+                escape =
+                    Html.Events.on "keydown" <|
+                        D.map2
+                            (\key composing ->
+                                if key == "Escape" && not composing then
+                                    CancelRename c.id
+
+                                else
+                                    NoOp
+                            )
+                            (D.field "key" D.string)
+                            (D.field "isComposing" D.bool)
+            in
+            Html.form [ class "chat-title", onSubmit (SaveTitle c.id), escape ]
+                [ div [ class "row" ]
+                    [ Html.input
+                        [ class "input", id "chat-title", attribute "aria-label" "Conversation title"
+                        , value edit.value, Html.Attributes.readonly edit.saving, onInput (EditTitle c.id)
+                        ] []
+                    , Ui.btn "primary" [ type_ "submit", disabled (edit.saving || String.trim edit.value == "") ]
+                        [ text (if edit.saving then "Saving…" else "Save") ]
+                    , Ui.btn "ghost" [ disabled edit.saving, onClick (CancelRename c.id) ] [ text "Cancel" ]
+                    ]
+                , Ui.when (edit.error /= "") (warning ("Could not rename: " ++ edit.error))
+                ]
+
+
 threadView : Target -> Model -> Html Msg
 threadView target m =
     case m.detail of
@@ -760,7 +889,7 @@ threadView target m =
             div [ class "chat-thread" ]
                 [ div [ class "chat-heading" ]
                     [ div [ class "row" ]
-                        [ Html.h1 [ class "ellipsis grow", title c.title ] [ text c.title ]
+                        [ threadTitle c (Dict.get c.id m.titles)
                         , case List.filter (\p -> p.state == "pending") d.proposals |> List.head of
                             Just first ->
                                 Ui.btn "" [ id "proposal-toggle", attribute "aria-expanded" (if m.review.open then "true" else "false"), onClick (Review (if m.review.open then Proposals.Close else Proposals.Open first.version)) ]

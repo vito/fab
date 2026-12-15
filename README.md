@@ -572,6 +572,8 @@ You can still ask the chief
 to write a note directly or explicitly start work without a proposal.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
+Use **Rename** beside the title, then **Enter** to save or **Escape** to
+cancel. This keeps the same bookmark, messages and draft, even mid-reply.
 Read top to bottom or use **Latest** to jump to the end. Expand the tool
 count, then a call to see its arguments and result. Open **Reasoning**
 where the provider supplied it, inside the activity or alongside the reply.
