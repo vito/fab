@@ -12,6 +12,11 @@ import (
 // through overview, needs, workstream details and events. Keep references,
 // not questions, choices, subjects or answers. The owner UI sees full cards.
 func conversationPrompt(r *http.Request, p *PromptRecord) {
+	// A live chief card comes from memory, not the redacted ledger.
+	// Don't link these private prompts out to Cloud.
+	if strings.HasPrefix(p.WS, chiefPrefix) {
+		p.TraceID, p.SpanID = "", ""
+	}
 	if r.Header.Get("X-Fab-Persistent") == "1" {
 		*p = PromptRecord{WS: p.WS, Resolution: p.Resolution, Prompt: Prompt{
 			ID: p.ID, CreatedAt: p.CreatedAt, Type: "private",

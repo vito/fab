@@ -378,6 +378,7 @@ func TestChiefPrompt(t *testing.T) {
 	srv, r := apiServer(t)
 	ws := chiefPrefix + "thread-1"
 	p := Prompt{ID: "1", Message: "private question", Type: "approval", PersistentKey: "private key", Approval: &PromptApproval{Subject: "private subject", Decisions: []string{"once", "session", "forever"}}}
+	p.TraceID, p.SpanID = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
 	if err := r.Store.PutGrant(ctx, PromptGrant{Key: p.PersistentKey, Decision: "forever"}); err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +390,9 @@ func TestChiefPrompt(t *testing.T) {
 	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
 	if len(needs.Needs) != 1 || needs.Needs[0].Prompt.Message != p.Message {
 		t.Fatal(needs)
+	}
+	if card := needs.Needs[0].Prompt; card.TraceID != "" || card.SpanID != "" {
+		t.Fatal("private prompt included Cloud IDs")
 	}
 	if _, err := r.Store.ResolvePrompt(ctx, ws, p.ID, "answered", "you", "private answer", ""); err != nil {
 		t.Fatal(err)

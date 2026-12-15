@@ -176,7 +176,11 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
-  session's queue for you to answer in fab's UI. A dagger CLI without the
+  session's queue for you to answer in fab's UI. On a workstream prompt,
+  **View call** opens the requesting span in Dagger Cloud's Conversation
+  view so you can check the inputs before answering. Activity keeps the
+  link after resolution. With just a trace ID you get **View trace**;
+  without a trace or Cloud org there's no link. A dagger CLI without the
   flag gets a session without the queue, as before; the Sessions page says
   which sessions queue their prompts, and why not. The opt-in is sealed when
   a session opens, so a session held since before it stays without one
@@ -842,9 +846,11 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
 ### Reviewing a lifecycle change
 
 **How it works** in the top bar (`/how-it-works`, `web/src/Page/HowItWorks.elm`)
-is the owner's guide. Update it in the same change as any lifecycle,
-state or owner action change. Reviewers should request a correction if a
-step, exception or next action doesn't match what ships.
+explains fab's model. Update it alongside foundational changes to that
+model. Reviewers: could the owner still predict what happens next,
+including exceptions? A change to when an answer unblocks work belongs
+in the guide. A new link to inspect a request before answering doesn't.
+Keep operational details here in the manual or next to the control.
 
 - Start with the still and the hardest counterexample. Can you distinguish
   recorded notes, derived badges and the factory phase without clicking?
@@ -884,6 +890,7 @@ step, exception or next action doesn't match what ships.
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
 as builders get them),
 `fab-dev/prompts-api` fab's prompt API over the demo,
+`fab-dev/prompt-links` the Cloud links on prompt cards and in Activity,
 `fab-dev/scopes-api` scopes, Needs-you's leverage and answer routing over
 the demo, `fab-dev/ready-api` the Ready list, and `fab-dev/delete-api`
 deleting a workstream, a note and a scope over the demo. `crossSessionProbe`,

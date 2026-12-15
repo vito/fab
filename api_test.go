@@ -32,6 +32,43 @@ func apiServerWith(t *testing.T) (*httptest.Server, *Runner, *fakeGQL) {
 	return srv, r, e
 }
 
+func TestPromptLinks(t *testing.T) {
+	srv, r := apiServer(t)
+	r.Cloud = &CloudConfig{ConfigHome: t.TempDir(), Getenv: func(string) string { return "" }}
+	r.Cloud.Learn("https://cloud.example/acme/traces/62f2119abf8095929bb2a8e8fe903aef")
+	ctx := t.Context()
+	p := pushApproval("main", "")
+	p.ID = "ask"
+	if _, err := r.Store.AddPrompt(ctx, "build", p); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Cloud CloudLinks
+		Needs []Need
+	}
+	call(t, srv, "GET", "/v1/needs?scope=build", nil, 200, &out)
+	if out.Cloud != r.Cloud.Links() || out.Cloud.Org != "acme" || len(out.Needs) != 1 {
+		t.Fatal(out)
+	}
+	if got := out.Needs[0].Prompt; got == nil || got.TraceID != p.TraceID || got.SpanID != p.SpanID {
+		t.Fatalf("wrong request on prompt card: %+v", got)
+	}
+
+	// Resolution happens elsewhere; both activity links still point to the request.
+	if _, err := r.Store.ResolvePrompt(WithTrace(ctx, "other", "response"), "build", p.ID, "answered", "you", "deny", ""); err != nil {
+		t.Fatal(err)
+	}
+	feed, err := r.Store.Feed(ctx, "build", 0, 10)
+	if err != nil || len(feed) != 2 {
+		t.Fatal(feed, err)
+	}
+	for _, e := range feed {
+		if e.TraceID != p.TraceID || e.SpanID != p.SpanID {
+			t.Errorf("wrong request on %s: %+v", e.Type, e)
+		}
+	}
+}
+
 func call(t *testing.T, srv *httptest.Server, method, path string, body any, wantStatus int, dest any) {
 	t.Helper()
 	var rd io.Reader
