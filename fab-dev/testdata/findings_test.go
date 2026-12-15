@@ -29,7 +29,8 @@ func TestSeedFindings(t *testing.T) {
 	 {"round":1,"finding":3,"status":"RESTATED","restatedAs":[2]}],"findings":[
 	 {"number":1,"claim":"Resume does not wake background tabs","severity":"IMPORTANT","identities":["1:1"],"path":"stream.go","line":88,"finders":["behavior"]},
 	 {"number":2,"claim":"The cursor flickers after a reconnect","severity":"NIT","identities":["1:3"],"path":"Cursor.elm","line":16}]}},
-	 {"round":3,"head":"bee8110","verdict":"PASS","report":"Latest review report","review":{"complete":true,"verification":[
+	 {"round":3,"head":"bee8110","verdict":"PASS","report":"Latest review report","review":{"complete":true,"run":"final","verifiedSources":[1],
+	 "rulings":[{"lead":0,"findings":[1],"why":"Drafts are intentionally local to each tab."}],"verification":[
 	 {"round":2,"finding":1,"identities":["1:1"],"status":"RESTATED","restatedAs":[2],"answer":{"status":"FIXED","commit":"bee8110"}},
 	 {"round":2,"finding":2,"identities":["1:3"],"status":"RESTATED","restatedAs":[1]}],"findings":[
 	 {"number":1,"claim":"The cursor flickers after a reconnect","severity":"NIT","identities":["1:3"],"path":"Cursor.elm","line":16},
@@ -56,6 +57,9 @@ func TestSeedFindings(t *testing.T) {
 		},
 	}
 	if err := st.ApplyStep(ctx, ev, []byte(`{}`), result, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO reviews VALUES(?, 'gate3c','final','','{"entries":[{"actor":"general","finding":{"severity":"CONCERN","claim":"A second tab does not show a local draft"}}]}')`, id); err != nil {
 		t.Fatal(err)
 	}
 	for _, agent := range result.Agents {

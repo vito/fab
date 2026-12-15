@@ -714,16 +714,13 @@ pre.brief { max-height: 560px; }
 .findings summary { cursor: pointer; font-size: 13px; }
 .findings summary:hover { color: var(--accent); }
 .finding-count { margin: 20px 0 10px; font-weight: 600; }
-/* Palette slots can be remapped by themes (e.g. green to blue). Keep
-   review severities visually distinct alongside the explicit labels. */
-.review-history { min-width: 0; overflow-wrap: anywhere; --red: #ae2637; --yellow: #795500; --green: #187040; }
-[data-variant="dark"] .review-history { --red: #ff9292; --yellow: #f6d15b; --green: #76d69f; }
-.review-history .pill.tone-yellow { background: color-mix(in srgb, #f4c41d 25%, transparent); }
+.review-history { min-width: 0; overflow-wrap: anywhere; }
 .review-history .pill { height: auto; min-height: 21px; white-space: normal; }
 .finding-caption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin: 4px 0; font-size: 13px; }
 .rail .finding-list { gap: 0; }
 .finding.compact { padding: 0; font-size: 13px; }
-.compact + .compact { border-top: 1px solid var(--border-soft); }
+.finding-group > summary { font-size: 13px; font-weight: 550; }
+.finding-group > div { padding-left: 16px; }
 .compact > summary { padding: 7px 4px 7px 20px; position: relative; }
 .compact > summary::before { content: '▸'; position: absolute; left: 3px; color: var(--fg-muted); }
 .compact[open] > summary::before { content: '▾'; }
@@ -749,8 +746,6 @@ pre.brief { max-height: 560px; }
 .finding.settled > summary::before { content: '▸'; position: absolute; left: 0; }
 .finding.settled[open] > summary::before { content: '▾'; }
 .finding.settled .finding-claim { font-weight: 500; margin-bottom: 0; font-size: 14px; }
-.finding.fixed { border-color: color-mix(in srgb, var(--green) 32%, var(--border-soft)); }
-.finding.fixed > summary, .finding-fixed { color: var(--green); }
 .finding .prose { font-size: 13px; line-height: 1.6; padding: 14px 0; }
 .finding .field { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .filter { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 11px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-soft); color: var(--fg-faint); min-width: 200px; }

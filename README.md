@@ -843,9 +843,11 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
 Delivery and Notes. Findings appear once across rounds, active first by
 severity. Expand a finding for its history, evidence and follow-up actions,
 or a round for reviewers, traces and the original report.
-Green FIXED is a builder claim; only a later completed review can report
-resolved or answered. DECLINED is not a reviewer dismissal. Last observed
-can include newer partial evidence without changing the verdict.
+Expand Fixed to distinguish unverified builder claims from fixes checked
+in a later round. Reopened issues stay visible. Other resolved or answered
+findings and reviewer dismissals fold separately. DECLINED is not a
+reviewer dismissal. Last observed can include newer partial evidence
+without changing the verdict.
 
 In Scopes select a path → Findings (also beside Gate rounds). The standalone
 `/findings` search covers that path and descendants, even after PASS and

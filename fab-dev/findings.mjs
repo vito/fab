@@ -16,21 +16,29 @@ try {
   assert.equal(await page.locator('.main #steer').count(), 1);
   assert.match((await page.locator('.main .section-title').allTextContents()).join(' '), /Agents.*Activity/);
   assert.equal(await page.locator('.main .round, .main .finding').count(), 0);
-  assert.equal(await page.locator('.rail details.finding:not([open])').count(), 5);
+  const groups = page.locator('.rail .finding-group');
+  const fixed = groups.filter({ hasText: 'Fixed (2)' });
+  const dismissed = groups.filter({ hasText: 'Dismissed (1)' });
+  const active = page.locator('.rail .finding-list > .finding:visible');
+  assert.deepEqual(await groups.locator(':scope > summary').allTextContents(), ['Fixed (2)', 'Dismissed (1)']);
+  assert.equal(await page.locator('.rail .finding:visible').count(), 3);
   assert.equal(await page.locator('.rail .finding .scope-actions:visible').count(), 0);
-  assert((await page.locator('.rail .finding-list').boundingBox()).height < 365);
+  assert((await page.locator('.rail .finding-list').boundingBox()).height < 305);
   assert.deepEqual(await page.locator('.round summary b').allTextContents(), ['Round 3', 'Round 2', 'Round 1']);
   assert.equal(await page.locator('.round .report:visible').count(), 0);
-  assert.deepEqual(await rows.locator('.pill').allTextContents(), ['IMPORTANT · ADVISORY', 'CONCERN', 'NIT', 'IMPORTANT', 'NIT']);
-  assert.match(await rows.first().innerText(), /DECLINED/);
+  assert.deepEqual(await active.locator('.pill').allTextContents(), ['IMPORTANT · ADVISORY', 'CONCERN', 'NIT']);
+  assert.match(await active.first().innerText(), /DECLINED/);
   assert.match(await reopened.innerText(), /Reopened/);
   assert.match(await reopened.innerText(), /From R1/);
-  assert.equal(await page.locator('.finding.fixed:not([open])').count(), 2);
-  assert.match(await rows.nth(3).innerText(), /FIXED · checked R2/);
-  assert.match(await rows.last().innerText(), /FIXED · unverified/);
+  const checkPalette = async () => {
+    assert(await page.locator('.review-history').evaluate(el =>
+      ['--red', '--green', '--yellow', '--purple'].every(name =>
+        getComputedStyle(el).getPropertyValue(name) === getComputedStyle(document.documentElement).getPropertyValue(name))));
+  };
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
+    await checkPalette();
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: `screens/workstream-${colorScheme}.png`, fullPage: true });
     await page.locator('.rail').screenshot({ path: `screens/sidebar-${colorScheme}.png` });
@@ -39,9 +47,28 @@ try {
   await page.getByText('Latest review report', { exact: true }).waitFor();
   await page.locator('.round .finders').first().getByText('behavior').waitFor();
   await page.locator('.round summary').first().click();
-  await rows.nth(3).locator('summary').first().click();
-  assert.match(await rows.nth(3).innerText(), /FIXED · Resolved or answered in round 2/);
-  await rows.nth(3).locator('summary').first().click();
+  await fixed.locator(':scope > summary').click();
+  const checked = fixed.locator('.finding').first();
+  const claimed = fixed.locator('.finding').last();
+  assert.equal(await fixed.locator('.finding:visible').count(), 2);
+  assert.match(await checked.innerText(), /FIXED · checked R2/);
+  assert.match(await claimed.innerText(), /FIXED · unverified/);
+  await checked.locator('summary').first().click();
+  assert.match(await checked.innerText(), /Builder: FIXED · Resolved or answered in round 2/);
+  await checked.getByText('Evidence and round history').click();
+  assert.match(await checked.innerText(), /Round 2 verifies 1:2: RESOLVED_OR_ANSWERED/);
+  await claimed.locator('summary').first().click();
+  assert.match(await claimed.innerText(), /Builder: FIXED · unverified/);
+  await claimed.getByText('Link existing').waitFor();
+  await fixed.locator(':scope > summary').click();
+  await dismissed.locator(':scope > summary').click();
+  const rejected = dismissed.locator('.finding');
+  await rejected.locator('summary').first().click();
+  await rejected.getByText('Evidence and round history').click();
+  assert.match(await rejected.innerText(), /Drafts are intentionally local/);
+  await rejected.getByText('Promote to TASK').waitFor();
+  await dismissed.locator(':scope > summary').click();
+  assert.equal(await page.locator('.rail .finding:visible').count(), 3);
   await reopened.locator('summary').first().click();
   assert.match(await reopened.innerText(), /Last observed · Round 3 #2 · PASS/);
   await reopened.getByText('Evidence and round history').click();
@@ -61,6 +88,8 @@ try {
   await page.getByRole('link', { name: 'Findings', exact: true }).click();
   await cursor.getByText('Linked TASK · /atlas/cursor').waitFor();
   assert.equal(await cursor.getByText('Promote to TASK').count(), 0);
+  await checkPalette();
+  assert.equal(await page.locator('.findings .finding-group').count(), 0);
   await page.getByPlaceholder('All scopes').fill('atlas/conversations');
   await page.getByRole('searchbox').fill('stuck tabs');
   await page.getByRole('button', { name: 'Search', exact: true }).click();

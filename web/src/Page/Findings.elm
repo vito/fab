@@ -158,8 +158,52 @@ review embedded m =
 
                   else
                     div [ class "finding-count" ] [ text (if List.isEmpty results then "No matching structured findings" else String.fromInt (List.length results) ++ " matching") ]
-                , Keyed.node "div" [ class "finding-list" ] (List.sortBy priority results |> List.map (\f -> ( f.ref, row embedded m f )))
+                , findingList embedded m (List.sortBy priority results)
                 ]
+
+
+findingList : Bool -> Model -> List Finding -> Html Msg
+findingList embedded m results =
+    let
+        rowsFor =
+            List.map (\f -> ( f.ref, row embedded m f ))
+
+        group label items =
+            if List.isEmpty items then
+                []
+
+            else
+                [ ( label
+                  , details [ class "finding-group compact" ]
+                        [ summary [] [ text (label ++ " (" ++ String.fromInt (List.length items) ++ ")") ]
+                        , Keyed.node "div" [] (rowsFor items)
+                        ]
+                  )
+                ]
+
+        list =
+            Keyed.node "div" [ class "finding-list" ]
+    in
+    if not embedded then
+        list (rowsFor results)
+
+    else
+        let
+            ( settled, active ) =
+                List.partition collapsed results
+
+            ( dismissed, others ) =
+                List.partition (\f -> f.status == "Dismissed") settled
+
+            ( fixed, answered ) =
+                List.partition (\f -> f.response == "FIXED") others
+        in
+        list
+            (rowsFor active
+                ++ group "Fixed" fixed
+                ++ group "Resolved or answered" answered
+                ++ group "Dismissed" dismissed
+            )
 
 
 collapsed : Finding -> Bool
@@ -178,7 +222,17 @@ row : Bool -> Model -> Finding -> Html Msg
 row embedded m f =
     let
         tone =
-            if String.startsWith "IMPORTANT" f.severity then Ui.Red else if String.startsWith "CONCERN" f.severity then Ui.Yellow else Ui.Muted
+            if collapsed f then
+                Ui.Muted
+
+            else if String.startsWith "IMPORTANT" f.severity then
+                Ui.Red
+
+            else if String.startsWith "CONCERN" f.severity then
+                Ui.Purple
+
+            else
+                Ui.Muted
 
         fixed =
             f.response == "FIXED" && f.status /= "Dismissed"
@@ -197,14 +251,14 @@ row embedded m f =
                 ""
 
         severity =
-            Ui.pill (if fixed && collapsed f then Ui.Green else tone) [] [ text f.severity ]
+            Ui.pill tone [] [ text f.severity ]
 
         heading =
             span [ class "scope-actions small" ]
                 [ severity
                 , Ui.when (f.open && (not fixed || f.status == "Reopened")) (Html.strong [] [ text f.status ])
                 , Ui.when (not f.open && f.checked == 0) (Html.strong [] [ text f.status ])
-                , Ui.when (outcome /= "") (span [ class (if fixed then "finding-fixed" else "muted") ] [ text outcome ])
+                , Ui.when (outcome /= "") (span [ class "muted" ] [ text outcome ])
                 , span [ class "grow" ] []
                 , span [ class "muted" ] [ text ("First found · Round " ++ String.fromInt f.first) ]
                 , a [ class "mono", href (Api.wsHref f.ws) ] [ text (f.ws ++ " · " ++ f.phase) ]
@@ -223,7 +277,7 @@ row embedded m f =
             span [ class "finding-claim" ] [ text f.claim ]
     in
     if embedded then
-        details [ class (if fixed && collapsed f then "finding compact fixed" else "finding compact") ]
+        details [ class "finding compact" ]
             (summary []
                 [ span [ class "finding-meta" ]
                     [ severity
@@ -238,7 +292,7 @@ row embedded m f =
             )
 
     else if collapsed f then
-        details [ class (if fixed then "finding card settled fixed" else "finding card settled") ]
+        details [ class "finding card settled" ]
             (summary [] [ heading, claim ] :: body)
 
     else
