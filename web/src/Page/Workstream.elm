@@ -51,11 +51,17 @@ type alias Model =
     , pending : Set String
     , confirmStop : Maybe String
     , steer : String
-    , steerStatus : String
+    , steerStatus : SteerStatus
     , raw : Bool
     , menu : Bool
     , notice : String
     }
+
+
+type SteerStatus
+    = Idle
+    | Sending
+    | Receipt String
 
 
 type Upgrade
@@ -92,6 +98,7 @@ type Msg
     | Verbed Agent String (Result Api.Error String)
     | SetSteer String
     | SendSteer
+    | DismissSteerStatus
     | Steered Int (Result Api.Error ())
     | ToggleRaw
     | ToggleMenu
@@ -131,7 +138,7 @@ init _ wsId agent =
             , pending = Set.empty
             , confirmStop = Nothing
             , steer = ""
-            , steerStatus = ""
+            , steerStatus = Idle
             , raw = False
             , menu = False
             , notice = ""
@@ -350,7 +357,10 @@ update shared msg model =
             finishAction model ag.handle ("Could not " ++ verb ++ ": " ++ e.message)
 
         SetSteer s ->
-            ( { model | steer = s, steerStatus = "", steerEditedSinceSend = True }, Cmd.none )
+            ( { model | steer = s, steerEditedSinceSend = True }, Cmd.none )
+
+        DismissSteerStatus ->
+            ( { model | steerStatus = Idle }, Cmd.none )
 
         SendSteer ->
             if not (hasTarget model) || String.trim model.steer == "" then
@@ -361,7 +371,7 @@ update shared msg model =
                     next =
                         model.steerRequest + 1
                 in
-                ( { model | steerStatus = "Sending…", steerRequest = next, steerEditedSinceSend = False }
+                ( { model | steerStatus = Sending, steerRequest = next, steerEditedSinceSend = False }
                 , Api.steer model.id (String.trim model.steer) (Steered next)
                 )
 
@@ -375,11 +385,11 @@ update shared msg model =
                         reload
                             { model
                                 | steer = if model.steerEditedSinceSend then model.steer else ""
-                                , steerStatus = "Sent to the factory."
+                                , steerStatus = Receipt "Sent to the factory."
                             }
 
                     Err e ->
-                        ( { model | steerStatus = e.message }, Cmd.none )
+                        ( { model | steerStatus = Receipt e.message }, Cmd.none )
 
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
@@ -840,7 +850,18 @@ steerBox model =
     Html.form [ class "steer", onSubmit SendSteer, attribute "autocomplete" "off", id "steer" ]
         [ Ui.icon Icon.navigation
         , input [ class "steer-input", placeholder "Steer this workstream: it goes into the brief and to the builder…", value model.steer, onInput SetSteer, attribute "aria-label" "steer" ] []
-        , Ui.when (model.steerStatus /= "") (span [ class "hint" ] [ text model.steerStatus ])
+        , case model.steerStatus of
+            Idle ->
+                Ui.none
+
+            Sending ->
+                span [ class "hint" ] [ text "Sending…" ]
+
+            Receipt receipt ->
+                span [ class "hint" ]
+                    [ span [ attribute "role" "status" ] [ text receipt ]
+                    , Ui.btn "ghost" [ class "btn-icon btn-sm", onClick DismissSteerStatus, attribute "aria-label" "Dismiss Steer status" ] [ Ui.icon Icon.x ]
+                    ]
         , Ui.btn "primary" [ type_ "submit", disabled (String.trim model.steer == "") ] [ Ui.icon Icon.send, text "Steer" ]
         ]
 
