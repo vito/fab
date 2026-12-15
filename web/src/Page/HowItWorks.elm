@@ -328,12 +328,7 @@ conversation m =
                 )
     in
     div [ class "exchange" ]
-        [ div [ class "small muted" ] [ text "In Conversations, Rename changes the thread title, not the task. Enter saves, Escape cancels." ]
-        , Chat.article True "You" [ text "Customers keep asking for a way to export orders." ]
-        , div [ class "small muted" ]
-            [ text "Send a follow-up to steer the next step. With an empty draft, the square interrupts work and discards unread messages. Send while paused to queue new guidance for Resume."
-            , div [] [ text "Pending becomes Confirmed when the message appears in the chief’s conversation. If delivery is uncertain, check the history before sending again." ]
-            ]
+        [ Chat.article True "You" [ text "Customers keep asking for a way to export orders." ]
         , Chat.article False "Chief" [ text "Let’s capture that as a task in Atlas." ]
         , if m.accepted then
             div [ class "deferred", attribute "role" "status" ]
@@ -348,8 +343,6 @@ conversation m =
                     ]
                 ]
           else proposal
-        , Html.p [ class "small muted" ]
-            [ text "Find this discussion later in Conversations. Search saved titles and messages, or include tool calls, results and visible reasoning. Select a match to read it in context." ]
         ]
 
 
