@@ -465,6 +465,12 @@ let eventText(e: Map[Decoded!]!, summary: Boolean! = true): String! {
   clip(line.replace("\n", " "), 200)
 }
 
+let imageSummary(n: Map[Decoded!]!): String! {
+  let refs = objs(n, "images")
+  if (refs.isEmpty) { return "" }
+  ` · ${refs.length} image(s): ` + refs.map { ref, i => `${i + 1}: ${str(ref, "caption")}` }.join(" · ")
+}
+
 let noteText(body: String!): String! {
   let top = decode(body)
   let v = obj(top, "note") ?? [:]
@@ -483,7 +489,7 @@ let noteText(body: String!): String! {
   let hist = objs(top, "history")
   let open = kind == "QUESTION" and str(v, "status") == "OPEN"
   ([`NOTE ${str(v, "id")} · ${tags.join(" · ")} · rev ${toString(num(v, "rev"))} by ${str(v, "by")} · ${when(str(v, "updatedAt"))}`,
-    rel.join(" · ")]
+    rel.join(" · ") + imageSummary(v)]
     + meta
     + ["", indent(str(v, "text"), "  ")]
     + optionLines(strs(v, "options"), str(v, "recommended"), "  ")

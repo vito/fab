@@ -26,10 +26,10 @@ let checkCallbacks(svc: Service!): Void {
   assert(message: submitted) { submitted.contains("recorded") }
   let refused = coordinator.request(body: body.replace("\"abc\"", "\"xyz\"")) rescue { e: Error! => e.message }
   assert(message: refused) { refused.contains("nonce already used") and refused.contains("409") }
-  let receipt = Dagger.notes(fab: svc).writeNote(id: "probe", kind: NotesKind.TASK, text: "Unique note")
+  let receipt = Dagger.notes(fab: svc).writeNote(ws: directory.asWorkspace, id: "probe", kind: NotesKind.TASK, text: "Unique note")
   assert(message: receipt) { receipt.contains("rev 1") }
   let chief = Dagger.fab(fab: svc)
-  let read = chief.readNote(id: "probe")
+  let read = chief.readNote(id: "probe").blocks.{{text}}[0]!.text
   assert(message: read) { read.contains("Unique note") }
   let lost = chief.steer(workstream: "test/gate", text: "once") rescue { e: Error! => e.message }
   assert(message: lost) { lost.contains("outcome unknown") and lost.contains("curl: (52)") }

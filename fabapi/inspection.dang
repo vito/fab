@@ -16,7 +16,7 @@ let notesText(rows: [Map[Decoded!]!]!, offset: Int!, limit: Int!): String! {
     let blocked = if (flag(n, "blocked")) { " · BLOCKED" } else { "" }
     let text = str(n, "text").trimSpace
     let summary = firstLine(text, 160) + (if (text.contains("\n")) { " …" } else { "" })
-    `  ${str(n, "id")} · ${str(n, "kind")} ${str(n, "status")} by ${str(n, "by")} · rev ${num(n, "rev")}${blocked}: ${summary}`
+    `  ${str(n, "id")} · ${str(n, "kind")} ${str(n, "status")} by ${str(n, "by")} · rev ${num(n, "rev")}${blocked}: ${summary}` + imageSummary(n)
   }).join("\n")
 }
 

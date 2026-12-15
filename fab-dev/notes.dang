@@ -13,70 +13,70 @@ let notesFab(source: Workspace!): Service! {
 
 let checkNotes(source: Workspace!): String! {
   # Without fab, a note is validated and lives only in the trace.
-  let offline = Dagger.notes.writeNote(id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
+  let offline = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
   assert(message: offline) { offline.contains("no fab") and offline.contains("QUESTION OPEN") }
-  let noEvidence = Dagger.notes.writeNote(id: "t/d", kind: NotesKind.TASK, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
+  let noEvidence = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/d", kind: NotesKind.TASK, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
   assert(message: noEvidence) { noEvidence.contains("refused") and noEvidence.contains("evidence") }
-  let optsOnTask = Dagger.notes.writeNote(id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
+  let optsOnTask = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: optsOnTask) { optsOnTask.contains("refused") and optsOnTask.contains("QUESTIONs only") }
-  let badRec = Dagger.notes.writeNote(id: "t/r", kind: NotesKind.QUESTION, text: "x", options: ["a"], recommended: "b") rescue { e: Error! => "refused: " + e.message }
+  let badRec = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/r", kind: NotesKind.QUESTION, text: "x", options: ["a"], recommended: "b") rescue { e: Error! => "refused: " + e.message }
   assert(message: badRec) { badRec.contains("refused") }
   let noBrief = Dagger.notes.brief
   assert(message: noBrief) { noBrief.contains("no fab") }
-  let twoBranchesOffline = Dagger.notes(labels: ["branch:fab/t/1-x"]).writeNote(id: "t/two", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
+  let twoBranchesOffline = Dagger.notes(labels: ["branch:fab/t/1-x"]).writeNote(ws: directory.asWorkspace, id: "t/two", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: twoBranchesOffline) { twoBranchesOffline.contains("refused") and twoBranchesOffline.contains("two branches") }
-  let emptyBranch = Dagger.notes.writeNote(id: "t/e", kind: NotesKind.TASK, text: "x", labels: ["branch:"]) rescue { e: Error! => "refused: " + e.message }
+  let emptyBranch = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/e", kind: NotesKind.TASK, text: "x", labels: ["branch:"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: emptyBranch) { emptyBranch.contains("refused") and emptyBranch.contains("must name") }
-  let badId = Dagger.notes.writeNote(id: "T/Ship", kind: NotesKind.TASK, text: "x") rescue { e: Error! => "refused: " + e.message }
+  let badId = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "T/Ship", kind: NotesKind.TASK, text: "x") rescue { e: Error! => "refused: " + e.message }
   assert(message: badId) { badId.contains("refused") and badId.contains("segment") }
-  let blockingTask = Dagger.notes.writeNote(id: "t/b", kind: NotesKind.TASK, text: "x", blocking: true) rescue { e: Error! => "refused: " + e.message }
+  let blockingTask = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/b", kind: NotesKind.TASK, text: "x", blocking: true) rescue { e: Error! => "refused: " + e.message }
   assert(message: blockingTask) { blockingTask.contains("refused") and blockingTask.contains("QUESTIONs only") }
-  let blockedDecision = Dagger.notes.writeNote(id: "t/d", kind: NotesKind.DECISION, text: "x", blockedBy: ["t/b"]) rescue { e: Error! => "refused: " + e.message }
+  let blockedDecision = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/d", kind: NotesKind.DECISION, text: "x", blockedBy: ["t/b"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: blockedDecision) { blockedDecision.contains("refused") and blockedDecision.contains("never blocked") }
   # Ids are relative to the session's scope; "/" starts an absolute one. A
   # ws: label (as fab passed it before scopes) names the scope too.
   let scoped = Dagger.notes(scope: "fab/notes")
-  let noTunnel = scoped.readNote(id: "ui/naming")
+  let noTunnel = scoped.readNote(id: "ui/naming").blocks.{{text}}[0]!.text
   assert(message: noTunnel) { noTunnel.contains("no fab") and noTunnel.contains("/fab/notes/ui/naming") }
-  let badRead = scoped.readNote(id: "../other") rescue { e: Error! => e.message }
+  let badRead = scoped.readNote(id: "../other").blocks.{{text}}[0]!.text rescue { e: Error! => e.message }
   assert(message: badRead) { badRead.contains("segment") }
-  let rel = scoped.writeNote(id: "naming", kind: NotesKind.TASK, text: "x")
+  let rel = scoped.writeNote(ws: directory.asWorkspace, id: "naming", kind: NotesKind.TASK, text: "x")
   assert(message: rel) { rel.contains("noted fab/notes/naming") }
-  let abs = scoped.writeNote(id: "/dagger/engine/x", kind: NotesKind.TASK, text: "x")
+  let abs = scoped.writeNote(ws: directory.asWorkspace, id: "/dagger/engine/x", kind: NotesKind.TASK, text: "x")
   assert(message: abs) { abs.contains("noted dagger/engine/x") }
-  let legacy = Dagger.notes(labels: ["ws:t"]).writeNote(id: "q", kind: NotesKind.TASK, text: "x")
+  let legacy = Dagger.notes(labels: ["ws:t"]).writeNote(ws: directory.asWorkspace, id: "q", kind: NotesKind.TASK, text: "x")
   assert(message: legacy) { legacy.contains("noted t/q") }
 
   # With fab: writeNote() posts, brief() reads the fold back.
   let api = notesFab(source)
   let n = Dagger.notes(fab: api, scope: "t", labels: ["branch:fab/t/1-x"])
-  let orphan = n.writeNote(id: "missing", kind: NotesKind.QUESTION, text: "Where?") rescue { e: Error! => e.message }
+  let orphan = n.writeNote(ws: directory.asWorkspace, id: "missing", kind: NotesKind.QUESTION, text: "Where?") rescue { e: Error! => e.message }
   assert(message: orphan) { orphan.contains("create the TASK first") and orphan.contains("existing TASK") }
-  let t = n.writeNote(id: "/t", kind: NotesKind.TASK, text: "The t work")
+  let t = n.writeNote(ws: directory.asWorkspace, id: "/t", kind: NotesKind.TASK, text: "The t work")
   assert(message: t) { t.contains("noted t (rev 1): TASK OPEN") }
-  let invalid = n.writeNote(id: "key", kind: NotesKind.DECISION, text: "Knowledge", status: NotesStatus.DONE, evidence: ["a81f0c2"]) rescue { e: Error! => e.message }
+  let invalid = n.writeNote(ws: directory.asWorkspace, id: "key", kind: NotesKind.DECISION, text: "Knowledge", status: NotesStatus.DONE, evidence: ["a81f0c2"]) rescue { e: Error! => e.message }
   assert(message: invalid) { invalid.contains("DONE is for TASKs") }
-  let q = n.writeNote(id: "parked", kind: NotesKind.QUESTION, text: "Should parked agents appear in the directory?", options: ["Yes, as PARKED", "Live agents only"], recommended: "Yes, as PARKED")
+  let q = n.writeNote(ws: directory.asWorkspace, id: "parked", kind: NotesKind.QUESTION, text: "Should parked agents appear in the directory?", options: ["Yes, as PARKED", "Live agents only"], recommended: "Yes, as PARKED")
   assert(message: q) { q.contains("noted t/parked (rev 1): QUESTION OPEN, the owner's to answer") and q.contains("branch:fab/t/1-x") }
-  let eng = n.writeNote(id: "retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)
+  let eng = n.writeNote(ws: directory.asWorkspace, id: "retry", kind: NotesKind.QUESTION, text: "Retry flaky checks once?", options: ["yes", "no"], design: false)
   assert(message: eng) { eng.contains("engineering") }
-  let d = n.writeNote(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, evidence: ["a81f0c2"], text: "Entries are keyed by handle", labels: ["pr:t#1"])
+  let d = n.writeNote(ws: directory.asWorkspace, id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, evidence: ["a81f0c2"], text: "Entries are keyed by handle", labels: ["pr:t#1"])
   assert(message: d) { d.contains("DECISION OPEN") }
-  let again = n.writeNote(id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, evidence: ["a81f0c2", "check 8812"], text: "Entries are keyed by handle")
+  let again = n.writeNote(ws: directory.asWorkspace, id: "key", kind: NotesKind.DECISION, by: NotesAuthor.USER, evidence: ["a81f0c2", "check 8812"], text: "Entries are keyed by handle")
   assert(message: again) { again.contains("(rev 2)") }
   # A revision keeps the labels before it.
   assert(message: again) { again.contains("pr:t#1") }
   # A branch: given replaces the session's; two given are refused.
-  let otherLayer = n.writeNote(id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y"])
+  let otherLayer = n.writeNote(ws: directory.asWorkspace, id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y"])
   assert(message: otherLayer) { otherLayer.contains("branch:fab/t/2-y") and !otherLayer.contains("branch:fab/t/1-x") }
-  let twoBranches = n.writeNote(id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
+  let twoBranches = n.writeNote(ws: directory.asWorkspace, id: "layer", kind: NotesKind.TASK, text: "x", labels: ["branch:fab/t/2-y", "branch:fab/t/3-z"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: twoBranches) { twoBranches.contains("refused") and twoBranches.contains("two branches") }
   # Blocking: the scope's work waits on it; a TASK elsewhere waits on it too.
-  let wait = n.writeNote(id: "shape", kind: NotesKind.QUESTION, text: "Which shape?", options: ["box", "list"], blocking: true)
+  let wait = n.writeNote(ws: directory.asWorkspace, id: "shape", kind: NotesKind.QUESTION, text: "Which shape?", options: ["box", "list"], blocking: true)
   assert(message: wait) { wait.contains("blocking t") }
-  let later = n.writeNote(id: "/u/later", kind: NotesKind.TASK, text: "Later work", blockedBy: ["shape"])
+  let later = n.writeNote(ws: directory.asWorkspace, id: "/u/later", kind: NotesKind.TASK, text: "Later work", blockedBy: ["shape"])
   assert(message: later) { later.contains("noted u/later") and later.contains("blocked by t/shape") }
-  let missing = n.writeNote(id: "/u/other", kind: NotesKind.TASK, text: "x", blockedBy: ["nope"]) rescue { e: Error! => "refused: " + e.message }
+  let missing = n.writeNote(ws: directory.asWorkspace, id: "/u/other", kind: NotesKind.TASK, text: "x", blockedBy: ["nope"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: missing) { missing.contains("refused") and missing.contains("no such note") }
   # Unscoped, a brief is of the session's own scope.
   let b = n.brief
@@ -94,24 +94,35 @@ let checkNotes(source: Workspace!): String! {
   # The child inherits a clipped constraint. The absolute example in its
   # brief and the parent's nested relative id read the same current view.
   let child = Dagger.notes(fab: api, scope: "t/ui/export")
-  let absent = child.readNote(id: "/t/ui/format") rescue { e: Error! => e.message }
+  let absent = child.readNote(id: "/t/ui/format").blocks.{{text}}[0]!.text rescue { e: Error! => e.message }
   assert(message: absent) { absent.contains("not found") }
   # The two roles can revise the same note with the same tool names.
   let chief = Dagger.fab(fab: api)
-  let initial = n.writeNote(id: "ui/format", kind: NotesKind.DECISION, text: "Obsolete format")
+  let initial = n.writeNote(ws: directory.asWorkspace, id: "ui/format", kind: NotesKind.DECISION, text: "Obsolete format")
   assert(message: initial) { initial.contains("noted t/ui/format (rev 1)") and initial.contains("branch:fab/t/1-x") }
-  let first = n.readNote(id: "ui/format")
+  let first = n.readNote(id: "ui/format").blocks.{{text}}[0]!.text
   assert(message: first) { first.contains("Obsolete format") }
   let text = "Use the same column order in every export so that readers can compare two reports side by side. Include the heading even in an empty export and keep the original units.\nLast column: total."
   let updated = chief.writeNote(id: "/t/ui/format", kind: FabKind.DECISION, text: text, evidence: ["check 123"])
   assert(message: updated) { updated.contains("noted t/ui/format (rev 2)") }
-  let history = chief.readNote(id: "/t/ui/format")
+  let history = chief.readNote(id: "/t/ui/format").blocks.{{text}}[0]!.text
   assert(message: history) { history.contains("HISTORY · oldest first") and history.contains("DECISION OPEN by AGENT: Obsolete format") and history.contains("rev 2 by USER") }
   let clipped = child.brief
   assert(message: clipped) { clipped.contains("! /t/ui/format  Use the same") and !clipped.contains("Last column") and clipped.contains(`readNote(id: "/t/ui/format")`) }
   assert { chief.brief(scope: "/t/ui/export") == clipped }
-  let full = n.readNote(id: "ui/format")
-  assert(message: full) { full == child.readNote(id: "/t/ui/format") and !full.contains("Obsolete format") }
+  let full = n.readNote(id: "ui/format").blocks.{{text}}[0]!.text
+  assert(message: full) { full == child.readNote(id: "/t/ui/format").blocks.{{text}}[0]!.text and !full.contains("Obsolete format") }
+  let pixel = container.from("alpine:3.22").withExec(["sh", "-ec", "echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII= | base64 -d >/preview.png"]).file("/preview.png")
+  let screenshots = directory.withFile("preview.png", pixel).asWorkspace
+  let captions = "abcdefghijklmnop".split("")
+  let written = n.writeNote(ws: screenshots, id: "preview", kind: NotesKind.QUESTION, text: "Which preview?", blocking: true, images: captions.map { s => "preview.png" }, captions: captions)
+  assert(message: written) { written.contains("rev 1") }
+  let reviewer = Dagger.fab(fab: api)
+  let preview = reviewer.readNote(id: "t/preview").blocks.{{kind, text}}
+  assert { preview.length == 33 and preview[31]!.text == "Image 16: p" and preview[32]!.kind == LLMContentBlockKind.IMAGE }
+  assert { reviewer.readNote(id: "t/preview", images: []).blocks.{{kind}}.length == 1 }
+  assert { n.readNote(id: "preview", images: [3]).blocks.{{text}}[1]!.text == "Image 3: c" }
+  assert { reviewer.answerNote(id: "t/preview", answer: "third").contains("answered") }
   let current: {{id: String!, rev: Int!, text: String!, kind: String!, by: String!, status: String!, evidence: [String!]!, scope: String!}}! = JSON.decode(full)
   assert(message: full) { current.id == "t/ui/format" and current.rev == 2 and current.text == text and current.scope == "t/ui" }
   assert(message: full) { current.kind == "DECISION" and current.by == "USER" and current.status == "OPEN" and current.evidence.contains("check 123") }
@@ -176,9 +187,9 @@ let notesTunnelScript: String! = '''
   N=$(echo "$R" | jq -r '.data.notes.writeNote // empty')
   echo "$N" | grep -q "noted t/tunnel (rev 1)" || fail "writeNote() through the tunnel: $R"
   echo "✔ writeNote(): $N"
-  Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { readNote(id: "tunnel") } }'
+  Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { readNote(id: "tunnel") { blocks { text } } } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
-  printf '%s' "$R" | jq -e '.data.notes.readNote | fromjson | .id == "t/tunnel" and .rev == 1 and .options == ["yes", "no"]' >/dev/null || fail "readNote() through the tunnel: $R"
+  printf '%s' "$R" | jq -e '.data.notes.readNote.blocks[0].text | fromjson | .id == "t/tunnel" and .rev == 1 and .options == ["yes", "no"]' >/dev/null || fail "readNote() through the tunnel: $R"
   echo "✔ readNote() reads the question and options"
   Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { brief } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
