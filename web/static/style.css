@@ -7,6 +7,25 @@
 
 @import "./guide.css";
 
+.private-gallery { display: flex; gap: 8px; overflow-x: auto; max-width: 100%; min-width: 0; }
+.private-gallery:not(:empty) { padding: 6px 2px; }
+.private-thumb { flex: 0 0 100px; min-width: 0; padding: 3px; border: 1px solid var(--border); border-radius: 7px; color: var(--fg); background: var(--surface); cursor: zoom-in; }
+.private-thumb img { width: 92px; height: 56px; object-fit: contain; }
+.private-thumb span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.private-thumb:hover { border-color: var(--fg); }
+.private-viewer[open] { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; width: 98vw; height: 96dvh; margin: auto; padding: 8px; color: var(--fg); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.private-viewer::backdrop { background: color-mix(in srgb, var(--base00) 88%, transparent); }
+.private-viewer div { overflow: auto; }
+.private-viewer img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.private-viewer img.actual { width: auto; height: auto; max-width: none; }
+.private-viewer p { text-align: center; margin: 8px; max-height: 20vh; overflow: auto; overflow-wrap: anywhere; }
+.private-viewer nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.private-viewer button { min-height: 44px; color: inherit; background: var(--base02); padding: 6px 10px; border-radius: var(--radius); }
+.private-upload { position: relative; font-size: 12px; color: var(--fg-muted); }
+.private-upload:focus-within { outline: 2px solid var(--fg); }
+.private-upload input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.chat-composer .private-thumb { cursor: pointer; }
+
 /* Rosé Pine Dawn, until boot.js sets the scheme (or without JS). */
 :root {
   --base00: #faf4ed; --base01: #fffaf3; --base02: #f2e9de; --base03: #9893a5;

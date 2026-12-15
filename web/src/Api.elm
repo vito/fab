@@ -109,6 +109,7 @@ Ids that are paths ("fab/notes/dogfood") are one escaped segment in API
 URLs; pages take the real path.
 -}
 
+import Images
 import Dict exposing (Dict)
 import Http
 import Json.Decode as D exposing (Decoder)
@@ -771,6 +772,7 @@ type alias Transcript =
     , blocks : List Block
     , usage : Maybe TokenUsage
     , turnState : String
+    , images : List Images.Image
     , sendState : String
     , ref : String
     }
@@ -778,8 +780,8 @@ type alias Transcript =
 
 transcript : Decoder Transcript
 transcript =
-    D.map7 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
-        (str "turnState") (str "sendState") (str "ref")
+    D.map8 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+        (str "turnState") (opt "images" Images.decoder []) (str "sendState") (str "ref")
 
 
 -- CONVERSATIONS
@@ -852,7 +854,8 @@ reviewProposal thread action p token =
 
         fields =
             if action == "edit" then
-                [ ( "kind", E.string n.kind ), ( "text", E.string n.text )
+                [ ( "images", E.list Images.encode n.images )
+                , ( "kind", E.string n.kind ), ( "text", E.string n.text )
                 , ( "status", E.string n.status ), ( "by", E.string n.by )
                 , ( "evidence", items n.evidence ), ( "labels", items n.labels )
                 , ( "blockedBy", items n.blockedBy ), ( "blocking", E.bool n.blocking )
@@ -959,22 +962,32 @@ type ConversationAction
     | Resume String
 
 
-actOnConversation : ConversationAction -> (Result Error ConversationDetail -> msg) -> Cmd msg
-actOnConversation action =
+actOnConversation : List String -> ConversationAction -> (Result Error ConversationDetail -> msg) -> Cmd msg
+actOnConversation uploads action =
+    let
+        imageFields =
+            if List.isEmpty uploads then
+                []
+            else
+                [ ( "uploads", E.list (\url -> E.object
+                    [ ( "type", E.string (if String.startsWith "data:image/png;" url then "image/png" else "image/jpeg") )
+                    , ( "data", E.string (String.split "," url |> List.drop 1 |> List.head |> Maybe.withDefault "") )
+                    ]) uploads ) ]
+    in
     let
         send path fields =
             conversationRequest path (Just (E.object fields)) conversationDetail
     in
     case action of
         Create text model ->
-            send "" (( "text", E.string text ) :: (if model == "" then [] else [ ( "model", E.string model ) ]))
+            send "" (imageFields ++ (( "text", E.string text ) :: (if model == "" then [] else [ ( "model", E.string model ) ])))
 
         Continue id text pausedTurn ->
             send ("/" ++ escape id ++ "/messages")
-                (( "text", E.string text ) :: (case pausedTurn of
+                (imageFields ++ (( "text", E.string text ) :: (case pausedTurn of
                     Just n -> [ ( "pausedTurn", E.int n ) ]
                     Nothing -> []
-                ))
+                )))
 
         Pause id ->
             send ("/" ++ escape id ++ "/pause") []
@@ -1211,7 +1224,8 @@ alwaysAllow p ruleScope save =
 
 
 type alias Note =
-    { answeredQuestion : String
+    { images : List Images.Image
+    , answeredQuestion : String
     , id : String
     , rev : Int
     , kind : String
@@ -1240,6 +1254,7 @@ type alias Note =
 note : Decoder Note
 note =
     D.succeed Note
+        |> andMap (opt "images" Images.decoder [])
         |> andMap (str "answeredQuestion")
         |> andMap (str "id")
         |> andMap (int "rev")

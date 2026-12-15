@@ -4,6 +4,7 @@ module Page.Memory exposing (Field(..), Filters, Model, Msg, annotatedCard, card
 label, kind and status; a note's history; the brief agents get.
 -}
 
+import Images
 import Api exposing (Note)
 import Delete
 import Discuss
@@ -441,6 +442,7 @@ annotatedCard annotate n attrs proof foot =
         , Ui.when (n.answeredQuestion /= "")
             (div [ class "note-card-question" ] [ Ui.icon Icon.circleQuestionMark, span [] [ text n.answeredQuestion ] ])
         , div [ class "note-card-text" ] [ text n.text, annotate Content ]
+        , Images.gallery n.images
         , div [ class "tags note-badges" ] (badges annotate n)
         , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map proof n.evidence)))
         , Ui.when (n.labels /= []) (div [ class "tags" ] (List.map (\l -> span [ class "label" ] [ text l ]) n.labels))
@@ -517,6 +519,7 @@ historyView shared h =
                                 , Ui.timeAgo shared.clock r.updatedAt
                                 ]
                             , div [ class "prose" ] [ text r.text ]
+                            , Images.gallery r.images
                             , Ui.when (r.options /= [])
                                 (div [ class "faint" ]
                                     [ text ("options: " ++ String.join " · " r.options ++ (if r.recommended == "" then "" else " · recommends " ++ r.recommended)) ]

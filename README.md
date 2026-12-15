@@ -455,6 +455,27 @@ factory and notes module until they are reopened; fab still reads their
 
 ## Chief conversations over HTTP
 
+Attach or paste PNG or JPEG images in Conversations to start a turn (up to
+16, 5 MiB and 24 megapixels each). Unsent images stay in memory, not draft
+storage. Active-turn mailbox follow-ups are text only. On the wire a turn
+opener may include `uploads: [{type, data}]` (MIME type and base64 transport
+bytes). The chief receives native image blocks, not encoded text, including
+when a thread is reopened. A proposal can reuse these images in order with
+`imageIds` and `captions`. Use Edit → Remove image → Save draft before
+accepting to exclude a screenshot. Acceptance alone doesn't start work.
+
+Images are private to the installation. The database stores the pixels once;
+turns, proposals, note revisions and workstream state retain ordered references.
+`GET /v1/images/{id}` serves only those images, never paths or arbitrary files.
+These are separate from the screenshots explicitly attached to PR plans.
+Builders can supply workspace paths in `writeNote(images: […], captions: […])`.
+A failed upload rejects the entire write. Omit images to retain them or send
+`[]` to clear them. `brief` and `notes` summarize images. `readNote` returns
+current images by default; pass `images: []` for text or `[2, 1]` to select by
+one-based position. A new builder gets the adopted TASK images automatically.
+Upgrade the server before opening new sessions; already-held sessions keep
+their original tools until reopened.
+
 A thread belongs to this installation, not to a checkout or TASK. Use JSON:
 
 - `POST /v1/conversations` with `{"text":"What needs me?"}` (optional
