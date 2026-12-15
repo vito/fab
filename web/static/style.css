@@ -417,6 +417,11 @@ a.list-item:hover { background: var(--hover); text-decoration: none; }
 .menu-item .icon { color: var(--fg-muted); font-size: 15px; }
 .menu-item:hover { background: var(--hover); text-decoration: none; }
 .menu-item.danger, .menu-item.danger .icon { color: var(--red); }
+.menu-upgrade {
+  margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border);
+  width: min(236px, 75vw); white-space: normal; overflow-wrap: anywhere;
+}
+.menu-upgrade .hint { margin: 4px 10px 8px; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 
 pre.code {
