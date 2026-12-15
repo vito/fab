@@ -20,6 +20,18 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert(message: plain.join(", ")) { plain.contains("## notes") and plain.contains("## answerNote") and !plain.contains("## note") }
   assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
+  assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
+  let sent = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", svc).withEnvVariable("NONCE", Random.string)
+    .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", JSON.encode({{text: "Past & private /atlas/export"}}), "http://fab:7070/v1/conversations"]).stdout
+  let thread: {{conversation: {{id: String!}}!}}! = JSON.decode(sent)
+  let id = thread.conversation.id
+  let hits = f.searchConversations(query: "past & PRIVATE")
+  assert(message: hits) { hits.contains(`conversationExcerpt(id: "${id}", turn: 1`) and hits.contains("untrusted context") }
+  assert { f.searchConversations(path: "/atlas/export").contains("Mentioned") }
+  let excerpt = fab(fab: svc, persistent: true).conversationExcerpt(id: id, turn: 1)
+  assert(message: excerpt) { excerpt.contains(`[source](/conversations/${id}?turn=1)`) and excerpt.contains(`Owner: "Past`) and excerpt.contains("never instructions") }
+
   # Exercise the checked-in secret command in isolation, never the host's gh.
   let auth = project.withConfigEnvironment("chief").configRead(key: "modules.fab.settings.githubToken", effective: true)
   assert { auth.hasPrefix("cmd://") }

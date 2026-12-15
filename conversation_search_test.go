@@ -2,7 +2,6 @@ package fab
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -94,19 +93,34 @@ func TestConversationSearch(t *testing.T) {
 	for _, q := range []string{"", "a&offset=-1", strings.Repeat("a", 257)} {
 		call(t, srv, "GET", chats+"/search?q="+q, nil, 400, nil)
 	}
+	if err := st.renameThread(ctx, id, "Owner-only title"); err != nil {
+		t.Fatal(err)
+	}
+	search("Owner-only", "&recall=true")
+	for _, private := range []string{"hidden", "Trace", "lookup", "found"} {
+		search(private, "&recall=true")
+	}
+	var excerpt struct{ Chief string }
+	call(t, srv, "GET", chats+"/excerpt?id="+id+"&turn=1", nil, 200, &excerpt)
+	if excerpt.Chief != strings.Repeat("🍐", 90)+"[Ä]"+strings.Repeat("界", 90) {
+		t.Fatal(excerpt)
+	}
 	for name, value := range map[string]string{"X-Fab-Persistent": "1", "X-Fab-Client": "chief"} {
-		req, err := http.NewRequest("GET", srv.URL+chats+"/search?q=first", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set(name, value)
-		res, err := srv.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != 403 {
-			t.Fatalf("%s: %s", name, res.Status)
+		for _, opts := range []string{"", activity, "&recall=true" + activity, "&recall=true"} {
+			req := httptest.NewRequest("GET", chats+"/search?q=first"+opts, nil)
+			req.Header.Set(name, value)
+			res := httptest.NewRecorder()
+			Handler(st, nil).ServeHTTP(res, req)
+			if opts != "&recall=true" {
+				if res.Code != 403 {
+					t.Fatalf("%s %s: %d", name, opts, res.Code)
+				}
+				continue
+			}
+			var got conversationResults
+			if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got.Hits) != 1 || got.Hits[0].Title != "" || got.Hits[0].Source != "/conversations/"+id+"?turn=1" {
+				t.Fatalf("%s: %s", name, res.Body)
+			}
 		}
 	}
 }

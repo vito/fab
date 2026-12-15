@@ -1,0 +1,83 @@
+package fab
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+)
+
+const (
+	searchPage  = 10
+	excerptSize = 2400
+)
+
+func (x turn) source() string {
+	return fmt.Sprintf("/conversations/%s?turn=%d", x.ID, x.Number)
+}
+
+func (h conversationHit) forRecall(x turn, at int) conversationHit {
+	h.Message, h.Block = -1, -1
+	h.Turn, h.Source, h.State, h.UpdatedAt = x.Number, x.source(), x.State, x.UpdatedAt
+	h.Offset = max(0, at-600)
+	return h
+}
+
+func recallOffset(r *http.Request) (int, error) {
+	s := r.URL.Query().Get("offset")
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseUint(s, 10, 31)
+	return int(n), err
+}
+
+// Offsets count Unicode characters across the two fields, not bytes or
+// synthetic role labels. Preserve authorship even deep into a long turn.
+func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	values := r.URL.Query()
+	var x turn
+	x.ID = values.Get("id")
+	n, err := strconv.Atoi(values.Get("turn"))
+	offset, offErr := recallOffset(r)
+	if err != nil || n < 1 || x.ID == "" || offErr != nil {
+		httpError(w, 400, errors.New("give an id, positive turn and optional nonnegative offset"))
+		return
+	}
+	if !s.r.ownsThread(x.ID) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	x.Number = n
+	var raw []byte
+	err = s.st.db.QueryRowContext(r.Context(), `SELECT input,output,state FROM conversation_turns WHERE id=? AND turn=?`, x.ID, n).Scan(&x.Input, &raw, &x.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	if err := json.Unmarshal(raw, &x.Output); err != nil {
+		storeError(w, err)
+		return
+	}
+	owner, chief := []rune(x.Input), []rune(x.replyText())
+	if offset >= len(owner)+len(chief) {
+		httpError(w, 400, errors.New("offset beyond turn"))
+		return
+	}
+	end := offset + excerptSize
+	next := 0
+	if end < len(owner)+len(chief) {
+		next = end
+	}
+	writeJSON(w, 200, map[string]any{
+		"owner": string(owner[min(len(owner), offset):min(len(owner), end)]),
+		"chief": string(chief[max(0, offset-len(owner)):min(len(chief), max(0, end-len(owner)))]),
+		"state": x.State, "source": x.source(), "next": next,
+	})
+}

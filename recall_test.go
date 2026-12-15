@@ -1,0 +1,207 @@
+package fab
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestRecallWorkstreamActions(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	const path = "atlas/export"
+	if _, _, err := s.CreateWorkstream(ctx, Workstream{ID: path, Title: "Export", Brief: "CSV"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(s, nil))
+	defer srv.Close()
+	for _, tc := range []struct{ tool, args, relation string }{
+		{"answerQuestion", `{"id":"atlas/export:Q-1"}`, "Answered question"},
+		{"answerPrompt", `{"prompt":"atlas/export:private-id","text":"private reply"}`, "Answered prompt"},
+		{"prompts", `{"workstream":"/atlas/export"}`, "Inspected"},
+		{"note", `{"id":"/atlas/export"}`, "Inspected"},
+	} {
+		id, err := s.accept(ctx, "", "Go ahead", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1, Output: []AgentMessage{
+			{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", CallID: "1", ToolName: tc.tool, Arguments: json.RawMessage(tc.args)}}},
+			{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: "1", Text: "private receipt"}}},
+		}}
+		if err := s.checkpoint(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		var detail threadDetail
+		call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
+		if len(detail.Related) != 1 || detail.Related[0].Path != path || detail.Related[0].Relation != tc.relation {
+			t.Fatalf("%s: %+v", tc.tool, detail.Related)
+		}
+		var page struct{ Hits []conversationHit }
+		call(t, srv, "GET", chats+"/search?path="+path, nil, 200, &page)
+		if len(page.Hits) == 0 || page.Hits[0].ID != id || page.Hits[0].Relation != tc.relation || page.Hits[0].After != "Go ahead" {
+			t.Fatalf("%s: %+v", tc.tool, page.Hits)
+		}
+	}
+	var private struct{ Hits []conversationHit }
+	call(t, srv, "GET", chats+"/search?q=private", nil, 200, &private)
+	if len(private.Hits) != 0 {
+		t.Fatal(private.Hits)
+	}
+}
+
+func TestRecallPathLocation(t *testing.T) {
+	const path = "atlas/export"
+	paths := formerPaths{"old/orders": path}
+	long := strings.Repeat("注文", 1600) + " See /old/orders."
+	for _, chief := range []bool{false, true} {
+		x := turn{Input: long}
+		if chief {
+			x.Input = "Go ahead 👍"
+			x.Output = []AgentMessage{textMessage("ASSISTANT", long)}
+		}
+		q := conversationSearch{recall: true, path: path, paths: paths}
+		ref := x.references(paths, nil, false)[path]
+		got := q.pathHit(x, 0, ref)
+		if got.Offset == 0 || got.Match != "/old/orders" || (got.Kind == "chief") != chief {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestRecallAcrossThreads(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "fab.db")
+	s, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []NoteInput{{ID: "other/rule", Kind: "DECISION", Text: "Blue"}, {ID: "atlas/read", Kind: "TASK", Text: "Read"}} {
+		if _, err := s.PutNote(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.CreateWorkstream(ctx, Workstream{ID: "atlas/export", Title: "Export", Brief: "CSV"}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.accept(ctx, "", "Look at /atlas/read. And atlas/reader?", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/policy", Kind: "DECISION", Text: "hidden draft"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.changeProposal(ctx, id, "accept", proposalRequest{Version: p.Version, Note: NoteInput{ID: p.Note.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1, Output: []AgentMessage{
+		{Role: "ASSISTANT", Blocks: []MessageBlock{
+			{Kind: "THINKING", Text: "hidden reasoning", Signature: "hidden signature"},
+			{Kind: "TOOL_CALL", CallID: "a", ToolName: "writeNote", Arguments: json.RawMessage(`"{\"id\":\"/other/rule\",\"text\":\"hidden\"}"`)},
+			{Kind: "TOOL_CALL", CallID: "b", ToolName: "startWorkstream", Arguments: json.RawMessage(`{}`)},
+			{Kind: "TOOL_CALL", CallID: "c", ToolName: "answerNote", Arguments: json.RawMessage(`{"id":"atlas/read"}`)},
+		}},
+		{Role: "USER", Blocks: []MessageBlock{
+			{Kind: "TOOL_RESULT", CallID: "c", Text: "hidden error", Errored: true},
+			{Kind: "TOOL_RESULT", CallID: "b", Text: "started atlas/export: Export · repo"},
+			{Kind: "TOOL_RESULT", CallID: "a", Text: "noted other/rule (rev 1): DECISION OPEN"},
+		}},
+	}}
+	if err := s.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.accept(ctx, id, "Another question", "", false); err != nil {
+		t.Fatal(err)
+	}
+	x.Number = 2
+	x.Output = []AgentMessage{textMessage("ASSISTANT", strings.Repeat("語", 3000)+"CAFÉ"+strings.Repeat("!", 3000))}
+	if err := s.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	for range searchPage {
+		if _, err := s.accept(ctx, "", "café second thread", "", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	demo, err := s.accept(ctx, "", "hidden demo /atlas/read", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	srv := httptest.NewServer(Handler(s, nil))
+	defer srv.Close()
+	var detail threadDetail
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
+	if len(detail.Related) != 4 || !detail.Related[0].Workstream || detail.Related[0].Relation != "Started workstream" || detail.Related[1].Relation != "Accepted proposal" || detail.Related[2].Relation != "Mentioned" || detail.Related[3].Relation != "Wrote note" {
+		t.Fatal(detail.Related)
+	}
+	type results struct {
+		Hits []conversationHit
+		More bool
+	}
+	search := func(query string) results {
+		var out results
+		call(t, srv, "GET", chats+"/search?"+query, nil, 200, &out)
+		return out
+	}
+	for _, link := range detail.Related {
+		got := search("path=" + link.Path)
+		if len(got.Hits) != 1 || got.Hits[0].ID != id || got.Hits[0].Turn != 1 || got.Hits[0].Relation != link.Relation {
+			t.Fatal(got)
+		}
+	}
+	if err := (&Runner{Store: s}).MoveScope(ctx, "atlas/policy", "other/policy"); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
+	if detail.Related[2].Path != "other/policy" || len(search("path=other/policy").Hits) != 1 {
+		t.Fatal(detail.Related)
+	}
+	if got := search("recall=true&path=other/policy"); len(got.Hits) != 1 || got.Hits[0].Relation != "Accepted proposal" {
+		t.Fatal(got)
+	}
+	if got := search("recall=true&path=other/rule"); len(got.Hits) != 0 {
+		t.Fatal("tool-only path in recall", got)
+	}
+	if got := search("recall=true&q=hidden"); len(got.Hits) != 0 {
+		t.Fatal(got)
+	}
+	if got := search("recall=true&q=caf%C3%A9"); len(got.Hits) != searchPage || !got.More {
+		t.Fatal(got)
+	}
+	got := search("recall=true&q=caf%C3%A9&offset=10")
+	if len(got.Hits) != 1 || got.More {
+		t.Fatal(got)
+	}
+	h := got.Hits[0]
+	if h.Source != "/conversations/"+id+"?turn=2" || h.Match != "CAFÉ" || h.Kind != "chief" || h.Title != "" {
+		t.Fatal(h)
+	}
+	var page struct {
+		Owner, Chief, Source string
+		Next                 int
+	}
+	call(t, srv, "GET", fmt.Sprintf("%s/excerpt?id=%s&turn=2&offset=%d", chats, id, h.Offset), nil, 200, &page)
+	if page.Source != h.Source || !strings.Contains(page.Chief, "CAFÉ") || page.Next != h.Offset+excerptSize || utf8.RuneCountInString(page.Chief) != excerptSize || page.Owner != "" {
+		t.Fatal(page)
+	}
+	call(t, srv, "GET", chats+"/excerpt?id="+id+"&turn=1", nil, 200, &page)
+	if page.Owner != detail.Messages[0].Text || page.Chief != "" {
+		t.Fatal(page)
+	}
+	call(t, srv, "GET", chats+"/excerpt?id="+demo+"&turn=1", nil, 404, nil)
+	call(t, srv, "GET", chats+"/excerpt?id="+id+"&turn=3", nil, 404, nil)
+	for _, bad := range []string{"/search", "/search?q=a&path=b", "/search?q=x&offset=-1", "/excerpt?id=x&turn=0"} {
+		call(t, srv, "GET", chats+bad, nil, 400, nil)
+	}
+}
