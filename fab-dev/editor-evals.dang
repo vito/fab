@@ -143,7 +143,7 @@ let editorTurn(seed: LLM!, canned: Boolean!, count: Int!, pins: [String!]!): LLM
   turn
 }
 
-let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned: Boolean!): String! {
+let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned: Boolean!, arm: String! = ""): String! {
   let dir = source.directory("fab-dev/editor-evals/inputs")
   let x: Example! = JSON.decode(dir.file(c.input + ".json").contents)
   let findings = x.findings.filter { f => c.select.contains(f.original) }
@@ -179,6 +179,7 @@ let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned:
     }
     let commits = head.log(base: base).{{sha}}.map { commit => commit.sha }
     let pins = ([x.head, x.base, x.since] + commits).uniq
+    if (arm != "") { seed = armSeed(seed, findings, arm) }
     let turn = editorTurn(seed, canned, findings.length, pins)
     usage = JSON.encode(turn.tokenUsage.{{inputTokens, outputTokens, cachedTokenReads, cachedTokenWrites, totalTokens}})
   }
@@ -199,7 +200,8 @@ let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned:
   JSON.encode({{gate: gate.state.lastGate, error: diagnostic.note}}).trimSuffix("}") + ",\"usage\":" + usage + "}"
 }
 
-let sampleRuns(source: Workspace!, svc: Service!, only: String!, model: String!, repeat: Int!, canned: Boolean!): String! {
+let sampleRuns(source: Workspace!, svc: Service!, only: String!, model: String!, repeat: Int!, canned: Boolean!, arm: String! = ""): String! {
+  if (arm != "" and !editorArms.contains(arm)) { raise "unknown editor arm" }
   let cases: [Sample!]! = JSON.decode(source.file("fab-dev/editor-evals/cases.json").contents)
   let selected = cases.filter { c => only == "" or only == c.name }
   if (repeat < 1 or selected.isEmpty) { raise "select a known case and a positive repeat count" }
@@ -209,7 +211,7 @@ let sampleRuns(source: Workspace!, svc: Service!, only: String!, model: String!,
     let n = 0
     loop {
       let start = currentTimestamp
-      let result = trial(source, svc, c, model, canned) rescue { e: Error! =>
+      let result = trial(source, svc, c, model, canned, arm) rescue { e: Error! =>
         if (canned) { raise e.message } else { JSON.encode({{error: reviewer.sanitizeFailure(message: e.message)}}) }
       }
       rows += [JSON.encode({{name: c.name, start, end: currentTimestamp}}).trimSuffix("}") + ",\"result\":" + result + "}"]

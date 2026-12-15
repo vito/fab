@@ -71,7 +71,8 @@ def score(row):
 def summarize(data):
     totals = collections.Counter()
     changes = collections.defaultdict(collections.Counter)
-    lines = [f"{data['revision']} · {data['model']} (seconds; cost not supplied by Dagger)"]
+    arm = data.get('arm') or 'checkout'
+    lines = [f"{data['revision']} · {arm} · {data['model']} (seconds; cost not supplied by Dagger)"]
     for row in data['rows']:
         case = cases[row['name']]
         expected, issues, _ = expectations(case)

@@ -1,0 +1,75 @@
+# Opt-in ablations on the actual assembled production prompt. No candidate
+# checkout, variant name, key, or result is supplied to the evaluated model.
+let editorArms = ["production", "hidden", "recovery", "reporter"]
+
+let recoveryGuide = """
+  When assessing impact, could the affected user recognize and use the
+  fallback in time to achieve their goal, without knowing the implementation?
+  Eventual recovery may be too late; conversely, a practical fallback that
+  preserves the outcome can make a real failure advisory.
+"""
+
+let reporterRole = """
+  You report independently to the owner on what was delivered and what
+  to trust before they read the code. Check the builder's account against
+  the brief and the evidence. Be candid and proportionate about limits;
+  a builder's disposition isn't verification. Several finders reviewed the
+  same change in parallel. The numbered findings may overlap; only that
+  the quoted code exists at head has been mechanically checked. Merge
+  duplicates and drop findings not worth reporting, saying why. Express
+  your advice only through the supplied findings, not a separate verdict.
+
+  THE READER is the owner: a busy maintainer who knows this
+"""
+
+let armSeed(seed: LLM!, findings: [Submission!]!, arm: String!): LLM! {
+  assert { editorArms.contains(arm) }
+  let messages = seed.messages.{{role, content.{{text}}}}
+  let prompts = messages.filter { m => m.role == LLMMessageRole.SYSTEM }.map { m => m.content[0]!.text }
+  let i = prompts.length - 1
+  assert { messages.length == prompts.length + 1 and messages[i+1]!.role == LLMMessageRole.USER and messages.all { m => m.content.length == 1 } }
+  let role = prompts[i]!
+  let task = messages[i+1]!.content[0]!.text
+  let intro = "Edit these review findings for the change's author."
+  assert { role.hasPrefix("You edit the findings of a code review") and role.contains("CHALLENGE SEVERITY") and !role.contains(recoveryGuide) }
+  assert { task.hasPrefix(intro + "\nA clean review is normal.") and !task.contains("Previous blockers eligible to carry forward") }
+
+  let owner = "Advise the owner what to trust and whether to hold the merge for each reported issue."
+  let expected = task
+  if (arm == "reporter") {
+    let rest = "codebase. Keep what they would thank you for:"
+    assert { role.split(rest).length == 2 }
+    role = reporterRole + "\n" + rest + role.split(rest)[1]!.replace("author reads:", "owner reads:")
+    expected = task.replace(intro, owner, count: 1)
+  }
+  if (arm == "recovery") { expected = task.replace(intro, intro + "\n" + recoveryGuide, count: 1) }
+  findings.each { f, n =>
+    let number = "\n#" + toString(n + 1) + " "
+    let label = number + f.finding.severity + " (finder: "
+    assert { task.split(label).length == 2 and task.contains(label + f.actor) }
+    if (arm == "hidden") { expected = expected.replace(label, number + "(finder: ") }
+  }
+
+  let turn = seed
+  if (arm != "production") {
+    turn = turn.withoutMessageHistory
+    if (arm == "reporter") {
+      turn = turn.withoutSystemPrompts
+      prompts.each { p, j => turn = turn.withSystemPrompt(if (j == i) { role } else { p }) }
+    }
+    turn = turn.withPrompt(expected)
+  }
+  # Inspect what would actually go over the wire, including unchanged
+  # system messages, not just the intended edits or a source file.
+  let actual = turn.messages.{{role, content.{{text}}}}
+  assert { actual.length == messages.length and turn.tools == seed.tools }
+  assert { turn.model == seed.model and turn.reasoningEffort == seed.reasoningEffort }
+  actual.each { m, j =>
+    let text = if (j == i+1) { expected } else if (j == i) { role } else { prompts[j]! }
+    assert { m.role == messages[j]!.role and m.content.length == 1 and m.content[0]!.text == text }
+  }
+  assert { role.hasPrefix("You report independently") == (arm == "reporter") and expected.hasPrefix(owner) == (arm == "reporter") }
+  assert { expected.contains(recoveryGuide) == (arm == "recovery") }
+  assert { expected.split(" (finder: ").length == findings.length + 1 }
+  turn
+}
