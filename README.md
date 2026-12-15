@@ -834,17 +834,20 @@ step, exception or next action doesn't match what ships.
   on paper. Surface surprising outcomes for design review; don't adjust the
   rules to fit the drawing.
 - Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. Chromium
-  compares the visible map with `factory.machine` (phases **and** edges),
-  gate choices with their actual destinations, and the local walkthrough
-  with `step` on canned observations. Step with the keyboard on a narrow
-  screen. Back and Reset must only change the illustration.
+  selects each phase in Explore routes, compares the visible pills and SVG
+  arrows with `factory.machine`, checks the gate-cap controls against their
+  actual destinations, and compares playback with `step` on canned observations.
+  Try the guide with the keyboard on a narrow screen. Edit and accept the
+  proposal, inspect the export brief, answer JSON and start. In Waiting on you,
+  answer the builder and switch to Notes: look for the same decision there.
+  Check the task again after merge. Nothing in the guide writes to the server.
 - Separately, follow `atlas/export` in a fresh demo (`fab-dev/lifecycle.mjs`).
   Check the inherited decision and the sibling exclusion in Brief, then
   compare the two blocked tasks before and after CSV. Verify both revisions,
   prefill without a start, adoption at the same path and completion evidence.
   The demo scripts a gate **rerun** and **simulates** the owner merge; it
   isn't evidence for the automatic kick-back.
-- Check causes and waits too. Compare each row with `factory/rules.dang`,
+- Check causes and waits too. Compare each route with `factory/rules.dang`,
   the relevant `fab-dev/factory-*` checks (especially waiting, steer,
   kick-backs, closed PRs, retry and abandonment) and actual controls. Check
   TASK effects in `ledger.go`, routing in `runner.go` and derived badges in

@@ -96,7 +96,7 @@ type Page
     | Scopes Scopes.Model
     | Memory Memory.Model
     | Sessions Sessions.Model
-    | HowItWorks Int
+    | HowItWorks Guide.Model
     | NotFound
 
 
@@ -143,7 +143,7 @@ type PageMsg
     | ScopesMsg Scopes.Msg
     | MemoryMsg Memory.Msg
     | SessionsMsg Sessions.Msg
-    | GuideStep Int
+    | GuideStep Guide.Msg
 
 
 main : Program D.Value Model Msg
@@ -245,7 +245,7 @@ route shared url =
         ( Conversations (Chats.Thread (String.dropLeft (String.length "/conversations/") path |> Url.percentDecode |> Maybe.withDefault "")), Cmd.none )
 
     else if path == "/how-it-works" then
-        ( HowItWorks 0, Task.perform (always NoOp) (Dom.setViewport 0 0) )
+        ( HowItWorks Guide.init, Task.perform (always NoOp) (Dom.setViewport 0 0) )
 
     else if String.startsWith "/ws/" path then
         let
@@ -488,8 +488,8 @@ updatePage shared event page =
         ( MemoryMsg m, Memory p ) ->
             Memory.update shared m p |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
-        ( GuideStep index, HowItWorks _ ) ->
-            ( HowItWorks index, Cmd.none )
+        ( GuideStep m, HowItWorks p ) ->
+            Guide.update m p |> Tuple.mapBoth HowItWorks (Cmd.map GuideStep)
 
         ( SessionsMsg m, Sessions p ) ->
             Sessions.update shared m p |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
@@ -538,8 +538,8 @@ view model =
                 Conversations target ->
                     mapDoc ChatMsg (Chats.view model.shared target model.chats)
 
-                HowItWorks index ->
-                    mapDoc (GuideStep >> OnPage model.visit) (Guide.view index)
+                HowItWorks m ->
+                    mapDoc (GuideStep >> OnPage model.visit) (Guide.view m)
 
                 NotFound ->
                     { title = "Not found · fab"

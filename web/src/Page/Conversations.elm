@@ -1,4 +1,4 @@
-port module Page.Conversations exposing (Model, Msg(..), Target(..), enter, init, leave, new, subscriptions, update, view, working)
+port module Page.Conversations exposing (Model, Msg(..), Target(..), article, enter, init, leave, new, subscriptions, update, view, working)
 
 {-| Only the visible transcript is resident. Drafts and writes belong to their
 own URLs, even when the owner leaves the page before a receipt comes back.
@@ -931,10 +931,6 @@ history name messages proposals preview =
 committed : String -> List Api.Transcript -> List Api.Proposal -> Html Msg
 committed name messages proposals =
     let
-        article mine label content =
-            Html.article [ class "chat-message", classList [ ( "mine", mine ) ] ]
-                (Html.strong [] [ text label ] :: content)
-
         rowView row =
             case row of
                 Input state body ->
@@ -963,6 +959,12 @@ committed name messages proposals =
             List.foldl append ( 0, [] ) (List.foldr collect [] messages)
     in
     div [] (List.reverse reversed ++ refs last)
+
+
+article : Bool -> String -> List (Html msg) -> Html msg
+article mine label content =
+    Html.article [ class "chat-message", classList [ ( "mine", mine ) ] ]
+        (Html.strong [] [ text label ] :: content)
 
 
 type Row

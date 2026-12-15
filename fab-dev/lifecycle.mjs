@@ -19,39 +19,20 @@ try {
   await visit('/how-it-works');
   await guide.getByRole('heading', { name: 'How it works' }).waitFor();
 
-  // Inspect the visible diagram, not just a parallel list of IDs in the source.
-  const machine = JSON.parse(process.env.MACHINE);
-  const rows = guide.locator('[data-from]:visible');
-  const covered = await rows.evaluateAll(nodes => nodes.map(n => ({
-    from: n.dataset.from,
-    label: n.querySelector('.pill').innerText.toLowerCase(),
-    description: n.querySelector('p').innerText,
-    stay: n.querySelector('.hold').innerText,
-    routes: [...n.querySelectorAll('[data-to]')].filter(e => e.offsetHeight).map(e => ({
-      to: e.dataset.to, label: e.querySelector('.pill').innerText.toLowerCase(),
-      cause: e.firstElementChild.innerText.trim(),
-    })),
-  })));
-  assert.deepEqual(covered.map(r => r.from), machine.phases);
-  const edges = [];
-  for (const {from, label, description, stay, routes} of covered) {
-    assert.equal(label, from);
-    assert(description && stay);
-    for (const route of routes) {
-      assert.equal(route.to, route.label);
-      assert(route.cause);
-      edges.push(`${from}:${route.to}`);
-    }
-  }
-  assert.deepEqual(edges.sort(), machine.transitions.map(t => `${t.from}:${t.to}`).sort());
-  const cause = (from, to) => covered.find(r => r.from === from).routes.find(r => r.to === to).cause;
-  for (const {action, to} of JSON.parse(process.env.GATE_CHOICES)) {
-    assert(cause('gate', to).includes(action), `${action} must lead to ${to}`);
-  }
-  for (const phase of ['gate', 'deliver', 'done', 'failed']) assert.match(cause(phase, 'build'), /Steer/);
-  for (const phase of ['build', 'gate', 'deliver']) assert.match(cause('failed', phase), /Retry/);
-  assert.match(covered.find(r => r.from === 'failed').stay, /Abandon.*DROPPED/);
-  console.log('✔ direct link, navigation, all machine phases and edges, gate choices');
+  const mutations = [];
+  page.on('request', req => { if (req.method() !== 'GET') mutations.push(req.url()); });
+  const btn = name => guide.getByRole('button', { name, exact: true });
+  const press = async name => {
+    await btn(name).press('Enter');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow after ${name}`);
+  };
+  const active = guide.locator('.station.active');
+  const phase = async expected => {
+    assert.equal(await active.getAttribute('data-phase'), expected);
+    assert.equal((await active.innerText()).toLowerCase(), expected);
+  };
+  const activity = guide.locator('.pointer');
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
@@ -62,47 +43,144 @@ try {
   // the no-phase-change steps, before writing anything to the demo ledger.
   await page.setViewportSize({ width: 375, height: 800 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const mutations = [];
-  page.on('request', req => { if (req.method() !== 'GET') mutations.push(req.url()); });
-  const next = guide.locator('.advance');
-  const record = guide.locator('.record');
-  const status = guide.locator('.export-state');
-  const docs = guide.locator('.dependency');
-  const step = async name => {
-    assert.equal(await next.innerText(), name);
-    assert(await next.evaluate(n => n === document.activeElement));
-    await page.keyboard.press('Enter');
-    await page.waitForFunction(old => document.querySelector('.advance').innerText !== old, name);
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'mobile overflow');
-  };
-  await next.focus();
-  assert.match(await record.innerText(), /QUESTION.*AGENT · OPEN/s);
-  assert.match(await status.innerText(), /Blocked/);
-  await step('Answer CSV');
-  assert.match(await record.innerText(), /DECISION.*USER · OPEN.*CSV.*QUESTION.*Which format/s);
-  assert.match(await status.innerText(), /Ready/);
-  assert.match(await docs.innerText(), /Blocked/);
-  await step('Prefill Start…');
-  assert.equal(await guide.locator('.here').count(), 0);
+  await press('Accept');
+  assert.match(await guide.locator('.deferred').innerText(), /not started.*CSV or JSON.*later.*atlas\/export\/format/s);
+  await press('See in Atlas');
+  assert.match(await guide.locator('.brief-sample').innerText(), /Use UTC.*Which format/s);
+  await press('Next: Notes');
+  await press('Answer');
+  const answerCard = guide.locator('.answer-slot [data-note="atlas/export/format"]');
+  assert.match(await answerCard.innerText(), /Question.*blocking/s);
+  assert.match(await guide.locator('.task-slot').innerText(), /blocked/);
+  await press('CSV');
+  assert.match(await answerCard.innerText(), /CSV.*decision.*you.*rev 2/s);
+  assert.match(await guide.locator('.task-slot').innerText(), /Ready.*Not started/s);
+  await press('Show connections');
+  assert.match(await guide.locator('.dependent').innerText(), /docs\/help.*blocked/s);
+  assert.match(await guide.locator('.scope-tree').innerText(), /locale.*inherited.*import\/dates.*outside/s);
+  await press('rev 2 · just now');
+  assert.equal(await guide.locator('.leader:visible').count(), 5);
+  assert.doesNotMatch(await guide.locator('.latest').innerText(), /OPEN/);
+  await press('rev 2 · just now');
+  assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*question.*rev 1/s);
+  assert.equal(await guide.locator('.anatomy [data-note="atlas/export/format"]').count(), 2);
+  await press('Back to task');
+  await press('Start…');
+  assert.equal(await active.count(), 0);
   const trace = JSON.parse(process.env.TRACE_PHASES);
-  const actions = ['Start', 'Launch builder', 'Check push', 'BLOCK · kick back', 'Check fix', 'PASS',
-    'Open draft', 'Merge on GitHub', 'Check merge', 'Steer · add refunds'];
-  assert.equal(trace.length, actions.length);
-  for (const [i, action] of actions.entries()) {
-    await step(action);
-    assert.equal(await guide.locator('.here').getAttribute('data-from'), trace[i]);
-    assert.equal((await guide.locator('.current .pill').last().innerText()).toLowerCase(), trace[i]);
-    assert.match(await docs.innerText(), trace[i] === 'done' ? /Ready/ : /Blocked/);
-    assert.match(await guide.locator('.task-note').innerText(), trace[i] === 'done' ? /DONE.*atlas#42/s : /OPEN.*None/s);
+  const frames = [/adopted/, /Builder/, /Lee.*Jo.*42.*Automatic kick-back/s, /"Lee, Jo"/, /PASS/,
+    /Open draft/, /Merge on GitHub/, /Merged/, /docs\/help.*Ready/s, /#42 in history.*blocked/s];
+  assert.equal(trace.length, frames.length);
+  for (const [i, expected] of frames.entries()) {
+    await press(({0:'Start', 7:'Merge on GitHub', 9:'Steer · add refunds'})[i] || 'Next frame');
+    await phase(trace[i]);
+    assert.match(await activity.innerText(), expected);
+    assert.equal(await guide.locator('.origin .evidence:visible').count(), Number(i === 8));
+    if (i === 8) assert.match(await guide.locator('.origin').innerText(), /done.*atlas#42/s);
   }
-  assert.match(await guide.locator('.task-note').innerText(), /DONE · sample\/atlas#42/);
-  await guide.getByRole('button', { name: 'Back' }).click();
-  await guide.locator('.here[data-from="done"]').waitFor();
-  await guide.getByRole('button', { name: 'Reset example' }).click();
-  await guide.getByRole('button', { name: 'Answer CSV' }).waitFor();
-  assert.deepEqual(mutations, []);
-  console.log('✔ local trace matches observed factory steps, mobile keyboard and reset without writes');
+  await press('Previous frame');
+  await phase('done');
   await page.setViewportSize({ width: 1280, height: 900 });
+
+  // Select each phase. Verify the actual SVG strokes connect its pill to
+  // each labelled destination (even horizontal/vertical zero-area paths).
+  const machine = JSON.parse(process.env.MACHINE);
+  await press('Explore routes');
+  assert.deepEqual(await guide.locator('.station:visible').evaluateAll(ns => ns.map(n => n.dataset.phase).sort()), [...machine.phases].sort());
+  const edges = [];
+  for (const from of machine.phases) {
+    await press(from[0].toUpperCase() + from.slice(1));
+    await phase(from);
+    const paths = await guide.locator('svg path[data-from]').evaluateAll(paths => paths.map(p => {
+      const near = (dist, key) => {
+        const {x,y} = p.getPointAtLength(dist).matrixTransform(p.getScreenCTM());
+        const b = document.querySelector(`[data-phase="${key}"]`).getBoundingClientRect();
+        return Math.max(b.left-x, x-b.right, b.top-y, y-b.bottom) < 12;
+      };
+      const len = p.getTotalLength();
+      return { ...p.dataset, drawn: len > 10 && getComputedStyle(p).stroke !== 'none' &&
+        near(0, p.dataset.from) && near(len, p.dataset.to) };
+    }));
+    assert.equal(paths.length, await guide.locator('.cause:visible').count());
+    assert(await guide.locator('.hold').innerText());
+    for (const p of paths) {
+      assert.equal(p.from, from);
+      assert(p.drawn, `${from} → ${p.to} disconnected`);
+      const cause = guide.locator(`[data-destination="${p.to}"]:visible`);
+      assert.equal((await cause.locator('.pill').innerText()).toLowerCase(), p.to);
+      const label = await cause.locator('span').first().innerText();
+      assert(label);
+      if (from === 'failed') assert.match(label, /Retry/);
+      if (p.to === 'build' && from !== 'intake') assert.match(label, /Steer/);
+      edges.push(`${from}:${p.to}`);
+    }
+  }
+  assert.deepEqual(edges.sort(), machine.transitions.map(t => `${t.from}:${t.to}`).sort());
+  await press('Back to example');
+  await phase('done');
+  for (const {action, to} of JSON.parse(process.env.GATE_CHOICES)) {
+    await press('Third BLOCK');
+    await phase('gate');
+    await press(action);
+    await phase(to);
+  }
+  for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
+      ['No verdict','Deliver anyway as a draft','deliver'], ['PR closed','Reopen','deliver'],
+      ['Failure','Retry','build'], ['Failure','Abandon','failed']]) {
+    await press(scenario);
+    await press(action);
+    await phase(to);
+  }
+  assert.match(await guide.locator('.origin').innerText(), /dropped/);
+  assert.match(await activity.innerText(), /Ready/);
+  await press('Review blocks');
+  await press('Pause');
+  await page.waitForTimeout(3600);
+  await phase('gate');
+  await press('Play');
+  await guide.getByText('Quote the customer name').waitFor();
+  await phase('build');
+  await press('Reset example');
+  await press('Edit');
+  await guide.getByLabel('Task title').fill('Download orders');
+  await press('Save draft');
+  await press('Accept');
+  await press('See in Atlas');
+  const sampleBrief = guide.locator('.brief-sample');
+  assert.match(await sampleBrief.innerText(), /Download orders/);
+  assert.doesNotMatch(await sampleBrief.innerText(), /Skip blanks/);
+  await press('Notes');
+  await press('Answer');
+  await press('JSON');
+  assert.match(await answerCard.innerText(), /JSON.*decision/s);
+  await press('Scopes');
+  assert.match(await sampleBrief.innerText(), /Download orders.*JSON/s);
+  await press('Workstreams');
+  await press('Start');
+  await press('Next frame');
+  assert.match(await activity.innerText(), /JSON.*export.json/s);
+  await press('Waiting on you');
+  const cancelled = guide.locator('[data-note="atlas/export/cancelled"]');
+  assert.match(await cancelled.innerText(), /Include cancelled orders/);
+  await press('No');
+  await phase('build');
+  assert.match(await cancelled.innerText(), /No.*decision.*you/s);
+  await press('Notes');
+  assert.match(await cancelled.innerText(), /No.*decision.*you/s);
+  await press('Workstreams');
+  await phase('build');
+  for (let i = 0; i < 3; i++) await press('Next frame');
+  await press('Merge on GitHub');
+  await press('Next frame');
+  for (const chapter of ['Notes', 'Scopes', 'Workstreams']) {
+    await press(chapter);
+    assert.match(await guide.locator('[data-note="atlas/export"]').innerText(), /Download orders.*done.*atlas#42/s);
+  }
+  await phase('done');
+  await press('Reset example');
+  assert.equal(await guide.locator('a').count(), 0);
+  assert.deepEqual(mutations, []);
+  console.log('✔ rendered machine, gate choices, mobile keyboard trace, automatic repair and reset without writes');
 
   // Follow the guide's example. The API stands in for the chief's writes.
   const task = 'atlas/export', question = `${task}/format`;
@@ -116,7 +194,7 @@ try {
   await note({ id: 'atlas/locale', kind: 'DECISION', text: 'Use UTC' });
   await note({ id: 'atlas/import/dates', kind: 'DECISION', text: 'Skip blanks' });
   await note({ id: 'docs/help', kind: 'TASK', text: 'Document export', blockedBy: [task] });
-  await guide.getByRole('link', { name: 'Scopes' }).click();
+  await nav('Scopes');
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
   await scope.click();
