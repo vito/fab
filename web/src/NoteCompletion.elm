@@ -51,6 +51,13 @@ prefix =
         |> Maybe.withDefault Regex.never
 
 
+-- Related consumes everything from // to whitespace, even punctuation
+-- which would normally start a fresh token (e.g. ?q=(/name).
+insideUrl : Regex.Regex
+insideUrl =
+    Regex.fromString "//\\S*$" |> Maybe.withDefault Regex.never
+
+
 suffix : Regex.Regex
 suffix =
     Regex.fromString "^[a-zA-Z0-9._/-]*[a-zA-Z0-9_/-]" |> Maybe.withDefault Regex.never
@@ -69,7 +76,7 @@ tokenAt body caret end =
                         Regex.find suffix (String.dropLeft caret body)
                             |> List.head |> Maybe.map .match |> Maybe.withDefault ""
                 in
-                if String.contains "//" (path ++ rest) || (String.endsWith "." path && rest == "") then
+                if String.contains "//" (path ++ rest) || Regex.contains insideUrl (String.left caret body) then
                     Nothing
 
                 else
@@ -120,7 +127,13 @@ suggest token m =
                 |> Maybe.map (\n -> ( if note.path == token.query then -1 else n, note ))
 
         hits =
-            m.notes |> List.filterMap score |> List.sortBy Tuple.first |> List.take 20 |> List.map Tuple.second
+            -- A sentence may have ended, but a dotted name may continue.
+            -- Hide suggestions without discarding this lookup.
+            if token.end == token.caret && String.endsWith "." token.query then
+                []
+
+            else
+                m.notes |> List.filterMap score |> List.sortBy Tuple.first |> List.take 20 |> List.map Tuple.second
     in
     ( { m | token = Just token, hits = hits, index = 0 }, revealNoteOption () )
 
@@ -177,7 +190,13 @@ attributes wrap m =
 
         input =
             D.map2 Input Events.targetValue
-                (D.oneOf [ D.field "completed" (D.succeed Nothing), cursor ])
+                (D.oneOf
+                    [ D.field "completed" (D.succeed Nothing)
+                    , D.field "inputType" D.string
+                        |> D.andThen (\kind -> if String.startsWith "history" kind then D.succeed Nothing else cursor)
+                    , cursor
+                    ]
+                )
 
         navigation key ctrl alt shift meta composing =
             let
@@ -209,7 +228,8 @@ attributes wrap m =
     , Events.onBlur (wrap Dismiss)
     ]
         ++ (if m.token == Nothing then [] else
-                [ Events.custom "keydown" intercept
+                [ Events.stopPropagationOn "dismisspaths" (D.succeed ( wrap Dismiss, True ))
+                , Events.custom "keydown" intercept
                 , Events.on "selectionchange" (D.map (wrap << Cursor) cursor)
                 ])
         ++ (if List.isEmpty m.hits then [] else

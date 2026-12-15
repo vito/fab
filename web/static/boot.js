@@ -133,7 +133,8 @@ function positionNoteOptions() {
   const top = window.visualViewport.offsetTop;
   const bottom = top + window.visualViewport.height;
   if (!line || line.bottom < Math.max(top, bounds.top) || line.top > Math.min(bottom, bounds.bottom)) {
-    list.style.visibility = 'hidden';
+    // Release arrow keys as well as Enter once the anchor has scrolled away.
+    box.dispatchEvent(new Event('dismisspaths'));
     return;
   }
   const above = line.top - top;
@@ -157,8 +158,33 @@ function insertNotePath(event, option) {
   const {start, caret, end} = option.parentElement.dataset;
   if (!box || box.disabled || box.selectionStart !== +caret || box.selectionEnd !== +caret) return;
   event.preventDefault();
+  if (event.type === 'click' && event.detail) {
+    noteClick = { x: event.clientX, y: event.clientY, at: event.timeStamp };
+  }
+
+  // Unlike setRangeText, native insertText participates in undo/redo.
+  // Mark its synchronous input so the inserted slash doesn't reopen the list.
+  box.setSelectionRange(+start, +end);
+  const completed = e => { e.completed = true; };
+  box.addEventListener('input', completed, true);
+  try {
+    if (document.execCommand?.('insertText', false, option.dataset.path)) return;
+  } finally {
+    box.removeEventListener('input', completed, true);
+  }
   box.setRangeText(option.dataset.path, +start, +end, 'end');
   box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
+}
+// A second click can land on Send (or another action) as the list vanishes.
+// The target change can reset click.detail to 1. Leave keyboard clicks alone.
+let noteClick;
+for (const name of ['mousedown', 'click']) {
+  document.addEventListener(name, e => {
+    if (!noteClick || !e.detail || e.timeStamp - noteClick.at >= 600 ||
+        Math.hypot(e.clientX - noteClick.x, e.clientY - noteClick.y) >= 12) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
 }
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
@@ -283,9 +309,19 @@ document.addEventListener('keydown', e => {
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());
       });
+      // Image previews can move the field without a scroll or viewport change.
+      // Observe the list too, so its removal ends the observation.
+      const noteLayout = new ResizeObserver(() => {
+        if (document.getElementById('note-options')) positionNoteOptions();
+        else noteLayout.disconnect();
+      });
       app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(() => {
+        const list = document.getElementById('note-options');
+        if (!list) return;
+        noteLayout.observe(list);
+        noteLayout.observe(list.closest('.chat-composer'));
         positionNoteOptions();
-        document.querySelector('#note-options [aria-selected=true]')?.scrollIntoView({block:'nearest'});
+        list.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
       }));
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
         try {

@@ -73,6 +73,7 @@ try {
     ['alpha/conver/check', 'Check the inputs'],
     ['atlas/gate/convergence', 'Review changes since the last round'],
     ['billing/gate/convergence', 'Reconcile account totals'],
+    ['atlas/go.mod', 'Dependency versions'],
   ]) {
     const note = await page.request.post('/v1/notes', { data: { id, text, kind: 'DECISION' } });
     assert.equal(note.status(), 201);
@@ -105,12 +106,29 @@ try {
   await noPaths();
   await box.press('Enter');
   assert.equal(await box.inputValue(), '/conver\n');
-  for (const literal of ['https://example.org/conver', '//example.org/conver', 'a/conver', '1/2']) {
+  const scopeReads = [];
+  const trackScopes = req => {
+    if (new URL(req.url()).pathname === '/v1/scopes') scopeReads.push(req);
+  };
+  page.on('request', trackScopes);
+  await box.pressSequentially('/go');
+  await paths.getByText('/atlas/go.mod').waitFor();
+  await box.press('.');
+  await noPaths();
+  await box.pressSequentially('mod');
+  await paths.getByText('/atlas/go.mod').waitFor();
+  assert.equal(scopeReads.length, 1);
+  await box.press('Escape');
+  await noPaths();
+  for (const literal of ['https://example.org/conver', '//example.org/conver', 'a/conver', '1/2',
+                         'https://example.org?q=(/conver', 'See //example.org?q=(/conver']) {
     await box.fill(literal);
     await noPaths();
     await box.press('Enter');
     assert.equal(await box.inputValue(), literal + '\n');
   }
+  page.off('request', trackScopes);
+  assert.equal(scopeReads.length, 1, 'literal URLs must not start a lookup');
   await box.fill('Literal /conver');
   await paths.waitFor();
   await box.press('Home');
@@ -128,11 +146,53 @@ try {
   const completed = beforePath + '/billing/gate/convergence';
   assert.equal(await box.inputValue(), completed + afterPath);
   assert(await box.evaluate(el => el === document.activeElement));
+  const checkDraft = async expected => {
+    assert.equal(await box.inputValue(), expected);
+    await page.waitForFunction(body => JSON.parse(sessionStorage.getItem('fab-conversation-drafts'))['/conversations'].body === body, expected);
+  };
+  await box.press('Control+z');
+  await checkDraft(beforePath + '/bill/vergobsolete' + afterPath);
+  await box.press('Control+y');
+  await checkDraft(completed + afterPath);
+  await noPaths();
   await page.keyboard.type(' now');
-  await page.waitForFunction(body => JSON.parse(sessionStorage.getItem('fab-conversation-drafts'))['/conversations'].body === body,
-    completed + ' now' + afterPath);
+  await checkDraft(completed + ' now' + afterPath);
   await reload();
   assert.equal(await box.inputValue(), completed + ' now' + afterPath);
+
+  // Pasting an image moves the field even though the viewport hasn't changed.
+  const previewPNG = {
+    name: 'preview.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+  };
+  await box.fill('Look at /');
+  await paths.waitFor();
+  const beforePaste = await partialPath.boundingBox();
+  await box.evaluate((el, bytes) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([new Uint8Array(bytes)], 'paste.png', {type: 'image/png'}));
+    el.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, clipboardData}));
+  }, [...previewPNG.buffer]);
+  const thumb = page.locator('.chat-composer .private-thumb');
+  await thumb.waitFor();
+  assert((await partialPath.boundingBox()).y > beforePaste.y);
+  await checkInline('/');
+  await thumb.click();
+  await thumb.waitFor({ state: 'detached' });
+
+  // Put the second suggestion over Send. Its removal after the first click
+  // must not let the second click through to the exposed button.
+  const widePrefix = 'W'.repeat(34) + ' ';
+  await box.fill(widePrefix + '/conver');
+  const secondOption = paths.getByRole('option').nth(1);
+  await secondOption.waitFor();
+  const sendRect = await send.boundingBox(), optionRect = await secondOption.boundingBox();
+  const x = sendRect.x + sendRect.width / 2, y = optionRect.y + 6;
+  assert(x > optionRect.x && x < optionRect.x + optionRect.width && y > sendRect.y && y < sendRect.y + sendRect.height);
+  await page.mouse.dblclick(x, y, { delay: 75 });
+  await noPaths();
+  assert(await send.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
+  await checkDraft(widePrefix + '/billing/gate/convergence');
   await box.clear();
   assert.deepEqual(posts, []);
   console.log('✔ slash lookup, basename ranking, segment narrowing, Escape, literals and in-place draft insertion');
@@ -257,16 +317,14 @@ try {
   await box.pressSequentially('Review /conver');
   await checkInline('/conver');
   assert.equal(await page.locator('.note-mirror').evaluate(el => el.scrollTop), await box.evaluate(el => el.scrollTop));
-  await box.press('Escape');
+  await box.evaluate(el => { el.scrollTop = 0; });
   await partialPath.waitFor({ state: 'detached' });
+  await box.press('ArrowUp');
+  assert(await box.evaluate(el => el.selectionStart < el.value.length && el.scrollTop > 0));
   const inFooter = el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom;
   assert(await send.evaluate(inFooter));
   // A draft with images can't queue. Don't strand the paused turn behind
   // a disabled Send, even with a full textarea and a narrow viewport.
-  const previewPNG = {
-    name: 'preview.png', mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
-  };
   await checkFooter(send);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
   await chooser.setFiles(previewPNG);
