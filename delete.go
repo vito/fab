@@ -1002,6 +1002,9 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 			return fmt.Errorf("rewrite %s: %w", id, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM private_images WHERE id NOT IN referenced_images`); err != nil {
+		return err
+	}
 	record := map[string]any{"kind": p.Kind, "root": p.Root, "counts": p.Counts,
 		"github": map[string]int{"closed": len(res.Closed), "deletedBranches": len(res.DeletedBranches)}}
 	return addFeed(ctx, tx, "", "deleted", record)

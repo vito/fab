@@ -82,11 +82,15 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Text, Model string
 		PausedTurn  int
+		Uploads     []ImageUpload
 	}
-	if !readBody(w, r, &in) {
+	if !readImageBody(w, r, &in) {
 		return
 	}
 	id := r.PathValue("id")
+	if len(in.Uploads) > 0 && strings.TrimSpace(in.Text) == "" {
+		in.Text = "See attached images."
+	}
 	if strings.TrimSpace(in.Text) == "" || (id != "" && in.Model != "") {
 		httpError(w, 400, errors.New("text required; choose a model only on creation"))
 		return
@@ -95,7 +99,12 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, errors.New("chief unavailable"))
 		return
 	}
-	t, err := s.r.sendChief(r.Context(), id, in.Text, strings.TrimSpace(in.Model), in.PausedTurn)
+	t, err := s.r.sendChief(r.Context(), id, in.Text, strings.TrimSpace(in.Model), in.PausedTurn, in.Uploads...)
+	var bad ErrInvalidNote
+	if errors.As(err, &bad) {
+		httpError(w, 400, err)
+		return
+	}
 	if err != nil {
 		conversationError(w, err)
 		return

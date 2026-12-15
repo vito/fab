@@ -55,6 +55,7 @@ func (s threadSummary) active() bool {
 }
 
 type turn struct {
+	Images []ImageRef
 	threadSummary
 	Number        int
 	Input, Handle string
@@ -129,6 +130,7 @@ func (t thread) detail() threadDetail {
 	d := threadDetail{Conversation: t.latest().threadSummary}
 	for _, x := range t {
 		input := textMessage("USER", x.Input)
+		input.Images = x.Images
 		input.TurnState = x.State
 		d.Messages = append(d.Messages, input)
 		pending := x.outstanding()
@@ -180,7 +182,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,followups FROM conversation_turns WHERE id=? ORDER BY turn`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,followups,images FROM conversation_turns WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -188,9 +190,12 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	var history thread
 	for rows.Next() {
 		var x turn
-		var raw, sends string
+		var raw, sends, images string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &sends); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &sends, &images); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(sends), &x.Followups); err != nil {
@@ -214,7 +219,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 // real IDs cannot have the demo prefix even when both share a database.
 const demoPrefix = "demo-"
 
-func (s *Store) accept(ctx context.Context, id, text, model string, demo bool) (string, error) {
+func (s *Store) accept(ctx context.Context, id, text, model string, demo bool, uploads ...ImageUpload) (string, error) {
 	if id != "" && strings.HasPrefix(id, demoPrefix) != demo {
 		return "", ErrNotFound
 	}
@@ -244,7 +249,12 @@ func (s *Store) accept(ctx context.Context, id, text, model string, demo bool) (
 			return "", errBusy
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input) VALUES(?,?,?,?,?,'running',?)`, id, n+1, title, model, now(), text)
+	refs, err := storeImages(ctx, tx, uploads)
+	if err != nil {
+		return "", err
+	}
+	images, _ := json.Marshal(refs)
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input,images) VALUES(?,?,?,?,?,'running',?,?)`, id, n+1, title, model, now(), text, string(images))
 	if err != nil {
 		return "", err
 	}

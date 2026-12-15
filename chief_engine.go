@@ -101,7 +101,9 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 func (t thread) replay() []AgentMessage {
 	var history []AgentMessage
 	for _, x := range t {
-		history = append(history, textMessage("USER", x.Input))
+		input := textMessage("USER", x.Input)
+		input.Images = x.Images
+		history = append(history, input)
 		if x.active() {
 			break
 		}
@@ -369,7 +371,7 @@ func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
 func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]AgentMessage, error) {
 	start, skip := -1, c.priorInputs
 	for i, m := range messages {
-		if m.Role == "USER" && m.Origin.Kind == "" && len(m.Content) == 1 && m.Content[0].Kind == "TEXT" && m.Content[0].Text == c.input {
+		if m.Role == "USER" && m.Origin.Kind == "" && len(m.Content) >= 1 && m.Content[0].Kind == "TEXT" && m.Content[0].Text == c.input {
 			if skip == 0 {
 				start = i + 1
 				break

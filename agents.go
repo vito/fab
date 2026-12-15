@@ -41,11 +41,12 @@ type Conversation struct {
 
 // AgentMessage is one message of an agent's conversation.
 type AgentMessage struct {
-	Role      string `json:"role"`                // SYSTEM, USER, ASSISTANT
-	TurnState string `json:"turnState,omitempty"` // initial input of a conversation turn
-	Ref       string `json:"ref,omitempty"`       // mailbox ref within that turn
-	SendState string `json:"sendState,omitempty"` // pending, interrupted, uncertain or confirmed follow-up
-	SendIndex int    `json:"sendIndex,omitempty"` // 1-based within the turn, even without a ref
+	Images    []ImageRef `json:"images,omitempty"`
+	Role      string     `json:"role"`                // SYSTEM, USER, ASSISTANT
+	TurnState string     `json:"turnState,omitempty"` // initial input of a conversation turn
+	Ref       string     `json:"ref,omitempty"`       // mailbox ref within that turn
+	SendState string     `json:"sendState,omitempty"` // pending, interrupted, uncertain or confirmed follow-up
+	SendIndex int        `json:"sendIndex,omitempty"` // 1-based within the turn, even without a ref
 	// Text is the message's TEXT blocks, joined.
 	Text       string         `json:"text"`
 	Blocks     []MessageBlock `json:"blocks"`

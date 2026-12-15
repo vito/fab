@@ -95,6 +95,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// Note and workstream ids are paths ("fab/notes/dogfood"): in the API,
 	// one is always a single segment, its slashes escaped (%2F), so a route
 	// like /v1/workstreams/{ws}/steer stays unambiguous.
+	mux.HandleFunc("GET /v1/images/{id}", s.privateImage)
 	mux.HandleFunc("GET /v1/conversations", s.conversations)
 	mux.HandleFunc("GET /v1/conversations/search", s.searchConversations)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
@@ -790,7 +791,7 @@ func (s *server) promptQueues(w http.ResponseWriter, r *http.Request) {
 // putNote records a note: the notes module's writeNote() posts here.
 func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 	var in NoteInput
-	if !readBody(w, r, &in) {
+	if !readImageBody(w, r, &in) {
 		return
 	}
 	in.nonce = r.PathValue("nonce")

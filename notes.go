@@ -68,18 +68,19 @@ CREATE TABLE IF NOT EXISTS note_requests (
 
 // Note is the latest revision of a note.
 type Note struct {
-	ID          string   `json:"id"`
-	Rev         int      `json:"rev"`
-	Kind        string   `json:"kind"`   // QUESTION | DECISION | TASK
-	Text        string   `json:"text"`   // short Markdown; a TASK's first line is its title
-	By          string   `json:"by"`     // USER | AGENT
-	Status      string   `json:"status"` // OPEN | DONE | DROPPED (BLOCKED only on notes from before it was derived)
-	Evidence    []string `json:"evidence"`
-	Options     []string `json:"options"`
-	Recommended string   `json:"recommended,omitempty"`
-	Design      bool     `json:"design"`
-	Labels      []string `json:"labels"`
-	Agent       string   `json:"agent,omitempty"`
+	Images      []ImageRef `json:"images,omitempty"`
+	ID          string     `json:"id"`
+	Rev         int        `json:"rev"`
+	Kind        string     `json:"kind"`   // QUESTION | DECISION | TASK
+	Text        string     `json:"text"`   // short Markdown; a TASK's first line is its title
+	By          string     `json:"by"`     // USER | AGENT
+	Status      string     `json:"status"` // OPEN | DONE | DROPPED (BLOCKED only on notes from before it was derived)
+	Evidence    []string   `json:"evidence"`
+	Options     []string   `json:"options"`
+	Recommended string     `json:"recommended,omitempty"`
+	Design      bool       `json:"design"`
+	Labels      []string   `json:"labels"`
+	Agent       string     `json:"agent,omitempty"`
 	// Blocking marks a QUESTION its scope's work waits on: the TASK
 	// enclosing it is BLOCKED until it is answered. The asker (the waiting
 	// side) sets it.
@@ -112,21 +113,23 @@ func (n Note) WS() string {
 // QUESTION is the owner's. Blocking and BlockedBy left out of a new
 // revision keep the last one's.
 type NoteInput struct {
-	nonce       string   // keyed callback route only
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Text        string   `json:"text"`
-	By          string   `json:"by"`
-	Status      string   `json:"status"`
-	Evidence    []string `json:"evidence"`
-	Options     []string `json:"options"`
-	Recommended string   `json:"recommended"`
-	Design      *bool    `json:"design"`
-	Labels      []string `json:"labels"`
-	Agent       string   `json:"agent"`
-	KeepAgent   bool     `json:"keepAgent"` // edit an open question without changing the answer recipient
-	Blocking    *bool    `json:"blocking"`
-	BlockedBy   []string `json:"blockedBy"`
+	Images      []ImageRef    `json:"images"`
+	Uploads     []ImageUpload `json:"uploads,omitempty"`
+	nonce       string        // keyed callback route only
+	ID          string        `json:"id"`
+	Kind        string        `json:"kind"`
+	Text        string        `json:"text"`
+	By          string        `json:"by"`
+	Status      string        `json:"status"`
+	Evidence    []string      `json:"evidence"`
+	Options     []string      `json:"options"`
+	Recommended string        `json:"recommended"`
+	Design      *bool         `json:"design"`
+	Labels      []string      `json:"labels"`
+	Agent       string        `json:"agent"`
+	KeepAgent   bool          `json:"keepAgent"` // edit an open question without changing the answer recipient
+	Blocking    *bool         `json:"blocking"`
+	BlockedBy   []string      `json:"blockedBy"`
 }
 
 // ErrInvalidNote is a note that breaks the rules.
@@ -260,12 +263,16 @@ func (n Note) Receipt() string {
 	return b.String()
 }
 
-const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by`
+const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by, images`
 
 func scanNote(sc interface{ Scan(...any) error }) (Note, error) {
 	var n Note
 	var ev, opts, labels, blockedBy, c, u string
-	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy)
+	var images string
+	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy, &images)
+	if err == nil {
+		err = json.Unmarshal([]byte(images), &n.Images)
+	}
 	json.Unmarshal([]byte(ev), &n.Evidence)
 	json.Unmarshal([]byte(opts), &n.Options)
 	json.Unmarshal([]byte(labels), &n.Labels)
@@ -391,6 +398,19 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 			return n, ErrInvalidNote{fmt.Sprintf("blockedBy %s: no such note", b)}
 		}
 	}
+	n.Images = in.Images
+	if in.Uploads != nil {
+		if in.Images != nil {
+			return n, ErrInvalidNote{"choose uploads or existing images"}
+		}
+		n.Images, err = storeImages(ctx, tx, in.Uploads)
+		if err != nil {
+			return n, err
+		}
+	}
+	if err = checkImages(ctx, tx, n.Images); err != nil {
+		return n, err
+	}
 	n, err = putNote(ctx, tx, n, "note.recorded")
 	if err != nil {
 		return n, err
@@ -464,6 +484,9 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		// A revision keeps the labels before it, so one that names only
 		// some (a note marked DONE without its pr: label) leaves no
 		// scope it was in; a new branch: replaces the old one.
+		if n.Images == nil {
+			n.Images = old.Images
+		}
 		n.Labels = mergeLabels(old.Labels, n.Labels)
 		n.Rev = old.Rev
 		created = old.CreatedAt.UTC().Format(timeFormat)
@@ -502,13 +525,17 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 	opts, _ := json.Marshal(n.Options)
 	labels, _ := json.Marshal(n.Labels)
 	blockedBy, _ := json.Marshal(n.BlockedBy)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if len(n.Images) == 0 {
+		n.Images = nil
+	}
+	images, _ := json.Marshal(n.Images)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, kind = excluded.kind, text = excluded.text, by = excluded.by,
 			status = excluded.status, evidence = excluded.evidence, options = excluded.options,
 			recommended = excluded.recommended, design = excluded.design, labels = excluded.labels,
-			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by`,
+			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by, images=excluded.images`,
 		n.ID, n.Rev, n.Kind, n.Text, n.By, n.Status, string(ev), string(opts), n.Recommended, n.Design,
-		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy)); err != nil {
+		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy), string(images)); err != nil {
 		return n, err
 	}
 	rec, _ := json.Marshal(n)
@@ -895,6 +922,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		for _, n := range ns {
 			n.Text = clip(n.ID, n.Text)
 			b.WriteString(line(n))
+			b.WriteString(imageSummary(n.Images))
 			if n.Kind == "DECISION" && len(n.Evidence) > 0 {
 				citations = append(citations, citation{b.Len(), " · " + clip(n.ID, strings.Join(n.Evidence, ", "))})
 			}
