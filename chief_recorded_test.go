@@ -330,7 +330,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := st.changeProposal(ctx, id, "accept", proposalRequest{Version: ps[0].Version, Note: NoteInput{ID: "atlas/export"}}); err != nil {
+				if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", proposalRequest{Version: ps[0].Version, Note: NoteInput{ID: "atlas/export"}}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := st.db.Exec(`DELETE FROM conversation_proposals; DELETE FROM conversation_turns;`); err != nil {

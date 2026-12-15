@@ -43,7 +43,7 @@ func TestPrivateTaskImages(t *testing.T) {
 		if action == "accept" {
 			req.Note.Images = nil
 		}
-		p, err := s.changeProposal(ctx, id, action, req)
+		p, err := (&Runner{Store: s}).changeProposal(ctx, id, action, req)
 		if err != nil {
 			t.Fatal(err)
 		}
