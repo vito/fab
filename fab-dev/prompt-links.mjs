@@ -19,14 +19,21 @@ try {
   // Keep the demo queue and activity, supplying Cloud settings, missing
   // provenance cases and a different session trace to catch substitutions.
   const cloud = { org: 'an org', url: 'https://cloud.example/base///' };
+  // Match TestConversationFragment in dagger/dagger.io's
+  // cloud/components/conversation_test.go: only bare span IDs select calls.
+  const span = '1234567890abcdef';
+  const rejected = ['', 'xyz', '0000000000000000', `${span}:L3`, `${span}:EC`];
   await page.route('**/v1/needs*', async route => {
     const json = await (await route.fetch()).json();
     for (const { prompt } of json.needs) {
-      if (prompt?.approval?.danger) prompt.spanId += ':L3'; // Not a Conversation anchor.
       if (prompt?.type === 'choice') delete prompt.spanId;
       if (prompt?.type === 'boolean') delete prompt.traceId;
-      if (prompt?.type === 'string') prompt.spanId = '0000000000000000';
     }
+    const approval = json.needs.find(n => n.prompt?.approval?.danger);
+    rejected.forEach((spanId, i) => {
+      const id = `invalid-${i}`;
+      json.needs.push({ ...approval, id, prompt: { ...approval.prompt, id, spanId } });
+    });
     await route.fulfill({ json: { ...json, cloud } });
   });
   await page.route(`**/v1/workstreams/${encodeURIComponent(ws)}`, async route => {
@@ -39,12 +46,16 @@ try {
     await page.goto(path);
     assert.equal(await request(1).innerText(), 'View call');
     assert.equal(await request(1).getAttribute('href'), call(1));
-    assert.equal(await request(2).getAttribute('href'), trace(2));
+    assert.equal(await request(2).getAttribute('href'), call(2));
     assert.equal(await request(3).innerText(), 'View trace');
     assert.equal(await request(3).getAttribute('href'), trace(3));
     await card(4).waitFor();
     assert.equal(await request(4).count(), 0);
-    assert.equal(await request(5).getAttribute('href'), trace(5));
+    assert.equal(await request(5).getAttribute('href'), call(5));
+    for (const [i, fragment] of rejected.entries()) {
+      const fallback = page.locator(`[data-prompt="invalid-${i}"] .requester a`);
+      assert.equal(await fallback.getAttribute('href'), trace(2), `Expected trace only for #${fragment}`);
+    }
     await card(6).getByLabel('secret').fill('unsent draft');
     assert.equal(await request(6).getAttribute('href'), call(6));
   }
