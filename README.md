@@ -132,21 +132,25 @@ old one to exit (`$FAB_HOME/serve.lock`).
   settle as LOST, for the factory to decide what next. On start, fab
   releases holders of unknown workstreams, and of workstreams that need no
   session.
-- **Repository tools.** For new agents, `[environments]` in
-  `$FAB_HOME/fab.toml` maps stages to the target checkout's `dagger.toml`
-  environments. Defaults: `build = "dev"`, `gate = "review"` (both finders
-  and editor), `report = "report"`. The factory applies the session caller's
-  Dagger `[workspaces."<git remote>"]` config before looking up the environment.
-  That config can supply default settings, modules and personal environments.
-  A named environment adds to the default modules and can override settings.
-  If absent, only the default set applies. Contributor's read-only policy
-  governs `gh`, not independent repository tools: credentials configured for
-  those tools can let them write to GitHub.
-  Install project-specific `@agent` modules there, including browser tools
-  if needed. Only use trusted repositories: these modules run code and can
-  supply prompts. The factory supplies the generic tools and roles itself;
-  it skips duplicate sources and temporarily filters generic agents like
-  staff and committer from composition, not from the workspace or checks.
+- **Repository tools.** Put ordinary project-specific `@agent` tools in
+  the default `[modules.*]` of the repository's `dagger.toml`, like
+  `[modules.browser]` in this checkout. The defaults are the development
+  environment; no separate `dev` environment is required.
+
+  For new agents, `[environments]` in `$FAB_HOME/fab.toml` maps stages to
+  optional named environments: `build = "dev"`, `gate = "review"` (both
+  finders and editor), `report = "report"` by default. Each inherits the
+  default modules and can add or override tools and settings for its role.
+  If absent, only the defaults apply. The factory applies the session
+  caller's Dagger `[workspaces."<git remote>"]` config before looking up the
+  environment. That config can supply settings, modules and environments.
+
+  The factory supplies the generic tools and roles itself; it skips duplicate
+  sources and temporarily filters generic agents like staff and committer
+  from composition, not from the workspace or checks. Only use trusted
+  repositories: their modules run code and can supply prompts. Contributor's
+  read-only policy governs `gh`, not independent repository tools: credentials
+  configured for those tools can let them write to GitHub.
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
