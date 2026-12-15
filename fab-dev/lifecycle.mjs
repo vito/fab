@@ -245,8 +245,26 @@ try {
   assert.match(await answerCard.innerText(), /Which format.*JSON.*decision/s);
   await press('Conversations');
   assert.equal(await guide.getByLabel('Task title').inputValue(), title);
+  // Previewing a run with a pending edit must not attach its evidence to
+  // the edited task. Saving alone leaves the preview intact.
+  await press('Workstreams');
+  await selectRepo();
+  await press('Start');
+  await press('Steer after merge');
+  await press('Conversations');
   await press('Save draft');
-  await press('Accept');
+  await press('Workstreams');
+  await phase('done');
+  assert.match(await guide.locator('.origin').innerText(), /Export orders.*done.*atlas#42/s);
+  await press('Conversations');
+  await press('Accept & restart preview');
+  await press('Notes');
+  const restarted = await inspect('atlas/export');
+  assert.equal(restarted.stored.text, title);
+  assert.equal(restarted.stored.rev, 1);
+  assert.deepEqual(restarted.stored.evidence, []);
+  assert.equal(restarted.computed.workstream, undefined);
+  await press('Conversations');
   await press('See in Atlas');
   const sampleBrief = guide.locator('.brief-sample');
   assert.match(await sampleBrief.innerText(), /Download orders/);

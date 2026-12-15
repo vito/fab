@@ -293,6 +293,12 @@ conversation : Model -> Html Model
 conversation m =
     let
         task = m.proposal
+        restart = task.text /= export.text && not (List.isEmpty m.frames)
+        accept =
+            if restart then
+                { init | proposal = task, accepted = True, answer = m.answer }
+            else
+                { m | accepted = True }
         proposal =
             Proposals.presentation task "local" "Proposed note"
                 (case m.edit of
@@ -303,8 +309,9 @@ conversation m =
                             , Ui.btn "ghost" [ onClick { m | edit = Nothing } ] [ text "Cancel" ] ] ]
                     Nothing ->
                         [ Proposals.diff Nothing task
+                        , Ui.when restart (div [ class "small muted" ] [ text ("New title clears run history · keeps " ++ m.answer) ])
                         , div [ class "row" ]
-                            [ Ui.btn "primary" [ onClick { m | accepted = True } ] [ text "Accept" ]
+                            [ Ui.btn "primary" [ onClick accept ] [ text (if restart then "Accept & restart preview" else "Accept") ]
                             , Ui.btn "" [ onClick { m | edit = Just task.text } ] [ text "Edit" ] ] ]
                 )
     in
