@@ -288,7 +288,7 @@ func TestChiefQueueRestoreAndWaitingReads(t *testing.T) {
 }
 
 func TestChiefParkedReads(t *testing.T) {
-	var reads atomic.Int32
+	var reads, sends atomic.Int32
 	var finished atomic.Bool
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Query string }
@@ -296,6 +296,15 @@ func TestChiefParkedReads(t *testing.T) {
 		if q.Query == chiefMessages {
 			reads.Add(1)
 			fmt.Fprint(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}]}}}`)
+			return
+		}
+		if strings.Contains(q.Query, "send(message:") {
+			sends.Add(1)
+			fmt.Fprint(w, `{"data":{"agent":{"send":"msg"}}}`)
+			return
+		}
+		if strings.Contains(q.Query, "on AgentMessage") {
+			fmt.Fprintf(w, `{"data":{"node":{"ref":"#%d"}}}`, sends.Load())
 			return
 		}
 		state := "PAUSED"
@@ -306,8 +315,17 @@ func TestChiefParkedReads(t *testing.T) {
 	}))
 	defer engine.Close()
 	c := &engineTurn{client: &Client{BaseURL: engine.URL}, input: "check"}
-	for range 3 {
-		if state, _, err := c.observe(t.Context()); err != nil || state != "paused" {
+	if state, _, err := c.observe(t.Context()); err != nil || state != "paused" {
+		t.Fatal(state, err)
+	}
+	var queued []followup
+	for i := range 3 {
+		ref := c.send(t.Context(), "wait")
+		if ref != fmt.Sprintf("#%d", i+1) {
+			t.Fatal(ref)
+		}
+		queued = append(queued, followup{Text: "wait", Ref: ref})
+		if state, _, err := c.observe(t.Context(), queued...); err != nil || state != "paused" {
 			t.Fatal(state, err)
 		}
 	}

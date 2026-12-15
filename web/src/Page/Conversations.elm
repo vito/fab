@@ -376,7 +376,16 @@ update shared msg m =
             else
                 case target of
                     Thread name ->
-                        submit target (Continue name draft.body) m
+                        let
+                            pausedTurn =
+                                case m.detail of
+                                    Just d ->
+                                        if d.conversation.state == "paused" then Just (turnNumber d) else Nothing
+
+                                    Nothing ->
+                                        Nothing
+                        in
+                        submit target (Continue name draft.body pausedTurn) m
 
                     _ ->
                         submit target (Create draft.body draft.model) m
@@ -437,12 +446,17 @@ update shared msg m =
             stay
 
 
+turnNumber : ConversationDetail -> Int
+turnNumber d =
+    List.length (List.filter (\item -> item.turnState /= "") d.messages)
+
+
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
 show d m =
     let
         watch =
             if d.conversation.state == "running" then
-                watchReply (Just ( d.conversation.id, m.streamGeneration, List.length (List.filter (\item -> item.turnState /= "") d.messages) ))
+                watchReply (Just ( d.conversation.id, m.streamGeneration, turnNumber d ))
 
             else
                 watchReply Nothing
@@ -571,7 +585,7 @@ sendsMessage action =
         Create _ _ ->
             True
 
-        Continue _ _ ->
+        Continue _ _ _ ->
             True
 
         _ ->

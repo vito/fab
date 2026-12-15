@@ -186,7 +186,12 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 func (c *engineTurn) send(ctx context.Context, text string) string {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	c.parked, c.settling = "", false
+	c.settling = false
+	// A paused mailbox cannot drain. Keep its committed snapshot until
+	// resume or a state change; still poll the lightweight state field.
+	if c.parked != "PAUSED" {
+		c.parked = ""
+	}
 	id, err := sendMessage(ctx, c.client, c.handle, text)
 	if err != nil {
 		return ""

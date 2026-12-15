@@ -852,7 +852,7 @@ getConversation id =
 
 type ConversationAction
     = Create String String
-    | Continue String String
+    | Continue String String (Maybe Int)
     | Pause String
     | Resume String
 
@@ -867,8 +867,12 @@ actOnConversation action =
         Create text model ->
             send "" (( "text", E.string text ) :: (if model == "" then [] else [ ( "model", E.string model ) ]))
 
-        Continue id text ->
-            send ("/" ++ escape id ++ "/messages") [ ( "text", E.string text ) ]
+        Continue id text pausedTurn ->
+            send ("/" ++ escape id ++ "/messages")
+                (( "text", E.string text ) :: (case pausedTurn of
+                    Just n -> [ ( "pausedTurn", E.int n ) ]
+                    Nothing -> []
+                ))
 
         Pause id ->
             send ("/" ++ escape id ++ "/pause") []

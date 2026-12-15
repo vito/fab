@@ -101,9 +101,11 @@ try {
   });
   assert(await send.evaluate(el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom));
   await page.setViewportSize({ width: 1280, height: 840 });
+  const queued = page.waitForRequest(r => r.url().endsWith(`/${id}/messages`) && r.method() === 'POST');
   await box.fill('Focus on the export.');
   assert(await send.isEnabled());
   await box.press('Control+Enter');
+  assert.equal((await queued).postDataJSON().pausedTurn, 1);
   await history.getByText('You · #1 · Pending').waitFor();
   await box.fill('Check the CSV totals too.');
   await send.click();

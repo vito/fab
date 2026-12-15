@@ -130,6 +130,63 @@ func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
 	}
 }
 
+// Signal when command() is selecting on the worker, before handoff.
+type handoffContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c handoffContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestChiefRetirementBeforeSend(t *testing.T) {
+	for _, state := range []string{"interrupted", "idle"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			id, err := st.accept(ctx, "", "start", "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &Runner{ctx: ctx, Store: st, Chief: DemoChief{}}
+			w := &chiefWorker{done: make(chan struct{})}
+			r.chiefs.Store(id, w)
+			sending := handoffContext{ctx, make(chan struct{}, 1)}
+			result := make(chan error, 1)
+			go func() {
+				_, err := r.sendChief(sending, id, "follow-up", "", 0)
+				result <- err
+			}()
+			<-sending.waiting
+			x := turn{threadSummary: threadSummary{ID: id, State: state}, Number: 1}
+			if err := st.checkpoint(ctx, x); err != nil {
+				t.Fatal(err)
+			}
+			w.publishCursor(1, x)
+			r.chiefs.Delete(id)
+			close(w.done)
+			err = <-result
+			if state == "interrupted" && err != errBusy || state == "idle" && err != nil {
+				t.Fatal(state, err)
+			}
+			r.chiefs.Range(func(_, v any) bool { <-v.(*chiefWorker).done; return true })
+			h, err := st.thread(ctx, id)
+			if err != nil || state == "interrupted" && len(h) != 1 || state == "idle" && len(h) != 2 {
+				t.Fatal(state, h, err)
+			}
+		})
+	}
+}
+
 func TestUnconfirmedFollowups(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "fab.db")
 	srv, stop := chatServer(t, db, DemoChief{Settle: time.Hour})
@@ -159,6 +216,7 @@ func TestUnconfirmedFollowups(t *testing.T) {
 	}
 	srv, _ = chatServer(t, db, DemoChief{})
 	d = chatState(t, srv, url, "interrupted")
+	call(t, srv, "POST", url+"/messages", map[string]any{"text": "queue only", "pausedTurn": 1}, 409, nil)
 	if len(d.Messages) != 3 || d.Messages[1].Ref != "#1" || d.Messages[1].SendState != "uncertain" || d.Messages[2].SendState != "uncertain" {
 		t.Fatal(d)
 	}
@@ -183,14 +241,16 @@ func TestConversationDemo(t *testing.T) {
 	}
 	call(t, srv, "POST", path+"/messages", map[string]string{"text": "first"}, 202, nil)
 	call(t, srv, "POST", path+"/pause", nil, 200, nil)
+	call(t, srv, "POST", path+"/messages", map[string]any{"text": "wrong turn", "pausedTurn": 2}, 409, nil)
 	for _, text := range []string{"second", "third"} {
-		call(t, srv, "POST", path+"/messages", map[string]string{"text": text}, 202, nil)
+		call(t, srv, "POST", path+"/messages", map[string]any{"text": text, "pausedTurn": 1}, 202, nil)
 	}
 	during := chatState(t, srv, path, "paused")
 	if len(during.Messages) != 4 || during.Messages[1].SendState != "confirmed" || during.Messages[2].Ref != "#2" || during.Messages[2].SendState != "pending" || during.Messages[3].Ref != "#3" || during.Messages[3].SendState != "pending" {
 		t.Fatal(during)
 	}
 	call(t, srv, "POST", path+"/resume", nil, 200, nil)
+	call(t, srv, "POST", path+"/messages", map[string]any{"text": "stale pause", "pausedTurn": 1}, 409, nil)
 	after := chatState(t, srv, path, "running")
 	if len(after.Messages) != 4 || after.Messages[2].Text != "second" || after.Messages[2].SendState != "confirmed" || after.Messages[3].Text != "third" || after.Messages[3].SendState != "confirmed" {
 		t.Fatal(after)

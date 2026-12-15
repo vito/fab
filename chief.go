@@ -25,9 +25,10 @@ type chiefTurn interface {
 }
 
 type chiefCommand struct {
-	text   string // non-empty for sends, otherwise pause/resume
-	pause  bool
-	result chan error
+	text       string // non-empty for sends, otherwise pause/resume
+	pausedTurn int    // queue only on this paused turn
+	pause      bool
+	result     chan error
 }
 
 type chiefWorker struct {
@@ -39,7 +40,7 @@ type chiefWorker struct {
 // Only race retirement up to the handoff. If the worker finished before
 // receiving the command, start a normal turn (or use its successor). Once
 // handed off, even a lost acknowledgement must never trigger another send.
-func (r *Runner) sendChief(ctx context.Context, id, text, model string) (thread, error) {
+func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTurn int) (thread, error) {
 	if id != "" && !r.ownsThread(id) {
 		return nil, ErrNotFound
 	}
@@ -48,6 +49,9 @@ func (r *Runner) sendChief(ctx context.Context, id, text, model string) (thread,
 		v, ok := r.chiefs.Load(id)
 		if !ok {
 			defer r.chiefStart.Unlock()
+			if pausedTurn != 0 {
+				return nil, errBusy
+			}
 			id, err := r.Store.accept(ctx, id, text, model, r.demoChief())
 			if err != nil {
 				return nil, err
@@ -60,8 +64,14 @@ func (r *Runner) sendChief(ctx context.Context, id, text, model string) (thread,
 			return t, err
 		}
 		r.chiefStart.Unlock()
-		err := v.(*chiefWorker).command(ctx, chiefCommand{text: text})
+		w := v.(*chiefWorker)
+		err := w.command(ctx, chiefCommand{text: text, pausedTurn: pausedTurn})
 		if err == errRetired {
+			// Only a successful completion authorizes the ordinary send
+			// fallback. Losing a holder is not permission to run a draft.
+			if last := w.cursor.Load(); pausedTurn != 0 || last == nil || last.state != "idle" {
+				return nil, errBusy
+			}
 			continue
 		}
 		if err != nil {
@@ -185,6 +195,18 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		case <-time.After(chiefPollInterval(state)):
 		case req := <-w.commands:
 			if req.text != "" {
+				if req.pausedTurn != 0 && (x.Number != req.pausedTurn || state != "paused") {
+					req.result <- errBusy
+					continue
+				}
+				if state == "paused" {
+					// The last poll may be old. Sending to a stopped agent would
+					// restart it; verify the pause before touching its mailbox.
+					if live, _, err := c.observe(ctx, x.Followups...); err != nil || live != "paused" {
+						req.result <- errBusy
+						continue
+					}
+				}
 				// Serialize with observation and retirement. From here on only
 				// the runner's context matters, not the HTTP connection.
 				x.Followups = append(x.Followups, followup{Text: req.text})

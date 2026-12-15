@@ -457,7 +457,10 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   `model` string), then `POST /v1/conversations/{id}/messages` with
   `{"text":"…"}`. Both return 202 with the accepted input. One active turn
   per thread: while running, waiting or paused, messages go directly to
-  that agent's mailbox. Each POST is a **new** input: after a lost
+  that agent's mailbox. When sending from a paused view, include
+  `pausedTurn` (the number of turn openers) to queue only on that paused
+  turn. A stale pause returns 409; refresh and review the retained draft.
+  Each POST is a **new** input: after a lost
   response check history before sending anything again.
 - `GET /v1/conversations` → `{conversations:[{id,title,state,model,updatedAt,pending}]}`,
   newest activity first. `pending` counts drafts, not notes. A refinement
