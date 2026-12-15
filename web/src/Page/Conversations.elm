@@ -303,10 +303,10 @@ update shared msg m =
                         in
                         case D.decodeValue (D.nullable previewDecoder) raw of
                             Ok (Just frame) ->
-                                if frame.base > List.length d.messages then
+                                if frame.base > committedLength d then
                                     handoff (Just frame)
 
-                                else if frame.base < List.length d.messages then
+                                else if frame.base < committedLength d then
                                     stay
 
                                 else if m.preview == Just frame then
@@ -468,11 +468,17 @@ visiblePreview d m =
             matchingPreview d m.preview
 
 
+-- The live cursor counts only committed messages, not pending receipts.
+committedLength : ConversationDetail -> Int
+committedLength d =
+    List.length (List.filter (\item -> item.sendState == "" || item.sendState == "confirmed") d.messages)
+
+
 matchingPreview : ConversationDetail -> Maybe Preview -> Maybe Preview
 matchingPreview d preview =
     case preview of
         Just frame ->
-            if d.conversation.state == "running" && frame.base == List.length d.messages && (frame.tools > 0 || not (List.isEmpty frame.blocks)) then
+            if d.conversation.state == "running" && frame.base == committedLength d && (frame.tools > 0 || not (List.isEmpty frame.blocks)) then
                 preview
 
             else
@@ -499,8 +505,8 @@ save target expected draft m =
 canSend : Target -> Model -> Bool
 canSend target m =
     case target of
-        Thread _ ->
-            m.detailError == "" && List.member (Maybe.map (\d -> d.conversation.state) m.detail) [ Just "idle", Just "interrupted", Just "failed" ]
+        Thread name ->
+            m.detailError == "" && Maybe.map (\d -> d.conversation.id) m.detail == Just name
 
         _ ->
             True
@@ -809,13 +815,13 @@ progress d =
     div [ class "chat-progress", attribute "role" "status" ]
         [ case d.conversation.state of
             "running" ->
-                span [ class "row" ] [ Ui.spinner, text "Chief is working… You can leave this page." ]
+                span [ class "row" ] [ Ui.spinner, text "Chief is working… Send a follow-up at any time." ]
 
             "waiting" ->
                 span [] [ text "Check ", a [ href "/#needs-you" ] [ text "Needs you" ], text " for pending prompts. Don’t send credentials here." ]
 
             "paused" ->
-                text "Resume continues without sending your draft."
+                text "Send queues a follow-up. Resume continues work without sending your draft."
 
             "interrupted" ->
                 text "Turn interrupted. Check what finished before sending further instructions."
@@ -938,6 +944,24 @@ committed name messages proposals =
                         (if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You")
                         [ Lazy.lazy prose body ]
 
+                Followup item ->
+                    let
+                        label =
+                            if item.ref == "" then "You" else "You · " ++ item.ref
+
+                        body =
+                            Lazy.lazy prose item.text
+                    in
+                    case item.sendState of
+                        "pending" ->
+                            article True (label ++ " · Pending") [ body ]
+
+                        "confirmed" ->
+                            article True (label ++ " · Confirmed") [ body ]
+
+                        _ ->
+                            article True label [ body, warning "Delivery uncertain. Check before sending again." ]
+
                 Reply blocks ->
                     article False "Chief" (reply name blocks)
 
@@ -952,7 +976,8 @@ committed name messages proposals =
                 Input _ _ ->
                     ( turn + 1, rowView row :: List.reverse (refs turn) ++ acc )
 
-                Reply _ ->
+                -- Follow-ups do not advance proposal turn numbers.
+                _ ->
                     ( turn, rowView row :: acc )
 
         ( last, reversed ) =
@@ -969,6 +994,7 @@ article mine label content =
 
 type Row
     = Input String String
+    | Followup Api.Transcript
     | Reply (List Api.Block)
 
 
@@ -998,6 +1024,9 @@ collect item rows =
     in
     if role == "SYSTEM" then
         rows
+
+    else if role == "USER" && item.sendState /= "" then
+        Followup item :: rows
 
     else if List.isEmpty item.blocks then
         add (Api.Block "TEXT" item.text "" "" "" False) rows

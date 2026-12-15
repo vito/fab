@@ -101,9 +101,15 @@ try {
   });
   assert(await send.evaluate(el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom));
   await page.setViewportSize({ width: 1280, height: 840 });
-  await box.fill('And tomorrow?');
-  assert(await send.isDisabled());
+  await box.fill('Focus on the export.');
+  assert(await send.isEnabled());
   await box.press('Control+Enter');
+  await history.getByText('You · #1 · Pending').waitFor();
+  await box.fill('Check the CSV totals too.');
+  await send.click();
+  await history.getByText('You · #2 · Pending').waitFor();
+  await button('Resume').waitFor();
+  await box.fill('And tomorrow?');
   await shot('demo-paused');
   await page.locator('.chat-link').getByText(saved).click();
   await history.getByText(saved).waitFor();
@@ -139,19 +145,22 @@ try {
   await reload();
   await button('Resume').waitFor();
   assert.equal(await box.inputValue(), 'And tomorrow?');
+  assert.deepEqual(await history.locator('strong').allTextContents(), ['You', 'You · #1 · Pending', 'You · #2 · Pending']);
   await button('Resume').click();
+  await history.getByText('You · #2 · Confirmed').waitFor();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
-    fresh, `Demo chief · turn 1. You started with: ${fresh}`, 'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
+    fresh, 'Focus on the export.', 'Check the CSV totals too.', `Demo chief · turn 1. You started with: ${fresh}`,
+    'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
   ]);
   await link(savedID).click();
   await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
   assert.match(await history.innerText(), /interrupted/i);
-  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/messages`, `${api}/${id}/messages`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
   page.off('request', capture);
   console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
 
@@ -712,7 +721,7 @@ try {
   await button('Pause').waitFor();
   assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model } }]);
   await box.fill('One more thing');
-  assert(await send.isDisabled());
+  assert(await send.isEnabled());
   await button('Pause').click();
   await button('Resume').click();
   await button('Pause').waitFor();
@@ -788,11 +797,13 @@ try {
   assert(!(await history.innerText()).includes('totals'));
   assert.deepEqual(writes.at(-1), { id: 'a-1', action: 'messages', body: { text: 'Include totals' } });
   a.conversation.state = 'interrupted';
+  a.messages.push({ ...msg('USER', 'What about the fees?'), sendState: 'uncertain', ref: '#4' });
   a.error = 'Connection closed';
   await link('a-1').getByText('interrupted').waitFor(); // polling, no SSE
   await link('a-1').click();
   await page.getByText(/Turn interrupted/).waitFor();
   await history.getByText('Include totals', { exact: true }).waitFor();
+  await history.getByText(/Delivery uncertain/).waitFor();
   assert.equal(await box.inputValue(), '');
   await box.fill('Check progress first');
   lose = true;

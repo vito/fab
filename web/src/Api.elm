@@ -746,12 +746,15 @@ type alias Transcript =
     , blocks : List Block
     , usage : Maybe TokenUsage
     , turnState : String
+    , sendState : String
+    , ref : String
     }
 
 
 transcript : Decoder Transcript
 transcript =
-    D.map5 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing) (str "turnState")
+    D.map7 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+        (str "turnState") (str "sendState") (str "ref")
 
 
 -- CONVERSATIONS
