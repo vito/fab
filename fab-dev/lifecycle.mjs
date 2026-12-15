@@ -121,10 +121,10 @@ try {
   await selectRepo();
   const trace = JSON.parse(process.env.TRACE_PHASES);
   const frames = [/adopted/, /Builder/, /Lee.*Jo.*42.*Automatic kick-back/s, /"Lee, Jo"/, /PASS/,
-    /Open draft/, /Merge on GitHub/, /Merged/, /docs\/help.*Ready/s, /#42 in history.*blocked/s];
+    /Open draft/, /Mark ready & merge on GitHub/, /Merged/, /docs\/help.*Ready/s, /#42 in history.*blocked/s];
   assert.equal(trace.length, frames.length);
   for (const [i, expected] of frames.entries()) {
-    await press(({0:'Start', 7:'Merge on GitHub', 9:'Steer · add refunds'})[i] || 'Next frame');
+    await press(({0:'Start', 7:'Mark ready & merge on GitHub', 9:'Steer · add refunds'})[i] || 'Next frame');
     await phase(trace[i]);
     assert.match(await activity.innerText(), expected);
     assert.equal(await guide.locator('.origin .evidence:visible').count(), Number(i === 8));
@@ -195,8 +195,24 @@ try {
     if (to === 'deliver') await override('Accept risk · BLOCK');
     if (to === 'build') assert((await pathLabels()).includes('Kick back'));
   }
+  const pullUrl = number => `https://github.com/sample/atlas/pull/${number}`;
+  for (const [action, number] of [['Reopen', 42], ['Open a new PR', 43]]) {
+    await press('PR closed');
+    assert.equal(await activity.locator('.chip-closed').innerText(), 'atlas #42');
+    await press(action);
+    await phase('deliver');
+    if (action === 'Open a new PR') await press('Next frame');
+    assert.equal(await activity.locator('.chip-draft').innerText(), `atlas #${number}`);
+    await press('Mark ready & merge on GitHub');
+    await press('Next frame');
+    await phase('done');
+    assert.equal(await guide.locator('.origin .evidence').innerText(), `sample/atlas#${number}`);
+    await press('Notes');
+    assert.deepEqual((await inspect('atlas/export')).stored.evidence, [pullUrl(number)]);
+    await press('Workstreams');
+  }
   for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
-      ['No verdict','Deliver anyway as a draft','deliver'], ['PR closed','Reopen','deliver'],
+      ['No verdict','Deliver anyway as a draft','deliver'],
       ['PR closed','Abandon','failed'], ['Failure','Retry','build'], ['Failure','Abandon','failed']]) {
     await press(scenario);
     await press(action);
@@ -259,7 +275,7 @@ try {
   await press('Workstreams');
   await phase('build');
   for (let i = 0; i < 3; i++) await press('Next frame');
-  await press('Merge on GitHub');
+  await press('Mark ready & merge on GitHub');
   await press('Next frame');
   for (const chapter of ['Notes', 'Scopes', 'Workstreams']) {
     await press(chapter);
@@ -270,7 +286,7 @@ try {
   assert.match(await activity.innerText(), /Brief · add refunds/);
   assert.equal(await guide.locator('.origin .evidence').count(), 0);
   for (let i = 0; i < 3; i++) await press('Next frame');
-  await press('Merge on GitHub');
+  await press('Mark ready & merge on GitHub');
   await press('Next frame');
   await phase('done');
   await press('Notes');
@@ -294,7 +310,7 @@ try {
   const completedTask = await schema();
   assert.equal(completedTask.stored.text, title);
   assert.equal(completedTask.computed.workstream, true);
-  assert.deepEqual(completedTask.stored.evidence, ['sample/atlas#42', 'sample/atlas#43']);
+  assert.deepEqual(completedTask.stored.evidence, [pullUrl(42), pullUrl(43)]);
   await page.setViewportSize({width: 1280, height: 900});
   await press('Notes');
   const builderAnswer = await inspect('atlas/export/cancelled');

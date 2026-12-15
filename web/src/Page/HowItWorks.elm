@@ -186,7 +186,7 @@ taskAt m =
         original = if m.accepted then m.proposal else export
         -- Choosing a repo changes the labels, so adoption writes a revision.
         n = { original | by = "USER", labels = [ "repo:" ++ m.repo ], rev = if List.member Reopened m.frames then 4 else 2 }
-        evidence = List.range 42 (prNumber m) |> List.map (\num -> m.repo ++ "#" ++ String.fromInt num)
+        evidence = (pulls m.frames).merged |> List.map (\num -> "https://github.com/" ++ m.repo ++ "/pull/" ++ String.fromInt num)
     in
     case m.frames of
         Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
@@ -196,9 +196,23 @@ taskAt m =
         _ -> n
 
 
-prNumber : Model -> Int
-prNumber m =
-    42 + List.length (List.filter ((==) Reopened) m.frames)
+-- Reopening a closed PR keeps its number. Opening a replacement or
+-- steering after a merge needs a new one. Done confirms the merge, even
+-- when jumping straight to the “Steer after merge” scenario.
+pulls : List Step -> { number : Int, merged : List Int }
+pulls frames =
+    case frames of
+        [] -> { number = 42, merged = [] }
+        step :: rest ->
+            let
+                prior = pulls rest
+                fresh = { prior | number = prior.number + 1 }
+            in
+            case ( step, rest ) of
+                ( Opening _, Closed :: _ ) -> fresh
+                ( Reopened, _ ) -> fresh
+                ( Done, _ ) -> { prior | merged = prior.merged ++ [ prior.number ] }
+                _ -> prior
 
 
 formatNote : Model -> Note
@@ -260,9 +274,14 @@ pressed yes =
     attribute "aria-pressed" (if yes then "true" else "false")
 
 
+cardEvidence : String -> Html msg
+cardEvidence url =
+    Ui.mono (url |> String.replace "https://github.com/" "" |> String.replace "/pull/" "#")
+
+
 note : Note -> Html Model
 note n =
-    Memory.card n [] Ui.mono (revisionText n)
+    Memory.card n [] cardEvidence (revisionText n)
 
 
 revisionText : Note -> Html msg
@@ -497,7 +516,7 @@ inspectNote : Model -> Note -> Html Model
 inspectNote m n =
     div [ class "anatomy" ]
         [ div [ class "latest" ]
-            [ Memory.annotatedCard (leader "Revision") n [] Ui.mono (revisionText n)
+            [ Memory.annotatedCard (leader "Revision") n [] cardEvidence (revisionText n)
             ]
         , if n.blocking then
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelled.id then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]
@@ -833,7 +852,8 @@ activity m step =
                     [ div [] [ text "Customer" ], div [] [ text "Total" ]
                     , Ui.mono (if fixed then "\"Lee, Jo\"" else "Lee"), Ui.mono (if fixed then "42" else "Jo")
                     , Ui.when (not fixed) (Ui.mono "42") ]
-        pr merged = Ui.pullBadge span (Api.Pull "sample/atlas" "export" "main" 1 (taskAt m).text (prNumber m) "" (if merged then "MERGED" else "OPEN") (not merged))
+        number = (pulls m.frames).number
+        pr state = Ui.pullBadge span (Api.Pull m.repo "export" "main" 1 (taskAt m).text number "" state (state == "OPEN"))
         building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Test, push & review" ]
         review result = head Icon.shieldCheck "Review" (Ui.verdict result)
     in
@@ -846,10 +866,10 @@ activity m step =
             Repair -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Repair" ]), strong [] [ text (if m.answer == "JSON" then "Remove trailing comma" else "Quote the customer name") ], row True, auto "Push fix & recheck" ]
             Pass -> [ review "PASS", Ui.iconLabel Icon.check "Export test passed", auto "Approve draft delivery" ]
             Opening result -> [ head Icon.factory "Delivery" (Ui.pill Muted [] [ text result ]), auto "Open draft on GitHub" ]
-            Draft result -> [ head Icon.gitPullRequestDraft "Draft" turn, div [ class "row" ] [ pr False, text result ], owner "Merge on GitHub" Merged ]
-            Merged -> [ head Icon.gitMerge "Merged" (pr True), auto "Check every PR" ]
-            Done -> [ head Icon.circleCheck "Evidence saved" (pr True), docs True, Ui.when (not (List.member Reopened m.frames)) (owner "Steer · add refunds" Reopened) ]
-            Reopened -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Reopened" ]), Ui.iconLabel Icon.notebookPen "Brief · add refunds", Ui.iconLabel Icon.history ("#" ++ String.fromInt (prNumber m - 1) ++ " in history"), docs False, auto "Push & review" ]
+            Draft result -> [ head Icon.gitPullRequestDraft "Draft" turn, div [ class "row" ] [ pr "OPEN", text result ], owner "Mark ready & merge on GitHub" Merged ]
+            Merged -> [ head Icon.gitMerge "Merged" (pr "MERGED"), auto "Check every PR" ]
+            Done -> [ head Icon.circleCheck "Evidence saved" (pr "MERGED"), docs True, Ui.when (not (List.member Reopened m.frames)) (owner "Steer · add refunds" Reopened) ]
+            Reopened -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Reopened" ]), Ui.iconLabel Icon.notebookPen "Brief · add refunds", Ui.iconLabel Icon.history ("#" ++ String.fromInt (number - 1) ++ " in history"), docs False, auto "Push & review" ]
             Failed -> [ head Icon.triangleAlert "Build failed" turn, docs False, div [ class "row" ] [ owner "Retry" CleanBuild, owner "Abandon" Abandoned ] ]
             Abandoned -> [ head Icon.circleStop "Task dropped" (Ui.pill Muted [] [ text "Not merged" ]), docs True ]
             Waiting ->
@@ -863,5 +883,5 @@ activity m step =
             Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
             Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]
             Incomplete -> [ head Icon.shieldAlert "No verdict" turn, owner "Rerun the gate" Pass, owner "Deliver anyway as a draft" (Opening "No verdict") ]
-            Closed -> [ head Icon.gitPullRequestClosed "Closed unmerged" turn, owner "Reopen" (Draft "PASS"), owner "Open a new PR" (Opening "PASS"), owner "Abandon" Abandoned ]
+            Closed -> [ head Icon.gitPullRequestClosed "Closed unmerged" turn, pr "CLOSED", owner "Reopen" (Draft "PASS"), owner "Open a new PR" (Opening "PASS"), owner "Abandon" Abandoned ]
         )
