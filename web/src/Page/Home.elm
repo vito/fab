@@ -667,7 +667,7 @@ deliveryBadge w =
     -- An incomplete round has no entry. Never borrow a previous verdict.
     case Dict.get w.round.gate w.verdicts of
         Just "PASS" ->
-            Ui.pill Cyan [ title "No in-scope blockers found. Review the PR and any advisories." ] [ Ui.icon Icon.shieldCheck, text "Gate: PASS" ]
+            Ui.pill Cyan [ title "The gate found no in-scope merge blockers." ] [ Ui.icon Icon.shieldCheck, text "Gate: PASS" ]
 
         Just "BLOCK" ->
             Ui.pill Red [ title "Draft delivery with unresolved blockers" ] [ Ui.icon Icon.shieldAlert, text "Gate: BLOCK" ]
