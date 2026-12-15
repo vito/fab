@@ -422,7 +422,8 @@ rail shared model =
                         , Html.Attributes.disabled m.saving, Html.Events.onInput EditPath
                         ]
                         []
-                    , div [ class "hint" ] [ text "Moves everything below this path too. Choose an unused destination. Answer open questions first and wait for workstreams to finish. Git branches stay as written." ]
+                    , Ui.moveHint
+                    , div [ class "hint" ] [ text "Choose an unused destination. Answer open questions first and wait for workstreams to finish." ]
                     , Ui.when (m.error /= "") (Ui.errorBanner m.error)
                     , div [ class "scope-actions" ]
                         [ Ui.btn "primary" [ type_ "submit", Html.Attributes.disabled (m.saving || String.trim m.path == "" || String.trim m.path == model.selected) ] [ text (if m.saving then "Moving…" else "Move scope") ]

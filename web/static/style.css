@@ -179,6 +179,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .proposal-receipt .proposal-diff { opacity: .7; }
 .proposal:has(> :focus) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .proposal .row { flex-wrap: wrap; gap: 6px; }
+.proposal details { margin-block: 10px; }
+.proposal summary { cursor: pointer; list-style: disclosure-closed inside; }
+.proposal details[open] summary { list-style-type: disclosure-open; }
+.proposal-diff > .hint, .proposal-diff > ins { margin-block: 6px; }
 .proposal strong { display: block; margin-top: 6px; }
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
 .proposal-text { line-height: 1.55; font-size: 14px; margin-bottom: 10px; }

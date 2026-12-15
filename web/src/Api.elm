@@ -11,6 +11,7 @@ module Api exposing
     , Conversation
     , ConversationDetail
     , Proposal
+    , Operation(..)
     , reviewProposal
     , ConversationAction(..)
     , getConversations
@@ -796,18 +797,45 @@ conversation =
         (int "pending")
 
 
+type Operation
+    = Draft
+    | MoveNote String (List String) (List String)
+    | DeleteNoteProposal
+
+
 type alias Proposal =
-    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String }
+    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String, operation : Operation, reason : String }
+
+
+operation : Decoder Operation
+operation =
+    str "operation"
+        |> D.andThen
+            (\kind ->
+                case kind of
+                    "" ->
+                        D.succeed Draft
+
+                    "move" ->
+                        D.field "move" (D.map3 MoveNote (D.field "to" D.string) (D.field "notes" (D.list D.string)) (D.field "references" (D.list D.string)))
+
+                    "deletion" ->
+                        D.succeed DeleteNoteProposal
+
+                    _ ->
+                        D.fail "Unknown proposal operation"
+            )
 
 
 proposal : Decoder Proposal
 proposal =
-    D.map6 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
+    D.map8 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
         (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
+        operation (str "reason")
 
 
-reviewProposal : String -> String -> Proposal -> (Result Error Proposal -> msg) -> Cmd msg
-reviewProposal thread action p =
+reviewProposal : String -> String -> Proposal -> String -> (Result Error Proposal -> msg) -> Cmd msg
+reviewProposal thread action p token =
     let
         n =
             p.note
@@ -828,8 +856,19 @@ reviewProposal thread action p =
             else
                 []
 
+        confirmation =
+            case p.operation of
+                Draft ->
+                    []
+
+                MoveNote _ _ _ ->
+                    [ ( "operation", E.string "move" ) ]
+
+                DeleteNoteProposal ->
+                    [ ( "operation", E.string "deletion" ), ( "token", E.string token ) ]
+
         payload =
-            E.object [ ( "version", E.string p.version ), ( "note", E.object (( "id", E.string n.id ) :: fields) ) ]
+            E.object ([ ( "version", E.string p.version ), ( "note", E.object (( "id", E.string n.id ) :: fields) ) ] ++ confirmation)
     in
     conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
 

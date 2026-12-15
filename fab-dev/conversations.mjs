@@ -505,6 +505,33 @@ try {
   assert(await questionCard.getByRole('button', { name: 'Accept' }).isDisabled());
   console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
 
+  const { conversation: cleanup } = await postJSON(api, { text: 'Organize the order notes' });
+  const ops = `${api}/${cleanup.id}`;
+  await postJSON(ops + '/pause', {});
+  for (const [id, text, blockedBy] of [['orders/export', 'Export orders'], ['orders/export/privacy', 'Hide private fields'],
+    ['orders/draft', 'Try spreadsheet export'], ['orders/ship', 'Ship the export', ['orders/draft']]]) {
+    await postJSON('/v1/notes', { id, text, blockedBy, kind: 'TASK' });
+  }
+  await postJSON(ops + '/proposals', { turn: 1, note: { id: 'orders/export' }, operation: 'move', to: 'reports/orders', reason: 'Keep the export task with reporting.' });
+  await postJSON(ops + '/proposals', { turn: 1, note: { id: 'orders/draft' }, operation: 'deletion', reason: 'The spreadsheet experiment was superseded by CSV.' });
+  await visit('/conversations/' + cleanup.id);
+  await button('Proposals · 2').click();
+  await panel.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
+  assert.equal(await panel.getByText('Edit').count(), 0);
+  assert.equal(await button('Accept and delete').count(), 0);
+  await button('Preview deletion').click();
+  await panel.getByText('orders/ship stops waiting on orders/draft').waitFor();
+  assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/orders%2Fdraft?preview=1']);
+  assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 200);
+  await button('Accept and delete').click();
+  await button('Proposals · 1').waitFor();
+  assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 404);
+  await button('Accept move').click();
+  await panel.waitFor({ state: 'detached' });
+  assert.equal((await page.request.get('/v1/notes/reports%2Forders%2Fprivacy')).status(), 200);
+  assert.deepEqual((await (await page.request.get(ops + '/proposals')).json()).map(p => p.state), ['accepted', 'accepted']);
+  console.log('✔ subtree move and owner-confirmed single-note deletion');
+
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({
     conversation: { id, title, state, model: 'gpt-5', updatedAt: new Date(Date.now() - age * 60000).toISOString() },
