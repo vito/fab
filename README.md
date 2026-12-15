@@ -644,8 +644,13 @@ shows what goes and which notes lose a dependency. **Accept and delete**
 removes only that note, including all its revisions. Conversation copies
 can remain. Dismissing either proposal leaves the notes alone.
 
-Open **Related** in a thread for current notes, scopes and workstreams
-across paths. **Discussions** on a note's history, scope or workstream finds
+Follow a recognized path in the dialogue to its workstream, note history
+or scope. **Related** lists outcomes first, with mentions and inspections
+folded away. Each object appears once; expand its extra turns to retrace
+the discussion. Object links and source citations open in a new tab while
+you have unsaved proposal edits.
+
+**Discussions** on a note's history, scope or workstream finds
 turns about that exact path in the Conversations list. Follow a result to
 `/conversations/<id>?turn=N`. Edit the search box to switch to phrase search.
 These are leads, not a complete audit log: they come from explicit paths

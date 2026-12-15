@@ -890,12 +890,13 @@ reviewProposal thread action p token =
 
 
 type alias Related =
-    { turn : Int, path : String, kind : String, workstream : Bool, relation : String }
+    { turn : Int, path : String, kind : String, workstream : Bool, relation : String, mentions : List String }
 
 
 related : Decoder Related
 related =
-    D.map5 Related (int "turn") (str "path") (str "kind") (D.field "workstream" D.bool) (str "relation")
+    D.map6 Related (int "turn") (str "path") (str "kind") (D.field "workstream" D.bool) (str "relation")
+        (opt "mentions" (D.list D.string) [])
 
 
 type alias ConversationDetail =

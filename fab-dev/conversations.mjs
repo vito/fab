@@ -321,8 +321,12 @@ try {
   assert.equal(recalled.source, `/conversations/${id}?turn=1`);
   const excerpt = await (await page.request.get(`${api}/excerpt?id=${id}&turn=1`)).json();
   assert.deepEqual(excerpt.messages[2], { kind: 'user', text: 'Check the CSV totals too for /atlas/import.' });
-  await page.locator('.chat-related summary').click();
-  await page.locator('.chat-related').getByText('TASK /atlas/import').click();
+  const related = page.locator('.chat-related');
+  const toggleRelated = related.locator(':scope > summary');
+  assert.equal(await history.locator('.mine .chat-object').innerText(), '/atlas/import');
+  await toggleRelated.click();
+  await related.getByText('Mentions · 1').click();
+  await related.getByText('TASK /atlas/import').click();
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
   await hits.getByText('Mentioned · Turn 1 · You').click();
   await focused(`#turn-${id}-1`);
@@ -456,7 +460,7 @@ try {
   await history.getByText(/Dismissed DECISION/).waitFor();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
-  await page.locator('.chat-related summary').click();
+  await toggleRelated.click();
   await shot('demo-related');
   await page.locator('.chat-related').getByText('TASK /atlas/export').click();
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
@@ -524,7 +528,7 @@ try {
     return path + '/proposals';
   };
   await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
-  await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], 'Review /jump/here');
+  await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);
   await button('Resume').click();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await box.fill('Another look at /jump/here and /fab/intake/triage-box');
@@ -533,22 +537,25 @@ try {
   await panel.getByText('Edit', { exact: true }).click();
   const unsaved = panel.getByLabel('Note text');
   await unsaved.fill('Not saved yet');
-  const related = page.locator('.chat-related');
-  await related.locator('summary').click();
+  await toggleRelated.click();
+  await related.getByText('Mentions · 2').click();
   const original = page.url();
-  for (const object of [related.getByText('TASK /jump/here').first(), related.getByText('Workstream →')]) {
+  const citation = history.getByRole('link', { name: 'source' }).first();
+  for (const object of [related.getByText('TASK /jump/here'), related.getByText('Workstream', { exact: true }),
+    history.locator('.mine .chat-object').first(), history.locator('.mine .chat-object').last(), citation]) {
     const destination = new URL(await object.getAttribute('href'), original).href;
     const opened = page.context().waitForEvent('page', { timeout: 5000 });
     await object.click();
     const tab = await opened;
     await tab.waitForURL(destination, { waitUntil: 'domcontentloaded' });
-    await tab.getByRole('link', { name: 'Discussions', exact: true }).first().waitFor();
+    if (object === citation) await tab.waitForSelector(`#turn-${savedID}-1:focus`);
+    else await tab.getByRole('link', { name: 'Discussions', exact: true }).first().waitFor();
     assert(await tab.evaluate(() => window.opener === null));
     await tab.close();
     assert.equal(page.url(), original);
     assert.equal(await unsaved.inputValue(), 'Not saved yet');
   }
-  console.log('✔ Related opens notes and workstreams separately while a proposal is being edited');
+  console.log('✔ Related, inline objects and cross-thread citations keep proposal edits in the original tab');
   await related.getByText('Turn 2').first().click();
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
   assert.equal(await unsaved.inputValue(), 'Not saved yet');
@@ -557,17 +564,20 @@ try {
   await page.goBack({ waitUntil: 'commit' });
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
   assert.equal(await unsaved.inputValue(), 'Not saved yet');
-  await related.locator('summary').click();
+  await toggleRelated.click();
   await postJSON('/v1/scopes/jump%2Fhere/move', { to: 'jump/there' });
-  await related.locator('summary').click();
+  await toggleRelated.click();
   await related.getByText('TASK /jump/there').first().waitFor();
   assert.equal(await related.getByText('TASK /jump/here').count(), 0);
+  const movedLink = history.locator('.mine .chat-object').first();
+  assert.equal(await movedLink.textContent(), '/jump/here');
+  assert.equal(await movedLink.getAttribute('href'), '/memory?note=jump%2Fthere');
   assert.equal(await unsaved.inputValue(), 'Not saved yet');
   console.log('✔ same-thread jumps, Back and refreshed paths preserve proposal edits');
 
   // Save commits before the receipt reaches this tab. Opening Related
   // refreshes the version under the still-open editor.
-  await related.locator('summary').click();
+  await toggleRelated.click();
   const savedVersion = Promise.withResolvers(), releaseSave = Promise.withResolvers();
   await page.route('**/proposals/edit', async route => {
     const response = await route.fetch();
@@ -577,7 +587,7 @@ try {
   }, { times: 1 });
   await button('Save draft').click();
   const version = await savedVersion.promise;
-  await related.locator('summary').click();
+  await toggleRelated.click();
   await panel.locator(`[id="proposal-${version}"]`).waitFor();
   assert(await unsaved.isDisabled());
   assert(await panel.getByText('Cancel', { exact: true }).isDisabled());
@@ -760,7 +770,43 @@ try {
   await panel.waitFor({ state: 'detached' });
   assert.equal((await page.request.get('/v1/notes/reports%2Forders%2Fprivacy')).status(), 200);
   assert.deepEqual((await (await page.request.get(ops + '/proposals')).json()).map(p => p.state), ['accepted', 'accepted']);
+  await related.getByText('TASK /reports/orders').waitFor({ state: 'attached' });
+  assert.equal(await related.getByText('TASK /orders/draft').count(), 0);
   console.log('✔ subtree move and owner-confirmed single-note deletion');
+
+  await page.locator('.chat-link').getByText('How long should we keep archived requests?').click();
+  const longThread = history.locator('.chat-source');
+  await longThread.nth(35).waitFor();
+  const lastOwner = longThread.last();
+  const lastChief = history.locator('article:not(.mine)').last();
+  assert.equal(await lastOwner.locator('code a').getAttribute('href'), '/ws/fab/intake/triage-box');
+  assert.equal(await lastOwner.locator('strong a').getAttribute('href'), '/scopes?scope=inbox');
+  assert.equal(await lastChief.locator('code a').getAttribute('href'), '/memory?note=inbox%2Fretention');
+  assert.deepEqual(await lastChief.locator('.chat-object').allTextContents(), ['/fab/intake/triage-box', 'inbox/retention']);
+  const firstChief = history.locator('article:not(.mine)').first();
+  assert.deepEqual(await firstChief.locator('.chat-object').allTextContents(), ['/inbox/limits']);
+  assert.equal(await firstChief.locator('pre a, a a').count(), 0);
+  await toggleRelated.click();
+  assert.equal(await toggleRelated.innerText(), 'Related · 1 outcome · 4 referenced');
+  assert.equal(await related.getByText('DECISION /inbox/retention').count(), 1);
+  assert.equal(await related.locator('a:visible').last().textContent(), 'Turn 35');
+  await button('Latest ↓').click();
+  await shot('inline-outcomes');
+  await related.getByText('Mentions · 3').click();
+  await related.getByText('Workstream', { exact: true }).waitFor();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('inline-mentions');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await related.getByText('Mentions · 3').click();
+  await related.getByText('Inspections · 1').click();
+  const readsRow = related.locator('.row').filter({ hasText: 'DECISION /inbox/archive' });
+  assert.equal(await readsRow.count(), 1);
+  await readsRow.getByText('+35 turns').click();
+  assert.equal(await readsRow.locator('a[href*="?turn="]').count(), 36);
+  await readsRow.getByText('Turn 17', { exact: true }).click();
+  await history.locator('.chat-source:focus').filter({ hasText: 'sample 17.' }).waitFor();
+  console.log('✔ inline owner and chief paths; 36 turns grouped by outcome, mention and inspection');
 
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({

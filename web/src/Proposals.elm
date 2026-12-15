@@ -240,7 +240,7 @@ reviewCard m p =
             p.note
 
         busy =
-            List.member p.version m.busy
+            Dict.member p.slot m.busy
 
         action verb details confirm =
             presentation n p.version (verb ++ " · r" ++ String.fromInt n.rev)

@@ -184,11 +184,16 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-heading { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .chat-related { margin-top: 4px; overflow-wrap: anywhere; }
 .chat-related summary { color: var(--accent); cursor: pointer; width: fit-content; }
-.chat-related > div { max-height: min(15dvh, 155px); overflow-y: auto; }
+.chat-related > div { max-height: min(20dvh, 172px); overflow-y: auto; overscroll-behavior: contain; }
 .chat-related .row { padding-top: 5px; flex-wrap: wrap; }
 .chat-source:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
-.chat-related summary::before { content: '▸ '; }
-.chat-related[open] summary::before { content: '▾ '; }
+.chat-related summary::before { content: ''; display: inline-block; border: 4px solid transparent; border-right: 0; border-left: 6px solid currentColor; margin: 0 7px 0 2px; }
+.chat-related[open] > summary::before, .chat-related details[open] > summary::before { transform: rotate(90deg); }
+.markdown a.chat-object { color: color-mix(in srgb, var(--green), var(--fg) 36%); }
+.chat-related details { margin-top: 5px; }
+.chat-related details .row { padding-left: 14px; }
+.chat-related .chat-turns { margin: 0; }
+.chat-object .icon { display: inline-block; vertical-align: -0.1em; font-size: 0.95em; margin-right: 0.18em; }
 .chat-title { flex: 1 1 240px; min-width: 0; }
 .chat-title .row { flex-wrap: nowrap; min-height: 34px; margin-bottom: 4px; }
 .chat-title .input { flex: 1; min-width: 0; font-size: 16px; }
