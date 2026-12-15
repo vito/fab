@@ -493,7 +493,8 @@ historyView shared h =
         , title = "History"
         , count = Just (List.length h.history)
         , aside =
-            [ Discuss.link "note" h.note.id
+            [ Discuss.past h.note.id
+            , Discuss.link "note" h.note.id
             , button [ type_ "button", class "link-btn", onClick (Select h.note.id), title "close" ] [ Ui.icon Icon.x ]
             ]
         }

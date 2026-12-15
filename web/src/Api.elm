@@ -10,6 +10,7 @@ module Api exposing
     , Cloud
     , Conversation
     , ConversationDetail
+    , Related
     , Proposal
     , Operation(..)
     , reviewProposal
@@ -888,18 +889,28 @@ reviewProposal thread action p token =
     conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
 
 
+type alias Related =
+    { turn : Int, path : String, kind : String, workstream : Bool, relation : String }
+
+
+related : Decoder Related
+related =
+    D.map5 Related (int "turn") (str "path") (str "kind") (D.field "workstream" D.bool) (str "relation")
+
+
 type alias ConversationDetail =
-    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal }
+    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal, related : List Related }
 
 
 conversationDetail : Decoder ConversationDetail
 conversationDetail =
-    D.map4 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+    D.map5 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
         -- Append-only history: a slot stays with the proposal through
         -- revisions and settlement, even if the path is proposed again.
         (opt "proposals" (D.list proposal) []
             |> D.map (List.indexedMap (\i p -> { p | slot = i }))
         )
+        (opt "related" (D.list related) [])
 
 
 conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
@@ -921,25 +932,27 @@ getConversations =
 
 
 type alias ConversationHit =
-    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String, followup : Int }
+    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String, followup : Int, turn : Int, relation : String }
 
 
 type alias SearchResults =
     { hits : List ConversationHit, more : Bool }
 
 
-searchConversations : String -> Bool -> Int -> (Result Error SearchResults -> msg) -> Cmd msg
-searchConversations term activity offset =
+searchConversations : String -> String -> Bool -> Int -> (Result Error SearchResults -> msg) -> Cmd msg
+searchConversations term path activity offset =
     let
         hit =
             D.map8 ConversationHit
                 (D.field "id" D.string) (D.field "title" D.string)
                 (D.field "message" D.int) (D.field "block" D.int)
                 (D.field "kind" D.string) (str "before") (D.field "match" D.string) (str "after")
-                |> D.map2 (\ordinal build -> build ordinal) (int "followup")
+                |> andMap (int "followup")
+                |> andMap (int "turn")
+                |> andMap (str "relation")
 
         params =
-            query [ ( "q", term ), ( "activity", if activity then "true" else "" ), ( "offset", String.fromInt offset ) ]
+            query [ ( "q", term ), ( "path", path ), ( "activity", if activity then "true" else "" ), ( "offset", String.fromInt offset ) ]
     in
     conversationRequest ("/search" ++ params) Nothing
         (D.map2 SearchResults (D.field "hits" (D.list hit)) (D.field "more" D.bool))

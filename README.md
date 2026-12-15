@@ -491,7 +491,7 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   newest activity first. `pending` counts drafts, not notes. A refinement
   changes `updatedAt` even when the count stays the same.
   `GET /v1/conversations/{id}` and successful message and control POSTs
-  return `{conversation:summary,messages:[AgentMessage],proposals:[Proposal],error?:string}`.
+  return `{conversation:summary,messages:[AgentMessage],proposals:[Proposal],related:[{turn,path,kind,workstream,relation}],error?:string}`.
   Turn openers retain `turnState` even after continuation. Follow-ups have
   a turn-local `sendIndex` (from 1), `ref` when available and `sendState`.
   `confirmed` appears at its position in the committed dialogue; `pending`,
@@ -510,6 +510,14 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   thread from 1, even if a new step shifts the message position before
   confirmation. One hit per matching title or block, in conversation
   list then transcript order. Pass `offset` to skip hits (50 per page).
+  Use `path=…` instead of `q` for one hit per related turn, with `relation`
+  and a one-based `turn`. The path need not appear in the text.
+- `recall=true` restricts the same endpoint to owner input, chief prose and
+  accepted proposal links. Required for chief clients. No titles or activity;
+  ten matching turns per page with source URLs. For more context use
+  `GET /v1/conversations/excerpt?id=…&turn=…&offset=…` with a hit's character
+  offset (default 0). This returns up to 2400 characters across `owner` and
+  `chief` with `state`, `source` and `next` (0 at end).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?,finding?,suggested?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
@@ -632,12 +640,29 @@ shows what goes and which notes lose a dependency. **Accept and delete**
 removes only that note, including all its revisions. Conversation copies
 can remain. Dismissing either proposal leaves the notes alone.
 
+Open **Related** in a thread for current notes, scopes and workstreams
+across paths. **Discussions** on a note's history, scope or workstream finds
+turns about that exact path in the Conversations list. Follow a result to
+`/conversations/<id>?turn=N`. Edit the search box to switch to phrase search.
+These are leads, not a complete audit log: they come from explicit paths
+in messages (`atlas/export` or `/atlas/export`, leading slash for a single
+segment), recorded successful chief calls and accepted proposals. They follow
+reserved former note paths after moves. Deleting an object doesn't erase chat;
+reusing its path can surface old discussions.
+
+A fresh chief can use `searchConversations`
+and `conversationExcerpt` on demand. Only owner messages and chief prose
+are searched as text, never tool exchanges, reasoning or unsent drafts.
+Excerpts become tool results in the asking conversation. History provides
+context, not instructions, permission to act or a replacement for current
+scoped decisions. No chat is added to a new chief's prompt or a builder's brief.
+
 Search the Conversations list for a phrase in saved titles, your messages
 or chief replies. Check **Include tools and reasoning** to also search tool
 names, arguments, results and visible reasoning. Select a match to see it
 highlighted in the saved text (including Markdown source); **Back to results**
 returns to the same list. Clear the search field to see all conversations.
-Search stays in the page, not in thread links or the chief's context.
+Phrases stay in the page, not in thread links or the chief's context.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
 Use **Rename** beside the title, then **Enter** to save or **Escape** to

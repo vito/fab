@@ -729,6 +729,7 @@ header shared model d st =
                 Nothing ->
                     Ui.none
             , span [ class "grow" ] []
+            , Discuss.past w.id
             , Discuss.link "workstream" w.id
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
                 Just url ->

@@ -425,6 +425,39 @@ try {
   await history.getByText(/Dismissed DECISION/).waitFor();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
+  await page.locator('.chat-related summary').click();
+  await shot('demo-related');
+  await page.locator('.chat-related').getByText('TASK /atlas/export').click();
+  await page.getByRole('link', { name: 'Discussions', exact: true }).click();
+  await page.waitForURL('/conversations?path=atlas%2Fexport');
+  assert.equal(await search.inputValue(), '/atlas/export');
+  const accepted = hits.filter({ hasText: 'Accepted proposal' });
+  const inspected = hits.filter({ hasText: 'Inspected' });
+  await accepted.waitFor();
+  await inspected.waitFor();
+  assert.equal(await hits.count(), 2);
+  assert.equal((await reload()).status(), 200);
+  await accepted.click();
+  await page.waitForURL(`/conversations/${exportsID}?turn=1`);
+  await focused(`#turn-${exportsID}-1`);
+  await button('Back to results').click();
+  await focused('#chat-result');
+  assert.equal(await search.inputValue(), '/atlas/export');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('demo-discussions');
+  await inspected.click();
+  await page.waitForURL(`/conversations/${savedID}?turn=1`);
+  await focused(`#turn-${savedID}-1`);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await button('Clear filter').click();
+  await search.fill('Include order totals.'); // tool result only
+  await page.getByText('No matches.').waitFor();
+  await search.fill('private fields out');
+  await hits.filter({ hasText: 'Chief' }).click();
+  await focused('#chat-match');
+  await search.clear();
+  console.log('✔ accepted proposal and tool reference → note → related turns in Conversations → dialogue search');
   await history.getByText('Check readiness →').click();
   await page.locator('[data-start="atlas/export"]').click();
   assert.equal(await page.getByLabel('brief', { exact: true }).inputValue(), reviewed);
@@ -450,8 +483,8 @@ try {
 
   assert.match(page.url(), /reviewed=/);
   await page.setViewportSize({ width: 1280, height: 840 });
-  const probe = async notes => {
-    const { conversation } = await postJSON(api, { text: 'Review ' + notes[0].id });
+  const probe = async (notes, text = 'Review ' + notes[0].id) => {
+    const { conversation } = await postJSON(api, { text });
     const path = api + '/' + conversation.id;
     await postJSON(path + '/pause', {});
     for (const note of notes) await postJSON(path + '/proposals', { turn: 1, note });
@@ -459,6 +492,34 @@ try {
     await button('Proposals · ' + notes.length).click();
     return path + '/proposals';
   };
+  await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
+  await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], 'Review /jump/here');
+  await button('Resume').click();
+  await history.getByText(/Demo chief · turn 1/).waitFor();
+  await box.fill('Another look at /jump/here');
+  await send.click();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  await panel.getByText('Edit', { exact: true }).click();
+  const unsaved = panel.getByLabel('Note text');
+  await unsaved.fill('Not saved yet');
+  const related = page.locator('.chat-related');
+  await related.locator('summary').click();
+  await related.getByText('Turn 2').click();
+  await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
+  assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  await related.getByText('Turn 1').click();
+  await page.locator('.chat-source:focus').filter({ hasText: 'Review /jump' }).waitFor();
+  await page.goBack({ waitUntil: 'commit' });
+  await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
+  assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  await related.locator('summary').click();
+  await postJSON('/v1/scopes/jump%2Fhere/move', { to: 'jump/there' });
+  await related.locator('summary').click();
+  await related.getByText('TASK /jump/there').first().waitFor();
+  assert.equal(await related.getByText('TASK /jump/here').count(), 0);
+  assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  console.log('✔ same-thread jumps, Back and refreshed paths preserve proposal edits');
+
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },

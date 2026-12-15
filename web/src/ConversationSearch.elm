@@ -1,4 +1,4 @@
-module ConversationSearch exposing (Model, Msg(..), controls, highlight, init, results, update)
+module ConversationSearch exposing (Model, Msg(..), active, controls, highlight, init, refresh, results, update)
 
 import Api exposing (ConversationHit)
 import Html exposing (Html, div, span, text)
@@ -14,6 +14,7 @@ import Ui
 -- requests to transcript generations, polling or draft URLs.
 type alias Model =
     { query : String
+    , path : String
     , activity : Bool
     , version : Int
     , loading : Bool
@@ -26,14 +27,25 @@ type alias Model =
 
 init : Model
 init =
-    Model "" False 0 False "" [] False Nothing
+    Model "" "" False 0 False "" [] False Nothing
 
 
 type Msg
     = Edit String Bool
+    | Related String
     | Fetch Int
     | Received Int (Result Api.Error Api.SearchResults)
     | Open ConversationHit
+
+
+active : Model -> Bool
+active m =
+    m.path /= "" || String.trim m.query /= ""
+
+
+refresh : Model -> ( Model, Cmd Msg )
+refresh m =
+    update (Fetch (m.version + 1)) { m | version = m.version + 1, hits = [], selected = Nothing }
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -51,13 +63,16 @@ update msg m =
             , if loading then Process.sleep 250 |> Task.perform (always (Fetch version)) else Cmd.none
             )
 
+        Related path ->
+            refresh { init | path = path, version = m.version }
+
         Fetch version ->
-            if version /= m.version || String.trim m.query == "" then
+            if version /= m.version || not (active m) then
                 ( m, Cmd.none )
 
             else
                 ( { m | loading = True, error = "", version = version + 1 }
-                , Api.searchConversations (String.trim m.query) m.activity (List.length m.hits) (Received (version + 1))
+                , Api.searchConversations (String.trim m.query) m.path m.activity (List.length m.hits) (Received (version + 1))
                 )
 
         Received version response ->
@@ -78,18 +93,25 @@ update msg m =
 
 controls : Model -> Html Msg
 controls m =
-    Html.form [ class "chat-search", onSubmit (Edit m.query m.activity) ]
+    Html.form [ class "chat-search", onSubmit (if m.path == "" then Edit m.query m.activity else Related m.path) ]
         [ div [ class "chat-query" ]
             [ Ui.icon Icon.search
             , Html.input
                 [ type_ "search", class "input-bare", placeholder "Search titles and messages"
-                , attribute "aria-label" "Search conversations", value m.query, onInput (\q -> Edit q m.activity)
+                , attribute "aria-label" "Search conversations", value (if m.path == "" then m.query else "/" ++ m.path), onInput (\q -> Edit q m.activity)
                 ] []
             ]
-        , Html.label [ class "row small muted" ]
-            [ Html.input [ type_ "checkbox", checked m.activity, onCheck (Edit m.query) ] []
-            , text "Include tools and reasoning"
-            ]
+        , if m.path == "" then
+            Html.label [ class "row small muted" ]
+                [ Html.input [ type_ "checkbox", checked m.activity, onCheck (Edit m.query) ] []
+                , text "Include tools and reasoning"
+                ]
+
+          else
+            div [ class "row small muted" ]
+                [ text "Related turns"
+                , Ui.btn "ghost" [ type_ "button", onClick (Edit "" False) ] [ text "Clear filter" ]
+                ]
         ]
 
 
@@ -138,13 +160,13 @@ result selected hit =
             selected == Just hit
 
         excerpt =
-            [ text hit.before, Html.mark [] [ text hit.match ], text hit.after ]
+            [ text hit.before, Ui.when (hit.match /= "") (Html.mark [] [ text hit.match ]), text hit.after ]
     in
     Html.button
         ([ class "chat-link", classList [ ( "current", current ) ], onClick (Open hit) ]
             ++ (if current then [ id "chat-result", attribute "aria-current" "true" ] else [])
         )
-        [ span [ class "small muted" ] [ text label ]
+        [ span [ class "small muted" ] [ text (if hit.turn > 0 then hit.relation ++ " · Turn " ++ String.fromInt hit.turn ++ " · " ++ label else label) ]
         , span [ class "chat-subject" ] (if hit.kind == "title" then excerpt else [ text hit.title ])
         , Ui.when (hit.kind /= "title") (span [ class "small" ] excerpt)
         ]
