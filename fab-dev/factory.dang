@@ -657,6 +657,27 @@ let checkStackFooters(f: Dagger.Factory!): String! {
 # The final report: a reporter's report becomes report.html; one that
 # submits none is noted; a stranger settling is ignored.
 let checkFactoryReport(f: Dagger.Factory!): String! {
+  # The assignment leads with the feature even when the review describes a
+  # different, visually compelling problem. Keep both inputs in the prompt.
+  let feature = "Composer grows with the message; verified multiline input and Markdown layout in Chromium."
+  let concern = "PASS · 1 concern\nCONCERN: Mobile view can lose its scroll position."
+  let composer = f.reportTask(state: JSON.encode({{
+    workstream: {{id: "composer", title: "Improve message entry", repo: "sample/chat", phase: "deliver"}},
+    round: {{build: 1, gate: 1}},
+    lastBuild: {{round: 1, head: "h1", reply: feature}},
+    gates: [{{round: 1, head: "h1", verdict: "PASS", report: concern}}],
+  }}))
+  let lead = composer.split(concern)[0]!
+  assert(message: composer) {
+    lead.contains(feature) and composer.contains(concern)
+      and lead.contains("Lead with the deliverable, not the review") and lead.contains("title, opening and main visual")
+      and lead.contains("what changed, how it works and what was verified")
+      and lead.contains("For an investigation, lead with the question and result")
+      and composer.contains("Separate known limitations and optional follow-ups from what was delivered")
+      and composer.contains("Distinguish your own observations from the gate's verdict")
+      and composer.contains("outstanding blockers, incomplete review and material new evidence conspicuous")
+      and composer.contains("don't make them the headline or main visual")
+  }
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
   let writing = nextState(stepOf(f, inDeliver, ev("tick"), prWithReporter(7, "OPEN")))
   let task = f.reportTask(state: writing)

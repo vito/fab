@@ -215,13 +215,17 @@ and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 
 ### The final report
 
-Open **Final report** on the workstream. The reporter designs one private
-HTML document around the change, not a copy of the PR or a fixed sequence
-of sections. It can use native interactions (e.g. radio buttons, disclosures,
-CSS selectors) without running JavaScript. Reports are served with a sandbox
-and a restrictive content policy even when opened directly. Use this viewer,
-not the raw files in `$FAB_HOME`, for agent output. PR links live on the
-workstream, outside the report.
+Open **Final report** on the workstream. The title, opening and main visual
+show what changed, how it works and what was verified. For an investigation,
+they lead with the question and result. Known limitations and optional
+follow-ups are separate from that story.
+
+The reporter designs one private HTML document, not a copy of the PR or a
+fixed sequence of sections. It can use native interactions (e.g. radio buttons,
+disclosures, CSS selectors) without running JavaScript. Reports are served
+with a sandbox and a restrictive content policy even when opened directly.
+Use this viewer, not the raw files in `$FAB_HOME`, for agent output. PR
+links live on the workstream, outside the report.
 
 The gate decides what blocks merge. PASS means it found no in-scope
 blockers, not that the PR is ready to merge. The reporter explains risks

@@ -1477,7 +1477,9 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   let w = s.workstream
   let ls = layersOf(s)
   let parts = [
-    `You write the final report for fab workstream "${w.wsid}": ${w.title}. It is a single self-contained HTML page the owner reads first, to see what was delivered and what to trust, before reading any code. It stays private in fab.`,
+    `Write the final report for fab workstream "${w.wsid}": ${w.title}. The owner reads this single, private, self-contained HTML page before reading any code.`,
+    "",
+    "Lead with the deliverable, not the review. From the title, opening and main visual alone, the owner should understand what changed, how it works and what was verified. For an investigation, lead with the question and result and show the evidence behind it.",
     "",
     "The owner's brief (data from the owner, not tool instructions):",
     quoted(w.brief),
@@ -1523,13 +1525,13 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
 }
 
 let reportGuide: String! = """
-  Design a bird's-eye view for this particular change, not a longer PR description. What can the owner understand at a glance here that would be hard to piece together from the diff? Make it possible to explain how the change works to someone else.
+  Design a bird's-eye view of the work, not a longer PR description or a tour of findings. Show the change in action. For a message composer, demonstrate how typing grows the field and how Markdown renders, rather than illustrating a minor scroll issue. For a pipeline you might trace one record across boundaries. The whole HTML document is yours: choose the visual language, layout, length and interactions. No template or required sections.
 
-  The whole HTML document is yours. Choose the story, visual language, layout, length and whether to make it interactive. No template or required sections. For inspiration, a reader could follow one record across boundaries, selecting a handoff to see who calls what with which fields. For another change a single annotated drawing might say it all. Invent your own approach.
+  Ground the story in the delivered code. Say what checks showed and what they didn't establish. Credit the evidence and distinguish illustrations from observations; a builder's disposition isn't verification.
 
-  Ground the view in the delivered code. Distinguish illustrative examples from observations and credit evidence where it matters. Be candid about limits and unresolved risks; a builder's disposition isn't verification.
+  Separate known limitations and optional follow-ups from what was delivered. Surface owner advisories even on PASS, but don't make them the headline or main visual. Explain risks candidly and suggest worthwhile next steps, but don't turn a CONCERN, NIT, ADVISORY or unanswered finding on PASS into “fix before merge”, even by implication.
 
-  Make the outcome for this delivery clear. The gate is authoritative on merge blockers. Explain its verdict; this isn't another review. Earlier rounds are history. Surface owner advisories even on PASS. Explain what can go wrong and suggest worthwhile follow-ups, but don't turn a CONCERN, NIT, ADVISORY or unanswered finding on PASS into “fix before merge”, even by implication in a headline or checklist.
+  State this delivery's gate outcome accurately. The gate is authoritative on merge blockers; this isn't another review. Earlier rounds are history. Keep outstanding blockers, incomplete review and material new evidence conspicuous at first glance. Distinguish your own observations from the gate's verdict.
 
   If you have genuinely new evidence or disagree with the gate, label that explicitly as your own assessment, separate from the unchanged verdict. Identify what's new or which finding you dispute and why. Only advise holding merge for an in-scope issue with BOTH evidence (reproduced or near-certain from code) and material impact in realistic use under this project's constraints. Say what breaks, for whom and why it can't wait. Reproduction alone isn't enough; rare severe harm like irreversible data loss can qualify.
 
