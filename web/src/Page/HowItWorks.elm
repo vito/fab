@@ -329,7 +329,10 @@ conversation m =
     in
     div [ class "exchange" ]
         [ Chat.article True "You" [ text "Customers keep asking for a way to export orders." ]
-        , div [ class "small muted" ] [ text "Send a follow-up while the chief works. It can steer the next step without interrupting this one. If paused, follow-ups wait for Resume." ]
+        , div [ class "small muted" ]
+            [ text "Send a follow-up to steer the next step without interrupting this one. If paused, it waits for Resume."
+            , div [] [ text "Pending becomes Confirmed when the message appears in the chief’s conversation. If delivery is uncertain, check the history before sending again." ]
+            ]
         , Chat.article False "Chief" [ text "Let’s capture that as a task in Atlas." ]
         , if m.accepted then
             div [ class "deferred", attribute "role" "status" ]

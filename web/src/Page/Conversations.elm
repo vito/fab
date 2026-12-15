@@ -643,7 +643,19 @@ receive shared target result m =
                         failed "Received a different conversation." True
 
                     else if visible then
-                        show d (invalidate cleared) |> withCmd persist |> refresh
+                        let
+                            sameTurn previous =
+                                previous.conversation.state == "running" && turnNumber previous == turnNumber d
+
+                            -- A mailbox receipt doesn't end the current stream.
+                            fence =
+                                if sent && d.conversation.state == "running" && Maybe.map sameTurn m.detail == Just True then
+                                    invalidateReads
+
+                                else
+                                    invalidate
+                        in
+                        show d (fence cleared) |> withCmd persist |> refresh
 
                     else
                         refresh ( cleared, persist )
@@ -921,9 +933,35 @@ composer target m =
         ]
 
 
+-- Keep trailing receipts below the step being read. Only a confirmation
+-- can place a follow-up inside the committed dialogue.
+splitReceipts : List Api.Transcript -> ( List Api.Transcript, List Api.Transcript )
+splitReceipts messages =
+    let
+        split reversed tail =
+            case reversed of
+                item :: rest ->
+                    if item.sendState == "pending" || item.sendState == "uncertain" then
+                        split rest (item :: tail)
+
+                    else if List.isEmpty tail then
+                        ( messages, [] )
+
+                    else
+                        ( List.reverse reversed, tail )
+
+                [] ->
+                    ( [], tail )
+    in
+    split (List.reverse messages) []
+
+
 history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Html Msg
 history name messages proposals preview =
     let
+        ( saved, receipts ) =
+            if preview == Nothing then ( messages, [] ) else splitReceipts messages
+
         scroll =
             D.field "target" <|
                 D.map3 (\top height total -> Reading name (top + height >= total - 24))
@@ -932,7 +970,7 @@ history name messages proposals preview =
                     (D.field "scrollHeight" D.float)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        [ Lazy.lazy3 committed name messages proposals
+        [ Lazy.lazy3 committed name saved proposals
         , case preview of
             Just frame ->
                 let
@@ -945,6 +983,7 @@ history name messages proposals preview =
 
             Nothing ->
                 Ui.none
+        , if List.isEmpty receipts then Ui.none else Lazy.lazy3 committed name receipts []
         ]
 
 

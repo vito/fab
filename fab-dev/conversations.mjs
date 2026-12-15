@@ -954,6 +954,12 @@ async function liveTabs(browser) {
       return;
     }
     if (path.startsWith('/v1/conversations')) {
+      if (path === '/v1/conversations/stream/messages' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        messages.push({ role: 'USER', text: JSON.parse(body).text, sendState: 'pending', ref: '#1' });
+        res.statusCode = 202;
+      }
       if (path === '/v1/conversations/stream/pause' && req.method === 'POST') {
         pauses.push({ feeds: feeds.size, replies: replies.size });
         conversation.state = 'paused';
@@ -1017,7 +1023,22 @@ async function liveTabs(browser) {
         return h.scrollTop;
       });
       await tab.waitForTimeout(80);
-      messages.push({ role: 'ASSISTANT', text });
+      if (!terminal) {
+        const top = () => history.locator('.chat-preview').evaluate(el => el.getBoundingClientRect().top);
+        const before = await top();
+        const composer = tab.getByRole('textbox', { name: 'Message to chief' });
+        await composer.fill('Check the slowest timing');
+        await composer.press('Control+Enter');
+        await history.getByText('You · #1 · Pending').waitFor();
+        await tab.waitForTimeout(100);
+        assert.equal(await history.evaluate(h => h.scrollTop), offset);
+        assert.equal(await top(), before);
+        assert.equal(subscriptions, 6);
+        const receipt = messages.pop();
+        messages.push({ role: 'ASSISTANT', text }, { ...receipt, sendState: 'confirmed' });
+      } else {
+        messages.push({ role: 'ASSISTANT', text });
+      }
       if (terminal) {
         // Another device sent the next turn before we saw idle.
         input.turnState = 'idle';
@@ -1031,7 +1052,7 @@ async function liveTabs(browser) {
       assert.equal(await history.evaluate(h => h.scrollTop), offset);
     }
     assert.equal(subscriptions, 7);
-    console.log('✔ HTTP/1.1 five-tab Pause, visibility, remote follow-up and delayed preview handoff');
+    console.log('✔ HTTP/1.1 five-tab Pause, visibility, live send without scroll or reconnect, remote follow-up and delayed preview handoff');
 
     // Navigate while hidden. Catch up without a new event, then check that
     // the replacement feed follows the new page and still delivers events.
