@@ -569,7 +569,7 @@ noteCard clock model nd n =
             ]
         , status key model
         , div [ class "need-foot" ]
-            [ span [ class "mono faint", title n.id ] [ text (lastSeg n.id) ]
+            [ a [ class "mono", title n.id, href (Api.readHref n.id) ] [ text (lastSeg n.id ++ " · Read note") ]
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (DeleteNote n.id), title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
             ]

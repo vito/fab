@@ -21,6 +21,7 @@ import Json.Decode as D
 import Json.Encode as E
 import Needs
 import Process
+import Prose
 import Set exposing (Set)
 import Shared exposing (Shared)
 import Task
@@ -771,6 +772,7 @@ header shared model d st =
                 ++ List.map Ui.prChip st.prs
             )
         , stepper w.phase st.round
+        , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
             Upgrading ->
@@ -791,6 +793,73 @@ header shared model d st =
 
             _ ->
                 Ui.none
+        ]
+
+
+-- The TASK and workstream keep the launch request. Only factory state
+-- tells us the effective brief. Use event boundaries for Markdown only
+-- when the complete sequence agrees: a steer can quote the delimiter,
+-- and the ledger may have advanced since the state was read.
+instructions : WorkstreamDetail -> Html Msg
+instructions d =
+    let
+        original =
+            String.trim d.ws.brief
+
+        current =
+            D.decodeValue (D.at [ "workstream", "brief" ] D.string) d.state |> Result.toMaybe |> Maybe.map String.trim
+
+        steers =
+            List.map String.trim d.steers |> List.filter ((/=) "")
+
+        combined =
+            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\nSteer from the owner: " ++ s) steers))
+
+        section label body =
+            div [ class "instruction" ]
+                [ div [ class "instruction-label" ] [ text label ]
+                , if body == "" then span [ class "muted" ] [ text "No additional instructions." ] else Prose.markdown body
+                ]
+
+        request =
+            section (if original == "" then "Original request · title only" else "Original request") original
+
+        ( status, parts ) =
+            case current of
+                Nothing ->
+                    ( "Factory brief unavailable", [ request ] )
+
+                Just brief ->
+                    if brief == original then
+                        ( if brief == "" then "Title only" else "Original request", [ request ] )
+
+                    else if brief == combined then
+                        ( Ui.plural (List.length steers) "steer"
+                        , request :: List.indexedMap (\i -> section ("Steer " ++ String.fromInt (i + 1))) steers
+                        )
+
+                    else
+                        ( "Updated", [ request, section "Current factory brief" brief ] )
+
+        taskLink =
+            case d.task of
+                Just n ->
+                    a [ class "task-link", href (Api.readHref n.id) ]
+                        [ Ui.icon Icon.listTodo, text (if Api.hasBody n.text then "Read task" else "Task · title only") ]
+
+                Nothing ->
+                    Ui.none
+    in
+    div [ class "instructions card" ]
+        [ details []
+            [ summary []
+                [ Ui.icon Icon.chevronRight
+                , Html.strong [] [ text (if current == Nothing then "Original request" else "Current factory brief") ]
+                , span [ class "muted" ] [ text status ]
+                ]
+            , div [ class "instruction-body" ] parts
+            ]
+        , taskLink
         ]
 
 
@@ -1428,13 +1497,13 @@ story roles questions e =
             Just ( Icon.notebookPen, "tone-muted", [ span [ class "muted" ] [ text (D.decodeValue D.string d |> Result.withDefault (E.encode 0 d)) ] ] )
 
         "note.recorded" ->
-            Just ( Icon.notebookPen, "tone-purple", [ b [] [ text (String.toLower (fieldStr "kind" d)) ], text " ", a [ class "mono", href (Api.scopeHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
+            Just ( Icon.notebookPen, "tone-purple", [ b [] [ text (String.toLower (fieldStr "kind" d)) ], text " ", a [ class "mono", href (Api.readHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
 
         "note.answered" ->
             Just ( Icon.check, "tone-green", [ text "You decided ", span [ class "mono" ] [ text (fieldStr "id" d) ], text ": ", quote 200 (fieldStr "text" d) ] )
 
         "note.ready" ->
-            Just ( Icon.rocket, "tone-green", [ a [ class "mono", href (Api.scopeHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text " is ready to start, unblocked by your answer" ] )
+            Just ( Icon.rocket, "tone-green", [ a [ class "mono", href (Api.readHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text " is ready to start, unblocked by your answer" ] )
 
         "note.relay-failed" ->
             Just ( Icon.circleAlert, "tone-red", [ text ("Your answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
@@ -1585,7 +1654,7 @@ blockedBy d model =
                                 in
                                 div [ class "list-item" ]
                                     [ Ui.pill Red [] [ text (Maybe.map (.kind >> String.toLower) n |> Maybe.withDefault "note") ]
-                                    , a [ class "mono", href (Api.noteHref bid (Maybe.map .workstream n |> Maybe.withDefault False)) ] [ text bid ]
+                                    , a [ class "mono", href (Api.readHref bid) ] [ text bid ]
                                     , span [ class "muted ellipsis" ] [ text (Maybe.map (.text >> firstLine) n |> Maybe.withDefault "") ]
                                     ]
                             )
@@ -1804,11 +1873,12 @@ notesSection model =
             [ div [ class "list" ]
                 (List.map
                     (\n ->
-                        div [] [ a [ class "list-item note-line", href (Api.noteHref n.id n.workstream), title n.text ]
+                        div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title n.text ]
                             [ noteIcon n
                             , span [ class "note-line-text" ]
-                                [ span [ class "ellipsis" ] [ text (firstLine n.text) ]
-                                , span [ class "mono faint" ] [ text (rel n) ]
+                                [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (firstLine n.answeredQuestion) ])
+                                , span [ class "ellipsis" ] [ text (firstLine n.text) ]
+                                , span [ class "mono faint" ] [ text (rel n), text (if Api.hasBody n.text then " · more" else if n.kind == "TASK" then " · title only" else "") ]
                                 ]
                             , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])
                             ]

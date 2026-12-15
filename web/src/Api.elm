@@ -101,6 +101,8 @@ module Api exposing
     , revisionKey
     , memoryHref
     , noteHref
+    , readHref
+    , hasBody
     , short
     , role
     )
@@ -228,6 +230,17 @@ scopeHref path =
 memoryHref : List ( String, String ) -> String
 memoryHref params =
     "/memory" ++ query params
+
+
+-- Keep filters, scope and workstream path when opening a reader.
+readHref : String -> String
+readHref path =
+    "#note=" ++ Url.percentEncode path
+
+
+hasBody : String -> Bool
+hasBody =
+    String.trim >> String.contains "\n"
 
 
 {-| noteHref is where a note leads: its workstream's page, or the scopes
@@ -669,6 +682,7 @@ feedEntry =
 type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
+    , steers : List String
     , parents : List String
     , session : String
     , state : D.Value
@@ -688,6 +702,7 @@ workstreamDetail =
     D.succeed WorkstreamDetail
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
+        |> andMap (strs "steers")
         |> andMap (strs "parents")
         |> andMap (str "session")
         |> andMap (opt "state" D.value E.null)
@@ -1475,6 +1490,7 @@ type alias Scope =
     , kind : String
     , status : String
     , title : String
+    , hasBody : Bool
     , phase : String
     , ready : Bool
     , blocked : Bool
@@ -1497,6 +1513,7 @@ scope =
         |> andMap (str "kind")
         |> andMap (str "status")
         |> andMap (str "title")
+        |> andMap (bool "hasBody")
         |> andMap (str "phase")
         |> andMap (bool "ready")
         |> andMap (bool "blocked")

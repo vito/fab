@@ -1,3 +1,15 @@
+// Let the browser handle modal focus, Escape and nested image previews.
+// Elm owns the URL and the lifetime of the dialog.
+customElements.define('note-reader', class extends HTMLElement {
+  connectedCallback() {
+    this.opener = document.activeElement;
+    this.querySelector('dialog').showModal();
+  }
+  disconnectedCallback() {
+    this.opener?.focus({preventScroll:true});
+  }
+});
+
 // Full-size previews live outside the Elm tree. Snapshot the series when
 // opened so polling can't replace the reviewed revision mid-browse.
 document.addEventListener('click', event => {

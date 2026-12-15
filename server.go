@@ -522,7 +522,17 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	// Give the reader exact steer boundaries, independent of the feed's
+	// window. The state brief, not this list, determines what's in effect.
+	steers, err := s.st.strings(ctx, `SELECT json_extract(e.body, '$.text') FROM events e
+		JOIN steps s ON s.event_seq = e.seq WHERE e.ws = ? AND e.kind = 'steer'
+		AND s.error = '' AND json_type(e.body, '$.text') = 'text' ORDER BY e.seq`, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"steers":     steers,
 		"task":       task,
 		"parents":    parents,
 		"workstream": ws,

@@ -332,7 +332,7 @@ node model ss s =
                     _ ->
                         ( if isCollapsed then Icon.folder else Icon.folderOpen, "tone-muted" )
     in
-    div [ class "node-wrap", style "padding-left" (String.fromInt (s.depth * 18) ++ "px") ]
+    div [ class "node-wrap", style "padding-left" ("min(" ++ String.fromInt (s.depth * 18) ++ "px, 16vw)") ]
         [ if kids then
             button [ type_ "button", class "node-toggle", onClick (Toggle s.path), Html.Attributes.attribute "aria-label" "toggle" ]
                 [ Ui.icon (if isCollapsed then Icon.chevronRight else Icon.chevronDown) ]
@@ -375,6 +375,10 @@ node model ss s =
                     ]
                 )
             ]
+        , Ui.when (s.kind /= "")
+            (a [ class "scope-reader", href (Api.readHref s.path), title ("Read note: " ++ s.path) ]
+                [ text (if s.hasBody then "Full note" else "Note") ]
+            )
         ]
 
 
@@ -389,7 +393,13 @@ rail shared model =
             [ if model.selected == "" then text "Everything" else Ui.crumbs model.selected ]
         , case s of
             Just x ->
-                Ui.when (x.title /= "") (div [ class "scope-title" ] [ text x.title ])
+                div []
+                    [ Ui.when (x.title /= "") (div [ class "scope-title" ] [ text x.title ])
+                    , Ui.when (x.kind /= "")
+                        (a [ class "scope-reader", href (Api.readHref x.path) ]
+                            [ Ui.icon Icon.notebookPen, text (if x.hasBody then "Read full note" else "Title only · View note") ]
+                        )
+                    ]
 
             Nothing ->
                 Ui.none
@@ -443,13 +453,13 @@ rail shared model =
                     (\r ->
                         div [ class "list-item ready-line", attribute "data-ready" r.id ]
                             [ span [ class "note-line-text" ]
-                                [ span [ class "ellipsis" ] [ text r.title ]
+                                [ a [ class "ellipsis", href (Api.readHref r.id) ] [ text r.title ]
                                 , span [ class "mono faint" ] [ text r.id ]
                                 ]
                             , if r.id == model.selected && model.reviewed /= "" && Api.revisionKey r /= model.reviewed then
                                 span [ class "small", attribute "role" "alert" ]
                                     [ text "This brief changed after acceptance. "
-                                    , a [ href (Api.memoryHref [ ( "note", r.id ) ]) ] [ text "Review history" ]
+                                    , a [ href (Api.readHref r.id) ] [ text "Review history" ]
                                     ]
 
                               else
@@ -462,7 +472,7 @@ rail shared model =
         )
     , details [ class "section more" ]
         [ summary [ class "section-head" ]
-            [ span [ class "section-title" ] [ Ui.icon Icon.scrollText, text "Brief" ]
+            [ span [ class "section-title" ] [ Ui.icon Icon.scrollText, text "Scope context" ]
             , span [ class "section-aside" ] [ text ("~" ++ String.fromInt (String.length model.brief // 4) ++ " tokens") ]
             ]
         , div [ class "hint" ] [ text "What an agent here gets from brief()." ]
