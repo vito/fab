@@ -92,7 +92,7 @@ flagsDecoder =
 
 type Page
     = Home Home.Model
-    | Conversations Chats.Target
+    | Conversations Chats.Target Int String
     | Workstream Workstream.Model
     | Scopes Scopes.Model
     | Memory Memory.Model
@@ -242,10 +242,10 @@ route shared url =
         )
 
     else if path == "/conversations" then
-        ( Conversations (Chats.new (q "kind") (q "ref")), Cmd.none )
+        ( Conversations (Chats.new (q "kind") (q "ref")) 0 (q "path"), Cmd.none )
 
     else if String.startsWith "/conversations/" path then
-        ( Conversations (Chats.Thread (String.dropLeft (String.length "/conversations/") path |> Url.percentDecode |> Maybe.withDefault "")), Cmd.none )
+        ( Conversations (Chats.Thread (String.dropLeft (String.length "/conversations/") path |> Url.percentDecode |> Maybe.withDefault "")) (Maybe.withDefault 0 (String.toInt (q "turn"))) "", Cmd.none )
 
     else if path == "/how-it-works" then
         ( HowItWorks Guide.init, Task.perform (always NoOp) (Dom.setViewport 0 0) )
@@ -347,8 +347,8 @@ follow ( model, cmd ) =
 
         ( chats, chatCmd ) =
             case model.page of
-                Conversations target ->
-                    Chats.enter target model.chats
+                Conversations target turn path ->
+                    Chats.enter target turn path model.chats
 
                 _ ->
                     Chats.leave model.chats
@@ -547,7 +547,7 @@ view model =
                 Sessions m ->
                     mapDoc (SessionsMsg >> OnPage model.visit) (Sessions.view model.shared m)
 
-                Conversations target ->
+                Conversations target _ _ ->
                     mapDoc ChatMsg (Chats.view model.shared target model.chats)
 
                 HowItWorks m ->

@@ -19,14 +19,14 @@ type alias Model =
     , seen : Dict String String
     , edits : Dict Int Proposal
     , errors : Dict String String
-    , busy : List String
+    , busy : Dict Int String
     , previews : Dict String Api.DeletePreview
     }
 
 
 init : Model
 init =
-    Model False [] Dict.empty Dict.empty Dict.empty [] Dict.empty
+    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty
 
 
 type Msg
@@ -82,19 +82,22 @@ update thread proposals msg m =
             ( { m | edits = Dict.remove p.slot m.edits, errors = Dict.remove p.note.id m.errors }, Cmd.none )
 
         Preview p ->
-            ( { m | busy = p.version :: m.busy, errors = Dict.remove p.note.id m.errors }
+            ( { m | busy = Dict.insert p.slot p.version m.busy, errors = Dict.remove p.note.id m.errors }
             , Api.deletePreview "note" p.note.id (Previewed thread p)
             )
 
         Previewed owner p result ->
             let
                 done =
-                    { m | busy = List.filter ((/=) p.version) m.busy }
+                    { m | busy = Dict.remove p.slot m.busy }
 
                 failed message =
                     ( { done | errors = Dict.insert p.note.id message m.errors }, Cmd.none )
             in
-            if owner /= thread || not m.open || not (List.member p.version m.busy) then
+            if owner /= thread || Dict.get p.slot m.busy /= Just p.version then
+                ( m, Cmd.none )
+
+            else if not m.open then
                 ( done, Cmd.none )
 
             else
@@ -114,28 +117,32 @@ update thread proposals msg m =
                 token =
                     Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
             in
-            ( { m | busy = p.version :: m.busy, errors = Dict.remove p.note.id m.errors }
+            ( { m | busy = Dict.insert p.slot p.version m.busy, errors = Dict.remove p.note.id m.errors }
             , Api.reviewProposal thread action p token (Saved thread p)
             )
 
         Saved owner p result ->
             let
                 done =
-                    { m | busy = List.filter ((/=) p.version) m.busy }
+                    { m | busy = Dict.remove p.slot m.busy }
             in
-            if thread /= owner then
+            if thread /= owner || Dict.get p.slot m.busy /= Just p.version then
                 ( m, Cmd.none )
 
             else
                 case result of
                     Ok saved ->
-                        if saved.state == "pending" then
-                            update thread proposals (Cancel p) { done | seen = Dict.insert p.note.id saved.version done.seen }
-
-                        else
+                        if saved.state /= "pending" then
                             -- Leave the controls disabled in place until detail
                             -- refreshes. Don't move a second Accept into reach.
                             ( m, Cmd.none )
+
+                        else if Dict.get p.slot done.edits == Just p then
+                            update thread proposals (Cancel p) { done | seen = Dict.insert p.note.id saved.version done.seen }
+
+                        else
+                            -- Only the submitted edit was acknowledged.
+                            ( done, Cmd.none )
 
                     Err e ->
                         ( { done | errors = Dict.insert p.note.id e.message m.errors, previews = Dict.remove p.version m.previews }, Cmd.none )
@@ -233,7 +240,7 @@ reviewCard m p =
             p.note
 
         busy =
-            List.member p.version m.busy
+            Dict.member p.slot m.busy
 
         action verb details confirm =
             presentation n p.version (verb ++ " · r" ++ String.fromInt n.rev)
@@ -311,8 +318,9 @@ card m p =
         additions =
             List.filter (\l -> not (List.member l (inheritedLabels p))) n.labels
 
+        -- A detail refresh can show the new version before Save replies.
         busy =
-            List.member p.version m.busy
+            Dict.member p.slot m.busy
 
         badge =
             case p.base of
@@ -327,7 +335,7 @@ card m p =
             ( "pending", Just draft ) ->
                 div []
                     [ editor busy draft
-                    , Ui.when (draft.version /= p.version) (problem "The draft changed. Copy your edits and cancel to review the new version.")
+                    , Ui.when (not busy && draft.version /= p.version) (problem "The draft changed. Copy your edits and cancel to review the new version.")
                     , div [ class "row" ]
                         [ Ui.btn "primary" [ disabled (busy || draft.version /= p.version), onClick (Submit "edit" draft) ] [ text "Save draft" ]
                         , Ui.btn "ghost" [ disabled busy, onClick (Cancel p) ] [ text "Cancel" ]
@@ -358,8 +366,8 @@ card m p =
             ( _, Just draft ) ->
                 div []
                     [ problem "This proposal was reviewed elsewhere. Copy any unsaved edits before discarding them."
-                    , editor False draft
-                    , Ui.btn "" [ onClick (Cancel p) ] [ text "Discard local edits" ]
+                    , editor busy draft
+                    , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
                     ]
 
             _ ->

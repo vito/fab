@@ -1,0 +1,185 @@
+module Related exposing (Index, index, inline, protect, view)
+
+import Api exposing (Related)
+import Dict exposing (Dict)
+import Html exposing (Html, a, div, span, text)
+import Html.Attributes exposing (attribute, class, href, title)
+import Html.Events
+import Icon
+import Json.Decode as D
+import Regex
+import Ui
+
+
+-- Leaving this thread discards the proposal editor, even with its panel closed.
+protect : Bool -> List (Html.Attribute msg)
+protect editing =
+    if editing then
+        [ attribute "target" "_blank", attribute "rel" "noopener" ]
+
+    else
+        []
+
+
+noteHref : Related -> String
+noteHref ref =
+    if ref.kind == "scope" then Api.scopeHref ref.path else Api.memoryHref [ ( "note", ref.path ) ]
+
+
+type alias Index =
+    Dict String Related
+
+
+-- Keep the source spelling (including a former path), not a second
+-- interpretation of which objects exist or where they live.
+index : List Related -> Index
+index links =
+    List.foldl (\ref acc -> List.foldl (\token -> Dict.insert token ref) acc ref.mentions) Dict.empty links
+
+
+-- Scan Markdown text leaves only. Consume URLs and whole path-like tokens
+-- so a known name can't turn a suffix of a URL or filesystem path into a link.
+tokens : Regex.Regex
+tokens =
+    Regex.fromString "(?:[a-zA-Z][\\w+.-]*:)?//\\S+|[\\w./~\\u0080-\\uFFFF-]+"
+        |> Maybe.withDefault Regex.never
+
+
+inline : Bool -> Index -> String -> List (Html msg)
+inline editing links body =
+    let
+        step match ( start, nodes ) =
+            let
+                token =
+                    Regex.replace trailingDots (always "") match.match
+            in
+            case Dict.get token links of
+                Just ref ->
+                    let
+                        ( kind, icon, destination ) =
+                            if ref.workstream then
+                                ( "Workstream", Icon.gitBranch, Api.wsHref ref.path )
+
+                            else if ref.kind == "scope" then
+                                ( "Scope", Icon.folder, noteHref ref )
+
+                            else
+                                ( ref.kind, Icon.fileText, noteHref ref )
+
+                        label =
+                            kind ++ " /" ++ ref.path
+
+                        anchor =
+                            a ([ class "chat-object", href destination, title label, attribute "aria-label" label ] ++ protect editing)
+                                [ Ui.icon icon, text token ]
+                    in
+                    ( match.index + String.length token, anchor :: text (String.slice start match.index body) :: nodes )
+
+                Nothing ->
+                    ( start, nodes )
+
+        trailingDots =
+            Regex.fromString "\\.+$" |> Maybe.withDefault Regex.never
+    in
+    if Dict.isEmpty links || not (String.contains "/" body) then
+        [ text body ]
+
+    else
+        let
+            ( end, reversed ) =
+                List.foldl step ( 0, [] ) (Regex.find tokens body)
+        in
+        List.reverse (text (String.dropLeft end body) :: reversed)
+
+
+type alias Object =
+    { primary : Related, others : List Related }
+
+
+-- A single row per object. Lead with the latest outcome, then an explicit
+-- mention in preference to a lookup. Keep every other turn reachable.
+group : List Related -> List Object
+group links =
+    let
+        priority ref =
+            case ref.relation of
+                "Inspected" -> 0
+                "Mentioned" -> 1
+                _ -> 2
+
+        add ref existing =
+            case existing of
+                Nothing ->
+                    Just (Object ref [])
+
+                Just obj ->
+                    if priority ref >= priority obj.primary then
+                        Just (Object ref (obj.primary :: obj.others))
+
+                    else
+                        Just { obj | others = ref :: obj.others }
+    in
+    List.foldl (\ref -> Dict.update ref.path (add ref)) Dict.empty links
+        |> Dict.values
+        |> List.sortBy (\obj -> -obj.primary.turn)
+
+
+view : String -> msg -> Bool -> List Related -> Html msg
+view thread opened editing links =
+    let
+        ( inspected, rest ) =
+            List.partition (\obj -> obj.primary.relation == "Inspected") (group links)
+
+        ( mentioned, outcomes ) =
+            List.partition (\obj -> obj.primary.relation == "Mentioned") rest
+
+        source ref =
+            let
+                turn = String.fromInt ref.turn
+            in
+            a [ href (thread ++ "?turn=" ++ turn), title ref.relation ] [ text ("Turn " ++ turn) ]
+
+        item { primary, others } =
+            div [ class "row" ]
+                [ a (href (noteHref primary) :: protect editing) [ text (primary.kind ++ " /" ++ primary.path) ]
+                , Ui.when primary.workstream (a (href (Api.wsHref primary.path) :: protect editing) [ Ui.icon Icon.gitBranch, text "Workstream" ])
+                , span [ class "muted" ] [ text primary.relation ]
+                , source primary
+                , case others of
+                    [] -> Ui.none
+                    [ other ] -> source other
+                    _ ->
+                        Html.details [ class "chat-turns" ]
+                            [ Html.summary [] [ text ("+" ++ String.fromInt (List.length others) ++ " turns") ]
+                            , div [ class "row" ] (List.map source (List.sortBy .turn others))
+                            ]
+                ]
+
+        section label objects =
+            Ui.when (not (List.isEmpty objects))
+                (Html.details []
+                    (Html.summary [] [ text (label ++ " · " ++ String.fromInt (List.length objects)) ] :: List.map item objects)
+                )
+
+        count =
+            List.length outcomes
+
+        referenced =
+            List.length mentioned + List.length inspected
+
+        labelText =
+            "Related"
+                ++ (if count == 0 then "" else " · " ++ String.fromInt count ++ (if count == 1 then " outcome" else " outcomes"))
+                ++ (if referenced == 0 then "" else " · " ++ String.fromInt referenced ++ " referenced")
+    in
+    if List.isEmpty links then
+        Ui.none
+
+    else
+        Html.details
+            [ class "chat-related small"
+            , Html.Events.on "toggle" (D.at [ "target", "open" ] D.bool |> D.andThen (\open -> if open then D.succeed opened else D.fail "closed"))
+            ]
+            [ Html.summary [] [ text labelText ]
+            , div [] (List.map item outcomes ++ [ section "Mentions" mentioned, section "Inspections" inspected ])
+            ]

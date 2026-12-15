@@ -105,6 +105,49 @@ try {
   await reopened.getByText('Discuss').click();
   await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(t => t.value.includes('atlas/conversations/streaming@1:1')));
   console.log('✔ consolidated review, evidence, existing and new work, discussion draft');
+
+  // A finding-linked proposal can lead back to the discussion even though
+  // the new TASK path never appeared in the dialogue.
+  await page.setViewportSize({ width: 1320, height: 960 });
+  await page.goto('/findings');
+  const expired = rows.filter({ hasText: 'Expired threads' });
+  await expired.getByText('Discuss').click();
+  const box = page.getByRole('textbox', { name: 'Message to chief' });
+  const finding = 'atlas/conversations/streaming@3:3';
+  await page.waitForFunction(ref => [...document.querySelectorAll('textarea')].some(t => t.value.includes(ref)), finding);
+  const api = '/v1/conversations';
+  const recall = async params => {
+    const response = await page.request.get(api + '/search', { params: { recall: true, ...params } });
+    assert(response.ok(), await response.text());
+    return (await response.json()).hits;
+  };
+  const post = async (url, data) => {
+    const response = await page.request.post(url, { data });
+    assert(response.ok(), await response.text());
+    return response.json();
+  };
+  assert.deepEqual(await recall({ q: finding }), []);
+  const text = await box.inputValue() + 'Consider `/atlas/conversations/streaming`.';
+  const { conversation } = await post(api, { text });
+  const path = `${api}/${conversation.id}`;
+  await post(path + '/pause', {});
+  const note = { id: 'atlas/expiry', kind: 'TASK', text: 'Recover local drafts after expiry' };
+  await post(path + '/proposals', { turn: 1, finding, note });
+  await page.goto('/conversations/' + conversation.id);
+  assert.equal(await page.locator('.mine code a').getAttribute('href'), ws);
+  await page.getByText('Proposals · 1').click();
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await page.getByText(/Accepted TASK/).waitFor();
+  await page.locator('.chat-related > summary').click();
+  await page.locator('.chat-related').getByText('TASK /atlas/expiry').click();
+  await page.getByRole('link', { name: 'Discussions', exact: true }).click();
+  await page.locator('.chat-results button').filter({ hasText: 'Accepted proposal' }).click();
+  await page.locator(`#turn-${conversation.id}-1:focus`).waitFor();
+  assert.deepEqual(await recall({ q: note.text }), []);
+  assert.deepEqual((await recall({ path: note.id })).map(h => h.source), [`/conversations/${conversation.id}?turn=1`]);
+  await page.goto('/findings');
+  await expired.getByText('Linked TASK · /atlas/expiry').waitFor();
+  console.log('✔ finding proposal → Related → Discussions and restricted recall');
 } finally {
   await browser.close();
 }

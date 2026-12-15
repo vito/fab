@@ -406,6 +406,7 @@ rail shared model =
                     Nothing ->
                         Ui.none
                 , a [ class "btn btn-ghost btn-sm", href (Api.memoryHref [ ( "scope", model.selected ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
+                , Ui.when (s /= Nothing && model.selected /= "") (Discuss.past model.selected)
                 , Ui.when (s /= Nothing) (Discuss.link "scope" model.selected)
                 , span [ class "grow" ] []
                 , Ui.when (model.move == Nothing) (Ui.btn "ghost" [ class "btn-sm", onClick OpenMove ] [ text "Move…" ])

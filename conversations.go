@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS conversation_busy ON conversation_turns(id)
 	WHERE state IN ('running','waiting','paused');
+CREATE INDEX IF NOT EXISTS conversation_recent ON conversation_turns(updated_at DESC,id,turn DESC);
 CREATE TABLE IF NOT EXISTS conversation_proposals (
 	seq INTEGER PRIMARY KEY,
 	conversation TEXT NOT NULL,
@@ -120,10 +121,11 @@ func textMessage(role, text string) AgentMessage {
 }
 
 type threadDetail struct {
-	Conversation threadSummary  `json:"conversation"`
-	Messages     []AgentMessage `json:"messages"`
-	Proposals    []proposal     `json:"proposals"`
-	Error        string         `json:"error,omitempty"`
+	Conversation threadSummary    `json:"conversation"`
+	Messages     []AgentMessage   `json:"messages"`
+	Proposals    []proposal       `json:"proposals"`
+	Related      []discussionLink `json:"related"`
+	Error        string           `json:"error,omitempty"`
 }
 
 func (t thread) detail() threadDetail {

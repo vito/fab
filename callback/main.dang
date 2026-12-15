@@ -4,11 +4,19 @@ type Callback {
   # Decode current references once, from the same response as the text.
   noteContent(fab: Service!, body: String!, text: String!, images: [Int!] = null): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
     let view: {{note: {{images: [{{id: String!, type: String!, caption: String!}}!]}}!}}! = JSON.decode(body)
-    let refs = view.note.images ?? []
+    imageContent(fab, view.note.images ?? [], text, images, "revision")
+  }
+
+  excerptContent(fab: Service!, body: String!, text: String!, images: [Int!] = null): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
+    let view: {{images: [{{id: String!, type: String!, caption: String!}}!]}}! = JSON.decode(body)
+    imageContent(fab, view.images ?? [], text, images, "excerpt")
+  }
+
+  let imageContent(fab: Service!, refs: [{{id: String!, type: String!, caption: String!}}!]!, text: String!, images: [Int!], source: String!): LLMContent! {
     let result = llmContent.withText(text)
     let selected = images ?? refs.map { ref, i => i + 1 }
     selected.each { pos =>
-      if (pos < 1 or pos > refs.length) { raise `No image ${pos} on this revision` }
+      if (pos < 1 or pos > refs.length) { raise `No image ${pos} on this ${source}` }
       let ref = refs[pos - 1]!
       result = result.withText(`Image ${pos}: ${ref.caption}`).withFile(request(fab: fab, path: "/v1/images/" + ref.id), mimeType: ref.type)
     }

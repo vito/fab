@@ -69,6 +69,11 @@ func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int,
 		storeError(w, err)
 		return
 	}
+	d.Related, err = s.st.related(r.Context(), t, ps)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	d.Proposals = ps
 	for _, p := range ps {
 		if p.State == "pending" {

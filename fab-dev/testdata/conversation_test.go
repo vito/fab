@@ -2,6 +2,7 @@ package fab
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -76,4 +77,48 @@ func TestSeedConversation(t *testing.T) {
 	seed("Can we ship the export before imports?", "Yes. Use **existing orders** and keep private fields out. I've updated the proposed brief and drafted the privacy rule separately.",
 		NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders\n\nExport existing orders as CSV. Exclude private fields.", BlockedBy: []string{}},
 		NoteInput{ID: "atlas/export/privacy", Kind: "DECISION", Text: "Leave private fields out of the CSV so customers can share it."})
+
+	// A long thread with many more inspections than outcomes. A late
+	// action should promote the object without losing its earlier turns.
+	for _, path := range []string{"inbox/retention", "inbox/limits", "inbox/archive"} {
+		if _, err := st.PutNote(ctx, NoteInput{ID: path, Kind: "DECISION", Text: "Keep archived requests for one week."}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var long string
+	for n := 1; n <= 36; n++ {
+		input := fmt.Sprintf("Check the retention policy against sample %d.", n)
+		reply := fmt.Sprintf("Sample %d stays within the limit. No change needed.", n)
+		action := "readNote"
+		switch n {
+		case 1:
+			input = "How long should we keep archived requests?"
+			reply = "Compare /inbox/limits with the policy below.\n\n```text\n/inbox/limits\n```\n\nNot ~/inbox/limits or /inbox/limits/missing. See https://example.org:443/inbox/limits and [inbox/limits](https://example.org)."
+		case 35:
+			input = "Record a one-week retention window."
+			action = "writeNote"
+			reply = "Recorded the decision in `/inbox/retention`."
+		case 36:
+			input = "Does `/fab/intake/triage-box` need a change for the **/inbox** policy?"
+			reply = "**No change needed.** /fab/intake/triage-box handles new requests. The window in `inbox/retention` only applies after archival.\n\nSee [the earlier discussion](/conversations/" + id + "?turn=1)."
+		}
+		long, err = st.accept(ctx, long, input, "gpt-5", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := turn{threadSummary: threadSummary{ID: long, State: "idle"}, Number: n, Output: []AgentMessage{
+			{Role: "ASSISTANT", Blocks: []MessageBlock{
+				{Kind: "TOOL_CALL", ToolName: action, CallID: "1", Arguments: json.RawMessage(`{"id":"inbox/retention"}`)},
+				{Kind: "TOOL_CALL", ToolName: "readNote", CallID: "2", Arguments: json.RawMessage(`{"id":"inbox/archive"}`)},
+			}},
+			{Role: "USER", Blocks: []MessageBlock{
+				{Kind: "TOOL_RESULT", CallID: "1", Text: "One week."},
+				{Kind: "TOOL_RESULT", CallID: "2", Text: "Stored after processing."},
+			}},
+			textMessage("ASSISTANT", reply),
+		}}
+		if err := st.checkpoint(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

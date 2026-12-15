@@ -7,6 +7,7 @@ own URLs, even when the owner leaves the page before a receipt comes back.
 import Images
 import Api exposing (Conversation, ConversationAction(..), ConversationDetail)
 import Browser.Dom as Dom
+import Browser.Navigation as Nav
 import ConversationSearch as Search
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
@@ -16,9 +17,12 @@ import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Json.Decode as D
+import Markdown.Block as Block
+import Markdown.Html
 import Markdown.Parser
 import Markdown.Renderer as Markdown
 import Proposals
+import Related
 import Shared exposing (Shared)
 import Task
 import Time
@@ -113,6 +117,7 @@ type alias Model =
     , streamGeneration : Int
     , loadingList : Bool
     , loadingDetail : Bool
+    , pendingTurn : Int
     , atEnd : Bool
     }
 
@@ -135,7 +140,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , search = Search.init
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True
+    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -179,6 +184,7 @@ type Msg
     | Search Search.Msg
     | BackToResults
     | Latest String
+    | RelatedOpened String
     | NoOp
 
 
@@ -229,11 +235,63 @@ leave m =
 
 reset : Model -> Model
 reset m =
-    invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = "", atEnd = True }
+    invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
 
 
-enter : Target -> Model -> ( Model, Cmd Msg )
-enter target old =
+enter : Target -> Int -> String -> Model -> ( Model, Cmd Msg )
+enter target turn path old =
+    if target == New && path /= "" then
+        let
+            ( search, cmd ) =
+                Search.update (Search.Related path) old.search
+        in
+        openTarget target turn { old | search = search } |> withCmd (Cmd.map Search cmd)
+
+    else
+        enterThread target turn old
+
+
+enterThread : Target -> Int -> Model -> ( Model, Cmd Msg )
+enterThread target turn old =
+    case ( target, old.detail ) of
+        ( Thread name, Just d ) ->
+            -- A turn link (including Back) changes the reading position,
+            -- not the thread. Keep local proposal edits and the live stream.
+            if old.active /= Just target || d.conversation.id /= name then
+                openTarget target turn old
+
+            else
+                let
+                    next =
+                        { old | pendingTurn = 0, atEnd = False }
+                in
+                if turn > 0 then
+                    if turn <= turnNumber d then
+                        ( next, focusTurn name turn )
+
+                    else
+                        -- Search saw a turn before this tab's next poll. Fence
+                        -- any detail request that predates the search result.
+                        fetch name (invalidateReads { next | pendingTurn = turn })
+
+                else
+                    case phraseSelection name next of
+                        Just hit ->
+                            if hasHit hit next.detail then
+                                ( next, revealChat "chat-match" )
+
+                            else
+                                fetch name next
+
+                        Nothing ->
+                            ( { next | atEnd = True }, latest name )
+
+        _ ->
+            openTarget target turn old
+
+
+openTarget : Target -> Int -> Model -> ( Model, Cmd Msg )
+openTarget target turn old =
     let
         m =
             reset old
@@ -241,7 +299,7 @@ enter target old =
         load =
             case target of
                 Thread name ->
-                    fetch name { m | active = Just target, atEnd = selection name m == Nothing }
+                    fetch name { m | active = Just target, pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing }
 
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
@@ -425,7 +483,7 @@ update shared msg m =
 
                 -- A saved rename can both add and remove title hits.
                 ( search, searchCmd ) =
-                    Search.update (Search.Edit m.search.query m.search.activity) m.search
+                    Search.refresh m.search
 
                 updated =
                     { m | titles = Dict.remove name m.titles
@@ -538,25 +596,40 @@ update shared msg m =
             in
             case action of
                 Search.Open hit ->
-                    if m.active == Just (Thread hit.id) then
-                        if hasHit hit m.detail then
-                            ( { next | atEnd = False }, revealChat "chat-match" )
+                    if hit.turn > 0 then
+                        ( next, Ui.navigate shared.key (url (Thread hit.id) ++ "?turn=" ++ String.fromInt hit.turn) )
 
-                        else
-                            -- Search can see a saved step before the next poll.
-                            fetch hit.id { next | atEnd = False }
+                    else if m.active == Just (Thread hit.id) then
+                        -- Replace any old ?turn= anchor. The phrase stays in
+                        -- memory; enterThread reveals the selected match.
+                        ( next, Nav.replaceUrl shared.key (url (Thread hit.id)) )
 
                     else
                         ( next, Ui.navigate shared.key (url (Thread hit.id)) )
 
                 _ ->
                     ( next, Cmd.map Search cmd )
+                        |> withCmd
+                            (if m.search.path /= "" && search.path == "" && m.active == Just New then
+                                Nav.replaceUrl shared.key (url New)
+
+                             else
+                                Cmd.none
+                            )
 
         BackToResults ->
-            ( m, revealChat "chat-result" )
+            ( { m | pendingTurn = 0 }, revealChat "chat-result" )
 
         Latest name ->
-            ( { m | atEnd = True }, latest name )
+            ( { m | pendingTurn = 0, atEnd = True }, latest name )
+
+        RelatedOpened name ->
+            -- Moving or deleting a note doesn't change the thread summary.
+            if m.active == Just (Thread name) then
+                fetch name m
+
+            else
+                stay
 
         NoOp ->
             stay
@@ -584,6 +657,16 @@ editTitle name m change =
 selection : String -> Model -> Maybe Api.ConversationHit
 selection name m =
     m.search.selected |> Maybe.andThen (\hit -> if hit.id == name then Just hit else Nothing)
+
+
+-- Related results point to turn anchors, not highlighted blocks.
+phraseSelection : String -> Model -> Maybe Api.ConversationHit
+phraseSelection name m =
+    if m.search.path == "" then
+        selection name m
+
+    else
+        Nothing
 
 
 hasHit : Api.ConversationHit -> Maybe ConversationDetail -> Bool
@@ -624,6 +707,9 @@ locateHit messages hit =
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
 show d m =
     let
+        jump =
+            m.pendingTurn > 0 && m.pendingTurn <= turnNumber d
+
         watch =
             if d.conversation.state == "running" then
                 watchReply (Just ( d.conversation.id, m.streamGeneration, turnNumber d ))
@@ -637,10 +723,14 @@ show d m =
     else
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
               , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits then Proposals.init else m.review
+              , pendingTurn = if jump then 0 else m.pendingTurn
           }
         , Cmd.batch
             [ watch
-            , if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (selection d.conversation.id m) == Just True then
+            , if jump then
+                focusTurn d.conversation.id m.pendingTurn
+
+              else if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (phraseSelection d.conversation.id m) == Just True then
                 revealChat "chat-match"
 
               else if m.atEnd then
@@ -889,7 +979,7 @@ view shared target m =
                     ]
                 , Ui.when (m.listError /= "") (warning ("List refresh failed: " ++ m.listError))
                 , Html.map Search (Search.controls m.search)
-                , if String.trim m.search.query /= "" then
+                , if Search.active m.search then
                     Html.map Search (Lazy.lazy Search.results m.search)
 
                   else
@@ -1075,14 +1165,20 @@ threadView target m =
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
                         ]
+                    , Lazy.lazy3 related c.id d.related (not (Dict.isEmpty m.review.edits))
                     ]
-                , Lazy.lazy5 history c.id d.messages d.proposals (visiblePreview d m) hit
+                , Lazy.lazy7 history c.id d.messages d.proposals (visiblePreview d m) hit d.related (not (Dict.isEmpty m.review.edits))
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress d
                     , composer target m
                     ]
                 ]
+
+
+related : String -> List Api.Related -> Bool -> Html Msg
+related name links editing =
+    Related.view (url (Thread name)) (RelatedOpened name) editing links
 
 
 progress : ConversationDetail -> Html Msg
@@ -1230,8 +1326,8 @@ splitReceipts messages =
     split (List.reverse messages) []
 
 
-history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Maybe Api.ConversationHit -> Html Msg
-history name messages proposals preview selected =
+history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Maybe Api.ConversationHit -> List Api.Related -> Bool -> Html Msg
+history name messages proposals preview selected links editing =
     let
         hit =
             Maybe.andThen (locateHit messages) selected
@@ -1247,7 +1343,7 @@ history name messages proposals preview selected =
                     (D.field "scrollHeight" D.float)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        [ Lazy.lazy4 committed name saved proposals hit
+        [ Lazy.lazy6 committed name saved proposals hit links editing
         , case preview of
             Just frame ->
                 let
@@ -1256,7 +1352,7 @@ history name messages proposals preview selected =
                             (div [ class "small muted" ] [ text (count frame.tools "tool call") ])
                 in
                 div [ class "chat-preview chat-message" ]
-                    (Html.strong [] [ text "Chief" ] :: reply name (List.map (Located Nothing) frame.blocks) ++ [ tools ])
+                    (Html.strong [] [ text "Chief" ] :: reply name editing Dict.empty (List.map (Located Nothing) frame.blocks) ++ [ tools ])
 
             Nothing ->
                 Ui.none
@@ -1265,43 +1361,46 @@ history name messages proposals preview selected =
 
           else
             -- Search positions count the entire detail, not the live preview.
-            Lazy.lazy4 committed name receipts [] (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit)
+            Lazy.lazy6 committed name receipts [] (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit) [] editing
         ]
 
 
-committed : String -> List Api.Transcript -> List Api.Proposal -> Maybe Api.ConversationHit -> Html Msg
-committed name messages proposals hit =
+focusTurn : String -> Int -> Cmd Msg
+focusTurn name turn =
+    revealChat (turnId name turn)
+
+
+turnId : String -> Int -> String
+turnId name turn =
+    "turn-" ++ name ++ "-" ++ String.fromInt turn
+
+
+committed : String -> List Api.Transcript -> List Api.Proposal -> Maybe Api.ConversationHit -> List Api.Related -> Bool -> Html Msg
+committed name messages proposals hit links editing =
     let
-        rowView row =
-            case row of
-                Input state body images ->
-                    article True
-                        (if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You")
-                        [ dialogue body, Images.gallery images ]
+        paths =
+            Related.index links
 
-                Followup item located ->
-                    let
-                        label =
-                            if item.ref == "" then "You" else "You · " ++ item.ref
+        followup item located =
+            let
+                label =
+                    if item.ref == "" then "You" else "You · " ++ item.ref
 
-                        body =
-                            dialogue located
-                    in
-                    case item.sendState of
-                        "pending" ->
-                            article True (label ++ " · Pending") [ body ]
+                body =
+                    dialogue editing (if item.sendState == "confirmed" then paths else Dict.empty) located
+            in
+            case item.sendState of
+                "pending" ->
+                    article True (label ++ " · Pending") [ body ]
 
-                        "confirmed" ->
-                            article True (label ++ " · Confirmed") [ body ]
+                "confirmed" ->
+                    article True (label ++ " · Confirmed") [ body ]
 
-                        "interrupted" ->
-                            article True (label ++ " · Interrupted") [ body, warning "Discarded before the chief read it. Resume won’t resend it." ]
+                "interrupted" ->
+                    article True (label ++ " · Interrupted") [ body, warning "Discarded before the chief read it. Resume won’t resend it." ]
 
-                        _ ->
-                            article True label [ body, warning "Delivery uncertain. Check before sending again." ]
-
-                Reply blocks ->
-                    article False "Chief" (reply name blocks)
+                _ ->
+                    article True label [ body, warning "Delivery uncertain. Check before sending again." ]
 
         refs turn =
             proposals
@@ -1311,12 +1410,23 @@ committed name messages proposals hit =
         -- Anchor even when a tool result never made it to the transcript.
         append row ( turn, acc ) =
             case row of
-                Input _ _ _ ->
-                    ( turn + 1, rowView row :: List.reverse (refs turn) ++ acc )
+                Input state body images ->
+                    let
+                        label =
+                            if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You"
 
-                -- Follow-ups do not advance proposal turn numbers.
-                _ ->
-                    ( turn, rowView row :: acc )
+                        owner =
+                            Html.article [ id (turnId name (turn + 1)), class "chat-message mine chat-source", attribute "tabindex" "-1" ]
+                                [ Html.strong [] [ text label ], dialogue editing paths body, Images.gallery images ]
+                    in
+                    ( turn + 1, owner :: List.reverse (refs turn) ++ acc )
+
+                -- Follow-ups do not advance proposal or source turn numbers.
+                Followup item located ->
+                    ( turn, followup item located :: acc )
+
+                Reply blocks ->
+                    ( turn, article False "Chief" (reply name editing paths blocks) :: acc )
 
         ( last, reversed ) =
             List.foldl append ( 0, [] ) (List.foldr (collect hit) [] (List.indexedMap Tuple.pair messages))
@@ -1334,14 +1444,14 @@ type alias Located =
     { hit : Maybe Api.ConversationHit, content : Api.Block }
 
 
-dialogue : Located -> Html Msg
-dialogue b =
+dialogue : Bool -> Related.Index -> Located -> Html Msg
+dialogue editing paths b =
     case b.hit of
         Just _ ->
             div [ class "prose" ] (Search.highlight b.hit b.content.text)
 
         Nothing ->
-            Lazy.lazy prose b.content.text
+            Lazy.lazy3 prose editing paths b.content.text
 
 
 type Row
@@ -1403,8 +1513,8 @@ type alias Entry =
 an actual call, not just its name: results can arrive out of order. Unmatched
 blocks stay visible and don't invent calls.
 -}
-reply : String -> List Located -> List (Html Msg)
-reply name blocks =
+reply : String -> Bool -> Related.Index -> List Located -> List (Html Msg)
+reply name editing paths blocks =
     let
         pair ( i, located ) ( calls, matches, entries ) =
             let
@@ -1436,7 +1546,7 @@ reply name blocks =
 
         render ( i, b ) ( pending, rows ) =
             if b.content.kind == "TEXT" then
-                ( [], dialogue b :: flush pending rows )
+                ( [], dialogue editing paths b :: flush pending rows )
 
             else
                 ( Entry b (Dict.get i results |> Maybe.withDefault [] |> List.reverse) :: pending, rows )
@@ -1450,8 +1560,8 @@ reply name blocks =
 {-| Render to Elm nodes, never HTML strings. The default renderer has no
 allowed HTML tags. Unsupported markup falls back to literal text.
 -}
-prose : String -> Html msg
-prose body =
+prose : Bool -> Related.Index -> String -> Html msg
+prose editing paths body =
     let
         base =
             Markdown.defaultHtmlRenderer
@@ -1463,15 +1573,55 @@ prose body =
                     a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
 
                 Nothing ->
-                    span [] children
+                    -- Allow local citations, not arbitrary relative URLs.
+                    case String.split "?turn=" info.destination of
+                        [ path, number ] ->
+                            let
+                                name = String.dropLeft (String.length "/conversations/") path
+                            in
+                            if path == url (Thread name) && name /= "" && String.all (\c -> Char.isAlphaNum c || c == '-') name && String.toInt number /= Nothing then
+                                a (href info.destination :: Related.protect editing) children
+
+                            else
+                                span [] children
+
+                        _ ->
+                            span [] children
+
+        -- Delay rendering until we know whether we're already inside a
+        -- Markdown link. Never nest anchors or rewrite the Markdown source.
+        childrenOf enabled =
+            List.map (\child -> child enabled)
+
+        wrap tag children enabled =
+            tag (childrenOf enabled children)
+
+        leaf content enabled =
+            if enabled then Related.inline editing paths content else [ text content ]
 
         renderer =
-            { base
-                | link = link
-                , image = \image -> text image.alt
-                , orderedList = \start items -> Html.ol [ Html.Attributes.start start ] (List.map (Html.li []) items)
-                , codeBlock = \code -> Html.pre [ class "chat-code" ] [ Html.code [] [ text code.body ] ]
-                , table = \children -> div [ class "chat-table" ] [ Html.table [] children ]
+            { text = \str enabled -> span [] (leaf str enabled)
+            , codeSpan = \str enabled -> Html.code [] (leaf str enabled)
+            , link = \info children _ -> link info (childrenOf False children)
+            , image = \image _ -> text image.alt
+            , paragraph = wrap base.paragraph
+            , strong = wrap base.strong
+            , emphasis = wrap base.emphasis
+            , strikethrough = wrap base.strikethrough
+            , heading = \h enabled -> base.heading { level = h.level, rawText = h.rawText, children = childrenOf enabled h.children }
+            , blockQuote = wrap base.blockQuote
+            , hardLineBreak = always base.hardLineBreak
+            , thematicBreak = always base.thematicBreak
+            , unorderedList = \items enabled -> base.unorderedList (List.map (\(Block.ListItem task kids) -> Block.ListItem task (childrenOf enabled kids)) items)
+            , orderedList = \start items enabled -> Html.ol [ Html.Attributes.start start ] (List.map (childrenOf enabled >> Html.li []) items)
+            , codeBlock = \code _ -> Html.pre [ class "chat-code" ] [ Html.code [] [ text code.body ] ]
+            , table = \children enabled -> div [ class "chat-table" ] [ Html.table [] (childrenOf enabled children) ]
+            , tableHeader = wrap base.tableHeader
+            , tableBody = wrap base.tableBody
+            , tableRow = wrap base.tableRow
+            , tableCell = base.tableCell >> wrap
+            , tableHeaderCell = base.tableHeaderCell >> wrap
+            , html = Markdown.Html.oneOf []
             }
 
         -- elm-markdown merges inline tokens recursively. Bound both the input
@@ -1486,7 +1636,7 @@ prose body =
     else
         case Markdown.Parser.parse body |> Result.toMaybe |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe) of
             Just (first :: rest) ->
-                div [ class "prose markdown" ] (first :: rest)
+                div [ class "prose markdown" ] (childrenOf True (first :: rest))
 
             _ ->
                 -- Even a successful parse can consume a whole log line as a
