@@ -467,6 +467,9 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   after continuation. Blocks include `callId` on tool calls and
   results. Poll while active; demo and real conversations are separate even
   in a shared home.
+- `POST /v1/conversations/{id}/rename` with `{"title":"Export review"}`
+  returns the trimmed `{title}` (400 if blank). This works even during a
+  reply and doesn’t change `updatedAt` or start a turn.
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
@@ -569,6 +572,8 @@ You can still ask the chief
 to write a note directly or explicitly start work without a proposal.
 
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
+Use **Rename** beside the title, then **Enter** to save or **Escape** to
+cancel. This keeps the same bookmark, messages and draft, even mid-reply.
 Read top to bottom or use **Latest** to jump to the end. Expand the tool
 count, then a call to see its arguments and result. Open **Reasoning**
 where the provider supplied it, inside the activity or alongside the reply.

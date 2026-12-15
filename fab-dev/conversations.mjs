@@ -105,6 +105,29 @@ try {
   assert(await send.isDisabled());
   await box.press('Control+Enter');
   await shot('demo-paused');
+  const titleInput = page.getByRole('textbox', { name: 'Conversation title' });
+  const rename = button('Rename');
+  const renamed = 'Today’s priorities';
+  const checkTitle = async (name, title) => {
+    await page.locator('.chat-heading').getByRole('heading', { name: title, exact: true }).waitFor({ timeout: 2000 });
+    await link(name).getByText(title, { exact: true }).waitFor({ timeout: 2000 });
+    assert.equal(new URL(page.url()).pathname, `/conversations/${name}`);
+  };
+  await rename.click();
+  await page.waitForSelector('#chat-title:focus');
+  assert.equal(await titleInput.inputValue(), fresh);
+  await titleInput.fill('   ');
+  assert(await button('Save').isDisabled());
+  await titleInput.press('Enter');
+  await titleInput.fill('Not this one');
+  await titleInput.press('Escape');
+  await checkTitle(id, fresh);
+  await rename.click();
+  assert.equal(await titleInput.inputValue(), fresh);
+  await titleInput.fill(`  ${renamed}  `);
+  await titleInput.press('Enter');
+  await checkTitle(id, renamed);
+  assert.equal(await box.inputValue(), 'And tomorrow?');
   await page.locator('.chat-link').getByText(saved).click();
   await history.getByText(saved).waitFor();
   const savedID = new URL(page.url()).pathname.split('/').pop();
@@ -138,6 +161,7 @@ try {
   await page.waitForURL(`/conversations/${id}`);
   await reload();
   await button('Resume').waitFor();
+  await checkTitle(id, renamed);
   assert.equal(await box.inputValue(), 'And tomorrow?');
   await button('Resume').click();
   await history.getByText(/Demo chief · turn 1/).waitFor();
@@ -145,14 +169,27 @@ try {
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
   await history.getByText(/Demo chief · turn 2/).waitFor();
+  await checkTitle(id, renamed);
   assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
     fresh, `Demo chief · turn 1. You started with: ${fresh}`, 'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
   ]);
   await link(savedID).click();
   await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
   assert.match(await history.innerText(), /interrupted/i);
-  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/rename`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
   page.off('request', capture);
+
+  // Fail just the first attempt; retry against the real handler.
+  await page.route(`${api}/${savedID}/rename`, route => route.fulfill({ status: 503, json: { error: 'Try again' } }), { times: 1 });
+  await rename.click();
+  await titleInput.fill('Export status');
+  await button('Save').click();
+  await page.getByRole('alert').filter({ hasText: 'Try again' }).waitFor();
+  assert.equal(await titleInput.inputValue(), 'Export status');
+  assert.equal(await link(savedID).locator('.chat-subject').textContent(), saved);
+  await button('Save').click();
+  await checkTitle(savedID, 'Export status');
+  console.log('✔ rename: blank, Escape, Enter, retained draft, reload, later turn and retry');
   console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
 
   // Review against the real ledger, including another conversation at rest.
@@ -180,7 +217,8 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await button('Proposals · 2').click();
   // A second reviewer changes the draft without changing the count.
-  const proposalsURL = api + '/' + new URL(page.url()).pathname.split('/').pop() + '/proposals';
+  const exportsID = new URL(page.url()).pathname.split('/').pop();
+  const proposalsURL = `${api}/${exportsID}/proposals`;
   const [pending] = await (await page.request.get(proposalsURL)).json();
   const changed = await page.request.post(proposalsURL + '/edit', { data: {
     version: pending.version, note: { ...pending.note, text: 'Changed title\n' + 'Requirement\n'.repeat(92) },
@@ -230,8 +268,15 @@ try {
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   });
   await history.getByText('Checking returns…').waitFor();
+  await rename.click();
+  await titleInput.fill('Exports and returns');
+  await titleInput.press('Enter');
+  await checkTitle(exportsID, 'Exports and returns');
+  assert(await button('Pause').isEnabled());
+  assert(await history.getByText('Checking returns…').isVisible());
+  assert(await page.evaluate(() => window.reply === window.beforeReview));
   await taskCard.getByText('Accept').click();
-  await exportsLink.getByText('1 pending').waitFor();
+  await link(exportsID).getByText('1 pending').waitFor();
   await history.getByText(/Accepted TASK/).waitFor();
   assert(await history.getByText('Checking returns…').isVisible());
   assert(await page.evaluate(() => window.reply === window.beforeReview));

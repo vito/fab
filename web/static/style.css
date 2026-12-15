@@ -153,7 +153,10 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-new .chat-composer { margin: 20px 0 14px; }
 .chat-thread { height: 100%; display: flex; flex-direction: column; }
 .chat-heading { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-.chat-heading h1 { font-size: 20px; margin-bottom: 4px; min-width: 0; }
+.chat-title { flex: 1 1 240px; min-width: 0; }
+.chat-title .row { flex-wrap: nowrap; min-height: 34px; margin-bottom: 4px; }
+.chat-title .input { flex: 1; min-width: 0; font-size: 16px; }
+.chat-heading h1 { font-size: 20px; min-width: 0; }
 #proposal-toggle { flex-shrink: 0; }
 .proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
 .proposal-ref, .btn.proposal-ref { display: flex; gap: 10px; flex-wrap: wrap; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; margin-bottom: 6px; }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,7 @@ func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
 	srv, stop := chatServer(t, db, DemoChief{})
 	call(t, srv, "GET", chats+"/"+id, nil, 404, nil)
 	call(t, srv, "POST", chats+"/"+id+"/messages", map[string]string{"text": "demo"}, 404, nil)
+	call(t, srv, "POST", chats+"/"+id+"/rename", map[string]string{"title": "demo"}, 404, nil)
 	var d threadDetail
 	call(t, srv, "POST", chats, map[string]string{"text": "demo"}, 202, &d)
 	chatState(t, srv, chats+"/"+d.Conversation.ID, "idle")
@@ -127,6 +129,41 @@ func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
 	}
 	if h, err := st.thread(ctx, id); err != nil || h.latest().Handle != "live" || h.latest().State != "paused" {
 		t.Fatalf("demo modified real turn: %+v %v", h, err)
+	}
+}
+
+func TestConversationRename(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "fab.db")
+	srv, stop := chatServer(t, db, DemoChief{})
+	var d threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "first"}, 202, &d)
+	path := chats + "/" + d.Conversation.ID
+	chatState(t, srv, path, "idle")
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "second"}, 202, nil)
+	before := chatState(t, srv, path, "idle")
+
+	in := map[string]string{"title": "  Export review  "}
+	call(t, srv, "POST", chats+"/demo-missing/rename", in, 404, nil)
+	var saved struct{ Title string }
+	call(t, srv, "POST", path+"/rename", in, 200, &saved)
+	if saved.Title != "Export review" {
+		t.Fatal(saved)
+	}
+	call(t, srv, "POST", path+"/rename", map[string]string{"title": " \t\n"}, 400, nil)
+	stop()
+
+	srv, _ = chatServer(t, db, DemoChief{})
+	before.Conversation.Title = saved.Title
+	after := chatState(t, srv, path, "idle")
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("want %+v after reopen, got %+v", before, after)
+	}
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "third"}, 202, nil)
+	after = chatState(t, srv, path, "idle")
+	var list struct{ Conversations []threadSummary }
+	call(t, srv, "GET", chats, nil, 200, &list)
+	if after.Conversation.Title != saved.Title || len(list.Conversations) != 1 || list.Conversations[0] != after.Conversation {
+		t.Fatalf("after reply: %+v, list: %+v", after, list)
 	}
 }
 

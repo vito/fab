@@ -328,7 +328,8 @@ conversation m =
                 )
     in
     div [ class "exchange" ]
-        [ Chat.article True "You" [ text "Customers keep asking for a way to export orders." ]
+        [ div [ class "small muted" ] [ text "In Conversations, Rename changes the thread title, not the task. Enter saves, Escape cancels." ]
+        , Chat.article True "You" [ text "Customers keep asking for a way to export orders." ]
         , Chat.article False "Chief" [ text "Let’s capture that as a task in Atlas." ]
         , if m.accepted then
             div [ class "deferred", attribute "role" "status" ]
