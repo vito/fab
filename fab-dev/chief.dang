@@ -244,6 +244,7 @@ let checkChief(fabSvc: Service!): String! {
   assert { f.events(workstream: "fab/chief/check", kind: "workstream.created").contains("Chief check") }
   assert { f.report(workstream: "fab/chief/check").contains("No final report") }
   assert { f.gate(workstream: "fab/chief/check").contains("No gate verdict") }
+  assert { f.findings(scope: "fab/chief", query: "stuck tabs").contains("0 matches") }
   let rd = f.ready(scope: "fab/chief")
   assert(message: rd) { rd.contains("fab/chief/later (vito/fab)") and rd.contains("Later work") }
 

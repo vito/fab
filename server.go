@@ -116,6 +116,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/brief", s.needRunner(s.brief))
 	mux.HandleFunc("GET /v1/needs", s.needRunner(s.needs))
 	mux.HandleFunc("GET /v1/ready", s.needRunner(s.ready))
+	mux.HandleFunc("GET /v1/findings", s.needRunner(s.findings))
+	mux.HandleFunc("POST /v1/findings", s.needRunner(s.followUp))
 	mux.HandleFunc("GET /v1/scopes", s.needRunner(s.scopes))
 	mux.HandleFunc("POST /v1/scopes/{path}/move", s.needRunner(s.moveScope))
 

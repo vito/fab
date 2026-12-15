@@ -1,0 +1,155 @@
+package fab
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const streamingReview = `{
+ "gates":[
+ {"round":1,"verdict":"BLOCK","head":"aaa","review":{"complete":true,"findings":[
+ {"number":1,"identities":["1:1"],"claim":"Pause","finders":["A","B"],"reproduction":"Open five tabs; stuck after resume"},
+ {"number":2,"identities":["1:2"],"claim":"cursor"},
+ {"number":3,"identities":["1:3"],"claim":"parallel"}]}},
+ {"round":3,"verdict":"PASS","head":"bbb","review":{"complete":true,"run":"run","verifiedSources":[2],"rulings":[{"lead":0,"findings":[1],"why":"expected"}],"findings":[
+ {"number":1,"identities":["3:1"],"claim":"scroll","regressions":["1:1"]},
+ {"number":2,"identities":["1:1","1:3"],"claim":"freeze","severity":"NIT","sources":[1]}],
+ "verification":[{"round":1,"finding":1,"identities":["1:1"],"status":"RESTATED","restatedAs":[2],"answer":{"status":"FIXED","commit":"abc1234"}},
+ {"round":1,"finding":2,"identities":["1:2"],"status":"RESOLVED_OR_ANSWERED"}]}},
+ {"round":4,"verdict":"PASS","report":"#12 made-up prose"}],
+ "incomplete":[{"round":2,"verdict":"INCOMPLETE","review":{"verification":[{"round":1,"finding":1,"status":"UNCONFIRMED"}]}}],
+ "answers":[{"round":1,"finding":2,"status":"DEFERRED","note":"See /other/task."}]}`
+
+const streamWS = "fab/conversations/streaming"
+
+func findingFixture(t *testing.T) *Store {
+	t.Helper()
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if _, _, err := st.CreateWorkstream(ctx, Workstream{ID: streamWS, Title: "Streaming"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=?,phase='done'`, streamingReview); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO reviews VALUES(?, 'a','unused','','{}'),(?, 'b','run','','{"entries":[{"at":"2026-08-01T10:00:00Z"},{"finding":{"claim":"noise"}}]}')`, streamWS, streamWS); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+func queryFindings(t *testing.T, st *Store, query string) findingPage {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/v1/findings?"+query, nil)
+	Handler(st, &Runner{Store: st}).ServeHTTP(w, r)
+	var out findingPage
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	return out
+}
+func TestFindingHistory(t *testing.T) {
+	st := findingFixture(t)
+	for _, q := range []string{"pause", "stuck+tabs"} {
+		page := queryFindings(t, st, "scope=fab%2Fconversations&q="+q)
+		if len(page.Rows) != 1 || len(page.Gaps) != 2 {
+			t.Fatal(page)
+		}
+		row := page.Rows[0]
+		if row.Status != "Reopened" || row.Phase != "done" || !strings.Contains(row.Last, "PASS · bbb · 2026-") {
+			t.Fatal(row)
+		}
+		for _, want := range []string{"five tabs", "UNCONFIRMED", "Independent finders: 2", "FIXED abc1234", "RESTATED"} {
+			if !strings.Contains(row.Detail, want) {
+				t.Fatal(row.Detail)
+			}
+		}
+	}
+	if len(queryFindings(t, st, "scope=fab%2Fconversation").Rows) != 0 {
+		t.Fatal("prefix matched sibling")
+	}
+	all := queryFindings(t, st, "all=1")
+	if len(all.Rows) != 4 || all.Rows[1].Status != "Resolved or answered" || all.Rows[2].Status != "Dismissed" || !strings.Contains(all.Rows[3].Detail, "Earlier fix: FIXED abc1234") {
+		t.Fatal(all)
+	}
+	if len(queryFindings(t, st, "q=made-up").Rows) != 0 {
+		t.Fatal("parsed report")
+	}
+	x, err := st.NoteIndex(t.Context())
+	if err != nil || len(x.ReadyTasks("")) != 0 {
+		t.Fatal(x, err)
+	}
+}
+func TestFindingPromotion(t *testing.T) {
+	st := findingFixture(t)
+	ctx := t.Context()
+	in := followUpRequest{Ref: streamWS + "@1:3", Action: "create", Task: "other/task", Text: "Check stalls"}
+	if err := st.followUp(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	in.Ref = streamWS + "@1:1"
+	in.Task = "other/duplicate"
+	if err := st.followUp(ctx, in); err == nil {
+		t.Fatal("duplicate via merged alias")
+	}
+	in.Ref = streamWS + "@1:2"
+	if err := st.followUp(ctx, in); err == nil {
+		t.Fatal("missed builder deferral")
+	}
+	in.Action = "link"
+	in.Task = "other/task"
+	if err := st.followUp(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	rows := queryFindings(t, st, "all=1").Rows
+	for _, row := range rows[:2] {
+		if len(row.Tasks) != 1 || row.Tasks[0] != in.Task {
+			t.Fatal(row)
+		}
+	}
+	x, err := st.NoteIndex(ctx)
+	if err != nil || len(x.ReadyTasks("")) != 1 {
+		t.Fatal(err, x)
+	}
+	var evidence string
+	if err := st.db.QueryRow(`SELECT evidence FROM notes WHERE id=?`, in.Task).Scan(&evidence); err != nil || !strings.Contains(evidence, "five tabs") || !strings.Contains(evidence, streamWS+"@1:1") {
+		t.Fatal(err, evidence)
+	}
+}
+func TestFindingProposal(t *testing.T) {
+	st := findingFixture(t)
+	ctx := t.Context()
+	id, err := st.accept(ctx, "", "discuss", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	propose := func(task string) proposalRequest {
+		req := proposalRequest{Turn: 1, Finding: streamWS + "@1:1", Note: NoteInput{ID: task, Kind: "TASK", Text: "Investigate"}}
+		p, err := st.changeProposal(ctx, id, "propose", req)
+		if err != nil || len(p.Note.Evidence) != 1 {
+			t.Fatal(err, p)
+		}
+		req.Version = p.Version
+		return req
+	}
+	a, b := propose("new/one"), propose("new/two")
+	if len(queryFindings(t, st, "q=pause").Rows[0].Tasks) != 0 {
+		t.Fatal("linked pending draft")
+	}
+	if _, err := st.changeProposal(ctx, id, "accept", a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.changeProposal(ctx, id, "accept", b); err == nil {
+		t.Fatal("accepted duplicate")
+	}
+	if got := queryFindings(t, st, "ref="+streamWS+"@1:3").Rows[0].Tasks; len(got) != 1 || got[0] != "new/one" {
+		t.Fatal(got)
+	}
+}

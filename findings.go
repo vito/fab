@@ -1,0 +1,411 @@
+package fab
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A read projection of factory/review.dang. Never infer identity, policy or
+// verification from a formatted report, builder disposition or PR state.
+type reviewedProblem struct {
+	Number, Line, Layer                                                         int
+	Path, Claim, Severity, Section, Evidence, Reproduction, Worth, Fix, FixKind string
+	Also                                                                        []struct {
+		Path, Evidence string
+		Line           int
+	}
+	Finders, Identities, Regressions, Unverified []string
+	Sources                                      []int
+}
+type reviewAttempt struct {
+	Round         int
+	Head, Verdict string
+	Review        *struct {
+		Run             string
+		Complete        bool
+		Missing         []string
+		Findings        []reviewedProblem
+		VerifiedSources []int
+		Rulings         []ruling
+		Verification    []struct {
+			Round, Finding int
+			Identities     []string
+			Answer         *disposition
+			Status         string
+			RestatedAs     []int
+		}
+	}
+}
+type reviewHistory struct {
+	Gates, Incomplete []reviewAttempt
+	Answers           []disposition
+	LastGate          *reviewAttempt
+}
+
+type findingRow struct {
+	Ref       string   `json:"ref"`
+	WS        string   `json:"ws"`
+	Phase     string   `json:"phase"`
+	Claim     string   `json:"claim"`
+	Status    string   `json:"status"`
+	Open      bool     `json:"open"`
+	Last      string   `json:"last"`
+	Severity  string   `json:"severity"`
+	Detail    string   `json:"detail"`
+	Tasks     []string `json:"tasks"`
+	Suggested []string `json:"suggested"`
+	ids       []string
+	deferred  []string
+	lastRound int
+}
+type findingPage struct {
+	Rows []*findingRow `json:"findings"`
+	Gaps []string      `json:"gaps"`
+}
+
+func occurrence(round, number int) string { return fmt.Sprintf("%d:%d", round, number) }
+
+func (p reviewedProblem) describe() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s · %s · %s:%d", p.Section, p.Severity, p.Path, p.Line)
+	if p.Layer > 0 {
+		fmt.Fprintf(&b, " · layer %d", p.Layer)
+	}
+	fmt.Fprintf(&b, "\n%s\n%s\n", p.Claim, p.Evidence)
+	for _, l := range p.Also {
+		fmt.Fprintf(&b, "%s:%d — %s\n", l.Path, l.Line, l.Evidence)
+	}
+	for _, u := range p.Unverified {
+		fmt.Fprintf(&b, "Unverified: %s\n", u)
+	}
+	if p.Reproduction != "" {
+		fmt.Fprintf(&b, "Reproduction: %s\n", p.Reproduction)
+	}
+	if p.Worth != "" {
+		fmt.Fprintf(&b, "Impact: %s\n", p.Worth)
+	}
+	if p.FixKind != "" || p.Fix != "" {
+		fmt.Fprintf(&b, "Suggested fix (%s): %s\n", p.FixKind, p.Fix)
+	}
+	var names []string
+	for _, n := range p.Finders {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	fmt.Fprintf(&b, "Independent finders: %d · %s\n", len(names), strings.Join(names, ", "))
+	return b.String()
+}
+
+func (r *findingRow) answer(label string, a *disposition) {
+	if a == nil {
+		return
+	}
+	r.Detail += strings.TrimSpace(fmt.Sprintf("%s: %s %s %s", label, a.Status, a.Commit, a.Note)) + "\n"
+	if a.Status == "DEFERRED" {
+		r.deferred = append(r.deferred, a.Note)
+	}
+}
+
+func reviewJournal(ctx context.Context, tx *sql.Tx, ws, run string) (journal, error) {
+	var j journal
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT journal FROM reviews WHERE ws=? AND run=?`, ws, run).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &j)
+	}
+	return j, err
+}
+
+// Group connected identities before replay. Two previous findings can
+// merge, and one can be restated by several findings in the same round.
+func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase string, h reviewHistory) error {
+	if len(h.Gates) == 0 && h.LastGate != nil {
+		h.Gates = append(h.Gates, *h.LastGate)
+	}
+	rounds := append(h.Gates, h.Incomplete...)
+	slices.SortStableFunc(rounds, func(a, b reviewAttempt) int { return a.Round - b.Round })
+	byID := map[string]*findingRow{}
+	group := func(ids []string) *findingRow {
+		var row *findingRow
+		for _, id := range ids {
+			other := byID[id]
+			if other == nil || row == other {
+				continue
+			}
+			if row == nil {
+				row = other
+				continue
+			}
+			for _, key := range other.ids {
+				byID[key] = row
+				row.ids = append(row.ids, key)
+			}
+		}
+		if row == nil {
+			row = &findingRow{WS: ws, Phase: phase, Tasks: []string{}, Suggested: []string{}}
+		}
+		for _, id := range ids {
+			if byID[id] == nil {
+				byID[id] = row
+				row.ids = append(row.ids, id)
+			}
+		}
+		return row
+	}
+	for _, g := range rounds {
+		if g.Review == nil {
+			continue
+		}
+		for i, p := range g.Review.Findings {
+			if len(p.Identities) == 0 {
+				p.Identities = []string{occurrence(g.Round, p.Number)}
+				g.Review.Findings[i] = p
+			}
+			group(p.Identities)
+		}
+	}
+	answers := map[string]*disposition{}
+	for i, a := range h.Answers {
+		answers[occurrence(a.Round, a.Finding)] = &h.Answers[i]
+	}
+	var rows []*findingRow
+	add := func(row *findingRow) {
+		if row.Ref == "" {
+			row.Ref = ws + "@" + row.ids[0]
+			rows = append(rows, row)
+		}
+	}
+	for _, g := range rounds {
+		rev := g.Review
+		heading := fmt.Sprintf("Round %d · %s · %s", g.Round, g.Verdict, g.Head)
+		if rev == nil {
+			page.Gaps = append(page.Gaps, ws+" · "+heading+" · text only, not indexed")
+			continue
+		}
+		complete := rev.Complete && (g.Verdict == "PASS" || g.Verdict == "BLOCK")
+		if !complete {
+			page.Gaps = append(page.Gaps, ws+" · "+heading+" · incomplete, partial evidence only · "+strings.Join(rev.Missing, ", "))
+		}
+		j, err := reviewJournal(ctx, tx, ws, rev.Run)
+		if err != nil {
+			return err
+		}
+		reopened := map[*findingRow]bool{}
+		for _, v := range rev.Verification {
+			key := occurrence(v.Round, v.Finding)
+			if v.Answer != nil {
+				answers[key] = v.Answer
+			}
+			row := byID[key]
+			if len(v.Identities) > 0 {
+				row = byID[v.Identities[0]]
+			}
+			if row == nil {
+				continue
+			}
+			row.Detail += fmt.Sprintf("Round %d verifies %s: %s", g.Round, key, v.Status)
+			if len(v.RestatedAs) > 0 {
+				row.Detail += fmt.Sprintf(" as %v", v.RestatedAs)
+			}
+			row.Detail += "\n"
+			row.answer("Answer at review", v.Answer)
+			if !complete {
+				continue
+			}
+			if v.Status == "RESOLVED_OR_ANSWERED" && row.lastRound <= v.Round {
+				row.Status = "Resolved or answered"
+				row.Open = false
+			}
+			if v.Status == "RESTATED" && v.Answer != nil && v.Answer.Status == "FIXED" {
+				reopened[row] = true
+			}
+		}
+		// Only a committed review selects a journal. A dismissed input is not
+		// a numbered output; use its journal position, not the editor number.
+		for _, d := range rev.Rulings {
+			if d.Lead != 0 || len(d.Findings) == 0 {
+				continue
+			}
+			n := d.Findings[0]
+			if n < 1 || n > len(rev.VerifiedSources) {
+				continue
+			}
+			pos := rev.VerifiedSources[n-1]
+			if pos < 1 || pos > len(j.Entries) {
+				continue
+			}
+			e := j.Entries[pos-1]
+			f := e.Finding
+			if f == nil {
+				continue
+			}
+			row := byID[occurrence(j.PriorRound, f.Previous)]
+			if row == nil {
+				row = group([]string{fmt.Sprintf("%d:d%d", g.Round, pos)})
+				row.Status = "Dismissed"
+				row.Severity = f.Severity
+				row.Claim = f.Claim
+				row.Last = heading
+				add(row)
+			} else if complete && !row.Open {
+				row.Status = "Dismissed"
+			}
+			row.Detail += fmt.Sprintf("\n%s · dismissed input %d (%s): %s\n%s\n%s\n", heading, n, e.Actor, d.Why, f.Claim, f.Reproduction)
+			for _, l := range f.Locations {
+				row.Detail += fmt.Sprintf("%s:%d — %s\n", l.Path, l.Line, l.Evidence)
+			}
+		}
+		for _, p := range rev.Findings {
+			row := byID[p.Identities[0]]
+			add(row)
+			key := occurrence(g.Round, p.Number)
+			status := "Still open"
+			switch {
+			case !complete:
+				status = "Partial observation"
+			case reopened[row] || !row.Open && row.lastRound > 0:
+				status = "Reopened"
+			case len(p.Regressions) > 0:
+				status = "Introduced by fix"
+			case row.lastRound == 0:
+				status = "Open"
+			}
+			row.Status = status
+			row.Open = true
+			row.lastRound = g.Round
+			row.Claim = p.Claim
+			row.Severity = p.Severity
+			if p.Section != "" && p.Section != p.Severity {
+				row.Severity += " · " + p.Section
+			}
+			row.Last = fmt.Sprintf("Round %d #%d · %s · %s", g.Round, p.Number, g.Verdict, g.Head)
+			var at time.Time
+			for _, pos := range p.Sources {
+				if pos > 0 && pos <= len(j.Entries) && j.Entries[pos-1].At.After(at) {
+					at = j.Entries[pos-1].At
+				}
+			}
+			if !at.IsZero() {
+				row.Last += " · " + at.UTC().Format(time.RFC3339)
+			}
+			row.Detail += "\n" + row.Last + " · " + status + "\n" + p.describe()
+			for _, ref := range p.Regressions {
+				row.Detail += "Introduced by fix for " + ref + "\n"
+				row.answer("Earlier fix", answers[ref])
+			}
+			row.answer("Builder", answers[key])
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	contextText, err := steerHistory(ctx, tx, ws)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		row.Detail = "Origins: " + strings.Join(row.ids, ", ") + "\n" + row.Detail + contextText
+		page.Rows = append(page.Rows, row)
+	}
+	return nil
+}
+
+// Guidance is timeline context, never proof that a defect was caused by a
+// changed requirement (or that another kick-back will help).
+func steerHistory(ctx context.Context, tx *sql.Tx, ws string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT e.at,json_extract(e.body,'$.text') FROM events e JOIN steps s ON s.event_seq=e.seq WHERE e.ws=? AND e.kind='steer' AND s.error='' ORDER BY e.seq`, ws)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var at string
+		var text sql.NullString
+		if err := rows.Scan(&at, &text); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "\nWorkstream steer · %s: %s\n", at, text.String)
+	}
+	return b.String(), rows.Err()
+}
+
+func readFindings(ctx context.Context, tx *sql.Tx, scope string) (findingPage, error) {
+	page := findingPage{Rows: []*findingRow{}, Gaps: []string{}}
+	rows, err := tx.QueryContext(ctx, `SELECT id,phase,state FROM workstreams WHERE ?1='' OR id=?1 OR substr(id,1,length(?1)+1)=?1||'/' ORDER BY id`, scope)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ws, phase string
+		var state []byte
+		var h reviewHistory
+		if err := rows.Scan(&ws, &phase, &state); err != nil {
+			return page, err
+		}
+		if err := json.Unmarshal(state, &h); err != nil {
+			return page, err
+		}
+		if err := page.collect(ctx, tx, ws, phase, h); err != nil {
+			return page, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	return page, page.attachTasks(ctx, tx)
+}
+
+func (s *server) findings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	scope := strings.Trim(q.Get("scope"), "/")
+	ref := strings.TrimPrefix(q.Get("ref"), "/")
+	if ref != "" {
+		scope, _, _ = strings.Cut(ref, "@")
+	}
+	tx, err := s.st.db.BeginTx(ctx, nil)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	page, err := readFindings(ctx, tx, scope)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	tx.Rollback()
+	page.Rows = slices.DeleteFunc(page.Rows, func(row *findingRow) bool {
+		if ref != "" {
+			return !row.matches(ref)
+		}
+		if !row.Open && q.Get("all") != "1" {
+			return true
+		}
+		haystack := strings.ToLower(row.Ref + " " + row.Status + " " + row.Detail + " " + strings.Join(row.Tasks, " "))
+		for _, word := range strings.Fields(strings.ToLower(q.Get("q"))) {
+			if !strings.Contains(haystack, word) {
+				return true
+			}
+		}
+		return false
+	})
+	writeJSON(w, 200, page)
+}
+func (row *findingRow) matches(ref string) bool {
+	ws, id, _ := strings.Cut(ref, "@")
+	return row.WS == ws && slices.Contains(row.ids, id)
+}
