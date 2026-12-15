@@ -277,9 +277,8 @@ view m =
                     Workstreams ->
                         Html.details [ class "card small", style "padding" "12px 16px" ]
                             [ Html.summary [] [ strong [] [ text "What if a review finding still matters after delivery?" ] ]
-                            , Html.p [] [ text "Below Gate rounds, expand a finding for evidence and replies. Green FIXED is the builder’s claim; check for a later review. Reopened means it returned after a claimed fix. Expand a round for the original report." ]
-                            , Html.p [] [ text "Not sure where it came from? Ask in Conversations or use Scopes → Findings to search across reviews, even after PASS or merge. Include settled adds resolved or answered findings and dismissals. Last observed is historical. Incomplete rounds are partial; text-only reports aren’t searched." ]
-                            , Html.p [] [ text "Discuss opens an unsent draft. Check deferrals before linking an existing TASK or promoting to a new one. Findings alone never enter Ready. Creating a TASK does not start it." ]
+                            , Html.p [] [ text "PASS and merge don’t erase findings. Each is a past observation, not a current diagnosis. FIXED is the builder’s claim; a later review can mark it resolved or answered, or reopen it." ]
+                            , Html.p [] [ text "Discuss a finding in Conversations, link existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
                             ]
 
                     Unblock -> Ui.when (m.answer /= "") (onward "Workstreams" { m | scene = Workstreams })

@@ -64,6 +64,13 @@ type FabDev {
     demoService(source, "2s", false, Random.string, db, manual: true)
   }
 
+  findingsWeb(source: Workspace!): Void @check {
+    print(browser.withFile("findings.mjs", source.file("fab-dev/findings.mjs"))
+      .withServiceBinding("fab", findingsDemo(source))
+      .withExec(["node", "findings.mjs"]).stdout)
+    null
+  }
+
   let deliveryBrowser(source: Workspace!): Container! {
     browser.withFile("delivery.mjs", source.file("fab-dev/delivery.mjs"))
       .withServiceBinding("fab", demoService(source, "2s", false, Random.string, deliveryDb(source), manual: true))
