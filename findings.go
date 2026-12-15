@@ -64,7 +64,11 @@ type findingRow struct {
 	Suggested []string `json:"suggested"`
 	ids       []string
 	deferred  []string
+	First     int      `json:"first"`
+	Response  string   `json:"response"`
+	Checked   int      `json:"checked"`
 	lastRound int
+	partial   string
 }
 type findingPage struct {
 	Rows []*findingRow `json:"findings"`
@@ -115,6 +119,15 @@ func (r *findingRow) answer(label string, a *disposition) {
 	r.Detail += strings.TrimSpace(fmt.Sprintf("%s: %s %s %s", label, a.Status, a.Commit, a.Note)) + "\n"
 	if a.Status == "DEFERRED" {
 		r.deferred = append(r.deferred, a.Note)
+	}
+}
+
+func (r *findingRow) summarize(p reviewedProblem, status, response, last string) {
+	r.Status, r.Open, r.Last = status, true, last
+	r.Response, r.Checked, r.partial = response, 0, ""
+	r.Claim, r.Severity = p.Claim, p.Severity
+	if p.Section != "" && p.Section != p.Severity {
+		r.Severity += " · " + p.Section
 	}
 }
 
@@ -187,6 +200,15 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		}
 	}
 	answers := map[string]*disposition{}
+	for _, g := range rounds {
+		if g.Review != nil {
+			for _, v := range g.Review.Verification {
+				if v.Answer != nil {
+					answers[occurrence(v.Round, v.Finding)] = v.Answer
+				}
+			}
+		}
+	}
 	for i, a := range h.Answers {
 		answers[occurrence(a.Round, a.Finding)] = &h.Answers[i]
 	}
@@ -238,7 +260,9 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			return err
 		}
 		settled, restated, afterFix, regressions := 0, 0, 0, 0
-		reopened := map[*findingRow]bool{}
+		// Multiple findings can inherit one identity after a split. Only
+		// the numbered occurrences restating a FIXED answer reopened.
+		reopened := map[int]bool{}
 		active := map[*findingRow]bool{}
 		for _, p := range rev.Findings {
 			for _, id := range p.Identities {
@@ -248,9 +272,6 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		best := map[*findingRow]int{}
 		for _, v := range rev.Verification {
 			key := occurrence(v.Round, v.Finding)
-			if v.Answer != nil {
-				answers[key] = v.Answer
-			}
 			row := byID[key]
 			if len(v.Identities) > 0 {
 				row = byID[v.Identities[0]]
@@ -277,11 +298,14 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				if !active[row] {
 					row.Status = "Resolved or answered"
 					row.Open = false
+					row.Checked = g.Round
 				}
 			}
 			if v.Status == "RESTATED" && v.Answer != nil && v.Answer.Status == "FIXED" {
 				afterFix++
-				reopened[row] = true
+				for _, number := range v.RestatedAs {
+					reopened[number] = true
+				}
 			}
 		}
 		// Only a committed review selects a journal. A dismissed input is not
@@ -309,7 +333,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				row.Status = "Dismissed"
 				row.Severity = f.Severity
 				row.Claim = f.Claim
-				row.Last = heading
+				row.Last, row.First = heading, g.Round
 				add(row)
 			} else if complete && !row.Open {
 				row.Status = "Dismissed"
@@ -339,7 +363,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				switch {
 				case !complete:
 					status = "Partial observation"
-				case reopened[row]:
+				case reopened[p.Number]:
 					status = "Reopened"
 				case len(p.Regressions) > 0:
 					status = "Introduced by fix"
@@ -359,12 +383,23 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				// Preserve all occurrences, but summarize the highest-impact
 				// active one. Partial evidence doesn't replace a verdict.
 				rank := 1 + slices.Index([]string{"NIT", "CONCERN", "IMPORTANT"}, p.Severity)
-				if prev, ok := best[row]; (!ok || rank > prev) && (complete || row.lastRound == 0) {
+				if row.First == 0 {
+					row.First = g.Round
+				}
+				response := ""
+				if a := answers[key]; a != nil {
+					response = a.Status
+				}
+				if response == "FIXED" && status != "Reopened" {
+					rank -= 4 // never collapse an active sibling behind a claimed fix
+				}
+				prev, ok := best[row]
+				if !ok || rank > prev {
 					best[row] = rank
-					row.Status, row.Open, row.Last = status, true, last
-					row.Claim, row.Severity = p.Claim, p.Severity
-					if p.Section != "" && p.Section != p.Severity {
-						row.Severity += " · " + p.Section
+					if !complete && row.lastRound != 0 {
+						row.partial = last
+					} else {
+						row.summarize(p, status, response, last)
 					}
 				}
 				row.Detail += "\n" + last + " · " + status + "\n" + p.describe()
@@ -410,6 +445,9 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		return err
 	}
 	for _, row := range rows {
+		if row.partial != "" {
+			row.Last = row.partial + " (partial) · last verdict: " + row.Last
+		}
 		row.Detail = "Origins: " + strings.Join(row.ids, ", ") + "\n" + row.Detail
 		row.evidence = row.Detail
 		row.Detail += progress.String() + contextText
@@ -441,9 +479,9 @@ func steerHistory(ctx context.Context, tx *sql.Tx, ws string) (string, error) {
 	return b.String(), rows.Err()
 }
 
-func readFindings(ctx context.Context, tx *sql.Tx, scope string) (findingPage, error) {
+func readFindings(ctx context.Context, tx *sql.Tx, scope string, exact bool) (findingPage, error) {
 	page := findingPage{Rows: []*findingRow{}, Gaps: []string{}}
-	rows, err := tx.QueryContext(ctx, `SELECT id,phase,state FROM workstreams WHERE ?1='' OR id=?1 OR substr(id,1,length(?1)+1)=?1||'/' ORDER BY id`, scope)
+	rows, err := tx.QueryContext(ctx, `SELECT id,phase,state FROM workstreams WHERE id=?1 OR (NOT ?2 AND (?1='' OR substr(id,1,length(?1)+1)=?1||'/')) ORDER BY id`, scope, exact)
 	if err != nil {
 		return page, err
 	}
@@ -482,7 +520,7 @@ func (s *server) findings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	page, err := readFindings(ctx, tx, scope)
+	page, err := readFindings(ctx, tx, scope, ref != "" || q.Get("exact") == "1")
 	if err != nil {
 		storeError(w, err)
 		return

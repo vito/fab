@@ -83,6 +83,35 @@ func TestFindingSplitAndPartialMerge(t *testing.T) {
 	}
 }
 
+func TestLastPartialObservation(t *testing.T) {
+	st := findingFixture(t)
+	if _, err := st.db.Exec(`UPDATE workstreams SET state='{
+	 "gates":[{"round":1,"head":"aaa","verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"claim":"original","severity":"IMPORTANT"}]}}],
+	 "incomplete":[{"round":2,"head":"bbb","verdict":"INCOMPLETE","review":{"findings":[{"number":1,"claim":"new symptoms","identities":["1:1"]}]}}]}'`); err != nil {
+		t.Fatal(err)
+	}
+	r := queryFindings(t, st, "q=symptoms").Rows[0]
+	if r.First != 1 || r.Status != "Open" || r.Claim != "original" || r.Severity != "IMPORTANT" || r.Last != "Round 2 #1 · INCOMPLETE · bbb (partial) · last verdict: Round 1 #1 · BLOCK · aaa" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestReopenedAfterSplit(t *testing.T) {
+	st := findingFixture(t)
+	if _, err := st.db.Exec(`UPDATE workstreams SET state='{"gates":[
+	 {"round":1,"verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"claim":"original"}]}},
+	 {"round":2,"verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"identities":["1:1"],"claim":"major"},{"number":2,"identities":["1:1"],"claim":"minor"}]}},
+	 {"round":3,"verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"identities":["1:1"],"severity":"IMPORTANT","claim":"major again"},{"number":2,"identities":["1:1"],"severity":"NIT","claim":"minor again"}],"verification":[
+	 {"round":2,"finding":1,"identities":["1:1"],"status":"RESTATED","restatedAs":[1],"answer":{"status":"DECLINED"}},
+	 {"round":2,"finding":2,"identities":["1:1"],"status":"RESTATED","restatedAs":[2],"answer":{"status":"FIXED"}}]}}]}'`); err != nil {
+		t.Fatal(err)
+	}
+	r := queryFindings(t, st, "").Rows[0]
+	if r.Status != "Still open" || r.Claim != "major again" || strings.Count(r.Detail, "Reopened") != 1 || !strings.Contains(r.Detail, "Reopened\nNIT") {
+		t.Fatal(r)
+	}
+}
+
 func TestFindingHistory(t *testing.T) {
 	st := findingFixture(t)
 	for _, q := range []string{"pause", "stuck+tabs"} {

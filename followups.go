@@ -70,7 +70,7 @@ func followUpSource(ctx context.Context, tx *sql.Tx, ref string, create bool, re
 	if !ok || ws == "" {
 		return nil, ErrInvalidNote{"expected workstream@round:number"}
 	}
-	page, err := readFindings(ctx, tx, ws)
+	page, err := readFindings(ctx, tx, ws, true)
 	if err != nil {
 		return nil, err
 	}
