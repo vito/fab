@@ -7,6 +7,32 @@ let browser: Container! {
 }
 
 type FabDev {
+  """Run the gate editor on historical submissions. Live inference, not a check."""
+  editorEval(source: Workspace!, model: String!, only: String! = "", repeat: Int! = 1, raw: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let data = evaluate(source, model, only, repeat, false)
+    evalReport(source).withNewFile("run.json", data)
+      .withExec(["python", "report.py", if (raw) { "json" } else { "text" }, "run.json"]).stdout
+  }
+
+  """Compare raw editor-eval results across two checkouts, without calling a model."""
+  editorCompare(source: Workspace!, before: File!, after: File!): String! {
+    evalReport(source).withFile("before", before).withFile("after", after)
+      .withExec(["python", "report.py", "text", "before", "after"]).stdout
+  }
+
+  let evaluate(source: Workspace!, model: String!, only: String!, repeat: Int!, canned: Boolean!): String! {
+    let svc = demo(source, instance: Random.string).start
+    let rows = sampleRuns(source, svc, only, model, repeat, canned)
+    svc.stop
+    JSON.encode({{revision: source.git.head.commitSha, model}}).trimSuffix("}") + ",\"rows\":" + rows + "}"
+  }
+
+  editorEvalCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let data = evaluate(source, "recording/W10=", "", 1, true)
+    print(evalReport(source).withNewFile("run.json", data).withExec(["python", "check.py"]).stdout)
+    null
+  }
+
   """Exercise the demo conversation handlers and HTTP edge cases in Chromium."""
   conversationsWeb(source: Workspace!): Void @check {
     print(conversationBrowser(source).stdout)

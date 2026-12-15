@@ -744,6 +744,73 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
 
 ## Develop
 
+### Evaluating editor judgment
+
+Run from a local checkout with Dagger configured for your model and Git
+access to both repositories. These calls send private historical material
+to that model. They are **manual**; a suite runs serially, up to 16 model
+steps per nonempty sample. Watch for Dagger approval prompts (especially
+with Git-loaded modules). Use a fresh CLI session, not a production holder.
+
+```sh
+dagger check fab-dev/editor-eval-check  # recording only, exercises every pin
+dagger call fab-dev editor-eval --model "$MODEL" --only 41-repair --repeat 2
+dagger call fab-dev editor-eval --model "$MODEL"   # whole suite
+
+# At the first revision, then again at the second with a different filename:
+dagger call fab-dev editor-eval --model "$MODEL" --repeat 2 --raw >before.json
+# ...switch revision and write after.json...
+dagger call fab-dev editor-compare --before ./before.json --after ./after.json
+```
+
+Keep results private and untracked. Compare clean checkouts (reported revision
+is HEAD, not local edits), same cases, engine, model and config. Raw JSON
+records the fixture hashes; comparison rescoring rejects changed inputs or
+keys. Look at the reasons and distribution across repeats, not just totals.
+Times are wall seconds per sample including preparation, excluding demo
+startup; token counts are provider-reported, not dollar estimates. A failed
+or incomplete sample is neither a correct PASS nor a scored error. Cancelling
+the whole call loses the batch. Use `--only` for expensive cases.
+
+`fab-dev/editor-evals/` contains **reconstructed** submissions, not whole
+review runs. The `.txt` is the historical editor's quoted briefing unwrapped,
+including the builder update, scoped decisions and any repair answers it saw.
+JSON preserves selected finder claims, original numbers, attribution and
+locations from that editor input; secondary evidence was reconstructed from
+head. The numeric prefix identifies the PR in `repo`; `editorSpan` identifies
+the editor in the PR's round trace. `clean` is synthetic: no submissions,
+so as in production there is no editor call. `44-race` isolates an issue
+also scored alongside a regression in `44-delete`.
+
+The harness feeds the existing demo journal, screens citations, and binds
+the production editor task, role, file, read-only git and ruling tools to a
+fresh conversation at the reviewed commit. No finder, project extras,
+GitHub tools, builder or delivery. Only local reads and journal calls may
+continue: Dagger's built-ins still exist, so the step loop rejects other
+calls **after execution but before returning results to the model**. This
+is context isolation, not a sandbox for hostile input. The sealed journal
+goes through `tally` and the canned factory gate check path. The current
+cases carry previous numbers, blockers and delta where applicable; none
+requires prior advisory or pre-existing lineage. Extend the fixture state
+before adding such cases.
+
+To add a case:
+
+1. Copy an `inputs/` pair. Use full head and merge-base SHAs; set `since`
+   for incremental review. Preserve prior context only as available at that
+   round. Take the briefing and submissions from the editor's **input**,
+   never its response, final report, later steers or fixes. Mark `origin`
+   `reconstructed` unless exact. Check that the historical checkout itself
+   doesn't contain answers. Keep `general` before `behavior`.
+2. Add a `cases.json` row selecting original numbers in order. In `key.json`
+   group duplicates by issue: `[numbers, "BLOCK" or "PASS" or null, reason]`.
+   Use a separate selection for manual (`null`) issues. Only the post-run
+   scorer reads the key. A blocker must lead an effective IMPORTANT group;
+   merging two different regressions cannot earn two hits. Including a PASS
+   issue in a blocking group counts as unnecessary. The case needs both the
+   right verdict and the right issues. Inspect dismissals and reasons by hand.
+3. Run the recording check, then opt in to the new case with `--only`.
+
 ### Reviewing a lifecycle change
 
 **How it works** in the top bar (`/how-it-works`, `web/src/Page/HowItWorks.elm`)
