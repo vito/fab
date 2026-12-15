@@ -470,6 +470,12 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
 - `POST /v1/conversations/{id}/rename` with `{"title":"Export review"}`
   returns the trimmed `{title}` (400 if blank). This works even during a
   reply and doesn’t change `updatedAt` or start a turn.
+- Owner search: `GET /v1/conversations/search?q=…` → `{hits,more}`. Literal,
+  case-insensitive (1–256 characters). Add `activity=true` for tool names,
+  arguments, results and visible reasoning. Hits have `id,title,kind`,
+  `before,match,after` and zero-based `message,block` in the detail response
+  (both −1 for titles). One hit per matching title or block, in conversation
+  list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
