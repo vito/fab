@@ -79,16 +79,19 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
 }
 
 # Exercise the built-in tools, not just the module's source directory.
-let checkChiefSkills(source: Workspace!): Void {
-  let svc = container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
+let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"skills"}]}]`
   let f = Dagger.factory(ws: source, fab: svc)
   let web = agent(f.chief(history: history, model: "recording/W10=")).seed
   assert { web.workspace.directory("/").entries.isEmpty }
 
-  # Compose the CLI's default expertise, omitting the optional host login.
-  # Binding Fab alone misses the tool prefixes introduced by other modules.
-  let project = source.withConfigEnvironment("chief").withoutConfigValue("modules.fab.settings.githubToken")
+  # Keep CLI discovery (and its tool prefixes), but bind the disposable
+  # service and drop the host login before resolving any expertise.
+  let fixture = "dag://fab-dev/chief-skills-service"
+  let project = source.withConfigEnvironment("chief")
+    .withConfigValue("modules.fab.settings.fab", fixture)
+    .withoutConfigValue("modules.fab.settings.githubToken")
+  assert { project.configRead("modules.fab.settings.fab", effective: true) == fixture }
   let entries = project.artifacts.filterUri("dag+expertise://**").asExpertise.{{id}}
     .map { e => node(id: e.id).{{ ... on Expertise! }} }
   let cli = llm.withWorkspace(project).compose(entries).withPrompt("skills")
