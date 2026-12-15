@@ -1,0 +1,182 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const upgradeWS = "dagger/cloud/conversation-span-anchors"
+const upgradeBranch = "fab/" + upgradeWS + "/1-anchors"
+
+type pushedBranch struct {
+	GitHub
+	head string
+}
+
+func (p *pushedBranch) BranchHead(_ context.Context, repo, branch string) (string, error) {
+	if repo != "dagger/cloud" || branch != upgradeBranch {
+		return "", fmt.Errorf("unexpected lookup: %s %s", repo, branch)
+	}
+	return p.head, nil
+}
+
+// Seed a private ledger, never the actual workstream. Only the factory can
+// resume this gate, and only in response to a subsequent owner answer.
+func failedGate(t *testing.T, r *Runner, builder, head string) {
+	t.Helper()
+	ctx := t.Context()
+	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: upgradeWS, Repo: "dagger/cloud", Base: "main", Title: "Anchors", Brief: "link spans"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := QuestionSpec{ID: "Q-2", Kind: "failed", Text: "gate failed", Options: []string{"Retry", "Abandon"}, Recommended: "Retry"}
+	state := fmt.Sprintf(`{"schema":1,"workstream":{"id":%q,"title":"Anchors","brief":"link spans","repo":"dagger/cloud","base":"main","phase":"failed"},
+		"agents":[{"role":"builder","handle":%q,"unit":"U1"}],"round":{"build":1,"gate":1},
+		"plan":{"layers":[{"layer":1,"branch":%q,"head":%q,"title":"Anchors","body":"![example](tmp/example.png)"}],"byBuilder":true,"images":"keep"},
+		"lastBuild":{"round":1,"head":%q,"reply":"pushed"},"failure":{"phase":"gate","error":"fixture"},
+		"questions":[{"id":"Q-2","kind":"failed","text":"gate failed","options":["Retry","Abandon"],"recommended":"Retry"}]}`, upgradeWS, builder, upgradeBranch, head, head)
+	res := StepResult{State: State(state), Questions: []QuestionSpec{q}}
+	raw, _ := json.Marshal(res)
+	if err := r.Store.ApplyStep(WithTrace(ctx, r.noteSession(ctx, upgradeWS), ""), ev, raw, res, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.GitHub = &pushedBranch{head: head}
+}
+
+func TestUpgradeRefusesPendingAndRunningStep(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.builderHead = strings.Repeat("a", 40)
+	e.holdSteer = make(chan struct{})
+	r, ctx := newTestRunner(t, e)
+	if _, err := e.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	failedGate(t, r, "builder", e.builderHead)
+	_, info, _ := e.HeldSession(upgradeWS)
+	refuse := func(reason string) {
+		t.Helper()
+		_, err := r.upgradeSession(ctx, upgradeWS, generation(info))
+		if err == nil || !strings.Contains(err.Error(), reason) || e.count(&e.released, upgradeWS) != 0 {
+			t.Fatalf("wanted refusal (%s), got %v", reason, err)
+		}
+	}
+	if _, err := r.Steer(ctx, upgradeWS, "another change"); err != nil {
+		t.Fatal(err)
+	}
+	refuse("pending steer")
+	done := make(chan error, 1)
+	go func() { done <- r.Drain(ctx, upgradeWS) }()
+	defer func() {
+		close(e.holdSteer)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	eventually(t, "step in flight", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.held
+	})
+	refuse("busy")
+}
+
+func TestUpgradeSession(t *testing.T) {
+	ctx := t.Context()
+	old := newFakeGQL(t, DemoFactory{})
+	old.builderHead = strings.Repeat("a", 40)
+	old.agents["builder"] = "IDLE"
+	old.promptQueues = true
+	h := testHolder(t, old, t.TempDir())
+	h.Command = append(h.Command, PromptQueueFlag)
+	f := &EngineFactory{Sessions: h}
+	r := &Runner{Factory: f, Sessions: h, Store: openTestStore(t)}
+	if _, err := f.Machine(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Session(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	_, other, _ := h.HeldSession("other")
+	failedGate(t, r, "builder", old.builderHead)
+	_, before, _ := r.Store.Workstream(ctx, upgradeWS)
+	_, first, _ := h.HeldSession(upgradeWS)
+	srv := httptest.NewServer(Handler(r.Store, r))
+	defer srv.Close()
+	path := "/v1/workstreams/" + url.PathEscape(upgradeWS) + "/upgrade"
+	var preview map[string]string
+	call(t, srv, "GET", path, nil, 200, &preview)
+	refuse := func(why string) {
+		t.Helper()
+		var body map[string]string
+		call(t, srv, "POST", path, preview, 409, &body)
+		_, info, held := h.HeldSession(upgradeWS)
+		if !held || info.PID != first.PID || !strings.Contains(body["error"], why) {
+			t.Fatalf("wanted refusal (%s) with same holder: %v, pid %d", why, body, info.PID)
+		}
+	}
+	for _, state := range []string{"RUNNING", "PAUSED", "WAITING_INPUT", "FAILED"} {
+		old.agents["builder"] = state
+		refuse(state)
+	}
+	old.agents["builder"] = "IDLE"
+	old.dirty = true
+	refuse("local changes")
+	old.dirty = false
+	old.builderHead = strings.Repeat("b", 40)
+	refuse("pushed head")
+	old.builderHead = strings.Repeat("a", 40)
+	pushed := r.GitHub.(*pushedBranch)
+	pushed.head = "moved"
+	refuse("no longer points")
+	pushed.head = old.builderHead
+	old.noMessages = true
+	refuse("transcript")
+	old.noMessages = false
+	use := r.sessionLock(upgradeWS)
+	use.RLock()
+	refuse("busy")
+	use.RUnlock()
+	p := old.ask(upgradeWS, Prompt{Type: "boolean", Boolean: &PromptBoolean{}})
+	refuse("engine prompt")
+	old.cancelPrompt(upgradeWS, p)
+
+	// Change the deployed command to a different GraphQL endpoint. The
+	// replacement must read its machine there even with a hot cache.
+	fresh := newFakeGQL(t, DemoFactory{})
+	fresh.cloudN = 10
+	h.Command[2] = fresh.srv.URL
+	var got map[string]string
+	call(t, srv, "POST", path, preview, 200, &got)
+	call(t, srv, "POST", path, preview, 409, nil) // stale double click
+	_, next, held := h.HeldSession(upgradeWS)
+	_, untouched, _ := h.HeldSession("other")
+	if !held || first.PID == next.PID || other.PID != untouched.PID || fresh.callsTo(upgradeWS, "{ machine }") != 1 || fresh.callsTo(upgradeWS, "step(") != 0 {
+		t.Fatal("did not replace exactly one holder and load only its machine")
+	}
+	sessions, _ := r.Store.WSSessions(ctx, upgradeWS)
+	if len(sessions) != 2 || sessions[0].EndedAt == nil || sessions[1].EndedAt != nil || sessions[0].TraceID == sessions[1].TraceID || sessions[1].TraceID != got["traceId"] {
+		t.Fatalf("trace history: %+v", sessions)
+	}
+	a, _ := r.Store.Agent(ctx, "builder")
+	conv, _, err := r.Store.StoredConversation(ctx, "builder")
+	if a.State != "RELEASED" || a.TraceID != first.TraceID || err != nil || conv == nil || len(conv.Messages) == 0 {
+		t.Fatalf("agent: %+v, transcript: %v %v", a, conv, err)
+	}
+	_, after, _ := r.Store.Workstream(ctx, upgradeWS)
+	pending, _ := r.Store.PendingEvents(ctx, upgradeWS)
+	qs, _ := r.Store.Questions(ctx, upgradeWS, true)
+	if string(before) != string(after) || len(pending) != 0 || len(qs) != 1 || qs[0].Key != "Q-2" {
+		t.Fatalf("changed state, events or questions: %s %v %v", after, pending, qs)
+	}
+	// If opening fails, report the release and leave the question open.
+	h.Command = []string{"/no/such/session-command"}
+	_, err = r.upgradeSession(ctx, upgradeWS, generation(next))
+	if err == nil || !strings.Contains(err.Error(), "old session released") || h.Held(upgradeWS) {
+		t.Fatalf("replacement failure: %v", err)
+	}
+}

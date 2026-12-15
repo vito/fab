@@ -77,6 +77,11 @@ func (g GHPulls) Branches(ctx context.Context, repo, prefix string) ([]string, e
 	return names, nil
 }
 
+func (g GHPulls) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	out, err := g.gh(ctx, "api", "repos/"+repo+"/git/ref/heads/"+branch, "--jq", ".object.sha")
+	return strings.TrimSpace(string(out)), err
+}
+
 func (g GHPulls) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
 	out, err := g.gh(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
 		"--json", "number,url,state,isDraft,headRefName", "--limit", "100")
