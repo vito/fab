@@ -839,8 +839,16 @@ the reason and plain TASK id. If notes are unavailable, lookup is inconclusive
 or the write isn't confirmed, explain the limitation instead and include the
 follow-up details in the report. Don't risk a duplicate or block delivery.
 
-**Finding follow-ups.** In Scopes select a path → Findings (also beside Gate
-rounds). Search all words across rounds, for example `stuck tabs` or `Pause`
+**Finding follow-ups.** On a workstream look below Gate rounds for its
+consolidated findings, active first by severity. Expand a finding’s evidence
+for its history, or a round for reviewers, traces and the original report.
+Green FIXED is a builder claim; only a later completed review can report
+resolved or answered. DECLINED is not a reviewer dismissal. Last observed
+can include newer partial evidence without changing the verdict.
+
+In Scopes select a path → Findings (also beside Gate rounds). The standalone
+`/findings` search covers that path and descendants, even after PASS and
+merge. Search all words across rounds, for example `stuck tabs` or `Pause`
 under `fab/conversations`. In Conversations use
 `findings(scope: "fab/conversations", query: "stuck tabs")`, then
 `findings(ref: "<workstream>@<firstRound>:<firstNumber>")`. Both use

@@ -1,4 +1,4 @@
-module Page.Findings exposing (Model, Msg, init, link, update, view)
+module Page.Findings exposing (Model, Msg, init, inline, link, loaded, review, update, view)
 
 import Api exposing (Finding)
 import Browser.Navigation as Nav
@@ -16,7 +16,7 @@ type alias Model =
     { scope : String, words : String, all : Bool, applied : String
     , results : Maybe ( List Finding, List String )
     , reference : String, action : String, task : String, brief : String
-    , busy : Bool, error : String
+    , busy : Bool, error : String, loadError : String
     }
 
 
@@ -53,7 +53,22 @@ init scope words all =
         applied =
             query scope words all
     in
-    ( Model scope words all applied Nothing "" "" "" "" False "", Api.getFindings applied Loaded )
+    ( Model scope words all applied Nothing "" "" "" "" False "" "", Api.getFindings applied Loaded )
+
+
+inline : String -> Model
+inline scope =
+    Model scope "" True (query scope "" True ++ "&exact=1") Nothing "" "" "" "" False "" ""
+
+
+loaded : Result Api.Error ( List Finding, List String ) -> Model -> Model
+loaded response m =
+    case response of
+        Ok result ->
+            { m | results = Just result, loadError = "" }
+
+        Err e ->
+            { m | loadError = e.message }
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
@@ -71,11 +86,8 @@ update shared msg m =
         Search ->
             ( m, Nav.pushUrl shared.key ("/findings" ++ query m.scope m.words m.all) )
 
-        Loaded (Ok result) ->
-            ( { m | results = Just result, error = "" }, Cmd.none )
-
-        Loaded (Err e) ->
-            ( { m | error = e.message }, Cmd.none )
+        Loaded response ->
+            ( loaded response m, Cmd.none )
 
         Draft f action ->
             ( { m | reference = f.ref, action = action, error = "", task = if action == "link" then List.head f.suggested |> Maybe.withDefault "" else "", brief = f.claim }, Cmd.none )
@@ -115,48 +127,114 @@ view m =
                 , label [] [ input [ type_ "checkbox", checked m.all, onCheck IncludeAll ] [], text " Include settled" ]
                 , Ui.btn "primary" [ type_ "submit", disabled m.busy ] [ text "Search" ]
                 ]
-            , Ui.when (m.error /= "" && m.reference == "") (Ui.errorBanner m.error)
-            , case m.results of
-                Nothing ->
-                    Ui.when (m.error == "") (text "Searching…")
-
-                Just ( results, gaps ) ->
-                    div []
-                        [ Ui.when (not (List.isEmpty gaps))
-                            (details [ class "small muted" ]
-                                [ summary [] [ text ("Limited coverage · " ++ String.fromInt (List.length gaps) ++ " incomplete or text-only rounds in scope") ]
-                                , div [ class "prose" ] [ text (String.join "\n" gaps) ]
-                                ]
-                            )
-                        , div [ class "finding-count" ] [ text (if List.isEmpty results then "No matching structured findings" else String.fromInt (List.length results) ++ " matching") ]
-                        , Keyed.node "div" [] (List.map (\f -> ( f.ref, row m f )) results)
-                        ]
+            , review False m
             ]
         ]
     }
 
 
-row : Model -> Finding -> Html Msg
-row m f =
+review : Bool -> Model -> Html Msg
+review embedded m =
+    case m.results of
+        Nothing ->
+            if m.loadError == "" then
+                text "Loading review history…"
+
+            else
+                Ui.errorBanner m.loadError
+
+        Just ( results, gaps ) ->
+            div [ class "review-history" ]
+                [ Ui.when (m.loadError /= "") (Ui.errorBanner m.loadError)
+                , Ui.when (not (List.isEmpty gaps))
+                    (details [ class "small muted" ]
+                        [ summary [] [ text ("Limited coverage · " ++ String.fromInt (List.length gaps) ++ " incomplete or text-only rounds") ]
+                        , div [ class "prose" ] [ text (String.join "\n" gaps) ]
+                        ]
+                    )
+                , if embedded then
+                    Ui.when (not (List.isEmpty results))
+                        (div [ class "finding-caption" ] [ Html.strong [] [ text "Review findings" ], span [ class "muted small" ] [ text "Historical observations, not rechecked" ] ])
+
+                  else
+                    div [ class "finding-count" ] [ text (if List.isEmpty results then "No matching structured findings" else String.fromInt (List.length results) ++ " matching") ]
+                , Keyed.node "div" [ class "finding-list" ] (List.sortBy priority results |> List.map (\f -> ( f.ref, row embedded m f )))
+                ]
+
+
+collapsed : Finding -> Bool
+collapsed f =
+    not f.open || (f.response == "FIXED" && f.status /= "Reopened")
+
+
+priority : Finding -> ( Int, Int )
+priority f =
+    ( if collapsed f then 1 else 0
+    , if String.startsWith "IMPORTANT" f.severity then 0 else if String.startsWith "CONCERN" f.severity then 1 else 2
+    )
+
+
+row : Bool -> Model -> Finding -> Html Msg
+row embedded m f =
+    let
+        tone =
+            if String.startsWith "IMPORTANT" f.severity then Ui.Red else if String.startsWith "CONCERN" f.severity then Ui.Yellow else Ui.Muted
+
+        fixed =
+            f.response == "FIXED" && f.status /= "Dismissed"
+
+        outcome =
+            if fixed && f.open then
+                "Builder: FIXED · unverified"
+
+            else if f.checked > 0 then
+                (if f.response == "" then "" else "Builder: " ++ f.response ++ " · ") ++ f.status ++ " in round " ++ String.fromInt f.checked
+
+            else if f.response /= "" then
+                "Builder: " ++ f.response
+
+            else
+                ""
+
+        heading =
+            span [ class "scope-actions small" ]
+                [ Ui.pill (if fixed && collapsed f then Ui.Green else tone) [] [ text f.severity ]
+                , Ui.when (f.open && (not fixed || f.status == "Reopened")) (Html.strong [] [ text f.status ])
+                , Ui.when (not f.open && f.checked == 0) (Html.strong [] [ text f.status ])
+                , Ui.when (outcome /= "") (span [ class (if fixed then "finding-fixed" else "muted") ] [ text outcome ])
+                , span [ class "grow" ] []
+                , span [ class "muted" ] [ text ("First found · Round " ++ String.fromInt f.first) ]
+                , Ui.when (not embedded) (a [ class "mono", href (Api.wsHref f.ws) ] [ text (f.ws ++ " · " ++ f.phase) ])
+                ]
+
+        body =
+            [ div [ class "small muted finding-last" ] [ text ("Last observed · " ++ f.last) ]
+            , details [ class "finding-evidence" ]
+                [ summary [] [ text "Evidence and round history" ]
+                , div [ class "prose" ] [ text f.detail ]
+                ]
+            , actions m f
+            ]
+
+        claim =
+            span [ class "finding-claim" ] [ text f.claim ]
+    in
+    if collapsed f then
+        details [ class (if fixed then "finding card settled fixed" else "finding card settled") ]
+            (summary [] [ heading, claim ] :: body)
+
+    else
+        div [ class "finding card" ] (heading :: claim :: body)
+
+
+actions : Model -> Finding -> Html Msg
+actions m f =
     let
         links prefix ids =
             List.map (\id -> a [ href (Api.memoryHref [ ( "note", id ) ]) ] [ text (prefix ++ id) ]) ids
     in
-    div [ class "finding card" ]
-        [ div [ class "scope-actions small" ]
-            [ span [ class "finding-state" ] [ text f.status ]
-            , span [ class "mono" ] [ text f.severity ]
-            , span [ class "grow" ] []
-            , a [ class "mono", href (Api.wsHref f.ws) ] [ text f.ws ]
-            , span [ class "muted" ] [ text f.phase ]
-            ]
-        , div [ class "finding-claim" ] [ text f.claim ]
-        , div [ class "small muted" ] [ text ("Last observed · " ++ f.last) ]
-        , details []
-            [ summary [] [ text "Evidence and round history" ]
-            , div [ class "prose" ] [ text f.detail ]
-            ]
-        , div [ class "scope-actions" ]
+    div []
+        [ div [ class "scope-actions" ]
             ([ Discuss.link "finding" f.ref ]
                 ++ links "Linked TASK · /" f.tasks
                 ++ (if List.isEmpty f.tasks then

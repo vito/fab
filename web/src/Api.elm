@@ -1268,6 +1268,7 @@ note =
 type alias Finding =
     { ref : String, ws : String, phase : String, claim : String, status : String, severity : String
     , last : String, detail : String, tasks : List String, suggested : List String
+    , first : Int, response : String, checked : Int, open : Bool
     }
 
 
@@ -1286,6 +1287,10 @@ getFindings params =
                 |> andMap (D.field "detail" D.string)
                 |> andMap (D.field "tasks" (D.list D.string))
                 |> andMap (D.field "suggested" (D.list D.string))
+                |> andMap (int "first")
+                |> andMap (str "response")
+                |> andMap (int "checked")
+                |> andMap (bool "open")
     in
     get ("/v1/findings" ++ params) (D.map2 Tuple.pair (D.field "findings" (D.list row)) (D.field "gaps" (D.list D.string)))
 
