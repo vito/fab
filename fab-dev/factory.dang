@@ -739,18 +739,38 @@ let checkStackFooters(f: Dagger.Factory!): String! {
 # The final report: a reporter's report becomes report.html; one that
 # submits none is noted; a stranger settling is ignored.
 let checkFactoryReport(f: Dagger.Factory!): String! {
+  # The assignment leads with the feature even when the review describes a
+  # different, visually compelling problem. Keep both inputs in the prompt.
+  let feature = "Composer grows with the message; verified multiline input and Markdown layout in Chromium."
+  let concern = "PASS · 1 concern\nCONCERN: Mobile view can lose its scroll position."
+  let composer = f.reportTask(state: JSON.encode({{
+    workstream: {{id: "composer", title: "Improve message entry", repo: "sample/chat", phase: "deliver"}},
+    round: {{build: 1, gate: 1}},
+    lastBuild: {{round: 1, head: "h1", reply: feature}},
+    gates: [{{round: 1, head: "h1", verdict: "PASS", report: concern}}],
+  }}))
+  let lead = composer.split(concern)[0]!
+  assert(message: composer) {
+    lead.contains("deliverable the subject") and lead.contains(feature)
+      and composer.contains(concern) and composer.contains("Delivery gate round 1: PASS")
+  }
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
   let writing = nextState(stepOf(f, inDeliver, ev("tick"), prWithReporter(7, "OPEN")))
+  # A README fix gets its own evidence, not examples or a second review.
   let task = f.reportTask(state: writing)
   assert(message: task) {
-    task.contains("No template") and task.contains("submitReport(html)") and task.contains("#7")
-      and task.contains(passReport) and !task.contains("reached no verdict")
+    task.contains(briefText) and task.contains(branch1) and task.contains("#7")
+      and task.contains(passReport) and task.contains("Delivery gate round 1: PASS")
+      and task.contains("Do not change or push") and task.contains("submitReport(html)")
+      and task.contains("don’t issue a second merge recommendation")
+      and !task.toLower.containsMatch("composer|scroll|markdown|pipeline|record across boundaries")
+      and !task.containsMatch("advise holding merge|disagree with the gate|permits draft delivery")
   }
   let attempt = nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{
     head: "h1", review: {{run: "interrupted", answered: 1, complete: false, findings: [], missing: ["behavior"]}},
   }})))
   let without = f.reportTask(state: nextState(stepOf(f, attempt, answerEv("Q-1", "B"), none)))
-  assert(message: without) { without.contains("reached no verdict") and without.contains("Unfinished finders: behavior") }
+  assert(message: without) { without.contains("Delivery gate round 1: Review incomplete") and without.contains("Unfinished finders: behavior") }
   # Polls keep waiting on it.
   let polled = parsed(stepOf(f, writing, ev("tick"), prIn(7, "OPEN")))
   assert { polled.waits.map { w => w.agent } == [reporterH] }
@@ -1125,8 +1145,14 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): String! {
   """
   let partial = parsed(stepOf(f, s, ev("tick"), final.replace("true", "false")))
   assert { partial.questions[0]!.kind == "gate-incomplete" and partial.state.lastGate!.round == 2 }
-  let pass = parsed(stepOf(f, s, ev("tick"), final.replace("IMPORTANT", "CONCERN")))
+  let concerns = stepOf(f, s, ev("tick"), final.replace("IMPORTANT", "CONCERN").replace("private report", "2 concerns"))
+  let pass = parsed(concerns)
   assert { pass.state.lastGate!.verdict == "PASS" and pass.state.workstream.phase == "deliver" and pass.again }
+  let passedTask = f.reportTask(state: nextState(concerns))
+  assert(message: passedTask) {
+    passedTask.contains("PASS · 2 concerns") and passedTask.contains("Delivery gate round 3: PASS")
+      and !passedTask.contains("BLOCK stands") and !passedTask.contains("without a verdict")
+  }
   let capped = stepOf(f, s, ev("tick"), final)
   let r = parsed(capped)
   assert { r.transitions.isEmpty and !r.again and r.sends.isEmpty and r.waits.isEmpty }
@@ -1144,6 +1170,11 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): String! {
   let accepted = parsed(o)
   assert { accepted.state.workstream.phase == "deliver" and accepted.again and accepted.state.questions.isEmpty }
   assert { accepted.state.lastGate!.verdict == "BLOCK" and accepted.state.gates == r.state.gates }
+  let blockedTask = f.reportTask(state: nextState(o))
+  assert(message: blockedTask) {
+    blockedTask.contains("Delivery gate round 3: BLOCK") and blockedTask.contains("accepted the risk")
+      and blockedTask.contains("Impact: lost work") and blockedTask.contains("Round 2 #1: deferred: private rationale — still open")
+  }
   let body = plan(f, nextState(o)).body
   assert(message: body) { body.contains("Review gate round 3: BLOCK") and body.contains("IMPORTANT #1 `a:3`") and !body.contains("private") }
 
@@ -1236,6 +1267,11 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   let delivering = nextState(stepOf(f, asked, answerEv("Q-1", "B"), none))
   let body = plan(f, delivering).body
   assert(message: body) { body.contains("Gate round 2 reached no verdict; the owner chose to deliver anyway.") and body.contains("Review gate round 1: BLOCK") }
+  let task = f.reportTask(state: delivering)
+  assert(message: task) {
+    task.contains(blockReport) and task.contains("Delivery gate round 2: Review incomplete")
+      and task.contains("draft delivery without a verdict") and !task.contains("BLOCK stands")
+  }
   # Delivered without any verdict at all: the footer says so.
   let never = nextState(stepOf(f, nextState(o), answerEv("Q-1", "B"), none))
   assert { plan(f, never).body.contains("The review gate reached no verdict") }

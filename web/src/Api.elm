@@ -464,6 +464,7 @@ type alias Summary =
     , agents : List Agent
     , prs : List Pull
     , round : Rounds
+    , verdicts : Dict Int String
     , blocked : Bool
     , blockedOn : List String
     }
@@ -478,6 +479,7 @@ summary =
         |> andMap (opt "agents" (D.list agent) [])
         |> andMap (opt "prs" (D.list pull) [])
         |> andMap (opt "round" rounds { build = 0, gate = 0 })
+        |> andMap (opt "gates" (D.list (D.map2 Tuple.pair (int "round") (str "verdict"))) [] |> D.map Dict.fromList)
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
 

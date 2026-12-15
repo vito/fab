@@ -251,13 +251,24 @@ and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 
 ### The final report
 
-Open **Final report** on the workstream. The reporter designs one private
-HTML document around the change, not a copy of the PR or a fixed sequence
-of sections. It can use native interactions (e.g. radio buttons, disclosures,
-CSS selectors) without running JavaScript. Reports are served with a sandbox
-and a restrictive content policy even when opened directly. Use this viewer,
-not the raw files in `$FAB_HOME`, for agent output. PR links live on the
-workstream, outside the report.
+Open **Final report** on the workstream for a visual explanation of what
+changed, how it works, what it enables and what was verified. For an
+investigation, the report explains the question, evidence and conclusion.
+It distinguishes what works now from limitations and optional follow-ups.
+
+The reporter designs one private HTML document, not a copy of the PR or a
+fixed sequence of sections. It can use native interactions (e.g. radio buttons,
+disclosures, CSS selectors) without running JavaScript. Reports are served
+with a sandbox and a restrictive content policy even when opened directly.
+Use this viewer, not the raw files in `$FAB_HOME`, for agent output. PR
+links live on the workstream, outside the report.
+
+PASS means the gate found no in-scope merge blockers. Delivering a draft
+doesn't lower that standard. Repository checks and approval requirements
+still apply, and only you decide whether to merge. If you choose delivery
+after BLOCK or an incomplete review, the report keeps the blockers or
+missing verdict prominent. The reporter explains the evidence, even when
+it contradicts a claim, without making a second merge recommendation.
 
 For two hand-authored examples, start workstreams in **demo mode** with
 these exact briefs, choose **Rerun the gate**, then open each report:

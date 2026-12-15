@@ -385,6 +385,9 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
     let state = nextState(stepOf(f, third, ev("tick"), "{\"head\":\"h2\",\"review\":" + three + "}"))
     let cap: {{lastGate: {{verdict: String!, review: {{attention: String!}}!}}!}}! = JSON.decode(state)
     assert(message: three) { cap.lastGate.verdict == "PASS" and cap.lastGate.review.attention.contains("ADVISORY") and cap.lastGate.review.attention.contains("Round 2 #2") }
+    let task = f.reportTask(state: state)
+    let outcome = task.split("Delivery gate round 3: PASS")
+    assert(message: task) { outcome.length == 2 and outcome[1]!.contains(cap.lastGate.review.attention) }
   }
   # Seven verified citations between two duplicates. The only delta
   # citation is outside the hunk and last for one choice of lead.

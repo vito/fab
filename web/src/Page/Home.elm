@@ -594,7 +594,7 @@ wsCard shared w =
         running =
             List.filter (\ag -> ag.state == "RUNNING") w.agents
 
-        toMerge =
+        openDelivery =
             w.ws.phase == "deliver" && List.any (\pr -> String.toUpper pr.state == "OPEN") w.prs
 
         needsYou =
@@ -616,7 +616,7 @@ wsCard shared w =
     in
     div
         [ class "ws-card"
-        , classList [ ( "needs-you", needsYou > 0 || toMerge || not (List.isEmpty w.ws.waitingOn) ), ( "has-error", w.ws.error /= "" ) ]
+        , classList [ ( "needs-you", needsYou > 0 || openDelivery || not (List.isEmpty w.ws.waitingOn) ), ( "has-error", w.ws.error /= "" ) ]
         , title w.ws.id
         , attribute "data-ws" w.ws.id
         ]
@@ -634,8 +634,8 @@ wsCard shared w =
 
                       else
                         Ui.none
-                    , if toMerge then
-                        Ui.pill Orange [ title "merging is yours" ] [ Ui.icon Icon.gitMerge, text "ready to merge" ]
+                    , if openDelivery then
+                        deliveryBadge w
 
                       else
                         Ui.none
@@ -660,6 +660,20 @@ wsCard shared w =
           in
           Ui.when (not (List.isEmpty tags)) (div [ class "tags" ] tags)
         ]
+
+
+deliveryBadge : Summary -> Html Msg
+deliveryBadge w =
+    -- An incomplete round has no entry. Never borrow a previous verdict.
+    case Dict.get w.round.gate w.verdicts of
+        Just "PASS" ->
+            Ui.pill Cyan [ title "The gate found no in-scope merge blockers." ] [ Ui.icon Icon.shieldCheck, text "Gate: PASS" ]
+
+        Just "BLOCK" ->
+            Ui.pill Red [ title "Draft delivery with unresolved blockers" ] [ Ui.icon Icon.shieldAlert, text "Gate: BLOCK" ]
+
+        _ ->
+            Ui.pill Orange [ title "No verdict recorded for this round" ] [ Ui.icon Icon.circleDashed, text "Gate: no verdict" ]
 
 
 viewReady : Shared -> Model -> Html Msg
