@@ -137,6 +137,66 @@ let plan(f: Dagger.Factory!, s: String!): {{layer: Int!, branch: String!, base: 
   deliverPlanOf(f, s, "")[0]!
 }
 
+# Two commits served over smart HTTP. A unique origin keeps the engine's
+# mirror from satisfying a pinned checkout before Git asks for credentials.
+let checkFactoryCheckout(f: Dagger.Factory!): Void {
+  let fixture = container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git", "busybox-extras", "git-daemon"])
+    .withEnvVariable("INSTANCE", Random.string)
+    .withExec(["sh", "-ec", """
+      git init -qb main /src
+      cd /src
+      git config user.name fixture
+      git config user.email fixture@example.org
+      echo '# fixture' > dagger.toml
+      git add dagger.toml
+      git commit -qm base
+      git rev-parse HEAD > /base
+      git switch -qc work
+      echo changed > result
+      git add result
+      git commit -qm work
+      git rev-parse HEAD > /tip
+      git clone -q --bare . /repos/repo.git
+      mkdir -p /www/cgi-bin
+      ln -s /usr/libexec/git-core/git-http-backend /www/cgi-bin/git
+    """])
+    .withEnvVariable("GIT_PROJECT_ROOT", "/repos")
+    .withEnvVariable("GIT_HTTP_EXPORT_ALL", "1")
+    .withExposedPort(8080)
+  let base = fixture.file("/base").contents.trimSpace
+  let tip = fixture.file("/tip").contents.trimSpace
+  let serve = ["httpd", "-f", "-p", "8080", "-h", "/www"]
+  let server = fixture.withNewFile("/etc/httpd.conf", "/:x-access-token:fixture\n").asService(args: serve).start
+  let anonymous = f.checkoutWith(server).ref(base).asWorkspace.file("dagger.toml").contents rescue {
+    err: Error! => err.message
+  }
+  assert(message: anonymous) { anonymous.contains("git authentication failed") }
+  let refused = f.checkoutWith(server, setSecret("checkout-wrong", "wrong")).head.commitSha rescue {
+    err: Error! => err.message
+  }
+  assert(message: refused) { refused.contains("git authentication failed") }
+  let fake = setSecret("checkout-fixture", "fixture")
+  let repo = f.checkoutWith(server, fake)
+  let initial = repo.ref(base).asWorkspace
+  assert { initial.file("dagger.toml").contents.trimSpace == "# fixture" }
+  let head = repo.ref(tip)
+  let resume = head.asWorkspace
+  assert { resume.file("result").contents.trimSpace == "changed" }
+  # A builder can commit locally and still read history and its origin.
+  let committed = probeTip(resume).asRepository
+  assert { committed.url == server.endpoint(scheme: "http") + "/cgi-bin/git/repo.git" }
+  assert { committed.remote("origin").repository.branch("main").commitSha == base }
+  assert { committed.head.log(limit: 3).{{message}}.length == 3 }
+  assert { head.commonAncestor(repo.ref(base)).commitSha == base }
+  server.stop
+  let public = fixture.asService(args: serve).start
+  assert { f.checkoutWith(public).ref(base).asWorkspace.git.head.commitSha == base }
+  assert { f.checkoutWith(public, fake).head.commitSha == tip }
+  public.stop
+  null
+}
+
 # Live but model-free: the factory's effects can read GitHub and find
 # their tools. vito/fab's sessions-index branch stands in for a base.
 let checkFactoryPreflight(source: Workspace!): String! {
