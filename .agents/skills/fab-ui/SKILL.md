@@ -38,9 +38,11 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 
 ## Pages
 
-- **How it works** (`/how-it-works`, `Page/HowItWorks.elm`): the owner’s
-  guide. Keep it current in every change to lifecycle semantics, states
-  or owner actions. Review against the README walkthrough and run
+- **How it works** (`/how-it-works`, `Page/HowItWorks.elm`) explains
+  fab’s model. Update it with foundational changes to that model. Review
+  what an owner’s choice does, not whether the guide shows every way to
+  make it. Explain convenience links and controls in context or in the
+  manual instead. Follow the README walkthrough and run
   `fab-dev/{lifecycle,factory-kick-backs}` (local guide, demo ledger,
   factory phases, edges and actions).
 - **Home** (`/`): the composer (title, repo, base, brief and the **path**,

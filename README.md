@@ -828,9 +828,11 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
 ### Reviewing a lifecycle change
 
 **How it works** in the top bar (`/how-it-works`, `web/src/Page/HowItWorks.elm`)
-is the owner's guide. Update it in the same change as any lifecycle,
-state or owner action change. Reviewers should request a correction if a
-step, exception or next action doesn't match what ships.
+explains fab's model. Update it alongside foundational changes to that
+model. Reviewers: could the owner still predict what happens next,
+including exceptions? A change to when an answer unblocks work belongs
+in the guide. A new link to inspect a request before answering doesn't.
+Keep operational details here in the manual or next to the control.
 
 - Start with the still and the hardest counterexample. Can you distinguish
   recorded notes, derived badges and the factory phase without clicking?

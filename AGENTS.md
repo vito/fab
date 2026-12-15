@@ -126,11 +126,13 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   fake agents and needs no engine. Screenshot UI changes, light and dark,
   for the PR.
 - **Maintain How it works** (`web/src/Page/HowItWorks.elm`, `/how-it-works`).
-  Any change to lifecycle semantics, states or owner actions must update
-  the page in the same change. Run `fab-dev/{lifecycle,factory-kick-backs}`
-  and follow the review walkthrough in README. Reviewers: flag stale
-  explanations or missing transitions, including exceptions; check the rules and
-  controls, not just the demo. Don't write a parallel lifecycle spec.
+  Update the guide alongside foundational changes to fab's model, such as
+  a new phase or a change to what blocks work. For links or controls that
+  leave the model unchanged, keep the guide as is and explain them in context
+  or in the manual. Run `fab-dev/{lifecycle,factory-kick-backs}` and follow
+  the README walkthrough. Reviewers: check the model against the rules and
+  controls, not just the demo. Flag stale explanations, missing transitions
+  and exceptions. Don't write a parallel lifecycle spec.
 - Keep `README.md` true: it is the operator's manual.
 
 ## Conventions
