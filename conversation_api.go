@@ -12,6 +12,11 @@ import (
 // through overview, needs, workstream details and events. Keep references,
 // not questions, choices, subjects or answers. The owner UI sees full cards.
 func conversationPrompt(r *http.Request, p *PromptRecord) {
+	// A live chief card comes from memory, not the redacted ledger.
+	// Don't link these private prompts out to Cloud.
+	if strings.HasPrefix(p.WS, chiefPrefix) {
+		p.TraceID, p.SpanID = "", ""
+	}
 	if r.Header.Get("X-Fab-Persistent") == "1" {
 		*p = PromptRecord{WS: p.WS, Resolution: p.Resolution, Prompt: Prompt{
 			ID: p.ID, CreatedAt: p.CreatedAt, Type: "private",
@@ -96,6 +101,30 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeThread(w, r, http.StatusAccepted, t)
+}
+
+func (s *server) renameConversation(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	var in struct {
+		Title string `json:"title"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		httpError(w, http.StatusBadRequest, errors.New("title required"))
+		return
+	}
+	if err := s.st.renameThread(r.Context(), id, in.Title); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, in)
 }
 
 func (s *server) controlConversation(w http.ResponseWriter, r *http.Request) {

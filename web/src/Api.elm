@@ -14,7 +14,11 @@ module Api exposing
     , reviewProposal
     , ConversationAction(..)
     , getConversations
+    , ConversationHit
+    , SearchResults
+    , searchConversations
     , getConversation
+    , renameConversation
     , actOnConversation
     , DeleteAgent
     , DeleteBranch
@@ -60,6 +64,7 @@ module Api exposing
     , answerQuestion
     , changedPreview
     , cloudUrl
+    , conversationUrl
     , createWorkstream
     , deleteFor
     , deletePreview
@@ -263,6 +268,22 @@ cloudUrl links traceId spanId =
 
         Nothing ->
             Nothing
+
+
+{-| Conversation targets a bare span fragment, not the trace viewer's
+?span= zoom. With no usable span, offer just the trace.
+-}
+conversationUrl : Maybe Cloud -> String -> String -> Maybe { url : String, anchored : Bool }
+conversationUrl links traceId spanId =
+    cloudUrl links traceId ""
+        |> Maybe.map
+            (\url ->
+                if String.length spanId == 16 && spanId /= "0000000000000000" && String.all Char.isHexDigit spanId then
+                    { url = url ++ "?viewMode=conversation#" ++ String.toLower spanId, anchored = True }
+
+                else
+                    { url = url, anchored = False }
+            )
 
 
 stripSlashes : String -> String
@@ -845,9 +866,38 @@ getConversations =
     conversationRequest "" Nothing (D.field "conversations" (D.list conversation))
 
 
+type alias ConversationHit =
+    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String }
+
+
+type alias SearchResults =
+    { hits : List ConversationHit, more : Bool }
+
+
+searchConversations : String -> Bool -> Int -> (Result Error SearchResults -> msg) -> Cmd msg
+searchConversations term activity offset =
+    let
+        hit =
+            D.map8 ConversationHit
+                (D.field "id" D.string) (D.field "title" D.string)
+                (D.field "message" D.int) (D.field "block" D.int)
+                (D.field "kind" D.string) (str "before") (D.field "match" D.string) (str "after")
+
+        params =
+            query [ ( "q", term ), ( "activity", if activity then "true" else "" ), ( "offset", String.fromInt offset ) ]
+    in
+    conversationRequest ("/search" ++ params) Nothing
+        (D.map2 SearchResults (D.field "hits" (D.list hit)) (D.field "more" D.bool))
+
+
 getConversation : String -> (Result Error ConversationDetail -> msg) -> Cmd msg
 getConversation id =
     conversationRequest ("/" ++ escape id) Nothing conversationDetail
+
+
+renameConversation : String -> String -> (Result Error String -> msg) -> Cmd msg
+renameConversation id title =
+    conversationRequest ("/" ++ escape id ++ "/rename") (Just (E.object [ ( "title", E.string title ) ])) (D.field "title" D.string)
 
 
 type ConversationAction
@@ -992,6 +1042,8 @@ type alias Prompt =
     , title : String
     , message : String
     , requester : Requester
+    , traceId : String
+    , spanId : String
     , createdAt : Int
     , boolDefault : Maybe Bool
     , stringDefault : String
@@ -1018,6 +1070,8 @@ prompt =
         |> andMap (str "title")
         |> andMap (str "message")
         |> andMap (opt "requester" requester (Requester "" "" "" "" ""))
+        |> andMap (str "traceId")
+        |> andMap (str "spanId")
         |> andMap (time "createdAt")
         |> andMap (opt "boolean" (D.map Just (D.field "default" D.bool)) Nothing)
         |> andMap (opt "string" (str "default") "")
@@ -1204,7 +1258,7 @@ getBrief params =
 type NeedItem
     = NeedQuestion Question
     | NeedNote Note
-    | NeedPrompt Prompt
+    | NeedPrompt (Maybe Cloud) Prompt
 
 
 type alias Need =
@@ -1219,8 +1273,8 @@ type alias Need =
     }
 
 
-need : Decoder Need
-need =
+need : Maybe Cloud -> Decoder Need
+need links =
     D.succeed Need
         |> andMap (str "id")
         |> andMap (str "ws")
@@ -1241,7 +1295,7 @@ need =
                                 D.map NeedNote (D.field "note" note)
 
                             "prompt" ->
-                                D.map NeedPrompt (D.field "prompt" prompt)
+                                D.map (NeedPrompt links) (D.field "prompt" prompt)
 
                             _ ->
                                 D.fail ("unknown need " ++ k)
@@ -1251,7 +1305,10 @@ need =
 
 getNeeds : String -> (Result Error (List Need) -> msg) -> Cmd msg
 getNeeds inScope =
-    get ("/v1/needs" ++ query [ ( "scope", inScope ) ]) (D.field "needs" (D.list need))
+    get ("/v1/needs" ++ query [ ( "scope", inScope ) ])
+        (opt "cloud" cloud Nothing
+            |> D.andThen (\links -> D.field "needs" (D.list (need links)))
+        )
 
 
 revisionKey : { a | rev : Int, updatedAt : Int } -> String

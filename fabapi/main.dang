@@ -362,9 +362,13 @@ type Fab {
   }
 
   """
-  Proactively propose a new note or revision for owner review, NOT a write.
-  Same absolute id and latest proposal version to refine (or propose again
-  after review); omit version only the first time at this id. Supply the full
+  Draft a note or revision for owner review, NOT a write. Use when asked.
+  Proactively draft only what notes, briefs and proposals don't cover:
+  lasting guidance, concrete intended work or meaningful open questions.
+  Skip progress updates. For a DECISION, would this still guide a fresh
+  chief in six months? Usually skip transitional choices.
+  Use the same absolute id and latest version to refine or propose again
+  after review; omit version only the first time at this id. Supply the full
   proposed text. Omitted metadata inherits from the draft or current note.
   As with writeNote, USER only for the owner's words or decisions. Keep a
   TASK title on line one; file a QUESTION under its TASK. Never answer here.

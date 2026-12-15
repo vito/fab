@@ -176,7 +176,11 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Prompts.** Holders open their sessions with `dagger session
   --prompt-queue` (dagger/dagger#15488), so what the engine would ask a
   terminal (an agent's `git push`, a module's `Query.prompt`) waits in the
-  session's queue for you to answer in fab's UI. A dagger CLI without the
+  session's queue for you to answer in fab's UI. On a workstream prompt,
+  **View call** opens the requesting span in Dagger Cloud's Conversation
+  view so you can check the inputs before answering. Activity keeps the
+  link after resolution. With just a trace ID you get **View trace**;
+  without a trace or Cloud org there's no link. A dagger CLI without the
   flag gets a session without the queue, as before; the Sessions page says
   which sessions queue their prompts, and why not. The opt-in is sealed when
   a session opens, so a session held since before it stays without one
@@ -474,6 +478,15 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   counted in the live cursor. Blocks include `callId` on tool calls and
   results. Poll while active; demo and real conversations are separate even
   in a shared home.
+- `POST /v1/conversations/{id}/rename` with `{"title":"Export review"}`
+  returns the trimmed `{title}` (400 if blank). This works even during a
+  reply and doesn’t change `updatedAt` or start a turn.
+- Owner search: `GET /v1/conversations/search?q=…` → `{hits,more}`. Literal,
+  case-insensitive (1–256 characters). Add `activity=true` for tool names,
+  arguments, results and visible reasoning. Hits have `id,title,kind`,
+  `before,match,after` and zero-based `message,block` in the detail response
+  (both −1 for titles). One hit per matching title or block, in conversation
+  list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
@@ -575,7 +588,16 @@ notes, use the **Accepted** link in Conversations to see history.
 You can still ask the chief
 to write a note directly or explicitly start work without a proposal.
 
+Search the Conversations list for a phrase in saved titles, your messages
+or chief replies. Check **Include tools and reasoning** to also search tool
+names, arguments, results and visible reasoning. Select a match to see it
+highlighted in the saved text (including Markdown source); **Back to results**
+returns to the same list. Clear the search field to see all conversations.
+Search stays in the page, not in thread links or the chief's context.
+
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
+Use **Rename** beside the title, then **Enter** to save or **Escape** to
+cancel. This keeps the same bookmark, messages and draft, even mid-reply.
 Read top to bottom or use **Latest** to jump to the end. Expand the tool
 count, then a call to see its arguments and result. Open **Reasoning**
 where the provider supplied it, inside the activity or alongside the reply.
@@ -836,9 +858,11 @@ follow-up details in the report. Don't risk a duplicate or block delivery.
 ### Reviewing a lifecycle change
 
 **How it works** in the top bar (`/how-it-works`, `web/src/Page/HowItWorks.elm`)
-is the owner's guide. Update it in the same change as any lifecycle,
-state or owner action change. Reviewers should request a correction if a
-step, exception or next action doesn't match what ships.
+explains fab's model. Update it alongside foundational changes to that
+model. Reviewers: could the owner still predict what happens next,
+including exceptions? A change to when an answer unblocks work belongs
+in the guide. A new link to inspect a request before answering doesn't.
+Keep operational details here in the manual or next to the control.
 
 - Start with the still and the hardest counterexample. Can you distinguish
   recorded notes, derived badges and the factory phase without clicking?
@@ -878,6 +902,7 @@ step, exception or next action doesn't match what ships.
 (`fab-dev/notes-host-tunnel` the notes tools through a Host.service tunnel,
 as builders get them),
 `fab-dev/prompts-api` fab's prompt API over the demo,
+`fab-dev/prompt-links` the Cloud links on prompt cards and in Activity,
 `fab-dev/scopes-api` scopes, Needs-you's leverage and answer routing over
 the demo, `fab-dev/ready-api` the Ready list, and `fab-dev/delete-api`
 deleting a workstream, a note and a scope over the demo. `crossSessionProbe`,

@@ -28,8 +28,12 @@ change needs a canned case in `fab-dev/factory.dang`.
 `machine` is derived from `edges` in `factory/rules.dang`. Adding a
 transition means adding the Edge there, updating `main.dang`'s header, and
 mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
-Update `web/src/Page/HowItWorks.elm` in the same change as lifecycle or
-owner-action changes; review using the README walkthrough and `fab-dev/lifecycle`.
+
+Update **How it works** (`web/src/Page/HowItWorks.elm`) alongside foundational
+changes to the model, such as a new transition or a different rule for
+resuming work. Review the guide against the rules, not a list of controls.
+A shortcut to an existing action belongs in the manual or in context.
+Follow the README walkthrough and run `fab-dev/{lifecycle,factory-kick-backs}`.
 
 ## Traps that have bitten before
 

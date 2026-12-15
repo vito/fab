@@ -1130,10 +1130,24 @@ entryLink d e =
     in
     case at of
         Just x ->
-            Ui.cloudLink d.cloud x.traceId x.spanId e.type_ |> Maybe.withDefault Ui.none
+            -- Both prompt entries carry the request's IDs, even after an
+            -- answer. Steps, agent loops and session controls aren't calls.
+            if isToolEntry x.type_ then
+                Api.conversationUrl d.cloud x.traceId x.spanId
+                    |> Maybe.map (\link -> Ui.cloudIcon (if link.anchored then e.type_ ++ " in Conversation" else e.type_) link.url)
+                    |> Maybe.withDefault Ui.none
+
+            else
+                Ui.cloudLink d.cloud x.traceId x.spanId e.type_ |> Maybe.withDefault Ui.none
 
         Nothing ->
             Ui.none
+
+
+isToolEntry : String -> Bool
+isToolEntry kind =
+    String.startsWith "tool." kind
+        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.answer", "delivery.report" ]
 
 
 fieldStr : String -> D.Value -> String

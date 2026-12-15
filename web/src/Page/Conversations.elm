@@ -6,6 +6,7 @@ own URLs, even when the owner leaves the page before a receipt comes back.
 
 import Api exposing (Conversation, ConversationAction(..), ConversationDetail)
 import Browser.Dom as Dom
+import ConversationSearch as Search
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, selected, title, type_, value)
@@ -66,6 +67,9 @@ port restoreDrafts : (D.Value -> msg) -> Sub msg
 port draftStorageFailed : (() -> msg) -> Sub msg
 
 
+port revealChat : String -> Cmd msg
+
+
 port watchReply : Maybe ( String, Int, Int ) -> Cmd msg
 
 
@@ -81,8 +85,13 @@ previewDecoder =
     D.map3 Preview (D.field "base" D.int) (D.field "blocks" (D.list Api.block)) (D.field "tools" D.int)
 
 
+type alias TitleEdit =
+    { value : String, saving : Bool, error : String }
+
+
 type alias Model =
     { active : Maybe Target
+    , titles : Dict String TitleEdit
     , drafts : Dict String Draft
     , storageFailed : Bool
     , documentId : String
@@ -92,6 +101,7 @@ type alias Model =
     , models : List Api.CatalogModel
     , threads : Maybe (List Conversation)
     , listError : String
+    , search : Search.Model
     , preview : Maybe Preview
     , outgoing : Maybe Preview
     , review : Proposals.Model
@@ -119,8 +129,9 @@ init flags =
         stored =
             D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
-    { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
+    { active = Nothing, titles = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
+    , search = Search.init
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
     , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True
     }
@@ -146,6 +157,11 @@ type Msg
     | PreviewChanged ( Int, D.Value )
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
+    | Rename Conversation
+    | EditTitle String String
+    | CancelRename String
+    | SaveTitle String
+    | TitleSaved String (Result Api.Error String)
     | Edit Target Draft
     | RestoreDrafts D.Value
     | StorageFailed
@@ -154,6 +170,8 @@ type Msg
     | Receipt Target String (Result Api.Error ConversationDetail)
     | Reading String Bool
     | Review Proposals.Msg
+    | Search Search.Msg
+    | BackToResults
     | Latest String
     | NoOp
 
@@ -217,7 +235,7 @@ enter target old =
         load =
             case target of
                 Thread name ->
-                    fetch name { m | active = Just target }
+                    fetch name { m | active = Just target, atEnd = selection name m == Nothing }
 
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
@@ -358,6 +376,68 @@ update shared msg m =
         StorageFailed ->
             ( { m | storageFailed = True }, Cmd.none )
 
+        Rename c ->
+            ( { m | titles = Dict.insert c.id (TitleEdit c.title False "") m.titles }
+            , Dom.focus "chat-title" |> Task.attempt (always NoOp)
+            )
+
+        EditTitle name input ->
+            editTitle name m <| \_ ->
+                ( { m | titles = Dict.insert name (TitleEdit input False "") m.titles }, Cmd.none )
+
+        CancelRename name ->
+            editTitle name m <| \_ ->
+                ( { m | titles = Dict.remove name m.titles }
+                , Dom.focus "chat-rename" |> Task.attempt (always NoOp)
+                )
+
+        SaveTitle name ->
+            editTitle name m <| \edit ->
+                if String.trim edit.value == "" then
+                    stay
+
+                else
+                    ( { m | titles = Dict.insert name { edit | saving = True, error = "" } m.titles }
+                    , Api.renameConversation name edit.value (TitleSaved name)
+                    )
+
+        TitleSaved name (Err e) ->
+            let
+                failed edit =
+                    { edit | saving = False, error = e.message }
+            in
+            ( { m | titles = Dict.update name (Maybe.map failed) m.titles }, Cmd.none )
+
+        TitleSaved name (Ok saved) ->
+            let
+                rename c =
+                    if c.id == name then
+                        { c | title = saved }
+
+                    else
+                        c
+
+                -- A saved rename can both add and remove title hits.
+                ( search, searchCmd ) =
+                    Search.update (Search.Edit m.search.query m.search.activity) m.search
+
+                updated =
+                    { m | titles = Dict.remove name m.titles
+                        , search = search
+                        , threads = Maybe.map (List.map rename) m.threads
+                        , detail = Maybe.map (\d -> { d | conversation = rename d.conversation }) m.detail
+                    }
+            in
+            -- Fence older reads, not the running reply or its preview.
+            -- Restart any interrupted detail load (possibly another thread).
+            withCmd (Cmd.map Search searchCmd) <|
+                case ( m.loadingDetail, m.active ) of
+                    ( True, Just (Thread active) ) ->
+                        refresh (fetch active (invalidateReads updated))
+
+                    _ ->
+                        refresh ( invalidateReads updated, Cmd.none )
+
         Edit target draft ->
             if Dict.member (url target) m.sending then
                 stay
@@ -439,6 +519,33 @@ update shared msg m =
                 _ ->
                     ( next, Cmd.map Review cmd )
 
+        Search action ->
+            let
+                ( search, cmd ) =
+                    Search.update action m.search
+
+                next =
+                    { m | search = search }
+            in
+            case action of
+                Search.Open hit ->
+                    if m.active == Just (Thread hit.id) then
+                        if hasHit hit m.detail then
+                            ( { next | atEnd = False }, revealChat "chat-match" )
+
+                        else
+                            -- Search can see a saved step before the next poll.
+                            fetch hit.id { next | atEnd = False }
+
+                    else
+                        ( next, Ui.navigate shared.key (url (Thread hit.id)) )
+
+                _ ->
+                    ( next, Cmd.map Search cmd )
+
+        BackToResults ->
+            ( m, revealChat "chat-result" )
+
         Latest name ->
             ( { m | atEnd = True }, latest name )
 
@@ -449,6 +556,35 @@ update shared msg m =
 turnNumber : ConversationDetail -> Int
 turnNumber d =
     List.length (List.filter (\item -> item.turnState /= "") d.messages)
+
+
+editTitle : String -> Model -> (TitleEdit -> ( Model, Cmd Msg )) -> ( Model, Cmd Msg )
+editTitle name m change =
+    case Dict.get name m.titles of
+        Just edit ->
+            if edit.saving then
+                ( m, Cmd.none )
+
+            else
+                change edit
+
+        Nothing ->
+            ( m, Cmd.none )
+
+
+selection : String -> Model -> Maybe Api.ConversationHit
+selection name m =
+    m.search.selected |> Maybe.andThen (\hit -> if hit.id == name then Just hit else Nothing)
+
+
+hasHit : Api.ConversationHit -> Maybe ConversationDetail -> Bool
+hasHit hit detail =
+    case detail of
+        Just d ->
+            hit.message < List.length d.messages
+
+        Nothing ->
+            False
 
 
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
@@ -468,7 +604,17 @@ show d m =
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
               , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits then Proposals.init else m.review
           }
-        , Cmd.batch [ watch, if m.atEnd then latest d.conversation.id else Cmd.none ]
+        , Cmd.batch
+            [ watch
+            , if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (selection d.conversation.id m) == Just True then
+                revealChat "chat-match"
+
+              else if m.atEnd then
+                latest d.conversation.id
+
+              else
+                Cmd.none
+            ]
         )
 
 
@@ -644,6 +790,13 @@ receive shared target result m =
 
                     else if visible then
                         let
+                            -- A send or control may predate a rename. Keep the current title.
+                            c =
+                                d.conversation
+
+                            current =
+                                Maybe.map (.conversation >> .title) m.detail |> Maybe.withDefault c.title
+
                             sameTurn previous =
                                 previous.conversation.state == "running" && turnNumber previous == turnNumber d
 
@@ -655,7 +808,7 @@ receive shared target result m =
                                 else
                                     invalidate
                         in
-                        show d (fence cleared) |> withCmd persist |> refresh
+                        show { d | conversation = { c | title = current } } (fence cleared) |> withCmd persist |> refresh
 
                     else
                         refresh ( cleared, persist )
@@ -682,17 +835,22 @@ view shared target m =
                     , a [ class "btn", href (url New) ] [ Ui.icon Icon.plus, text "New" ]
                     ]
                 , Ui.when (m.listError /= "") (warning ("List refresh failed: " ++ m.listError))
-                , div [ class "chat-list" ]
-                    (case m.threads of
-                        Nothing ->
-                            [ Ui.when (m.listError == "") Ui.loading ]
+                , Html.map Search (Search.controls m.search)
+                , if String.trim m.search.query /= "" then
+                    Html.map Search (Lazy.lazy Search.results m.search)
 
-                        Just [] ->
-                            [ div [ class "muted" ] [ text "No conversations yet." ] ]
+                  else
+                    div [ class "chat-list" ]
+                        (case m.threads of
+                            Nothing ->
+                                [ Ui.when (m.listError == "") Ui.loading ]
 
-                        Just threads ->
-                            List.map (threadLink shared m target) threads
-                    )
+                            Just [] ->
+                                [ div [ class "muted" ] [ text "No conversations yet." ] ]
+
+                            Just threads ->
+                                List.map (threadLink shared m target) threads
+                        )
                 ]
             , Keyed.node "div" [ class "chat-main" ]
                 [ ( url target
@@ -771,6 +929,52 @@ status c =
     Ui.pill tone [] [ Ui.liveDot tone (c.state == "running"), text c.state ]
 
 
+threadTitle : Conversation -> Maybe TitleEdit -> Maybe Api.ConversationHit -> Html Msg
+threadTitle c editing titleHit =
+    let
+        heading =
+            Html.h1 [ classList [ ( "ellipsis", titleHit == Nothing ) ], title c.title ]
+                (Search.highlight titleHit c.title)
+    in
+    case editing of
+        Nothing ->
+            div [ class "chat-title" ]
+                [ div [ class "row" ]
+                    [ heading
+                    , Ui.btn "ghost" [ id "chat-rename", onClick (Rename c) ] [ text "Rename" ]
+                    ]
+                ]
+
+        Just edit ->
+            let
+                escape =
+                    Html.Events.on "keydown" <|
+                        D.map2
+                            (\key composing ->
+                                if key == "Escape" && not composing then
+                                    CancelRename c.id
+
+                                else
+                                    NoOp
+                            )
+                            (D.field "key" D.string)
+                            (D.field "isComposing" D.bool)
+            in
+            Html.form [ class "chat-title", onSubmit (SaveTitle c.id), escape ]
+                [ Ui.when (titleHit /= Nothing) heading
+                , div [ class "row" ]
+                    [ Html.input
+                        [ class "input", id "chat-title", attribute "aria-label" "Conversation title"
+                        , value edit.value, Html.Attributes.readonly edit.saving, onInput (EditTitle c.id)
+                        ] []
+                    , Ui.btn "primary" [ type_ "submit", disabled (edit.saving || String.trim edit.value == "") ]
+                        [ text (if edit.saving then "Saving…" else "Save") ]
+                    , Ui.btn "ghost" [ disabled edit.saving, onClick (CancelRename c.id) ] [ text "Cancel" ]
+                    ]
+                , Ui.when (edit.error /= "") (warning ("Could not rename: " ++ edit.error))
+                ]
+
+
 threadView : Target -> Model -> Html Msg
 threadView target m =
     case m.detail of
@@ -786,13 +990,19 @@ threadView target m =
                 c =
                     d.conversation
 
+                hit =
+                    selection c.id m
+
+                inTitle =
+                    Maybe.map .kind hit == Just "title"
+
                 busy =
                     Dict.member (url target) m.sending
             in
             div [ class "chat-thread" ]
                 [ div [ class "chat-heading" ]
                     [ div [ class "row" ]
-                        [ Html.h1 [ class "ellipsis grow", title c.title ] [ text c.title ]
+                        [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
                         , case List.filter (\p -> p.state == "pending") d.proposals |> List.head of
                             Just first ->
                                 Ui.btn "" [ id "proposal-toggle", attribute "aria-expanded" (if m.review.open then "true" else "false"), onClick (Review (if m.review.open then Proposals.Close else Proposals.Open first.version)) ]
@@ -812,6 +1022,7 @@ threadView target m =
                         [ status c
                         , span [ class "mono muted ellipsis" ] [ text c.model ]
                         , span [ class "grow" ] []
+                        , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
                         , case control c of
                             Just action ->
@@ -827,7 +1038,7 @@ threadView target m =
                                 Ui.none
                         ]
                     ]
-                , Lazy.lazy4 history c.id d.messages d.proposals (visiblePreview d m)
+                , Lazy.lazy5 history c.id d.messages d.proposals (visiblePreview d m) hit
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress d
@@ -956,8 +1167,8 @@ splitReceipts messages =
     split (List.reverse messages) []
 
 
-history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Html Msg
-history name messages proposals preview =
+history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Maybe Api.ConversationHit -> Html Msg
+history name messages proposals preview hit =
     let
         ( saved, receipts ) =
             if preview == Nothing then ( messages, [] ) else splitReceipts messages
@@ -970,7 +1181,7 @@ history name messages proposals preview =
                     (D.field "scrollHeight" D.float)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        [ Lazy.lazy3 committed name saved proposals
+        [ Lazy.lazy4 committed name saved proposals hit
         , case preview of
             Just frame ->
                 let
@@ -979,31 +1190,36 @@ history name messages proposals preview =
                             (div [ class "small muted" ] [ text (count frame.tools "tool call") ])
                 in
                 div [ class "chat-preview chat-message" ]
-                    (Html.strong [] [ text "Chief" ] :: reply name frame.blocks ++ [ tools ])
+                    (Html.strong [] [ text "Chief" ] :: reply name (List.map (Located Nothing) frame.blocks) ++ [ tools ])
 
             Nothing ->
                 Ui.none
-        , if List.isEmpty receipts then Ui.none else Lazy.lazy3 committed name receipts []
+        , if List.isEmpty receipts then
+            Ui.none
+
+          else
+            -- Search positions count the entire detail, not the live preview.
+            Lazy.lazy4 committed name receipts [] (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit)
         ]
 
 
-committed : String -> List Api.Transcript -> List Api.Proposal -> Html Msg
-committed name messages proposals =
+committed : String -> List Api.Transcript -> List Api.Proposal -> Maybe Api.ConversationHit -> Html Msg
+committed name messages proposals hit =
     let
         rowView row =
             case row of
                 Input state body ->
                     article True
                         (if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You")
-                        [ Lazy.lazy prose body ]
+                        [ dialogue body ]
 
-                Followup item ->
+                Followup item located ->
                     let
                         label =
                             if item.ref == "" then "You" else "You · " ++ item.ref
 
                         body =
-                            Lazy.lazy prose item.text
+                            dialogue located
                     in
                     case item.sendState of
                         "pending" ->
@@ -1034,7 +1250,7 @@ committed name messages proposals =
                     ( turn, rowView row :: acc )
 
         ( last, reversed ) =
-            List.foldl append ( 0, [] ) (List.foldr collect [] messages)
+            List.foldl append ( 0, [] ) (List.foldr (collect hit) [] (List.indexedMap Tuple.pair messages))
     in
     div [] (List.reverse reversed ++ refs last)
 
@@ -1045,24 +1261,49 @@ article mine label content =
         (Html.strong [] [ text label ] :: content)
 
 
+type alias Located =
+    { hit : Maybe Api.ConversationHit, content : Api.Block }
+
+
+dialogue : Located -> Html Msg
+dialogue b =
+    case b.hit of
+        Just _ ->
+            div [ class "prose" ] (Search.highlight b.hit b.content.text)
+
+        Nothing ->
+            Lazy.lazy prose b.content.text
+
+
 type Row
-    = Input String String
-    | Followup Api.Transcript
-    | Reply (List Api.Block)
+    = Input String Located
+    | Followup Api.Transcript Located
+    | Reply (List Located)
 
 
 {-| A turn starts with the owner's input. Subsequent USER messages carrying
 results are part of the same reply, as are all the assistant steps.
 -}
-collect : Api.Transcript -> List Row -> List Row
-collect item rows =
+collect : Maybe Api.ConversationHit -> ( Int, Api.Transcript ) -> List Row -> List Row
+collect selected ( i, item ) rows =
     let
         role =
             String.toUpper item.role
 
-        add b rest =
+        add ( j, b ) rest =
+            let
+                hit =
+                    selected |> Maybe.andThen (\h -> if h.message == i && h.block == j then Just h else Nothing)
+
+                located =
+                    Located hit b
+            in
             if role == "USER" && b.kind == "TEXT" then
-                Input item.turnState b.text :: rest
+                if item.sendState /= "" then
+                    Followup item located :: rest
+
+                else
+                    Input item.turnState located :: rest
 
             else if List.member b.kind [ "TEXT", "THINKING" ] && String.trim b.text == "" then
                 rest
@@ -1070,39 +1311,39 @@ collect item rows =
             else
                 case rest of
                     (Reply blocks) :: tail ->
-                        Reply (b :: blocks) :: tail
+                        Reply (located :: blocks) :: tail
 
                     _ ->
-                        Reply [ b ] :: rest
+                        Reply [ located ] :: rest
     in
     if role == "SYSTEM" then
         rows
 
-    else if role == "USER" && item.sendState /= "" then
-        Followup item :: rows
-
     else if List.isEmpty item.blocks then
-        add (Api.Block "TEXT" item.text "" "" "" False) rows
+        add ( 0, Api.Block "TEXT" item.text "" "" "" False ) rows
 
     else
-        List.foldr add rows item.blocks
+        List.foldr add rows (List.indexedMap Tuple.pair item.blocks)
 
 
 type alias Entry =
-    { block : Api.Block, results : List Api.Block }
+    { block : Located, results : List Located }
 
 
 {-| Pair within the reply before splitting at prose. Record the position of
 an actual call, not just its name: results can arrive out of order. Unmatched
 blocks stay visible and don't invent calls.
 -}
-reply : String -> List Api.Block -> List (Html Msg)
+reply : String -> List Located -> List (Html Msg)
 reply name blocks =
     let
-        pair ( i, b ) ( calls, matches, entries ) =
+        pair ( i, located ) ( calls, matches, entries ) =
             let
+                b =
+                    located.content
+
                 keep =
-                    ( i, b ) :: entries
+                    ( i, located ) :: entries
             in
             if b.kind == "TOOL_CALL" && b.callId /= "" then
                 ( Dict.insert b.callId i calls, matches, keep )
@@ -1110,7 +1351,7 @@ reply name blocks =
             else if b.kind == "TOOL_RESULT" then
                 case Dict.get b.callId calls of
                     Just index ->
-                        ( calls, Dict.update index (\old -> Just (b :: Maybe.withDefault [] old)) matches, entries )
+                        ( calls, Dict.update index (\old -> Just (located :: Maybe.withDefault [] old)) matches, entries )
 
                     Nothing ->
                         ( calls, matches, keep )
@@ -1125,8 +1366,8 @@ reply name blocks =
             if List.isEmpty pending then rows else activity name pending ++ rows
 
         render ( i, b ) ( pending, rows ) =
-            if b.kind == "TEXT" then
-                ( [], Lazy.lazy prose b.text :: flush pending rows )
+            if b.content.kind == "TEXT" then
+                ( [], dialogue b :: flush pending rows )
 
             else
                 ( Entry b (Dict.get i results |> Maybe.withDefault [] |> List.reverse) :: pending, rows )
@@ -1193,12 +1434,12 @@ activity : String -> List Entry -> List (Html Msg)
 activity name entries =
     let
         calls =
-            List.filter (\entry -> entry.block.kind == "TOOL_CALL") entries
+            List.filter (\entry -> entry.block.content.kind == "TOOL_CALL") entries
 
         errors =
             entries
                 |> List.concatMap (\entry -> entry.block :: entry.results)
-                |> List.filter (\b -> b.kind == "TOOL_RESULT" && b.errored)
+                |> List.filter (\b -> b.content.kind == "TOOL_RESULT" && b.content.errored)
                 |> List.length
 
         details =
@@ -1223,29 +1464,36 @@ entryView : String -> Entry -> Html Msg
 entryView name { block, results } =
     let
         literal b =
-            Html.pre [] [ text (String.join "\n" (List.filter ((/=) "") [ b.arguments, b.text ])) ]
+            let
+                hit =
+                    if Maybe.map .kind b.hit == Just "tool" then Nothing else b.hit
+            in
+            Html.pre [] (Search.highlight hit (String.join "\n" (List.filter ((/=) "") [ b.content.arguments, b.content.text ])))
+
+        nameHit =
+            if Maybe.map .kind block.hit == Just "tool" then block.hit else Nothing
 
         detail kind label body =
             Html.details [ class ("chat-detail " ++ kind) ]
-                (Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text label ] :: body)
+                (Html.summary [ onClick (Reading name False) ] (Ui.icon Icon.chevronRight :: Search.highlight nameHit label) :: body)
 
         output result =
             div []
-                [ if result.errored then span [ class "errored" ] [ text "Error" ] else text "Result"
+                [ if result.content.errored then span [ class "errored" ] [ text "Error" ] else text "Result"
                 , literal result
                 ]
 
         tool =
-            if block.toolName == "" then "Tool call" else block.toolName
+            if block.content.toolName == "" then "Tool call" else block.content.toolName
     in
-    case block.kind of
+    case block.content.kind of
         "THINKING" ->
             detail "reasoning" "Reasoning" [ literal block ]
 
         "TOOL_CALL" ->
             let
                 failed =
-                    List.any .errored results
+                    List.any (.content >> .errored) results
             in
             detail (if failed then "errored" else "")
                 (if failed then tool ++ " · Error" else tool)
@@ -1259,9 +1507,9 @@ entryView name { block, results } =
                 )
 
         "TOOL_RESULT" ->
-            detail (if block.errored then "errored" else "")
-                ((if block.errored then "Error " else "Result ") ++ block.callId)
+            detail (if block.content.errored then "errored" else "")
+                ((if block.content.errored then "Error " else "Result ") ++ block.content.callId)
                 [ literal block ]
 
         _ ->
-            detail "" block.kind [ literal block ]
+            detail "" block.content.kind [ literal block ]

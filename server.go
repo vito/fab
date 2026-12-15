@@ -96,10 +96,12 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// one is always a single segment, its slashes escaped (%2F), so a route
 	// like /v1/workstreams/{ws}/steer stays unambiguous.
 	mux.HandleFunc("GET /v1/conversations", s.conversations)
+	mux.HandleFunc("GET /v1/conversations/search", s.searchConversations)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
 	mux.HandleFunc("GET /v1/conversations/{id}/live", s.needRunner(s.liveReply))
 	mux.HandleFunc("POST /v1/conversations", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.needRunner(s.sendConversation))
+	mux.HandleFunc("POST /v1/conversations/{id}/rename", s.needRunner(s.renameConversation))
 	mux.HandleFunc("GET /v1/conversations/{id}/proposals", s.needRunner(s.listProposals))
 	mux.HandleFunc("POST /v1/conversations/{id}/proposals", s.needRunner(s.propose))
 	mux.HandleFunc("POST /v1/conversations/{id}/proposals/{action}", s.needRunner(s.reviewProposal))
@@ -909,7 +911,7 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 			out = append(out, nd)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"needs": out})
+	writeJSON(w, http.StatusOK, map[string]any{"needs": out, "cloud": s.r.cloudLinks()})
 }
 
 // ready is the TASKs ready to start (NoteIndex.Ready: open, not blocked,
