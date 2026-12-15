@@ -209,7 +209,8 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 				}
 				// Serialize with observation and retirement. From here on only
 				// the runner's context matters, not the HTTP connection.
-				x.Followups = append(x.Followups, followup{Text: req.text})
+				after := len(x.Followups) - len(x.outstanding())
+				x.Followups = append(x.Followups, followup{Text: req.text, After: after})
 				if !save() {
 					return
 				}

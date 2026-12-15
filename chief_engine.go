@@ -301,29 +301,68 @@ func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error
 	return (&engineTurn{input: input}).project(messages, nil)
 }
 
-// Client sends can appear as plain USER prompts with no origin. Match only
-// submitted text in order, preferring a recorded origin when present. An
-// unknown send may be absent; never skip a known mailbox entry by text.
-func matchFollowup(m engineMessage, sends []followup) (int, bool) {
-	if m.Role != "USER" || len(m.Content) != 1 || m.Content[0].Kind != "TEXT" || (m.Origin.Kind != "" && m.Origin.Kind != "USER") {
-		return 0, false
+// Client sends can appear as plain USER prompts without origins. Align the
+// whole sequence: greedily consuming a prompt for a missing attempt can hide
+// an identical retry and everything after it. Prefer explicit origin refs,
+// then the most dialogue, breaking ties in favor of known receipts.
+func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
+	type pair struct {
+		message, send int
+		prev          *pair
 	}
-	if m.Origin.Ref != "" {
-		for i, f := range sends {
-			if f.Ref == m.Origin.Ref {
-				return i, true
+	type alignment struct {
+		refs, total, receipts int
+		last                  *pair
+	}
+	better := func(a, b alignment) bool {
+		if a.refs != b.refs {
+			return a.refs > b.refs
+		}
+		if a.total != b.total {
+			return a.total > b.total
+		}
+		return a.receipts > b.receipts
+	}
+	// best[j] covers the messages seen so far and the first j intents.
+	best := make([]alignment, len(sends)+1)
+	for i, m := range messages {
+		if m.Role != "USER" || len(m.Content) != 1 || m.Content[0].Kind != "TEXT" || (m.Origin.Kind != "" && m.Origin.Kind != "USER") {
+			continue
+		}
+		prior := best[0]
+		for j, f := range sends {
+			candidate := prior
+			prior = best[j+1]
+			if better(best[j], best[j+1]) {
+				best[j+1] = best[j] // missing send
+			}
+			// A later receipt cannot claim an already confirmed prompt.
+			if candidate.total < f.After {
+				continue
+			}
+			if f.Ref != "" && m.Origin.Ref != "" {
+				if f.Ref != m.Origin.Ref {
+					continue
+				}
+				candidate.refs++
+			} else if f.Text != m.Content[0].Text {
+				continue
+			}
+			candidate.total++
+			if f.Ref != "" {
+				candidate.receipts++
+			}
+			if better(candidate, best[j+1]) {
+				candidate.last = &pair{i, j, candidate.last}
+				best[j+1] = candidate
 			}
 		}
 	}
-	for i, f := range sends {
-		if f.Text == m.Content[0].Text && (m.Origin.Ref == "" || f.Ref == "") {
-			return i, true
-		}
-		if f.Ref != "" {
-			break
-		}
+	matched := map[int]int{}
+	for p := best[len(sends)].last; p != nil; p = p.prev {
+		matched[p.message] = p.send
 	}
-	return 0, false
+	return matched
 }
 
 // Anchor on the seed occurrence, not the last matching text: a follow-up
@@ -344,12 +383,12 @@ func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]Agen
 	}
 	var out []AgentMessage
 	calls := map[string]bool{}
-	next := 0
-	for _, m := range messages[start:] {
-		if i, ok := matchFollowup(m, sends[next:]); ok {
-			next += i + 1
+	messages = messages[start:]
+	matched := matchFollowups(messages, sends)
+	for i, m := range messages {
+		if j, ok := matched[i]; ok {
 			msg := textMessage("USER", m.Content[0].Text)
-			msg.Ref, msg.SendState, msg.SendIndex = sends[next-1].Ref, "confirmed", next
+			msg.Ref, msg.SendState, msg.SendIndex = sends[j].Ref, "confirmed", j+1
 			if m.Origin.Ref != "" {
 				msg.Ref = m.Origin.Ref
 			}

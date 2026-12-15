@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -371,6 +372,45 @@ func TestChiefToolData(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	if err != nil || len(out) != 2 || len(out[1].Blocks) != 2 || !strings.Contains(string(raw), "sample") || !strings.Contains(string(raw), "secretStatus") || out[1].Blocks[0].Text != "No pending prompts" || out[1].Blocks[1].Text != "not configured" {
 		t.Fatal(string(raw), err)
+	}
+}
+
+func TestChiefMissingAttemptAndIdenticalRetry(t *testing.T) {
+	var messages []engineMessage
+	if err := json.Unmarshal([]byte(`[
+ {"role":"USER","content":[{"kind":"TEXT","text":"start"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"include totals"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"exclude tests"}]},
+ {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"OK"}]}
+ ]`), &messages); err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{State: "idle"}, Input: "start", Followups: []followup{
+		{Text: "include totals"}, {Text: "include totals", Ref: "#1"}, {Text: "exclude tests", Ref: "#2"},
+	}}
+	c := engineTurn{input: x.Input}
+	var err error
+	x.Output, err = c.project(messages, x.Followups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := thread{x}
+	d := h.detail().Messages
+	if len(d) != 5 || d[1].SendState != "uncertain" || d[2].Ref != "#1" || d[2].SendState != "confirmed" || d[3].Ref != "#2" || d[3].SendState != "confirmed" {
+		t.Fatal(d)
+	}
+	if r := h.replay(); len(r) != 4 || r[1].Text != "include totals" || r[2].Text != "exclude tests" || r[3].Text != "OK" {
+		t.Fatal(r)
+	}
+	// A retry submitted after the first confirmation cannot claim it.
+	x.Followups[1].After = 1
+	if out, err := c.project(messages[:2], x.Followups); err != nil || len(out) != 1 || out[0].SendIndex != 1 {
+		t.Fatal(out, err)
+	}
+	// When both attempts arrived, retain both in the dialogue.
+	messages = slices.Insert(messages, 1, messages[1])
+	if out, err := c.project(messages, x.Followups); err != nil || len(out) != 4 || out[0].SendIndex != 1 || out[1].Ref != "#1" || out[2].Ref != "#2" {
+		t.Fatal(out, err)
 	}
 }
 

@@ -66,8 +66,9 @@ type turn struct {
 // A send intent is durable before calling the mailbox. An empty ref means
 // the outcome is unknown, never an instruction to dispatch on restart.
 type followup struct {
-	Text string `json:"text"`
-	Ref  string `json:"ref"`
+	Text  string `json:"text"`
+	Ref   string `json:"ref"`
+	After int    `json:"after,omitempty"` // number already confirmed before dispatch
 }
 
 // These rows are display-only, never part of replay or the live cursor.
