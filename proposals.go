@@ -16,6 +16,7 @@ import (
 // next checkpoint (or even if the chief never returns). Turns are anchors
 // for references, not commands to replay.
 type proposal struct {
+	Suggested    []string     `json:"suggested,omitempty"`
 	Finding      string       `json:"finding,omitempty"`
 	Version      string       `json:"version"`
 	State        string       `json:"state"`
@@ -35,6 +36,7 @@ func (p proposal) asksQuestion() bool {
 }
 
 type proposalRequest struct {
+	Rejected  []string  `json:"rejected"`
 	Finding   string    `json:"finding"`
 	Turn      int       `json:"turn"`
 	Version   string    `json:"version"`
@@ -235,7 +237,10 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		if p.Base != nil {
 			return p, ErrInvalidNote{"link existing work from Findings instead"}
 		}
-		source, err = followUpSource(ctx, tx, p.Finding, true)
+		if action == "accept" && !slices.Equal(p.Suggested, req.Rejected) {
+			return p, ErrInvalidNote{"review suggested TASKs before accepting separate work"}
+		}
+		source, err = followUpSource(ctx, tx, p.Finding, action == "accept", req.Rejected)
 		if err != nil {
 			return p, err
 		}
@@ -268,6 +273,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			if p.Note.Kind != "TASK" || p.Note.Status != "OPEN" {
 				return p, ErrInvalidNote{"a finding follow-up must be an open TASK"}
 			}
+			p.Suggested = source.Suggested
 			p.Note.Text = source.withContext(p.Note.Text)
 			if !slices.Contains(p.Note.Evidence, source.sourceEvidence()) {
 				p.Note.Evidence = append(p.Note.Evidence, source.sourceEvidence())

@@ -65,7 +65,7 @@ func (page findingPage) attachTasks(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func followUpSource(ctx context.Context, tx *sql.Tx, ref string, create bool) (*findingRow, error) {
+func followUpSource(ctx context.Context, tx *sql.Tx, ref string, create bool, rejected []string) (*findingRow, error) {
 	ws, _, ok := strings.Cut(ref, "@")
 	if !ok || ws == "" {
 		return nil, ErrInvalidNote{"expected workstream@round:number"}
@@ -81,8 +81,8 @@ func followUpSource(ctx context.Context, tx *sql.Tx, ref string, create bool) (*
 		if len(row.Tasks) > 0 {
 			return nil, ErrInvalidNote{"already linked to /" + strings.Join(row.Tasks, ", /")}
 		}
-		if create && len(row.Suggested) > 0 {
-			return nil, ErrInvalidNote{"check deferred work first; link existing TASK /" + strings.Join(row.Suggested, ", /")}
+		if create && !slices.Equal(row.Suggested, rejected) {
+			return nil, ErrInvalidNote{"review the latest suggested TASKs before creating separate work; refresh Findings or save the proposal again"}
 		}
 		return row, nil
 	}
@@ -112,10 +112,11 @@ func (row *findingRow) link(ctx context.Context, tx *sql.Tx, task string) error 
 }
 
 type followUpRequest struct {
-	Ref    string `json:"ref"`
-	Task   string `json:"task"`
-	Action string `json:"action"`
-	Text   string `json:"text"`
+	Rejected []string `json:"rejected"`
+	Ref      string   `json:"ref"`
+	Task     string   `json:"task"`
+	Action   string   `json:"action"`
+	Text     string   `json:"text"`
 }
 
 func (s *Store) followUp(ctx context.Context, in followUpRequest) error {
@@ -124,7 +125,7 @@ func (s *Store) followUp(ctx context.Context, in followUpRequest) error {
 		return err
 	}
 	defer tx.Rollback()
-	row, err := followUpSource(ctx, tx, in.Ref, in.Action == "create")
+	row, err := followUpSource(ctx, tx, in.Ref, in.Action == "create", in.Rejected)
 	if err != nil {
 		return err
 	}

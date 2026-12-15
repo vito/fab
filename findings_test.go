@@ -55,6 +55,34 @@ func queryFindings(t *testing.T, st *Store, query string) findingPage {
 	}
 	return out
 }
+func TestFindingSplitAndPartialMerge(t *testing.T) {
+	st := findingFixture(t)
+	const first = `{"round":1,"verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"claim":"first"},{"number":2,"claim":"second"}]}}`
+	const partial = `{"round":2,"verdict":"INCOMPLETE","review":{"findings":[{"number":1,"claim":"tentative merge","identities":["1:1","1:2"]}]}}`
+	const split = `{"round":3,"verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"claim":"major","severity":"IMPORTANT","identities":["1:2"]},{"number":2,"claim":"minor","severity":"NIT","identities":["1:2"]}],"verification":[{"round":1,"finding":1,"status":"RESOLVED_OR_ANSWERED"}]}}`
+	const retry = `{"round":4,"verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"claim":"major","severity":"IMPORTANT","identities":["1:2"]}],"verification":[{"round":3,"finding":1,"identities":["1:2"],"status":"RESTATED"},{"round":3,"finding":2,"identities":["1:2"],"status":"RESOLVED_OR_ANSWERED"}]}}`
+	set := func(extra string) {
+		if _, err := st.db.Exec(`UPDATE workstreams SET state=?`, `{"gates":[`+first+extra+`],"incomplete":[`+partial+`]}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("")
+	p := queryFindings(t, st, "q=tentative")
+	if len(p.Rows) != 2 || p.Rows[1].Claim != "second" {
+		t.Fatal(p)
+	}
+	if err := st.followUp(t.Context(), followUpRequest{Action: "create", Ref: streamWS + "@1:1", Task: "new/first", Text: "First"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []string{split, split + "," + retry} {
+		set("," + extra)
+		rows := queryFindings(t, st, "").Rows
+		if len(rows) != 1 || rows[0].Severity != "IMPORTANT" || rows[0].Claim != "major" || rows[0].Status != "Still open" || len(rows[0].Tasks) != 0 {
+			t.Fatal(rows)
+		}
+	}
+}
+
 func TestFindingHistory(t *testing.T) {
 	st := findingFixture(t)
 	for _, q := range []string{"pause", "stuck+tabs"} {
@@ -162,6 +190,47 @@ func checkAdoption(t *testing.T, st *Store) {
 	w, _, err := st.CreateWorkstream(t.Context(), Workstream{ID: r.ID, Title: r.Title, Brief: r.Brief})
 	if err != nil || !strings.Contains(w.Brief, streamWS+"@1:1") || !strings.Contains(w.Brief, "five tabs") {
 		t.Fatal(err, w)
+	}
+}
+
+func TestRejectSuggestedFollowUp(t *testing.T) {
+	for _, viaProposal := range []bool{false, true} {
+		st := findingFixture(t)
+		ctx := t.Context()
+		scope := "fab/conversations"
+		if _, err := st.PutNote(ctx, NoteInput{ID: scope, Kind: "TASK", Text: "Umbrella"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.Exec(`UPDATE workstreams SET state=?`, strings.Replace(streamingReview, "See /other/task.", "Nothing filed under /fab/conversations.", 1)); err != nil {
+			t.Fatal(err)
+		}
+		in := followUpRequest{Action: "create", Ref: streamWS + "@1:2", Task: "new/check", Text: "Check"}
+		var save func([]string) error
+		if viaProposal {
+			id, err := st.accept(ctx, "", "Discuss", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := proposalRequest{Turn: 1, Finding: in.Ref, Note: NoteInput{ID: in.Task, Kind: "TASK", Text: in.Text}}
+			p, err := st.changeProposal(ctx, id, "propose", req)
+			if err != nil || len(p.Suggested) != 1 {
+				t.Fatal(err, p)
+			}
+			req.Version = p.Version
+			save = func(paths []string) error {
+				req.Rejected = paths
+				_, err := st.changeProposal(ctx, id, "accept", req)
+				return err
+			}
+		} else {
+			save = func(paths []string) error { in.Rejected = paths; return st.followUp(ctx, in) }
+		}
+		if save(nil) == nil || save([]string{"wrong/path"}) == nil {
+			t.Fatal("accepted unchecked matches")
+		}
+		if err := save([]string{scope}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

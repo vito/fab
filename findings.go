@@ -176,7 +176,14 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				p.Identities = []string{occurrence(g.Round, p.Number)}
 				g.Review.Findings[i] = p
 			}
-			group(p.Identities)
+			if g.Review.Complete && (g.Verdict == "PASS" || g.Verdict == "BLOCK") {
+				group(p.Identities)
+			} else {
+				// An incomplete attempt cannot establish equivalence.
+				for _, id := range p.Identities {
+					group([]string{id})
+				}
+			}
 		}
 	}
 	answers := map[string]*disposition{}
@@ -232,6 +239,13 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		}
 		settled, restated, afterFix, regressions := 0, 0, 0, 0
 		reopened := map[*findingRow]bool{}
+		active := map[*findingRow]bool{}
+		for _, p := range rev.Findings {
+			for _, id := range p.Identities {
+				active[byID[id]] = true
+			}
+		}
+		best := map[*findingRow]int{}
 		for _, v := range rev.Verification {
 			key := occurrence(v.Round, v.Finding)
 			if v.Answer != nil {
@@ -260,8 +274,10 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			// incomplete attempt observed the same identity in between.
 			if v.Status == "RESOLVED_OR_ANSWERED" {
 				settled++
-				row.Status = "Resolved or answered"
-				row.Open = false
+				if !active[row] {
+					row.Status = "Resolved or answered"
+					row.Open = false
+				}
 			}
 			if v.Status == "RESTATED" && v.Answer != nil && v.Answer.Status == "FIXED" {
 				afterFix++
@@ -304,66 +320,83 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			}
 		}
 		for _, p := range rev.Findings {
-			row := byID[p.Identities[0]]
-			add(row)
-			key := occurrence(g.Round, p.Number)
-			status := "Still open"
-			byOccurrence[key] = row
-			switch {
-			case !complete:
-				status = "Partial observation"
-			case reopened[row] || !row.Open && row.lastRound > 0:
-				status = "Reopened"
-			case len(p.Regressions) > 0:
-				status = "Introduced by fix"
-			case row.lastRound == 0:
-				status = "Open"
-			}
-			row.Status = status
-			row.Open = true
-			row.lastRound = g.Round
-			row.Claim = p.Claim
-			row.Severity = p.Severity
-			if p.Section != "" && p.Section != p.Severity {
-				row.Severity += " · " + p.Section
-			}
-			row.Last = fmt.Sprintf("Round %d #%d · %s · %s", g.Round, p.Number, g.Verdict, g.Head)
-			var at time.Time
-			for _, pos := range p.Sources {
-				if pos > 0 && pos <= len(j.Entries) && j.Entries[pos-1].At.After(at) {
-					at = j.Entries[pos-1].At
-				}
-			}
-			if !at.IsZero() {
-				row.Last += " · " + at.UTC().Format(time.RFC3339)
-			}
-			row.Detail += "\n" + row.Last + " · " + status + "\n" + p.describe()
-			// The editor can merge independent discoveries. Only the first
-			// reproduction fits in Problem; retain distinct supporting reports.
-			for _, pos := range p.Sources {
-				if pos < 1 || pos > len(j.Entries) {
-					continue
-				}
-				e := j.Entries[pos-1]
-				f := e.Finding
-				if f == nil {
-					continue
-				}
-				if f.Claim != "" && f.Claim != p.Claim {
-					row.Detail += e.Actor + ": " + f.Claim + "\n"
-				}
-				if f.Reproduction != "" && f.Reproduction != p.Reproduction {
-					row.Detail += e.Actor + " reproduction: " + f.Reproduction + "\n"
-				}
-			}
 			if len(p.Regressions) > 0 {
 				regressions++
 			}
-			for _, ref := range p.Regressions {
-				row.Detail += "Introduced by fix for " + ref + "\n"
-				row.answer("Earlier fix", answers[ref])
+			key := occurrence(g.Round, p.Number)
+			seen := map[*findingRow]bool{}
+			for _, id := range p.Identities {
+				row := byID[id]
+				if seen[row] {
+					continue
+				}
+				seen[row] = true
+				add(row)
+				status := "Still open"
+				if complete {
+					byOccurrence[key] = row
+				}
+				switch {
+				case !complete:
+					status = "Partial observation"
+				case reopened[row]:
+					status = "Reopened"
+				case len(p.Regressions) > 0:
+					status = "Introduced by fix"
+				case row.lastRound == 0:
+					status = "Open"
+				}
+				last := fmt.Sprintf("Round %d #%d · %s · %s", g.Round, p.Number, g.Verdict, g.Head)
+				var at time.Time
+				for _, pos := range p.Sources {
+					if pos > 0 && pos <= len(j.Entries) && j.Entries[pos-1].At.After(at) {
+						at = j.Entries[pos-1].At
+					}
+				}
+				if !at.IsZero() {
+					last += " · " + at.UTC().Format(time.RFC3339)
+				}
+				// Preserve all occurrences, but summarize the highest-impact
+				// active one. Partial evidence doesn't replace a verdict.
+				rank := 1 + slices.Index([]string{"NIT", "CONCERN", "IMPORTANT"}, p.Severity)
+				if prev, ok := best[row]; (!ok || rank > prev) && (complete || row.lastRound == 0) {
+					best[row] = rank
+					row.Status, row.Open, row.Last = status, true, last
+					row.Claim, row.Severity = p.Claim, p.Severity
+					if p.Section != "" && p.Section != p.Severity {
+						row.Severity += " · " + p.Section
+					}
+				}
+				row.Detail += "\n" + last + " · " + status + "\n" + p.describe()
+				// The editor can merge independent discoveries. Only the first
+				// reproduction fits in Problem; retain distinct supporting reports.
+				for _, pos := range p.Sources {
+					if pos < 1 || pos > len(j.Entries) {
+						continue
+					}
+					e := j.Entries[pos-1]
+					f := e.Finding
+					if f == nil {
+						continue
+					}
+					if f.Claim != "" && f.Claim != p.Claim {
+						row.Detail += e.Actor + ": " + f.Claim + "\n"
+					}
+					if f.Reproduction != "" && f.Reproduction != p.Reproduction {
+						row.Detail += e.Actor + " reproduction: " + f.Reproduction + "\n"
+					}
+				}
+				for _, ref := range p.Regressions {
+					row.Detail += "Introduced by fix for " + ref + "\n"
+					row.answer("Earlier fix", answers[ref])
+				}
+				row.answer("Builder", answers[key])
 			}
-			row.answer("Builder", answers[key])
+		}
+		if complete {
+			for row := range best {
+				row.lastRound = g.Round
+			}
 		}
 		if complete && (len(rev.Verification) > 0 || regressions > 0) {
 			fmt.Fprintf(&progress, "\nWorkstream round %d · %s: %d resolved or answered, %d restated (%d after FIXED), %d introduced by fixes.\n", g.Round, g.Verdict, settled, restated, afterFix, regressions)
@@ -443,7 +476,7 @@ func (s *server) findings(w http.ResponseWriter, r *http.Request) {
 	if ref != "" {
 		scope, _, _ = strings.Cut(ref, "@")
 	}
-	tx, err := s.st.db.BeginTx(ctx, nil)
+	tx, err := s.st.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		storeError(w, err)
 		return
