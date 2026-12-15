@@ -321,10 +321,10 @@ update shared msg m =
                         in
                         case D.decodeValue (D.nullable previewDecoder) raw of
                             Ok (Just frame) ->
-                                if frame.base > List.length d.messages then
+                                if frame.base > committedLength d then
                                     handoff (Just frame)
 
-                                else if frame.base < List.length d.messages then
+                                else if frame.base < committedLength d then
                                     stay
 
                                 else if m.preview == Just frame then
@@ -456,7 +456,16 @@ update shared msg m =
             else
                 case target of
                     Thread name ->
-                        submit target (Continue name draft.body) m
+                        let
+                            pausedTurn =
+                                case m.detail of
+                                    Just d ->
+                                        if d.conversation.state == "paused" then Just (turnNumber d) else Nothing
+
+                                    Nothing ->
+                                        Nothing
+                        in
+                        submit target (Continue name draft.body pausedTurn) m
 
                     _ ->
                         submit target (Create draft.body draft.model) m
@@ -544,6 +553,11 @@ update shared msg m =
             stay
 
 
+turnNumber : ConversationDetail -> Int
+turnNumber d =
+    List.length (List.filter (\item -> item.turnState /= "") d.messages)
+
+
 editTitle : String -> Model -> (TitleEdit -> ( Model, Cmd Msg )) -> ( Model, Cmd Msg )
 editTitle name m change =
     case Dict.get name m.titles of
@@ -565,12 +579,37 @@ selection name m =
 
 hasHit : Api.ConversationHit -> Maybe ConversationDetail -> Bool
 hasHit hit detail =
-    case detail of
-        Just d ->
-            hit.message < List.length d.messages
+    Maybe.andThen (\d -> locateHit d.messages hit) detail /= Nothing
 
-        Nothing ->
-            False
+
+-- A saved step can land before a receipt after the search snapshot.
+-- Count sends in order, including uncertain attempts without a ref.
+locateHit : List Api.Transcript -> Api.ConversationHit -> Maybe Api.ConversationHit
+locateHit messages hit =
+    let
+        find i remaining items =
+            case items of
+                [] ->
+                    Nothing
+
+                item :: rest ->
+                    if item.sendState == "" then
+                        find (i + 1) remaining rest
+
+                    else if remaining == 1 then
+                        Just { hit | message = i }
+
+                    else
+                        find (i + 1) (remaining - 1) rest
+    in
+    if hit.followup > 0 then
+        find 0 hit.followup messages
+
+    else if hit.message < 0 || (List.drop hit.message messages |> List.head |> Maybe.map .sendState) == Just "" then
+        Just hit
+
+    else
+        Nothing
 
 
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
@@ -578,7 +617,7 @@ show d m =
     let
         watch =
             if d.conversation.state == "running" then
-                watchReply (Just ( d.conversation.id, m.streamGeneration, List.length (List.filter (\item -> item.turnState /= "") d.messages) ))
+                watchReply (Just ( d.conversation.id, m.streamGeneration, turnNumber d ))
 
             else
                 watchReply Nothing
@@ -614,11 +653,17 @@ visiblePreview d m =
             matchingPreview d m.preview
 
 
+-- The live cursor counts only committed messages, not pending receipts.
+committedLength : ConversationDetail -> Int
+committedLength d =
+    List.length (List.filter (\item -> item.sendState == "" || item.sendState == "confirmed") d.messages)
+
+
 matchingPreview : ConversationDetail -> Maybe Preview -> Maybe Preview
 matchingPreview d preview =
     case preview of
         Just frame ->
-            if d.conversation.state == "running" && frame.base == List.length d.messages && (frame.tools > 0 || not (List.isEmpty frame.blocks)) then
+            if d.conversation.state == "running" && frame.base == committedLength d && (frame.tools > 0 || not (List.isEmpty frame.blocks)) then
                 preview
 
             else
@@ -645,8 +690,8 @@ save target expected draft m =
 canSend : Target -> Model -> Bool
 canSend target m =
     case target of
-        Thread _ ->
-            m.detailError == "" && List.member (Maybe.map (\d -> d.conversation.state) m.detail) [ Just "idle", Just "interrupted", Just "failed" ]
+        Thread name ->
+            m.detailError == "" && Maybe.map (\d -> d.conversation.id) m.detail == Just name
 
         _ ->
             True
@@ -711,7 +756,7 @@ sendsMessage action =
         Create _ _ ->
             True
 
-        Continue _ _ ->
+        Continue _ _ _ ->
             True
 
         _ ->
@@ -769,16 +814,26 @@ receive shared target result m =
                         failed "Received a different conversation." True
 
                     else if visible then
-                        -- A send or control may have been accepted before a
-                        -- rename. It owns the transcript, never the title.
                         let
+                            -- A send or control may predate a rename. Keep the current title.
                             c =
                                 d.conversation
 
                             current =
                                 Maybe.map (.conversation >> .title) m.detail |> Maybe.withDefault c.title
+
+                            sameTurn previous =
+                                previous.conversation.state == "running" && turnNumber previous == turnNumber d
+
+                            -- A mailbox receipt doesn't end the current stream.
+                            fence =
+                                if sent && d.conversation.state == "running" && Maybe.map sameTurn m.detail == Just True then
+                                    invalidateReads
+
+                                else
+                                    invalidate
                         in
-                        show { d | conversation = { c | title = current } } (invalidate cleared) |> withCmd persist |> refresh
+                        show { d | conversation = { c | title = current } } (fence cleared) |> withCmd persist |> refresh
 
                     else
                         refresh ( cleared, persist )
@@ -1022,13 +1077,13 @@ progress d =
     div [ class "chat-progress", attribute "role" "status" ]
         [ case d.conversation.state of
             "running" ->
-                span [ class "row" ] [ Ui.spinner, text "Chief is working… You can leave this page." ]
+                span [ class "row" ] [ Ui.spinner, text "Chief is working… Send a follow-up at any time." ]
 
             "waiting" ->
                 span [] [ text "Check ", a [ href "/#needs-you" ] [ text "Needs you" ], text " for pending prompts. Don’t send credentials here." ]
 
             "paused" ->
-                text "Resume continues without sending your draft."
+                text "Send queues a follow-up. Resume continues work without sending your draft."
 
             "interrupted" ->
                 text "Turn interrupted. Check what finished before sending further instructions."
@@ -1114,9 +1169,38 @@ composer target m =
         ]
 
 
-history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Maybe Api.ConversationHit -> Html Msg
-history name messages proposals preview hit =
+-- Keep trailing receipts below the step being read. Only a confirmation
+-- can place a follow-up inside the committed dialogue.
+splitReceipts : List Api.Transcript -> ( List Api.Transcript, List Api.Transcript )
+splitReceipts messages =
     let
+        split reversed tail =
+            case reversed of
+                item :: rest ->
+                    if item.sendState == "pending" || item.sendState == "uncertain" then
+                        split rest (item :: tail)
+
+                    else if List.isEmpty tail then
+                        ( messages, [] )
+
+                    else
+                        ( List.reverse reversed, tail )
+
+                [] ->
+                    ( [], tail )
+    in
+    split (List.reverse messages) []
+
+
+history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Maybe Api.ConversationHit -> Html Msg
+history name messages proposals preview selected =
+    let
+        hit =
+            Maybe.andThen (locateHit messages) selected
+
+        ( saved, receipts ) =
+            if preview == Nothing then ( messages, [] ) else splitReceipts messages
+
         scroll =
             D.field "target" <|
                 D.map3 (\top height total -> Reading name (top + height >= total - 24))
@@ -1125,7 +1209,7 @@ history name messages proposals preview hit =
                     (D.field "scrollHeight" D.float)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        [ Lazy.lazy4 committed name messages proposals hit
+        [ Lazy.lazy4 committed name saved proposals hit
         , case preview of
             Just frame ->
                 let
@@ -1138,6 +1222,12 @@ history name messages proposals preview hit =
 
             Nothing ->
                 Ui.none
+        , if List.isEmpty receipts then
+            Ui.none
+
+          else
+            -- Search positions count the entire detail, not the live preview.
+            Lazy.lazy4 committed name receipts [] (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit)
         ]
 
 
@@ -1150,6 +1240,24 @@ committed name messages proposals hit =
                     article True
                         (if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You")
                         [ dialogue body ]
+
+                Followup item located ->
+                    let
+                        label =
+                            if item.ref == "" then "You" else "You · " ++ item.ref
+
+                        body =
+                            dialogue located
+                    in
+                    case item.sendState of
+                        "pending" ->
+                            article True (label ++ " · Pending") [ body ]
+
+                        "confirmed" ->
+                            article True (label ++ " · Confirmed") [ body ]
+
+                        _ ->
+                            article True label [ body, warning "Delivery uncertain. Check before sending again." ]
 
                 Reply blocks ->
                     article False "Chief" (reply name blocks)
@@ -1165,7 +1273,8 @@ committed name messages proposals hit =
                 Input _ _ ->
                     ( turn + 1, rowView row :: List.reverse (refs turn) ++ acc )
 
-                Reply _ ->
+                -- Follow-ups do not advance proposal turn numbers.
+                _ ->
                     ( turn, rowView row :: acc )
 
         ( last, reversed ) =
@@ -1196,6 +1305,7 @@ dialogue b =
 
 type Row
     = Input String Located
+    | Followup Api.Transcript Located
     | Reply (List Located)
 
 
@@ -1217,7 +1327,11 @@ collect selected ( i, item ) rows =
                     Located hit b
             in
             if role == "USER" && b.kind == "TEXT" then
-                Input item.turnState located :: rest
+                if item.sendState /= "" then
+                    Followup item located :: rest
+
+                else
+                    Input item.turnState located :: rest
 
             else if List.member b.kind [ "TEXT", "THINKING" ] && String.trim b.text == "" then
                 rest

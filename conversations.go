@@ -60,6 +60,36 @@ type turn struct {
 	Input, Handle string
 	Failure       string // safe category, never raw engine errors
 	Output        []AgentMessage
+	Followups     []followup
+}
+
+// A send intent is durable before calling the mailbox. An empty ref means
+// the outcome is unknown, never an instruction to dispatch on restart.
+type followup struct {
+	Text  string `json:"text"`
+	Ref   string `json:"ref"`
+	After int    `json:"after,omitempty"` // number already confirmed before dispatch
+}
+
+// These rows are display-only, never part of replay or the live cursor.
+func (x turn) outstanding() []AgentMessage {
+	seen := map[int]bool{}
+	for _, m := range x.Output {
+		seen[m.SendIndex] = true
+	}
+	var pending []AgentMessage
+	for i, f := range x.Followups {
+		if !seen[i+1] {
+			m := textMessage("USER", f.Text)
+			m.SendIndex = i + 1
+			m.Ref, m.SendState = f.Ref, "pending"
+			if f.Ref == "" || !x.active() {
+				m.SendState = "uncertain"
+			}
+			pending = append(pending, m)
+		}
+	}
+	return pending
 }
 
 type thread []turn
@@ -83,7 +113,13 @@ func (t thread) detail() threadDetail {
 		input := textMessage("USER", x.Input)
 		input.TurnState = x.State
 		d.Messages = append(d.Messages, input)
+		pending := x.outstanding()
 		for _, msg := range x.Output {
+			// An uncertain attempt may precede a later confirmed send.
+			for len(pending) > 0 && pending[0].SendIndex < msg.SendIndex {
+				d.Messages = append(d.Messages, pending[0])
+				pending = pending[1:]
+			}
 			// Only the replay copy needs opaque provider metadata.
 			msg.Blocks = slices.Clone(msg.Blocks)
 			for i := range msg.Blocks {
@@ -91,6 +127,7 @@ func (t thread) detail() threadDetail {
 			}
 			d.Messages = append(d.Messages, msg)
 		}
+		d.Messages = append(d.Messages, pending...)
 	}
 	switch d.Conversation.State {
 	case "interrupted":
@@ -125,7 +162,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure FROM conversation_turns WHERE id=? ORDER BY turn`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,followups FROM conversation_turns WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -133,9 +170,12 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	var history thread
 	for rows.Next() {
 		var x turn
-		var raw string
+		var raw, sends string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &sends); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(sends), &x.Followups); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &x.Output); err != nil {
@@ -215,8 +255,12 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,updated_at=?
-		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, now(), x.ID, x.Number)
+	sends, err := json.Marshal(x.Followups)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,followups=?,updated_at=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, string(sends), now(), x.ID, x.Number)
 	if err != nil {
 		return err
 	}

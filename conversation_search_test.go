@@ -36,6 +36,7 @@ func TestConversationSearch(t *testing.T) {
 		}},
 		{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: "hidden-id", Text: "[Ä] found"}}},
 	}
+	x.Followups = []followup{{Text: "first guidance"}}
 	if err := st.checkpoint(ctx, x); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +45,7 @@ func TestConversationSearch(t *testing.T) {
 	}
 	x.Number, x.State, x.Handle = 2, "paused", "hidden-handle"
 	x.Output = nil
+	x.Followups = []followup{{Text: "second guidance", Ref: "#1"}}
 	for range conversationPage + 1 {
 		x.Output = append(x.Output, textMessage("ASSISTANT", "another block"))
 	}
@@ -67,9 +69,12 @@ func TestConversationSearch(t *testing.T) {
 		return got.Hits
 	}
 	search("First discussion", "", "title")
+	if h := search("second guidance", "", "user")[0]; h.Followup != 2 {
+		t.Fatal(h)
+	}
 	hits := search(" [ä] ", "", "chief", "user")
 	h := hits[0]
-	if h.Message != 2 || h.Block != 1 || hits[1].Message != 4 || h.Before != "…"+strings.Repeat("🍐", 40) || h.After != strings.Repeat("界", 60)+"…" {
+	if h.Message != 2 || h.Block != 1 || hits[1].Message != 5 || hits[1].Followup != 0 || h.Before != "…"+strings.Repeat("🍐", 40) || h.After != strings.Repeat("界", 60)+"…" {
 		t.Fatal(hits)
 	}
 	const activity = "&activity=true"

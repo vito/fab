@@ -79,7 +79,10 @@ func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int,
 }
 
 func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Text, Model string }
+	var in struct {
+		Text, Model string
+		PausedTurn  int
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -92,18 +95,11 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, errors.New("chief unavailable"))
 		return
 	}
-	id, err := s.st.accept(r.Context(), id, in.Text, strings.TrimSpace(in.Model), s.r.demoChief())
+	t, err := s.r.sendChief(r.Context(), id, in.Text, strings.TrimSpace(in.Model), in.PausedTurn)
 	if err != nil {
 		conversationError(w, err)
 		return
 	}
-	// After commit a disconnected browser cannot cancel dispatch.
-	t, err := s.st.thread(s.r.ctx, id)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	s.r.watchChief(t, false)
 	s.writeThread(w, r, http.StatusAccepted, t)
 }
 

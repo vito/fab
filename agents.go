@@ -42,7 +42,10 @@ type Conversation struct {
 // AgentMessage is one message of an agent's conversation.
 type AgentMessage struct {
 	Role      string `json:"role"`                // SYSTEM, USER, ASSISTANT
-	TurnState string `json:"turnState,omitempty"` // accepted conversation inputs only
+	TurnState string `json:"turnState,omitempty"` // initial input of a conversation turn
+	Ref       string `json:"ref,omitempty"`       // mailbox ref within that turn
+	SendState string `json:"sendState,omitempty"` // pending, uncertain or confirmed follow-up
+	SendIndex int    `json:"sendIndex,omitempty"` // 1-based within the turn, even without a ref
 	// Text is the message's TEXT blocks, joined.
 	Text       string         `json:"text"`
 	Blocks     []MessageBlock `json:"blocks"`
@@ -143,25 +146,33 @@ type MessageReceipt struct {
 	Delivery string `json:"delivery"` // STARTED, STEERED, QUEUED; empty if unreadable
 }
 
+func sendMessage(ctx context.Context, c *Client, handle, text string) (string, error) {
+	var d struct{ Agent struct{ Send string } }
+	if err := c.Query(ctx, `query($h: String!, $m: String!) { agent(handle: $h) { send(message: $m) } }`,
+		map[string]any{"h": handle, "m": text}, &d); err != nil {
+		return "", err
+	}
+	if d.Agent.Send == "" {
+		return "", errors.New("agent.send returned no message ID")
+	}
+	return d.Agent.Send, nil
+}
+
 func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageReceipt, error) {
 	c, err := a.client(ctx)
 	if err != nil {
 		return MessageReceipt{}, err
 	}
-	var d struct{ Agent struct{ Send string } }
-	if err := c.Query(ctx, `query($h: String!, $m: String!) { agent(handle: $h) { send(message: $m) } }`,
-		map[string]any{"h": handle, "m": text}, &d); err != nil {
+	id, err := sendMessage(ctx, c, handle, text)
+	if err != nil {
 		return MessageReceipt{}, err
-	}
-	if d.Agent.Send == "" {
-		return MessageReceipt{}, errors.New("agent.send returned no message ID")
 	}
 	// Delivery may wait for a step boundary. Don't strand a subsequent
 	// Resume or invite a duplicate send if the receipt can't be read.
 	read, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var m struct{ Node MessageReceipt }
-	if err := c.Query(read, messageQuery, map[string]any{"id": d.Agent.Send}, &m); err != nil {
+	if err := c.Query(read, messageQuery, map[string]any{"id": id}, &m); err != nil {
 		log.Printf("message to %s accepted but receipt unavailable: %v", handle, err)
 	}
 	return m.Node, nil

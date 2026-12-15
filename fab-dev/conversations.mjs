@@ -158,9 +158,17 @@ try {
   });
   assert(await send.evaluate(el => el.getBoundingClientRect().bottom <= el.closest('.chat-foot').getBoundingClientRect().bottom));
   await page.setViewportSize({ width: 1280, height: 840 });
-  await box.fill('And tomorrow?');
-  assert(await send.isDisabled());
+  const queued = page.waitForRequest(r => r.url().endsWith(`/${id}/messages`) && r.method() === 'POST');
+  await box.fill('Focus on the export.');
+  assert(await send.isEnabled());
   await box.press('Control+Enter');
+  assert.equal((await queued).postDataJSON().pausedTurn, 1);
+  await history.getByText('You · #1 · Pending').waitFor();
+  await box.fill('Check the CSV totals too.');
+  await send.click();
+  await history.getByText('You · #2 · Pending').waitFor();
+  await button('Resume').waitFor();
+  await box.fill('And tomorrow?');
   await shot('demo-paused');
   const titleInput = page.getByRole('textbox', { name: 'Conversation title' });
   const rename = button('Rename');
@@ -230,7 +238,20 @@ try {
   await button('Resume').waitFor();
   await checkTitle(id, renamed);
   assert.equal(await box.inputValue(), 'And tomorrow?');
+  assert.deepEqual(await history.locator('strong').allTextContents(), ['You', 'You · #1 · Pending', 'You · #2 · Pending']);
+  await search.fill('CSV totals too');
+  await hits.getByText('You').click();
+  await focused('.mine #chat-match');
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Pending');
+  await shot('queued-search');
   await button('Resume').click();
+  await history.getByText('You · #2 · Confirmed').waitFor();
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('confirmed-search');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await search.clear();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
@@ -238,12 +259,14 @@ try {
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await checkTitle(id, renamed);
   assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
-    fresh, `Demo chief · turn 1. You started with: ${fresh}`, 'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
+    fresh, 'Focus on the export.', 'Check the CSV totals too.', `Demo chief · turn 1. You started with: ${fresh}`,
+    'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
   ]);
   await link(savedID).click();
   await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
   assert.match(await history.innerText(), /interrupted/i);
-  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/rename`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/messages`, `${api}/${id}/messages`,
+    `${api}/${id}/rename`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
   page.off('request', capture);
 
   // Fail just the first attempt; retry against the real handler.
@@ -580,6 +603,24 @@ try {
   assert.equal(await search.inputValue(), 'end of export');
   await page.unroute(searchPath);
 
+  // The result was captured with two receipts immediately after the input.
+  // By the time it opens a step has landed ahead of both identical sends.
+  const moved = thread('moved', 'Check timings', 'idle', 1);
+  const repeated = 'Check the slowest timing';
+  moved.messages.push(msg('ASSISTANT', repeated),
+    { ...msg('USER', repeated), sendState: 'uncertain' },
+    { ...msg('USER', repeated), sendState: 'confirmed', ref: '#2' });
+  threads.push(moved);
+  await page.route(searchPath, route => route.fulfill({ json: { more: false, hits: [
+    { ...moved.conversation, message: 2, block: 0, kind: 'user', followup: 2, match: repeated },
+  ] } }), { times: 1 });
+  await search.fill(repeated);
+  await hits.click();
+  await focused('.mine #chat-match');
+  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  threads.pop();
+  console.log('✔ search follows a queued message past a new step and an identical uncertain send');
+
   const review = thread('review', 'How did the migration rehearsal go?', 'idle', 1);
   review.messages[0] = { ...msg('USER', 'How did the **migration rehearsal** go?'), turnState: 'idle' };
   const call = i => ({ kind: 'TOOL_CALL', callId: `q${i}`, toolName: 'query', arguments: { batch: i } });
@@ -866,7 +907,7 @@ try {
   await button('Pause').waitFor();
   assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model } }]);
   await box.fill('One more thing');
-  assert(await send.isDisabled());
+  assert(await send.isEnabled());
   await button('Pause').click();
   await button('Resume').click();
   await button('Pause').waitFor();
@@ -942,11 +983,13 @@ try {
   assert(!(await history.innerText()).includes('totals'));
   assert.deepEqual(writes.at(-1), { id: 'a-1', action: 'messages', body: { text: 'Include totals' } });
   a.conversation.state = 'interrupted';
+  a.messages.push({ ...msg('USER', 'What about the fees?'), sendState: 'uncertain', ref: '#4' });
   a.error = 'Connection closed';
   await link('a-1').getByText('interrupted').waitFor(); // polling, no SSE
   await link('a-1').click();
   await page.getByText(/Turn interrupted/).waitFor();
   await history.getByText('Include totals', { exact: true }).waitFor();
+  await history.getByText(/Delivery uncertain/).waitFor();
   assert.equal(await box.inputValue(), '');
   await box.fill('Check progress first');
   lose = true;
@@ -1095,6 +1138,12 @@ async function liveTabs(browser) {
       return;
     }
     if (path.startsWith('/v1/conversations')) {
+      if (path === '/v1/conversations/stream/messages' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        messages.push({ role: 'USER', text: JSON.parse(body).text, sendState: 'pending', ref: '#1' });
+        res.statusCode = 202;
+      }
       if (path === '/v1/conversations/stream/pause' && req.method === 'POST') {
         pauses.push({ feeds: feeds.size, replies: replies.size });
         conversation.state = 'paused';
@@ -1158,7 +1207,22 @@ async function liveTabs(browser) {
         return h.scrollTop;
       });
       await tab.waitForTimeout(80);
-      messages.push({ role: 'ASSISTANT', text });
+      if (!terminal) {
+        const top = () => history.locator('.chat-preview').evaluate(el => el.getBoundingClientRect().top);
+        const before = await top();
+        const composer = tab.getByRole('textbox', { name: 'Message to chief' });
+        await composer.fill('Check the slowest timing');
+        await composer.press('Control+Enter');
+        await history.getByText('You · #1 · Pending').waitFor();
+        await tab.waitForTimeout(100);
+        assert.equal(await history.evaluate(h => h.scrollTop), offset);
+        assert.equal(await top(), before);
+        assert.equal(subscriptions, 6);
+        const receipt = messages.pop();
+        messages.push({ role: 'ASSISTANT', text }, { ...receipt, sendState: 'confirmed' });
+      } else {
+        messages.push({ role: 'ASSISTANT', text });
+      }
       if (terminal) {
         // Another device sent the next turn before we saw idle.
         input.turnState = 'idle';
@@ -1172,7 +1236,7 @@ async function liveTabs(browser) {
       assert.equal(await history.evaluate(h => h.scrollTop), offset);
     }
     assert.equal(subscriptions, 7);
-    console.log('✔ HTTP/1.1 five-tab Pause, visibility, remote follow-up and delayed preview handoff');
+    console.log('✔ HTTP/1.1 five-tab Pause, visibility, live send without scroll or reconnect, remote follow-up and delayed preview handoff');
 
     // Navigate while hidden. Catch up without a new event, then check that
     // the replacement feed follows the new page and still delivers events.

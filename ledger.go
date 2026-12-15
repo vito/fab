@@ -112,6 +112,7 @@ CREATE INDEX IF NOT EXISTS ws_sessions_ws ON ws_sessions (ws, n);
 // migrations add columns newer than an existing fab.db's tables; a
 // "duplicate column" error means it is already there.
 var migrations = []string{
+	`ALTER TABLE conversation_turns ADD COLUMN followups TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE conversation_turns ADD COLUMN failure TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
 	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,

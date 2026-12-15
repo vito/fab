@@ -767,12 +767,15 @@ type alias Transcript =
     , blocks : List Block
     , usage : Maybe TokenUsage
     , turnState : String
+    , sendState : String
+    , ref : String
     }
 
 
 transcript : Decoder Transcript
 transcript =
-    D.map5 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing) (str "turnState")
+    D.map7 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
+        (str "turnState") (str "sendState") (str "ref")
 
 
 -- CONVERSATIONS
@@ -864,7 +867,7 @@ getConversations =
 
 
 type alias ConversationHit =
-    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String }
+    { id : String, title : String, message : Int, block : Int, kind : String, before : String, match : String, after : String, followup : Int }
 
 
 type alias SearchResults =
@@ -879,6 +882,7 @@ searchConversations term activity offset =
                 (D.field "id" D.string) (D.field "title" D.string)
                 (D.field "message" D.int) (D.field "block" D.int)
                 (D.field "kind" D.string) (str "before") (D.field "match" D.string) (str "after")
+                |> D.map2 (\ordinal build -> build ordinal) (int "followup")
 
         params =
             query [ ( "q", term ), ( "activity", if activity then "true" else "" ), ( "offset", String.fromInt offset ) ]
@@ -899,7 +903,7 @@ renameConversation id title =
 
 type ConversationAction
     = Create String String
-    | Continue String String
+    | Continue String String (Maybe Int)
     | Pause String
     | Resume String
 
@@ -914,8 +918,12 @@ actOnConversation action =
         Create text model ->
             send "" (( "text", E.string text ) :: (if model == "" then [] else [ ( "model", E.string model ) ]))
 
-        Continue id text ->
-            send ("/" ++ escape id ++ "/messages") [ ( "text", E.string text ) ]
+        Continue id text pausedTurn ->
+            send ("/" ++ escape id ++ "/messages")
+                (( "text", E.string text ) :: (case pausedTurn of
+                    Just n -> [ ( "pausedTurn", E.int n ) ]
+                    Nothing -> []
+                ))
 
         Pause id ->
             send ("/" ++ escape id ++ "/pause") []

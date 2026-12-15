@@ -460,15 +460,22 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
 - `POST /v1/conversations` with `{"text":"What needs me?"}` (optional
   `model` string), then `POST /v1/conversations/{id}/messages` with
   `{"text":"…"}`. Both return 202 with the accepted input. One active turn
-  per thread: 409 if busy. Each POST is a **new** input: after a lost
+  per thread: while running, waiting or paused, messages go directly to
+  that agent's mailbox. When sending from a paused view, include
+  `pausedTurn` (the number of turn openers) to queue only on that paused
+  turn. A stale pause returns 409; refresh and review the retained draft.
+  Each POST is a **new** input: after a lost
   response check history before sending anything again.
 - `GET /v1/conversations` → `{conversations:[{id,title,state,model,updatedAt,pending}]}`,
   newest activity first. `pending` counts drafts, not notes. A refinement
   changes `updatedAt` even when the count stays the same.
   `GET /v1/conversations/{id}` and successful message and control POSTs
   return `{conversation:summary,messages:[AgentMessage],proposals:[Proposal],error?:string}`.
-  Messages are chronological; accepted user inputs retain `turnState` even
-  after continuation. Blocks include `callId` on tool calls and
+  Turn openers retain `turnState` even after continuation. Follow-ups have
+  a turn-local `sendIndex` (from 1), `ref` when available and `sendState`.
+  `confirmed` appears at its position in the committed dialogue; `pending`
+  and `uncertain` remain visible in send order but aren't replayed or
+  counted in the live cursor. Blocks include `callId` on tool calls and
   results. Poll while active; demo and real conversations are separate even
   in a shared home.
 - `POST /v1/conversations/{id}/rename` with `{"title":"Export review"}`
@@ -478,7 +485,9 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   case-insensitive (1–256 characters). Add `activity=true` for tool names,
   arguments, results and visible reasoning. Hits have `id,title,kind`,
   `before,match,after` and zero-based `message,block` in the detail response
-  (both −1 for titles). One hit per matching title or block, in conversation
+  (both −1 for titles). For follow-ups, `followup` counts sends across the
+  thread from 1, even if a new step shifts the message position before
+  confirmation. One hit per matching title or block, in conversation
   list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
@@ -601,7 +610,12 @@ A running turn can continue while you’re elsewhere. **Pause** and
 step to finish. Failed and interrupted turns stay marked in the transcript
 even after you continue.
 Check **Needs you** on Home for pending prompts; don't paste credentials
-into chat. When idle, send another message to the same chief.
+into chat. **Send** while the chief works to steer the next available
+step without interrupting this one. Paused? Messages queue until **Resume**.
+A pending message becomes confirmed when it appears in the chief’s
+conversation, not when the engine issues its receipt. If a send can't be
+confirmed it stays visible with a warning. When idle, sending starts a new
+turn in the same conversation.
 
 Unsent drafts are separate by thread or Discuss link and kept in this
 browser tab’s session storage (not synced between devices). Reloading

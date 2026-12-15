@@ -19,19 +19,66 @@ type chiefRuntime interface {
 }
 
 type chiefTurn interface {
-	observe(context.Context) (state string, output []AgentMessage, err error)
+	observe(context.Context, ...followup) (state string, output []AgentMessage, err error)
 	control(ctx context.Context, pause bool) error
+	send(ctx context.Context, text string) (ref string)
 }
 
 type chiefCommand struct {
-	pause  bool
-	result chan error
+	text       string // non-empty for sends, otherwise pause/resume
+	pausedTurn int    // queue only on this paused turn
+	pause      bool
+	result     chan error
 }
 
 type chiefWorker struct {
 	commands chan chiefCommand
 	done     chan struct{}
 	cursor   atomic.Pointer[replyCursor]
+}
+
+// Only race retirement up to the handoff. If the worker finished before
+// receiving the command, start a normal turn (or use its successor). Once
+// handed off, even a lost acknowledgement must never trigger another send.
+func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTurn int) (thread, error) {
+	if id != "" && !r.ownsThread(id) {
+		return nil, ErrNotFound
+	}
+	for {
+		r.chiefStart.Lock()
+		v, ok := r.chiefs.Load(id)
+		if !ok {
+			defer r.chiefStart.Unlock()
+			if pausedTurn != 0 {
+				return nil, errBusy
+			}
+			id, err := r.Store.accept(ctx, id, text, model, r.demoChief())
+			if err != nil {
+				return nil, err
+			}
+			// After commit a disconnected browser cannot cancel dispatch.
+			t, err := r.Store.thread(r.ctx, id)
+			if err == nil {
+				r.watchChief(t, false)
+			}
+			return t, err
+		}
+		r.chiefStart.Unlock()
+		w := v.(*chiefWorker)
+		err := w.command(ctx, chiefCommand{text: text, pausedTurn: pausedTurn})
+		if err == errRetired {
+			// Only a successful completion authorizes the ordinary send
+			// fallback. Losing a holder is not permission to run a draft.
+			if last := w.cursor.Load(); pausedTurn != 0 || last == nil || last.state != "idle" {
+				return nil, errBusy
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return r.Store.thread(ctx, id)
+	}
 }
 
 func (r *Runner) watchChief(t thread, attach bool) {
@@ -117,8 +164,9 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 	}
 	var cmd *chiefCommand
 	for ctx.Err() == nil {
-		state, out, err := c.observe(ctx)
-		if err != nil {
+		state, out, err := c.observe(ctx, x.Followups...)
+		if err != nil || len(out) < len(x.Output) {
+			// Never erase already checkpointed dialogue on reattachment.
 			state, out = "interrupted", x.Output
 		}
 		if state == "failed" {
@@ -146,6 +194,33 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			return
 		case <-time.After(chiefPollInterval(state)):
 		case req := <-w.commands:
+			if req.text != "" {
+				if req.pausedTurn != 0 && (x.Number != req.pausedTurn || state != "paused") {
+					req.result <- errBusy
+					continue
+				}
+				if state == "paused" {
+					// The last poll may be old. Sending to a stopped agent would
+					// restart it; verify the pause before touching its mailbox.
+					if live, _, err := c.observe(ctx, x.Followups...); err != nil || live != "paused" {
+						req.result <- errBusy
+						continue
+					}
+				}
+				// Serialize with observation and retirement. From here on only
+				// the runner's context matters, not the HTTP connection.
+				after := len(x.Followups) - len(x.outstanding())
+				x.Followups = append(x.Followups, followup{Text: req.text, After: after})
+				if !save() {
+					return
+				}
+				x.Followups[len(x.Followups)-1].Ref = c.send(ctx, req.text)
+				if !save() {
+					return
+				}
+				req.result <- nil
+				continue
+			}
 			if req.pause == (state == "paused") {
 				req.result <- errBusy
 				continue
@@ -174,13 +249,22 @@ func (r *Runner) controlChief(ctx context.Context, id string, pause bool) error 
 		}
 		return errBusy
 	}
-	w := v.(*chiefWorker)
-	req := chiefCommand{pause, make(chan error, 1)}
+	err := v.(*chiefWorker).command(ctx, chiefCommand{pause: pause})
+	if err == errRetired {
+		return errBusy
+	}
+	return err
+}
+
+var errRetired = errors.New("chief worker retired before handoff")
+
+func (w *chiefWorker) command(ctx context.Context, req chiefCommand) error {
+	req.result = make(chan error, 1)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-w.done:
-		return errBusy
+		return errRetired
 	case w.commands <- req:
 	}
 	select {
@@ -193,7 +277,7 @@ func (r *Runner) controlChief(ctx context.Context, id string, pause bool) error 
 		case err := <-req.result:
 			return err
 		default:
-			return errBusy
+			return errors.New("command outcome unknown; check the conversation")
 		}
 	case err := <-req.result:
 		return err
@@ -248,9 +332,11 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 type DemoChief struct{ Settle time.Duration }
 
 type demoTurn struct {
-	ready  time.Time
-	paused bool
-	reply  string
+	ready   time.Time
+	paused  bool
+	reply   string
+	inbox   []AgentMessage
+	visible int
 }
 
 func (DemoChief) canStart() bool { return true }
@@ -262,12 +348,20 @@ func (d DemoChief) open(_ context.Context, t thread, attach bool) (chiefTurn, st
 	return &demoTurn{ready: time.Now().Add(d.Settle), reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input)}, "demo", nil
 }
 func (d *demoTurn) control(_ context.Context, pause bool) error { d.paused = pause; return nil }
-func (d *demoTurn) observe(context.Context) (string, []AgentMessage, error) {
+func (d *demoTurn) send(_ context.Context, text string) string {
+	m := textMessage("USER", text)
+	m.SendIndex = len(d.inbox) + 1
+	m.Ref, m.SendState = fmt.Sprintf("#%d", m.SendIndex), "confirmed"
+	d.inbox = append(d.inbox, m)
+	return m.Ref
+}
+func (d *demoTurn) observe(context.Context, ...followup) (string, []AgentMessage, error) {
 	if d.paused {
-		return "paused", nil, nil
+		return "paused", d.inbox[:d.visible], nil
 	}
+	d.visible = len(d.inbox)
 	if time.Now().Before(d.ready) {
-		return "running", nil, nil
+		return "running", d.inbox, nil
 	}
-	return "idle", []AgentMessage{textMessage("ASSISTANT", d.reply)}, nil
+	return "idle", append(d.inbox, textMessage("ASSISTANT", d.reply)), nil
 }

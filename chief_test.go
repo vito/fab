@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,6 +150,73 @@ func TestChiefReattach(t *testing.T) {
 	}
 }
 
+// While a step runs, accept a send even if the preceding reply wins
+// the race. A transient IDLE with that reply must not retire the holder.
+func TestChiefSendAtCompletion(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.accept(ctx, "", "repeat", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{ID: id, State: "running"}, Number: 1, Handle: "live"}
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var sends, idle atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Query     string
+			Variables struct{ H, M, ID string }
+		}
+		json.NewDecoder(r.Body).Decode(&q)
+		switch {
+		case strings.Contains(q.Query, " state "):
+			state := "RUNNING"
+			if sends.Load() > 0 {
+				idle.Add(1)
+				state = "IDLE"
+			}
+			fmt.Fprintf(w, `{"data":{"agent":{"state":%q}}}`, state)
+		case q.Query == chiefMessages:
+			msgs := `{"role":"USER","content":[{"kind":"TEXT","text":"repeat"}]}`
+			if idle.Load() >= 1 {
+				msgs += `,{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"first reply"}]}`
+			}
+			if idle.Load() >= 2 {
+				msgs += `,{"role":"USER","content":[{"kind":"TEXT","text":"repeat"}]},{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"next reply"}]}`
+			}
+			fmt.Fprintf(w, `{"data":{"agent":{"messages":[%s]}}}`, msgs)
+		case strings.Contains(q.Query, "send(message:") && q.Variables.H == "live" && q.Variables.M == "repeat":
+			h, err := st.thread(ctx, id)
+			if err != nil || len(h.latest().Followups) != 1 || h.latest().Followups[0].Text != "repeat" {
+				t.Error("send before durable intent")
+			}
+			sends.Add(1)
+			fmt.Fprint(w, `{"data":{"agent":{"send":"msg"}}}`)
+		case q.Variables.ID == "msg" && !strings.Contains(q.Query, "delivery"):
+			fmt.Fprint(w, `{"data":{"node":{"ref":"#7"}}}`)
+		default:
+			t.Errorf("unexpected query %s", q.Query)
+		}
+	}))
+	defer engine.Close()
+	sessions := &adoptedChief{name: x.session(), client: &Client{BaseURL: engine.URL}}
+	srv, stop := chatServer(t, path, EngineChief{Factory: &EngineFactory{FabPort: 7070, Sessions: sessions}, Store: st})
+	url := chats + "/" + id
+	call(t, srv, "POST", url+"/messages", map[string]string{"text": "repeat"}, 202, nil)
+	d := chatState(t, srv, url, "idle")
+	stop()
+	if sends.Load() != 1 || len(d.Messages) != 4 || d.Messages[1].Text != "first reply" || d.Messages[2].SendState != "confirmed" || d.Messages[2].Ref != "#7" || d.Messages[3].Text != "next reply" {
+		t.Fatal(d)
+	}
+}
+
 func TestChiefQueueRestoreAndWaitingReads(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -221,7 +289,7 @@ func TestChiefQueueRestoreAndWaitingReads(t *testing.T) {
 }
 
 func TestChiefParkedReads(t *testing.T) {
-	var reads atomic.Int32
+	var reads, sends atomic.Int32
 	var finished atomic.Bool
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Query string }
@@ -229,6 +297,15 @@ func TestChiefParkedReads(t *testing.T) {
 		if q.Query == chiefMessages {
 			reads.Add(1)
 			fmt.Fprint(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}]}}}`)
+			return
+		}
+		if strings.Contains(q.Query, "send(message:") {
+			sends.Add(1)
+			fmt.Fprint(w, `{"data":{"agent":{"send":"msg"}}}`)
+			return
+		}
+		if strings.Contains(q.Query, "on AgentMessage") {
+			fmt.Fprintf(w, `{"data":{"node":{"ref":"#%d"}}}`, sends.Load())
 			return
 		}
 		state := "PAUSED"
@@ -239,8 +316,17 @@ func TestChiefParkedReads(t *testing.T) {
 	}))
 	defer engine.Close()
 	c := &engineTurn{client: &Client{BaseURL: engine.URL}, input: "check"}
-	for range 3 {
-		if state, _, err := c.observe(t.Context()); err != nil || state != "paused" {
+	if state, _, err := c.observe(t.Context()); err != nil || state != "paused" {
+		t.Fatal(state, err)
+	}
+	var queued []followup
+	for i := range 3 {
+		ref := c.send(t.Context(), "wait")
+		if ref != fmt.Sprintf("#%d", i+1) {
+			t.Fatal(ref)
+		}
+		queued = append(queued, followup{Text: "wait", Ref: ref})
+		if state, _, err := c.observe(t.Context(), queued...); err != nil || state != "paused" {
 			t.Fatal(state, err)
 		}
 	}
@@ -286,6 +372,75 @@ func TestChiefToolData(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	if err != nil || len(out) != 2 || len(out[1].Blocks) != 2 || !strings.Contains(string(raw), "sample") || !strings.Contains(string(raw), "secretStatus") || out[1].Blocks[0].Text != "No pending prompts" || out[1].Blocks[1].Text != "not configured" {
 		t.Fatal(string(raw), err)
+	}
+}
+
+func TestChiefMissingAttemptAndIdenticalRetry(t *testing.T) {
+	var messages []engineMessage
+	if err := json.Unmarshal([]byte(`[
+ {"role":"USER","content":[{"kind":"TEXT","text":"start"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"include totals"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"exclude tests"}]},
+ {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"OK"}]}
+ ]`), &messages); err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{State: "idle"}, Input: "start", Followups: []followup{
+		{Text: "include totals"}, {Text: "include totals", Ref: "#1"}, {Text: "exclude tests", Ref: "#2"},
+	}}
+	c := engineTurn{input: x.Input}
+	var err error
+	x.Output, err = c.project(messages, x.Followups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := thread{x}
+	d := h.detail().Messages
+	if len(d) != 5 || d[1].SendState != "uncertain" || d[2].Ref != "#1" || d[2].SendState != "confirmed" || d[3].Ref != "#2" || d[3].SendState != "confirmed" {
+		t.Fatal(d)
+	}
+	if r := h.replay(); len(r) != 4 || r[1].Text != "include totals" || r[2].Text != "exclude tests" || r[3].Text != "OK" {
+		t.Fatal(r)
+	}
+	// A retry submitted after the first confirmation cannot claim it.
+	x.Followups[1].After = 1
+	if out, err := c.project(messages[:2], x.Followups); err != nil || len(out) != 1 || out[0].SendIndex != 1 {
+		t.Fatal(out, err)
+	}
+	// When both attempts arrived, retain both in the dialogue.
+	messages = slices.Insert(messages, 1, messages[1])
+	if out, err := c.project(messages, x.Followups); err != nil || len(out) != 4 || out[0].SendIndex != 1 || out[1].Ref != "#1" || out[2].Ref != "#2" {
+		t.Fatal(out, err)
+	}
+}
+
+func TestChiefFollowupProjection(t *testing.T) {
+	var messages []engineMessage
+	if err := json.Unmarshal([]byte(`[
+ {"role":"USER","content":[{"kind":"TEXT","text":"same"}]},
+ {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"earlier"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"same"}]},
+ {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"checking"}]},
+ {"role":"USER","origin":{"kind":"EVENT","ref":"#1"},"content":[{"kind":"TEXT","text":"injected"}]},
+ {"role":"USER","origin":{"kind":"USER","ref":"#2"},"content":[{"kind":"TEXT","text":"same"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"same"}]},
+ {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}
+ ]`), &messages); err != nil {
+		t.Fatal(err)
+	}
+	c := engineTurn{input: "same", priorInputs: 1}
+	x := turn{threadSummary: threadSummary{State: "idle"}, Input: c.input, Followups: []followup{
+		{Text: "same"}, {Text: "same", Ref: "#2"}, {Text: "same", Ref: "#3"},
+	}}
+	out, err := c.project(messages, x.Followups)
+	if err != nil || len(out) != 4 || out[0].Text != "checking" || out[1].Ref != "#2" || out[2].Ref != "#3" || out[3].Text != "done" {
+		t.Fatal(out, err)
+	}
+	x.Output = out
+	h := thread{x}
+	visible := h.detail().Messages
+	if len(visible) != 6 || visible[2].SendState != "uncertain" || visible[3].SendIndex != 2 || len(h.replay()) != 5 {
+		t.Fatal(visible, h.replay())
 	}
 }
 
