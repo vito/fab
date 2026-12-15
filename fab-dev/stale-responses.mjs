@@ -40,7 +40,17 @@ try {
     window.delivered = new Set();
     const send = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function (...args) {
-      this.addEventListener('loadend', () => window.delivered.add(this.getResponseHeader('x-response')));
+      this.addEventListener('loadend', () => {
+        // Elm has handled load but hasn't painted the receipt yet. Insert the
+        // next character synchronously, in the same browser task.
+        const data = this.getResponseHeader('x-type-before-paint');
+        if (data) {
+          const input = document.querySelector('#steer input');
+          input.value += data;
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data }));
+        }
+        window.delivered.add(this.getResponseHeader('x-response'));
+      });
       return send.apply(this, args);
     };
   });
@@ -70,15 +80,17 @@ try {
 
   // Match the actual method and escaped target before releasing anything.
   let seq = 0;
-  async function hold(key, trigger, body) {
+  async function hold(key, trigger = () => {}, body) {
     const { promise, resolve, reject } = Promise.withResolvers();
     pending.set(key, resolve);
     const timer = setTimeout(() => reject(new Error(`Missing ${key}; unexpected: ${unexpected}`)), 6000);
     const [route] = await Promise.all([promise, trigger()]).finally(() => clearTimeout(timer));
     if (body) assert.deepEqual(route.request().postDataJSON(), body);
-    return async (json, status = 200) => {
+    return async (json, status = 200, typeBeforePaint) => {
       const tag = String(++seq);
-      await route.fulfill({ json, status, headers: { 'x-response': tag } });
+      const headers = { 'x-response': tag };
+      if (typeBeforePaint) headers['x-type-before-paint'] = typeBeforePaint;
+      await route.fulfill({ json, status, headers });
       // Wait for this XHR and Elm's paint before checking that nothing changed.
       await page.waitForFunction(t => window.delivered.has(t), tag);
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -152,16 +164,166 @@ try {
   const bad = await hold(`GET ${path(B)}`, refresh);
   await bad(detail(A));
   await checkB('Export orders (updated)');
-  const sent = await hold(`POST ${path(B)}/steer`, () => send('Send this'), { text: 'Send this' });
-  await steer.fill('Next draft');
-  await sent({});
+
+  const submit = text => hold(`POST ${path(B)}/steer`, () => send(text), { text });
+  const receipt = page.locator('#steer .hint');
+  async function keepTyping(message) {
+    assert.equal(await steer.inputValue(), 'Next dra');
+    assert(await receipt.isVisible());
+    assert.equal(await receipt.innerText(), message);
+    await steer.pressSequentially('ft');
+    assert.equal(await steer.inputValue(), 'Next draft');
+    assert.equal(await receipt.innerText(), message);
+  }
+  const desktop = page.viewportSize();
+  const phone = width => page.setViewportSize({ width, height: 740 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await page.evaluate(() => document.fonts.ready);
+  const widths = new Map();
+  for (const width of [320, 360]) {
+    await phone(width);
+    widths.set(width, (await steer.boundingBox()).width);
+  }
+  const failed = await submit('First instruction');
+  await steer.fill('Next dr');
+  const error = 'The runner is shutting down. Please try again after the runner restarts.';
+  await failed({ error }, 503, 'a');
+  await keepTyping(error);
+  for (const [width, before] of widths) {
+    await phone(width);
+    const input = await steer.boundingBox();
+    const status = await receipt.boundingBox();
+    assert(input.width >= 140 && input.width >= before - 1, `${width}px: input ${before} → ${input.width}`);
+    assert(status.y >= input.y + input.height && status.x + status.width <= width);
+    assert(await receipt.evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  await shot('steer-error');
+  await page.setViewportSize(desktop);
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  const sent = await submit('Send this');
+  await steer.fill('Next dr');
+  assert.equal(await receipt.innerText(), 'Sending…');
+  const afterSend = await hold(`GET ${path(B)}`, () => sent({}, 200, 'a'));
+  await afterSend(detail(B, 'Export orders (steered)'));
+  await checkB('Export orders (steered)');
+  await keepTyping('Sent to the factory.');
+  await shot('steer-success');
+  await page.getByRole('button', { name: 'Dismiss Steer status' }).click();
+  await receipt.waitFor({ state: 'hidden' });
   assert.equal(await steer.inputValue(), 'Next draft');
+
+  // No input after this response: a later keystroke mustn't be what restores the draft.
+  const quiet = await submit('Send again');
+  await steer.fill('Keep this draft');
+  const afterQuiet = await hold(`GET ${path(B)}`, () => quiet({}));
+  await afterQuiet(detail(B, 'Export orders (steered)'));
+  assert.equal(await steer.inputValue(), 'Keep this draft');
+  assert.equal(await receipt.innerText(), 'Sent to the factory.');
+
+  const superseded = await submit('Earlier instruction');
+  const latestSend = await submit('Later instruction');
+  await latestSend({ error: 'Later instruction failed' }, 500);
+  await superseded({});
+  assert.equal(await receipt.innerText(), 'Later instruction failed');
+  assert.equal(await steer.inputValue(), 'Later instruction');
+  await checkB('Export orders (steered)');
+  const retry = await submit('Later instruction');
+  const afterRetry = await hold(`GET ${path(B)}`, () => retry({}));
+  await afterRetry(detail(B, 'Export orders (retried)'));
+  assert.equal(await steer.inputValue(), '');
+  assert.equal(await receipt.innerText(), 'Sent to the factory.');
+  console.log('✔ Steer acknowledges edits on success and failure, refreshes on success and ignores superseded submissions');
+
   const tick = await hold(`POST ${path(B)}/tick`, () => menu('tick'), {});
   await tick({});
   await heading(title(B));
   await checkB();
   await shot('workstream-light');
   console.log('✔ latest live refresh wins, wrong payload rejected, new edit survives and Tick reloads');
+
+  // Keep one more refresh outstanding at every paint, including initial load.
+  // The rail and the transcript can lag behind detail independently.
+  const agent = { handle: 'builder-1', ws: B, role: 'builder', state: 'RUNNING' };
+  const blocker = 'atlas/format';
+  const liveDetail = n => ({ ...detail(B, `Export ${n}`), agents: [agent], task: { id: B, blockedOn: [blocker] } });
+  const transcript = n => ({ agent, messages: [{ role: 'assistant', blocks: [{ kind: 'TEXT', text: `Message ${n}` }] }] });
+  const agentRead = `GET /v1/agents/${agent.handle}`;
+  const loadBlocker = async (release, n) => {
+    const respond = await hold(`GET /v1/notes/${encodeURIComponent(blocker)}`, () => release(liveDetail(n)));
+    return () => respond({ note: { id: blocker, text: `Blocker ${n}` } });
+  };
+  const initial = await hold(`GET ${path(B)}`, () => visit(B));
+  const nextRead = await hold(`GET ${path(B)}`, refresh);
+  const initialBlocker = await loadBlocker(initial, 0);
+  await heading('Export 0');
+  const nextBlocker = await loadBlocker(nextRead, 1);
+  await nextBlocker();
+  await heading('Export 1');
+  const toggle = page.locator(`[data-transcript="${agent.handle}"]`);
+  const beforeClose = await hold(agentRead, () => toggle.click());
+  await toggle.click();
+  const reopened = await hold(agentRead, () => toggle.click());
+  await beforeClose(transcript('closed'));
+  assert.equal(await page.locator('.msg-body').count(), 0);
+  await reopened(transcript(1));
+  await steer.fill('Draft through live updates');
+
+  async function liveRead(n) {
+    const [ws, ns, needs, queues, messages] = await Promise.all([
+      hold(`GET ${path(B)}`),
+      hold(`GET /v1/notes?scope=${encodeURIComponent(B)}`),
+      hold(`GET /v1/needs?scope=${encodeURIComponent(B)}`),
+      hold('GET /v1/prompt-queues'),
+      hold(agentRead),
+      refresh(),
+    ]);
+    return {
+      detail: () => loadBlocker(ws, n),
+      async rest() {
+        await ns({ notes: [{ id: `${B}/format`, text: `Format ${n}`, kind: 'DECISION' }] });
+        await needs({ needs: [{ kind: 'note', note: { id: `${B}/review`, text: `Review ${n}?`, kind: 'QUESTION', status: 'OPEN' } }] });
+        await queues({ queues: [{ ws: B, state: `Queue ${n}` }] });
+        await messages(transcript(n));
+      },
+    };
+  }
+  async function checkLive(n) {
+    assert.equal(await page.locator('h1').innerText(), `Export ${n}`);
+    assert.equal(await page.locator('.note-line').getAttribute('title'), `Format ${n}`);
+    assert.equal(await page.locator('.need-text').innerText(), `Review ${n}?`);
+    assert((await page.locator('details.more .kv').textContent()).includes(`Queue ${n}`));
+    assert.equal(await page.locator('.msg-body').innerText(), `Message ${n}`);
+    assert.equal(await page.getByText(`Blocker ${n}`, { exact: true }).count(), 1);
+    assert.equal(await steer.inputValue(), 'Draft through live updates');
+  }
+  let older = await liveRead(2);
+  for (const n of [2, 3, 4]) {
+    const newer = await liveRead(n + 1);
+    const finishBlocker = await older.detail();
+    await older.rest();
+    await finishBlocker();
+    await checkLive(n);
+    older = newer;
+  }
+  const olderBlocker = await older.detail();
+  const newest = await liveRead(6);
+  const newestBlocker = await newest.detail();
+  // New detail must not invalidate the previous blocker while its own is pending.
+  await olderBlocker();
+  assert.equal(await page.getByText('Blocker 5', { exact: true }).count(), 1);
+  await newest.rest();
+  await newestBlocker();
+  await older.rest();
+  await initialBlocker();
+  await checkLive(6);
+  await shot('live-refresh');
+  await visit(B);
+  await heading(title(B));
+  await page.locator('.need-text').waitFor();
+  await checkB();
+  console.log('✔ overlapping reads progress independently; reversed responses and a closed transcript cannot roll them back');
 
   const dialog = page.getByRole('dialog');
   const close = () => dialog.getByLabel('close', { exact: true }).click();
