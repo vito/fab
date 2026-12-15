@@ -49,4 +49,31 @@ func TestSeedConversation(t *testing.T) {
 	if err := st.checkpoint(ctx, x); err != nil {
 		t.Fatal(err)
 	}
+
+	seed := func(input, reply string, drafts ...NoteInput) {
+		id, err := st.accept(ctx, "", input, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range drafts {
+			if _, err := st.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.checkpoint(ctx, turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1, Output: []AgentMessage{textMessage("ASSISTANT", reply)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("Should we keep weekly snapshots?", "A week is enough for recovery.", NoteInput{ID: "atlas/backups", Kind: "DECISION", Text: "Keep weekly snapshots for recovery."})
+	for _, n := range []NoteInput{
+		{ID: "atlas/import", Kind: "TASK", Text: "Import orders"},
+		{ID: "atlas/export", Kind: "TASK", Text: "Export orders\n\nInclude all fields.", BlockedBy: []string{"atlas/import"}, Labels: []string{"repo:sample/atlas"}},
+	} {
+		if _, err := st.PutNote(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("Can we ship the export before imports?", "Yes. Use **existing orders** and keep private fields out. I've updated the proposed brief and drafted the privacy rule separately.",
+		NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders\n\nExport existing orders as CSV. Exclude private fields.", BlockedBy: []string{}},
+		NoteInput{ID: "atlas/export/privacy", Kind: "DECISION", Text: "Leave private fields out of the CSV so customers can share it."})
 }

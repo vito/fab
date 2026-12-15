@@ -111,6 +111,75 @@ try {
   page.off('request', capture);
   console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
 
+  // Review against the real ledger, including another conversation at rest.
+  const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
+  const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
+  await exportsLink.getByText('2 pending').click();
+  await backupLink.getByText('1 pending').waitFor();
+  const panel = page.locator('.proposal-panel');
+  const taskCard = panel.locator('[data-path="atlas/export"]');
+  await history.getByText(/TASK .*Review/).click();
+  await taskCard.getByText('Revision of r1').waitFor();
+  assert.match(await taskCard.innerText(), /− atlas\/import/);
+  assert.match(await taskCard.innerText(), /− Include all fields/);
+  assert(await taskCard.evaluate(el => el === document.activeElement));
+  assert((await panel.boundingBox()).x > (await history.boundingBox()).x + 300);
+  await shot('proposals-desktop');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'fixed');
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await shot('proposals-drawer');
+  await button('Close ×').click();
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await button('Proposals · 2').click();
+  // A second reviewer changes the draft without changing the count.
+  const proposalsURL = api + '/' + new URL(page.url()).pathname.split('/').pop() + '/proposals';
+  const [pending] = await (await page.request.get(proposalsURL)).json();
+  const changed = await page.request.post(proposalsURL + '/edit', { data: {
+    version: pending.version, note: { ...pending.note, text: 'Export orders\n\nInclude public orders only.' },
+  } });
+  assert.equal(changed.status(), 200);
+  await taskCard.getByText('Review update ↑').waitFor();
+  assert.equal(await taskCard.getByText('Accept').count(), 0);
+  await taskCard.getByText('Review update ↑').click();
+  await taskCard.getByText('Edit').click();
+  const reviewed = 'Include public orders only.\nKeep the totals.';
+  await taskCard.getByLabel('Note text').fill('Export orders\n\n' + reviewed);
+  await button('Save draft').click();
+  await taskCard.getByText(/Keep the totals/).waitFor();
+  await backupLink.click();
+  await history.getByText(/weekly snapshots\?/).waitFor();
+  await reload();
+  await button('Proposals · 1').click();
+  await button('Dismiss').click();
+  await history.getByText(/Dismissed DECISION/).waitFor();
+  await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
+  await exportsLink.getByText('2 pending').click();
+  await button('Proposals · 2').click();
+  await taskCard.getByText(/Keep the totals/).waitFor();
+  const exportNote = async () => (await page.request.get('/v1/notes/atlas%2Fexport')).json();
+  assert.equal((await exportNote()).history.length, 1);
+  await box.fill('What about returns?');
+  await send.click();
+  await button('Pause').waitFor();
+  await taskCard.getByText('Accept').click();
+  await exportsLink.getByText('1 pending').waitFor();
+  await history.getByText(/Accepted TASK/).waitFor();
+  assert.equal((await exportNote()).history.length, 2);
+  assert.deepEqual((await exportNote()).note.blockedBy, []);
+  await button('Dismiss').click();
+  await history.getByText(/Dismissed DECISION/).waitFor();
+  await history.getByText(/Demo chief · turn 2/).waitFor();
+  await reload();
+  await history.getByText('Check readiness →').click();
+  await page.locator('[data-start="atlas/export"]').click();
+  assert.equal(await page.getByLabel('brief', { exact: true }).inputValue(), reviewed);
+  assert.deepEqual(otherWrites, []);
+  console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
+
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({
     conversation: { id, title, state, model: 'gpt-5', updatedAt: new Date(Date.now() - age * 60000).toISOString() },

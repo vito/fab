@@ -13,6 +13,10 @@ type FabDev {
     null
   }
 
+  conversationScreens(source: Workspace!): Directory! {
+    conversationBrowser(source).directory("screens")
+  }
+
   let conversationBrowser(source: Workspace!): Container! {
     let db = goSource(source)
       .withFile("seed_test.go", source.file("fab-dev/testdata/conversation_test.go"))

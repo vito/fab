@@ -491,6 +491,17 @@ starts a fresh chief. There's no repo, base, TASK or workstream to set up.
 opening the link sends nothing. For a workstream, **Start** and Ready to
 start on Home still work directly.
 
+The chief can propose TASKs, DECISIONs and QUESTIONs as you talk, or
+revise a pending draft. Check the pending count beside each conversation.
+**Review** beside a reply opens the proposals panel (a drawer on smaller
+screens). **Edit → Save draft** saves your version for review in `fab.db`.
+**Dismiss** sets it aside. Only **Accept** records a note. A changed draft
+needs fresh review; if the underlying note changed, dismiss the stale draft
+and ask for a fresh proposal. Accept an enclosing TASK before its QUESTION.
+**Check readiness** leads to its scope; **Start…** fills Home's form with
+the TASK's brief, without starting anything. You can still ask the chief
+to write a note directly or explicitly start work without a proposal.
+
 Switch threads in the activity list, or bookmark `/conversations/<id>`.
 Read top to bottom or use **Latest** to jump to the end. Expand the tool
 count, then a call to see its arguments and result. Open **Reasoning**

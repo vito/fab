@@ -10,6 +10,8 @@ module Api exposing
     , Cloud
     , Conversation
     , ConversationDetail
+    , Proposal
+    , reviewProposal
     , ConversationAction(..)
     , getConversations
     , getConversation
@@ -741,26 +743,66 @@ transcript =
 
 
 type alias Conversation =
-    { id : String, title : String, state : String, model : String, updatedAt : Int }
+    { id : String, title : String, state : String, model : String, updatedAt : Int, pending : Int }
 
 
 conversation : Decoder Conversation
 conversation =
-    D.map5 Conversation
+    D.map6 Conversation
         (D.field "id" D.string)
         (D.field "title" D.string)
         (D.field "state" D.string)
         (D.field "model" D.string)
         (D.field "updatedAt" (D.map When.parse D.string))
+        (int "pending")
+
+
+type alias Proposal =
+    { version : String, state : String, turns : List Int, base : Maybe Note, note : Note }
+
+
+proposal : Decoder Proposal
+proposal =
+    D.map5 Proposal (D.field "version" D.string) (D.field "state" D.string)
+        (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note)
+
+
+reviewProposal : String -> String -> Proposal -> (Result Error Proposal -> msg) -> Cmd msg
+reviewProposal thread action p =
+    let
+        n =
+            p.note
+
+        items =
+            List.filter (String.trim >> (/=) "") >> E.list E.string
+
+        fields =
+            if action == "edit" then
+                [ ( "kind", E.string n.kind ), ( "text", E.string n.text )
+                , ( "status", E.string n.status ), ( "by", E.string n.by )
+                , ( "evidence", items n.evidence ), ( "labels", items n.labels )
+                , ( "blockedBy", items n.blockedBy ), ( "blocking", E.bool n.blocking )
+                , ( "design", E.bool n.design ), ( "options", items n.options )
+                , ( "recommended", E.string n.recommended )
+                ]
+
+            else
+                []
+
+        payload =
+            E.object [ ( "version", E.string p.version ), ( "note", E.object (( "id", E.string n.id ) :: fields) ) ]
+    in
+    conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
 
 
 type alias ConversationDetail =
-    { conversation : Conversation, messages : List Transcript, error : String }
+    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal }
 
 
 conversationDetail : Decoder ConversationDetail
 conversationDetail =
-    D.map3 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+    D.map4 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+        (D.oneOf [ D.field "proposals" (D.list proposal), D.succeed [] ])
 
 
 conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
@@ -1056,6 +1098,7 @@ type alias Note =
     , workstream : Bool
     , blocked : Bool
     , blockedOn : List String
+    , blockedBy : List String
     , blocks : List String
     , leverage : Int
     }
@@ -1083,6 +1126,7 @@ note =
         |> andMap (bool "workstream")
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
+        |> andMap (strs "blockedBy")
         |> andMap (strs "blocks")
         |> andMap (int "leverage")
 

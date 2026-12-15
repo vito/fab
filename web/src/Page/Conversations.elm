@@ -16,6 +16,7 @@ import Icon
 import Json.Decode as D
 import Markdown.Parser
 import Markdown.Renderer as Markdown
+import Proposals
 import Shared exposing (Shared)
 import Task
 import Time
@@ -93,6 +94,7 @@ type alias Model =
     , listError : String
     , preview : Maybe Preview
     , outgoing : Maybe Preview
+    , review : Proposals.Model
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -119,7 +121,7 @@ init flags =
     { active = Nothing, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
+    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, loadingList = False, loadingDetail = False, atEnd = True
     }
 
 
@@ -150,6 +152,7 @@ type Msg
     | Control ConversationAction
     | Receipt Target String (Result Api.Error ConversationDetail)
     | Reading String Bool
+    | Review Proposals.Msg
     | Latest String
     | NoOp
 
@@ -196,7 +199,7 @@ leave m =
 
 reset : Model -> Model
 reset m =
-    invalidate { m | active = Nothing, detail = Nothing, detailError = "", atEnd = True }
+    invalidate { m | active = Nothing, review = Proposals.init, detail = Nothing, detailError = "", atEnd = True }
 
 
 enter : Target -> Model -> ( Model, Cmd Msg )
@@ -399,6 +402,28 @@ update shared msg m =
             else
                 stay
 
+        Review action ->
+            let
+                thread =
+                    Maybe.map (.conversation >> .id) m.detail |> Maybe.withDefault ""
+
+                ( review, cmd ) =
+                    Proposals.update thread (Maybe.map .proposals m.detail |> Maybe.withDefault []) action m.review
+
+                next =
+                    { m | review = review }
+            in
+            case action of
+                Proposals.Saved owner _ _ ->
+                    if thread == owner then
+                        refresh (fetch thread (invalidate next))
+
+                    else
+                        refresh stay
+
+                _ ->
+                    ( next, Cmd.map Review cmd )
+
         Latest name ->
             ( { m | atEnd = True }, latest name )
 
@@ -420,7 +445,9 @@ show d m =
         ( { m | detailError = "", outgoing = Nothing }, watch )
 
     else
-        ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing }
+        ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
+              , review = if d.conversation.pending == 0 then Proposals.init else m.review
+          }
         , Cmd.batch [ watch, if m.atEnd then latest d.conversation.id else Cmd.none ]
         )
 
@@ -645,6 +672,12 @@ view shared target m =
                                 ]
                   )
                 ]
+            , case m.detail of
+                Just d ->
+                    Html.map Review (Proposals.panel m.review d.proposals)
+
+                Nothing ->
+                    Ui.none
             ]
         ]
     }
@@ -665,6 +698,7 @@ threadLink shared m target c =
         [ span [ class "chat-subject" ] [ text c.title ]
         , span [ class "row small muted" ]
             [ status c
+            , Ui.when (c.pending > 0) (span [ class "proposal-count" ] [ text (String.fromInt c.pending ++ " pending") ])
             , if Dict.member key m.errors then
                 text "Check send"
 
@@ -719,7 +753,16 @@ threadView target m =
             in
             div [ class "chat-thread" ]
                 [ div [ class "chat-heading" ]
-                    [ Html.h1 [ class "ellipsis", title c.title ] [ text c.title ]
+                    [ div [ class "row" ]
+                        [ Html.h1 [ class "ellipsis grow", title c.title ] [ text c.title ]
+                        , case List.filter (\p -> p.state == "pending") d.proposals |> List.head of
+                            Just first ->
+                                Ui.btn "" [ id "proposal-toggle", attribute "aria-expanded" (if m.review.open then "true" else "false"), onClick (Review (if m.review.open then Proposals.Close else Proposals.Open first.version)) ]
+                                    [ text ("Proposals · " ++ String.fromInt c.pending) ]
+
+                            Nothing ->
+                                Ui.none
+                        ]
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c
                         , span [ class "mono muted ellipsis" ] [ text c.model ]
@@ -739,7 +782,7 @@ threadView target m =
                                 Ui.none
                         ]
                     ]
-                , Lazy.lazy3 history c.id d.messages (visiblePreview d m)
+                , Lazy.lazy4 history c.id d.messages d.proposals (visiblePreview d m)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress d
@@ -821,8 +864,8 @@ composer target m =
         ]
 
 
-history : String -> List Api.Transcript -> Maybe Preview -> Html Msg
-history name messages preview =
+history : String -> List Api.Transcript -> List Api.Proposal -> Maybe Preview -> Html Msg
+history name messages proposals preview =
     let
         scroll =
             D.field "target" <|
@@ -832,7 +875,7 @@ history name messages preview =
                     (D.field "scrollHeight" D.float)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        [ Lazy.lazy2 committed name messages
+        [ Lazy.lazy3 committed name messages proposals
         , case preview of
             Just frame ->
                 let
@@ -848,8 +891,8 @@ history name messages preview =
         ]
 
 
-committed : String -> List Api.Transcript -> Html Msg
-committed name messages =
+committed : String -> List Api.Transcript -> List Api.Proposal -> Html Msg
+committed name messages proposals =
     let
         article mine label content =
             Html.article [ class "chat-message", classList [ ( "mine", mine ) ] ]
@@ -864,8 +907,25 @@ committed name messages =
 
                 Reply blocks ->
                     article False "Chief" (reply name blocks)
+
+        refs turn =
+            proposals
+                |> List.filter (\p -> List.member turn p.turns)
+                |> List.map (Proposals.reference >> Html.map Review)
+
+        -- Anchor even when a tool result never made it to the transcript.
+        append row ( turn, acc ) =
+            case row of
+                Input _ _ ->
+                    ( turn + 1, rowView row :: List.reverse (refs turn) ++ acc )
+
+                Reply _ ->
+                    ( turn, rowView row :: acc )
+
+        ( last, reversed ) =
+            List.foldl append ( 0, [] ) (List.foldr collect [] messages)
     in
-    div [] (List.map rowView (List.foldr collect [] messages))
+    div [] (List.reverse reversed ++ refs last)
 
 
 type Row
