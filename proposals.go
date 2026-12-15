@@ -16,12 +16,15 @@ import (
 // next checkpoint (or even if the chief never returns). Turns are anchors
 // for references, not commands to replay.
 type proposal struct {
-	Version      string `json:"version"`
-	State        string `json:"state"`
-	Turns        []int  `json:"turns"`
-	Base         *Note  `json:"base"`
-	Note         Note   `json:"note"`
-	Prerequisite string `json:"prerequisite,omitempty"` // derived only for display
+	Version      string       `json:"version"`
+	State        string       `json:"state"`
+	Turns        []int        `json:"turns"`
+	Base         *Note        `json:"base"`
+	Note         Note         `json:"note"`
+	Operation    string       `json:"operation,omitempty"` // empty for note drafts
+	Reason       string       `json:"reason,omitempty"`
+	Move         *movePreview `json:"move,omitempty"`
+	Prerequisite string       `json:"prerequisite,omitempty"` // derived only for display
 }
 
 // Only a new or reopened question acquires an owner. Revising an open
@@ -31,9 +34,13 @@ func (p proposal) asksQuestion() bool {
 }
 
 type proposalRequest struct {
-	Turn    int       `json:"turn"`
-	Version string    `json:"version"`
-	Note    NoteInput `json:"note"`
+	Turn      int       `json:"turn"`
+	Version   string    `json:"version"`
+	Note      NoteInput `json:"note"`
+	Operation string    `json:"operation,omitempty"`
+	To        string    `json:"to,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	Token     string    `json:"token,omitempty"`
 }
 
 var (
@@ -83,7 +90,7 @@ func proposedParent(ctx context.Context, q interface {
 		var actual, pending bool
 		err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id=? AND kind='TASK'),
 			EXISTS(SELECT 1 FROM conversation_proposals WHERE conversation=? AND target=? AND pending
-			AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&actual, &pending)
+			AND json_extract(record,'$.operation') IS NULL AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&actual, &pending)
 		if err != nil || actual {
 			return "", err
 		}
@@ -157,9 +164,17 @@ func (p *proposal) revise(in NoteInput) error {
 // The immediate transaction serializes both sides of the review. Even a
 // settled version must be named before proposing again at the same path:
 // a late retry must not resurrect a dismissed or accepted draft.
-func (s *Store) changeProposal(ctx context.Context, id, action string, req proposalRequest) (proposal, error) {
+func (r *Runner) changeProposal(ctx context.Context, id, action string, req proposalRequest) (proposal, error) {
 	var p proposal
-	tx, err := s.db.BeginTx(ctx, nil)
+	// Operation acceptance requires an explicit, matching discriminator.
+	// Take the same lock as a direct move/delete before starting the tx.
+	if action == "accept" && req.Operation != "" {
+		if !r.deleteMu.TryLock() {
+			return p, errBusy
+		}
+		defer r.deleteMu.Unlock()
+	}
+	tx, err := r.Store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return p, err
 	}
@@ -217,12 +232,33 @@ func (s *Store) changeProposal(ctx context.Context, id, action string, req propo
 				p.Turns = append(p.Turns, turn)
 			}
 		}
-		if err := p.revise(req.Note); err != nil {
+		if !fresh && req.Operation != p.Operation || action == "edit" && p.Operation != "" {
+			return p, ErrInvalidNote{"cannot change proposal type; dismiss first"}
+		}
+		if req.Operation != "" {
+			if p.Base == nil {
+				return p, ErrInvalidNote{"an operation needs an existing note"}
+			}
+			p.Operation, p.Reason = req.Operation, strings.TrimSpace(req.Reason)
+			if err := r.noteOperation(ctx, tx, &p, req, false); err != nil {
+				return p, err
+			}
+		} else if err := p.revise(req.Note); err != nil {
 			return p, err
 		}
 	case "dismiss":
 		p.State = "dismissed"
 	case "accept":
+		if req.Operation != p.Operation {
+			return p, errProposalChanged
+		}
+		if p.Operation != "" {
+			if err := r.noteOperation(ctx, tx, &p, req, true); err != nil {
+				return p, err
+			}
+			p.State = "accepted"
+			break
+		}
 		// Only the persisted projection, never replacement text from the
 		// accept request. Run the same ownership, path and dependency checks
 		// as PutNote, including any TASKs accepted since this was drafted.
@@ -291,8 +327,7 @@ func (s *server) propose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reviewProposal(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") == "chief" {
-		httpError(w, 403, errors.New("only the owner reviews proposals"))
+	if !ownerNoteAction(w, r) {
 		return
 	}
 	s.changeProposal(w, r, r.PathValue("action"))
@@ -308,9 +343,16 @@ func (s *server) changeProposal(w http.ResponseWriter, r *http.Request, action s
 	if !readBody(w, r, &req) {
 		return
 	}
-	p, err := s.st.changeProposal(r.Context(), id, action, req)
+	p, err := s.r.changeProposal(r.Context(), id, action, req)
 	var bad ErrInvalidNote
+	var invalid ErrInvalidDelete
+	var managed ErrWorkstreamTask
+	var changed *ErrDeleteChanged
 	switch {
+	case errors.As(err, &invalid), errors.As(err, &managed), errors.As(err, &changed):
+		deleteError(w, err)
+	case errors.Is(err, errMoveConflict):
+		httpError(w, 409, err)
 	case errors.As(err, &bad):
 		httpError(w, 400, err)
 	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged):

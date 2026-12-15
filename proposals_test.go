@@ -20,7 +20,7 @@ func TestConversationProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := proposalRequest{Turn: 1, Note: NoteInput{ID: "/atlas/export", Kind: "TASK", Text: "Export", By: "USER", Evidence: []string{"pr#1"}}}
-	p, err := st.changeProposal(ctx, id, "propose", req)
+	p, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", req)
 	if err != nil || p.Version == "" || p.Base != nil {
 		t.Fatal(p, err)
 	}
@@ -81,7 +81,7 @@ func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft := func(n NoteInput) proposalRequest {
-		p, err := s.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+		p, err := (&Runner{Store: s}).changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,11 +94,11 @@ func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	if err != nil || ps[0].Prerequisite != task.Note.ID {
 		t.Fatal(ps, err)
 	}
-	if _, err := s.changeProposal(ctx, id, "accept", q); err == nil {
+	if _, err := (&Runner{Store: s}).changeProposal(ctx, id, "accept", q); err == nil {
 		t.Fatal("attached question to umbrella task")
 	}
 	for _, req := range []proposalRequest{task, q} {
-		if _, err := s.changeProposal(ctx, id, "accept", req); err != nil {
+		if _, err := (&Runner{Store: s}).changeProposal(ctx, id, "accept", req); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	if err != nil || len(ps) != 4 || ps[3].Prerequisite != "" {
 		t.Fatal(ps, err)
 	}
-	if _, err := s.changeProposal(ctx, id, "accept", edit); err != nil {
+	if _, err := (&Runner{Store: s}).changeProposal(ctx, id, "accept", edit); err != nil {
 		t.Fatal(err)
 	}
 	x, err = s.NoteIndex(ctx)
@@ -139,14 +139,14 @@ func TestProposalsRaceAcrossConversations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := s.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: path, Kind: "DECISION", Text: text}})
+		p, err := (&Runner{Store: s}).changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: path, Kind: "DECISION", Text: text}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids[i], versions[i] = id, p.Version
 	}
 	accept := func(i, j int) error {
-		_, err := s.changeProposal(ctx, ids[i], "accept", proposalRequest{Version: versions[j], Note: NoteInput{ID: path}})
+		_, err := (&Runner{Store: s}).changeProposal(ctx, ids[i], "accept", proposalRequest{Version: versions[j], Note: NoteInput{ID: path}})
 		return err
 	}
 	if err := accept(0, 1); !errors.Is(err, errProposalChanged) {
@@ -177,7 +177,7 @@ func TestProposalConflictsAndValidation(t *testing.T) {
 	}
 	change := func(action string, req proposalRequest, want error) proposal {
 		t.Helper()
-		p, err := s.changeProposal(ctx, id, action, req)
+		p, err := (&Runner{Store: s}).changeProposal(ctx, id, action, req)
 		var invalid ErrInvalidNote
 		if !errors.Is(err, want) && !(want == invalid && errors.As(err, &invalid)) {
 			t.Fatalf("%s: %v, want %v", action, err, want)
@@ -229,6 +229,8 @@ func TestProposalConflictsAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed", Kind: "TASK", Text: "Replace"}}, ErrInvalidNote{})
+	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed"}, Operation: "move", To: "elsewhere"}, ErrInvalidNote{})
+	change("propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "managed"}, Operation: "deletion"}, ErrInvalidNote{})
 	for _, bad := range []NoteInput{
 		{ID: "other/q", Kind: "QUESTION", Text: "Orphan?"},
 		{ID: "other", Kind: "TASK", Text: "Missing dependency", BlockedBy: []string{"missing"}},

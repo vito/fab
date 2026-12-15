@@ -16,6 +16,7 @@ module Ui exposing
     , loading
     , mainPhases
     , mono
+    , moveHint
     , navigate
     , none
     , onEnter
@@ -51,6 +52,11 @@ import Icon exposing (Icon)
 import Json.Decode as D
 import Svg.Attributes as SA
 import When exposing (Clock)
+
+
+moveHint : Html msg
+moveHint =
+    div [ class "hint" ] [ text "Moves everything below this path too. Revisions and references follow. Git branches stay as written." ]
 
 
 growingTextarea : String -> List (Attribute msg) -> Html msg

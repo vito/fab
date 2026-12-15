@@ -1,4 +1,4 @@
-module Delete exposing (Model, Msg, Out(..), dismiss, init, open, update, view)
+module Delete exposing (Model, Msg, Out(..), dismiss, impact, init, open, references, update, view)
 
 {-| Deleting what should never have existed: a note, a workstream or a
 scope. The dialog shows the preview (DELETE …?preview=1): what goes, what
@@ -254,8 +254,8 @@ optionClick toEvent =
     Html.Events.stopPropagationOn "click" (D.map (\v -> ( toEvent v, True )) Html.Events.targetChecked)
 
 
-preview : Dialog -> Api.DeletePreview -> Bool -> List (Html Event)
-preview model p busy =
+impact : Api.DeletePreview -> Html msg
+impact p =
     let
         c k =
             Dict.get k p.counts |> Maybe.withDefault 0
@@ -270,6 +270,28 @@ preview model p busy =
                 , if c "files" > 0 then Ui.plural (c "files") "file" else ""
                 ]
 
+    in
+    div [ class "delete-summary" ]
+        [ b [] [ text "This goes for good: " ]
+        , text (if summary == [] then "nothing" else String.join " · " summary)
+        , span [ class "muted" ] [ text ". There is no undo; the log records the deletion." ]
+        , div [] [ text p.historyNotice ]
+        ]
+
+
+references : Api.DeletePreview -> Html msg
+references p =
+    Ui.when (p.references /= [])
+        (div [ class "delete-sec" ]
+            [ div [ class "delete-sec-title" ] [ text "Outside it" ]
+            , ul [ class "plain" ] (List.map (\r -> li [] [ text r ]) p.references)
+            ]
+        )
+
+
+preview : Dialog -> Api.DeletePreview -> Bool -> List (Html Event)
+preview model p busy =
+    let
         needsTyping =
             model.kind /= "note"
 
@@ -283,12 +305,7 @@ preview model p busy =
             not busy && canConfirm model p
     in
     [ Ui.when (model.note /= "") (Ui.errorBanner model.note)
-    , div [ class "delete-summary" ]
-        [ b [] [ text "This goes for good: " ]
-        , text (if summary == [] then "nothing" else String.join " · " summary)
-        , span [ class "muted" ] [ text ". There is no undo; the log records the deletion." ]
-        , div [] [ text p.historyNotice ]
-        ]
+    , impact p
     , Ui.when (p.workstreams /= [])
         (div [ class "delete-sec" ]
             (List.map
@@ -315,12 +332,7 @@ preview model p busy =
                 (List.map (\n -> div [ class "row" ] [ Ui.pill Muted [] [ text (String.toLower n.kind) ], span [ class "mono" ] [ text n.id ], span [ class "muted ellipsis" ] [ text n.title ] ]) p.notes)
             ]
         )
-    , Ui.when (p.references /= [])
-        (div [ class "delete-sec" ]
-            [ div [ class "delete-sec-title" ] [ text "Outside it" ]
-            , ul [ class "plain" ] (List.map (\r -> li [] [ text r ]) p.references)
-            ]
-        )
+    , references p
     , Ui.when (p.grants /= [] || p.rules /= [])
         (div [ class "delete-sec" ]
             [ div [ class "delete-sec-title" ] [ text "Goes with it" ]

@@ -73,7 +73,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals"] } else { [] }
+    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden).withSystemPrompt(guide)
       .withSkills(directory: currentModule.source.directory("skills"))
     let configured = token
@@ -389,6 +389,31 @@ type Fab {
     }}}})
     let saved = decode(post(proposalPath, body))
     "Pending owner review, not written: " + clean(id) + " · version " + str(saved, "version")
+  }
+
+  """
+  Propose moving or renaming an existing note and its descendants, NOT a
+  move. Give full source and destination paths and why. No workstreams.
+  Use the latest noteProposals version at id unless this is its first draft.
+  """
+  proposeNoteMove(id: String!, to: String!, reason: String!, version: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let body = JSON.encode({{turn: turnNumber, version: version, note: {{id: clean(id)}}, operation: "move", to: clean(to), reason: reason}})
+    let saved = decode(post(proposalPath, body))
+    "Pending owner review, not moved: " + clean(id) + " → " + clean(to) + " · version " + str(saved, "version")
+  }
+
+  """
+  Suggest deletion of ONE existing note (all revisions, not descendants),
+  NOT a deletion. Give its full path and why. Only the owner can preview
+  and confirm deletion in the UI. No workstreams. Use the latest
+  noteProposals version at id unless this is its first draft.
+  """
+  proposeNoteDeletion(id: String!, reason: String!, version: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let body = JSON.encode({{turn: turnNumber, version: version, note: {{id: clean(id)}}, operation: "deletion", reason: reason}})
+    let saved = decode(post(proposalPath, body))
+    "Pending owner review, not deleted: " + clean(id) + " · version " + str(saved, "version")
   }
 
   # ── Acting: only when the owner asked, in this conversation ───────────

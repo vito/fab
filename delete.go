@@ -240,13 +240,9 @@ func (e ErrInvalidDelete) Error() string { return "invalid deletion: " + e.Reaso
 
 // deleteTargets resolves what a deletion of kind at root removes: the notes
 // and workstreams.
-func (s *Store) deleteTargets(ctx context.Context, kind, root string) ([]Note, []Workstream, *NoteIndex, error) {
+func (x *NoteIndex) deleteTargets(kind, root string) ([]Note, []Workstream, error) {
 	if root == "" {
-		return nil, nil, nil, ErrInvalidDelete{"no path: name a note, a workstream or a scope"}
-	}
-	x, err := s.NoteIndex(ctx)
-	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, ErrInvalidDelete{"no path: name a note, a workstream or a scope"}
 	}
 	var notes []Note
 	var wss []Workstream
@@ -254,16 +250,16 @@ func (s *Store) deleteTargets(ctx context.Context, kind, root string) ([]Note, [
 	case deleteKindNote:
 		n, ok := x.Notes[root]
 		if !ok {
-			return nil, nil, nil, fmt.Errorf("note %s: %w", root, ErrNotFound)
+			return nil, nil, fmt.Errorf("note %s: %w", root, ErrNotFound)
 		}
 		if _, ok := x.WS[root]; ok {
-			return nil, nil, nil, ErrWorkstreamTask{root}
+			return nil, nil, ErrWorkstreamTask{root}
 		}
 		notes = []Note{n}
 	case deleteKindWorkstream:
 		w, ok := x.WS[root]
 		if !ok {
-			return nil, nil, nil, fmt.Errorf("workstream %s: %w", root, ErrNotFound)
+			return nil, nil, fmt.Errorf("workstream %s: %w", root, ErrNotFound)
 		}
 		wss = []Workstream{w}
 		// Its TASK and the notes it owns: under its path, and not inside a
@@ -285,14 +281,14 @@ func (s *Store) deleteTargets(ctx context.Context, kind, root string) ([]Note, [
 			}
 		}
 		if len(notes) == 0 && len(wss) == 0 {
-			return nil, nil, nil, fmt.Errorf("scope %s: %w", root, ErrNotFound)
+			return nil, nil, fmt.Errorf("scope %s: %w", root, ErrNotFound)
 		}
 	default:
-		return nil, nil, nil, ErrInvalidDelete{fmt.Sprintf("kind %q is not note, workstream or scope", kind)}
+		return nil, nil, ErrInvalidDelete{fmt.Sprintf("kind %q is not note, workstream or scope", kind)}
 	}
 	slices.SortFunc(notes, func(a, b Note) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(wss, func(a, b Workstream) int { return strings.Compare(a.ID, b.ID) })
-	return notes, wss, x, nil
+	return notes, wss, nil
 }
 
 func jsonList(ids []string) string {
@@ -315,13 +311,25 @@ const feedOf = `(ws IN (SELECT value FROM json_each(?1))
 // planDelete is the preview of a deletion of kind at root, with GitHub read
 // if withGitHub.
 func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub bool) (DeletePreview, error) {
-	root = strings.Trim(strings.TrimSpace(root), "/")
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil {
+		return DeletePreview{}, err
+	}
+	return r.planDeleteFrom(ctx, kind, strings.Trim(strings.TrimSpace(root), "/"), withGitHub, x, r.Store.db)
+}
+
+// Note-only proposals also use this planner inside the transaction that
+// checks the preview token and consumes the proposal. Only workstream
+// deletions need any reads beyond the index, revisions and feed.
+func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitHub bool, x *NoteIndex, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (DeletePreview, error) {
 	p := DeletePreview{Kind: kind, Root: root,
 		HistoryNotice: "Prior messages and copies of this content can remain in surviving workstreams, conversations and reports.",
 		Notes:         []DeleteNote{}, Workstreams: []DeleteWorkstream{}, Grants: []PromptGrant{},
 		Rules: []DeleteRule{}, BlockedBy: []DeleteRef{}, Labelled: []DeleteRef{},
 		GitHub: DeleteGitHub{Pulls: []DeletePull{}, Branches: []DeleteBranch{}}}
-	notes, wss, x, err := r.Store.deleteTargets(ctx, kind, root)
+	notes, wss, err := x.deleteTargets(kind, root)
 	if err != nil {
 		return p, err
 	}
@@ -334,7 +342,7 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 		_, ws := x.WS[n.ID]
 		d := DeleteNote{ID: n.ID, Kind: n.Kind, Status: n.Status, Rev: n.Rev,
 			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"}
-		if err := st.db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(seq), 0) FROM note_revisions WHERE id = ?`, n.ID).Scan(&d.Revisions, &d.lastSeq); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(seq), 0) FROM note_revisions WHERE id = ?`, n.ID).Scan(&d.Revisions, &d.lastSeq); err != nil {
 			return p, err
 		}
 		p.Notes = append(p.Notes, d)
@@ -419,7 +427,7 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 	}
 	// Every feed entry that goes: the workstreams', and those of notes in
 	// the set that landed in another workstream's (or none).
-	if p.Counts.Feed, err = st.count(ctx, `SELECT count(*) FROM feed WHERE `+feedOf, jsonList(wsIDs), jsonList(noteIDs)); err != nil {
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM feed WHERE `+feedOf, jsonList(wsIDs), jsonList(noteIDs)).Scan(&p.Counts.Feed); err != nil {
 		return p, err
 	}
 
@@ -904,6 +912,13 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 		return err
 	}
 	defer tx.Rollback()
+	if err := applyDeleteTx(ctx, tx, p, res); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteResult) error {
 	var noteIDs, wsIDs, grants []string
 	gone := map[string]bool{}
 	for _, n := range p.Notes {
@@ -988,10 +1003,7 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 	}
 	record := map[string]any{"kind": p.Kind, "root": p.Root, "counts": p.Counts,
 		"github": map[string]int{"closed": len(res.Closed), "deletedBranches": len(res.DeletedBranches)}}
-	if err := addFeed(ctx, tx, "", "deleted", record); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return addFeed(ctx, tx, "", "deleted", record)
 }
 
 // setDeleting marks wss as being deleted (or not): no step of them starts,

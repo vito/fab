@@ -56,7 +56,7 @@ func TestSeedConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, n := range drafts {
-			if _, err := st.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n}); err != nil {
+			if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n}); err != nil {
 				t.Fatal(err)
 			}
 		}

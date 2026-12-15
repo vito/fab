@@ -1,6 +1,7 @@
 module Proposals exposing (Model, Msg(..), diff, init, panel, presentation, recovery, reference, update)
 
-import Api exposing (Note, Proposal)
+import Api exposing (Note, Operation(..), Proposal)
+import Delete
 import Browser.Dom as Dom
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
@@ -18,12 +19,13 @@ type alias Model =
     , edits : Dict Int Proposal
     , errors : Dict String String
     , busy : List String
+    , previews : Dict String Api.DeletePreview
     }
 
 
 init : Model
 init =
-    Model False [] Dict.empty Dict.empty Dict.empty []
+    Model False [] Dict.empty Dict.empty Dict.empty [] Dict.empty
 
 
 type Msg
@@ -31,6 +33,8 @@ type Msg
     | Close
     | Edit Proposal
     | Cancel Proposal
+    | Preview Proposal
+    | Previewed String Proposal (Result Api.Error Api.DeletePreview)
     | Submit String Proposal
     | Saved String Proposal (Result Api.Error Proposal)
     | Focused
@@ -65,7 +69,7 @@ update thread proposals msg m =
             ( { m | open = True, seen = seen, previous = previous }, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) )
 
         Close ->
-            ( { m | open = False }, Dom.focus "proposal-toggle" |> Task.attempt (always Focused) )
+            ( { m | open = False, previews = Dict.empty }, Dom.focus "proposal-toggle" |> Task.attempt (always Focused) )
 
         Focused ->
             ( m, Cmd.none )
@@ -76,9 +80,41 @@ update thread proposals msg m =
         Cancel p ->
             ( { m | edits = Dict.remove p.slot m.edits, errors = Dict.remove p.note.id m.errors }, Cmd.none )
 
-        Submit action p ->
+        Preview p ->
             ( { m | busy = p.version :: m.busy, errors = Dict.remove p.note.id m.errors }
-            , Api.reviewProposal thread action p (Saved thread p)
+            , Api.deletePreview "note" p.note.id (Previewed thread p)
+            )
+
+        Previewed owner p result ->
+            let
+                done =
+                    { m | busy = List.filter ((/=) p.version) m.busy }
+
+                failed message =
+                    ( { done | errors = Dict.insert p.note.id message m.errors }, Cmd.none )
+            in
+            if owner /= thread || not m.open || not (List.member p.version m.busy) then
+                ( done, Cmd.none )
+
+            else
+                case result of
+                    Ok preview ->
+                        if preview.kind == "note" && preview.root == p.note.id && preview.token /= "" then
+                            ( { done | previews = Dict.insert p.version preview m.previews }, Cmd.none )
+
+                        else
+                            failed "The preview doesn't match this note. Try again."
+
+                    Err e ->
+                        failed e.message
+
+        Submit action p ->
+            let
+                token =
+                    Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
+            in
+            ( { m | busy = p.version :: m.busy, errors = Dict.remove p.note.id m.errors }
+            , Api.reviewProposal thread action p token (Saved thread p)
             )
 
         Saved owner p result ->
@@ -101,7 +137,7 @@ update thread proposals msg m =
                             ( m, Cmd.none )
 
                     Err e ->
-                        ( { done | errors = Dict.insert p.note.id e.message m.errors }, Cmd.none )
+                        ( { done | errors = Dict.insert p.note.id e.message m.errors, previews = Dict.remove p.version m.previews }, Cmd.none )
 
 
 reference : Proposal -> Html Msg
@@ -111,17 +147,33 @@ reference p =
             p.note
 
         label =
-            n.kind ++ " · /" ++ n.id
+            case p.operation of
+                Draft ->
+                    n.kind ++ " · /" ++ n.id
+
+                MoveNote to _ _ ->
+                    moveVerb n.id to ++ " /" ++ n.id ++ " → /" ++ to
+
+                DeleteNoteProposal ->
+                    "Delete /" ++ n.id
     in
     case p.state of
         "pending" ->
             Ui.btn "" [ class "proposal-ref", onClick (Open p.version) ] [ text (label ++ " → Review") ]
 
         "accepted" ->
-            span [ class "proposal-ref small" ]
-                [ a [ href (Api.memoryHref [ ( "note", n.id ) ]) ] [ text ("Accepted " ++ label) ]
-                , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
-                ]
+            case p.operation of
+                DeleteNoteProposal ->
+                    span [ class "proposal-ref small" ] [ text ("Deleted /" ++ n.id) ]
+
+                MoveNote to _ _ ->
+                    a [ class "proposal-ref small", href (Api.memoryHref [ ( "note", to ) ]) ] [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → /" ++ to) ]
+
+                Draft ->
+                    span [ class "proposal-ref small" ]
+                        [ a [ href (Api.memoryHref [ ( "note", n.id ) ]) ] [ text ("Accepted " ++ label) ]
+                        , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
+                        ]
 
         _ ->
             span [ class "proposal-ref small muted" ] [ text ("Dismissed " ++ label) ]
@@ -159,11 +211,94 @@ panel m proposals =
                         Ui.none
                 , Ui.btn "ghost" [ onClick Close ] [ text "Close ×" ]
                 ]
-            , div [ class "small muted" ] [ text "Accept saves a note. Start is separate." ]
-            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( String.fromInt p.slot, card m p )) visible)
+            , div [ class "small muted" ] [ text "Review each change separately. Accepting never starts work." ]
+            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( String.fromInt p.slot, reviewCard m p )) visible)
             ]
 
 
+moveVerb : String -> String -> String
+moveVerb from to =
+    let
+        parent =
+            String.split "/" >> List.reverse >> List.drop 1
+    in
+    if parent from == parent to then "Rename" else "Move"
+
+
+reviewCard : Model -> Proposal -> Html Msg
+reviewCard m p =
+    let
+        n =
+            p.note
+
+        busy =
+            List.member p.version m.busy
+
+        action verb details confirm =
+            presentation n p.version (verb ++ " · r" ++ String.fromInt n.rev)
+                [ details
+                , div [ class "proposal-text" ] [ text p.reason ]
+                , Html.details [ class "small" ]
+                    [ Html.summary [] [ text "Source note" ], diff Nothing n ]
+                , if p.state /= "pending" then
+                    Html.strong [] [ text (if p.state == "accepted" then "Accepted" else "Dismissed") ]
+
+                  else if Dict.get n.id m.seen /= Just p.version then
+                    Ui.btn "" [ onClick (Open p.version) ] [ text "Review update ↑" ]
+
+                  else
+                    div []
+                        [ Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none
+                        , div [ class "row" ]
+                            [ confirm
+                            , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
+                            ]
+                        ]
+                ]
+    in
+    case p.operation of
+        Draft ->
+            card m p
+
+        MoveNote to notes refs ->
+            let
+                verb =
+                    moveVerb n.id to
+
+                path source =
+                    div [ class "mono" ] [ text ("/" ++ source ++ " → /" ++ to ++ String.dropLeft (String.length n.id) source) ]
+            in
+            action verb
+                (div [ class "proposal-diff" ]
+                    [ Html.ins [ class "mono" ] [ text ("→ /" ++ to) ]
+                    , Ui.when (List.length notes > 1)
+                        (div [] (text "Also moves:" :: List.map path (List.drop 1 notes)))
+                    , Ui.when (refs /= [])
+                        (div [] [ text "Updates references in ", Ui.mono (String.join ", " (List.map ((++) "/") refs)) ])
+                    , Ui.moveHint
+                    ]
+                )
+                (Ui.btn "primary" [ disabled busy, onClick (Submit "accept" p) ] [ text ("Accept " ++ String.toLower verb) ])
+
+        DeleteNoteProposal ->
+            case Dict.get p.version m.previews of
+                Just preview ->
+                    action "Delete"
+                        (div [ class "proposal-diff" ]
+                            [ Delete.impact preview
+                            , div [] [ text (Ui.plural (Dict.get "revisions" preview.counts |> Maybe.withDefault 0) "revision" ++ ". Descendants stay.") ]
+                            , Delete.references preview
+                            ]
+                        )
+                        (Ui.btn "danger" [ disabled busy, onClick (Submit "accept" p) ] [ text "Accept and delete" ])
+
+                Nothing ->
+                    action "Delete"
+                        (div [ class "proposal-diff" ] [ Html.del [] [ text "Delete this note and all revisions. Descendants stay." ] ])
+                        (Ui.btn "" [ disabled busy, onClick (Preview p) ] [ text "Preview deletion" ])
+
+
+{-| Ordinary drafts support editing in place. -}
 card : Model -> Proposal -> Html Msg
 card m p =
     let

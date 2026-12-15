@@ -494,7 +494,11 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   or `dismissed`; `base` is the original note or null. The chief POSTs to
   that same route with `{turn,note,version?}` during the active turn. Omit
   `version` only the first time at a path, otherwise use the latest version
-  there, even after review.
+  there, even after review. For existing notes, send just `note.id` with
+  `operation: "move"` and `to` (full new path, including for renames), or
+  `operation: "deletion"`, plus `reason`. The record includes the source
+  note and, for moves, a `move` preview of paths and outside references.
+  These proposals are not text drafts: no `/edit` or switching operation.
 - Owner review: `POST /v1/conversations/{id}/proposals/edit` with
   `{version,note}` (same `note.id`, full new text and kind), or `/accept`
   or `/dismiss` there with `{"version":"…","note":{"id":"atlas/export"}}`.
@@ -502,7 +506,10 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   writes a note, from the stored draft. On 409 refresh the conversation
   and review again, never retry with a substituted version. If the base
   note changed, dismiss and propose again. Accept a prerequisite TASK
-  before its QUESTION.
+  before its QUESTION. For a move or deletion, `/accept` must also name
+  the stored `operation`. A deletion needs `token` from the owner's
+  `DELETE /v1/notes/{id}?preview=1`. If the set changes, preview again.
+  An accepted operation and its receipt commit together.
 - `GET /v1/conversations/{id}/live` is optional SSE for the visible running
   turn. Each `{base,blocks,tools}` replaces the entire preview after `base`
   committed messages. Only show it at that exact transcript length. On a
@@ -588,8 +595,16 @@ and ask for a fresh proposal. Accept an enclosing TASK before its QUESTION.
 the TASK's brief, without starting anything. If the TASK is ready but has
 changed since acceptance, **Review history** replaces **Start…**. For other
 notes, use the **Accepted** link in Conversations to see history.
-You can still ask the chief
-to write a note directly or explicitly start work without a proposal.
+You can still ask the chief to write a note directly or explicitly start
+work without a proposal.
+
+For existing notes, the chief can propose a move (including a rename) or
+deletion, never perform one. Review the paths and affected notes before
+**Accept move** or **Accept rename**. Like Scopes, this moves descendants;
+use Scopes directly if the subtree includes workstreams. **Preview deletion**
+shows what goes and which notes lose a dependency. **Accept and delete**
+removes only that note, including all its revisions. Conversation copies
+can remain. Dismissing either proposal leaves the notes alone.
 
 Search the Conversations list for a phrase in saved titles, your messages
 or chief replies. Check **Include tools and reasoning** to also search tool
