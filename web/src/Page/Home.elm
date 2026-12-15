@@ -227,7 +227,11 @@ update shared msg model =
     in
     case msg of
         GotWorkstreams (Ok ws) ->
-            settled Board { model | workstreams = Just ws, error = "" }
+            let
+                recentFirst =
+                    List.sortBy (\w -> negate w.ws.updatedAt) ws
+            in
+            settled Board { model | workstreams = Just recentFirst, error = "" }
 
         GotWorkstreams (Err e) ->
             settled Board { model | error = e.message }
@@ -613,17 +617,25 @@ wsCard shared w =
                  )
                     - w.ws.createdAt
                 )
+
+        -- The stretched title link covers the clock, so put the tooltip on the card.
+        tooltip =
+            String.join "\n"
+                [ w.ws.id
+                , "updated " ++ When.local shared.clock.zone w.ws.updatedAt
+                , "started " ++ When.local shared.clock.zone w.ws.createdAt ++ " · elapsed " ++ elapsed
+                ]
     in
     div
         [ class "ws-card"
         , classList [ ( "needs-you", needsYou > 0 || openDelivery || not (List.isEmpty w.ws.waitingOn) ), ( "has-error", w.ws.error /= "" ) ]
-        , title w.ws.id
+        , title tooltip
         , attribute "data-ws" w.ws.id
         ]
         [ a [ class "ws-card-title", href (Api.wsHref w.ws.id) ] [ text w.ws.title ]
         , div [ class "ws-card-meta" ]
             [ Ui.when (w.ws.repo /= "") (span [] [ text w.ws.repo ])
-            , span [ title ("started " ++ When.local shared.clock.zone w.ws.createdAt) ] [ Ui.icon Icon.clock, text elapsed ]
+            , span [] [ Ui.icon Icon.clock, text (When.ago shared.clock.now w.ws.updatedAt) ]
             ]
         , Ui.when (not (List.isEmpty w.prs)) (div [ class "chips" ] (List.map Ui.prChip w.prs))
         , let
