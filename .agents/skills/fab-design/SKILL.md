@@ -126,7 +126,7 @@ How a phase reacts to an event:
 
 - **Bound to** `git(<repo>).ref(<head or base>).asWorkspace`, a detached
   engine-side checkout. A push must name its branch.
-- **Expertise** comes from a synthetic tools workspace with its own
+- **Generic tools** come from the harness, a synthetic workspace with its own
   dagger.toml: editor and committer, both unpinned.
   - Why synthetic: installing the tools into the checkout would leave a
     dagger.toml change the builder could commit.
@@ -139,9 +139,13 @@ How a phase reacts to an event:
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.
-- **Repo tools:** builders don't get the target repo's own agent tools yet.
-  The direction is repos grouping them into role environments (`dev`,
-  `review`), selected per stage, with fab supplying only the generic tools.
+- **Repo tools** (`factory/repo-tools.dang`): builders get the target
+  checkout's project-specific `@agent` tools. Its default `[modules.*]`
+  in `dagger.toml` are the development environment (e.g. `browser` here).
+  The factory applies the caller's workspace config, then selects the
+  stage's optional environment (`fab.toml` defaults: build → `dev`, gate →
+  `review`, report → `report`). Named environments inherit the defaults
+  and can add or override tools. Without one, the defaults alone apply.
 
 **Gate:** `reviewer/recorder` gives each finder or editor a write-only
 seat in a runner journal (`reviews.go`). Reviewers explicitly complete;
@@ -274,8 +278,6 @@ The sandbox permits inline styles and data images, not scripts or requests.
   rounds and costs, and proposes tooling changes (new modules, prompt and tool
   edits, better validation). It must weigh removing and merging tools, not
   just adding them.
-- **Repo tools:** repos declare their own tools in role environments, and fab
-  brings only the generic baseline.
 - **Engine:** project context (AGENTS.md) and a skill index move from
   vito/editor into the engine. Agents get trace/span fields. Sessions may
   become detachable upstream (dagger/dagger#14827).
