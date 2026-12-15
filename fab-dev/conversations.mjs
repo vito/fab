@@ -67,6 +67,63 @@ try {
   assert.deepEqual(posts, []);
   await shot('demo-new');
 
+  // Real current notes: prefer the basename to an earlier parent hit, and
+  // distinguish identical basenames by path and title. Don't offer namespaces.
+  for (const [id, text] of [
+    ['alpha/conver/check', 'Check the inputs'],
+    ['atlas/gate/convergence', 'Review changes since the last round'],
+    ['billing/gate/convergence', 'Reconcile account totals'],
+  ]) {
+    const note = await page.request.post('/v1/notes', { data: { id, text, kind: 'DECISION' } });
+    assert.equal(note.status(), 201);
+  }
+  const paths = page.getByRole('listbox', { name: 'Note paths' });
+  const selectedPath = paths.getByRole('option', { selected: true });
+  const noPaths = () => paths.waitFor({ state: 'detached' });
+  await box.fill('/');
+  await paths.waitFor();
+  assert.equal(await paths.getByText('/alpha/conver', { exact: true }).count(), 0);
+  await box.pressSequentially('conver');
+  assert.match(await selectedPath.innerText(), /\/atlas\/gate\/convergence[\s\S]*Review changes/);
+  await box.press('ArrowDown');
+  assert.match(await selectedPath.innerText(), /\/billing\/gate\/convergence[\s\S]*Reconcile account/);
+  await shot('note-paths');
+  await box.press('Escape');
+  await noPaths();
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), '/conver\n');
+  for (const literal of ['https://example.org/conver', '//example.org/conver', 'a/conver', '1/2']) {
+    await box.fill(literal);
+    await noPaths();
+    await box.press('Enter');
+    assert.equal(await box.inputValue(), literal + '\n');
+  }
+  await box.fill('Literal /conver');
+  await paths.waitFor();
+  await box.press('Home');
+  await box.press('Enter');
+  assert.equal(await box.inputValue(), '\nLiteral /conver');
+  const beforePath = 'Check /atlas/import first.\nThen 🔎 (';
+  const afterPath = '). Keep this suffix.';
+  await box.fill(beforePath + 'obsolete' + afterPath);
+  await box.evaluate((el, n) => el.setSelectionRange(n, n), beforePath.length);
+  await box.pressSequentially('/bill/verg');
+  await selectedPath.getByText('/billing/gate/convergence').waitFor();
+  assert.equal(await paths.getByRole('option').count(), 1);
+  await box.press('Enter');
+  await noPaths();
+  const completed = beforePath + '/billing/gate/convergence';
+  assert.equal(await box.inputValue(), completed + afterPath);
+  assert(await box.evaluate(el => el === document.activeElement));
+  await page.keyboard.type(' now');
+  await page.waitForFunction(body => JSON.parse(sessionStorage.getItem('fab-conversation-drafts'))['/conversations'].body === body,
+    completed + ' now' + afterPath);
+  await reload();
+  assert.equal(await box.inputValue(), completed + ' now' + afterPath);
+  await box.clear();
+  assert.deepEqual(posts, []);
+  console.log('✔ slash lookup, basename ranking, segment narrowing, Escape, literals and in-place draft insertion');
+
   // No transcript has been loaded yet. Search the saved dialogue, then
   // open matches in paired activity without losing the result list.
   const search = page.getByRole('searchbox', { name: 'Search conversations' });
@@ -225,7 +282,15 @@ try {
   await box.press('Control+Enter');
   assert.equal((await queued).postDataJSON().pausedTurn, 1);
   await history.getByText('You · #1 · Pending').waitFor();
-  await box.fill('Check the CSV totals too for /atlas/import.');
+  // Complete by pointer while paused. Only Send may queue this follow-up;
+  // after confirmation follow its exact path through Related and Discussions.
+  await box.fill('Check the CSV totals too for /imp');
+  await paths.getByText('/atlas/import').click();
+  await noPaths();
+  assert(await box.evaluate(el => el === document.activeElement));
+  await page.keyboard.type('.');
+  assert.equal(await box.inputValue(), 'Check the CSV totals too for /atlas/import.');
+  assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/messages`]);
   await send.click();
   await history.getByText('You · #2 · Pending').waitFor();
   await button('Resume').waitFor();
@@ -352,6 +417,7 @@ try {
   const related = page.locator('.chat-related');
   const toggleRelated = related.locator(':scope > summary');
   assert.equal(await history.locator('.mine .chat-object').innerText(), '/atlas/import');
+  assert.deepEqual(await lookup('path=imp'), []);
   await toggleRelated.click();
   await related.getByText('Mentions · 1').click();
   await related.getByText('TASK /atlas/import').click();
