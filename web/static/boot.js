@@ -118,6 +118,30 @@ for (const name of ['submit', 'keydown']) {
   }, true);
 }
 
+// Replace synchronously: a round trip through an Elm port can race the next
+// keystroke. Keep the textarea focused and take the normal draft input path.
+function insertNotePath(event, option) {
+  const box = document.querySelector('.chat-composer textarea:focus');
+  const {start, caret, end} = option.parentElement.dataset;
+  if (!box || box.disabled || box.selectionStart !== +caret || box.selectionEnd !== +caret) return;
+  event.preventDefault();
+  box.setRangeText(option.dataset.path, +start, +end, 'end');
+  box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
+}
+document.addEventListener('mousedown', e => {
+  if (e.target.closest('#note-options')) e.preventDefault();
+});
+document.addEventListener('click', e => {
+  const option = e.target.closest('#note-options [role=option]');
+  if (option) insertNotePath(e, option);
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.isComposing ||
+      !e.target.matches?.('.chat-composer textarea')) return;
+  const option = document.querySelector('#note-options [aria-selected=true]');
+  if (option) insertNotePath(e, option);
+});
+
 // boot.js: what fab's Elm app can't do itself. Loaded in <head>, after
 // themes.js, so the page paints in its colour scheme; fab.start() runs the
 // app once app.js is loaded and wires its ports:
@@ -227,6 +251,9 @@ for (const name of ['submit', 'keydown']) {
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());
       });
+      app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(() => {
+        document.querySelector('#note-options [aria-selected=true]')?.scrollIntoView({block:'nearest'});
+      }));
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
         try {
           var current = drafts();

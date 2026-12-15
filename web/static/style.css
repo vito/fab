@@ -300,6 +300,16 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-actions .select { min-width: 0; }
 .chat-actions .btn { flex: none; }
 .chat-composer .btn-icon svg { fill: currentColor; }
+/* Anchor outside the scrolling reply footer. Never resize the transcript. */
+.note-popup { position: relative; z-index: 2; }
+.note-popup .card { position: absolute; inset-inline: 0; bottom: 2px; padding: 6px; box-shadow: var(--shadow-lg); }
+.chat-new .note-popup .card { top: -8px; bottom: auto; }
+.note-popup .card > .row { padding: 4px 10px 8px; }
+#note-options { max-height: min(28dvh, 280px); overflow: auto; overscroll-behavior: contain; }
+#note-options [role=option] { padding: 7px 10px; border-radius: var(--radius); cursor: pointer; overflow-wrap: anywhere; }
+#note-options [aria-selected=true] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+#note-options [role=option]:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+#note-options .row { flex-wrap: nowrap; white-space: nowrap; }
 @media (max-width: 800px) {
   .chats { display: flex; flex-direction: column-reverse; height: auto; gap: 18px; }
   .chat-index { border-right: none; padding: 0; }

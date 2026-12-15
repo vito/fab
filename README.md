@@ -627,6 +627,12 @@ Type a question or ask for an investigation. Optionally choose a model
 (the picker lists catalogue names that need no provider override). **Send**
 starts a fresh chief. In both new conversations and replies, **Ctrl+Enter**
 sends and **Enter** adds a line. There's no repo, base, TASK or workstream to set up.
+
+Type `/` at the start of a word to look up a note by name or path fragments
+(e.g. `/imp` or `/atl/imp` for `/atlas/import`). Click a suggestion or use
+**↑**/**↓** and **Enter** to insert its full path as editable text, without
+sending. **Esc** dismisses suggestions and leaves what you typed intact.
+
 **Discuss** links open the same box with an editable reference to inspect;
 opening the link sends nothing. For a workstream, **Start** and Ready to
 start on Home still work directly.
