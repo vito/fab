@@ -759,6 +759,21 @@ type FabDev {
     null
   }
 
+  """Upgrade a held session between two factory versions. No GitHub or inference."""
+  upgradeSession(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let tests = goSource(source).withEnvVariable("CGO_ENABLED", "0")
+      .withExec(["go", "test", "-c", "-o", "/tests", "."]).file("/tests")
+    print(container.from("alpine:3.22").withExec(["apk", "add", "git"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "git init -q && git add -A && git -c user.email=dev@example.org -c user.name=dev commit -qm snapshot"])
+      .withFile("/tests", tests)
+      .withEnvVariable("PATH", "/dev/.dagger:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+      .withEnvVariable("FAB_TEST_UPGRADE", "1")
+      .withExec(["/tests", "-test.v", "-test.run=^TestUpgradeFactory$", "-test.timeout=5m"], daggerInDaggerNewSession: true).stdout)
+    null
+  }
+
   """Two chief turns across a database reopen and prompt upgrade. Recorded models only."""
   recordedChief(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     let tests = goSource(source).withEnvVariable("CGO_ENABLED", "0")

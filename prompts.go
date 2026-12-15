@@ -514,6 +514,9 @@ func (r *Runner) AnswerPrompt(ctx context.Context, ws, id string, a PromptAnswer
 // ErrPromptResolved one no longer pending (recorded as such); ErrBadAnswer
 // an answer that does not answer it (it stays pending).
 func (r *Runner) answerPrompt(ctx context.Context, ws, id string, a PromptAnswer, by, why string) (PromptRecord, error) {
+	use := r.sessionLock(ws)
+	use.RLock()
+	defer use.RUnlock()
 	rec, err := r.Store.PromptByID(ctx, ws, id)
 	if err != nil {
 		return rec, err

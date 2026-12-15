@@ -44,7 +44,9 @@ type fakeGQL struct {
 	// failStep makes step answer with a GraphQL error.
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
-	noMessages bool
+	noMessages  bool
+	builderHead string
+	dirty       bool
 	// failAgents, if set, is the error of every agent the factory
 	// "spawned": they settle FAILED.
 	failAgents  string
@@ -335,6 +337,9 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		// As in the engine's GraphQL, the verbs return IDs.
 		var a map[string]any
 		switch {
+		case strings.Contains(q, "uncommitted { isEmpty }"):
+			git := map[string]any{"head": map[string]string{"commit": e.builderHead}, "uncommitted": map[string]bool{"isEmpty": !e.dirty}}
+			a = map[string]any{"snapshot": map[string]any{"workspace": map[string]any{"git": git}}}
 		case strings.Contains(q, "{ error }"):
 			a = map[string]any{"error": ""}
 			if state == "FAILED" {

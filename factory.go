@@ -393,6 +393,16 @@ func (f *EngineFactory) field() string {
 	return f.Module
 }
 
+// A replacement can reuse the old port, but not its service IDs, step
+// signature or machine. Forget all three before probing it.
+func (f *EngineFactory) forgetSession(ws string, c *Client) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.machines, ws)
+	delete(f.fabIDs, c.BaseURL)
+	delete(f.oldStep, c.BaseURL)
+}
+
 func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error) {
 	f.mu.Lock()
 	m, ok := f.machines[ws]

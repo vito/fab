@@ -68,6 +68,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/upgrade", s.needRunner(s.upgrade))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.callback(s.putAttachment))
@@ -580,6 +582,12 @@ func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	use := s.r.sessionLock(id)
+	if !use.TryRLock() {
+		httpError(w, http.StatusConflict, errUpgrading)
+		return
+	}
+	defer use.RUnlock()
 	s.r.sessionUsed(id)
 	ctx := r.Context()
 	if !s.r.SessionHeld(ctx, id) {
@@ -1093,7 +1101,7 @@ func agentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		storeError(w, err)
-	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy):
+	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading):
 		httpError(w, http.StatusConflict, err)
 	default:
 		httpError(w, http.StatusBadGateway, err)

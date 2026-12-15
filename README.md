@@ -218,7 +218,16 @@ old one to exit (`$FAB_HOME/serve.lock`).
 - **Upgrades** reach held sessions late: a held session keeps the factory
   module and session command it started with, so changes to `factory/` or
   `--session-cmd` reach a workstream once its session is released and
-  reopened (or after `--stop-holders`), not on restart. For callback
+  reopened, not on restart. On one workstream, open **More → Upgrade
+  session** to replace its held session now. The menu checks live agents,
+  prompts and the builder’s workspace; the host’s `gh` must be able to
+  verify the pushed heads. The server rechecks before release. Busy,
+  paused or unverified work stays put; nothing queues. A factory question
+  can stay open: to retry a failed gate, choose **Retry** separately.
+  Check Details for trace history. If reopening fails after release, the
+  ledger and git survive and the next step can open a session. Run
+  `dagger check fab-dev/upgrade-session` for an isolated failed-gate
+  exercise with two factory versions and a local Git remote. For callback
   retries, upgrade the server first (new `writeNote()` calls need the keyed
   route). Old holders benefit from the listener staying up during grace
   but keep their old retry policies. Let them finish normally; don't

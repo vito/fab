@@ -83,7 +83,9 @@ module Api exposing
     , getWorkstreams
     , sendToAgent
     , steer
+    , previewUpgrade
     , tick
+    , upgradeSession
     , wsHref
     , scopeHref
     , revisionKey
@@ -678,6 +680,16 @@ getWorkstream id =
 steer : String -> String -> (Result Error () -> msg) -> Cmd msg
 steer id text =
     post ("/v1/workstreams/" ++ escape id ++ "/steer") (E.object [ ( "text", E.string text ) ]) (D.succeed ())
+
+
+previewUpgrade : String -> (Result Error String -> msg) -> Cmd msg
+previewUpgrade id =
+    get ("/v1/workstreams/" ++ escape id ++ "/upgrade") (D.field "generation" D.string)
+
+
+upgradeSession : String -> String -> (Result Error String -> msg) -> Cmd msg
+upgradeSession id generation =
+    post ("/v1/workstreams/" ++ escape id ++ "/upgrade") (E.object [ ( "generation", E.string generation ) ]) (str "traceId")
 
 
 tick : String -> (Result Error () -> msg) -> Cmd msg

@@ -107,6 +107,7 @@ type Runner struct {
 	deleting   map[string]bool
 	deleteMu   sync.RWMutex // moves and deletions exclude each other and answer relays
 	controls   sync.Map     // handle -> in-flight owner control; don't race Resume with Stop
+	sessionUse sync.Map     // workstream -> *sync.RWMutex; see sessionLock
 
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
@@ -326,6 +327,9 @@ func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 }
 
 func (r *Runner) step(ctx context.Context, ev Event) error {
+	use := r.sessionLock(ev.WS)
+	use.RLock()
+	defer use.RUnlock()
 	r.mu.Lock()
 	if r.deleting[ev.WS] {
 		r.mu.Unlock()
@@ -459,6 +463,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 // next event (a steer, say) opens a fresh session, and the factory
 // respawns a builder on the branch head when it needs one.
 func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
+	use := r.sessionLock(ws)
+	use.RLock()
+	defer use.RUnlock()
 	if r.Sessions == nil {
 		return
 	}
@@ -1015,6 +1022,12 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 		return d, relay, nil
 	}
 	if q.Agent != "" {
+		// A note outside the tree can still address a workstream agent.
+		if a, err := r.Store.Agent(ctx, q.Agent); err == nil {
+			use := r.sessionLock(a.WS)
+			use.RLock()
+			defer use.RUnlock()
+		}
 		receipt, err := r.Agents.Send(ctx, q.Agent, msg)
 		if err != nil {
 			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
@@ -1080,6 +1093,11 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 	if err != nil {
 		return result, err
 	}
+	use := r.sessionLock(a.WS)
+	if !use.TryRLock() {
+		return result, errUpgrading
+	}
+	defer use.RUnlock()
 	if resume {
 		if _, busy := r.controls.LoadOrStore(handle, true); busy {
 			return result, errAgentBusy
@@ -1158,6 +1176,11 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 	if err != nil {
 		return "", err
 	}
+	use := r.sessionLock(a.WS)
+	if !use.TryRLock() {
+		return "", errUpgrading
+	}
+	defer use.RUnlock()
 	if _, busy := r.controls.LoadOrStore(handle, true); busy {
 		return "", errAgentBusy
 	}

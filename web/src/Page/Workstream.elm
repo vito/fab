@@ -31,6 +31,8 @@ type alias Model =
     , refresh : Int
     , transcriptRequests : Dict String Int
     , steerRequest : Int
+    , upgrade : Upgrade
+    , upgradeRequest : Int
     , tickRequest : Int
     , detail : Maybe WorkstreamDetail
     , gone : Bool
@@ -55,8 +57,20 @@ type alias Model =
     }
 
 
+type Upgrade
+    = Checking
+    | Available String
+    | Unavailable String
+    | Upgrading
+    | Upgraded String
+    | UpgradeFailed String
+
+
 type Msg
     = Loaded Int Msg
+    | CheckedUpgrade Int (Result Api.Error String)
+    | UpgradeSession
+    | GotUpgrade (Result Api.Error String)
     | GotDetail (Result Api.Error WorkstreamDetail)
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
@@ -93,6 +107,8 @@ init _ wsId agent =
             , refresh = 0
             , transcriptRequests = Dict.empty
             , steerRequest = 0
+            , upgrade = Checking
+            , upgradeRequest = 0
             , tickRequest = 0
             , detail = Nothing
             , gone = False
@@ -316,7 +332,41 @@ update shared msg model =
             ( { model | raw = not model.raw }, Cmd.none )
 
         ToggleMenu ->
-            ( { model | menu = not model.menu }, Cmd.none )
+            if not model.menu && model.upgrade /= Upgrading && Maybe.map .session model.detail == Just "held" then
+                ( { model | menu = True, upgrade = Checking, upgradeRequest = model.upgradeRequest + 1 }
+                , Api.previewUpgrade model.id (CheckedUpgrade (model.upgradeRequest + 1))
+                )
+
+            else
+                ( { model | menu = not model.menu }, Cmd.none )
+
+        CheckedUpgrade request result ->
+            if request /= model.upgradeRequest || model.upgrade /= Checking then
+                ( model, Cmd.none )
+
+            else
+                case result of
+                    Ok generation ->
+                        ( { model | upgrade = Available generation }, Cmd.none )
+
+                    Err e ->
+                        ( { model | upgrade = Unavailable e.message }, Cmd.none )
+
+        UpgradeSession ->
+            case model.upgrade of
+                Available generation ->
+                    ( { model | menu = False, upgrade = Upgrading }, Api.upgradeSession model.id generation GotUpgrade )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotUpgrade result ->
+            case result of
+                Ok trace ->
+                    reload { model | upgrade = Upgraded trace }
+
+                Err e ->
+                    reload { model | upgrade = UpgradeFailed e.message }
 
         Tick ->
             if hasTarget model then
@@ -564,7 +614,11 @@ header shared model d st =
                     Just s
 
                 [] ->
-                    List.reverse own |> List.head
+                    if d.session == "held" then
+                        Nothing
+
+                    else
+                        List.reverse own |> List.head
     in
     div [ class "page-head" ]
         [ div [ class "page-crumbs" ] [ Ui.crumbs w.id ]
@@ -595,6 +649,7 @@ header shared model d st =
                         , a [ class "menu-item", href (Api.scopeHref w.id) ] [ Ui.icon Icon.folderTree, text "Scope" ]
                         , a [ class "menu-item", href (Api.memoryHref [ ( "scope", w.id ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
                         , button [ type_ "button", class "menu-item danger", onClick OpenDelete, id "delete" ] [ Ui.icon Icon.trash2, text "Delete…" ]
+                        , Ui.when (d.session == "held") (upgradeMenu model.upgrade)
                         ]
                     )
                 ]
@@ -620,7 +675,50 @@ header shared model d st =
             )
         , stepper w.phase st.round
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
+        , case model.upgrade of
+            Upgrading ->
+                div [ class "hint" ] [ text "Checking and replacing this session…" ]
+
+            Upgraded trace ->
+                div [ class "hint" ]
+                    [ text "Session upgraded. No work started. "
+                    , if trace == "" then
+                        text "New trace unavailable."
+
+                      else
+                        Ui.cloudLink d.cloud trace "" "New session trace" |> Maybe.withDefault (Ui.mono trace)
+                    ]
+
+            UpgradeFailed reason ->
+                Ui.errorBanner ("Session upgrade: " ++ reason)
+
+            _ ->
+                Ui.none
         ]
+
+
+upgradeMenu : Upgrade -> Html Msg
+upgradeMenu upgrade =
+    let
+        hint explanation =
+            div [ class "hint" ] [ text explanation ]
+    in
+    div [ class "menu-upgrade" ]
+        (case upgrade of
+            Available _ ->
+                [ button [ type_ "button", class "menu-item", onClick UpgradeSession ] [ Ui.icon Icon.layers, text "Upgrade session" ]
+                , hint "Replace this session and end its agents. Keeps pushed work and open questions. No retry."
+                ]
+
+            Checking ->
+                [ hint "Checking session…" ]
+
+            Unavailable reason ->
+                [ hint ("Can’t upgrade session: " ++ reason) ]
+
+            _ ->
+                []
+        )
 
 
 stepper : String -> Api.Rounds -> Html msg
@@ -1169,6 +1267,12 @@ story roles questions e =
 
         "agent.stopped" ->
             Just ( Icon.square, "tone-red", [ text "You stopped ", who (fieldStr "handle" d) ] )
+
+        "session.upgraded" ->
+            Just ( Icon.layers, "tone-green", [ text "You upgraded the session" ] )
+
+        "session.upgrade-failed" ->
+            Just ( Icon.circleAlert, "tone-red", [ text ("Session upgrade: " ++ fieldStr "error" d) ] )
 
         "question.asked" ->
             Just ( Icon.circleQuestionMark, "tone-orange", [ text "Asked: ", quote 300 (fieldStr "text" d) ] )
