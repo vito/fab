@@ -838,13 +838,17 @@ step, exception or next action doesn't match what ships.
   arrows with `factory.machine`, checks the gate-cap controls against their
   actual destinations, and compares playback with `step` on canned observations.
   Try the guide with the keyboard on a narrow screen. Edit and accept the
-  proposal, inspect the export brief, answer JSON and start. In Waiting on you,
-  answer the builder and switch to Notes: look for the same decision there.
-  Check the task again after merge. Nothing in the guide writes to the server.
+  proposal, inspect the export brief, answer JSON, choose `sample/atlas`
+  and start. In Waiting on you, answer the builder and switch to Notes:
+  look for the same question and answer there. Check the task after merge,
+  steer and a second merge. Try Stop and Abandon, and check the arrows on
+  drafts without a PASS. Nothing in the guide writes to the server.
 - Separately, follow `atlas/export` in a fresh demo (`fab-dev/lifecycle.mjs`).
   Check the inherited decision and the sibling exclusion in Brief, then
   compare the two blocked tasks before and after CSV. Verify both revisions,
-  prefill without a start, adoption at the same path and completion evidence.
+  a blank Repo before choosing `sample/atlas`, adoption at the same path
+  and completion evidence. Check the answer in Memory after reload: only
+  the answering revision pairs the decision with the preceding question.
   The demo scripts a gate **rerun** and **simulates** the owner merge; it
   isn't evidence for the automatic kick-back.
 - Check causes and waits too. Compare each route with `factory/rules.dang`,

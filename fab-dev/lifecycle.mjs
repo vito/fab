@@ -120,6 +120,7 @@ try {
     }));
     assert.equal(paths.length, await guide.locator('.cause:visible').count());
     assert(await guide.locator('.hold').innerText());
+    if (from === 'deliver') assert.match(await guide.locator('.hold').innerText(), /ready PR.*Convert to draft before Retry/);
     for (const p of paths) {
       assert.equal(p.from, from);
       assert(p.drawn, `${from} → ${p.to} disconnected`);
@@ -135,20 +136,46 @@ try {
   assert.deepEqual(edges.sort(), machine.transitions.map(t => `${t.from}:${t.to}`).sort());
   await press('Back to example');
   await phase('done');
+  const edge = (from, to) => guide.locator(`path[data-from="${from}"][data-to="${to}"]`);
+  const pathLabels = () => guide.locator('.path-label:visible').allTextContents();
+  const dropped = async (from, cause) => {
+    assert.equal(await edge(from, 'failed').count(), 1);
+    assert.equal(await guide.locator('path[data-to=failed]').count(), 1);
+    assert.equal(await guide.locator('path[data-from=failed]').count(), 0);
+    assert((await pathLabels()).includes(cause));
+    assert(!(await pathLabels()).includes('Retry'));
+    assert.match(await guide.locator('.origin').innerText(), /dropped/);
+  };
+  const override = async label => {
+    assert.equal(await edge('gate','deliver').count(), 1);
+    const labels = await pathLabels();
+    assert(labels.includes(label) && !labels.includes('PASS'));
+  };
   for (const {action, to} of JSON.parse(process.env.GATE_CHOICES)) {
     await press('Third BLOCK');
     await phase('gate');
     await press(action);
     await phase(to);
+    if (to === 'failed') await dropped('gate', 'Stop');
+    if (to === 'deliver') await override('Accept risk · BLOCK');
+    if (to === 'build') assert((await pathLabels()).includes('Kick back'));
   }
   for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
       ['No verdict','Deliver anyway as a draft','deliver'], ['PR closed','Reopen','deliver'],
-      ['Failure','Retry','build'], ['Failure','Abandon','failed']]) {
+      ['PR closed','Abandon','failed'], ['Failure','Retry','build'], ['Failure','Abandon','failed']]) {
     await press(scenario);
     await press(action);
     await phase(to);
+    if (scenario === 'PR closed' && to === 'failed') await dropped('deliver','Abandon');
+    if (scenario === 'Failure' && to === 'failed') await dropped('build','Build failed');
+    if (action === 'Retry') assert.equal(await edge('failed','build').count(), 1);
+    if (scenario === 'No verdict' && to === 'deliver') {
+      await override('No verdict · deliver');
+      await press('Next frame');
+      await override('No verdict · deliver');
+    }
+    if (action === 'Yes') assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes.*decision/s);
   }
-  assert.match(await guide.locator('.origin').innerText(), /dropped/);
   assert.match(await activity.innerText(), /Ready/);
   await press('Review blocks');
   await press('Pause');
@@ -309,7 +336,9 @@ try {
   await page.reload();
   assert.equal(await decision.locator('.note-card-question').innerText(), 'Include cancelled orders?');
   assert.equal(await decision.locator('.note-card-text').innerText(), 'Yes');
-  assert.equal(await decisions.locator('[data-note="atlas/locale"]').locator('.note-card-question').count(), 0);
+  const standalone = page.locator('.mem-board [data-note="atlas/locale"]');
+  assert.equal(await standalone.locator('.note-card-text').innerText(), 'Use UTC');
+  assert.equal(await standalone.locator('.note-card-question').count(), 0);
   assert.deepEqual(historyRequests, []);
   page.off('request', trackHistory);
   await note({ id: followUp, kind: 'DECISION', by: 'USER', text: 'Only partials' });

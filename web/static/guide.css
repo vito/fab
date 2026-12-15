@@ -104,7 +104,8 @@
 .guide .origin .note-card { padding: 12px 20px; gap: 5px; }
 .guide .origin .note-card-text { font-size: 18px; }
 .guide .origin .note-card-foot { display: none; }
-.guide .track > svg { display: block; }
+.guide .drawing > svg { display: block; }
+.guide .track:not(.inspecting) .drawing::before { content: ''; position: absolute; z-index: -1; inset: 58px auto 24px 170px; border-left: 1px dashed var(--border); }
 .guide .drawing > svg > path { fill: none; stroke: var(--ink); stroke-width: 1.5; }
 .guide .drawing > svg .done-build { stroke-dasharray: 4 4; }
 .guide .kick .drawing .gate-build, .guide .retry .drawing .failed-build, .guide .steering .drawing .done-build { stroke: var(--red); stroke-dasharray: none; stroke-width: 2.5; }
@@ -119,7 +120,11 @@
 .guide .station.active .pill { color: var(--fg); background: color-mix(in srgb, var(--tone) 25%, var(--surface)); outline: 2px solid var(--tone); box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 23%, transparent); }
 .guide .path-label { font-size: 12px; font-weight: 550; background: var(--bg); color: var(--fg-muted); padding: 3px 6px; }
 .guide .start { left: 176px; top: 7px; }
-.guide .pass { left: 176px; top: 239px; color: var(--green); }
+.guide .pass, .guide .override { left: 176px; top: 239px; color: var(--green); }
+.guide .override { color: var(--fg); }
+.guide .stop, .guide .failure, .guide .abandon { left: 50px; top: 232px; color: var(--red); }
+.guide .failure { top: 194px; }
+.guide .abandon { left: 72px; top: 248px; }
 .guide .merge { left: 176px; top: 328px; }
 .guide .loop { top: 159px; left: 1px; color: var(--red); }
 .guide .steer-label { top: 302px; left: 298px; }
@@ -131,8 +136,8 @@
 .guide .at-deliver { --y: 294px; }
 .guide .at-done { --y: 386px; }
 .guide .at-failed { --y: 294px; }
-.guide .at-failed::before { width: 356px; height: 45px; border: 1px solid var(--accent); border-radius: 0 0 0 10px; border-width: 0 0 1px 1px; background: none; top: calc(50% + 21px); }
-.guide .at-failed::after { top: calc(50% + 62px); }
+.guide .at-failed::before { width: 356px; height: 16px; border: 1px solid var(--accent); border-radius: 0 0 0 10px; border-width: 0 0 1px 1px; background: none; top: calc(50% + 21px); }
+.guide .at-failed::after { top: calc(50% + 33px); }
 .guide .inspecting .pointer { --y: 210px; }
 .guide .inspecting .pointer::before, .guide .inspecting .pointer::after { display: none; }
 .guide .activity-card { gap: 16px; font-size: 16px; }
@@ -172,7 +177,9 @@
   .guide .latest .note-card, .guide .prev-rev .note-card { padding: 20px; }
   .guide .latest .note-card-id, .guide .latest .pill { font-size: 13px; }
   .guide .latest .note-card-text { font-size: 28px; }
-  .guide .leader::after { width: 18px; }
+  .guide .leader::after { width: 14px; }
+  .guide .leader.content, .guide .leader.kind { right: calc(100% + 5px); }
+  .guide .leader.author { left: calc(100% + 5px); }
   .guide .latest .tags { gap: 6px; }
   .guide .spread { margin-top: 30px; }
   .guide .spread .prev-rev, .guide .spread .latest { position: relative; transform: none; margin-bottom: 14px; }
@@ -277,7 +284,7 @@
 }
 @media (max-width: 365px) {
   .guide .leader { font-size: 11px; }
-  .guide .leader.author::after { width: 20px; }
+  .guide .leader.author::after { width: 12px; }
   .guide .leader.content::after, .guide .leader.kind::after { width: 8px; }
   .guide .latest .note-card-text { font-size: 22px; }
   .guide .latest .pill { padding-inline: 7px; }

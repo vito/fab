@@ -563,9 +563,56 @@ stay here =
         "intake" -> "Steer adds to the brief"
         "build" -> "No push + own blocking question: wait. Steers queue until last answer."
         "gate" -> "Third BLOCK: owner decides. No verdict: Rerun the gate."
-        "deliver" -> "Owner merges · closed? Reopen or Open a new PR"
+        "deliver" -> "Owner merges · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
         "done" -> "Reporter may still be writing"
         _ -> "Abandon → DROPPED · no retry after Stop or Abandon"
+
+
+-- Scenario shortcuts enter partway through the same illustration. Fill in
+-- the lead-in for the drawing only, not for Previous frame or note history.
+trail : List Step -> List ( Step, Step )
+trail frames =
+    let
+        before first =
+            case first of
+                Intake -> []
+                Failed -> [ Build, Intake ]
+                Closed -> [ Draft "PASS", Pass, CleanBuild, Intake ]
+                Done -> [ Merged, Draft "PASS", Pass, CleanBuild, Intake ]
+                Capped -> [ Repair, Block, Repair, Block, Build, Intake ]
+                Block -> [ Build, Intake ]
+                Incomplete -> [ Build, Intake ]
+                _ -> [ Intake ]
+
+        steps =
+            case List.reverse frames of
+                first :: _ -> frames ++ before first
+                [] -> []
+    in
+    List.map2 Tuple.pair (List.drop 1 steps) steps
+        |> List.filter (\( from, to ) -> phase from /= phase to)
+
+
+-- The newest traversal determines each label, even across waits in the
+-- same phase. In particular, a draft needn't mean the gate passed.
+pathLabel : ( Step, Step ) -> Html msg
+pathLabel transition =
+    let
+        label position copy = span [ class ("path-label " ++ position) ] [ text copy ]
+    in
+    case transition of
+        ( Capped, Abandoned ) -> label "stop" "Stop"
+        ( Closed, Abandoned ) -> label "abandon" "Abandon"
+        ( _, Failed ) -> label "failure" "Build failed"
+        ( Failed, CleanBuild ) -> label "loop" "Retry"
+        ( Capped, Repair ) -> label "loop" "Kick back"
+        ( Block, Repair ) -> label "loop" "BLOCK"
+        ( Capped, Opening _ ) -> label "override" "Accept risk · BLOCK"
+        ( Incomplete, Opening _ ) -> label "override" "No verdict · deliver"
+        ( Pass, _ ) -> label "pass" "PASS"
+        ( Merged, Done ) -> label "merge" "Fab sees merge"
+        ( Done, Reopened ) -> label "steer-label" "Steer"
+        _ -> Ui.none
 
 
 graph : Model -> Step -> Html Model
@@ -579,10 +626,12 @@ graph m step =
             button [ class "station", classList [ ( "active", here == key ) ], style "left" x, style "top" y
                 , attribute "data-phase" key, pressed (here == key), onClick (focus key), title ("Routes from " ++ Ui.phaseLabel key) ] [ Ui.phasePill key ]
         outgoing = List.filter (\edge -> edge.from == here) edges
-        visible edge =
-            if inspecting then edge.from == here
-            else if failed then (edge.from == "failed" && edge.to == "build") || (edge.to == "failed" && edge.from == "build") || (edge.from == "intake" && edge.to == "build")
-            else edge.to /= "failed" && edge.from /= "failed" && not (edge.from == "deliver" && edge.to == "build")
+        history = trail m.frames
+        traversal edge =
+            List.filter (\( from, to ) -> phase from == edge.from && phase to == edge.to) history |> List.head
+        visible = if inspecting then outgoing else List.filter (\edge -> traversal edge /= Nothing) edges
+        labels = if inspecting then [] else List.filterMap traversal visible |> List.map pathLabel
+        retry = List.member ( Failed, CleanBuild ) history
         route e =
             Svg.path [ S.d e.curve, S.class (e.from ++ "-" ++ e.to), S.markerEnd "url(#tip)", attribute "data-from" e.from, attribute "data-to" e.to ] []
         scenario label target =
@@ -592,26 +641,22 @@ graph m step =
     in
     div [ class "map" ]
         [ div [ class "track" ] [ div [ class "origin" ] [ note (taskAt m) ] ]
-        , div [ class "track", classList [ ( "kick", step == Block || step == Repair ), ( "retry", failed ), ( "steering", step == Done || step == Reopened ), ( "inspecting", inspecting ) ] ]
+        , div [ class "track", classList [ ( "kick", step == Repair ), ( "retry", retry && step == CleanBuild ), ( "steering", step == Reopened ), ( "inspecting", inspecting ) ] ]
             [ div [ class "drawing" ]
-                [ Svg.svg [ S.viewBox "0 0 360 410", S.width "360", S.height "410", attribute "aria-hidden" "true" ]
+                ([ Svg.svg [ S.viewBox "0 0 360 410", S.width "360", S.height "410", attribute "aria-hidden" "true" ]
                     (Svg.defs []
                         [ Svg.marker [ S.id "tip", S.markerWidth "7", S.markerHeight "7", S.refX "6", S.refY "3", S.orient "auto" ]
                             [ Svg.path [ S.d "M0 0 L6 3 L0 6Z", S.fill "context-stroke" ] [] ] ]
                      :: Svg.path [ S.d "M170 0 V39", S.markerEnd "url(#tip)" ] []
-                     :: List.map route (List.filter visible edges))
+                     :: List.map route visible)
                 , node "intake" "170px" "58px"
                 , node "build" "170px" "134px"
                 , node "gate" "170px" "210px"
                 , node "deliver" "170px" "294px"
                 , node "done" "170px" "386px"
-                , Ui.when (failed || inspecting) (node "failed" "46px" "294px")
+                , Ui.when (failed || retry || inspecting) (node "failed" "46px" "294px")
                 , span [ class "path-label start" ] [ text "Start" ]
-                , Ui.when (not inspecting) (span [ class "path-label loop" ] [ text (if failed then "Retry" else "BLOCK") ])
-                , Ui.when (not (inspecting || failed)) (span [ class "path-label pass" ] [ text "PASS" ])
-                , Ui.when (not (inspecting || failed)) (span [ class "path-label merge" ] [ text "Fab sees merge" ])
-                , Ui.when (not (inspecting || failed)) (span [ class "path-label steer-label" ] [ text "Steer" ])
-                ]
+                ] ++ labels)
             , div [ class ("pointer at-" ++ here) ]
                 [ if inspecting then
                     div [ class "card activity-card routes" ]
