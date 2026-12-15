@@ -62,20 +62,36 @@ let editorRoles(source: Workspace!): Workspace! {
 # Built-ins include session-wide trace inspection. Never send such a
 # result back to the model. Allow local reads and the journal only.
 let guardStep(turn: LLM!, pins: [String!]!): Void {
-  let messages = turn.messages.{{content.{{id, kind, toolName}}}}
-  messages.flatMap { m => m.content }.filter { b => b.kind == LLMContentBlockKind.TOOL_CALL }.each { b =>
-    if (!["read", "grep", "find", "show", "log", "fileAt", "status", "diff", "ListSkills", "ReadSkill",
+  let blocks = turn.messages.{{content.{{id, kind, toolName, errored}}}}.flatMap { m => m.content }
+  # Even a local read of a missing file can include the parent's briefing
+  # in its failure trace. Fail closed before the next inference request.
+  if (blocks.any { b => b.kind == LLMContentBlockKind.TOOL_RESULT and b.errored }) {
+    raise "editor tool failed; withholding diagnostic trace"
+  }
+  blocks.filter { b => b.kind == LLMContentBlockKind.TOOL_CALL }.each { b =>
+    if (!["read", "grep", "find", "show", "log", "fileAt", "status", "diff", "ListSkills", "ReadSkill", "todoWrite",
         "classifyFinding", "dismissFinding", "completeReview"].contains(b.toolName)) {
       raise "non-local tool: " + b.toolName
     }
     if (["show", "log", "fileAt"].contains(b.toolName)) {
       let refs: {{from: String, base: String, againstFrom: String, commit: String, against: String}}! = JSON.decode(toString(node(id: b.id).{{ ... on LLMContentBlock! }}.arguments))
       if (refs.from != null or refs.againstFrom != null or [refs.base, refs.commit, refs.against].any { r =>
-        r != null and r != "HEAD" and !(r.length >= 7 and pins.any { sha => sha.hasPrefix(r) })
+        r != null and r != "HEAD" and !(r.length >= 4 and pins.filter { sha => sha.hasPrefix(r) }.length == 1)
       }) { raise "non-local git reference" }
     }
   }
   null
+}
+
+let guardedStep(turn: LLM!, pins: [String!]!): LLM! {
+  let next = turn.step.sync
+  guardStep(next, pins)
+  next
+}
+
+let playback(turn: LLM!, call: {{kind: String!, callId: String!, toolName: String!, arguments: String!}}!, pins: [String!]!): LLM! {
+  let tape = JSON.encode(turn.messages.{{role, content.{{kind, text}}}}).trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + "]"
+  guardedStep(turn.withModel("recording/" + tape.toBase64), pins)
 }
 
 let editorTurn(seed: LLM!, canned: Boolean!, count: Int!, pins: [String!]!): LLM! {
@@ -93,11 +109,17 @@ let editorTurn(seed: LLM!, canned: Boolean!, count: Int!, pins: [String!]!): LLM
       {{kind: "TOOL_CALL", callId: "base", toolName: "show", arguments: JSON.encode({{commit: pins[1]!, maxLines: 2}})}},
       {{kind: "TOOL_CALL", callId: "one", toolName: "classifyFinding", arguments: args}},
       {{kind: "TOOL_CALL", callId: "two", toolName: "completeReview", arguments: "{}"}}]
-    recorded.each { call =>
-      let tape = JSON.encode(turn.messages.{{role, content.{{kind, text}}}}).trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + "]"
-      turn = turn.withModel("recording/" + tape.toBase64).step.sync
-      guardStep(turn, pins)
+    if (pins[0]!.hasPrefix("e5532f6")) {
+      # Exercise a missing doc under the same expertise as the live editor.
+      # This result can include the enclosing agent's assignment.
+      let read = {{kind: "TOOL_CALL", callId: "missing", toolName: "read", arguments: JSON.encode({{filePath: "web/AGENTS.md"}})}}
+      let withheld = playback(turn, read, pins).model rescue { e: Error! => e.message }
+      assert { withheld == "editor tool failed; withholding diagnostic trace" }
+      recorded = [
+        {{kind: "TOOL_CALL", callId: "tasks", toolName: "todoWrite", arguments: JSON.encode({{pending: ["review"]}})}},
+        {{kind: "TOOL_CALL", callId: "ui", toolName: "show", arguments: JSON.encode({{commit: "49a37b6", maxLines: 3}})}}] + recorded
     }
+    recorded.each { call => turn = playback(turn, call, pins) }
     let denied = guardStep(turn, []) rescue { e: Error! => e.message }
     assert { denied == "non-local git reference" }
     return turn
@@ -105,8 +127,7 @@ let editorTurn(seed: LLM!, canned: Boolean!, count: Int!, pins: [String!]!): LLM
   let left = 16
   loop {
     if (left == 0) { raise "editor step limit" }
-    turn = turn.step.sync
-    guardStep(turn, pins)
+    turn = guardedStep(turn, pins)
     if (!turn.hasPending) { break }
     left = left - 1
   }
@@ -144,7 +165,10 @@ let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned:
   if (!findings.isEmpty) {
     let seed = reviewer.replayEditor(source: editorRoles(source), head: head, base: base, since: since, journal: frozen,
       briefing: dir.file(c.input + ".txt").contents, fab: svc, endpoint: endpoint, token: g.editor, model: model)
-    let turn = editorTurn(seed, canned, findings.length, [x.head, x.base, x.since])
+    if (seed.model != model) { raise "editor model mismatch: " + seed.model }
+    let commits = head.log(base: base).{{sha}}.map { commit => commit.sha }
+    let pins = ([x.head, x.base, x.since] + commits).uniq
+    let turn = editorTurn(seed, canned, findings.length, pins)
     usage = JSON.encode(turn.tokenUsage.{{inputTokens, outputTokens, cachedTokenReads, cachedTokenWrites, totalTokens}})
   }
   let journal = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
