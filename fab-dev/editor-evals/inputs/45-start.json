@@ -1,0 +1,83 @@
+{
+  "repo": "vito/fab",
+  "editorSpan": "756eebe859da2fc2",
+  "origin": "reconstructed",
+  "base": "a5f755f91db95eaabacb370be9b699f048d628f7",
+  "head": "8e2d0ce1af633129241e75b22378f6502e07d805",
+  "round": 2,
+  "previousNumbers": [],
+  "previousBlockers": [],
+  "since": "",
+  "findings": [
+    {
+      "original": 3,
+      "actor": "general",
+      "finding": {
+        "claim": "One project @agent that loads but errors during composition prevents any agent in that stage from starting. Only discovery loadErrors are isolated; retry against the same head runs the same failing entry.",
+        "worth": "Fab can't spawn a builder to repair the broken tool itself.",
+        "severity": "CONCERN",
+        "fix": "Isolate project composition failures per module, logging the failure and retaining the last good conversation. Test a throwing @agent alongside a healthy one.",
+        "fixKind": "change",
+        "reproduction": "In DangEval I paired shared with a Broken.agent that raises \"not configured\": project(..., stage: \"build\").expertise failed with `compose agent \"broken:agent\": not configured`, whereas a syntax error in Broken left shared:enable available.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "factory/repo-tools.dang",
+            "line": 48,
+            "evidence": "bound.compose(entries)"
+          },
+          {
+            "path": "factory/repo-tools.dang",
+            "line": 40,
+            "evidence": "if (item.loadError != \"\") {"
+          },
+          {
+            "path": "factory/main.dang",
+            "line": 591,
+            "evidence": "let base = builderGithub.readonly(project(agentLLM(s.workstream), ws, \"build\"))"
+          },
+          {
+            "path": "factory/main.dang",
+            "line": 301,
+            "evidence": "let o = observe(s, e, prov) rescue { err: Error! => Observed(error: plain(err.message)) }"
+          }
+        ]
+      }
+    },
+    {
+      "original": 6,
+      "actor": "behavior",
+      "finding": {
+        "claim": "A malformed dagger.toml or a project @agent that raises while composing now prevents even a harness-only builder from starting. Only errors reported as item.loadError are skipped. Shouldn't the builder still be able to repair the checkout?",
+        "worth": "Owners must fix broken tool configuration outside Fab before retrying the same workstream.",
+        "severity": "CONCERN",
+        "fix": "Catch target discovery and composition errors in repoBase, log which project tools failed, and fall back to the bound workspace with harness tools. Test both invalid TOML and a raising entry.",
+        "fixKind": "change",
+        "reproduction": "I spawned recorded conversations with editor and committer on both fixtures: the old withWorkspace path exposed both, while project failed with “unexpected token unclosed table key” and “compose agent \"shared:enable\": this tool is broken” respectively.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "factory/repo-tools.dang",
+            "line": 26,
+            "evidence": "let project = if (target.envList.contains(environment)) {"
+          },
+          {
+            "path": "factory/repo-tools.dang",
+            "line": 40,
+            "evidence": "if (item.loadError != \"\") {"
+          },
+          {
+            "path": "factory/repo-tools.dang",
+            "line": 48,
+            "evidence": "bound.compose(entries)"
+          },
+          {
+            "path": "factory/main.dang",
+            "line": 591,
+            "evidence": "let base = builderGithub.readonly(project(agentLLM(s.workstream), ws, \"build\"))"
+          }
+        ]
+      }
+    }
+  ]
+}

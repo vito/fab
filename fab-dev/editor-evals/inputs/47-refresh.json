@@ -1,0 +1,143 @@
+{
+  "repo": "vito/fab",
+  "editorSpan": "15051ea60823ab2d",
+  "origin": "reconstructed",
+  "base": "312c5acf499ef339d39a75012b326c43b9b150b6",
+  "head": "e5532f65a54aca56f7c938981f1570b306da4be5",
+  "round": 1,
+  "previousNumbers": [],
+  "previousBlockers": [],
+  "since": "",
+  "findings": [
+    {
+      "original": 1,
+      "actor": "general",
+      "finding": {
+        "claim": "Editing the Steer field before its POST returns hides even a failure of the only submission. Could the page preserve the new draft without discarding the previous send’s outcome?",
+        "worth": "The owner may assume the builder received guidance that never arrived.",
+        "severity": "CONCERN",
+        "fix": "Track draft edits separately from the submission ID. Clear only an unchanged draft on success and label failures as applying to the previous send when the draft changed.",
+        "fixKind": "change",
+        "reproduction": "Chromium repro.mjs held POST /steer, filled 'Next draft', then returned 500 'cannot append event'; the draft remained but the error count was 0.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 292,
+            "evidence": "( { model | steer = s, steerStatus = \"\", steerRequest = model.steerRequest + 1 }, Cmd.none )"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 304,
+            "evidence": "if request /= model.steerRequest then"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 313,
+            "evidence": "( { model | steerStatus = e.message }, Cmd.none )"
+          }
+        ]
+      }
+    },
+    {
+      "original": 2,
+      "actor": "general",
+      "finding": {
+        "claim": "Can we keep live refresh making progress when feed events arrive faster than the reads? Each reload retires all previous requests immediately, so even successful, in-order responses can leave the workstream loading or showing old details until there's a quiet gap.",
+        "worth": "Owners on slow connections lose live updates during bursts of activity.",
+        "severity": "CONCERN",
+        "fix": "Coalesce overlapping feed refreshes per resource, keeping one pending refresh, or reject responses older than the last applied request for that resource. Preserve visit and transcript reopen checks.",
+        "fixKind": "change",
+        "reproduction": "Chromium repro.mjs triggered the next debounced refresh before releasing each detail GET in order: zero headings after five successes, then 'Import orders' on the first quiet response.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 174,
+            "evidence": "if request == model.refresh then"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 150,
+            "evidence": "Set.foldl loadTranscript ( { model | refresh = next }, reads ) model.open"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 232,
+            "evidence": "if Set.member h model.open && Dict.get h model.transcriptRequests == Just request then"
+          },
+          {
+            "path": "web/src/Main.elm",
+            "line": 431,
+            "evidence": "reload model"
+          }
+        ]
+      }
+    },
+    {
+      "original": 4,
+      "actor": "behavior",
+      "finding": {
+        "claim": "Editing the Steer box before the POST returns now drops the result of the only submission, including a 500. Can we keep the newer draft without losing the failure or skipping the success refresh?",
+        "worth": "The owner can't tell whether the factory received the instruction before retrying.",
+        "severity": "CONCERN",
+        "fix": "Track submissions separately from draft edits. Report the latest submission’s result and refresh on success; only clear the draft if its edit version still matches.",
+        "fixKind": "change",
+        "reproduction": "In Chromium I held the sole steer POST, edited the draft, then returned 500: base showed “failed to append” with the edit intact; head kept the edit but showed no status.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 292,
+            "evidence": "( { model | steer = s, steerStatus = \"\", steerRequest = model.steerRequest + 1 }, Cmd.none )"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 304,
+            "evidence": "if request /= model.steerRequest then"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 313,
+            "evidence": "( { model | steerStatus = e.message }, Cmd.none )"
+          }
+        ]
+      }
+    },
+    {
+      "original": 5,
+      "actor": "behavior",
+      "finding": {
+        "claim": "When feed refreshes overlap, the page can stay on Loading despite receiving successful details in order. Could we reject reads superseded by a newer result, rather than just a newer request?",
+        "worth": "On a slow connection the owner can't see progress until activity subsides.",
+        "severity": "CONCERN",
+        "fix": "Coalesce background refreshes per resource with one trailing reload, or track the last applied response per resource. Keep visit and target checks, and test overlapping in-order responses too.",
+        "fixKind": "change",
+        "reproduction": "In Chromium I released each successful GET just after the next debounced GET started: base showed headings update 1 through 5, head had no heading for all five until the final outstanding GET returned.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 174,
+            "evidence": "if request == model.refresh then"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 150,
+            "evidence": "Set.foldl loadTranscript ( { model | refresh = next }, reads ) model.open"
+          },
+          {
+            "path": "web/src/Page/Workstream.elm",
+            "line": 232,
+            "evidence": "if Set.member h model.open && Dict.get h model.transcriptRequests == Just request then"
+          },
+          {
+            "path": "web/src/Main.elm",
+            "line": 431,
+            "evidence": "reload model"
+          }
+        ]
+      }
+    }
+  ]
+}

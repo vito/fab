@@ -1,0 +1,212 @@
+# Model calls live only behind editorEval. The check uses the recording
+# provider and the same disposable journal, tool binding and projection.
+let evalReport(source: Workspace!): Container! {
+  container.from("python:3.13-alpine").withWorkdir("/report").withDirectory(".", source.directory("fab-dev/editor-evals"))
+}
+
+type Sample {
+  name: String!
+  input: String!
+  select: [Int!]!
+}
+
+type Submission {
+  original: Int!
+  actor: String!
+  finding: EvalFinding!
+}
+
+type EvalFinding {
+  claim: String!
+  worth: String!
+  severity: String!
+  fix: String!
+  fixKind: String!
+  reproduction: String!
+  causedByChange: Boolean!
+  previous: Int! = 0
+  regression: String! = ""
+  locations: [EvalLocation!]!
+}
+
+type EvalLocation {
+  path: String!
+  line: Int!
+  evidence: String!
+}
+
+type Example {
+  repo: String!
+  base: String!
+  head: String!
+  since: String!
+  round: Int!
+  previousNumbers: [Int!]!
+  previousBlockers: [Int!]!
+  findings: [Submission!]!
+}
+
+let editorRoles(source: Workspace!): Workspace! {
+  directory.withDirectory("reviewer", source.directory("reviewer"))
+    .withDirectory("jev", source.directory("jev")).withDirectory("callback", source.directory("callback"))
+    .withNewFile("dagger.toml", """
+      [modules.reviewer]
+      source = "reviewer"
+      [modules.committer]
+      source = "github.com/vito/agents/committer"
+      [modules.editor]
+      source = "github.com/vito/editor@main"
+    """).asWorkspace
+}
+
+# Built-ins include session-wide trace inspection. Never send such a
+# result back to the model. Allow local reads and the journal only.
+let guardStep(turn: LLM!, pins: [String!]!): Void {
+  let blocks = turn.messages.{{content.{{id, kind, toolName, errored}}}}.flatMap { m => m.content }
+  # Even a local read of a missing file can include the parent's briefing
+  # in its failure trace. Fail closed before the next inference request.
+  if (blocks.any { b => b.kind == LLMContentBlockKind.TOOL_RESULT and b.errored }) {
+    raise "editor tool failed; withholding diagnostic trace"
+  }
+  blocks.filter { b => b.kind == LLMContentBlockKind.TOOL_CALL }.each { b =>
+    if (!["read", "grep", "find", "show", "log", "fileAt", "status", "diff", "ListSkills", "ReadSkill", "todoWrite",
+        "classifyFinding", "dismissFinding", "completeReview"].contains(b.toolName)) {
+      raise "non-local tool: " + b.toolName
+    }
+    if (["show", "log", "fileAt"].contains(b.toolName)) {
+      let refs: {{from: String, base: String, againstFrom: String, commit: String, against: String}}! = JSON.decode(toString(node(id: b.id).{{ ... on LLMContentBlock! }}.arguments))
+      if (refs.from != null or refs.againstFrom != null or [refs.base, refs.commit, refs.against].any { r =>
+        r != null and r != "HEAD" and !(r.length >= 4 and pins.filter { sha => sha.hasPrefix(r) }.length == 1)
+      }) { raise "non-local git reference" }
+    }
+  }
+  null
+}
+
+let guardedStep(turn: LLM!, pins: [String!]!): LLM! {
+  let next = turn.step.sync
+  guardStep(next, pins)
+  next
+}
+
+let playback(turn: LLM!, call: {{kind: String!, callId: String!, toolName: String!, arguments: String!}}!, pins: [String!]!): LLM! {
+  let tape = JSON.encode(turn.messages.{{role, content.{{kind, text}}}}).trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + "]"
+  guardedStep(turn.withModel("recording/" + tape.toBase64), pins)
+}
+
+let editorTurn(seed: LLM!, canned: Boolean!, count: Int!, pins: [String!]!): LLM! {
+  let turn = seed.fork(label: Random.string)
+  if (canned) {
+    let tools = turn.tools
+    assert(message: tools) { tools.contains("## classifyFinding") and tools.contains("## show") and tools.contains("## read") and !tools.contains("## gh") and !tools.contains("## recordFinding") }
+    let prompt = turn.messages.{{role, content.{{text}}}}.flatMap { m => m.content.map { b => b.text } }.join("\n")
+    assert { prompt.contains(pins[0]!) and prompt.contains("Scoped decisions") and !prompt.contains("editor-evals/key.json") }
+    assert { turn.workspace.git.head.commitSha == pins[0]! }
+    let numbers: [Int!]! = []
+    loop { if (numbers.length == count) { break }; numbers += [numbers.length + 1] }
+    let args = JSON.encode({{findings: numbers, lead: 1, severity: "IMPORTANT", causedByChange: true, why: "recorded"}})
+    let recorded = [
+      {{kind: "TOOL_CALL", callId: "base", toolName: "show", arguments: JSON.encode({{commit: pins[1]!, maxLines: 2}})}},
+      {{kind: "TOOL_CALL", callId: "one", toolName: "classifyFinding", arguments: args}},
+      {{kind: "TOOL_CALL", callId: "two", toolName: "completeReview", arguments: "{}"}}]
+    if (pins[0]!.hasPrefix("e5532f6")) {
+      # Exercise a missing doc under the same expertise as the live editor.
+      # This result can include the enclosing agent's assignment.
+      let read = {{kind: "TOOL_CALL", callId: "missing", toolName: "read", arguments: JSON.encode({{filePath: "web/AGENTS.md"}})}}
+      let withheld = playback(turn, read, pins).model rescue { e: Error! => e.message }
+      assert { withheld == "editor tool failed; withholding diagnostic trace" }
+      recorded = [
+        {{kind: "TOOL_CALL", callId: "tasks", toolName: "todoWrite", arguments: JSON.encode({{pending: ["review"]}})}},
+        {{kind: "TOOL_CALL", callId: "ui", toolName: "show", arguments: JSON.encode({{commit: "49a37b6", maxLines: 3}})}}] + recorded
+    }
+    recorded.each { call => turn = playback(turn, call, pins) }
+    let denied = guardStep(turn, []) rescue { e: Error! => e.message }
+    assert { denied == "non-local git reference" }
+    return turn
+  }
+  let left = 16
+  loop {
+    if (left == 0) { raise "editor step limit" }
+    turn = guardedStep(turn, pins)
+    if (!turn.hasPending) { break }
+    left = left - 1
+  }
+  turn
+}
+
+let trial(source: Workspace!, svc: Service!, c: Sample!, model: String!, canned: Boolean!): String! {
+  let dir = source.directory("fab-dev/editor-evals/inputs")
+  let x: Example! = JSON.decode(dir.file(c.input + ".json").contents)
+  let findings = x.findings.filter { f => c.select.contains(f.original) }
+  assert { findings.map { f => f.original } == c.select }
+  let repo = git("https://github.com/" + x.repo)
+  let head = repo.ref(x.head)
+  let base = repo.ref(x.base)
+  let since = if (x.since == "") { null } else { repo.ref(x.since) }
+  let labels = ["general", "behavior"]
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let start = Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{
+    nonce: Random.string, head: x.head, base: x.base, round: x.round, labels, policy: 1,
+    since: x.since, priorRound: x.round - 1, previousNumbers: x.previousNumbers, previousBlockers: x.previousBlockers,
+  }}))
+  let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
+  let endpoint = path + "/" + g.run
+  let control = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
+  labels.each { label, i =>
+    let token = g.finders[i]!
+    let seat = Dagger.recorder(fab: svc, endpoint: endpoint, token: token)
+    findings.filter { f => f.actor == label }.each { f =>
+      seat.request(body: JSON.encode({{token, kind: "finding", finding: f.finding}}))
+    }
+    seat.completeReview
+  }
+  let frozen = control.request(body: JSON.encode({{kind: "freeze", token: g.coordinator}}))
+  let usage = "null"
+  if (!findings.isEmpty) {
+    let seed = reviewer.replayEditor(source: editorRoles(source), head: head, base: base, since: since, journal: frozen,
+      briefing: dir.file(c.input + ".txt").contents, fab: svc, endpoint: endpoint, token: g.editor, model: model)
+    if (seed.model != model and seed.provider + "/" + seed.model != model) {
+      raise "editor model mismatch: " + seed.provider + "/" + seed.model
+    }
+    let commits = head.log(base: base).{{sha}}.map { commit => commit.sha }
+    let pins = ([x.head, x.base, x.since] + commits).uniq
+    let turn = editorTurn(seed, canned, findings.length, pins)
+    usage = JSON.encode(turn.tokenUsage.{{inputTokens, outputTokens, cachedTokenReads, cachedTokenWrites, totalTokens}})
+  }
+  let journal = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
+  let review = reviewer.tally(source: source, head: head, base: base, since: since, journal: journal)
+  let f = factory(ws: source)
+  let result = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}")
+  # No lastGate on an incomplete attempt. Never infer PASS from an empty list.
+  let gate: {{state: {{lastGate: {{
+    verdict: String!,
+    review: {{
+      verifiedSources: [Int!]!,
+      findings: [{{sources: [Int!]!, section: String!}}!]!,
+      rulings: [{{findings: [Int!]!, lead: Int!, severity: String!, causedByChange: Boolean, decision: String!, why: String!}}!]!,
+    }}!,
+  }} }}!}}! = JSON.decode(result)
+  let diagnostic: {{note: String!}}! = JSON.decode(review)
+  JSON.encode({{gate: gate.state.lastGate, error: diagnostic.note}}).trimSuffix("}") + ",\"usage\":" + usage + "}"
+}
+
+let sampleRuns(source: Workspace!, svc: Service!, only: String!, model: String!, repeat: Int!, canned: Boolean!): String! {
+  let cases: [Sample!]! = JSON.decode(source.file("fab-dev/editor-evals/cases.json").contents)
+  let selected = cases.filter { c => only == "" or only == c.name }
+  if (repeat < 1 or selected.isEmpty) { raise "select a known case and a positive repeat count" }
+  Dagger.recorder(fab: svc, endpoint: "/v1/workstreams", token: "").request(body: "{\"title\":\"Review probe\",\"path\":\"test/gate\"}")
+  let rows: [String!]! = []
+  selected.each { c =>
+    let n = 0
+    loop {
+      let start = currentTimestamp
+      let result = trial(source, svc, c, model, canned) rescue { e: Error! =>
+        if (canned) { raise e.message } else { JSON.encode({{error: reviewer.sanitizeFailure(message: e.message)}}) }
+      }
+      rows += [JSON.encode({{name: c.name, start, end: currentTimestamp}}).trimSuffix("}") + ",\"result\":" + result + "}"]
+      n += 1
+      if (n == repeat) { break }
+    }
+  }
+  "[" + rows.join(",") + "]"
+}

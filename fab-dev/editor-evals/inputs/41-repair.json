@@ -1,0 +1,82 @@
+{
+  "repo": "vito/fab",
+  "editorSpan": "f2db7027b70c9a35",
+  "origin": "reconstructed",
+  "base": "03858fabb78bf223d44b6ecde4756ae1289208a9",
+  "head": "87560d0af65d2ef3c6866c0f78f72607b00e926b",
+  "round": 2,
+  "previousNumbers": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "previousBlockers": [
+    1
+  ],
+  "since": "2b5928f9c67031be2ec9dd455203baeba988009f",
+  "findings": [
+    {
+      "original": 2,
+      "actor": "general",
+      "finding": {
+        "claim": "The three-tab case with one visible tab works, but can we also leave a slot for Pause with four background tabs? Each still holds a board feed, so five feeds plus one visible reply again exhaust Chromium’s HTTP/1.1 pool.",
+        "worth": "Owners with multiple Fab pages open can still miss the chance to pause.",
+        "severity": "CONCERN",
+        "fix": "Suspend hidden tabs’ board feeds too in boot.js. Reuse the pageshow refresh on visibility restoration to catch up on missed events, and test with five tabs.",
+        "fixKind": "change",
+        "reproduction": "Ran repro.mjs against held HTTP/1.1 streams in Chromium: five tabs with four simulated hidden (or three visible windows) yielded six streams and zero Pause POSTs until closing one page.",
+        "causedByChange": false,
+        "locations": [
+          {
+            "path": "web/static/boot.js",
+            "line": 155,
+            "evidence": "if (document.hidden) suspendReply();"
+          },
+          {
+            "path": "web/static/boot.js",
+            "line": 165,
+            "evidence": "window.addEventListener(\"pagehide\", function () { if (source) source.close(); });"
+          },
+          {
+            "path": "web/static/boot.js",
+            "line": 177,
+            "evidence": "source = new EventSource(\"/v1/events\" + (ws ? \"?ws=\" + encodeURIComponent(ws) : \"\"));"
+          }
+        ],
+        "previous": 1
+      }
+    },
+    {
+      "original": 6,
+      "actor": "behavior",
+      "finding": {
+        "claim": "The three-tab case is fixed, but four background Fab pages and one visible running conversation still queue Pause behind six HTTP/1.1 streams. Could the board feeds also yield their connections when hidden?",
+        "worth": "Owners with several workstreams open still risk missing the pause window.",
+        "severity": "CONCERN",
+        "fix": "Suspend /v1/events on hide too. On visibility, reopen it and refresh missed state using boot.js's existing pageshow logic. Extend liveTabs to five tabs.",
+        "fixKind": "change",
+        "reproduction": "Chromium repro.mjs with five tabs, simulated visibility and held HTTP/1.1 SSE saw 5 feeds and 1 Pause POST on 03858fa versus 5 feeds, 1 reply and 0 POSTs after 700 ms at head.",
+        "causedByChange": false,
+        "locations": [
+          {
+            "path": "web/static/boot.js",
+            "line": 155,
+            "evidence": "if (document.hidden) suspendReply();"
+          },
+          {
+            "path": "web/static/boot.js",
+            "line": 165,
+            "evidence": "window.addEventListener(\"pagehide\", function () { if (source) source.close(); });"
+          },
+          {
+            "path": "web/static/boot.js",
+            "line": 177,
+            "evidence": "source = new EventSource(\"/v1/events\" + (ws ? \"?ws=\" + encodeURIComponent(ws) : \"\"));"
+          }
+        ],
+        "previous": 1
+      }
+    }
+  ]
+}

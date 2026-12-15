@@ -1,0 +1,118 @@
+{
+  "repo": "vito/fab",
+  "editorSpan": "8fae2f77e7f2864f",
+  "origin": "reconstructed",
+  "base": "a5f755f91db95eaabacb370be9b699f048d628f7",
+  "head": "9a30206f00cd2cd201bf09ffbaa36896c133556b",
+  "round": 1,
+  "previousNumbers": [],
+  "previousBlockers": [],
+  "since": "",
+  "findings": [
+    {
+      "original": 1,
+      "actor": "general",
+      "finding": {
+        "claim": "The skill describes answerNote as notifying waiting workstreams. Should it warn that even answering a nonblocking question steers the enclosing workstream and can reopen completed work?",
+        "worth": "Owners settling a leftover question may not intend another build.",
+        "severity": "CONCERN",
+        "fix": "Replace “can notify waiting workstreams” with the actual steer destinations and reopening effect. If the owner wants only to record knowledge, clarify intent before answering.",
+        "fixKind": "change",
+        "reproduction": "On a fresh fab-dev demo I used fabapi to start atlas/export, write a blocking:false question and answer it; the receipt read “answered atlas/export/filename · steered atlas/export”.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "fabapi/skills/managing-knowledge/SKILL.md",
+            "line": 63,
+            "evidence": "same ID and can notify waiting workstreams. Don't substitute `writeNote`"
+          },
+          {
+            "path": "runner.go",
+            "line": 983,
+            "evidence": "if w, ok := x.EnclosingWorkstream(id); ok {"
+          },
+          {
+            "path": "runner.go",
+            "line": 999,
+            "evidence": "if _, err := r.Steer(ctx, t.ws, t.msg); err != nil {"
+          },
+          {
+            "path": "factory/rules.dang",
+            "line": 934,
+            "evidence": "if (phase == \"deliver\" or phase == \"done\") {"
+          }
+        ]
+      }
+    },
+    {
+      "original": 3,
+      "actor": "behavior",
+      "finding": {
+        "claim": "The skill describes `answerNote` as potentially notifying waiting workstreams. Even a nonblocking question under a completed workstream routes a steer to it, which can reopen Build. Could the skill flag this before the chief records an answer when the owner only wants to settle the note?",
+        "worth": "An owner shaping future work may unintentionally restart a finished builder.",
+        "severity": "CONCERN",
+        "fix": "Explain that answers steer the enclosing workstream even for nonblockers, plus dependent workstreams. If that would contradict the owner's intent, clarify before calling `answerNote`.",
+        "fixKind": "change",
+        "reproduction": "none",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "fabapi/skills/managing-knowledge/SKILL.md",
+            "line": 63,
+            "evidence": "same ID and can notify waiting workstreams. Don't substitute `writeNote`"
+          },
+          {
+            "path": "runner.go",
+            "line": 983,
+            "evidence": "if w, ok := x.EnclosingWorkstream(id); ok {"
+          },
+          {
+            "path": "runner.go",
+            "line": 999,
+            "evidence": "if _, err := r.Steer(ctx, t.ws, t.msg); err != nil {"
+          },
+          {
+            "path": "web/src/Page/HowItWorks.elm",
+            "line": 88,
+            "evidence": "[ rule \"Steer\" \"Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. When delivered, a steer (including a routed note answer) resumes a paused builder. If the builder is gone or stopped, a replacement takes over. Steering can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count.\""
+          }
+        ]
+      }
+    },
+    {
+      "original": 4,
+      "actor": "behavior",
+      "finding": {
+        "claim": "The skill uses web tool names only. In the stock CLI chief composition with Staff, `note` and `writeNote` aren't callable under those names; the chief has `fab_note` and `fab_writeNote`.",
+        "worth": "CLI chiefs following the examples literally hit unnecessary failed tool calls.",
+        "severity": "NIT",
+        "fix": "Add one sentence before the examples to use the exposed `fab_`-qualified names when present, e.g. `fab_note` for `note`.",
+        "fixKind": "change",
+        "reproduction": "Composed the chief environment's @agents without a GitHub token on both refs and replayed recorded calls with {}: `note` and `writeNote` returned `tool … is not available`, their `fab_` forms reported missing `id`, and ReadSkill succeeded only at head.",
+        "causedByChange": true,
+        "locations": [
+          {
+            "path": "fabapi/skills/managing-knowledge/SKILL.md",
+            "line": 23,
+            "evidence": "IDs. If `format` is clipped, call `note(id: \"/atlas/export/format\")` even"
+          },
+          {
+            "path": "fabapi/skills/managing-knowledge/SKILL.md",
+            "line": 56,
+            "evidence": "writeNote(id: \"/atlas/export/format\", kind: QUESTION, by: AGENT,"
+          },
+          {
+            "path": "README.md",
+            "line": 515,
+            "evidence": "adopting its agents. Git access uses the engine's normal git authentication."
+          },
+          {
+            "path": "fab-dev/chief.dang",
+            "line": 91,
+            "evidence": "let cli = fab(fab: svc, githubToken: fake).agent(base: llm.withWorkspace(project)).withPrompt(\"skills\")"
+          }
+        ]
+      }
+    }
+  ]
+}

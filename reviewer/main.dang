@@ -348,7 +348,7 @@ and a thorough gate for a later pipeline stage.
 """
 type Reviewer {
   # Public for roles, the gate or checks; never tools.
-  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gateRun", "tally", "sanitizeFailure"]
+  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gateRun", "tally", "replayEditor", "sanitizeFailure"]
 
   # Exercise provider diagnostics without a failing model request.
   sanitizeFailure(message: String!): String! {
@@ -591,27 +591,25 @@ type Reviewer {
     GateRun(review: finishReview(s, sealed, screened), agents: ran.filter { a => a.handle != "" })
   }
 
+  # Seed just the editor from a frozen journal. No finder/model calls.
+  replayEditor(source: Workspace!, head: GitRef!, base: GitRef!, since: GitRef = null,
+    journal: String!, briefing: String!, fab: Service!, endpoint: String!, token: String!, model: String!): LLM! {
+    let j: Journal! = JSON.decode(journal)
+    let s = replaySubject(source, head, base, since, j, briefing)
+    let screened = screen(s, j, [])
+    if (!screened.complete or !screened.dropped.isEmpty or triageMode(j, screened) != "editor") {
+      raise "expected complete, verified editor inputs"
+    }
+    let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: token, count: screened.kept.length,
+      lineage: screened.kept.map { f => if (f.previous > 0) { "old" } else if (!f.regressions.isEmpty) { "regression" } else { "" } })
+    let bound = seat.bind(base: llm(model: model).withWorkspace(head.asWorkspace))
+    bound.compose(gateExpertise(source, "editor", [], includeGithub: false)).withPrompt(editorTask(s, screened.kept))
+  }
+
   # Model-free replay with the same screening and projection as gateRun.
   tally(source: Workspace!, base: GitRef!, journal: String!, head: GitRef = null, since: GitRef = null, triageResponse: String = null): String! {
     let j: Journal! = JSON.decode(journal)
-    # Saved rulings index the dense list after screening. Older rechecks
-    # dropped new discoveries; replaying those indices would misattribute them.
-    if (j.policy != 1 and !(j.policy == 0 and j.since == "")) {
-      raise "review: incompatible journal policy; use the original reviewer for replay"
-    }
-    let tip = head ?? source.git.head
-    let anchor = if (since == null) { "" } else { since.commitSha }
-    if (tip.commitSha != j.head or base.commitSha != j.base or anchor != j.since) {
-      raise "review: supply the journal's exact head, base and comparison head"
-    }
-    let s = prepare(source, tip, base, since, "", if (since == null) { "" } else { "replay" }, j.maxRounds, j.previousFork)
-    s.previousBlockers = j.previousBlockers
-    s.previousAdvisories = j.previousAdvisories
-    s.round = j.round
-    s.priorRound = j.priorRound
-    s.previousNumbers = j.previousNumbers
-    s.preexistingNumbers = j.preexistingNumbers
-    if (j.emptyRange and (!s.files.isEmpty or !j.previousNumbers.isEmpty or !j.labels.isEmpty)) { raise "invalid empty review" }
+    let s = replaySubject(source, head ?? source.git.head, base, since, j, "")
     let screened = screen(s, j, j.outcome.agents)
     if (triageResponse != null) {
       # Simulate Jev judgments in model-free checks only.
@@ -2139,3 +2137,24 @@ let editorPrompt: String! = """
   once. Give reasons. Call completeReview only when all rulings succeeded.
   Your final reply is not the record.
 """
+
+let replaySubject(source: Workspace!, tip: GitRef!, base: GitRef!, since: GitRef, j: Journal!, briefing: String!): Subject! {
+  # Saved rulings index the dense list after screening. Older rechecks
+  # dropped new discoveries; replaying those indices would misattribute them.
+  if (j.policy != 1 and !(j.policy == 0 and j.since == "")) {
+    raise "review: incompatible journal policy; use the original reviewer for replay"
+  }
+  let anchor = if (since == null) { "" } else { since.commitSha }
+  if (tip.commitSha != j.head or base.commitSha != j.base or anchor != j.since) {
+    raise "review: supply the journal's exact head, base and comparison head"
+  }
+  let s = prepare(source, tip, base, since, briefing, if (since == null) { "" } else { "replay" }, j.maxRounds, j.previousFork)
+  s.previousBlockers = j.previousBlockers
+  s.previousAdvisories = j.previousAdvisories
+  s.round = j.round
+  s.priorRound = j.priorRound
+  s.previousNumbers = j.previousNumbers
+  s.preexistingNumbers = j.preexistingNumbers
+  if (j.emptyRange and (!s.files.isEmpty or !j.previousNumbers.isEmpty or !j.labels.isEmpty)) { raise "invalid empty review" }
+  s
+}
