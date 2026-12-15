@@ -9,6 +9,7 @@ import Html exposing (Html, button, div, h1, span, strong, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, style, title)
 import Html.Events exposing (onClick)
 import Icon
+import Json.Encode as Encode
 import Needs
 import Page.Home as Home
 import Page.Memory as Memory
@@ -27,6 +28,7 @@ type Scene
     | Scopes
     | Notes
     | Inspect Note
+    | Schema Note Bool
     | Unblock
     | Anatomy
     | Workstreams
@@ -148,7 +150,7 @@ export =
 
 question : Note
 question =
-    { export | id = "atlas/export/format", scope = export.id, kind = "QUESTION", blocking = True
+    { export | id = "atlas/export/format", scope = export.id, kind = "QUESTION", blocking = True, design = True
         , text = "Which format?", options = [ "CSV", "JSON" ], recommended = "CSV" }
 
 
@@ -159,7 +161,7 @@ cancelled =
 
 answeredNote : Note -> String -> Note
 answeredNote n choice =
-    { n | kind = "DECISION", rev = 2, by = "USER", text = choice, answeredQuestion = n.text, blocking = False, options = [], recommended = "" }
+    { n | kind = "DECISION", rev = 2, by = "USER", text = choice, answeredQuestion = n.text, blocking = False, design = False, options = [], recommended = "" }
 
 
 -- The timeline is newest first. All four chapters look at this same
@@ -233,9 +235,10 @@ view m =
                         Conversations -> conversation m
                         Scopes -> scopes m
                         Notes -> kinds m
-                        Inspect n -> inspectNote m n
+                        Inspect n -> inspector m n Nothing
+                        Schema n previous -> inspector m n (Just previous)
                         Unblock -> pair m
-                        Anatomy -> anatomy m
+                        Anatomy -> inspector m (formatNote m) Nothing
                         Workstreams ->
                             case m.frames of
                                 [] -> launch m
@@ -358,7 +361,10 @@ kinds m =
             div [ class "kind-item" ]
                 [ Ui.iconLabel icon meaning
                 , note n
-                , Ui.btn "ghost" [ onClick { m | scene = target, inspecting = Nothing } ] [ text (if n.kind == "QUESTION" then "Answer" else "Inspect"), Ui.icon Icon.arrowRight ]
+                , div [ class "kind-actions" ]
+                    [ Ui.when n.blocking (Ui.btn "ghost" [ class "inspect-question", onClick { m | scene = Inspect n, inspecting = Nothing } ] [ text "Inspect" ])
+                    , Ui.btn "ghost" [ onClick { m | scene = target, inspecting = Nothing } ] [ text (if n.kind == "QUESTION" then "Answer" else "Inspect"), Ui.icon Icon.arrowRight ]
+                    ]
                 ]
     in
     div [ class "kinds", classList [ ( "with-builder", builderNote m /= Nothing ) ] ]
@@ -368,6 +374,109 @@ kinds m =
         , case builderNote m of
             Just n -> item n Icon.bot "From the builder" (if n.blocking then Workstreams else Inspect n)
             Nothing -> Ui.none
+        ]
+
+
+inspector : Model -> Note -> Maybe Bool -> Html Model
+inspector m n schema =
+    let
+        formatHistory = n.id == question.id && n.kind == "DECISION"
+        toggle name active target =
+            button [ classList [ ( "on", active ) ], pressed active, onClick { m | scene = target } ] [ text name ]
+        switch name buttons =
+            div [ class "segmented", attribute "role" "group", attribute "aria-label" name ] buttons
+    in
+    div [ class "note-inspector" ]
+        [ switch "Presentation"
+            [ toggle "Card" (schema == Nothing) (if formatHistory then Anatomy else Inspect n)
+            , toggle "Schema" (schema /= Nothing) (Schema n False)
+            ]
+        , case schema of
+            Nothing ->
+                if formatHistory then anatomy m else inspectNote m n
+
+            Just previous ->
+                let
+                    prior = if n.id == cancelled.id then cancelled else question
+                    shown = if previous then prior else n
+                in
+                div [ class "schema" ]
+                    [ div [ class "schema-head" ]
+                        [ Ui.mono n.id
+                        , Ui.when (n.answeredQuestion /= "")
+                            (switch "Revision"
+                                [ toggle "1 · Question" previous (Schema n True)
+                                , toggle "2 · Decision" (not previous) (Schema n False)
+                                ])
+                        ]
+                    , noteSchema (not (List.isEmpty m.frames)) shown
+                    ]
+        ]
+
+
+-- Mirror Note (notes.go) and the extra fields of NoteView (scopes.go).
+-- Each revision shows the index at that point, not today's index on old text.
+noteSchema : Bool -> Note -> Html msg
+noteSchema started n =
+    let
+        task = n.kind == "TASK"
+        openTask = task && n.status == "OPEN"
+        blocks =
+            if n.blocking then [ export.id ]
+            else if openTask then [ "docs/help" ]
+            else []
+        -- The question holds up export (weight 3 with an idle builder,
+        -- otherwise 1) and transitively docs/help (weight 1).
+        leverage =
+            if n.blocking then (if n.id == cancelled.id then 4 else 2)
+            else if openTask then 1
+            else 0
+        timestamp rev = Encode.string ("2026-01-01T12:0" ++ String.fromInt (rev - 1) ++ ":00Z")
+        strings = Encode.list Encode.string
+        field key kind hint value =
+            Html.tr [ attribute "data-field" key ]
+                [ Html.th [ attribute "scope" "row" ] [ Ui.mono key, Ui.when (hint /= "") (span [] [ text hint ]) ]
+                , Html.td [] [ text kind ]
+                , Html.td [] [ case value of
+                                    Just json -> Ui.mono (Encode.encode 0 json)
+                                    Nothing -> span [ class "muted" ] [ text "omitted" ]
+                             ]
+                ]
+        required key kind hint value = field key kind hint (Just value)
+        optional key kind hint present value = field key (kind ++ "?") hint (if present then Just value else Nothing)
+        group label rows =
+            Html.tbody []
+                (Html.tr [] [ Html.th [ attribute "scope" "rowgroup", attribute "colspan" "3" ] [ text label ] ] :: rows)
+    in
+    Html.table [ class "card", attribute "aria-label" "Note schema" ]
+        [ Html.thead [] [ Html.tr [] (List.map (\label -> Html.th [ attribute "scope" "col" ] [ text label ]) [ "Field", "Type · ? optional", "Example" ]) ]
+        , group "Note · stored revision"
+            [ required "id" "string" "" (Encode.string n.id)
+            , required "rev" "integer" "" (Encode.int n.rev)
+            , required "kind" "string" "" (Encode.string n.kind)
+            , required "text" "string" "" (Encode.string n.text)
+            , required "by" "string" "" (Encode.string n.by)
+            , required "status" "string" "" (Encode.string n.status)
+            , required "evidence" "string[]" "Required for DONE" (strings n.evidence)
+            , required "labels" "string[]" "" (strings n.labels)
+            , optional "agent" "string" "Answer recipient" (n.agent /= "") (Encode.string n.agent)
+            , required "blockedBy" "string[]" "Task or question · explicit" (strings n.blockedBy)
+            , required "blocking" "boolean" "Question · holds up task" (Encode.bool n.blocking)
+            , required "options" "string[]" "Question" (strings n.options)
+            , optional "recommended" "string" "Question" (n.recommended /= "") (Encode.string n.recommended)
+            , required "design" "boolean" "Question" (Encode.bool n.design)
+            , required "createdAt" "RFC 3339" "" (timestamp 1)
+            , required "updatedAt" "RFC 3339" "" (timestamp n.rev)
+            ]
+        , group "NoteView · computed at this step"
+            [ required "scope" "string" "" (Encode.string n.scope)
+            , optional "workstream" "boolean" "Task" (task && started) (Encode.bool True)
+            , optional "blocked" "boolean" "" n.blocked (Encode.bool True)
+            , required "blockedOn" "string[]" "Current blockers" (strings n.blockedOn)
+            , required "blocks" "string[]" "Directly holds up" (strings blocks)
+            , required "leverage" "integer" "" (Encode.int leverage)
+            , optional "answeredQuestion" "string" "Answered decision" (n.answeredQuestion /= "") (Encode.string n.answeredQuestion)
+            ]
         ]
 
 
@@ -390,7 +499,9 @@ inspectNote m n =
         [ div [ class "latest" ]
             [ Memory.annotatedCard (leader "Revision") n [] Ui.mono (revisionText n)
             ]
-        , if n.id == cancelled.id || not (List.isEmpty m.frames) then
+        , if n.blocking then
+            Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelled.id then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]
+          else if n.id == cancelled.id || not (List.isEmpty m.frames) then
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = Workstreams } ] [ text "View workstream", Ui.icon Icon.arrowRight ]
           else
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = Unblock } ] [ text (if m.answer == "" then "See the question" else "See ready task"), Ui.icon Icon.arrowRight ]

@@ -48,6 +48,34 @@ try {
   await press('See in Atlas');
   assert.match(await guide.locator('.brief-sample').innerText(), /Use UTC.*Which format/s);
   await press('Next: Notes');
+  // Read the displayed JSON examples, not a second test fixture. Compare
+  // them below with the stored revision and the matching demo NoteView.
+  const schema = async () => {
+    const groups = await guide.locator('.schema tbody').evaluateAll(groups => groups.map(group => {
+      const values = {};
+      for (const row of group.querySelectorAll('[data-field]')) {
+        const [field, type, example] = row.cells;
+        const key = field.querySelector('.mono').textContent;
+        if (example.textContent === 'omitted') {
+          if (!type.textContent.endsWith('?')) throw new Error(`Required ${key} missing`);
+        } else {
+          values[key] = JSON.parse(example.textContent);
+        }
+      }
+      return values;
+    }));
+    assert.equal(groups.length, 2);
+    return { stored: groups[0], computed: groups[1] };
+  };
+  const inspect = async id => {
+    await guide.locator(`.kind-item:has([data-note="${id}"])`).getByText('Inspect').click();
+    await press('Schema');
+    return schema();
+  };
+  const blockedTask = await inspect('atlas/export');
+  await press('Notes');
+  const asking = await inspect('atlas/export/format');
+  await press('Card');
   await press('Answer');
   const answerCard = guide.locator('.answer-slot [data-note="atlas/export/format"]');
   assert.match(await answerCard.innerText(), /Question.*blocking/s);
@@ -70,6 +98,13 @@ try {
   await press('rev 2 · just now');
   assert.equal(await guide.locator('.leader:visible').count(), 5);
   assert.doesNotMatch(await guide.locator('.latest').innerText(), /OPEN/);
+  await press('Schema');
+  const resolved = await schema();
+  await press('1 · Question');
+  assert.deepEqual(await schema(), asking);
+  await press('2 · Decision');
+  assert.deepEqual(await schema(), resolved);
+  await press('Card');
   await press('rev 2 · just now');
   assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*question.*rev 1/s);
   assert.equal(await guide.locator('.anatomy [data-note="atlas/export/format"]').count(), 2);
@@ -255,7 +290,18 @@ try {
     }));
     assert.deepEqual(aligned, Array(5).fill(true), `leaders at ${width}: ${aligned}`);
   }
+  await press('Schema');
+  const completedTask = await schema();
+  assert.equal(completedTask.stored.text, title);
+  assert.equal(completedTask.computed.workstream, true);
+  assert.deepEqual(completedTask.stored.evidence, ['sample/atlas#42', 'sample/atlas#43']);
   await page.setViewportSize({width: 1280, height: 900});
+  await press('Notes');
+  const builderAnswer = await inspect('atlas/export/cancelled');
+  assert.equal(builderAnswer.computed.answeredQuestion, 'Include cancelled orders?');
+  assert.equal(builderAnswer.stored.text, 'No');
+  await press('1 · Question');
+  assert.deepEqual((await schema()).stored.options, ['Yes', 'No']);
   await press('Reset example');
   assert.equal(await guide.locator('a').count(), 0);
   assert.deepEqual(mutations, []);
@@ -269,10 +315,19 @@ try {
   };
   const read = async id => (await page.request.get('/v1/notes/' + encodeURIComponent(id))).json();
   await note({ id: task, kind: 'TASK', text: 'Export orders' });
-  await note({ id: question, kind: 'QUESTION', text: 'Which format?', options: ['CSV', 'JSON'], blocking: true });
+  await note({ id: question, kind: 'QUESTION', text: 'Which format?', options: ['CSV', 'JSON'], recommended: 'CSV', blocking: true });
   await note({ id: 'atlas/locale', kind: 'DECISION', text: 'Use UTC' });
   await note({ id: 'atlas/import/dates', kind: 'DECISION', text: 'Skip blanks' });
   await note({ id: 'docs/help', kind: 'TASK', text: 'Document export', blockedBy: [task] });
+  const compareSchema = ({stored, computed}, {note, history}) => {
+    const {createdAt, updatedAt} = note;
+    assert(Number.isFinite(Date.parse(stored.createdAt)) && Number.isFinite(Date.parse(stored.updatedAt)));
+    const record = {...stored, createdAt, updatedAt};
+    assert.deepEqual(record, history.at(-1));
+    assert.deepEqual({...record, ...computed}, note);
+  };
+  compareSchema(blockedTask, await read(task));
+  compareSchema(asking, await read(question));
   await nav('Scopes');
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
@@ -291,6 +346,7 @@ try {
   await card.getByText('CSV', { exact: true }).click();
   await start.waitFor();
   const answer = await read(question);
+  compareSchema(resolved, answer);
   assert.deepEqual(answer.history.map(n => n.kind), ['QUESTION', 'DECISION']);
   assert.equal(answer.note.text, 'CSV');
   assert.equal(answer.note.by, 'USER');
