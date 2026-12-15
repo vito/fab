@@ -45,8 +45,30 @@ Dagger the way `dagger agent` uses it.
    (`builderGithub`):
 
    ```sh
-   dagger settings --global factory githubToken 'cmd://gh auth token'
+   dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
    ```
+
+   **Private GitHub repositories** use the same `owner/repo` spelling. With
+   the setting above, log in to github.com with `gh` as the user running
+   `fab serve`. The token needs read access to repository contents (including
+   any required organization SSO authorization) and PR access for delivery.
+   `--hostname github.com` only selects the right `gh` login. What
+   authenticates a private checkout is passing the configured Dagger Secret
+   to `git()` as `httpAuthToken`, separately from the HTTPS branch reads.
+   A host Git helper or `SSH_AUTH_SOCK` alone won't authenticate a module's
+   `git()` call. With a token configured, the factory checks anonymous Git
+   access once per workstream and saves only whether authentication was
+   needed. Public checkouts stay anonymous. Branch heads are always read
+   live. If a visibility change breaks checkout, Retry checks access again.
+
+   **Push access is separate.** Configure Git for the same host user to
+   push to the repository's HTTPS origin. For example, to use `gh` as the
+   credential helper, run `gh auth setup-git --hostname github.com`.
+   Dagger also respects Git push URL rewrites to SSH; in that case the
+   service user needs working SSH authentication. Pushes still go through
+   the prompt queue. Never put credentials in the repository URL or brief.
+   Changes to the factory or its settings reach a held workstream only
+   once its session is released and reopened.
 
 4. **Check the engine and the factory** (no model calls):
 

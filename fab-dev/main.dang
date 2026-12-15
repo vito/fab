@@ -234,6 +234,11 @@ type FabDev {
     null
   }
 
+  """Real Git HTTP checkouts without GitHub, a model or host credentials."""
+  factoryCheckout(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    checkFactoryCheckout(factory(ws: source))
+  }
+
   """
   The factory's trivial lane on canned observations: intake, build, gate,
   deliver, done. Every step is checked against the machine.

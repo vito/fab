@@ -44,11 +44,11 @@ type Factory {
 
   new(
     """
-    A GitHub token, for opening pull requests (gh) and reading branches
-    (git ls-remote), and for agents' read-only GitHub tools (contributor's
+    A GitHub token for opening pull requests (gh), reading branch heads
+    and private checkouts, and agents' read-only GitHub tools (contributor's
     gh). Personal, so wire it in user-level configuration:
 
-        dagger settings --global factory githubToken 'cmd://gh auth token'
+        dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
 
     Builders push with their own committer tools, not this token.
     """
@@ -158,6 +158,7 @@ type Factory {
       {"schema": 1,
        "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
                       "model": "", "provider": ""},    # "": the engine's default model
+       "privateRepo": null,                   # requires authenticated Git reads, once known
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
@@ -305,7 +306,21 @@ type Factory {
     }
     self.environments = e.environments
     let prov = provenanceOf(provenance)
-    let o = observe(s, e, prov) rescue { err: Error! => Observed(error: plain(err.message)) }
+    let o = {
+      # Discover once on intake, or on resuming a pre-existing workstream.
+      # Don't make a PR poll or an idle tick depend on a new Git request.
+      let w = workFor(s, e)
+      if (token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
+        s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
+      }
+      observe(s, e, prov)
+    } rescue {
+      err: Error! => {
+        # Let Retry rediscover access if visibility changed under us.
+        s.privateRepo = null
+        Observed(error: plain(err.message))
+      }
+    }
     let d = decide(s, e, o)
     let delivered: [Send!]! = []
     let undelivered: [Send!]! = []
@@ -355,21 +370,34 @@ type Factory {
       branchHead: branchAt,
       tools: found,
       gateMaxRounds: gateMaxRounds(s),
-      builderGithub: builderGithubLogin(s),
+      builderGithub: builderGithubLogin(s, baseAt),
     }})
   }
 
   # Who builders' GitHub tools act as, asked through them as a builder's gh
   # call would be: "@<login>", or why they can't.
-  let builderGithubLogin(s: State!): String! {
+  let builderGithubLogin(s: State!, baseAt: String!): String! {
     if (token == null) {
-      return "none: the factory has no githubToken (dagger settings --global factory githubToken 'cmd://gh auth token')"
+      return "none: the factory has no githubToken (dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com')"
     }
-    let repo = git(repoUrl(repoSlug(s.workstream.repo)))
-    let login = builderGithub.gh(source: repo.head.asWorkspace, args: ["api", "user", "--jq", ".login"]) rescue {
+    # Use the live SHA when available. The gh tool still needs a Git
+    # workspace to diagnose a bad token or a missing base.
+    let login = {
+      let repo = workstreamRepo(s)
+      let target = if (baseAt == "" or baseAt.hasPrefix("error:")) { repo.head } else { repo.ref(baseAt) }
+      builderGithub.gh(source: target.asWorkspace, args: ["api", "user", "--jq", ".login"])
+    } rescue {
       err: Error! => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
     }
     "@" + login.trimSpace
+  }
+
+  """
+  Exercise checkout against fab-dev's Git HTTP fixture. Never bind the
+  factory's own token to a caller-supplied service.
+  """
+  checkoutWith(server: Service!, credential: Secret = null, privateRepo: Boolean = null): GitRepository! {
+    checkoutRepo(server.endpoint(scheme: "http") + "/cgi-bin/git/repo.git", credential, privateRepo, server)
   }
 
   """
@@ -570,7 +598,7 @@ type Factory {
     # base by accident. The editor and committer tools come from fab's own
     # tools workspace, the GitHub tools from builderGithub; all operate on
     # the checkout they are bound to.
-    let ws = git(repoUrl(slug)).ref(start).asWorkspace
+    let ws = workstreamRepo(s).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent")
     # Read-only GitHub tools: the token is the owner's, and nothing a builder
@@ -623,7 +651,7 @@ type Factory {
   }
 
   let runGate(s: State!, head: String!): Dagger.ReviewerGateRun! {
-    let repo = git(repoUrl(s.workstream.repo))
+    let repo = workstreamRepo(s)
     let tip = repo.ref(head)
     let base = baseHead(s)
     if (base == "") {
@@ -766,7 +794,7 @@ type Factory {
   let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
     let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
     if (tok == null) {
-      raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token'"
+      raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'"
     }
     let slug = repoSlug(s.workstream.repo)
     # The images the builder's own body references: fetched from fab, where
@@ -852,7 +880,7 @@ type Factory {
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${slug}`
     }
-    let ws = git(repoUrl(slug)).ref(start).asWorkspace
+    let ws = workstreamRepo(s).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
     let reporting = project(agentLLM(s.workstream), ws, "report")
@@ -875,6 +903,10 @@ type Factory {
       return Observed(reporterState: st)
     }
     Observed(reporterState: st, reportHtml: submitted.html)
+  }
+
+  let workstreamRepo(s: State!): GitRepository! {
+    checkoutRepo(repoUrl(s.workstream.repo), token, s.privateRepo)
   }
 
   let branchHead(s: State!): String! {
@@ -900,6 +932,37 @@ type Factory {
     }
     out.trimSpace
   }
+}
+
+# Ask Git anonymously, outside Dagger's session-wide ref cache. A pinned
+# SHA may already be in the mirror; resolving HEAD through git() instead
+# would hide branches the builder creates later. The helper only records
+# a challenge; no credentials are present. Propagate other Git errors.
+let needsAuth(url: String!, service: Service = null): Boolean! {
+  let c = tools.withEnvVariable("URL", url).withEnvVariable("FAB_NONCE", Random.string)
+  if (service != null) { c = c.withServiceBinding("fixture", service) }
+  scriptOutput(c, """
+    export GIT_TERMINAL_PROMPT=0
+    if git -c credential.helper='!f() { touch /challenged; }; f' ls-remote "$URL" HEAD >/dev/null; then
+      echo public
+    elif test -f /challenged; then
+      echo private
+    else
+      exit 1
+    fi
+  """).trimSpace == "private"
+}
+
+# A module's git() doesn't inherit the session owner's credential helper.
+# Preflight and older workstreams can still have unknown visibility.
+let checkoutRepo(url: String!, token: Secret, privateRepo: Boolean, service: Service = null): GitRepository! {
+  if (token != null and (privateRepo ?? needsAuth(url, service))) {
+    # Explicit origin routes committer's default push through the
+    # owner's Git configuration and approvals, not the fetch token.
+    return git(url, httpAuthToken: token, experimentalServiceHost: service)
+      .withRemote(name: "origin", url: url)
+  }
+  git(url, experimentalServiceHost: service)
 }
 
 # state with these pull requests recorded, as decide would.
@@ -956,7 +1019,7 @@ let noTokenPrompt: String! = """
   Your GitHub tools have no token: fab's factory has no githubToken
   setting, so gh calls fail. If you need GitHub, say so in your reply: the
   owner sets it with `dagger settings --global factory githubToken
-  'cmd://gh auth token'` in fab's checkout (not contributor's setting).
+  'cmd://gh auth token --hostname github.com'` in fab's checkout (not contributor's setting).
 """
 
 let toolsConfig: String! = """
