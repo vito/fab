@@ -473,8 +473,8 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   return `{conversation:summary,messages:[AgentMessage],proposals:[Proposal],error?:string}`.
   Turn openers retain `turnState` even after continuation. Follow-ups have
   a turn-local `sendIndex` (from 1), `ref` when available and `sendState`.
-  `confirmed` appears at its position in the committed dialogue; `pending`
-  and `uncertain` remain visible in send order but aren't replayed or
+  `confirmed` appears at its position in the committed dialogue; `pending`,
+  `interrupted` and `uncertain` remain visible in send order but aren't replayed or
   counted in the live cursor. Blocks include `callId` on tool calls and
   results. Poll while active; demo and real conversations are separate even
   in a shared home.
@@ -532,8 +532,9 @@ No changes to an already-held session: new tools arrive on the next turn.
 
 The server commits the input before launch and records the handle before
 starting the agent. It polls for committed steps and retires the holder
-after settlement. Pause parks **after** the current step, not by canceling
-an in-flight tool; poll until paused. Pending prompts are in Needs you,
+after settlement. Pause asks Dagger to interrupt the current step with
+`pause(interrupt: true)`; poll until `paused`. Resume continues the same
+agent without sending a message. Pending prompts are in Needs you,
 not answered by grants or rules. Their private cards live in memory and
 are refreshed from the queue on reattachment. A paused turn still holds
 a session. On restart the server observes known handles only. If the
@@ -605,17 +606,24 @@ count, then a call to see its arguments and result. Open **Reasoning**
 where the provider supplied it, inside the activity or alongside the reply.
 You can read along as the chief replies. Unfinished text may change or
 disappear. If streaming is unavailable, replies still appear step by step.
-A running turn can continue while you’re elsewhere. **Pause** and
-**Resume** control that turn, not the draft. Pause waits for the current
-step to finish. Failed and interrupted turns stay marked in the transcript
-even after you continue.
-Check **Needs you** on Home for pending prompts; don't paste credentials
-into chat. **Send** while the chief works to steer the next available
-step without interrupting this one. Paused? Messages queue until **Resume**.
-A pending message becomes confirmed when it appears in the chief’s
-conversation, not when the engine issues its receipt. If a send can't be
-confirmed it stays visible with a warning. When idle, sending starts a new
-turn in the same conversation.
+A running turn can continue while you’re elsewhere. Check **Needs you**
+on Home for pending prompts; don't paste credentials into chat.
+
+- While the chief works, the empty composer shows a square **Interrupt**
+  button. It pauses even an in-flight tool call. It can’t undo actions
+  already taken. Clear a draft to bring the square back.
+- Type a message and **Send** queues it for the next available step
+  without interrupting. **Ctrl+Enter** only sends text; it does nothing
+  with a blank draft.
+- While paused, **Send** queues a message without restarting work. With
+  a blank draft, **Resume** continues the same turn with those messages.
+  When idle, sending starts a new turn in the same conversation.
+
+A **Pending** message becomes **Confirmed** when it appears in the chief’s
+conversation, not when the engine issues its receipt. An interrupt keeps
+consumed messages but discards unread ones. Those show as **Interrupted**
+and won’t be resent on resume. Uncertain sends stay visible with a warning.
+Failed and interrupted turns stay marked even after you continue.
 
 Unsent drafts are separate by thread or Discuss link and kept in this
 browser tab’s session storage (not synced between devices). Reloading

@@ -375,6 +375,46 @@ func TestChiefToolData(t *testing.T) {
 	}
 }
 
+func TestChiefInterruptReceipts(t *testing.T) {
+	x := turn{threadSummary: threadSummary{State: "running"}, Input: "start", Followups: []followup{
+		{Text: "same", Ref: "#1"}, {Text: "same", Ref: "#2"}, {Text: "lost"},
+	}}
+	x.markOutstanding("", "requested")
+	for _, m := range x.outstanding() {
+		if m.SendState != "uncertain" {
+			t.Fatal("no acknowledgement yet", m)
+		}
+	}
+	// The first send drained just before the interrupt. A later send
+	// arrives while the step is still unwinding and must stay pending.
+	var messages []engineMessage
+	if err := json.Unmarshal([]byte(`[
+ {"role":"USER","content":[{"kind":"TEXT","text":"start"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"same"}]},
+ {"role":"USER","content":[{"kind":"TEXT","text":"same"}]}
+ ]`), &messages); err != nil {
+		t.Fatal(err)
+	}
+	c := engineTurn{input: x.Input}
+	var err error
+	x.Output, err = c.project(messages[:2], x.Followups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Followups = append(x.Followups, followup{Text: "same", Ref: "#3", After: 1})
+	x.State = "paused"
+	x.markOutstanding("requested", "interrupted")
+	d := thread{x}.detail().Messages
+	if len(d) != 5 || d[1].SendState != "confirmed" || d[2].SendState != "interrupted" || d[3].SendState != "uncertain" || d[4].SendState != "pending" {
+		t.Fatal(d)
+	}
+	x.State = "idle"
+	x.Output, err = c.project(messages, x.Followups)
+	if err != nil || len(x.Output) != 2 || x.Output[0].Ref != "#1" || x.Output[1].Ref != "#3" || len((thread{x}).replay()) != 3 {
+		t.Fatal(err, x)
+	}
+}
+
 func TestChiefMissingAttemptAndIdenticalRetry(t *testing.T) {
 	var messages []engineMessage
 	if err := json.Unmarshal([]byte(`[

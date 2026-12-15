@@ -168,9 +168,7 @@ func (c *engineTurn) control(ctx context.Context, pause bool) error {
 	defer cancel()
 	query := resumeQuery
 	if pause {
-		// Park at a step boundary. Interrupting a tool in flight could cause
-		// resume to issue the same effect again.
-		query = `query($h:String!){ agent(handle:$h){ pause(interrupt:false) } }`
+		query = pauseQuery
 	} else if !c.fresh {
 		if state, err := c.state(ctx); err != nil || state != "PAUSED" {
 			return errBusy
@@ -336,8 +334,9 @@ func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
 			if better(best[j], best[j+1]) {
 				best[j+1] = best[j] // missing send
 			}
-			// A later receipt cannot claim an already confirmed prompt.
-			if candidate.total < f.After {
+			// A discarded send cannot claim a later, identical prompt,
+			// nor can a later receipt claim an already confirmed prompt.
+			if f.Interrupt == "interrupted" || candidate.total < f.After {
 				continue
 			}
 			if f.Ref != "" && m.Origin.Ref != "" {

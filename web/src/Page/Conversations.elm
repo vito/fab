@@ -471,10 +471,10 @@ update shared msg m =
                         submit target (Create draft.body draft.model) m
 
         Control action ->
-            case m.detail of
-                Just d ->
-                    if control d.conversation == Just action && m.detailError == "" then
-                        submit (Thread d.conversation.id) action m
+            case m.active of
+                Just target ->
+                    if control target m == Just action && m.detailError == "" then
+                        submit target action m
 
                     else
                         stay
@@ -697,14 +697,23 @@ canSend target m =
             True
 
 
-control : Conversation -> Maybe ConversationAction
-control c =
-    case c.state of
-        "running" ->
-            Just (Pause c.id)
+control : Target -> Model -> Maybe ConversationAction
+control target m =
+    case ( target, m.detail ) of
+        ( Thread name, Just d ) ->
+            if name /= d.conversation.id || String.trim (draftFor target m).body /= "" then
+                Nothing
 
-        "paused" ->
-            Just (Resume c.id)
+            else
+                case d.conversation.state of
+                    "running" ->
+                        Just (Pause name)
+
+                    "paused" ->
+                        Just (Resume name)
+
+                    _ ->
+                        Nothing
 
         _ ->
             Nothing
@@ -1020,9 +1029,6 @@ threadView target m =
 
                 inTitle =
                     Maybe.map .kind hit == Just "title"
-
-                busy =
-                    Dict.member (url target) m.sending
             in
             div [ class "chat-thread" ]
                 [ div [ class "chat-heading" ]
@@ -1049,18 +1055,6 @@ threadView target m =
                         , span [ class "grow" ] []
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
-                        , case control c of
-                            Just action ->
-                                Ui.btn "" [ disabled (busy || m.detailError /= ""), onClick (Control action) ]
-                                    (if c.state == "paused" then
-                                        [ Ui.icon Icon.play, text "Resume" ]
-
-                                     else
-                                        [ Ui.icon Icon.pause, text "Pause" ]
-                                    )
-
-                            Nothing ->
-                                Ui.none
                         ]
                     ]
                 , Lazy.lazy5 history c.id d.messages d.proposals (visiblePreview d m) hit
@@ -1083,7 +1077,7 @@ progress d =
                 span [] [ text "Check ", a [ href "/#needs-you" ] [ text "Needs you" ], text " for pending prompts. Don’t send credentials here." ]
 
             "paused" ->
-                text "Send queues a follow-up. Resume continues work without sending your draft."
+                text "Send queues a follow-up. Resume continues this turn."
 
             "interrupted" ->
                 text "Turn interrupted. Check what finished before sending further instructions."
@@ -1138,7 +1132,7 @@ composer target m =
                 _ ->
                     True
     in
-    Html.form [ class "chat-composer card", onSubmit (Send target) ]
+    Html.form [ class "chat-composer card", onSubmit (Send target), sendShortcut target ]
         [ case Dict.get key m.errors of
             Just message ->
                 warning message
@@ -1150,7 +1144,7 @@ composer target m =
         , Ui.growingTextarea draft.body
             [ attribute "aria-label" "Message to chief", rows 2
             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
-            , sendShortcut target, disabled busy, onInput (\s -> Edit target { draft | body = s })
+            , disabled busy, onInput (\s -> Edit target { draft | body = s })
             ]
         , div [ class "row" ]
             [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
@@ -1160,11 +1154,26 @@ composer target m =
                     )
                 )
             , span [ class "grow" ] []
-            , Ui.btn "primary"
-                [ type_ "submit", title "Send (Ctrl+Enter)", attribute "aria-keyshortcuts" "Control+Enter"
-                , disabled (busy || not (canSend target m) || String.trim draft.body == "")
-                ]
-                [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
+            , case control target m of
+                Just action ->
+                    let
+                        attrs =
+                            [ disabled (busy || m.detailError /= ""), onClick (Control action) ]
+                    in
+                    case action of
+                        Pause _ ->
+                            Ui.btn "primary" (class "btn-icon" :: title "Interrupt" :: attribute "aria-label" "Interrupt" :: attrs)
+                                [ Ui.icon Icon.square ]
+
+                        _ ->
+                            Ui.btn "primary" attrs [ Ui.icon Icon.play, text "Resume" ]
+
+                Nothing ->
+                    Ui.btn "primary"
+                        [ type_ "submit", title "Send (Ctrl+Enter)", attribute "aria-keyshortcuts" "Control+Enter"
+                        , disabled (busy || not (canSend target m) || String.trim draft.body == "")
+                        ]
+                        [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
             ]
         ]
 
@@ -1177,7 +1186,7 @@ splitReceipts messages =
         split reversed tail =
             case reversed of
                 item :: rest ->
-                    if item.sendState == "pending" || item.sendState == "uncertain" then
+                    if item.sendState /= "" && item.sendState /= "confirmed" then
                         split rest (item :: tail)
 
                     else if List.isEmpty tail then
@@ -1255,6 +1264,9 @@ committed name messages proposals hit =
 
                         "confirmed" ->
                             article True (label ++ " · Confirmed") [ body ]
+
+                        "interrupted" ->
+                            article True (label ++ " · Interrupted") [ body, warning "Discarded before the chief read it. Resume won’t resend it." ]
 
                         _ ->
                             article True label [ body, warning "Delivery uncertain. Check before sending again." ]

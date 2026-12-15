@@ -27,6 +27,11 @@ func TestRecordedChief(t *testing.T) {
 	if os.Getenv("FAB_RECORDED_CHIEF") != "1" {
 		t.Skip("run fab-dev/recorded-chief")
 	}
+	t.Run("interrupt", func(t *testing.T) { runRecordedChief(t, true) })
+	t.Run("replay", func(t *testing.T) { runRecordedChief(t, false) })
+}
+
+func runRecordedChief(t *testing.T, interrupt bool) {
 	ctx := t.Context()
 	queue, err := OpenStore(filepath.Join(t.TempDir(), "queue.db"))
 	if err != nil {
@@ -230,6 +235,16 @@ func TestRecordedChief(t *testing.T) {
 				case <-wait.Done():
 					t.Fatal("tool did not start")
 				}
+				if interrupt {
+					// Don't release the tool until Dagger has paused the turn.
+					pause, stopPause := context.WithTimeout(wait, 5*time.Second)
+					defer stopPause()
+					if state, _, err := c.observe(pause); err != nil || state != "running" {
+						t.Fatal("blocked tool", state, err)
+					}
+					checkInterruptedChief(t, pause, wait, st, history.latest(), held.Client, h, release)
+					return
+				}
 				deadline := time.Now().Add(5 * time.Second)
 				for {
 					frame, ok := info.display(ctx, "GET", h)
@@ -294,8 +309,83 @@ func TestRecordedChief(t *testing.T) {
 				t.Fatal(err)
 			}
 		}()
+		if interrupt {
+			break // Only the replay case needs a second turn.
+		}
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("tool ran %d times", calls.Load())
 	}
+}
+
+// Attach the worker to the blocked tool. Send identical follow-ups on
+// either side of the interrupt so a discarded receipt can't claim a retry.
+func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store, x turn, client *Client, h string, release chan struct{}) {
+	id := x.ID
+	sessions := &adoptedChief{name: x.session(), client: client}
+	runtime := EngineChief{Factory: &EngineFactory{Sessions: sessions}, Store: st}
+	x.Handle = h
+	if err := st.checkpoint(wait, x); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithCancel(wait)
+	r := &Runner{Store: st, Chief: runtime, ctx: wait}
+	r.watchChief(thread{x}, true)
+	worker, _ := r.chiefs.Load(id)
+	defer func() { cancel(); <-worker.(*chiefWorker).done }()
+	send := func(pausedTurn int) {
+		t.Helper()
+		for _, text := range []string{"include events", "and prompts"} {
+			if _, err := r.sendChief(pause, id, text, "", pausedTurn); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	send(0)
+	if err := r.controlChief(pause, id, true); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "pause during tool call", func() bool {
+		h, err := st.thread(pause, id)
+		return err == nil && h.latest().State == "paused"
+	})
+	close(release)
+	send(1)
+	check := func(state, delivery string) {
+		t.Helper()
+		h, err := st.thread(wait, id)
+		if err != nil || len(h) != 1 || h.latest().State != state {
+			t.Fatal(state, err, h)
+		}
+		var n int
+		for _, m := range h.detail().Messages {
+			if m.SendIndex == 0 {
+				continue
+			}
+			n++
+			want := delivery
+			if n <= 2 {
+				want = "interrupted"
+			}
+			if m.SendIndex != n || m.SendState != want || m.Ref == "" {
+				t.Fatalf("send %d: want %s, got %+v", n, want, m)
+			}
+		}
+		if n != 4 {
+			t.Fatalf("got %d sends", n)
+		}
+	}
+	check("paused", "pending")
+	if err := r.controlChief(wait, id, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "resumed reply", func() bool {
+		h, err := st.thread(wait, id)
+		if err != nil || h.latest().State != "idle" {
+			return false
+		}
+		out := h.latest().Output
+		return len(out) > 0 && out[len(out)-1].Text == "reply 0"
+	})
+	check("idle", "confirmed")
 }

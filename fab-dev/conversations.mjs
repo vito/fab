@@ -141,7 +141,13 @@ try {
   await page.setViewportSize({ width: 1280, height: 840 });
   await box.fill(fresh);
   await box.press('Control+Enter');
-  await button('Pause').click();
+  await button('Interrupt').waitFor();
+  await shot('interrupt-running');
+  await box.fill('Include the sales totals.');
+  await send.waitFor();
+  await shot('interrupt-draft');
+  await box.clear();
+  await button('Interrupt').click();
   await button('Resume').waitFor();
   const id = new URL(page.url()).pathname.split('/').pop();
   await checkGrowth(box);
@@ -168,6 +174,14 @@ try {
   await send.click();
   await history.getByText('You · #2 · Pending').waitFor();
   await button('Resume').waitFor();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('html[data-variant="dark"]');
+  await shot('interrupt-paused');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await button('Resume').scrollIntoViewIfNeeded();
+  await shot('interrupt-mobile');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.emulateMedia({ colorScheme: 'light' });
   await box.fill('And tomorrow?');
   await shot('demo-paused');
   const titleInput = page.getByRole('textbox', { name: 'Conversation title' });
@@ -235,7 +249,8 @@ try {
   await link(id).click();
   await page.waitForURL(`/conversations/${id}`);
   await reload();
-  await button('Resume').waitFor();
+  await send.waitFor();
+  assert.equal(await button('Resume').count(), 0);
   await checkTitle(id, renamed);
   assert.equal(await box.inputValue(), 'And tomorrow?');
   assert.deepEqual(await history.locator('strong').allTextContents(), ['You', 'You · #1 · Pending', 'You · #2 · Pending']);
@@ -244,6 +259,7 @@ try {
   await focused('.mine #chat-match');
   assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Pending');
   await shot('queued-search');
+  await box.clear();
   await button('Resume').click();
   await history.getByText('You · #2 · Confirmed').waitFor();
   assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
@@ -253,6 +269,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await search.clear();
   await history.getByText(/Demo chief · turn 1/).waitFor();
+  await box.fill('And tomorrow?');
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
@@ -355,7 +372,7 @@ try {
   assert.equal((await exportNote()).history.length, 1);
   await box.fill('What about returns?');
   await send.click();
-  await button('Pause').waitFor();
+  await button('Interrupt').waitFor();
   await page.waitForFunction(() => window.reply?.readyState === EventSource.CLOSED);
   await page.evaluate(() => {
     window.beforeReview = window.reply;
@@ -367,7 +384,7 @@ try {
   await titleInput.fill('Exports and returns');
   await titleInput.press('Enter');
   await checkTitle(exportsID, 'Exports and returns');
-  assert(await button('Pause').isEnabled());
+  assert(await button('Interrupt').isEnabled());
   assert(await history.getByText('Checking returns…').isVisible());
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   await taskCard.getByText('Accept').click();
@@ -554,13 +571,21 @@ try {
     if (!id) {
       const created = thread('new-42', body.text, 'running', 0);
       created.conversation.model = body.model || '';
+      created.messages[0].turnState = 'running';
       threads.unshift(created);
       return reply(created, 202);
     }
     if (hold) await hold.promise;
     assert(['messages', 'pause', 'resume'].includes(action));
-    if (action === 'messages') item.messages.push(msg('USER', body.text));
-    item.conversation.state = action === 'pause' ? 'paused' : 'running';
+    if (id === 'new-42' && action === 'messages') {
+      item.messages.push({ ...msg('USER', body.text), sendState: 'pending', ref: `#${item.messages.length}` });
+    } else {
+      if (action === 'messages') item.messages.push(msg('USER', body.text));
+      item.conversation.state = action === 'pause' ? 'paused' : 'running';
+      for (const m of item.messages) {
+        if (m.sendState === 'pending') m.sendState = action === 'pause' ? 'interrupted' : 'confirmed';
+      }
+    }
     item.conversation.updatedAt = new Date().toISOString();
     if (lose) return route.abort(); // committed but delivery is unconfirmed
     return reply(item, action === 'messages' ? 202 : 200);
@@ -705,7 +730,7 @@ try {
     { role: 'ASSISTANT', blocks: [call(0), { kind: 'TEXT', text: 'Checking again.' }, call(1)] },
   );
   review.conversation.state = 'running';
-  await button('Pause').waitFor();
+  await button('Interrupt').waitFor();
   assert.deepEqual(await activity.allInnerTexts(), [summary, 'Worked through 1 tool call', 'Worked through 1 tool call']);
   assert.equal(await history.getByText('No result recorded').count(), 2);
   review.messages.push({ role: 'USER', blocks: [output(1), output(0)] });
@@ -753,7 +778,7 @@ try {
   const paste = 'Can you check this?\n' + JSON.stringify(Array.from({ length: 2000 }, (_, i) => [i, i + 1]));
   review.messages.push({ ...msg('USER', paste), turnState: 'running' });
   const checkPaste = async () => {
-    await button('Pause').waitFor();
+    await button('Interrupt').waitFor();
     assert.equal(await history.locator('.mine .prose').last().innerText(), paste);
     assert(await box.isEditable());
   };
@@ -904,15 +929,61 @@ try {
   const [model] = await picker.selectOption({ index: 1 });
   await send.click();
   await page.waitForURL('/conversations/new-42');
-  await button('Pause').waitFor();
+  await button('Interrupt').waitFor();
   assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model } }]);
-  await box.fill('One more thing');
-  assert(await send.isEnabled());
-  await button('Pause').click();
-  await button('Resume').click();
-  await button('Pause').waitFor();
-  assert.deepEqual(writes.slice(1), ['pause', 'resume'].map(action => ({ id: 'new-42', action, body: {} })));
-  assert.equal(await box.inputValue(), 'One more thing');
+  const primary = async name => {
+    const action = button(name);
+    await action.waitFor();
+    assert(await action.isEnabled());
+    assert.equal(await page.locator('.chat-composer button').count(), 1);
+    assert(await action.evaluate(el => el.matches('.chat-composer .btn-primary')));
+    assert.equal(await button('Pause').count(), 0);
+    return action;
+  };
+  const blankAction = async name => {
+    const action = await primary(name);
+    assert.equal(await action.getAttribute('type'), 'button');
+    await box.press('Control+Enter');
+    await box.fill('  \n');
+    await box.press('Control+Enter');
+    await box.evaluate(el => el.form.requestSubmit());
+    await action.press('Control+Enter');
+    await box.fill('One more thing');
+    await primary('Send');
+    assert.equal(await action.count(), 0);
+    await box.clear();
+    return primary(name);
+  };
+  const interrupt = await blankAction('Interrupt');
+  assert.equal(await interrupt.getAttribute('title'), 'Interrupt');
+  assert.equal(await interrupt.getAttribute('aria-label'), 'Interrupt');
+  assert(await interrupt.evaluate(el => el.offsetWidth === el.offsetHeight && !!el.querySelector('svg')));
+  assert.equal(writes.length, 1);
+  const followup = 'Check the staging plan.';
+  await box.fill(followup);
+  await box.press('Control+Enter');
+  await history.getByText('You · #1 · Pending').waitFor();
+  await interrupt.click();
+  await history.getByText('You · #1 · Interrupted').waitFor();
+  await history.getByText(/Discarded before the chief read it/).waitFor();
+  const resume = await blankAction('Resume');
+  assert.equal(writes.length, 3);
+  await box.fill('Start with rollback options.');
+  await send.click();
+  await history.getByText('You · #2 · Pending').waitFor();
+  await resume.waitFor();
+  await shot('interrupt-discarded');
+  await resume.click();
+  await primary('Interrupt');
+  await history.getByText('You · #2 · Confirmed').waitFor();
+  assert(await history.getByText('You · #1 · Interrupted').isVisible());
+  assert.deepEqual(writes.slice(1), [
+    { id: 'new-42', action: 'messages', body: { text: followup } },
+    { id: 'new-42', action: 'pause', body: {} },
+    { id: 'new-42', action: 'messages', body: { text: 'Start with rollback options.', pausedTurn: 1 } },
+    { id: 'new-42', action: 'resume', body: {} },
+  ]);
+  assert.equal(await box.inputValue(), '');
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
   const checkBlocks = async () => {
@@ -997,9 +1068,8 @@ try {
   await page.getByText(/Outcome unknown/).waitFor();
   lose = false;
   await history.getByText('Check progress first').waitFor();
-  await button('Pause').click();
-  await button('Resume').click();
-  await button('Pause').waitFor();
+  await primary('Send');
+  assert.equal(await button('Interrupt').count(), 0);
   a.conversation.state = 'idle';
   await reload();
   await page.getByText(/Outcome unknown/).waitFor();
@@ -1175,13 +1245,14 @@ async function liveTabs(browser) {
       await tab.locator('.chat-preview').getByText(`Preview ${i + 1}`).waitFor();
     }
     // Five feeds plus a live reply used to queue this POST inside Chromium.
-    // Count the streams at the server before it acknowledges Pause.
-    await tab.getByRole('button', { name: 'Pause' }).click();
+    // Count the streams at the server before it acknowledges Interrupt.
+    await tab.getByRole('button', { name: 'Interrupt' }).click();
     await tab.getByRole('button', { name: 'Resume' }).waitFor();
     assert.deepEqual(pauses, [{ feeds: 1, replies: 1 }]);
     await hide(tab, true);
     conversation.state = 'running';
     tab = context.pages()[0];
+    await tab.bringToFront();
     await hide(tab, false);
     await tab.locator('.live.up').waitFor();
     await tab.getByText('Preview 6').waitFor();
