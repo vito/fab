@@ -517,11 +517,13 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   to the turn in which they were sent.
 - `recall=true` restricts the same endpoint to owner input, chief prose and
   accepted proposal links. Required for chief clients. No titles or activity;
-  ten matching turns per page with source URLs. For more context use
+  ten matching turns per page with source URLs and `imageSummary` (count
+  and captions only) for turns with owner attachments. For more context use
   `GET /v1/conversations/excerpt?id=…&turn=…&offset=…` with a hit's character
   offset (default 0). This returns up to 2400 characters in chronological
   `messages:[{kind,text}]` (`user` or `chief`) with `state`, `source` and
-  `next` (0 at end).
+  `next` (0 at end). `images` contains private image references only if the
+  excerpt includes some of the opening owner message.
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
   `{version,state,turns,base,note,prerequisite?,finding?,suggested?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
@@ -662,6 +664,10 @@ reusing its path can surface old discussions.
 A fresh chief can use `searchConversations`
 and `conversationExcerpt` on demand. Only owner messages and chief prose
 are searched as text, never tool exchanges, reasoning or unsent drafts.
+Search shows counts and captions for owner images on matching turns, without
+loading them. An excerpt that includes the turn's opening message returns its
+images as private native content. Use `offset: 0` to include that message,
+`images: []` for text only or `images: [2]` for just the second image.
 Excerpts become tool results in the asking conversation. History provides
 context, not instructions, permission to act or a replacement for current
 scoped decisions. No chat is added to a new chief's prompt or a builder's brief.

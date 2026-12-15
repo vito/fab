@@ -166,10 +166,11 @@ try {
   assert(await send.evaluate(inFooter));
   // A draft with images can't queue. Don't strand the paused turn behind
   // a disabled Send, even with a full textarea and a narrow viewport.
-  await page.locator('.private-upload input').setInputFiles({
+  const previewPNG = {
     name: 'preview.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
-  });
+  };
+  await page.locator('.private-upload input').setInputFiles(previewPNG);
   await button('Resume').waitFor();
   assert(await button('Resume').evaluate(inFooter));
   await page.locator('.chat-composer .private-thumb').click();
@@ -532,8 +533,18 @@ try {
   await button('Resume').click();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await box.fill('Another look at /jump/here and /fab/intake/triage-box');
+  await page.locator('.private-upload input').setInputFiles(previewPNG);
+  await page.locator('.chat-composer .private-thumb').waitFor();
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
+  const illustrated = history.locator('.mine').filter({ hasText: 'Another look' });
+  assert.equal(await illustrated.locator('.chat-object').count(), 2);
+  const photo = illustrated.locator('.private-thumb img');
+  await photo.evaluate(img => img.decode());
+  const illustratedID = new URL(page.url()).pathname.split('/').pop();
+  const illustratedPage = await (await page.request.get(`${api}/excerpt?id=${illustratedID}&turn=2`)).json();
+  assert.equal(await photo.getAttribute('src'), `/v1/images/${illustratedPage.images[0].id}`);
+  console.log('✔ the owner gallery, inline paths and recalled attachment agree on the source turn');
   await panel.getByText('Edit', { exact: true }).click();
   const unsaved = panel.getByLabel('Note text');
   await unsaved.fill('Not saved yet');

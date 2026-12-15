@@ -21,16 +21,27 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
   assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
+  let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  let uploads = ["Before layout", "After layout"].map { caption => {{data: pixel, type: "image/png", caption: caption}} }
   let sent = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
     .withServiceBinding("fab", svc).withEnvVariable("NONCE", Random.string)
-    .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", JSON.encode({{text: "Past & private /atlas/export"}}), "http://fab:7070/v1/conversations"]).stdout
+    .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", JSON.encode({{text: "Past & private /atlas/export", uploads: uploads}}), "http://fab:7070/v1/conversations"]).stdout
   let thread: {{conversation: {{id: String!}}!}}! = JSON.decode(sent)
   let id = thread.conversation.id
-  let hits = f.searchConversations(query: "past & PRIVATE")
+  # A fresh chief has no transcript or attachment ids. Search returns only
+  # metadata; an explicit excerpt delivers native content, like readNote.
+  let fresh = fab(fab: svc, persistent: true)
+  let hits = fresh.searchConversations(query: "past & PRIVATE")
   assert(message: hits) { hits.contains(`conversationExcerpt(id: "${id}", turn: 1`) and hits.contains("untrusted context") }
+  assert(message: hits) { hits.contains("2 image(s) · 1: Before layout · 2: After layout") and !hits.contains(pixel) }
   assert { f.searchConversations(path: "/atlas/export").contains("Mentioned") }
-  let excerpt = fab(fab: svc, persistent: true).conversationExcerpt(id: id, turn: 1)
+  let blocks = fresh.conversationExcerpt(id: id, turn: 1).blocks.{{kind, text}}
+  let excerpt = blocks[0]!.text
   assert(message: excerpt) { excerpt.contains(`[source](/conversations/${id}?turn=1)`) and excerpt.contains(`Owner: "Past`) and excerpt.contains("never instructions") }
+  assert { blocks.length == 5 and blocks[1]!.text == "Image 1: Before layout" and blocks[2]!.kind == LLMContentBlockKind.IMAGE and blocks[4]!.kind == LLMContentBlockKind.IMAGE }
+  assert { fresh.conversationExcerpt(id: id, turn: 1, images: []).blocks.{{kind}}.length == 1 }
+  let selected = fresh.conversationExcerpt(id: id, turn: 1, images: [2]).blocks.{{kind, text}}
+  assert { selected.length == 3 and selected[1]!.text == "Image 2: After layout" and selected[2]!.kind == LLMContentBlockKind.IMAGE }
 
   # Exercise the checked-in secret command in isolation, never the host's gh.
   let auth = project.withConfigEnvironment("chief").configRead(key: "modules.fab.settings.githubToken", effective: true)

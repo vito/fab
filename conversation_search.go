@@ -26,10 +26,11 @@ type conversationHit struct {
 	// Stable across steps landing ahead of a pending send.
 	Followup int `json:"followup,omitempty"`
 	// Recall uses prose offsets, not positions in the owner's transcript.
-	Offset    int    `json:"offset,omitempty"`
-	Source    string `json:"source,omitempty"`
-	State     string `json:"state,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	Offset       int    `json:"offset,omitempty"`
+	Source       string `json:"source,omitempty"`
+	State        string `json:"state,omitempty"`
+	UpdatedAt    string `json:"updatedAt,omitempty"`
+	ImageSummary string `json:"imageSummary,omitempty"`
 }
 
 type conversationResults struct {

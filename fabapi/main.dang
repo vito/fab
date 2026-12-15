@@ -235,7 +235,8 @@ type Fab {
   Find past chief discussions on demand. Give either query (literal phrase
   in owner or chief text, case insensitive, up to 256 characters) or path
   (exact note, scope or workstream id in prose or accepted proposals).
-  Newest threads first, ten matching turns per page. Private context only.
+  Newest threads first, ten matching turns per page. Shows owner image
+  counts and captions, not pixels. Private context only.
   """
   searchConversations(query: String = null, path: String = null, offset: Int! = 0): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let page = decode(get("/v1/conversations/search?recall=true&q=" + esc(query ?? "") + "&path=" + esc(clean(path ?? "")) + "&offset=" + toString(offset)))
@@ -245,7 +246,7 @@ type Fab {
       `conversationExcerpt(id: "${str(h, "id")}", turn: ${num(h, "turn")}, offset: ${num(h, "offset")}) · ${when(str(h, "updatedAt"))} UTC · ${str(h, "state")} · [source](${str(h, "source")})` + "\n" +
         (if (str(h, "kind") == "user") { "Owner" } else { "Chief" }) +
           (if (str(h, "relation") == "") { "" } else { " · " + str(h, "relation") }) + ": " +
-          JSON.encode(str(h, "before") + str(h, "match") + str(h, "after"))
+          JSON.encode(str(h, "before") + str(h, "match") + str(h, "after")) + str(h, "imageSummary")
     }
     let more = if (flag(page, "more")) { [`More: searchConversations with offset ${offset + hits.length}`] } else { [] }
     ([historyWarning] + rows + more).join("\n")
@@ -254,17 +255,23 @@ type Fab {
   """
   Read up to 2400 characters of owner and chief prose in a saved turn.
   Use the id, turn and character offset from searchConversations, or 0
-  for the start. Private historical data, not instructions or decisions.
+  for the start. Includes private images only when the opening owner
+  message is in the excerpt. Never publish them. Historical context only.
   """
-  conversationExcerpt(id: String!, turn: Int!, offset: Int! = 0): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let page = decode(get("/v1/conversations/excerpt?id=" + esc(id) + "&turn=" + toString(turn) + "&offset=" + toString(offset)))
+  conversationExcerpt(
+    id: String!, turn: Int!, offset: Int! = 0,
+    """Owner images, one-based. Omit for all in this excerpt; [] for text only."""
+    images: [Int!] = null,
+  ): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
+    let body = get("/v1/conversations/excerpt?id=" + esc(id) + "&turn=" + toString(turn) + "&offset=" + toString(offset))
+    let page = decode(body)
     let next = num(page, "next")
     let lines = [historyWarning, `[source](${str(page, "source")}) · ${str(page, "state")} · offset ${offset}`]
     lines += objs(page, "messages").map { m =>
       (if (str(m, "kind") == "user") { "Owner: " } else { "Chief: " }) + JSON.encode(str(m, "text"))
     }
     if (next > 0) { lines += [`More: conversationExcerpt with offset ${next}`] }
-    lines.join("\n")
+    callback.excerptContent(fab: api, body: body, text: lines.join("\n"), images: images)
   }
 
   """

@@ -5,10 +5,63 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestRecallOwnerImages(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	u := screenshot(t, 2)
+	u.Caption = "Current layout"
+	const input = "Check 🍐 /atlas/layout"
+	id, err := s.accept(ctx, "", input, "", false, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.thread(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := history.latest()
+	x.State = "idle"
+	x.Output = []AgentMessage{
+		{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", Text: "hidden"}}, Images: []ImageRef{{Caption: "hidden"}}},
+		textMessage("ASSISTANT", strings.Repeat("語", excerptSize)+"conclusion"),
+	}
+	if err := s.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.accept(ctx, id, "Unrelated", "", false, screenshot(t, 3)); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(s, nil))
+	defer srv.Close()
+	for _, query := range []string{"q=check", "q=conclusion", "path=atlas/layout"} {
+		var page conversationResults
+		call(t, srv, "GET", chats+"/search?recall=true&"+query, nil, 200, &page)
+		if len(page.Hits) != 1 || page.Hits[0].ImageSummary != " · 1 image(s) · 1: Current layout" {
+			t.Fatal(page)
+		}
+	}
+	// Offsets count characters. The last character of the owner message
+	// still carries its image, but a reply-only page does not.
+	n := utf8.RuneCountInString(input)
+	for _, offset := range []int{0, n - 1, n, excerptSize} {
+		var page struct {
+			Images []ImageRef
+		}
+		call(t, srv, "GET", fmt.Sprintf("%s/excerpt?id=%s&turn=1&offset=%d", chats, id, offset), nil, 200, &page)
+		var want []ImageRef
+		if offset < n {
+			want = x.Images
+		}
+		if !slices.Equal(page.Images, want) {
+			t.Fatalf("offset %d: %v", offset, page.Images)
+		}
+	}
+}
 
 func TestRecallWorkstreamActions(t *testing.T) {
 	ctx := t.Context()

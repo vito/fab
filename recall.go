@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"unicode/utf8"
 )
 
 const (
@@ -22,6 +23,7 @@ func (h conversationHit) forRecall(x turn, at int) conversationHit {
 	h.Message, h.Block = -1, -1
 	h.Turn, h.Source, h.State, h.UpdatedAt = x.Number, x.source(), x.State, x.UpdatedAt
 	h.Offset = max(0, at-600)
+	h.ImageSummary = imageSummary(x.Images)
 	return h
 }
 
@@ -52,8 +54,8 @@ func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.Number = n
-	var raw []byte
-	err = s.st.db.QueryRowContext(r.Context(), `SELECT input,output,state FROM conversation_turns WHERE id=? AND turn=?`, x.ID, n).Scan(&x.Input, &raw, &x.State)
+	var raw, images []byte
+	err = s.st.db.QueryRowContext(r.Context(), `SELECT input,output,state,images FROM conversation_turns WHERE id=? AND turn=?`, x.ID, n).Scan(&x.Input, &raw, &x.State, &images)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -64,6 +66,14 @@ func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(raw, &x.Output); err != nil {
 		storeError(w, err)
 		return
+	}
+	// Attachments belong only to the opening owner message, not to
+	// later pages of replies, follow-ups or tool results.
+	if offset < utf8.RuneCountInString(x.Input) {
+		if err := json.Unmarshal(images, &x.Images); err != nil {
+			storeError(w, err)
+			return
+		}
 	}
 	var messages []speech
 	end := offset + excerptSize
@@ -85,6 +95,6 @@ func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"messages": messages, "state": x.State, "source": x.source(), "next": next,
+		"messages": messages, "images": x.Images, "state": x.State, "source": x.source(), "next": next,
 	})
 }
