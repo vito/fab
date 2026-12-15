@@ -174,8 +174,16 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 				x.Failure = reporter.failure(ctx)
 			}
 		}
-		if state != x.State || !reflect.DeepEqual(out, x.Output) {
-			x.State, x.Output = state, out
+		changed := state != x.State || !reflect.DeepEqual(out, x.Output)
+		x.State, x.Output = state, out
+		// Dagger clears the mailbox synchronously, even if the step is
+		// still unwinding. Reconcile against the *post*-interrupt messages
+		// before accepting more sends. A lost acknowledgement (including
+		// restart) leaves only the observed pause as evidence.
+		if state == "paused" || (cmd != nil && cmd.pause && x.active()) {
+			changed = x.markOutstanding("requested", "interrupted") || changed
+		}
+		if changed {
 			if !save() {
 				return
 			}
@@ -224,6 +232,11 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			if req.pause == (state == "paused") {
 				req.result <- errBusy
 				continue
+			}
+			// Fence just the pre-interrupt attempts across a lost
+			// response or restart. Never dispatch them again.
+			if req.pause && x.markOutstanding("", "requested") && !save() {
+				return
 			}
 			if err := c.control(ctx, req.pause); err != nil {
 				req.result <- errors.New("control outcome unknown; check the conversation")

@@ -66,9 +66,24 @@ type turn struct {
 // A send intent is durable before calling the mailbox. An empty ref means
 // the outcome is unknown, never an instruction to dispatch on restart.
 type followup struct {
-	Text  string `json:"text"`
-	Ref   string `json:"ref"`
-	After int    `json:"after,omitempty"` // number already confirmed before dispatch
+	Text      string `json:"text"`
+	Ref       string `json:"ref"`
+	After     int    `json:"after,omitempty"`     // number already confirmed before dispatch
+	Interrupt string `json:"interrupt,omitempty"` // requested or interrupted
+}
+
+// Only mark sends absent from Dagger's committed dialogue. A send can be
+// consumed between the interrupt request and our next observation.
+func (x turn) markOutstanding(from, to string) bool {
+	changed := false
+	for _, m := range x.outstanding() {
+		f := &x.Followups[m.SendIndex-1]
+		if f.Interrupt == from {
+			f.Interrupt = to
+			changed = true
+		}
+	}
+	return changed
 }
 
 // These rows are display-only, never part of replay or the live cursor.
@@ -83,7 +98,10 @@ func (x turn) outstanding() []AgentMessage {
 			m := textMessage("USER", f.Text)
 			m.SendIndex = i + 1
 			m.Ref, m.SendState = f.Ref, "pending"
-			if f.Ref == "" || !x.active() {
+			switch {
+			case f.Interrupt == "interrupted" && f.Ref != "":
+				m.SendState = "interrupted"
+			case f.Interrupt != "" || f.Ref == "" || !x.active():
 				m.SendState = "uncertain"
 			}
 			pending = append(pending, m)

@@ -334,8 +334,9 @@ func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
 			if better(best[j], best[j+1]) {
 				best[j+1] = best[j] // missing send
 			}
-			// A later receipt cannot claim an already confirmed prompt.
-			if candidate.total < f.After {
+			// A discarded send cannot claim a later, identical prompt,
+			// nor can a later receipt claim an already confirmed prompt.
+			if f.Interrupt == "interrupted" || candidate.total < f.After {
 				continue
 			}
 			if f.Ref != "" && m.Origin.Ref != "" {
