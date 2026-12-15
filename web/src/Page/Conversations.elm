@@ -33,7 +33,7 @@ type Target
 
 new : String -> String -> Target
 new kind ref =
-    if List.member kind [ "note", "scope", "workstream" ] && String.trim ref /= "" then
+    if List.member kind [ "note", "scope", "workstream", "finding" ] && String.trim ref /= "" then
         Discuss kind ref
 
     else
@@ -142,6 +142,9 @@ draftFor target m =
     let
         seed =
             case target of
+                Discuss "finding" ref ->
+                    "Please use findings(ref: \"" ++ ref ++ "\") and discuss this historical observation with me. Check for existing follow-ups. If we draft a new TASK, use this ref as proposeNote’s finding.\n\n"
+
                 Discuss kind ref ->
                     "Please inspect the Fab " ++ kind ++ " /" ++ ref ++ " and discuss it with me.\n\n"
 

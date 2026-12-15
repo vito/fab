@@ -15,6 +15,7 @@ import Html.Attributes exposing (attribute, class, classList, disabled, href, id
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
+import Page.Findings as Findings
 import Json.Decode as D
 import Json.Encode as E
 import Needs
@@ -43,6 +44,7 @@ type alias Model =
     , queues : List Api.Queue
     , blockers : Dict String Note
     , cards : Needs.Model
+    , findings : Findings.Model
     , delete : Delete.Model
     , open : Set String
     , transcripts : Dict String (Result String AgentDetail)
@@ -75,6 +77,7 @@ type Upgrade
 
 type Read
     = GotDetail (Result Api.Error WorkstreamDetail)
+    | GotFindings (Result Api.Error ( List Api.Finding, List String ))
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
     | GotQueues (Result Api.Error (List Api.Queue))
@@ -84,6 +87,7 @@ type Read
 
 type Msg
     = Loaded Int Read
+    | Review Findings.Msg
     | CheckedUpgrade Int (Result Api.Error String)
     | UpgradeSession
     | GotUpgrade (Result Api.Error String)
@@ -130,6 +134,7 @@ init _ wsId agent =
             , queues = []
             , blockers = Dict.empty
             , cards = Needs.init
+            , findings = Findings.inline wsId
             , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
@@ -202,6 +207,9 @@ readKey response =
         GotDetail _ ->
             "detail"
 
+        GotFindings _ ->
+            "findings"
+
         GotNotes _ ->
             "notes"
 
@@ -226,6 +234,9 @@ hasTarget model =
 applyRead : Int -> Read -> Model -> ( Model, Cmd Msg )
 applyRead request response model =
     case response of
+        GotFindings result ->
+            ( { model | findings = Findings.loaded result model.findings }, Cmd.none )
+
         GotDetail (Ok d) ->
             if d.ws.id /= model.id then
                 ( { model | error = "Received a different workstream." }, Cmd.none )
@@ -235,6 +246,7 @@ applyRead request response model =
                 , Maybe.map .blockedOn d.task
                     |> Maybe.withDefault []
                     |> List.map (\b -> Api.getNote b (GotBlocker b))
+                    |> (::) (if (stateOf d.state).round.gate > 0 then Api.getFindings model.findings.applied GotFindings else Cmd.none)
                     |> Cmd.batch
                     |> Cmd.map (Loaded request)
                 )
@@ -289,6 +301,21 @@ update shared msg model =
 
             else
                 ( model, Cmd.none )
+
+        Review sub ->
+            let
+                ( findings, cmd ) =
+                    Findings.update shared sub model.findings
+
+                next =
+                    { model | findings = findings }
+            in
+            if model.findings.busy && not findings.busy && findings.error == "" then
+                -- Invalidate only finding reads begun before the link committed.
+                reload { next | lastRead = Dict.insert "findings" model.readSequence model.lastRead }
+
+            else
+                ( next, Cmd.map Review cmd )
 
         ToggleTranscript h ->
             if Set.member h model.open then
@@ -566,11 +593,14 @@ stateOf v =
                 , D.succeed Dict.empty
                 ]
 
+        gate =
+            D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
+
         dec =
             D.map5 State
                 (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
-                (listOf "gates" (D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims))
+                (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
     in
@@ -623,11 +653,22 @@ page shared model d =
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                , steerBox model
+                , agentsSection shared model d
+                , activity shared model d
+                ]
+            , Html.aside [ class "rail" ]
+                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
+                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                , blockedBy d model
+                , delivery shared d st
+                , gates model.findings d st
                 , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
                     g :: _ ->
                         Ui.when
-                            (List.member d.ws.phase [ "deliver", "done" ]
-                                || (d.ws.phase == "failed" && D.decodeValue (D.at [ "failure", "phase" ] D.string) d.state == Ok "deliver")
+                            ((List.member d.ws.phase [ "deliver", "done" ]
+                                || (d.ws.phase == "failed" && D.decodeValue (D.at [ "failure", "phase" ] D.string) d.state == Ok "deliver"))
+                                && (model.findings.loadError /= "" || Maybe.map (Tuple.first >> List.isEmpty) model.findings.results == Just True)
                             )
                             (Ui.section
                                 { icon = Icon.shieldCheck
@@ -640,16 +681,6 @@ page shared model d =
 
                     [] ->
                         Ui.none
-                , steerBox model
-                , agentsSection shared model d
-                , activity shared model d
-                ]
-            , Html.aside [ class "rail" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
-                , blockedBy d model
-                , delivery shared d st
-                , gates d st
                 , notesSection model
                 , detailsSection shared model d
                 ]
@@ -1675,15 +1706,15 @@ delivery shared d st =
         )
 
 
-gates : WorkstreamDetail -> State -> Html Msg
-gates d st =
+gates : Findings.Model -> WorkstreamDetail -> State -> Html Msg
+gates findings d st =
     let
         rounds =
             List.reverse (List.range 1 st.round.gate)
     in
     Ui.when (not (List.isEmpty rounds))
-        (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [] }
-            [ div [ class "list" ]
+        (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [ Findings.link d.ws.id ] }
+            [ div [ class "rounds" ]
                 (List.map
                     (\n ->
                         let
@@ -1705,7 +1736,9 @@ gates d st =
 
                                     Nothing ->
                                         Ui.pill Muted [] [ text "no verdict" ]
-                                , Ui.when (mine /= []) (span [ class "faint" ] [ text (Ui.plural (List.length mine) "answer") ])
+                                , span [ class "grow" ] []
+                                , Ui.when (mine /= []) (span [ class "muted" ] [ text (Ui.plural (List.length mine) "answer") ])
+                                , span [ class "mono muted" ] [ text (Maybe.map (.head >> String.left 8) g |> Maybe.withDefault "") ]
                                 ]
                             , Ui.when (finders /= [])
                                 (div [ class "finders" ]
@@ -1733,7 +1766,7 @@ gates d st =
                                 )
                             , case g of
                                 Just x ->
-                                    pre [ class "code report" ] [ text x.report ]
+                                    Ui.when (x.report /= "") (pre [ class "code report" ] [ text x.report ])
 
                                 Nothing ->
                                     Ui.none
@@ -1741,6 +1774,7 @@ gates d st =
                     )
                     rounds
                 )
+            , Html.map Review (Findings.review True findings)
             ]
         )
 

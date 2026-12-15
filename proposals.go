@@ -16,6 +16,9 @@ import (
 // next checkpoint (or even if the chief never returns). Turns are anchors
 // for references, not commands to replay.
 type proposal struct {
+	Snapshot     string       `json:"snapshot,omitempty"` // generated evidence, not owner text
+	Suggested    []string     `json:"suggested,omitempty"`
+	Finding      string       `json:"finding,omitempty"`
 	Version      string       `json:"version"`
 	State        string       `json:"state"`
 	Turns        []int        `json:"turns"`
@@ -34,6 +37,8 @@ func (p proposal) asksQuestion() bool {
 }
 
 type proposalRequest struct {
+	Rejected  []string  `json:"rejected"`
+	Finding   string    `json:"finding"`
 	Turn      int       `json:"turn"`
 	Version   string    `json:"version"`
 	Note      NoteInput `json:"note"`
@@ -222,6 +227,25 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			return p, errBaseChanged
 		}
 	}
+	if action == "propose" && req.Finding != "" {
+		if p.Finding != "" && req.Finding != p.Finding {
+			return p, ErrInvalidNote{"cannot change the source finding"}
+		}
+		p.Finding = req.Finding
+	}
+	var source *findingRow
+	if p.Finding != "" && action != "dismiss" {
+		if p.Base != nil {
+			return p, ErrInvalidNote{"link existing work from Findings instead"}
+		}
+		if action == "accept" && !slices.Equal(p.Suggested, req.Rejected) {
+			return p, ErrInvalidNote{"review suggested TASKs before accepting separate work"}
+		}
+		source, err = followUpSource(ctx, tx, p.Finding, action == "accept", req.Rejected)
+		if err != nil {
+			return p, err
+		}
+	}
 	switch action {
 	case "propose", "edit":
 		if action == "propose" {
@@ -245,6 +269,12 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			}
 		} else if err := p.revise(req.Note); err != nil {
 			return p, err
+		}
+		if source != nil {
+			if p.Note.Kind != "TASK" || p.Note.Status != "OPEN" {
+				return p, ErrInvalidNote{"a finding follow-up must be an open TASK"}
+			}
+			p.refreshHistory(source)
 		}
 	case "dismiss":
 		p.State = "dismissed"
@@ -282,6 +312,11 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		p.Note, err = recordNote(ctx, tx, in, n)
 		if err != nil {
 			return p, err
+		}
+		if source != nil {
+			if err := source.link(ctx, tx, p.Note.ID); err != nil {
+				return p, err
+			}
 		}
 		p.State = "accepted"
 	default:

@@ -660,8 +660,11 @@ pre.code {
 .planned pre { margin: 8px 0 0; white-space: pre-wrap; max-height: 22rem; overflow: auto; }
 .planned[open] .inspect { display: none; }
 .answer .claim { flex-basis: 100%; overflow-wrap: anywhere; }
-.round { border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); }
-.round > summary { display: flex; align-items: center; gap: 8px; padding: 8px 10px; font-size: 13px; }
+.rounds { border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
+.round + .round { border-top: 1px solid var(--border-soft); }
+.round > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 9px; font-size: 12px; }
+.round > summary::before { content: '▸'; color: var(--fg-muted); }
+.round[open] > summary::before { content: '▾'; }
 .round[open] > summary { border-bottom: 1px solid var(--border-soft); }
 .round > *:not(summary) { margin: 10px; }
 .finders, .answers { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -701,6 +704,50 @@ pre.brief { max-height: 560px; }
 /* ---------- memory ---------- */
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.findings { max-width: 980px; overflow-wrap: anywhere; }
+.findings .filters { margin: 20px 0 16px; align-items: end; gap: 14px; }
+.findings label { font-size: 13px; font-weight: 500; }
+.findings .input { display: block; margin-top: 4px; width: 100%; }
+.findings .filters label.grow { flex: 1 1 220px; }
+.findings .filters label:has([type=checkbox]) { line-height: 32px; }
+.findings summary { cursor: pointer; font-size: 13px; }
+.findings summary:hover { color: var(--accent); }
+.finding-count { margin: 20px 0 10px; font-weight: 600; }
+.review-history { min-width: 0; overflow-wrap: anywhere; }
+.review-history .pill { height: auto; min-height: 21px; white-space: normal; }
+.finding-caption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin: 4px 0; font-size: 13px; }
+.rail .finding-list { gap: 0; }
+.finding.compact { padding: 0; font-size: 13px; }
+.finding-group > summary { font-size: 13px; font-weight: 550; }
+.finding-group > div { padding-left: 16px; }
+.compact > summary { padding: 7px 4px 7px 20px; position: relative; }
+.compact > summary::before { content: '▸'; position: absolute; left: 3px; color: var(--fg-muted); }
+.compact[open] > summary::before { content: '▾'; }
+.compact > summary:hover, .round > summary:hover { background: var(--hover); border-radius: 6px; }
+.finding-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; font-size: 12px; font-weight: 550; }
+.finding-meta > :last-child { margin-left: auto; font-weight: 400; }
+.compact .finding-claim { margin: 2px 0 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
+.compact:not([open]) .finding-claim { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.compact[open] { padding-bottom: 10px; }
+.compact .btn { white-space: normal; height: auto; min-height: 28px; }
+.compact .prose { max-height: 22rem; overflow: auto; }
+.finding-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.finding { padding: 13px 16px; }
+.finding-claim { display: block; font-size: 15px; font-weight: 600; margin: 7px 0 3px; }
+.finding-last { font-size: 12px; }
+.finding-evidence { margin: 9px 0 5px; }
+.finding-evidence summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.finding-evidence summary::before { content: '▸ '; }
+.finding-evidence[open] summary::before { content: '▾ '; }
+.finding .scope-actions { font-size: 13px; }
+.finding .input { display: block; margin-top: 4px; width: 100%; }
+.finding.settled > summary { cursor: pointer; display: block; padding-left: 18px; position: relative; }
+.finding.settled > summary::before { content: '▸'; position: absolute; left: 0; }
+.finding.settled[open] > summary::before { content: '▾'; }
+.finding.settled .finding-claim { font-weight: 500; margin-bottom: 0; font-size: 14px; }
+.finding .prose { font-size: 13px; line-height: 1.6; padding: 14px 0; }
+.finding .field { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .filter { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 11px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-soft); color: var(--fg-faint); min-width: 200px; }
 .filter:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
 .segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--sunken); border: 1px solid var(--border-soft); }

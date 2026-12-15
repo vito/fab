@@ -203,6 +203,35 @@ type Fab {
   # ── Reading ───────────────────────────────────────────────────────────
 
   """
+  Search unresolved review findings by scope and words in evidence, even
+  PASS and done. Include settled/dismissed with all. Pass a returned ref
+  alone for full history. Historical observations, not current defects.
+  Check linked and deferred TASKs first. In Conversations use proposeNote
+  with finding: ref for a new follow-up; link existing work in Findings.
+  """
+  findings(scope: String = null, query: String = null, all: Boolean! = false, ref: String = null,
+    offset: Int! = 0, limit: Int! = 20): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (offset < 0 or limit < 1) { raise "expected nonnegative offset and positive limit" }
+    let path = "/v1/findings?scope=" + esc(clean(scope ?? "")) + "&q=" + esc(query ?? "") + "&ref=" + esc(clean(ref ?? ""))
+    if (all) { path += "&all=1" }
+    let result = decode(get(path))
+    let rows = objs(result, "findings")
+    let gaps = strs(result, "gaps")
+    let page = rows.dropFirst(offset).takeFirst(limit)
+    let lines = [`Review observations (not rechecked): ${rows.length} matches`]
+    if (!gaps.isEmpty) { lines += [`Limited coverage (${gaps.length} rounds): ` + gaps.takeFirst(4).join("; ")] }
+    lines += page.map { f =>
+      let tasks = strs(f, "tasks")
+      let suggested = strs(f, "suggested")
+      let header = [str(f, "ref"), str(f, "phase"), str(f, "status"), str(f, "severity"), "last observed " + str(f, "last")].join(" · ")
+      let links = if (!tasks.isEmpty) { " · linked: " + tasks.join(", ") } else if (!suggested.isEmpty) { " · check deferral: " + suggested.join(", ") } else { "" }
+      header + links + "\n" + (if (ref == null) { str(f, "claim") } else { str(f, "detail") })
+    }
+    if (offset + page.length < rows.length) { lines += [`Continue at offset ${offset + page.length}`] }
+    lines.join("\n")
+  }
+
+  """
   Enumerate current notes at or below scope, filtered before paging. Rows
   show id, kind, stored status, author, revision and first line; readNote(id)
   has full text and history. Offset counts matching notes, starting at 0.
@@ -375,12 +404,16 @@ type Fab {
   """
   proposeNote(
     id: String!, kind: Kind!, text: String!, version: String = null,
+    """
+    For a new review follow-up TASK, the exact ref from findings. Acceptance links it atomically.
+    """
+    finding: String = null,
     by: Author = null, status: Status = null, evidence: [String!] = null,
     options: [String!] = null, recommended: String = null, design: Boolean = null,
     blocking: Boolean = null, blockedBy: [String!] = null, labels: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
-    let body = JSON.encode({{turn: turnNumber, version: version, note: {{
+    let body = JSON.encode({{turn: turnNumber, version: version, finding: finding, note: {{
       id: clean(id), kind: toString(kind), text: text,
       by: if (by == null) { null } else { toString(by) },
       status: if (status == null) { "" } else { toString(status) },

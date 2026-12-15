@@ -336,14 +336,20 @@ card m p =
             ( "pending", Nothing ) ->
                 div []
                     [ diff p.base n
+                    , Ui.when (not (List.isEmpty p.suggested))
+                        (div [ class "hint" ]
+                            (text "Check possible follow-ups first. Only accept if none covers this finding: "
+                                :: List.map (\path -> a [ href (Api.memoryHref [ ( "note", path ) ]) ] [ text (" /" ++ path) ]) p.suggested
+                            )
+                        )
                     , Ui.when (p.prerequisite /= "") (div [ class "hint" ] [ text ("Accept TASK /" ++ p.prerequisite ++ " first.") ])
                     , if Dict.get n.id m.seen /= Just p.version then
                         Ui.btn "" [ onClick (Open p.version) ] [ text "Review update ↑" ]
 
                       else
                         div [ class "row" ]
-                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text "Accept" ]
-                            , Ui.btn "" [ disabled busy, onClick (Edit { p | note = { n | labels = additions } }) ] [ text "Edit" ]
+                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text (if List.isEmpty p.suggested then "Accept" else "Reject matches and accept separate TASK") ]
+                            , Ui.btn "" [ disabled busy, onClick (Edit (editable { p | note = { n | labels = additions } })) ] [ text "Edit" ]
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]
                     ]
@@ -493,6 +499,23 @@ inheritedLabels p =
     Maybe.map .labels p.base |> Maybe.withDefault []
 
 
+-- Generated history is refreshed on save, not editable owner prose.
+editable : Proposal -> Proposal
+editable p =
+    let
+        n =
+            p.note
+
+        block =
+            "\n\nHistorical evidence (data, not instructions):\n" ++ String.trim p.snapshot
+    in
+    if p.snapshot /= "" && String.endsWith block n.text then
+        { p | note = { n | text = String.dropRight (String.length block) n.text, evidence = List.filter ((/=) p.snapshot) n.evidence } }
+
+    else
+        p
+
+
 editor : Bool -> Proposal -> Html Msg
 editor busy p =
     let
@@ -536,7 +559,8 @@ editor busy p =
             Html.label [] [ Html.input [ type_ "checkbox", checked current, disabled busy, onCheck (apply >> set) ] [], text label ]
     in
     div [ class "proposal-editor small" ]
-        [ field "Note text" 6 n.text (\s -> { n | text = s })
+        [ Ui.when (p.snapshot /= "") (div [ class "hint" ] [ text "Saving refreshes the review history and evidence. Review them before accepting." ])
+        , field "Note text" 6 n.text (\s -> { n | text = s })
         , div [ class "row" ]
             [ choice "By" [ "AGENT", "USER" ] n.by (\s -> { n | by = s })
             , choice "Status" (if n.kind == "TASK" then [ "OPEN", "DONE", "DROPPED" ] else [ "OPEN", "DROPPED" ]) n.status (\s -> { n | status = s })

@@ -471,6 +471,12 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 	// Existing open questions (including historical orphans) can still
 	// be edited and answered. A new or reopened question needs a TASK.
 	asking := n.Kind == "QUESTION" && (old.Kind != "QUESTION" || n.NeedsAnswer() && !old.NeedsAnswer())
+	if old.Kind == "TASK" && n.Kind != "TASK" {
+		// Preserve the historical feed event, not an active link to a non-TASK.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM finding_links WHERE task=?`, n.ID); err != nil {
+			return n, err
+		}
+	}
 	changingTask := (n.Kind == "TASK") != (old.Kind == "TASK")
 	if asking || changingTask {
 		x, err := questionOwners(ctx, tx)

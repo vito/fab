@@ -163,7 +163,7 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "delivery_grants", "submissions"} {
+	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "finding_links", "delivery_grants", "submissions"} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET ws = ? WHERE ws = ?`, to, from); err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
@@ -183,6 +183,7 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 		 WHERE id = ?1 OR id GLOB ?1 || '/*'`,
 		`UPDATE former_paths SET id = ?2 || substr(id,length(?1)+1) WHERE id = ?1 OR id GLOB ?1 || '/*'`,
 		`DELETE FROM former_paths WHERE old = id`,
+		`UPDATE finding_links SET task = ?2 || substr(task,length(?1)+1) WHERE task = ?1 OR task GLOB ?1 || '/*'`,
 		`UPDATE notes SET id = ?2 || substr(id,length(?1)+1) WHERE id = ?1 OR id GLOB ?1 || '/*'`,
 		`UPDATE note_revisions SET id = ?2 || substr(id,length(?1)+1), record = json_set(record,'$.id',?2 || substr(id,length(?1)+1))
 		 WHERE id = ?1 OR id GLOB ?1 || '/*'`,

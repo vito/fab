@@ -32,6 +32,9 @@ module Api exposing
     , EngineSession
     , Error
     , FeedEntry
+    , Finding
+    , getFindings
+    , followUp
     , Grant
     , Need
     , NeedItem(..)
@@ -804,7 +807,9 @@ type Operation
 
 
 type alias Proposal =
-    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String, operation : Operation, reason : String }
+    { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
+    , operation : Operation, reason : String, suggested : List String, snapshot : String
+    }
 
 
 operation : Decoder Operation
@@ -832,6 +837,8 @@ proposal =
     D.map8 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
         (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
         operation (str "reason")
+        |> andMap (D.oneOf [ D.field "suggested" (D.list D.string), D.succeed [] ])
+        |> andMap (str "snapshot")
 
 
 reviewProposal : String -> String -> Proposal -> String -> (Result Error Proposal -> msg) -> Cmd msg
@@ -868,7 +875,12 @@ reviewProposal thread action p token =
                     [ ( "operation", E.string "deletion" ), ( "token", E.string token ) ]
 
         payload =
-            E.object ([ ( "version", E.string p.version ), ( "note", E.object (( "id", E.string n.id ) :: fields) ) ] ++ confirmation)
+            E.object
+                ([ ( "version", E.string p.version )
+                 , ( "rejected", E.list E.string (if action == "accept" then p.suggested else []) )
+                 , ( "note", E.object (( "id", E.string n.id ) :: fields) )
+                 ] ++ confirmation
+                )
     in
     conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
 
@@ -1251,6 +1263,42 @@ note =
         |> andMap (strs "blockedBy")
         |> andMap (strs "blocks")
         |> andMap (int "leverage")
+
+
+type alias Finding =
+    { ref : String, ws : String, phase : String, claim : String, status : String, severity : String
+    , last : String, detail : String, tasks : List String, suggested : List String
+    , first : Int, response : String, checked : Int, open : Bool
+    }
+
+
+getFindings : String -> (Result Error ( List Finding, List String ) -> msg) -> Cmd msg
+getFindings params =
+    let
+        row =
+            D.succeed Finding
+                |> andMap (D.field "ref" D.string)
+                |> andMap (D.field "ws" D.string)
+                |> andMap (D.field "phase" D.string)
+                |> andMap (D.field "claim" D.string)
+                |> andMap (D.field "status" D.string)
+                |> andMap (D.field "severity" D.string)
+                |> andMap (D.field "last" D.string)
+                |> andMap (D.field "detail" D.string)
+                |> andMap (D.field "tasks" (D.list D.string))
+                |> andMap (D.field "suggested" (D.list D.string))
+                |> andMap (int "first")
+                |> andMap (str "response")
+                |> andMap (int "checked")
+                |> andMap (bool "open")
+    in
+    get ("/v1/findings" ++ params) (D.map2 Tuple.pair (D.field "findings" (D.list row)) (D.field "gaps" (D.list D.string)))
+
+
+followUp : String -> String -> String -> String -> List String -> (Result Error String -> msg) -> Cmd msg
+followUp ref action task brief rejected =
+    post "/v1/findings"
+        (E.object [ ( "rejected", E.list E.string rejected ), ( "ref", E.string ref ), ( "action", E.string action ), ( "task", E.string task ), ( "text", E.string brief ) ]) D.string
 
 
 getNotes : List ( String, String ) -> (Result Error (List Note) -> msg) -> Cmd msg

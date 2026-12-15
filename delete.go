@@ -945,6 +945,7 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 	}
 	for _, q := range []string{
 		`DELETE FROM former_paths WHERE id IN (SELECT value FROM json_each(?1))`,
+		`DELETE FROM finding_links WHERE task IN (SELECT value FROM json_each(?1))`,
 		`DELETE FROM notes WHERE id IN (SELECT value FROM json_each(?1))`,
 		`DELETE FROM note_revisions WHERE id IN (SELECT value FROM json_each(?1))`,
 	} {
@@ -952,7 +953,7 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 			return err
 		}
 	}
-	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews", "delivery_grants", "submissions"} {
+	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews", "finding_links", "delivery_grants", "submissions"} {
 		col := "ws"
 		if table == "workstreams" {
 			col = "id"

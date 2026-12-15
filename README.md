@@ -490,9 +490,14 @@ A thread belongs to this installation, not to a checkout or TASK. Use JSON:
   confirmation. One hit per matching title or block, in conversation
   list then transcript order. Pass `offset` to skip hits (50 per page).
 - `GET /v1/conversations/{id}/proposals` returns the proposals oldest first:
-  `{version,state,turns,base,note,prerequisite?}`. State is `pending`, `accepted`
+  `{version,state,turns,base,note,prerequisite?,finding?,suggested?}`. State is `pending`, `accepted`
   or `dismissed`; `base` is the original note or null. The chief POSTs to
-  that same route with `{turn,note,version?}` during the active turn. Omit
+  that same route with `{turn,note,version?,finding?}` during the active turn.
+  `finding` is the exact ref returned by `findings` for a new OPEN TASK only.
+  It persists across edits and refinements; acceptance links it atomically.
+  If `suggested` lists possible existing TASKs, check them before accepting:
+  only if none matches, send `rejected` with that exact list on `/accept`.
+  The server rechecks those paths and refuses any explicit link. Omit
   `version` only the first time at a path, otherwise use the latest version
   there, even after review. For existing notes, send just `note.id` with
   `operation: "move"` and `to` (full new path, including for renames), or
@@ -833,6 +838,39 @@ evidence and source workstream, round and finding. Answer `DEFERRED` with
 the reason and plain TASK id. If notes are unavailable, lookup is inconclusive
 or the write isn't confirmed, explain the limitation instead and include the
 follow-up details in the report. Don't risk a duplicate or block delivery.
+
+**Finding follow-ups.** In the workstream sidebar, Gate rounds sits between
+Delivery and Notes. Findings appear once across rounds, active first by
+severity. Expand a finding for its history, evidence and follow-up actions,
+or a round for reviewers, traces and the original report.
+Expand Fixed to distinguish unverified builder claims from fixes checked
+in a later round. Reopened issues stay visible. Other resolved or answered
+findings and reviewer dismissals fold separately. DECLINED is not a
+reviewer dismissal. Last observed can include newer partial evidence
+without changing the verdict.
+
+In Scopes select a path → Findings (also beside Gate rounds). The standalone
+`/findings` search covers that path and descendants, even after PASS and
+merge. Search all words across rounds, for example `stuck tabs` or `Pause`
+under `fab/conversations`. In Conversations use
+`findings(scope: "fab/conversations", query: "stuck tabs")`, then
+`findings(ref: "<workstream>@<firstRound>:<firstNumber>")`. Both use
+`GET /v1/findings?scope=…&q=…`; `all=1` (chief: `all: true`) includes
+resolved or answered and dismissed history. Dismissed journal inputs use
+`round:d<position>`. Incomplete evidence is partial; text-only reports are
+not searched. A restatement after FIXED is shown as reopened, not proof
+of a new regression. Check the observation head and round, independent
+finders and subsequent fixes and steers before deciding what still applies.
+
+Discuss opens a draft. To propose a new TASK use `proposeNote` with the
+`finding` ref; only acceptance creates and links it. Or promote directly
+in Findings. Check Memory and any deferral first. Link existing uses a
+TASK path without revising its note. Explicit links follow scope moves;
+matching paths mentioned in DEFERRED answers are suggestions, not links.
+Review them before rejecting matches and creating separate work. New TASKs
+carry the source and historical evidence into the editable start brief.
+Neither findings nor proposals enter Ready; a new TASK follows normal
+readiness rules. No action here starts work or changes the gate.
 
 **Private data contract** (escape `/` in `<ws>` as `%2F`):
 
