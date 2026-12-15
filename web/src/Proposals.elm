@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), init, panel, recovery, reference, update)
+module Proposals exposing (Model, Msg(..), diff, init, panel, presentation, recovery, reference, update)
 
 import Api exposing (Note, Proposal)
 import Browser.Dom as Dom
@@ -186,10 +186,8 @@ card m p =
                 Nothing ->
                     "New"
     in
-    Html.article [ class "card proposal", attribute "data-path" n.id ]
-        [ div [ id ("proposal-" ++ p.version), attribute "tabindex" "-1", class "row small" ] [ Ui.pill Ui.Green [] [ text n.kind ], span [ class "muted" ] [ text badge ] ]
-        , Html.strong [ class "mono" ] [ text ("/" ++ n.id) ]
-        , case ( p.state, Dict.get p.slot m.edits ) of
+    presentation n p.version badge
+        [ case ( p.state, Dict.get p.slot m.edits ) of
             ( "pending", Just draft ) ->
                 div []
                     [ editor busy draft
@@ -229,6 +227,15 @@ card m p =
                     ]
         , Ui.when (p.state == "pending") (Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
         ]
+
+
+presentation : Note -> String -> String -> List (Html msg) -> Html msg
+presentation n version badge content =
+    Html.article [ class "card proposal", attribute "data-path" n.id ]
+        (div [ id ("proposal-" ++ version), attribute "tabindex" "-1", class "row small" ] [ Ui.pill Ui.Green [] [ text n.kind ], span [ class "muted" ] [ text badge ] ]
+            :: Html.strong [ class "mono" ] [ text ("/" ++ n.id) ]
+            :: content
+        )
 
 
 problem : String -> Html msg

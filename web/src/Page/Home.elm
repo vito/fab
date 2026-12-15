@@ -1,4 +1,4 @@
-module Page.Home exposing (Model, Msg, Prefill, init, reload, update, view)
+module Page.Home exposing (Model, Msg, Prefill, card, init, reload, update, view)
 
 {-| Home: start a workstream, the board of workstreams by phase, what is
 ready to start, and what
@@ -703,25 +703,34 @@ viewReady shared model =
 
 readyCard : Shared -> Dict.Dict String String -> Ready -> Html Msg
 readyCard shared justReady r =
-    div [ class "ready-card", classList [ ( "fresh", Dict.member r.id justReady ) ], attribute "data-ready" r.id ]
+    card r (Dict.get r.id justReady)
+        (a [ href (Api.scopeHref r.id), class "mono" ] [ text r.id ])
+        (if List.isEmpty r.unblocks then
+            span [ class "faint" ] [ Ui.timeAgo shared.clock r.at ]
+
+         else
+            span [ class "unblocks", title (String.join ", " r.unblocks) ] [ Ui.icon Icon.zap, text ("Unblocks " ++ Ui.plural r.waiting "thing") ]
+        )
+        (StartReady r)
+
+
+card : Ready -> Maybe String -> Html msg -> Html msg -> msg -> Html msg
+card r justReady path info start =
+    div [ class "ready-card", classList [ ( "fresh", justReady /= Nothing ) ], attribute "data-ready" r.id ]
         [ div [ class "ready-title" ] [ text r.title ]
         , div [ class "ready-meta" ]
-            [ a [ href (Api.scopeHref r.id), class "mono" ] [ text r.id ]
+            [ path
             , Ui.when (r.repos /= []) (span [] [ text (String.join ", " r.repos) ])
             ]
-        , case Dict.get r.id justReady of
+        , case justReady of
             Just by ->
                 div [ class "hint tone-green" ] [ Ui.icon Icon.zap, text "Just unblocked by your answer to ", Ui.mono by ]
 
             Nothing ->
                 Ui.none
         , div [ class "ready-foot" ]
-            [ if List.isEmpty r.unblocks then
-                span [ class "faint" ] [ Ui.timeAgo shared.clock r.at ]
-
-              else
-                span [ class "unblocks", title (String.join ", " r.unblocks) ] [ Ui.icon Icon.zap, text ("Unblocks " ++ Ui.plural r.waiting "thing") ]
+            [ info
             , span [ class "grow" ] []
-            , Ui.btn "" [ onClick (StartReady r), attribute "data-start" r.id, title ("fill the composer to start a workstream at " ++ r.id) ] [ Ui.icon Icon.play, text "Start…" ]
+            , Ui.btn "" [ onClick start, attribute "data-start" r.id, title ("fill the composer to start a workstream at " ++ r.id) ] [ Ui.icon Icon.play, text "Start…" ]
             ]
         ]

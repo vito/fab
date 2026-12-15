@@ -19,22 +19,351 @@ try {
   await visit('/how-it-works');
   await guide.getByRole('heading', { name: 'How it works' }).waitFor();
 
-  // Compare rendered explanations, including folded exceptions, to factory.machine.
-  const covered = await guide.locator('[data-explains]').evaluateAll(nodes =>
-    nodes.filter(n => n.querySelector('p')?.textContent.trim()).map(n => n.dataset.explains));
-  assert.deepEqual(covered, JSON.parse(process.env.PHASES), 'Update How it works for factory phases');
-  console.log('✔ direct link, navigation and factory phase coverage:', covered.join(', '));
+  const mutations = [];
+  page.on('request', req => { if (req.method() !== 'GET') mutations.push(req.url()); });
+  const btn = name => guide.getByRole('button', { name, exact: true });
+  const press = async name => {
+    await btn(name).press('Enter');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow after ${name}`);
+  };
+  const active = guide.locator('.station.active');
+  const phase = async expected => {
+    assert.equal(await active.getAttribute('data-phase'), expected);
+    assert.equal((await active.innerText()).toLowerCase(), expected);
+  };
+  const activity = guide.locator('.pointer');
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: `screens/how-${colorScheme}.png`, fullPage: true });
   }
-  await guide.locator('summary').filter({ hasText: 'Failed' }).click();
-  await guide.locator('[data-explains="failed"]').waitFor();
+  // Walk with just the keyboard. Check results on the linked views, including
+  // the no-phase-change steps, before writing anything to the demo ledger.
   await page.setViewportSize({ width: 375, height: 800 });
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'guide overflows on mobile');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await press('Accept');
+  assert.match(await guide.locator('.deferred').innerText(), /not started.*CSV or JSON.*later.*atlas\/export\/format/s);
+  await press('See in Atlas');
+  const sampleBrief = guide.locator('.brief-sample');
+  const scopeTask = guide.locator('.atlas [data-note="atlas/export"]');
+  const checkBrief = async (title, detail) => {
+    assert.equal(await guide.locator('.atlas h2').innerText(), title);
+    const notes = await sampleBrief.innerText();
+    assert(!notes.includes(title));
+    assert.match(notes, /Use UTC/);
+    assert(notes.includes(detail));
+    assert.doesNotMatch(notes, /Skip blanks/);
+  };
+  await checkBrief('Export orders', 'Which format?');
+  assert(await scopeTask.getByText('blocked', { exact: true }).isVisible());
+  assert(await guide.locator('.atlas').getByText('blocking', { exact: true }).isVisible());
+  await press('Next: Notes');
+  // Read the displayed JSON examples, not a second test fixture. Compare
+  // them below with the stored revision and the matching demo NoteView.
+  const schema = async () => {
+    const groups = await guide.locator('.schema tbody').evaluateAll(groups => groups.map(group => {
+      const values = {};
+      for (const row of group.querySelectorAll('[data-field]')) {
+        const [field, type, example] = row.cells;
+        const key = field.querySelector('.mono').textContent;
+        if (example.textContent === 'omitted') {
+          if (!type.textContent.endsWith('?')) throw new Error(`Required ${key} missing`);
+        } else {
+          values[key] = JSON.parse(example.textContent);
+        }
+      }
+      return values;
+    }));
+    assert.equal(groups.length, 2);
+    return { stored: groups[0], computed: groups[1] };
+  };
+  const inspect = async id => {
+    await guide.locator(`.kind-item:has([data-note="${id}"])`).getByText('Inspect').click();
+    await press('Schema');
+    return schema();
+  };
+  const blockedTask = await inspect('atlas/export');
+  await press('Notes');
+  const asking = await inspect('atlas/export/format');
+  await press('Card');
+  await press('Answer');
+  const answerCard = guide.locator('.answer-slot [data-note="atlas/export/format"]');
+  assert.match(await answerCard.innerText(), /Question.*blocking/s);
+  assert.match(await guide.locator('.task-slot').innerText(), /blocked/);
+  const tether = async () => {
+    const box = selector => guide.locator(selector).boundingBox();
+    const [task, line, format, docs] = await Promise.all(['.task-slot', '.tether', '.answer-slot', '.dependent'].map(box));
+    assert.equal(task.y + task.height, line.y);
+    assert.equal(line.y + line.height, format.y);
+    assert(docs.y >= format.y + format.height);
+    assert.match(await guide.locator('.dependent').innerText(), /waits for atlas\/export.*blocked/s);
+  };
+  await press('Show connections');
+  await tether();
+  await press('CSV');
+  assert.match(await answerCard.innerText(), /CSV.*decision.*you.*rev 2/s);
+  assert.match(await guide.locator('.task-slot').innerText(), /Ready.*Not started/s);
+  await tether();
+  assert.match(await guide.locator('.scope-tree').innerText(), /locale.*inherited.*import\/dates.*outside/s);
+  await press('rev 2 · just now');
+  assert.equal(await guide.locator('.leader:visible').count(), 5);
+  assert.doesNotMatch(await guide.locator('.latest').innerText(), /OPEN/);
+  await press('Schema');
+  const resolved = await schema();
+  await press('1 · Question');
+  assert.deepEqual(await schema(), asking);
+  await press('2 · Decision');
+  assert.deepEqual(await schema(), resolved);
+  await press('Card');
+  await press('rev 2 · just now');
+  assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*question.*rev 1/s);
+  assert.equal(await guide.locator('.anatomy [data-note="atlas/export/format"]').count(), 2);
+  await press('Back to task');
+  await press('Start…');
+  assert.equal(await active.count(), 0);
+  const selectRepo = async () => {
+    const repo = guide.getByRole('combobox');
+    assert.equal(await repo.inputValue(), '');
+    assert(await btn('Start').isDisabled());
+    await repo.selectOption('sample/atlas');
+    await page.waitForSelector('.guide .btn-primary:enabled');
+  };
+  await selectRepo();
+  const trace = JSON.parse(process.env.TRACE_PHASES);
+  const frames = [/adopted/, /Builder/, /Lee.*Jo.*42.*Automatic kick-back/s, /"Lee, Jo"/, /PASS/,
+    /Open draft/, /Mark ready & merge on GitHub/, /Merged/, /docs\/help.*Ready/s, /#42 in history.*blocked/s];
+  assert.equal(trace.length, frames.length);
+  for (const [i, expected] of frames.entries()) {
+    await press(({0:'Start', 7:'Mark ready & merge on GitHub', 9:'Steer · add refunds'})[i] || 'Next frame');
+    await phase(trace[i]);
+    assert.match(await activity.innerText(), expected);
+    assert.equal(await guide.locator('.origin .evidence:visible').count(), Number(i === 8));
+    if (i === 8) assert.match(await guide.locator('.origin').innerText(), /done.*atlas#42/s);
+  }
+  await press('Previous frame');
+  await phase('done');
   await page.setViewportSize({ width: 1280, height: 900 });
+
+  // Select each phase. Verify the actual SVG strokes connect its pill to
+  // each labelled destination (even horizontal/vertical zero-area paths).
+  const machine = JSON.parse(process.env.MACHINE);
+  await press('Explore routes');
+  assert.deepEqual(await guide.locator('.station:visible').evaluateAll(ns => ns.map(n => n.dataset.phase).sort()), [...machine.phases].sort());
+  const edges = [];
+  for (const from of machine.phases) {
+    await press(from[0].toUpperCase() + from.slice(1));
+    await phase(from);
+    const paths = await guide.locator('svg path[data-from]').evaluateAll(paths => paths.map(p => {
+      const near = (dist, key) => {
+        const {x,y} = p.getPointAtLength(dist).matrixTransform(p.getScreenCTM());
+        const b = document.querySelector(`[data-phase="${key}"]`).getBoundingClientRect();
+        return Math.max(b.left-x, x-b.right, b.top-y, y-b.bottom) < 12;
+      };
+      const len = p.getTotalLength();
+      return { ...p.dataset, drawn: len > 10 && getComputedStyle(p).stroke !== 'none' &&
+        near(0, p.dataset.from) && near(len, p.dataset.to) };
+    }));
+    assert.equal(paths.length, await guide.locator('.cause:visible').count());
+    assert(await guide.locator('.hold').innerText());
+    if (from === 'deliver') assert.match(await guide.locator('.hold').innerText(), /ready PR.*Convert to draft before Retry/);
+    for (const p of paths) {
+      assert.equal(p.from, from);
+      assert(p.drawn, `${from} → ${p.to} disconnected`);
+      const cause = guide.locator(`[data-destination="${p.to}"]:visible`);
+      assert.equal((await cause.locator('.pill').innerText()).toLowerCase(), p.to);
+      const label = await cause.locator('span').first().innerText();
+      assert(label);
+      if (from === 'failed') assert.match(label, /Retry/);
+      if (p.to === 'build' && from !== 'intake') assert.match(label, /Steer/);
+      edges.push(`${from}:${p.to}`);
+    }
+  }
+  assert.deepEqual(edges.sort(), machine.transitions.map(t => `${t.from}:${t.to}`).sort());
+  await press('Back to example');
+  await phase('done');
+  const edge = (from, to) => guide.locator(`path[data-from="${from}"][data-to="${to}"]`);
+  const pathLabels = () => guide.locator('.path-label:visible').allTextContents();
+  const dropped = async (from, cause) => {
+    assert.equal(await edge(from, 'failed').count(), 1);
+    assert.equal(await guide.locator('path[data-to=failed]').count(), 1);
+    assert.equal(await guide.locator('path[data-from=failed]').count(), 0);
+    assert((await pathLabels()).includes(cause));
+    assert(!(await pathLabels()).includes('Retry'));
+    assert.match(await guide.locator('.origin').innerText(), /dropped/);
+  };
+  const override = async label => {
+    assert.equal(await edge('gate','deliver').count(), 1);
+    const labels = await pathLabels();
+    assert(labels.includes(label) && !labels.includes('PASS'));
+  };
+  for (const {action, to} of JSON.parse(process.env.GATE_CHOICES)) {
+    await press('Third BLOCK');
+    await phase('gate');
+    await press(action);
+    await phase(to);
+    if (to === 'failed') await dropped('gate', 'Stop');
+    if (to === 'deliver') await override('Accept risk · BLOCK');
+    if (to === 'build') assert((await pathLabels()).includes('Kick back'));
+  }
+  const pullUrl = number => `https://github.com/sample/atlas/pull/${number}`;
+  for (const [action, number] of [['Reopen', 42], ['Open a new PR', 43]]) {
+    await press('PR closed');
+    assert.equal(await activity.locator('.chip-closed').innerText(), 'atlas #42');
+    await press(action);
+    await phase('deliver');
+    if (action === 'Open a new PR') await press('Next frame');
+    assert.equal(await activity.locator('.chip-draft').innerText(), `atlas #${number}`);
+    await press('Mark ready & merge on GitHub');
+    await press('Next frame');
+    await phase('done');
+    assert.equal(await guide.locator('.origin .evidence').innerText(), `sample/atlas#${number}`);
+    await press('Notes');
+    assert.deepEqual((await inspect('atlas/export')).stored.evidence, [pullUrl(number)]);
+    await press('Workstreams');
+  }
+  for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
+      ['No verdict','Deliver anyway as a draft','deliver'],
+      ['PR closed','Abandon','failed'], ['Failure','Retry','build'], ['Failure','Abandon','failed']]) {
+    await press(scenario);
+    await press(action);
+    await phase(to);
+    if (scenario === 'PR closed' && to === 'failed') await dropped('deliver','Abandon');
+    if (scenario === 'Failure' && to === 'failed') await dropped('build','Build failed');
+    if (action === 'Retry') assert.equal(await edge('failed','build').count(), 1);
+    if (scenario === 'No verdict' && to === 'deliver') {
+      await override('No verdict · deliver');
+      await press('Next frame');
+      await override('No verdict · deliver');
+    }
+    if (action === 'Yes') assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes.*decision/s);
+  }
+  assert.match(await activity.innerText(), /Ready/);
+  await page.setViewportSize({width: 375, height: 800});
+  await press('Scopes');
+  assert(await scopeTask.getByText('dropped', { exact: true }).isVisible());
+  assert.match(await guide.locator('.external-wait:visible').innerText(), /docs\/help.*Ready/s);
+  await checkBrief('Export orders', 'CSV');
+  await page.setViewportSize({width: 1280, height: 900});
+  await press('Workstreams');
+  await press('Review blocks');
+  await press('Pause');
+  await page.waitForTimeout(3600);
+  await phase('gate');
+  await press('Play');
+  await guide.getByText('Quote the customer name').waitFor();
+  await phase('build');
+  await press('Reset example');
+  await press('Edit');
+  const title = 'Download orders for customers in every region';
+  await guide.getByLabel('Task title').fill(title);
+  await press('Notes');
+  await press('Answer');
+  await press('JSON');
+  assert.match(await answerCard.innerText(), /Which format.*JSON.*decision/s);
+  await press('Conversations');
+  assert.equal(await guide.getByLabel('Task title').inputValue(), title);
+  // Previewing a run with a pending edit must not attach its evidence to
+  // the edited task. Saving alone leaves the preview intact.
+  await press('Workstreams');
+  await selectRepo();
+  await press('Start');
+  await press('Steer after merge');
+  await press('Conversations');
+  await press('Save draft');
+  await press('Workstreams');
+  await phase('done');
+  assert.match(await guide.locator('.origin').innerText(), /Export orders.*done.*atlas#42/s);
+  await press('Conversations');
+  await press('Accept & restart preview');
+  await press('Notes');
+  const restarted = await inspect('atlas/export');
+  assert.equal(restarted.stored.text, title);
+  assert.equal(restarted.stored.rev, 1);
+  assert.deepEqual(restarted.stored.evidence, []);
+  assert.equal(restarted.computed.workstream, undefined);
+  await press('Conversations');
+  await press('See in Atlas');
+  await checkBrief(title, 'JSON');
+  await press('Workstreams');
+  await selectRepo();
+  await press('Start');
+  assert.match(await guide.locator('.origin').innerText(), /you.*repo:sample\/atlas/s);
+  await press('Next frame');
+  assert.match(await activity.innerText(), /JSON.*export.json/s);
+  await press('Waiting on you');
+  const cancelled = guide.locator('[data-note="atlas/export/cancelled"]');
+  assert.match(await cancelled.innerText(), /Include cancelled orders/);
+  await press('Explore routes');
+  await press('Done');
+  await press('Notes');
+  await press('Answer');
+  await phase('build');
+  await press('No');
+  await phase('build');
+  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*decision.*you/s);
+  await press('Notes');
+  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*decision.*you/s);
+  await press('Workstreams');
+  await phase('build');
+  for (let i = 0; i < 3; i++) await press('Next frame');
+  await press('Mark ready & merge on GitHub');
+  await press('Next frame');
+  for (const chapter of ['Notes', 'Scopes', 'Workstreams']) {
+    await press(chapter);
+    assert.match(await guide.locator('[data-note="atlas/export"]').innerText(), /Download orders.*done.*atlas#42/s);
+  }
+  await phase('done');
+  await press('Steer · add refunds');
+  assert.match(await activity.innerText(), /Brief · add refunds/);
+  assert.equal(await guide.locator('.origin .evidence').count(), 0);
+  for (let i = 0; i < 3; i++) await press('Next frame');
+  await press('Mark ready & merge on GitHub');
+  await press('Next frame');
+  await phase('done');
+  await press('Notes');
+  const taskCard = guide.locator('[data-note="atlas/export"]');
+  assert.equal(await taskCard.locator('.note-card-text').innerText(), title);
+  assert.match(await taskCard.innerText(), /done.*atlas#42.*atlas#43.*rev 5/s);
+  await guide.locator('.kind-item').filter({hasText: title}).getByText('Inspect').click();
+  await guide.locator('.latest').waitFor();
+  for (const width of [1090, 375, 320]) {
+    await page.setViewportSize({width, height: 820});
+    const aligned = await guide.locator('.leader').evaluateAll(labels => labels.map(label => {
+      const field = label.parentElement.getBoundingClientRect(), box = label.getBoundingClientRect();
+      if (box.left < 0 || box.right > innerWidth) return false;
+      if (label.matches('.path')) return box.bottom < field.top;
+      if (label.matches('.history-label')) return box.top > field.bottom;
+      return Math.abs(box.top + box.height/2 - field.top - field.height/2) < 1;
+    }));
+    assert.deepEqual(aligned, Array(5).fill(true), `leaders at ${width}: ${aligned}`);
+  }
+  await press('Schema');
+  const completedTask = await schema();
+  assert.equal(completedTask.stored.text, title);
+  assert.equal(completedTask.computed.workstream, true);
+  assert.deepEqual(completedTask.stored.evidence, [pullUrl(42), pullUrl(43)]);
+  await page.setViewportSize({width: 375, height: 800});
+  await press('Scopes');
+  assert(await scopeTask.getByText('done', { exact: true }).isVisible());
+  const branchLabel = 'branch:fab/atlas/export/1-download-orders-for-customers-in-every-r';
+  assert.equal(await cancelled.locator('.label').innerText(), branchLabel);
+  assert(await cancelled.evaluate(card => card.scrollWidth <= card.clientWidth));
+  await press('Notes');
+  const builderAnswer = await inspect('atlas/export/cancelled');
+  assert.equal(builderAnswer.computed.answeredQuestion, 'Include cancelled orders?');
+  assert.equal(builderAnswer.stored.text, 'No');
+  assert.deepEqual(builderAnswer.stored.labels, [branchLabel]);
+  await press('1 · Question');
+  const builderQuestion = await schema();
+  assert.deepEqual(builderQuestion.stored.options, ['Yes', 'No']);
+  assert.deepEqual(builderQuestion.stored.labels, [branchLabel]);
+  await page.setViewportSize({width: 1280, height: 900});
+  await press('Reset example');
+  assert.equal(await guide.locator('a').count(), 0);
+  assert.deepEqual(mutations, []);
+  console.log('✔ rendered machine, gate choices, mobile keyboard trace, automatic repair and reset without writes');
 
   // Follow the guide's example. The API stands in for the chief's writes.
   const task = 'atlas/export', question = `${task}/format`;
@@ -43,14 +372,29 @@ try {
     assert.equal(res.status(), 201, await res.text());
   };
   const read = async id => (await page.request.get('/v1/notes/' + encodeURIComponent(id))).json();
-  await note({ id: task, kind: 'TASK', text: 'Export orders\nInclude totals.', labels: ['repo:sample/atlas'] });
-  await note({ id: question, kind: 'QUESTION', text: 'Which format?', options: ['CSV', 'JSON'], blocking: true });
-  await guide.getByRole('link', { name: 'Scopes' }).click();
+  await note({ id: task, kind: 'TASK', text: 'Export orders' });
+  await note({ id: question, kind: 'QUESTION', text: 'Which format?', options: ['CSV', 'JSON'], recommended: 'CSV', blocking: true });
+  await note({ id: 'atlas/locale', kind: 'DECISION', text: 'Use UTC' });
+  await note({ id: 'atlas/import/dates', kind: 'DECISION', text: 'Skip blanks' });
+  await note({ id: 'docs/help', kind: 'TASK', text: 'Document export', blockedBy: [task] });
+  const compareSchema = ({stored, computed}, {note, history}) => {
+    const {createdAt, updatedAt} = note;
+    assert(Number.isFinite(Date.parse(stored.createdAt)) && Number.isFinite(Date.parse(stored.updatedAt)));
+    const record = {...stored, createdAt, updatedAt};
+    assert.deepEqual(record, history.at(-1));
+    assert.deepEqual({...record, ...computed}, note);
+  };
+  compareSchema(blockedTask, await read(task));
+  compareSchema(asking, await read(question));
+  await nav('Scopes');
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
   await scope.click();
   await page.locator('summary').filter({ hasText: 'Brief' }).click();
-  await page.locator('pre.brief').filter({ hasText: 'Which format?' }).waitFor();
+  const brief = page.locator('pre.brief').filter({ hasText: 'Which format?' });
+  await brief.waitFor();
+  assert.match(await brief.innerText(), /Use UTC/);
+  assert.doesNotMatch(await brief.innerText(), /Skip blanks|Export orders/);
   await nav('Home');
   const card = page.locator(`[data-note="${question}"]`);
   await card.waitFor();
@@ -60,36 +404,71 @@ try {
   await card.getByText('CSV', { exact: true }).click();
   await start.waitFor();
   const answer = await read(question);
+  compareSchema(resolved, answer);
   assert.deepEqual(answer.history.map(n => n.kind), ['QUESTION', 'DECISION']);
   assert.equal(answer.note.text, 'CSV');
   assert.equal(answer.note.by, 'USER');
+  assert.equal(answer.note.status, 'OPEN');
   assert(!(await read(task)).note.blocked);
+  assert((await read('docs/help')).note.blocked);
   await start.click();
   assert.equal(await page.locator('[name=path]').inputValue(), task);
-  assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/atlas');
+  assert.equal(await page.locator('[name=repo]').inputValue(), '');
+  assert.equal(await page.locator('[name=brief]').inputValue(), '');
+  assert.equal(await page.locator('[name=base]').inputValue(), 'main');
+  await page.locator('[name=repo]').fill('sample/atlas');
   assert(!(await read(task)).note.workstream);
   console.log('✔ blocked → answer under same ID → Ready → prefill without starting');
   await page.locator('#composer-start').click();
   await page.locator(`[data-ws="${task}"]`).click();
   await page.waitForURL(`/ws/${task}`);
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
-  assert((await read(task)).note.workstream);
+  const adopted = await read(task);
+  assert(adopted.note.workstream);
+  assert.deepEqual(adopted.history.map(n => [n.rev, n.by, n.labels]), [[1, 'AGENT', []], [2, 'USER', ['repo:sample/atlas']]]);
   // The demo deliberately asks for a rerun and simulates the owner merge.
   await page.locator('[data-q]').getByText('Rerun the gate', { exact: true }).click();
   await page.locator('.page-title-row').getByText('Deliver', { exact: true }).waitFor();
   await page.locator('.page-title-row').getByText('Done', { exact: true }).waitFor({ timeout: 35000 });
   const completed = (await read(task)).note;
   assert.equal(completed.status, 'DONE');
+  assert.equal(completed.by, 'USER');
+  assert(!(await read('docs/help')).note.blocked);
   assert(completed.evidence.length > 0);
+  for (const url of completed.evidence) assert.match(url, /^https:\/\/github\.com\/sample\/atlas\/pull\/\d+$/);
   console.log('✔ explicit Start → adoption → gate rerun → delivery → simulated owner merge → DONE with evidence');
+  const followUp = 'docs/help/cancelled';
+  await note({ id: followUp, kind: 'QUESTION', text: 'Export cancelled?' });
+  const labels = ['branch:fab/docs/help/1-document-export'];
+  await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
   await nav('Memory');
+  await page.locator(`[data-note="${followUp}"]`).getByText('Yes', { exact: true }).click();
   const decisions = page.locator('[data-col=decisions]');
+  const decision = decisions.locator(`[data-note="${followUp}"]`);
+  await decision.waitFor();
+  const historyRequests = [];
+  const trackHistory = req => { if (req.url().includes('/v1/notes/')) historyRequests.push(req.url()); };
+  page.on('request', trackHistory);
+  await page.reload();
+  assert.equal(await decision.locator('.note-card-question').innerText(), 'Include cancelled orders?');
+  assert.equal(await decision.locator('.note-card-text').innerText(), 'Yes');
+  assert.equal(await decision.locator('.label').innerText(), labels[0]);
+  const standalone = page.locator('.mem-board [data-note="atlas/locale"]');
+  assert.equal(await standalone.locator('.note-card-text').innerText(), 'Use UTC');
+  assert.equal(await standalone.locator('.note-card-question').count(), 0);
+  assert.deepEqual(historyRequests, []);
+  page.off('request', trackHistory);
+  await note({ id: followUp, kind: 'DECISION', by: 'USER', text: 'Only partials' });
+  await page.reload();
+  assert.equal(await decision.locator('.note-card-text').innerText(), 'Only partials');
+  assert.equal(await decision.locator('.note-card-question').count(), 0);
+  assert.equal((await read(followUp)).history[2].text, 'Yes');
   await decisions.locator('[data-note="fab/ui/theme-default"]').getByText('check:themes').waitFor();
   await decisions.locator(`[data-note="${question}"]`).click();
   await page.locator('.history').getByText('Which format?').waitFor();
   console.log('✔ legacy evidence and answer history in Memory');
 
-  // The sticky nav stays available far down Memory. Don't open at the last FAQ.
+  // The sticky nav stays available far down Memory. Start at the first still.
   await page.setViewportSize({ width: 375, height: 680 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   assert(await page.evaluate(() => scrollY > innerHeight), 'expected a long, scrolled Memory page');
@@ -105,8 +484,7 @@ try {
   console.log('✔ scrolled mobile Memory → How it works opens at the top');
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  await guide.getByText('How do I move a scope?').click();
-  await guide.getByText('Before moving.', { exact: true }).waitFor();
+  // Move is a separate operation in Scopes, not part of the worked example.
   await note({ id: 'design', kind: 'TASK', text: 'Design the export screen' });
   await note({ id: 'design/layout', kind: 'DECISION', text: 'Show totals above the table.' });
   await nav('Scopes');

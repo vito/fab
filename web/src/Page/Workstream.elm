@@ -1612,7 +1612,7 @@ gates d st =
                                 [ b [] [ text ("Round " ++ String.fromInt n) ]
                                 , case g of
                                     Just x ->
-                                        Ui.pill (if x.verdict == "PASS" then Green else Red) [] [ text x.verdict ]
+                                        Ui.verdict x.verdict
 
                                     Nothing ->
                                         Ui.pill Muted [] [ text "no verdict" ]

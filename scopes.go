@@ -373,6 +373,8 @@ func (s *Store) NoteIndex(ctx context.Context) (*NoteIndex, error) {
 // NoteView is a note with what the index derives for it.
 type NoteView struct {
 	Note
+	// AnsweredQuestion is populated for Memory from the preceding revision.
+	AnsweredQuestion string `json:"answeredQuestion,omitempty"`
 	// Scope is the scope it lives in (its id's parent).
 	Scope string `json:"scope"`
 	// Workstream marks the TASK note that is a workstream.

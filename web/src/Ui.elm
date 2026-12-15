@@ -24,6 +24,8 @@ module Ui exposing
     , pill
     , plural
     , prChip
+    , pullBadge
+    , verdict
     , replace
     , section
     , slug
@@ -399,6 +401,21 @@ a number, its branch until then.
 -}
 prChip : Pull -> Html msg
 prChip pr =
+    if pr.number > 0 && pr.url /= "" then
+        pullBadge (\attrs -> a (href pr.url :: target "_blank" :: rel "noopener" :: attrs)) pr
+
+    else
+        span [ class "chip chip-planned", title (pr.branch ++ ": no pull request yet") ]
+            [ icon Icon.gitBranch, text (String.split "/" pr.branch |> List.reverse |> List.head |> Maybe.withDefault "branch") ]
+
+
+verdict : String -> Html msg
+verdict result =
+    pill (if result == "PASS" then Green else Red) [] [ text result ]
+
+
+pullBadge : (List (Html.Attribute msg) -> List (Html msg) -> Html msg) -> Pull -> Html msg
+pullBadge tag pr =
     let
         repo =
             pr.repo |> String.replace "github.com/" ""
@@ -425,13 +442,8 @@ prChip pr =
         tip =
             String.join " · " (List.filter ((/=) "") [ pr.branch, what, pr.title ])
     in
-    if pr.number > 0 && pr.url /= "" then
-        a [ class "chip", class ("chip-" ++ tone), href pr.url, target "_blank", rel "noopener", title tip ]
-            [ icon i, text (name ++ " #" ++ String.fromInt pr.number) ]
-
-    else
-        span [ class "chip chip-planned", title (pr.branch ++ ": no pull request yet") ]
-            [ icon Icon.gitBranch, text (String.split "/" pr.branch |> List.reverse |> List.head |> Maybe.withDefault "branch") ]
+    tag [ class "chip", class ("chip-" ++ tone), title tip ]
+        [ icon i, text (name ++ " #" ++ String.fromInt pr.number) ]
 
 
 type alias Pull =

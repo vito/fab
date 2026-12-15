@@ -1,152 +1,916 @@
-module Page.HowItWorks exposing (view)
+module Page.HowItWorks exposing (Model, Msg, init, update, view)
 
-{-| Owner's guide. Change with the behavior, not after it. See fab-dev/lifecycle.
+{-| Local-only illustration. Keep these scenes and routes in step with the
+product; see fab-dev/lifecycle and the review walkthrough in README.
 -}
 
-import Html exposing (Html, a, details, div, h1, h2, h3, li, ol, p, span, strong, summary, text)
-import Html.Attributes exposing (attribute, class, href)
+import Api exposing (Note)
+import Html exposing (Html, button, div, h1, span, strong, text)
+import Html.Attributes exposing (attribute, class, classList, disabled, style, title)
+import Html.Events exposing (onClick)
 import Icon
-import Ui
+import Json.Encode as Encode
+import Needs
+import Page.Home as Home
+import Page.Memory as Memory
+import Page.Conversations as Chat
+import Proposals
+import Process
+import Svg
+import Svg.Attributes as S
+import Task
+import Time
+import Ui exposing (Tone(..))
 
 
-view : { title : String, body : List (Html msg) }
-view =
+type Scene
+    = Conversations
+    | Scopes
+    | Notes
+    | Inspect Note
+    | Schema Note Bool
+    | Unblock
+    | Anatomy
+    | Workstreams
+
+
+-- Stills, not a second factory. A frame without an automatic successor
+-- stays put until the reader acts on the card or switches scenarios.
+
+
+type Step
+    = Intake
+    | Build
+    | CleanBuild
+    | Block
+    | Repair
+    | Pass
+    | Opening String
+    | Draft String
+    | Merged
+    | Done
+    | Reopened
+    | Failed
+    | Abandoned
+    | Waiting
+    | Resumed String
+    | Capped
+    | Incomplete
+    | Closed
+
+
+type alias Model =
+    { scene : Scene
+    , answer : String
+    , connections : Bool
+    , history : Bool
+    , frames : List Step
+    , paused : Bool
+    , inspecting : Maybe String
+    , accepted : Bool
+    , edit : Maybe String
+    , proposal : Note
+    , repo : String
+    , scope : String
+    , generation : Int
+    }
+
+
+init : Model
+init =
+    { scene = Conversations, answer = "", connections = False, history = False
+    , frames = [], paused = False, inspecting = Nothing, accepted = False
+    , edit = Nothing, proposal = export, repo = "", scope = "atlas", generation = 0
+    }
+
+
+type Msg
+    = Choose Model
+    | Elapsed Int Step
+
+
+automatic : Step -> Maybe Step
+automatic step =
+    case step of
+        Intake -> Just Build
+        Build -> Just Block
+        CleanBuild -> Just Pass
+        Block -> Just Repair
+        Repair -> Just Pass
+        Pass -> Just (Opening "PASS")
+        Opening result -> Just (Draft result)
+        Merged -> Just Done
+        Reopened -> Just Pass
+        Resumed _ -> Just Pass
+        _ -> Nothing
+
+
+advance : Model -> Step -> Model
+advance m target =
+    { m | scene = Workstreams, frames = target :: m.frames }
+
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg current =
+    let
+        show target =
+            let
+                m = { target | generation = current.generation + 1 }
+            in
+            case ( m.scene, m.frames ) of
+                ( Workstreams, step :: _ ) ->
+                    case automatic step of
+                        Just next ->
+                            if not m.paused && m.inspecting == Nothing then
+                                ( m, Process.sleep 3400 |> Task.perform (always (Elapsed m.generation next)) )
+                            else
+                                ( m, Cmd.none )
+
+                        Nothing -> ( m, Cmd.none )
+
+                _ -> ( m, Cmd.none )
+    in
+    case msg of
+        Choose target -> show target
+        Elapsed generation next ->
+            if current.generation == generation then
+                show (advance current next)
+            else
+                ( current, Cmd.none )
+
+
+export : Note
+export =
+    { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
+    , rev = 1, by = "AGENT", agent = "", answeredQuestion = "", labels = [], evidence = [], options = [], recommended = ""
+    , createdAt = 60000, updatedAt = 60000, design = False, workstream = False
+    , blocking = False, blocked = False, blockedOn = [], blockedBy = [], blocks = [], leverage = 0
+    }
+
+
+question : Note
+question =
+    { export | id = "atlas/export/format", scope = export.id, kind = "QUESTION", blocking = True, design = True
+        , text = "Which format?", options = [ "CSV", "JSON" ], recommended = "CSV" }
+
+
+cancelledId : String
+cancelledId =
+    "atlas/export/cancelled"
+
+
+exampleBranch : Model -> String
+exampleBranch m =
+    "fab/atlas/export/1-" ++ Ui.slug (taskAt m).text
+
+
+builderQuestion : Model -> Note
+builderQuestion m =
+    { question | id = cancelledId, text = "Include cancelled orders?", options = [ "Yes", "No" ], recommended = ""
+        , labels = [ "branch:" ++ exampleBranch m ] }
+
+
+answeredNote : Note -> String -> Note
+answeredNote n choice =
+    { n | kind = "DECISION", rev = 2, by = "USER", text = choice, answeredQuestion = n.text, blocking = False, design = False, options = [], recommended = "" }
+
+
+-- The timeline is newest first. All four chapters look at this same
+-- snapshot, including when scrubbing back through the example.
+builderNote : Model -> Maybe Note
+builderNote m =
+    let
+        cancelled = builderQuestion m
+        find frames =
+            case frames of
+                Waiting :: _ -> Just cancelled
+                Resumed choice :: _ -> Just (answeredNote cancelled choice)
+                _ :: rest -> find rest
+                [] -> Nothing
+    in
+    find m.frames
+
+
+taskAt : Model -> Note
+taskAt m =
+    let
+        -- Jumping ahead previews a recorded task without accepting a draft.
+        original = if m.accepted then m.proposal else export
+        -- Choosing a repo changes the labels, so adoption writes a revision.
+        n = { original | by = "USER", labels = [ "repo:" ++ m.repo ], rev = if List.member Reopened m.frames then 4 else 2 }
+        evidence = (pulls m.frames).merged |> List.map (\num -> "https://github.com/" ++ m.repo ++ "/pull/" ++ String.fromInt num)
+    in
+    case m.frames of
+        Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
+        Abandoned :: _ -> { n | status = "DROPPED", rev = n.rev + 1 }
+        Waiting :: _ -> { n | blocked = True, blockedOn = [ cancelledId ] }
+        [] -> { original | blocked = m.answer == "", blockedOn = if m.answer == "" then [ question.id ] else [] }
+        _ -> n
+
+
+-- Reopening a closed PR keeps its number. Opening a replacement or
+-- steering after a merge needs a new one. Done confirms the merge, even
+-- when jumping straight to the “Steer after merge” scenario.
+pulls : List Step -> { number : Int, merged : List Int }
+pulls frames =
+    case frames of
+        [] -> { number = 42, merged = [] }
+        step :: rest ->
+            let
+                prior = pulls rest
+                fresh = { prior | number = prior.number + 1 }
+            in
+            case ( step, rest ) of
+                ( Opening _, Closed :: _ ) -> fresh
+                ( Reopened, _ ) -> fresh
+                ( Done, _ ) -> { prior | merged = prior.merged ++ [ prior.number ] }
+                _ -> prior
+
+
+formatNote : Model -> Note
+formatNote m =
+    if m.answer == "" then question else answeredNote question m.answer
+
+
+view : Model -> { title : String, body : List (Html Msg) }
+view m =
+    let
+        work = { m | scene = Workstreams }
+
+        tab label active target =
+            button [ classList [ ( "selected", active ) ], onClick target, pressed active ] [ text label ]
+        working = m.scene == Workstreams
+        onward label target = Ui.btn "ghost" [ class "onward", onClick target ] [ text ("Next: " ++ label), Ui.icon Icon.arrowRight ]
+    in
     { title = "How it works · fab"
     , body =
-        [ div [ class "guide narrow" ]
-            [ div []
-                [ h1 [] [ text "How it works" ]
-                , p [ class "guide-lead" ] [ text "A scope groups related knowledge and work. Notes record both. A workstream carries out one task. You choose when to start and what to merge." ]
+        [ Html.map Choose <|
+            div [ class "guide" ]
+                [ div [ class "guide-nav" ]
+                    [ h1 [] [ text "How it works" ]
+                    , div [ class "chapters" ]
+                        [ tab "Conversations" (m.scene == Conversations) { m | scene = Conversations }
+                        , tab "Scopes" (m.scene == Scopes) { m | scene = Scopes }
+                        , tab "Notes" (not working && not (List.member m.scene [ Conversations, Scopes ])) { m | scene = Notes }
+                        , tab "Workstreams" working work
+                        ]
+                    , div [ class "row" ] [ text (if m.scene /= Conversations && not m.accepted then "Local preview" else "Local example"), Ui.btn "ghost" [ onClick init, attribute "aria-label" "Reset example", title "Reset example" ] [ Ui.icon Icon.refreshCw ] ]
+                    ]
+                , div [ class "paper" ]
+                    [ case m.scene of
+                        Conversations -> conversation m
+                        Scopes -> scopes m
+                        Notes -> kinds m
+                        Inspect n -> inspector m n Nothing
+                        Schema n previous -> inspector m n (Just previous)
+                        Unblock -> pair m
+                        Anatomy -> inspector m (formatNote m) Nothing
+                        Workstreams ->
+                            case m.frames of
+                                [] -> launch m
+                                step :: _ -> graph m step
+                    ]
+                , case m.scene of
+                    Conversations -> onward "Scopes" { m | scene = Scopes }
+                    Scopes -> onward "Notes" { m | scene = Notes }
+                    Notes -> onward "Workstreams" work
+                    Unblock -> Ui.when (m.answer /= "") (onward "Workstreams" { m | scene = Workstreams })
+                    _ -> Ui.none
                 ]
-            , h2 [] [ text "Start with a conversation or go straight to work" ]
-            , p [] [ link "/conversations" "Conversations", text " → New opens a draft. Ask a quick question, request an investigation or explore a design. Send starts a fresh chief, without a repo or task. Pick an existing thread to continue it instead. To start a workstream directly, use Start on Home." ]
-            , p [] [ text "A chief can propose notes as you talk. The conversation list counts pending proposals. Click Review beside a reply to compare, edit, accept or dismiss each one. Save draft keeps your changes for review; only Accept records a note. You can still ask the chief to write directly. Accepting a TASK never starts work. Accept the TASK before questions that belong to it. Check readiness takes you to Scopes; if the task is ready but its brief has changed, Review history replaces the Start link. For other notes, the Accepted link opens history." ]
-            , h2 [] [ text "An example: export orders" ]
-            , ol [ class "guide-steps card" ]
-                [ step "Record the work"
-                    [ text "Ask your chief of staff to write a TASK at ", Ui.mono "atlas/export", text ". First line: “Export orders”. Below it, describe the export. Find the OPEN task under ", Ui.mono "atlas", text " in ", link "/scopes" "Scopes", text "." ]
-                , step "Resolve the question"
-                    [ text "Ask the chief to file “Which format?” (CSV or JSON) as a blocking QUESTION at ", Ui.mono "atlas/export/format", text ". The task now shows BLOCKED. In ", link "/" "Home", text " → Needs you, answer “CSV”. The same note becomes a DECISION. See both revisions in ", link "/memory" "Memory", text "." ]
-                , step "Start when ready"
-                    [ text "With nothing else in the way, Export orders appears in Ready to start. Click Start… to fill the form. Check the repo, base and brief. Press Start to adopt the TASK at ", Ui.mono "atlas/export", text ". Nothing starts just because you answered." ]
-                ]
-            , h2 [] [ text "Follow the workstream" ]
-            , div [ class "guide-track" ] (List.map phase Ui.mainPhases)
-            , div [ class "guide-next" ]
-                [ Ui.icon Icon.gitPullRequest
-                , span [] [ strong [] [ text "Your turn at delivery. " ], text "Open the workstream from Home. Check review advisories even on PASS. Use Steer if you want more work. Follow the PR links to review the draft, mark it ready and merge on GitHub. Fab never merges for you." ]
-                ]
-            , h2 [] [ text "What changes, and who acts next?" ]
-            , div [ class "guide-answers card" ]
-                [ topic "How do I continue a conversation?"
-                    [ rule "Drafts" "Discuss opens an editable reference for a new chief to inspect. Enter adds a line. Click Send or press Ctrl+Enter to send a new message or reply. Drafts normally survive reload in this tab, separately for each thread or Discuss link."
-                    , rule "History" "Choose a thread or bookmark its page. Read from the top or jump to Latest. Expand the tool count, then a call to see its arguments and result. Open Reasoning where the provider supplied it. A dot in the navigation marks running or waiting activity."
-                    , rule "While busy" "You can read along as the chief replies, leave the page or draft your next message. Pause takes effect after the current step. Resume continues without sending your draft. For pending prompts, check Needs you on Home. Never put credentials in a conversation."
-                    , rule "After a failure or interruption" "Look for partial work. If a send had an unknown outcome, check the list and transcript before sending again. Refreshing won’t resend."
-                    ]
-                , topic "Where do notes live? Which decisions apply?"
-                    [ rule "Scopes" "A path groups everything below it. Its segments use lowercase letters and numbers joined by dots, dashes or underscores. A path without a note is just a folder. A note lives in its parent scope. Builders use relative IDs inside their workstream, or a leading / for absolute paths."
-                    , rule "Briefs" "Select a path in Scopes and expand Brief. It draws on notes below that path, decisions in parent scopes and dependencies elsewhere. For example, a decision at atlas/locale applies to atlas/export; one inside atlas/import doesn’t automatically apply. Builders and reviewers get a decisions summary when available. Both views are short: decision text takes priority over evidence, but notes can still be cut off. Check Memory for details."
-                    , rule "Revisions" "Agents write notes. To request a new note or revision yourself, ask a chief in Conversations or use dagger --env chief agent. Reusing an ID adds history. Select the note in Memory for earlier text, labels and evidence. A branch label replaces the previous branch; other labels accumulate."
-                    ]
-                , topic "How do I move a scope?"
-                    [ rule "Move…" "In Scopes, select a note, folder or completed workstream. Choose Move…, enter the full new path (for example, atlas/archive/export) and confirm with Move scope. Everything below it moves too. Missing folders appear automatically. You can’t move Everything, merge into an existing path or move a scope inside itself."
-                    , rule "Before moving" "Answer every open question in the subtree, even nonblocking ones, to keep each answer with its task. Workstreams in the subtree or above either path must be Done, with no live session, active agents or pending work. A refusal changes nothing."
-                    , rule "After moving" "Use the new paths for notes, workstreams and reports. Revisions, dependencies in both directions, completion evidence, activity and session traces follow the move. Git branches and references in prose stay as written. Former IDs are reserved, not redirects."
-                    ]
-                , topic "What do OPEN, DONE and DROPPED mean?"
-                    [ rule "TASK" "Intended work. For a plain task, record completion as DONE with evidence such as a commit, PR, check or trace span. Fab keeps a workstream’s TASK OPEN while work runs and marks it DONE on completion. DROPPED retires a note without claiming completion; use Memory’s status filter to find it."
-                    , rule "QUESTION" "Uncertainty about a TASK. Ask below an existing task or record one first. The nearest TASK above owns it, even across folders. Answer open questions before removing that task or inserting a closer one. You can still answer older questions without a task."
-                    , rule "DECISION" "Knowledge, not a promise of work. It can stand alone. Your answer is recorded as USER; an agent’s reading is marked AGENT. Evidence can support either. Stored OPEN and older DONE decisions both count until revised or dropped. If work follows, update or add a TASK."
-                    ]
-                , topic "Why isn’t a task Ready?"
-                    [ rule "BLOCKED" "A blocking question holds up its nearest enclosing TASK if that task is open. A nonblocking question doesn’t do that. A task or follow-up question can also name open questions or tasks anywhere via blockedBy. For example, docs/help can wait on atlas/export/format. Answering “CSV” clears that dependency. The open task’s brief can still show the answer. A dropped task stops blocking too, without delivering anything."
-                    , rule "Ready" "Home and Scopes derive this list, not a stored status. Look for an open, unblocked TASK with no workstream at its path and no pr: label. An open task or active workstream below it also keeps it off the list unless that work waits on it. Work that would unblock more comes first, then older tasks."
-                    , rule "Starting" "Ready is a suggestion, not a lock. You can also start directly from Home. A new path creates a TASK; an existing TASK can be adopted with the submitted title and brief. Keep its exact path to adopt it. Workstream paths can’t have segments starting with digits followed by a dash."
-                    ]
-                , topic "Needs you: note, factory question or prompt?"
-                    [ rule "Order" "Home ranks by leverage: how much waits on an answer, including indirect dependencies. Idle workstreams can weigh more. Older requests break ties."
-                    , rule "Note" "You answer both design and engineering questions. Answering clears that blocker, not others. The answer goes as a steer to the enclosing workstream (even for nonblocking questions) and those whose tasks it directly blocked. With no such destination it can go to a named agent. A BLOCKED badge is derived from notes, not a command to pause a running builder."
-                    , rule "Waiting on you" "If a builder ends its turn normally without pushing and its own TASK has blocking questions, it stays in Build, even after a kick-back. Follow the question links on Home or the workstream to answer in Needs you. Tick won’t restart it. Steers are saved until the last answer. Fab keeps the session for unpushed work; if it’s gone, a replacement starts from the branch (or base) with the brief and answers."
-                    , rule "Planned" "Delivery shows the latest PR plan as soon as Fab saves it, even while the builder is working. Expand a dotted card to read the proposed body. These are not GitHub PRs or requests for approval. Draft links replace them after delivery."
-                    , rule "Missing PR plan" "Unless the builder is waiting on you, Fab asks it once per Build round for missing PR details. This doesn’t count as a review kick-back. If there’s still no plan, look for a note in the history: Fab uses the work branch, the workstream title and a placeholder instead of the builder’s private report."
-                    , rule "Factory question" "A choice about execution, such as Retry. Pick an offered action. This directs the run; it doesn’t create a DECISION. Tick in the workstream menu asks the factory to step now; it won’t advance past an open factory question."
-                    , rule "Prompt" "An engine request for input or permission, such as approval to push. Rules or remembered grants can answer approvals. Respond to pending cards to release the waiting caller. See Sessions for queues and grants."
-                    ]
-                , topic "What does the gate check? What if it blocks or a PR closes?"
-                    [ rule "Review" "The first review covers the whole change. Follow-ups usually recheck earlier findings and review only what changed since the last verdict. A serious new finding outside that difference can surface as an advisory even on PASS."
-                    , rule "PASS" "The gate found no in-scope merge blockers. The same standard applies to drafts. Repository checks and approval rules still apply, and only you decide whether to merge. The final report explains what changed and what was verified without issuing a second recommendation."
-                    , rule "BLOCK" "An in-scope IMPORTANT finding sends the work back to Build for fixes or explanations, then another review. After two automatic kick-backs, another BLOCK waits in Gate. In Needs you, review the impact and the builder’s replies."
-                    , rule "Your choice" "Kick back once more with optional guidance (another BLOCK asks again), Accept risk and deliver a draft (the BLOCK stands), or Stop (Failed, TASK DROPPED, no retry question). To reuse a PR already marked ready after a BLOCK, convert it back to draft on GitHub."
-                    , rule "No verdict" "If review returns without a verdict, choose whether to rerun the gate or deliver a draft without one. A review error can instead lead to Failed."
-                    , rule "Submissions" "Expand a gate round to see the builder’s answers as Fab accepts them. Activity records submissions, including the private report; open the final report from Delivery once the reporter settles. Fab uses saved submissions, not the transcript, even after a restart."
-                    , rule "PR stacks" "One gate reviews the stack from base to top. Each draft shows all trace links but only its own findings and how the builder addressed them. Look on the top PR for a separate list of findings with no clear layer. If a later plan drops a branch, Fab closes its open PR."
-                    , rule "Closed without merging" "Choose Reopen, Open a new PR or Abandon. If the change spans a stack of PRs, Fab checks for every layer to merge. A reporter can finish later; the report isn’t the merge signal."
-                    ]
-                , topic "Failed: retry, abandon or delete?"
-                    [ phase "failed"
-                    , rule "Retry" "Try the failed step again. A builder launch failure retries in Build. Build can take guidance and reuse or replace a builder; gate and delivery retries return to those phases."
-                    , rule "Abandon" "Leaves the workstream failed without a pending choice. Its TASK becomes DROPPED, not Ready. The history stays. For mistakes, Delete previews which records will be erased before you confirm. Messages and copies in other workstreams and conversations can remain. If the set changes, review the new preview and confirm again, including any GitHub choices."
-                    ]
-                , topic "How do I redirect work or interpret agent status?"
-                    [ rule "Steer" "Use Steer on the workstream to add to the factory brief. Before there’s a builder, that’s all. When delivered, a steer (including a routed note answer) resumes a paused builder. If the builder is gone or stopped, a replacement takes over. Steering can return Gate, Deliver, Done or Failed to Build, clearing the factory choice on the phase change. The TASK is OPEN again; earlier evidence stays in history. Steering from Deliver or Done resets the kick-back count."
-                    , rule "Upgrade session" "Open More on the workstream to check whether its held session can be replaced now. Finish turns, messages, prompts and builds first. The builder must be idle and clean at the pushed head. Upgrade session loads the deployed tools and factory, ends the old agents and keeps their transcripts and traces. It doesn’t answer questions or start work. For a failed gate, choose Retry separately to resume review. A later steer or kick-back starts a new builder on the branch if needed."
-                    , rule "Agents" "Running, waiting for input, paused and idle describe an agent, not a workstream phase. Pause interrupts one agent. If the factory was waiting for it, it keeps waiting. Stopping an awaited builder can lead to Failed."
-                    , rule "Resume" "In the workstream’s Agents list, click Resume on a paused agent to continue with any queued messages. This sends nothing new. To add guidance, open its transcript and use Send & resume. This sends one direct message, then resumes that same agent. Neither action changes the brief or requests another review."
-                    , rule "Check Activity" "“Steered the running turn” on a direct message isn’t a workstream Steer. “Queued” means accepted, not necessarily read. A plain send doesn’t resume a paused agent. If the message was accepted but resuming failed and the agent is still paused, click Resume. Don’t resend the message."
-                    , p [] [ link "/sessions" "Sessions", text " shows where agents run and links to traces. An active session hosts agents; it can end while a PR waits for merge. The run and its notes survive; later work can open a fresh session." ]
-                    ]
-                ]
-            ]
         ]
     }
 
 
-link : String -> String -> Html msg
-link path label =
-    a [ href path ] [ text label ]
+pressed : Bool -> Html.Attribute msg
+pressed yes =
+    attribute "aria-pressed" (if yes then "true" else "false")
 
 
-step : String -> List (Html msg) -> Html msg
-step name body =
-    li [] [ h3 [] [ text name ], p [] body ]
+cardEvidence : String -> Html msg
+cardEvidence url =
+    Ui.mono (url |> String.replace "https://github.com/" "" |> String.replace "/pull/" "#")
 
 
-topic : String -> List (Html msg) -> Html msg
-topic question answers =
-    details [] (summary [] [ text question ] :: answers)
+note : Note -> Html Model
+note n =
+    Memory.card n [] cardEvidence (revisionText n)
 
 
-rule : String -> String -> Html msg
-rule label explanation =
-    p [] [ strong [] [ text (label ++ ". ") ], text explanation ]
+revisionText : Note -> Html msg
+revisionText n =
+    span [ class "muted" ] [ text ("rev " ++ String.fromInt n.rev ++ " · just now") ]
 
 
-phase : String -> Html msg
-phase key =
+conversation : Model -> Html Model
+conversation m =
     let
-        explain description =
-            div [ class "guide-phase", attribute "data-explains" key ]
-                [ Ui.phasePill key, p [] [ text description ] ]
+        task = m.proposal
+        restart = task.text /= export.text && not (List.isEmpty m.frames)
+        accept =
+            if restart then
+                { init | proposal = task, accepted = True, answer = m.answer }
+            else
+                { m | accepted = True }
+        proposal =
+            Proposals.presentation task "local" "Proposed note"
+                (case m.edit of
+                    Just draft ->
+                        [ Html.input [ class "input", attribute "aria-label" "Task title", Html.Attributes.value draft, Html.Events.onInput (\s -> { m | edit = Just s }) ] []
+                        , div [ class "row" ]
+                            [ Ui.btn "primary" [ disabled (String.trim draft == ""), onClick { m | proposal = { task | text = String.trim draft }, edit = Nothing } ] [ text "Save draft" ]
+                            , Ui.btn "ghost" [ onClick { m | edit = Nothing } ] [ text "Cancel" ] ] ]
+                    Nothing ->
+                        [ Proposals.diff Nothing task
+                        , Ui.when restart (div [ class "small muted" ] [ text ("New title clears run history · keeps " ++ m.answer) ])
+                        , div [ class "row" ]
+                            [ Ui.btn "primary" [ onClick accept ] [ text (if restart then "Accept & restart preview" else "Accept") ]
+                            , Ui.btn "" [ onClick { m | edit = Just task.text } ] [ text "Edit" ] ] ]
+                )
     in
-    case key of
-        "intake" ->
-            explain "Fab takes your brief and starts a builder."
+    div [ class "exchange" ]
+        [ Chat.article True "You" [ text "Customers keep asking for a way to export orders." ]
+        , Chat.article False "Chief" [ text "Let’s capture that as a task in Atlas." ]
+        , if m.accepted then
+            div [ class "deferred", attribute "role" "status" ]
+                [ div [ class "row saved" ] [ Ui.icon Icon.check, Ui.mono task.id, text (if List.isEmpty m.frames then "Accepted · task saved, not started" else "Accepted · task saved") ]
+                , Chat.article False "Chief" [ text "Should it support CSV or JSON?" ]
+                , Chat.article True "You" [ text "Not sure yet. Let’s decide that later." ]
+                , div [ class "filed" ]
+                    [ div [ class "row" ] [ Ui.icon Icon.bot, text "Chief records the deferred question" ]
+                    , note (taskAt m)
+                    , div [ class "under-task" ] [ note (formatNote m) ]
+                    , Ui.btn "ghost" [ onClick { m | scene = Scopes, scope = "export" } ] [ Ui.icon Icon.folderTree, text "See in Atlas", Ui.icon Icon.arrowRight ]
+                    ]
+                ]
+          else proposal
+        ]
 
-        "build" ->
-            explain "The builder codes and checks the CSV export. When its turn ends, Fab checks for a pushed change."
 
-        "gate" ->
-            explain "Reviewers check the change. A pass sends it to delivery."
+utc : Note
+utc =
+    { export | id = "atlas/locale", kind = "DECISION", by = "USER", text = "Use UTC" }
 
-        "deliver" ->
-            explain "Fab opens draft pull requests or updates existing ones. You review and merge."
 
-        "done" ->
-            explain "Fab sees the merge and marks the TASK DONE with PR evidence."
+scopes : Model -> Html Model
+scopes m =
+    let
+        select name = { m | scope = name }
+        importing = { export | id = "atlas/import", text = "Import CSV" }
+        dates = { utc | id = "atlas/import/dates", text = "Skip blanks" }
+        field icon name = Ui.btn "ghost" [ onClick (select name), pressed (m.scope == name) ] [ Ui.icon icon, Ui.mono name ]
+        branch name task child =
+            div [ class "branch", classList [ ( "recede", m.scope /= "atlas" && m.scope /= name ), ( "in-brief", m.scope == name ) ] ]
+                [ div [ class "row" ] [ field Icon.folderOpen name, span [ class "small muted" ] [ text "Task + scope" ] ]
+                , note task, note child
+                , if name == "export" then Maybe.map note (builderNote m) |> Maybe.withDefault Ui.none else Ui.none
+                ]
+        line icon label = div [ class "row" ] [ Ui.icon icon, text label ]
+        ( chosen, detail ) = if m.scope == "export" then ( taskAt m, formatNote m ) else ( importing, dates )
+    in
+    div [ class "atlas" ]
+        [ div [ class "scope-frame" ]
+            [ field Icon.folderOpen "atlas"
+            , div [ class "parent-note" ] [ note utc, Ui.when (m.scope /= "atlas") (span [] [ text "Inherited" ]) ]
+            , div [ class "children" ] [ branch "export" (taskAt m) (formatNote m), branch "import" importing dates ]
+            , Ui.when (m.scope == "export")
+                (div [ class "external-wait" ]
+                    [ Ui.mono "docs/help", text (if chosen.status == "OPEN" then " waits for export" else " · Ready")
+                    , div [ class "small muted" ] [ text "Explicit dependency" ] ])
+            ]
+        , if m.scope == "atlas" then
+            div [ class "row choose-brief" ] [ text "Preview a brief", Ui.btn "" [ onClick (select "export") ] [ text "export" ], Ui.btn "" [ onClick (select "import") ] [ text "import" ] ]
+          else
+            div [ class "brief-preview" ]
+                [ Html.h2 [] [ text chosen.text ]
+                , div [ class "brief-sample card" ]
+                    [ strong [] [ Ui.icon Icon.notebookPen, text " Brief · ", Ui.mono chosen.id ]
+                    , line Icon.lightbulb utc.text
+                    , line (if detail.kind == "QUESTION" then Icon.circleQuestionMark else Icon.lightbulb) detail.text
+                    , case ( m.scope, builderNote m ) of
+                        ( "export", Just n ) -> line (if n.blocking then Icon.circleQuestionMark else Icon.lightbulb) ("Cancelled · " ++ n.text)
+                        _ -> Ui.none
+                    ]
+                ]
+        ]
 
-        "failed" ->
-            explain "A launch, build, review or delivery error can put the run here. While Retry or Abandon is pending in Needs you, the TASK stays OPEN."
 
-        _ ->
-            Ui.none
+kinds : Model -> Html Model
+kinds m =
+    let
+        item n icon meaning target =
+            div [ class "kind-item" ]
+                [ Ui.iconLabel icon meaning
+                , note n
+                , div [ class "kind-actions" ]
+                    [ Ui.when n.blocking (Ui.btn "ghost" [ class "inspect-question", onClick { m | scene = Inspect n, inspecting = Nothing } ] [ text "Inspect" ])
+                    , Ui.btn "ghost" [ onClick { m | scene = target, inspecting = Nothing } ] [ text (if n.kind == "QUESTION" then "Answer" else "Inspect"), Ui.icon Icon.arrowRight ]
+                    ]
+                ]
+    in
+    div [ class "kinds", classList [ ( "with-builder", builderNote m /= Nothing ) ] ]
+        [ item (taskAt m) Icon.listTodo "Intended work" (Inspect (taskAt m))
+        , if m.answer == "" then item question Icon.circleQuestionMark "Uncertainty" Unblock else item (formatNote m) Icon.history "Your answer" Anatomy
+        , item utc Icon.lightbulb "Knowledge" (Inspect utc)
+        , case builderNote m of
+            Just n -> item n Icon.bot "From the builder" (if n.blocking then Workstreams else Inspect n)
+            Nothing -> Ui.none
+        ]
+
+
+inspector : Model -> Note -> Maybe Bool -> Html Model
+inspector m n schema =
+    let
+        formatHistory = n.id == question.id && n.kind == "DECISION"
+        toggle name active target =
+            button [ classList [ ( "on", active ) ], pressed active, onClick { m | scene = target } ] [ text name ]
+        switch name buttons =
+            div [ class "segmented", attribute "role" "group", attribute "aria-label" name ] buttons
+    in
+    div [ class "note-inspector" ]
+        [ switch "Presentation"
+            [ toggle "Card" (schema == Nothing) (if formatHistory then Anatomy else Inspect n)
+            , toggle "Schema" (schema /= Nothing) (Schema n False)
+            ]
+        , case schema of
+            Nothing ->
+                if formatHistory then anatomy m else inspectNote m n
+
+            Just previous ->
+                let
+                    prior = if n.id == cancelledId then builderQuestion m else question
+                    shown = if previous then prior else n
+                in
+                div [ class "schema" ]
+                    [ div [ class "schema-head" ]
+                        [ Ui.mono n.id
+                        , Ui.when (n.answeredQuestion /= "")
+                            (switch "Revision"
+                                [ toggle "1 · Question" previous (Schema n True)
+                                , toggle "2 · Decision" (not previous) (Schema n False)
+                                ])
+                        ]
+                    , noteSchema (not (List.isEmpty m.frames)) shown
+                    ]
+        ]
+
+
+-- Mirror Note (notes.go) and the extra fields of NoteView (scopes.go).
+-- Each revision shows the index at that point, not today's index on old text.
+noteSchema : Bool -> Note -> Html msg
+noteSchema started n =
+    let
+        task = n.kind == "TASK"
+        openTask = task && n.status == "OPEN"
+        blocks =
+            if n.blocking then [ export.id ]
+            else if openTask then [ "docs/help" ]
+            else []
+        -- The question holds up export (weight 3 with an idle builder,
+        -- otherwise 1) and transitively docs/help (weight 1).
+        leverage =
+            if n.blocking then (if n.id == cancelledId then 4 else 2)
+            else if openTask then 1
+            else 0
+        timestamp rev = Encode.string ("2026-01-01T12:0" ++ String.fromInt (rev - 1) ++ ":00Z")
+        strings = Encode.list Encode.string
+        field key kind hint value =
+            Html.tr [ attribute "data-field" key ]
+                [ Html.th [ attribute "scope" "row" ] [ Ui.mono key, Ui.when (hint /= "") (span [] [ text hint ]) ]
+                , Html.td [] [ text kind ]
+                , Html.td [] [ case value of
+                                    Just json -> Ui.mono (Encode.encode 0 json)
+                                    Nothing -> span [ class "muted" ] [ text "omitted" ]
+                             ]
+                ]
+        required key kind hint value = field key kind hint (Just value)
+        optional key kind hint present value = field key (kind ++ "?") hint (if present then Just value else Nothing)
+        group label rows =
+            Html.tbody []
+                (Html.tr [] [ Html.th [ attribute "scope" "rowgroup", attribute "colspan" "3" ] [ text label ] ] :: rows)
+    in
+    Html.table [ class "card", attribute "aria-label" "Note schema" ]
+        [ Html.thead [] [ Html.tr [] (List.map (\label -> Html.th [ attribute "scope" "col" ] [ text label ]) [ "Field", "Type · ? optional", "Example" ]) ]
+        , group "Note · stored revision"
+            [ required "id" "string" "" (Encode.string n.id)
+            , required "rev" "integer" "" (Encode.int n.rev)
+            , required "kind" "string" "" (Encode.string n.kind)
+            , required "text" "string" "" (Encode.string n.text)
+            , required "by" "string" "" (Encode.string n.by)
+            , required "status" "string" "" (Encode.string n.status)
+            , required "evidence" "string[]" "Required for DONE" (strings n.evidence)
+            , required "labels" "string[]" "" (strings n.labels)
+            , optional "agent" "string" "Answer recipient" (n.agent /= "") (Encode.string n.agent)
+            , required "blockedBy" "string[]" "Task or question · explicit" (strings n.blockedBy)
+            , required "blocking" "boolean" "Question · holds up task" (Encode.bool n.blocking)
+            , required "options" "string[]" "Question" (strings n.options)
+            , optional "recommended" "string" "Question" (n.recommended /= "") (Encode.string n.recommended)
+            , required "design" "boolean" "Question" (Encode.bool n.design)
+            , required "createdAt" "RFC 3339" "" (timestamp 1)
+            , required "updatedAt" "RFC 3339" "" (timestamp n.rev)
+            ]
+        , group "NoteView · computed at this step"
+            [ required "scope" "string" "" (Encode.string n.scope)
+            , optional "workstream" "boolean" "Task" (task && started) (Encode.bool True)
+            , optional "blocked" "boolean" "" n.blocked (Encode.bool True)
+            , required "blockedOn" "string[]" "Current blockers" (strings n.blockedOn)
+            , required "blocks" "string[]" "Directly holds up" (strings blocks)
+            , required "leverage" "integer" "" (Encode.int leverage)
+            , optional "answeredQuestion" "string" "Answered decision" (n.answeredQuestion /= "") (Encode.string n.answeredQuestion)
+            ]
+        ]
+
+
+leader : String -> Memory.Field -> Html msg
+leader revision field =
+    let
+        label side copy = span [ class ("leader " ++ side) ] [ text copy ]
+    in
+    case field of
+        Memory.Path -> label "path" "Unique path"
+        Memory.Content -> label "content" "Content"
+        Memory.Kind -> label "kind" "Kind"
+        Memory.Author -> label "author" "Author"
+        Memory.Revision -> label "history-label" revision
+
+
+inspectNote : Model -> Note -> Html Model
+inspectNote m n =
+    div [ class "anatomy" ]
+        [ div [ class "latest" ]
+            [ Memory.annotatedCard (leader "Revision") n [] cardEvidence (revisionText n)
+            ]
+        , if n.blocking then
+            Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelledId then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]
+          else if n.id == cancelledId || not (List.isEmpty m.frames) then
+            Ui.btn "ghost" [ class "to-task", onClick { m | scene = Workstreams } ] [ text "View workstream", Ui.icon Icon.arrowRight ]
+          else
+            Ui.btn "ghost" [ class "to-task", onClick { m | scene = Unblock } ] [ text (if m.answer == "" then "See the question" else "See ready task"), Ui.icon Icon.arrowRight ]
+        ]
+
+
+formatQuestion : Model -> Html Model
+formatQuestion m =
+    Needs.questionNote { zone = Time.utc, now = 60000 } question Ui.none
+        [ Needs.optionButtons question.id question.options question.recommended (\a -> { m | answer = a }) False
+        , div [ class "need-foot mono" ] [ text question.id ]
+        ]
+
+
+pair : Model -> Html Model
+pair m =
+    let
+        asking = m.answer == ""
+        taskNote = taskAt m
+        ready = Api.Ready export.id 1 60000 "atlas" taskNote.text "" [] [ "docs/help" ] 1 1 60000
+        docs = { export | id = "docs/help", text = "Document exports", blocked = True, blockedBy = [ export.id ], blockedOn = [ export.id ] }
+        locale = { export | id = "atlas/locale", kind = "DECISION", by = "USER", text = "Use UTC" }
+    in
+    div [ class "pair", classList [ ( "linked", m.connections ) ] ]
+        [ Ui.when m.connections
+            (div [ class "inherited" ] [ note locale, span [] [ text "inherited from atlas" ] ])
+        , div [ class "task-slot", attribute "role" "status" ]
+            [ if asking then
+                note taskNote
+              else
+                Home.card ready Nothing (Ui.mono export.id)
+                    (div [ class "row" ] [ Ui.pill Green [] [ Ui.icon Icon.play, text "Ready" ], span [ class "muted small" ] [ text "Not started" ] ])
+                    { m | scene = Workstreams }
+            ]
+        , div [ class "tether", classList [ ( "resolved", not asking ) ] ]
+            [ span [] (if asking then [ text "blocked by" ] else [ Ui.icon Icon.zap, text "Unblocked" ]) ]
+        , div [ class "answer-slot" ]
+            [ if asking then
+                formatQuestion m
+              else
+                Memory.card (formatNote m) [] Ui.mono
+                    (div [ class "row" ] [ Ui.btn "ghost" [ onClick { m | scene = Anatomy } ] [ Ui.icon Icon.history, text "rev 2 · just now", Ui.icon Icon.chevronRight ], Needs.answeredLabel ])
+            ]
+        , Ui.when m.connections
+            (div [ class "dependent" ] [ span [] [ text "waits for atlas/export" ], note docs ])
+        , Ui.when m.connections (connections asking)
+        , Ui.btn "ghost" [ onClick { m | connections = not m.connections }, pressed m.connections, class "links-toggle" ]
+            [ Ui.icon Icon.folderTree, text (if m.connections then "Hide connections" else "Show connections") ]
+        ]
+
+
+connections : Bool -> Html msg
+connections asking =
+    div [ class "scope-tree" ]
+        [ Ui.iconLabel Icon.messageCircle "Conversations"
+        , div [ class "row" ] [ Ui.icon Icon.bot, text "Chief records deferred question" ]
+        , div [ class "tree-root" ]
+            [ Ui.iconLabel Icon.folderOpen "atlas"
+            , div [] [ Ui.icon Icon.lightbulb, Ui.mono "locale", text " · inherited" ]
+            , div [] [ Ui.icon Icon.listTodo, Ui.mono "export"
+                , div [] [ Ui.icon (if asking then Icon.circleQuestionMark else Icon.lightbulb), Ui.mono "format" ] ]
+            , div [ class "muted" ] [ Ui.icon Icon.folder, Ui.mono "import/dates", text " · outside brief" ]
+            ]
+        ]
+
+
+anatomy : Model -> Html Model
+anatomy m =
+    div [ class "anatomy", classList [ ( "spread", m.history ) ] ]
+        [ div [ class "prev-rev" ] [ note question ]
+        , div [ class "latest" ]
+            [ Memory.annotatedCard (leader "History") (formatNote m) [] Ui.mono
+                (div [ class "row" ] [ Ui.btn "" [ onClick { m | history = not m.history }, pressed m.history ]
+                    [ Ui.icon Icon.history, text "rev 2 · just now", Ui.icon Icon.chevronDown ] ])
+            ]
+        , Ui.btn "ghost" [ class "to-task", onClick { m | scene = if List.isEmpty m.frames then Unblock else Workstreams } ] [ text "Back to task", Ui.icon Icon.arrowRight ]
+        ]
+
+
+launch : Model -> Html Model
+launch m =
+    if m.answer == "" then
+        div [ class "launch" ]
+            [ note (taskAt m)
+            , div [ class "tether" ] [ span [] [ text "blocked by" ] ]
+            , formatQuestion m
+            ]
+    else
+        composer m
+
+
+composer : Model -> Html Model
+composer m =
+    div [ class "launch" ]
+        [ note (taskAt m)
+        , div [ class "tether" ] [ span [] [ text "prefills title & path" ] ]
+        , div [ class "ready-card" ]
+            [ strong [] [ text "Start a workstream" ]
+            , Ui.mono export.id
+            , div [] [ text (taskAt m).text ]
+            , Html.label [ class "row" ]
+                [ text "Repo"
+                , Html.select [ class "select", Html.Events.onInput (\repo -> { m | repo = repo }) ]
+                    [ Html.option [ attribute "value" "", Html.Attributes.selected (m.repo == "") ] [ text "Choose repo" ]
+                    , Html.option [ Html.Attributes.selected (m.repo == "sample/atlas") ] [ text "sample/atlas" ]
+                    ]
+                , Ui.icon Icon.gitBranch, Ui.mono "main"
+                ]
+            , div [ class "row" ]
+                [ Ui.btn "ghost" [ onClick { m | scene = Unblock } ] [ text "Cancel" ]
+                , Ui.btn "primary" [ disabled (m.repo == ""), onClick { m | frames = [ Intake ], paused = False, inspecting = Nothing } ] [ Ui.icon Icon.play, text "Start" ]
+                ]
+            ]
+        ]
+
+
+phase : Step -> String
+phase step =
+    case step of
+        Intake -> "intake"
+        Build -> "build"
+        CleanBuild -> "build"
+        Block -> "gate"
+        Repair -> "build"
+        Pass -> "gate"
+        Opening _ -> "deliver"
+        Draft _ -> "deliver"
+        Merged -> "deliver"
+        Done -> "done"
+        Reopened -> "build"
+        Failed -> "failed"
+        Abandoned -> "failed"
+        Waiting -> "build"
+        Resumed _ -> "build"
+        Capped -> "gate"
+        Incomplete -> "gate"
+        Closed -> "deliver"
+
+
+-- One spatial map. Inspecting a station pauses the example and isolates
+-- just its outbound arrows, including the failure fan-in and retries.
+
+
+type alias Edge =
+    { from : String, to : String, curve : String, cause : String }
+
+
+edges : List Edge
+edges =
+    [ Edge "intake" "build" "M170 77 V115" "Launch builder"
+    , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
+    , Edge "build" "gate" "M170 153 V191" "Valid push at turn end · even if blocked"
+    , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · bad plan · missing push without a wait"
+    , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Kick back once more · Steer"
+    , Edge "gate" "deliver" "M170 229 V275" "PASS · Accept risk and deliver a draft · Deliver anyway as a draft"
+    , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails · Stop drops task"
+    , Edge "deliver" "failed" "M119 294 H93" "Delivery fails · Abandon closed PR"
+    , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
+    , Edge "deliver" "done" "M170 313 V367" "Fab sees every PR merged"
+    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task · even an answer routed here"
+    , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
+    , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review"
+    , Edge "failed" "deliver" "M93 294 H119" "Retry delivery"
+    ]
+
+
+stay : String -> String
+stay here =
+    case here of
+        "intake" -> "Steer adds to the brief"
+        "build" -> "No push + own blocking question: wait. Steers queue until last answer."
+        "gate" -> "Third BLOCK: owner decides. No verdict: Rerun the gate."
+        "deliver" -> "Owner merges · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
+        "done" -> "Reporter may still be writing"
+        _ -> "Abandon → DROPPED · no retry after Stop or Abandon"
+
+
+-- Scenario shortcuts enter partway through the same illustration. Fill in
+-- the lead-in for the drawing only, not for Previous frame or note history.
+trail : List Step -> List ( Step, Step )
+trail frames =
+    let
+        before first =
+            case first of
+                Intake -> []
+                Failed -> [ Build, Intake ]
+                Closed -> [ Draft "PASS", Pass, CleanBuild, Intake ]
+                Done -> [ Merged, Draft "PASS", Pass, CleanBuild, Intake ]
+                Capped -> [ Repair, Block, Repair, Block, Build, Intake ]
+                Block -> [ Build, Intake ]
+                Incomplete -> [ Build, Intake ]
+                _ -> [ Intake ]
+
+        steps =
+            case List.reverse frames of
+                first :: _ -> frames ++ before first
+                [] -> []
+    in
+    List.map2 Tuple.pair (List.drop 1 steps) steps
+        |> List.filter (\( from, to ) -> phase from /= phase to)
+
+
+-- The newest traversal determines each label, even across waits in the
+-- same phase. In particular, a draft needn't mean the gate passed.
+pathLabel : ( Step, Step ) -> Html msg
+pathLabel transition =
+    let
+        label position copy = span [ class ("path-label " ++ position) ] [ text copy ]
+    in
+    case transition of
+        ( Capped, Abandoned ) -> label "stop" "Stop"
+        ( Closed, Abandoned ) -> label "abandon" "Abandon"
+        ( _, Failed ) -> label "failure" "Build failed"
+        ( Failed, CleanBuild ) -> label "loop" "Retry"
+        ( Capped, Repair ) -> label "loop" "Kick back"
+        ( Block, Repair ) -> label "loop" "BLOCK"
+        ( Capped, Opening _ ) -> label "override" "Accept risk · BLOCK"
+        ( Incomplete, Opening _ ) -> label "override" "No verdict · deliver"
+        ( Pass, _ ) -> label "pass" "PASS"
+        ( Merged, Done ) -> label "merge" "Fab sees merge"
+        ( Done, Reopened ) -> label "steer-label" "Steer"
+        _ -> Ui.none
+
+
+graph : Model -> Step -> Html Model
+graph m step =
+    let
+        here = Maybe.withDefault (phase step) m.inspecting
+        failed = here == "failed"
+        inspecting = m.inspecting /= Nothing
+        focus key = { m | inspecting = Just key }
+        node key x y =
+            button [ class "station", classList [ ( "active", here == key ) ], style "left" x, style "top" y
+                , attribute "data-phase" key, pressed (here == key), onClick (focus key), title ("Routes from " ++ Ui.phaseLabel key) ] [ Ui.phasePill key ]
+        outgoing = List.filter (\edge -> edge.from == here) edges
+        history = trail m.frames
+        traversal edge =
+            List.filter (\( from, to ) -> phase from == edge.from && phase to == edge.to) history |> List.head
+        visible = if inspecting then outgoing else List.filter (\edge -> traversal edge /= Nothing) edges
+        labels = if inspecting then [] else List.filterMap traversal visible |> List.map pathLabel
+        retry = List.member ( Failed, CleanBuild ) history
+        route e =
+            Svg.path [ S.d e.curve, S.class (e.from ++ "-" ++ e.to), S.markerEnd "url(#tip)", attribute "data-from" e.from, attribute "data-to" e.to ] []
+        scenario label target =
+            button [ onClick { m | frames = [ target ], inspecting = Nothing, paused = False }, classList [ ( "on", List.reverse m.frames |> List.head |> (==) (Just target) ) ] ] [ text label ]
+        inspect edge =
+            button [ class "cause", onClick (focus edge.to), attribute "data-destination" edge.to ] [ span [] [ text edge.cause ], Ui.icon Icon.arrowRight, Ui.phasePill edge.to ]
+    in
+    div [ class "map" ]
+        [ div [ class "track" ] [ div [ class "origin" ] [ note (taskAt m) ] ]
+        , div [ class "track", classList [ ( "kick", step == Repair ), ( "retry", retry && step == CleanBuild ), ( "steering", step == Reopened ), ( "inspecting", inspecting ) ] ]
+            [ div [ class "drawing" ]
+                ([ Svg.svg [ S.viewBox "0 0 360 410", S.width "360", S.height "410", attribute "aria-hidden" "true" ]
+                    (Svg.defs []
+                        [ Svg.marker [ S.id "tip", S.markerWidth "7", S.markerHeight "7", S.refX "6", S.refY "3", S.orient "auto" ]
+                            [ Svg.path [ S.d "M0 0 L6 3 L0 6Z", S.fill "context-stroke" ] [] ] ]
+                     :: Svg.path [ S.d "M170 0 V39", S.markerEnd "url(#tip)" ] []
+                     :: List.map route visible)
+                , node "intake" "170px" "58px"
+                , node "build" "170px" "134px"
+                , node "gate" "170px" "210px"
+                , node "deliver" "170px" "294px"
+                , node "done" "170px" "386px"
+                , Ui.when (failed || retry || inspecting) (node "failed" "46px" "294px")
+                , span [ class "path-label start" ] [ text "Start" ]
+                ] ++ labels)
+            , div [ class ("pointer at-" ++ here) ]
+                [ if inspecting then
+                    div [ class "card activity-card routes" ]
+                        ([ div [ class "row" ] [ strong [] [ text "Routes from" ], Ui.phasePill here ] ]
+                            ++ List.map inspect outgoing
+                            ++ [ div [ class "hold" ] [ Ui.icon Icon.pause, text (stay here) ] ])
+                  else
+                    activity m step
+                ]
+            ]
+        , playback m step
+        , div [ class "scenarios" ]
+            [ scenario "Happy path" CleanBuild
+            , scenario "Review blocks" Block
+            , scenario "Waiting on you" Waiting
+            , scenario "Failure" Failed
+            , scenario "Steer after merge" Done
+            , scenario "Third BLOCK" Capped
+            , scenario "No verdict" Incomplete
+            , scenario "PR closed" Closed
+            ]
+        ]
+
+
+playback : Model -> Step -> Html Model
+playback m step =
+    let
+        control label icon target =
+            Ui.btn "ghost" [ onClick (Maybe.withDefault m target), disabled (target == Nothing), title label, attribute "aria-label" label ] [ Ui.icon icon ]
+        back =
+            case m.frames of
+                _ :: last :: rest -> Just { m | frames = last :: rest, paused = True }
+                _ -> Nothing
+        forward = Maybe.map (\next -> advance { m | paused = True } next) (automatic step)
+        inspecting = m.inspecting /= Nothing
+    in
+    div [ class "playback" ]
+        [ if inspecting then Ui.none else
+            div [ class "row" ]
+                [ control "Previous frame" Icon.chevronRight back
+                , control (if m.paused then "Play" else "Pause") (if m.paused then Icon.play else Icon.pause)
+                    (Maybe.map (always { m | paused = not m.paused }) forward)
+                , control "Next frame" Icon.chevronRight forward
+                ]
+        , Ui.btn "ghost" [ onClick { m | inspecting = if inspecting then Nothing else Just (phase step) }, pressed inspecting ]
+            [ Ui.icon Icon.navigation, text (if inspecting then "Back to example" else "Explore routes") ]
+        ]
+
+
+activity : Model -> Step -> Html Model
+activity m step =
+    let
+        owner label target = Ui.btn "" [ onClick (advance { m | paused = False } target) ] [ Ui.icon Icon.user, text label ]
+        head icon label badge = div [ class "row" ] [ Ui.icon icon, strong [ class "grow" ] [ text label ], badge ]
+        turn = Ui.pill Orange [] [ text "Your turn" ]
+        auto label = div [ class "automatic" ] [ Ui.icon Icon.factory, text label ]
+        docs ready = div [ class "docs" ] [ Ui.mono "docs/help", if ready then Ui.pill Green [] [ text "Ready" ] else Ui.pill Red [] [ text "blocked" ] ]
+        row fixed =
+            if m.answer == "JSON" then
+                Ui.mono (if fixed then "{\"total\": 42}" else "{\"total\": 42,}")
+            else
+                div [ class "sample" ]
+                    [ div [] [ text "Customer" ], div [] [ text "Total" ]
+                    , Ui.mono (if fixed then "\"Lee, Jo\"" else "Lee"), Ui.mono (if fixed then "42" else "Jo")
+                    , Ui.when (not fixed) (Ui.mono "42") ]
+        number = (pulls m.frames).number
+        cancelled = builderQuestion m
+        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (state == "OPEN"))
+        building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Test, push & review" ]
+        review result = head Icon.shieldCheck "Review" (Ui.verdict result)
+    in
+    div [ class "card activity-card", attribute "role" "status", attribute "aria-atomic" "true" ]
+        (case step of
+            Intake -> [ head Icon.factory "Task adopted" (Ui.phasePill "intake"), Ui.mono export.id, Ui.mono "+ repo:sample/atlas", auto "Launch builder" ]
+            Build -> building
+            CleanBuild -> building
+            Block -> [ review "BLOCK", strong [] [ text (if m.answer == "JSON" then "Trailing comma breaks JSON" else "A comma shifts the total") ], row False, auto "Automatic kick-back · 1 of 2" ]
+            Repair -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Repair" ]), strong [] [ text (if m.answer == "JSON" then "Remove trailing comma" else "Quote the customer name") ], row True, auto "Push fix & recheck" ]
+            Pass -> [ review "PASS", Ui.iconLabel Icon.check "Export test passed", auto "Approve draft delivery" ]
+            Opening result -> [ head Icon.factory "Delivery" (Ui.pill Muted [] [ text result ]), auto "Open draft on GitHub" ]
+            Draft result ->
+                [ head Icon.gitPullRequestDraft "Draft" turn
+                , div [ class "row" ] [ pr "OPEN", text result ]
+                , Ui.when (result == "PASS")
+                    (div [ class "small" ]
+                        [ text "The gate found no in-scope merge blockers. The same standard applies to drafts. Repository checks and approvals still apply. Only you decide whether to merge. The final report explains the evidence; it isn’t a second verdict." ])
+                , owner "Mark ready & merge on GitHub" Merged
+                ]
+            Merged -> [ head Icon.gitMerge "Merged" (pr "MERGED"), auto "Check every PR" ]
+            Done -> [ head Icon.circleCheck "Evidence saved" (pr "MERGED"), docs True, Ui.when (not (List.member Reopened m.frames)) (owner "Steer · add refunds" Reopened) ]
+            Reopened -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Reopened" ]), Ui.iconLabel Icon.notebookPen "Brief · add refunds", Ui.iconLabel Icon.history ("#" ++ String.fromInt (number - 1) ++ " in history"), docs False, auto "Push & review" ]
+            Failed -> [ head Icon.triangleAlert "Build failed" turn, docs False, div [ class "row" ] [ owner "Retry" CleanBuild, owner "Abandon" Abandoned ] ]
+            Abandoned -> [ head Icon.circleStop "Task dropped" (Ui.pill Muted [] [ text "Not merged" ]), docs True ]
+            Waiting ->
+                [ head Icon.bot "Builder waiting" turn
+                , div [ class "small muted" ] [ Ui.icon Icon.check, text " Read brief · Recorded a question" ]
+                , Needs.questionNote { zone = Time.utc, now = 60000 }
+                    cancelled Ui.none
+                    [ div [ class "need-foot mono" ] [ text cancelledId ]
+                    , Needs.optionButtons cancelledId cancelled.options "" (\choice -> advance { m | paused = False } (Resumed choice)) False ]
+                ]
+            Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
+            Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]
+            Incomplete -> [ head Icon.shieldAlert "No verdict" turn, owner "Rerun the gate" Pass, owner "Deliver anyway as a draft" (Opening "No verdict") ]
+            Closed -> [ head Icon.gitPullRequestClosed "Closed unmerged" turn, pr "CLOSED", owner "Reopen" (Draft "PASS"), owner "Open a new PR" (Opening "PASS"), owner "Abandon" Abandoned ]
+        )

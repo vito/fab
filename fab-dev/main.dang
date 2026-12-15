@@ -179,13 +179,15 @@ type FabDev {
   # session opened in a vito/fab checkout injects it.
 
   """
-  Check How it works against the factory's phases and walk the example
-  in Chromium against the demo, including the simulated owner merge.
+  Check How it works against the machine and actual steps, then walk
+  the demo in Chromium, including the simulated owner merge.
   """
   lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    let phases = machineOf(factory(ws: source)).phases
+    let f = factory(ws: source)
     let run = browser.withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
-      .withEnvVariable("PHASES", JSON.encode(phases))
+      .withEnvVariable("MACHINE", f.machine)
+      .withEnvVariable("TRACE_PHASES", JSON.encode(guideTrace(f)))
+      .withEnvVariable("GATE_CHOICES", JSON.encode(checkFactoryKickBacks(f, source.file("web/src/Page/HowItWorks.elm").contents)))
       .withServiceBinding("fab", demo(source, settle: "1s", instance: Random.string))
       .withExec(["node", "lifecycle.mjs"])
     print(run.stdout)
@@ -227,7 +229,7 @@ type FabDev {
   guidance, accept the risk and deliver a draft, or stop.
   """
   factoryKickBacks(source: Workspace!): Void @check {
-    print(checkFactoryKickBacks(factory(ws: source), source.file("web/src/Page/HowItWorks.elm").contents))
+    print(JSON.encode(checkFactoryKickBacks(factory(ws: source), source.file("web/src/Page/HowItWorks.elm").contents)))
     null
   }
 

@@ -8,6 +8,9 @@ module Needs exposing
     , update
     , view
     , viewNoteCard
+    , questionNote
+    , answeredLabel
+    , optionButtons
     , waitingOn
     )
 
@@ -352,7 +355,7 @@ viewNeed clock showWs model nd =
 
 {-| head is a card's first line: what it is, where, and when.
 -}
-head : Clock -> Html Msg -> List (Html Msg) -> Int -> Html Msg
+head : Clock -> Html msg -> List (Html msg) -> Int -> Html msg
 head clock kind tags at =
     div [ class "need-head" ]
         (kind :: tags ++ [ span [ class "grow" ] [], Ui.timeAgo clock at ])
@@ -445,7 +448,7 @@ sentView what =
     div [ class "need-sent" ] [ Ui.icon Icon.check, span [] [ text what ] ]
 
 
-optionButtons : String -> List String -> String -> (String -> Msg) -> Bool -> Html Msg
+optionButtons : String -> List String -> String -> (String -> msg) -> Bool -> Html msg
 optionButtons key options recommended answer busy =
     div [ class "options" ]
         (List.map
@@ -556,20 +559,9 @@ noteCard clock model nd n =
         busy =
             Set.member key model.sending
     in
-    div [ class "need", classList [ ( "need-design", n.design ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
-        [ head clock
-            (kindLabel Icon.messageCircle "Note" Orange)
-            [ if n.scope /= "" then
-                a [ class "need-where", href (Api.scopeHref n.scope), title ("asked in " ++ n.scope) ] [ text n.scope ]
-
-              else
-                Ui.none
-            , Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
-            , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
-            ]
-            n.createdAt
-        , p [ class "need-text" ] [ text n.text ]
-        , Maybe.map holds nd |> Maybe.withDefault Ui.none
+    questionNote clock n
+        (a [ class "need-where", href (Api.scopeHref n.scope), title ("asked in " ++ n.scope) ] [ text n.scope ])
+        [ Maybe.map holds nd |> Maybe.withDefault Ui.none
         , div [ class "need-actions" ]
             [ optionButtons key n.options n.recommended (\o -> AnswerNote n (withNote o (draft key model))) busy
             , freeText key "Or answer in your own words…" model (AnswerNote n)
@@ -583,9 +575,29 @@ noteCard clock model nd n =
         ]
 
 
+questionNote : Clock -> Note -> Html msg -> List (Html msg) -> Html msg
+questionNote clock n location controls =
+    div [ class "need", classList [ ( "need-design", n.design ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
+        (head clock
+            (kindLabel Icon.messageCircle "Question" Orange)
+            [ Ui.when (n.scope /= "") location
+            , Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
+            , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
+            ]
+            n.createdAt
+            :: p [ class "need-text" ] [ text n.text ]
+            :: controls
+        )
+
+
 lastSeg : String -> String
 lastSeg id =
     String.split "/" id |> List.reverse |> List.head |> Maybe.withDefault id
+
+
+answeredLabel : Html msg
+answeredLabel =
+    span [ class "need-kind tone-green" ] [ Ui.icon Icon.circleCheck, text "Answered" ]
 
 
 viewAnswered : AnsweredNote -> Html Msg
@@ -609,7 +621,7 @@ viewAnswered x =
     in
     div [ class "need need-done", attribute "data-answered" x.note.id ]
         [ div [ class "need-head" ]
-            [ span [ class "need-kind tone-green" ] [ Ui.icon Icon.circleCheck, text "Answered" ]
+            [ answeredLabel
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (Dismiss x.note.id), title "dismiss" ] [ Ui.icon Icon.x ]
             ]

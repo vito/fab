@@ -36,6 +36,47 @@ func TestNoteRequestReplay(t *testing.T) {
 	call(t, srv, "POST", path, in, 400, nil)
 }
 
+func TestAnsweredQuestionContext(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	const id = "atlas/export/cancelled"
+	put := func(n NoteInput) {
+		t.Helper()
+		if _, err := r.Store.PutNote(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(question, text string, rev int) {
+		t.Helper()
+		var list struct{ Notes []NoteView }
+		call(t, srv, "GET", "/v1/notes?kind=DECISION&scope=atlas/export", nil, 200, &list)
+		var detail struct{ Note NoteView }
+		call(t, srv, "GET", noteURL(id), nil, 200, &detail)
+		if len(list.Notes) != 1 {
+			t.Fatalf("list: %+v", list)
+		}
+		for _, v := range []NoteView{list.Notes[0], detail.Note} {
+			if v.AnsweredQuestion != question || v.Text != text || v.Rev != rev {
+				t.Fatalf("want %q → %q at rev %d, got %+v", question, text, rev, v)
+			}
+		}
+	}
+	put(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export"})
+	put(NoteInput{ID: id, Kind: "DECISION", By: "USER", Text: "Standalone"})
+	check("", "Standalone", 1)
+	put(NoteInput{ID: id, Kind: "QUESTION", Text: "Cancelled?"})
+	put(NoteInput{ID: id, Kind: "QUESTION", Text: "Include cancelled orders?"})
+	if _, _, err := r.Store.AnswerNote(ctx, id, "Yes\nEven partials."); err != nil {
+		t.Fatal(err)
+	}
+	check("Include cancelled orders?", "Yes\nEven partials.", 4)
+	put(NoteInput{ID: id, Kind: "DECISION", By: "USER", Text: "Only partials"})
+	check("", "Only partials", 5)
+	put(NoteInput{ID: id, Kind: "QUESTION", Status: "DROPPED", Text: "Still needed?"})
+	put(NoteInput{ID: id, Kind: "DECISION", By: "USER", Text: "Unrelated"})
+	check("", "Unrelated", 7)
+}
+
 func TestNotesAPI(t *testing.T) {
 	srv, r := apiServer(t)
 	ctx := t.Context()
