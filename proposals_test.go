@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -102,6 +103,42 @@ func TestProposedResult(t *testing.T) {
 	x, err := r.Store.NoteIndex(ctx)
 	if err != nil || !x.Ready(task.Note.ID) || x.Notes[result.Note.ID].By != "AGENT" || !slices.Equal(x.Notes[result.Note.ID].Evidence, result.Note.Evidence) {
 		t.Fatal(x, err)
+	}
+}
+
+func TestProposedDecisionInBuilderBrief(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	r := &Runner{Store: s}
+	const choice = "Keep the old writer for this rollout because the pilot needs a rollback path."
+	id, err := s.accept(ctx, "", choice, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := NoteInput{ID: "atlas/export/rollback", Kind: "DECISION", By: "USER", Text: choice}
+	p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := func(scope string) string {
+		t.Helper()
+		b, err := s.Brief(ctx, BriefQuery{Scope: scope, Decisions: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if b := brief("atlas/export"); b != "" {
+		t.Fatalf("unreviewed draft reached builder: %s", b)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: p.Version, Note: n}); err != nil {
+		t.Fatal(err)
+	}
+	if b := brief("atlas/export"); !strings.Contains(b, choice) {
+		t.Fatalf("handoff lost the choice or its rationale: %s", b)
+	}
+	if b := brief("atlas/search"); b != "" {
+		t.Fatalf("local choice reached a sibling: %s", b)
 	}
 }
 
