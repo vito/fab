@@ -383,7 +383,8 @@ try {
   const compareSchema = ({stored, computed}, {note, history}) => {
     const {createdAt, updatedAt} = note;
     assert(Number.isFinite(Date.parse(stored.createdAt)) && Number.isFinite(Date.parse(stored.updatedAt)));
-    const record = {...stored, createdAt, updatedAt};
+    assert.match(note.citation, /^note:\d+@\d+$/);
+    const record = {...stored, createdAt, updatedAt, citation: note.citation};
     assert.deepEqual(record, history.at(-1));
     assert.deepEqual({...record, ...computed}, note);
   };
@@ -454,9 +455,9 @@ try {
   await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
   await nav('Memory');
   await page.locator(`[data-note="${followUp}"]`).getByText('Yes', { exact: true }).click();
-  const output = page.locator('[data-col=results] [data-note="atlas/export/sample"]');
-  assert.match(await output.innerText(), /4 of 120.*check:recount/s);
-  assert.doesNotMatch(await output.innerText(), /open|done|blocked|answer/i);
+  const sampleCard = page.locator('[data-col=results] [data-note="atlas/export/sample"]');
+  assert.match(await sampleCard.innerText(), /4 of 120.*check:recount/s);
+  assert.doesNotMatch(await sampleCard.innerText(), /open|done|blocked|answer/i);
   const decisions = page.locator('[data-col=decisions]');
   const decision = decisions.locator(`[data-note="${followUp}"]`);
   await decision.waitFor();
@@ -625,6 +626,48 @@ try {
   assert.equal(await page.locator('.history .private-thumb').count(), 32);
   assert.deepEqual(errors, []);
   console.log('✔ keyboard and mobile previews, return to answer and revisit both revisions');
+
+  // Evidence remains navigable from another scope after a move. The
+  // selected caption belongs to revision 3, even for identical pixels.
+  const output = { id: 'gallery/export/check', kind: 'RESULT', text: 'Menu' };
+  await note({ id: 'gallery/export', kind: 'TASK', text: 'Review export' });
+  await note(output);
+  await note(output);
+  await note({ ...output, text: 'Menu details.\n\n'.repeat(100), uploads: uploads.slice(0, 2) });
+  const selection = (await read(output.id)).note.citation + ':image:2';
+  await note({ id: 'docs/view', kind: 'DECISION', text: 'Use the menu', evidence: [selection] });
+  const chosen = (await read('docs/view')).note.citation;
+  await note({ id: 'gallery/export', kind: 'TASK', text: 'Review export', status: 'DONE', evidence: [output.id, chosen] });
+  await note({ ...output, text: 'Replacement', uploads: uploads.slice(2, 3) });
+  const moved = await page.request.post('/v1/scopes/gallery%2Fexport/move', { data: { to: 'archive/export' } });
+  assert.equal(moved.status(), 200, await moved.text());
+  await visit('/memory?note=archive%2Fexport');
+  await reader.getByRole('link', { name: 'docs/view · rev 1' }).click();
+  await reader.getByRole('link', { name: 'archive/export/check · rev 3 · image #2' }).click();
+  const checkLanding = async () => {
+    await reader.locator('.pinned-image img').evaluate(img => img.decode());
+    assert(await reader.evaluate(el => {
+      const frame = el.querySelector('.pinned-image').getBoundingClientRect();
+      return frame.top >= el.querySelector('.reader-bar').getBoundingClientRect().bottom &&
+        frame.bottom <= el.getBoundingClientRect().bottom;
+    }), 'selected image and caption above the fold');
+    assert.equal(await reader.locator('.reader-actions .mono').innerText(), selection);
+  };
+  await checkLanding();
+  await page.reload();
+  await checkLanding();
+  assert.match(await reader.innerText(), /Image #2 · Preview 2/);
+  assert.doesNotMatch(await reader.innerText(), /Replacement|Preview 1|Preview 3/);
+  assert.equal(await reader.locator('.private-thumb').count(), 1);
+  await reader.getByText('View full revision').click();
+  await reader.getByText('1 · Preview 1', {exact: true}).waitFor();
+  assert.equal(await reader.locator('.private-thumb').count(), 2);
+  assert(await reader.evaluate(el => el.scrollWidth <= el.clientWidth));
+  console.log('✔ moved TASK → decision → pinned image, reload and full revision');
+  await visit('/memory?note=archive%2Fexport%2Fcheck');
+  await reader.locator('[data-delete="note:archive/export/check"]').click();
+  await page.locator('.modal-body').getByText('docs/view · rev 1 will lose access to archive/export/check · rev 3 · image #2', {exact: true}).waitFor();
+  console.log('✔ deletion preview warns about the surviving decision’s image citation');
 
   const download = 'atlas/download', titleText = 'Download orders';
   const diagram = 'Orders ──→ Date filter ──→ ' + ' '.repeat(42) + 'CSV';

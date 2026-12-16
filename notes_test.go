@@ -13,6 +13,153 @@ import (
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
 
+func TestNoteRevisionLinks(t *testing.T) {
+	srv, r, sessions := apiServerWith(t)
+	ctx := t.Context()
+	ws, err := r.Create(ctx, Workstream{Title: "Atlas", Repo: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "source session held", func() bool {
+		qs, _ := r.Store.Questions(ctx, ws.ID, true)
+		return len(qs) == 1 && sessions.Held(ws.ID)
+	})
+	type response struct {
+		Note             NoteView
+		History          []Note
+		Pinned           bool
+		Image            int
+		RevisionCitation string
+	}
+	get := func(id, query string) response {
+		t.Helper()
+		var out response
+		call(t, srv, "GET", noteURL(id)+query, nil, 200, &out)
+		return out
+	}
+	task := NoteInput{ID: ws.ID + "/export", Kind: "TASK", Text: "Export orders"}
+	views := NoteInput{ID: task.ID + "/check", Kind: "RESULT", Text: "Draft"}
+	choice := NoteInput{ID: task.ID + "/choice", Kind: "QUESTION", Text: "Which view?"}
+	putNotes(t, r, task, views, views, choice)
+	if _, _, err := r.Store.AnswerNote(ctx, choice.ID, "The second"); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(choice.ID, "?rev=2"); got.Note.AnsweredQuestion != choice.Text {
+		t.Fatal(got)
+	}
+	views.Text = "Export menu"
+	views.Uploads = []ImageUpload{screenshot(t, 3), screenshot(t, 6)}
+	views.Uploads[1].Caption = "Download menu"
+	putNotes(t, r, views)
+	third := get(views.ID, "").Note
+	if third.Rev != 3 || third.Citation == "" {
+		t.Fatal(third)
+	}
+	selected := third.Citation + ":image:2"
+	// An independent decision and a TASK, each with mixed evidence.
+	decision := NoteInput{ID: "docs/selection", Kind: "DECISION", By: "USER", Text: "Use " + views.ID,
+		Evidence: []string{views.ID, "see " + selected, selected, "org/repo#7"}}
+	putNotes(t, r, decision, decision)
+	answer := get(decision.ID, "").Note.Citation
+	task.Status, task.Evidence = "DONE", []string{answer, selected}
+	putNotes(t, r, task)
+	views.Text, views.Uploads = "Replaced", []ImageUpload{screenshot(t, 8)}
+	putNotes(t, r, views)
+	// Moves require the enclosing workstream to be done and released.
+	if _, err := r.Answer(ctx, ws.ID+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	merge(t, r, ws.ID)
+	eventually(t, "source session released", func() bool {
+		r.mu.Lock()
+		busy := r.stepping[ws.ID]
+		r.mu.Unlock()
+		return !busy && !sessions.Held(ws.ID)
+	})
+	opened := sessions.count(&sessions.opened, ws.ID)
+	for _, from := range []string{task.ID, "archive/run"} {
+		to := "archive/run"
+		if from == to {
+			to = "moved"
+		}
+		if err := r.MoveScope(ctx, from, to); err != nil {
+			t.Fatal(err)
+		}
+		call(t, srv, "GET", noteURL(from+"/check")+"?rev=3", nil, 404, nil)
+		current := get(to+"/check", "")
+		if current.Note.Rev != 4 || current.Pinned || current.History[2].Citation != third.Citation || len(current.Note.Images) != 1 {
+			t.Fatal(current)
+		}
+		if got := get(to, "").Note; !slices.Equal(got.Evidence, task.Evidence) || len(got.Links) != 2 || got.Links[1].ID != current.Note.ID {
+			t.Fatal(got)
+		}
+		for _, d := range []Note{get(answer, "").Note.Note, get(decision.ID, "").History[0]} {
+			if d.Text != decision.Text || !slices.Equal(d.Evidence, decision.Evidence) || len(d.Links) != 1 || d.Links[0].ID != current.Note.ID || d.Links[0].Image != 2 {
+				t.Fatal(d)
+			}
+		}
+		for _, pinned := range []response{get(selected, ""), get(current.Note.ID, "?rev=3")} {
+			if !pinned.Pinned || pinned.Note.ID != current.Note.ID || pinned.Note.Rev != 3 || pinned.Note.Text != third.Text || !slices.Equal(pinned.Note.Images, third.Images) || len(pinned.History) != 0 {
+				t.Fatal(pinned)
+			}
+		}
+		if got := get(selected, ""); got.Image != 2 || got.Note.Citation != selected || got.RevisionCitation != third.Citation || got.Note.Images[1].Caption != "Download menu" {
+			t.Fatal(got)
+		}
+	}
+	if sessions.Held(ws.ID) || sessions.count(&sessions.opened, ws.ID) != opened {
+		t.Fatal("reading evidence reopened the source session")
+	}
+	views.ID = "moved/check"
+	for _, q := range []string{"?rev=", "?rev=-1", "?rev=0", "?rev=3&rev=4", "?rev=3;image=2", "?rev=%ZZ", "?rev=3&rev=%ZZ"} {
+		call(t, srv, "GET", noteURL(views.ID)+q, nil, 400, nil)
+	}
+	call(t, srv, "GET", noteURL(views.ID)+"?rev=5", nil, 404, nil)
+	call(t, srv, "GET", noteURL(selected)+"?rev=4", nil, 400, nil)
+	for _, bad := range []string{third.Citation + ":image:3", "note:999999@1"} {
+		call(t, srv, "GET", noteURL(bad), nil, 404, nil)
+		call(t, srv, "POST", "/v1/notes", NoteInput{ID: "bad", Kind: "TASK", Text: "test", Evidence: []string{bad}}, 400, nil)
+	}
+	preview, err := r.PreviewDelete(ctx, "note", views.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The decision cites the image in both revisions; the moved TASK
+	// cites it directly as well. Neither the prose nor the bare path counts.
+	if preview.Counts.References != 3 || len(preview.Citations) != 3 {
+		t.Fatal(preview)
+	}
+	for i, c := range preview.Citations {
+		if c.Target != views.ID || c.TargetRev != 3 || c.Image != 2 || c.Ref != selected || (i < 2 && (c.ID != decision.ID || c.Rev != i+1)) {
+			t.Fatal(c)
+		}
+	}
+	scope, err := r.PreviewDelete(ctx, "scope", "moved")
+	if err != nil || scope.Counts.References != 2 || !slices.Equal(scope.Citations, preview.Citations[:2]) {
+		t.Fatal(scope, err)
+	}
+	putNotes(t, r, NoteInput{ID: "outside", Kind: "DECISION", Text: "Compare both", Evidence: []string{third.Citation, third.Citation + ":image:1"}})
+	var changed *ErrDeleteChanged
+	if err := r.Store.applyDelete(ctx, preview, DeleteResult{}); !errors.As(err, &changed) {
+		t.Fatal("a citation arriving during deletion must prevent removal", err)
+	}
+	if _, err := r.Delete(ctx, "note", views.ID, DeleteOptions{Token: preview.Token}); !errors.As(err, &changed) || len(changed.Preview.Citations) != 5 {
+		t.Fatal("new citations must invalidate confirmation", err)
+	}
+	if _, err := r.Delete(ctx, "note", views.ID, DeleteOptions{Token: changed.Preview.Token}); err != nil {
+		t.Fatal(err)
+	}
+	if d := get(decision.ID, "").Note; d.Rev != 2 || !slices.Equal(d.Evidence, decision.Evidence) {
+		t.Fatal("deletion rewrote evidence", d)
+	}
+	views.Uploads = []ImageUpload{screenshot(t, 2), screenshot(t, 3)}
+	putNotes(t, r, views, views, views)
+	call(t, srv, "GET", noteURL(selected), nil, 404, nil)
+	if d := get(answer, "").Note; len(d.Links) != 1 || d.Links[0].ID != "" {
+		t.Fatal(d)
+	}
+}
+
 func TestTaskResults(t *testing.T) {
 	srv, r := apiServer(t)
 	ctx := t.Context()

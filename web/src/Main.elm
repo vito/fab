@@ -465,6 +465,11 @@ reader : Model -> Html Msg
 reader model =
     let
         id = noteId model.url
+        path =
+            case model.reading of
+                Just (Ok h) -> h.note.id
+                _ -> id
+
         delete =
             case model.page of
                 Memory _ -> Just DeleteNote
@@ -476,17 +481,22 @@ reader model =
     else
         Html.node "note-reader" []
             [ Html.node "dialog"
-                [ class "reader", attribute "aria-label" ("Note " ++ id)
+                [ class "reader", attribute "aria-label" ("Note " ++ path)
                 , Html.Events.preventDefaultOn "cancel" (D.succeed ( CloseNote, True ))
                 ]
                 [ div [ class "reader-bar" ]
                     [ Ui.icon Icon.notebookPen
-                    , span [ class "mono grow" ] [ text id ]
+                    , span [ class "mono grow" ] [ text path ]
                     , button [ class "btn btn-ghost", onClick CloseNote, attribute "aria-label" "Close note" ] [ Ui.icon Icon.x ]
                     ]
                 , case model.reading of
                     Nothing -> Ui.loading
-                    Just (Err e) -> Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
+                    Just (Err e) ->
+                        if e.status == 404 && String.startsWith "note:" id then
+                            Ui.errorBanner "The cited revision or image is unavailable."
+                        else
+                            Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
+
                     Just (Ok h) -> Memory.reader model.shared delete h
                 ]
             ]

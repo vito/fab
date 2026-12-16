@@ -98,7 +98,8 @@ type Notes {
   the TASK enclosing it shows BLOCKED, and the question ranks by what it
   holds up. Give each useful RESULT its own path under the TASK, even
   before completion. Revise that path to correct it. Results record outputs,
-  not guidance. Only a TASK takes DONE and can cite results as evidence.
+  not guidance. Only a TASK takes DONE. A DECISION can cite a RESULT
+  revision or image as evidence without changing status.
 
   Returns a one-line receipt.
   """
@@ -125,6 +126,8 @@ type Notes {
     status: Status = null,
     """
     Commits, PRs, checks, spans or RESULT paths; required for DONE.
+    Pin a revision with the citation from readNote as one entry. Append
+    :image:2 for its second image. Bare paths stay plain text.
     """
     evidence: [String!] = null,
     """
@@ -207,8 +210,10 @@ type Notes {
   }
 
   """
-  Read one full current note as JSON, including its id, revision, text and
-  metadata. Use this when brief() clips a note. No history or writes.
+  Read one full note as JSON, current by default. Pass an evidence citation
+  unchanged as id to follow its exact revision and optional image, even after
+  a move. Copy the citation field into evidence to preserve the selection,
+  even when reading with images: [].
   """
   readNote(
     """
@@ -216,19 +221,21 @@ type Notes {
     ("/fab/intake/repo-discovery"). Keep the slash on inherited constraints.
     """
     id: String!,
-    """Current images, one-based. Omit for all; [] for text only."""
+    """One-based. Omit for the cited image or all; [] for text only."""
     images: [Int!] = null,
+    """Exact revision at a path, e.g. rev: 3, images: [2]. Omit for citations."""
+    rev: Int = null,
   ): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
-    let nid = resolve(id, "id")
+    let cited = id.hasPrefix("note:")
+    let nid = if (cited) { escapeQuery(id) } else { resolve(id, "id") }
     let f = fab
     if (f == null) {
       return llmContent.withText(`Cannot read /${nid}: this session has no fab to read notes from.`)
     }
-    # The whole id is one path segment. The response also carries history;
-    # return only the current view, including fields derived by fab.
-    let res = call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F"), "")
+    let query = if (rev != null) { `?rev=${rev}` } else { "" }
+    let res = call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F") + query, "")
     let view: {{note: Decoded!}}! = JSON.decode(res)
-    callback.noteContent(fab: f, body: res, text: JSON.encode(view.note), images: images)
+    callback.noteContent(fab: f, body: res, text: JSON.encode(view.note), images: images, rev: rev, cited: cited)
   }
 
   # An id as given, made absolute: relative to the scope unless it starts

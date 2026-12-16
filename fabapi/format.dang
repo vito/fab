@@ -482,19 +482,29 @@ let noteText(body: String!): String! {
     + (if (flag(v, "blocking")) { ["blocking"] } else { [] })
     + (if (flag(v, "workstream")) { ["a workstream"] } else { [] })
     + (if (flag(v, "blocked")) { ["BLOCKED"] } else { [] })
-  let rel = [`scope ${str(v, "scope")}`, `leverage ${toString(num(v, "leverage"))}`]
-    + routed("blocks", strs(v, "blocks"))
-    + routed("blocked on", strs(v, "blockedOn"))
-    + routed("waits on", strs(v, "blockedBy"))
+  let pinned = flag(top, "pinned")
+  let rel = (if (pinned) { ["Pinned revision"] } else {
+    [`scope ${str(v, "scope")}`, `leverage ${toString(num(v, "leverage"))}`]
+      + routed("blocks", strs(v, "blocks"))
+      + routed("blocked on", strs(v, "blockedOn"))
+  }) + routed(if (pinned) { "recorded prerequisites:" } else { "waits on" }, strs(v, "blockedBy"))
   let meta = routed("imageIds:", objs(v, "images").map { ref => str(ref, "id") })
     + routed("labels:", strs(v, "labels")) + routed("evidence:", strs(v, "evidence"))
     + (if (str(v, "agent") != "") { [`agent: ${str(v, "agent")}`] } else { [] })
   let hist = objs(top, "history")
-  let open = kind == "QUESTION" and str(v, "status") == "OPEN"
+  let question = str(v, "answeredQuestion")
+  let open = !pinned and kind == "QUESTION" and str(v, "status") == "OPEN"
+  let links = objs(v, "links").map { l =>
+    let target = if (str(l, "id") == "") { "unavailable" } else { "/" + str(l, "id") }
+    str(l, "ref") + " → " + target
+  }
   ([`NOTE ${str(v, "id")} · ${tags.join(" · ")} · rev ${toString(num(v, "rev"))} by ${str(v, "by")} · ${when(str(v, "updatedAt"))}`,
     rel.join(" · ") + imageSummary(v)]
-    + meta
-    + ["", indent(str(v, "text"), "  ")]
+    + (if (str(v, "citation") != "") { ["citation: " + str(v, "citation")] } else { [] })
+    + meta + links
+    + [""]
+    + (if (question != "") { ["Question:", question, "", "Answer:"] } else { [] })
+    + [indent(str(v, "text"), "  ")]
     + optionLines(strs(v, "options"), str(v, "recommended"), "  ")
     + (if (open) { [`  answer (when the owner says): answerNote(id: "${str(v, "id")}", answer: …)`] } else { [] })
     + (if (hist.length > 1) {

@@ -1253,8 +1253,14 @@ alwaysAllow p ruleScope save =
 -- NOTES
 
 
+type alias NoteLink =
+    { ref : String, id : String, rev : Int, image : Int }
+
+
 type alias Note =
-    { images : List Images.Image
+    { citation : String
+    , links : List NoteLink
+    , images : List Images.Image
     , answeredQuestion : String
     , id : String
     , rev : Int
@@ -1284,6 +1290,8 @@ type alias Note =
 note : Decoder Note
 note =
     D.succeed Note
+        |> andMap (str "citation")
+        |> andMap (opt "links" (D.list (D.map4 NoteLink (str "ref") (str "id") (int "rev") (int "image"))) [])
         |> andMap (opt "images" Images.decoder [])
         |> andMap (str "answeredQuestion")
         |> andMap (str "id")
@@ -1354,12 +1362,16 @@ getNotes params =
 type alias NoteHistory =
     { note : Note
     , history : List Note
+    , pinned : Bool
+    , image : Int
+    , revisionCitation : String
     }
 
 
 getNote : String -> (Result Error NoteHistory -> msg) -> Cmd msg
 getNote id =
-    get ("/v1/notes/" ++ escape id) (D.map2 NoteHistory (D.field "note" note) (opt "history" (D.list note) []))
+    get ("/v1/notes/" ++ escape id)
+        (D.map5 NoteHistory (D.field "note" note) (opt "history" (D.list note) []) (bool "pinned") (int "image") (str "revisionCitation"))
 
 
 {-| NoteAnswered is where an answer to a QUESTION note went.
@@ -1752,13 +1764,23 @@ type alias DeletePreview =
 deletePreviewDecoder : Decoder DeletePreview
 deletePreviewDecoder =
     let
+        citation =
+            D.map5
+                (\source rev target targetRev image ->
+                    source ++ " · rev " ++ String.fromInt rev
+                        ++ " will lose access to " ++ target ++ " · rev " ++ String.fromInt targetRev
+                        ++ (if image > 0 then " · image #" ++ String.fromInt image else "")
+                )
+                (str "id") (int "rev") (str "target") (int "targetRev") (int "image")
+
         refs =
-            D.map2 (++)
+            D.map3 (\edges labels citations -> edges ++ labels ++ citations)
                 (opt "blockedBy"
                     (D.list (D.map2 (\id drops -> id ++ " stops waiting on " ++ String.join ", " drops) (str "id") (strs "drops")))
                     []
                 )
                 (opt "labelled" (D.list (D.map2 (\id l -> id ++ " loses its label " ++ l) (str "id") (str "label"))) [])
+                (opt "citations" (D.list citation) [])
 
         gh =
             opt "github"

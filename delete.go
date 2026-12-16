@@ -63,6 +63,8 @@ type DeletePreview struct {
 	// Labelled are notes outside the set labelled ws:<a workstream in
 	// it> (from before scopes): they lose the label.
 	Labelled []DeleteRef `json:"labelled"`
+	// Citations in surviving revisions stay as written but stop resolving.
+	Citations []DeleteCitation `json:"citations"`
 	// GitHub is what is there of the workstreams: listed, never touched
 	// but by opt-in.
 	GitHub DeleteGitHub `json:"github"`
@@ -136,6 +138,47 @@ type DeleteRef struct {
 	Kind  string   `json:"kind"`
 	Drops []string `json:"drops,omitempty"`
 	Label string   `json:"label,omitempty"`
+}
+
+// DeleteCitation identifies both the surviving revision and its lost evidence.
+type DeleteCitation struct {
+	ID        string `json:"id"`
+	Rev       int    `json:"rev"`
+	Source    string `json:"source"`
+	Ref       string `json:"ref"`
+	Target    string `json:"target"`
+	TargetRev int    `json:"targetRev"`
+	Image     int    `json:"image,omitempty"`
+}
+
+// Every surviving revision can still be opened, not just the current head.
+// Use the integer prefix after "note:" for an indexed candidate lookup only;
+// parseCitation still decides whether the whole entry is a link.
+func deleteCitations(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, removed string) ([]DeleteCitation, error) {
+	rows, err := db.QueryContext(ctx, `SELECT n.id,n.rev,n.seq,e.value,t.id,t.rev,t.seq
+		FROM note_revisions n CROSS JOIN json_each(n.record,'$.evidence') e
+		CROSS JOIN note_revisions t ON t.seq=CAST(substr(e.value,6) AS INTEGER)
+		WHERE e.value GLOB 'note:*' AND n.id NOT IN (SELECT value FROM json_each(?1))
+		AND t.id IN (SELECT value FROM json_each(?1)) ORDER BY n.id,n.rev,e.key`, removed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DeleteCitation{}
+	for rows.Next() {
+		var c DeleteCitation
+		var source, target int64
+		if err := rows.Scan(&c.ID, &c.Rev, &source, &c.Ref, &c.Target, &c.TargetRev, &target); err != nil {
+			return nil, err
+		}
+		if seq, link := parseCitation(c.Ref); seq == target && link.Rev == c.TargetRev {
+			c.Source, c.Image = citation(source, c.Rev), link.Image
+			out = append(out, c)
+		}
+	}
+	return out, rows.Err()
 }
 
 // DeleteGitHub is what GitHub has of the workstreams.
@@ -323,6 +366,7 @@ func (r *Runner) planDelete(ctx context.Context, kind, root string, withGitHub b
 // deletions need any reads beyond the index, revisions and feed.
 func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitHub bool, x *NoteIndex, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) (DeletePreview, error) {
 	p := DeletePreview{Kind: kind, Root: root,
 		HistoryNotice: "Prior messages and copies of this content can remain in surviving workstreams, conversations and reports.",
@@ -457,7 +501,11 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 			}
 		}
 	}
-	p.Counts.References = len(p.BlockedBy) + len(p.Labelled)
+	p.Citations, err = deleteCitations(ctx, db, jsonList(noteIDs))
+	if err != nil {
+		return p, err
+	}
+	p.Counts.References = len(p.BlockedBy) + len(p.Labelled) + len(p.Citations)
 
 	if len(wsIDs) > 0 {
 		// Forever grants given in these workstreams, and never asked for
@@ -529,8 +577,10 @@ func deleteToken(p DeletePreview, sessionsDir string) string {
 		Rules      []DeleteRule
 		BlockedBy  []DeleteRef
 		Labelled   []DeleteRef
+		Citations  []DeleteCitation
 		Revisions  int
-	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled, Rules: p.Rules, Revisions: p.Counts.Revisions}
+	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled,
+		Citations: p.Citations, Rules: p.Rules, Revisions: p.Counts.Revisions}
 	for _, n := range p.Notes {
 		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d:%d", n.ID, n.Rev, n.lastSeq))
 	}
@@ -800,6 +850,9 @@ func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions)
 	if err != nil {
 		return res, err
 	}
+	if !slices.Equal(p.Citations, before.Citations) {
+		return res, &ErrDeleteChanged{Preview: p}
+	}
 	res.Deleted = p
 	if onGitHub && p.GitHub.Error != "" {
 		res.Errors = append(res.Errors, "GitHub: "+p.GitHub.Error)
@@ -808,6 +861,10 @@ func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions)
 		r.deleteOnGitHub(ctx, p.GitHub, o, &res)
 	}
 	if err := r.Store.applyDelete(ctx, p, res); err != nil {
+		var changed *ErrDeleteChanged
+		if errors.As(err, &changed) {
+			changed.Preview, _ = r.planDelete(ctx, kind, root, true)
+		}
 		return res, err
 	}
 	for _, w := range p.Workstreams {
@@ -912,6 +969,19 @@ func (s *Store) applyDelete(ctx context.Context, p DeletePreview, res DeleteResu
 		return err
 	}
 	defer tx.Rollback()
+	// Direct deletion can spend time stopping work and contacting GitHub.
+	// Proposal acceptance already checks its preview inside the transaction.
+	var ids []string
+	for _, n := range p.Notes {
+		ids = append(ids, n.ID)
+	}
+	citations, err := deleteCitations(ctx, tx, jsonList(ids))
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(citations, p.Citations) {
+		return &ErrDeleteChanged{}
+	}
 	if err := applyDeleteTx(ctx, tx, p, res); err != nil {
 		return err
 	}

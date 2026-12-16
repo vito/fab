@@ -365,19 +365,24 @@ type Fab {
   }
 
   """
-  One note, with what fab derives for it (scope, blocked on, blocks,
-  leverage) and its history, oldest revision first.
+  One note, current with history by default. Pass an evidence citation
+  unchanged as id to read its exact revision and optional image after moves.
+  Copy the citation line's value into evidence to preserve that selection,
+  even when reading with images: [].
   """
   readNote(
     """
     Its id, a path (e.g. "fab/intake/repo-discovery").
     """
     id: String!,
-    """Current images, one-based. Omit for all; [] for text only."""
+    """One-based. Omit for the cited image or all; [] for text only."""
     images: [Int!] = null,
+    """Exact revision at a path, e.g. rev: 3, images: [2]. Omit for citations."""
+    rev: Int = null,
   ): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
-    let body = get("/v1/notes/" + esc(clean(id)))
-    callback.noteContent(fab: api, body: body, text: noteText(body), images: images)
+    let query = if (rev != null) { `?rev=${rev}` } else { "" }
+    let body = get("/v1/notes/" + esc(clean(id)) + query)
+    callback.noteContent(fab: api, body: body, text: noteText(body), images: images, rev: rev, cited: clean(id).hasPrefix("note:"))
   }
 
   """
@@ -637,6 +642,8 @@ type Fab {
     status: Status = null,
     """
     Commits, PRs, checks, spans or RESULT paths; required for DONE.
+    Pin a revision with the citation from readNote as one entry. Append
+    :image:2 for its second image. Bare paths stay plain text.
     """
     evidence: [String!] = null,
     """

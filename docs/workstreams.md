@@ -69,8 +69,10 @@ Moving `atlas/export` to `product/export` includes descendants. Answer all
 open questions in the subtree first. Workstreams inside or enclosing either
 path must be done with no held sessions or pending work. You can't merge
 scopes or move into the source subtree. History, dependencies and explicit
-finding links follow the move; prose, evidence and Git branches don't.
-Update bookmarks: former IDs are reserved, not redirects.
+finding links follow the move. Explicit note citations in evidence still
+open the same revision and optional image, even from another scope. Prose,
+bare paths, other evidence and Git branches aren't rewritten. Update path
+bookmarks: former IDs are reserved, not redirects.
 
 **Drop** a note or **abandon** a workstream to keep its history. Reserve
 deletion for mistakes. Preview dependencies and the entire removal set:
