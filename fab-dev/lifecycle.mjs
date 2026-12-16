@@ -84,6 +84,9 @@ try {
     await press('Schema');
     return schema();
   };
+  const sample = await inspect('atlas/export/sample');
+  assert.equal(sample.stored.kind, 'RESULT');
+  await press('Notes');
   const blockedTask = await inspect('atlas/export');
   await press('Notes');
   const asking = await inspect('atlas/export/format');
@@ -384,6 +387,8 @@ try {
     assert.deepEqual(record, history.at(-1));
     assert.deepEqual({...record, ...computed}, note);
   };
+  await note({ id: `${task}/sample`, kind: 'RESULT', text: '3 of 120 sample orders were cancelled.', evidence: ['check:sample'] });
+  compareSchema(sample, await read(`${task}/sample`));
   compareSchema(blockedTask, await read(task));
   compareSchema(asking, await read(question));
   await nav('Scopes');
@@ -437,12 +442,18 @@ try {
   assert(completed.evidence.length > 0);
   for (const url of completed.evidence) assert.match(url, /^https:\/\/github\.com\/sample\/atlas\/pull\/\d+$/);
   console.log('✔ explicit Start → adoption → gate rerun → delivery → simulated owner merge → DONE with evidence');
+  // Correcting the result after delivery neither steers nor reopens work.
+  await note({ id: `${task}/sample`, kind: 'RESULT', text: '4 of 120 orders were cancelled.', evidence: ['check:recount'] });
+  assert.deepEqual((await read(task)).note, completed);
   const followUp = 'docs/help/cancelled';
   await note({ id: followUp, kind: 'QUESTION', text: 'Export cancelled?' });
   const labels = ['branch:fab/docs/help/1-document-export'];
   await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
   await nav('Memory');
   await page.locator(`[data-note="${followUp}"]`).getByText('Yes', { exact: true }).click();
+  const output = page.locator('[data-col=results] [data-note="atlas/export/sample"]');
+  assert.match(await output.innerText(), /4 of 120.*check:recount/s);
+  assert.doesNotMatch(await output.innerText(), /open|done|blocked|answer/i);
   const decisions = page.locator('[data-col=decisions]');
   const decision = decisions.locator(`[data-note="${followUp}"]`);
   await decision.waitFor();

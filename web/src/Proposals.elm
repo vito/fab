@@ -465,7 +465,7 @@ diff base n =
         , Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
         , Images.gallery n.images
         , change "By" .by
-        , change "Status" .status
+        , change "Status" (\v -> if Api.isKnowledge v && v.status == "OPEN" then "Active" else v.status)
         , items "Blocked by" .blockedBy
         , change "Blocking" (flag .blocking)
         , change "Design" (flag .design)
@@ -562,7 +562,7 @@ editor busy p =
             Html.label []
                 [ text label
                 , Html.select [ class "select", disabled busy, onInput (apply >> set) ]
-                    (List.map (\s -> Html.option [ selected (current == s) ] [ text s ]) options)
+                    (List.map (\s -> Html.option [ Html.Attributes.value s, selected (current == s) ] [ text (if Api.isKnowledge n && s == "OPEN" then "Active" else s) ]) options)
                 ]
 
         toggle label current apply =
@@ -579,7 +579,7 @@ editor busy p =
             [ choice "By" [ "AGENT", "USER" ] n.by (\s -> { n | by = s })
             , choice "Status" (if n.kind == "TASK" then [ "OPEN", "DONE", "DROPPED" ] else [ "OPEN", "DROPPED" ]) n.status (\s -> { n | status = s })
             ]
-        , Ui.when (n.kind /= "DECISION") (list "Blocked by" n.blockedBy (\xs -> { n | blockedBy = xs }))
+        , Ui.when (not (Api.isKnowledge n)) (list "Blocked by" n.blockedBy (\xs -> { n | blockedBy = xs }))
         , Ui.when (n.kind == "QUESTION")
             (div []
                 [ toggle "Blocking" n.blocking (\b -> { n | blocking = b })

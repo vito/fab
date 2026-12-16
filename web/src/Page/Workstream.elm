@@ -1905,13 +1905,16 @@ noteIcon n =
                     "TASK" ->
                         ( Icon.listTodo, "tone-blue" )
 
+                    "RESULT" ->
+                        ( Icon.fileText, "tone-cyan" )
+
                     "DECISION" ->
                         ( Icon.lightbulb, if n.by == "USER" then "tone-orange" else "tone-purple" )
 
                     _ ->
                         ( Icon.circleQuestionMark, "tone-orange" )
     in
-    span [ class "note-icon", class tone, title (String.toLower n.kind ++ (if n.kind == "DECISION" && n.status /= "DROPPED" then "" else " · " ++ String.toLower n.status) ++ (if n.by == "USER" then " · by you" else " · by an agent")) ] [ Ui.icon i ]
+    span [ class "note-icon", class tone, title (String.toLower n.kind ++ (if Api.isKnowledge n && n.status /= "DROPPED" then "" else " · " ++ String.toLower n.status) ++ (if n.by == "USER" then " · by you" else " · by an agent")) ] [ Ui.icon i ]
 
 
 detailsSection : Shared -> Model -> WorkstreamDetail -> Html Msg

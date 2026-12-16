@@ -326,6 +326,9 @@ node model ss s =
                     "QUESTION" ->
                         ( Icon.circleQuestionMark, if s.status == "OPEN" then "tone-orange" else "tone-muted" )
 
+                    "RESULT" ->
+                        ( Icon.fileText, "tone-cyan" )
+
                     "DECISION" ->
                         ( Icon.lightbulb, "tone-purple" )
 
@@ -353,7 +356,7 @@ node model ss s =
             , Html.Events.preventDefaultOn "click" (Json.succeed ( Select s.path, True ))
             ]
             [ span [ class "node-name" ]
-                [ span [ class "node-icon", class tone ] [ Ui.icon i ]
+                [ span [ class "node-icon", class tone, title (String.toLower s.kind) ] [ Ui.icon i ]
                 , span [ class "node-seg" ] [ text seg ]
                 , Ui.when (s.title /= "") (span [ class "node-title" ] [ text s.title ])
                 ]
