@@ -142,7 +142,7 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   when it isn't obvious.
 - For an agreed private investigation, walkthrough or supported no-change
   conclusion, save evidence (including captioned images) in notes and use
-  `submitPrivateResult(summary, evidence, html)` with your final private HTML report
+  `submitPrivateResult(assignment, summary, evidence, html)` with your final private HTML report
   instead of pushing or planning PRs. If this changes the deliverable, ask a
   blocking QUESTION first. Never substitute it for a repair or planned PR.
 - For changes, push when you're done, not after every commit. Hand fab the

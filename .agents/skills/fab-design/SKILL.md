@@ -65,8 +65,9 @@ How a phase reacts to an event:
   being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
-- **agent-settled** (builder, in build) reads its reply, plan and branches,
-  then goes to gate.
+- **agent-settled** (builder, in build) takes an explicit, unblocked
+  private result directly from build → done. Otherwise it reads the reply,
+  plan and branches and checks the push before proceeding to gate.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
   only the delta unless the merge base changed or the stack was rewritten),
   refreshing the same scoped decisions fold as the builder. IMPORTANT means
@@ -135,7 +136,8 @@ How a phase reacts to an event:
     them from the factory instead. The GitHub tools are contributor's
     **read-only** role, built with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
-  branch) and `delivery/` (`planPullRequests`, `answerFinding`).
+  branch) and `delivery/` (`submitPrivateResult`, `planPullRequests`,
+  `answerFinding`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.
@@ -163,6 +165,14 @@ Ground visuals in code, label examples and keep limitations in proportion.
 The sandbox permits inline styles and data images, not scripts or requests.
 
 ## 5. Delivery
+
+- **Private finish:** For an agreed investigation, walkthrough or supported
+  no-change conclusion, the builder writes its own final HTML report and
+  calls `submitPrivateResult(assignment, summary, evidence, html)` using the
+  latest assignment. Ask a blocking QUESTION before changing deliverables.
+  A successful receipt and settlement replace the push, gate and GitHub
+  delivery, never an existing PR plan, a repair or an unresolved blocker.
+  A steer or Retry requires a fresh submission.
 
 - The builder decides the PR shape and writes each title and body, handed to
   fab with `planPullRequests(branches bottom-first, titles, bodies)`. The tool
@@ -234,7 +244,7 @@ The sandbox permits inline styles and data images, not scripts or requests.
   /v1/workstreams {path}`, the composer prefilling `<repo name>/<slug>`)
   writes its TASK (title, then brief; `repo:` label) or adopts a TASK
   already there. fab keeps it: agents can't write it. It is DONE with the
-  merged PRs when the workstream is done, DROPPED if abandoned, OPEN again
+  merged PRs or private conclusion and evidence, DROPPED if abandoned, OPEN again
   if reopened. TASKs inside it are work split off; sizes come from nesting.
 - **Blocking without churn.** `blocking: true` on a QUESTION (set by the
   asker, the waiting side) holds up the nearest TASK enclosing it by path.

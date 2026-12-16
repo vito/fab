@@ -103,7 +103,9 @@ Dagger the way `dagger agent` uses it.
    other name you open it by.
 
 State lives in `$FAB_HOME` (default `~/.local/share/fab`): `fab.db` (ledger,
-notes, session index), `reports/<ws>/` (the final `report.html`),
+notes, session index), `reports/<ws>/` (`report.html` for the reporter;
+private finishes use versioned files under `.private/`, served at the same
+URL only once the ledger commits their version),
 `attachments/<ws>/` (screenshots builders' pull requests show, which fab
 attaches with `gh --attach`), and `sessions/`: for each held
 workstream session, `<ws>.json` (its port, token and holder pid, mode 600)
@@ -259,7 +261,8 @@ Ask for a report-only investigation, a design walkthrough, or a supported
 no-change conclusion in the brief or a steer. You can answer a blocking
 question with “Choose B and stop here; deliver the walkthrough privately.”
 If that changes the agreed deliverable, the builder must ask before switching.
-After blockers clear, the builder uses `submitPrivateResult(summary, evidence, html)`
+After blockers clear, the builder uses
+`submitPrivateResult(assignment, summary, evidence, html)`
 as its last action, waits for the receipt, and ends its turn. Include concrete
 findings or note ids and revisions; save captioned images with `writeNote`
 first. Workspace files alone won't survive release. The builder designs the
@@ -269,7 +272,11 @@ On settlement, Build goes straight to Done. **Delivery** keeps the conclusion,
 evidence and **Final report**. No branch publication, review or GitHub action
 is needed. This can't replace a planned PR, review repair or existing delivery.
 A missing plan still prompts once, then the ordinary push checks apply. A
-new steer or Retry requires a fresh private submission.
+new steer or Retry requires a fresh private submission with the assignment
+from that message. Even within one build round, a steer invalidates in-flight
+PR tool calls pinned to the previous assignment. Recheck the plan against the
+new guidance and repeat rejected calls, including any image uploads. A plan
+already accepted remains in effect until revised.
 
 **Already parked on a question before rollout?** Upgrade the server and
 factory checkout. Restarting the server alone leaves old tools in held

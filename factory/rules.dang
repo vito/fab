@@ -363,7 +363,12 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
   if (d.state.workstream.phase != "build") {
     return d.note(`the builder settled in phase ${d.state.workstream.phase}: ignored`)
   }
-  if (o.builderState == "GONE" and (e.state == "FAILED" or e.state == "STOPPED")) {
+  observeBuild(d, e, o)
+}
+
+# A replayed tick can precede the settlement that recorded the failure.
+let observeBuild(d: Step!, e: Event!, o: Observed!): Step! {
+  if (e.delivery != null and e.delivery.noPR != null and (e.state == "FAILED" or e.state == "STOPPED")) {
     o.builderState = e.state
   }
   building(d, o, e.waitingOn, e.delivery)
@@ -372,7 +377,7 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
 let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   let w = workFor(d.state, e)
   if (w == "builder") {
-    return building(d, o, e.waitingOn, e.delivery)
+    return observeBuild(d, e, o)
   }
   if (w == "gate") {
     return gating(d, o)
@@ -924,7 +929,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
   }
-  d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
+  d.send(b.handle, retryMessage(d.state, guidance) + "\n" + privateAssignment(d.state)).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
 # A steer outside build starts new work, even from failed (unlike Retry).
@@ -989,7 +994,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.waitOn(spawned)
   }
-  r = r.send(b.handle, steerMessage(text))
+  r = r.send(b.handle, steerMessage(text) + "\n" + privateAssignment(r.state))
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
@@ -1131,6 +1136,14 @@ let firstLine(text: String!): String! {
 
 # ------------------------------------------------------------------ messages
 
+# A private submission must identify the assignment that prompted it,
+# not whichever assignment is current when the callback reaches the server.
+let privateAssignment(s: State!): String! {
+  let revision = if (s.round.revision == 0) { "" } else { `:${s.round.revision}` }
+  let build = if (s.round.build == 0) { 1 } else { s.round.build }
+  `For submitPrivateResult use assignment: "${build}:${s.round.gate}${revision}" for this turn only.`
+}
+
 # guidance: owner text for a kick-back, otherwise preformatted. decided: fab's
 # fold of the decisions in the workstream's scope, its ancestors'
 # constraints and the answers it waited on (GET /v1/brief?fold=decisions),
@@ -1165,7 +1178,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "",
     start,
     "",
-    "Do the work the brief asks for. For an agreed private investigation, walkthrough or no-change result, skip the PR instructions below: submitPrivateResult(summary, evidence, html) with concrete findings, saved note references and your final private report, then reply briefly. Ask a blocking QUESTION before changing the agreed deliverable. Never use this to skip a repair or replace planned PRs.",
+    "Do the work the brief asks for. For an agreed private investigation, walkthrough or no-change result, skip the PR instructions below: submitPrivateResult(assignment, summary, evidence, html) with concrete findings, saved note references and your final private report, then reply briefly. Ask a blocking QUESTION before changing the agreed deliverable. Never use this to skip a repair or replace planned PRs.",
+    privateAssignment(s),
     "For PR delivery:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
@@ -1244,7 +1258,7 @@ let retryMessage(s: State!, guidance: String!): String! {
   let why = if (f != null) { f.error } else { "" }
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
-    "If the agreed deliverable is private rather than PR work, resubmit with submitPrivateResult(summary, evidence, html) and reply without pushing. Otherwise continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
+    "If the agreed deliverable is private rather than PR work, resubmit with submitPrivateResult(assignment, summary, evidence, html) and reply without pushing. Otherwise continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
   ]
   if (guidance != "") {
     parts += ["", guidance]

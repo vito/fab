@@ -454,7 +454,9 @@ type Factory {
     if (w == "builder") {
       # A retry may replace a stopped builder; anything else leaves a
       # stopped builder stopped (someone stopped it).
-      return observeBuilder(s, retryGuidance(s, e), e.kind == "answered")
+      let current = s
+      if (e.kind == "answered") { current.round.revision += 1 }
+      return observeBuilder(current, retryGuidance(s, e), e.kind == "answered")
     }
     if (w == "gate") {
       # A retry can follow a restack with no intervening builder settle.
@@ -490,7 +492,9 @@ type Factory {
       return observeReporter(s)
     }
     if (w == "liveness") {
-      return observeLiveness(forSteer(s), e)
+      let current = forSteer(s)
+      if (s.workstream.phase != "build") { current.round.build += 1 }
+      return observeLiveness(current, e)
     }
     Observed()
   }

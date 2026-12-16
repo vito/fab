@@ -28,7 +28,7 @@ func TestPrivateDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const build = `{"workstream":{"id":"test/design","phase":"build"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":1},"prs":[{"branch":"fab/test/design/1-design"}]}`
+	build := `{"workstream":{"id":"test/design","phase":"build"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":1},"prs":[{"branch":"fab/test/design/1-design"}]}`
 	ev.writer = rand.Text()
 	if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: State(build)}, nil); err != nil {
 		t.Fatal(err)
@@ -77,12 +77,29 @@ func TestPrivateDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The first private callback now carries the assignment rather than
+	// pinning the latest one. Replay across a same-builder steer.
+	steer, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "steer", "text": "Choose B instead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StepStarted(ctx, steer.Seq); err != nil {
+		t.Fatal(err)
+	}
+	post(result, 503)
+	build = strings.Replace(build, `"build":1`, `"build":1,"revision":1`, 1)
+	if err := st.ApplyStep(ctx, steer, []byte(`{}`), StepResult{State: State(build)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	post(result, 409)
+	post(plan, 409)
+	result.Attempt, plan.Attempt = "1:0:1", "1:0:1"
 	post(result, 200)
 	st.Close() // Submission committed, response lost, runner restarted.
 	st = open()
 	post(plan, 409)
 	post(result, 200)
-	for _, state := range []string{strings.Replace(build, `"build":1`, `"build":1,"revision":1`, 1), strings.Replace(build, `"B"`, `"replacement"`, 1)} {
+	for _, state := range []string{strings.Replace(build, `"revision":1`, `"revision":2`, 1), strings.Replace(build, `"B"`, `"replacement"`, 1)} {
 		d, err := st.delivery(ctx, ws, State(state), true)
 		if err != nil || d.NoPR != nil || d.HTML != "" {
 			t.Fatalf("stale submission: %+v %v", d, err)
@@ -99,6 +116,7 @@ func TestPrivateDelivery(t *testing.T) {
 	}
 	state, _ := json.Marshal(map[string]any{"workstream": map[string]string{"phase": "done", "id": ws}, "noPR": input.Delivery.NoPR})
 	res := StepResult{State: State(state), Reports: []ReportSpec{{Name: "report.html", HTML: input.Delivery.HTML}}}
+	w.Phase = "build"
 	reports, err := r.writeReports(w, res.Reports)
 	if err != nil {
 		t.Fatal(err)
@@ -115,8 +133,85 @@ func TestPrivateDelivery(t *testing.T) {
 	if len(e.released) != 1 || e.released[0] != ws {
 		t.Fatal("not released", e.released)
 	}
-	if saved, err := st.Reports(ctx, ws); err != nil || len(saved) != 1 || saved[0].Name != "report.html" {
-		t.Fatal(saved, err)
+	checkReport := func(previous bool) {
+		t.Helper()
+		saved, err := st.Reports(ctx, ws)
+		if err != nil || len(saved) != 1 || saved[0].Previous != previous {
+			t.Fatal(saved, err)
+		}
+		req := httptest.NewRequest("GET", saved[0].URL, nil)
+		req.Host = "localhost"
+		out := httptest.NewRecorder()
+		Handler(st, r).ServeHTTP(out, req)
+		if out.Code != 200 || out.Body.String() != result.HTML {
+			t.Fatalf("served %d %s", out.Code, out.Body)
+		}
+	}
+	checkReport(false)
+	// A steer reopens the build. A racing question prevents committing
+	// the replacement; even after restart the issued URL serves the old one.
+	reopen, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "steer", "text": "Reconsider"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyStep(ctx, reopen, []byte(`{}`), StepResult{State: State(build)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkReport(true)
+	tick, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "tick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNote(ctx, NoteInput{ID: ws + "/again", Kind: "QUESTION", Text: "Sure?", Blocking: &blocking, Options: []string{"Yes", "No"}, Recommended: "Yes"}); err != nil {
+		t.Fatal(err)
+	}
+	res.Reports[0].HTML = "<html>Unaccepted revision</html>"
+	staged, err := r.writeReports(w, res.Reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyStep(ctx, tick, []byte(`{}`), res, staged); err == nil || !strings.Contains(err.Error(), "still blocked") {
+		t.Fatalf("expected late blocker, got %v", err)
+	}
+	st.Close()
+	st = open()
+	checkReport(true)
+}
+
+func TestPrivateTickBeforeTerminalSettle(t *testing.T) {
+	ctx := t.Context()
+	for _, terminal := range []string{"STOPPED", "FAILED"} {
+		st := openTestStore(t)
+		const ws = "test/replay"
+		_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Investigation"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		build := State(`{"workstream":{"id":"test/replay","phase":"build"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":1}}`)
+		if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: build, Waits: []Wait{{Agent: "B"}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?, 'B','1:0','n','noPR',?)`, ws, `{"noPR":{"summary":"result","evidence":["trace"]},"html":"<html>result"}`); err != nil {
+			t.Fatal(err)
+		}
+		tick, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "tick"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, waited, err := st.AgentSettled(ctx, "B", terminal, ""); err != nil || !waited {
+			t.Fatal(waited, err)
+		}
+		body, err := st.deliveryEvent(ctx, &tick, build, tick.Body)
+		var got struct {
+			State    string
+			Delivery deliverySnapshot
+		}
+		if err != nil || json.Unmarshal(body, &got) != nil || got.State != terminal || got.Delivery.NoPR == nil {
+			t.Fatalf("tick missed %s: %s %v", terminal, body, err)
+		}
+		if err := st.ApplyStep(ctx, tick, []byte(`{}`), StepResult{State: withPhase(t, build, "done")}, nil); err == nil || !strings.Contains(err.Error(), terminal) {
+			t.Fatalf("expected commit fence for %s, got %v", terminal, err)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -1290,5 +1291,18 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-DNS-Prefetch-Control", "off")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	var version string
+	err = s.st.db.QueryRowContext(r.Context(), `SELECT version FROM reports WHERE ws=? AND name=?`, ws, file).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	if version != "" {
+		file = filepath.Join(".private", version)
+	}
 	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(stream.filesID()), file))
 }

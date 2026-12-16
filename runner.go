@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -657,13 +658,22 @@ func (r *Runner) writeReports(w Workstream, specs []ReportSpec) ([]Report, error
 	var out []Report
 	for _, s := range specs {
 		dir := filepath.Join(r.ReportsDir, wsFile(w.filesID()))
+		rep := Report{WS: ws, Name: s.Name, URL: reportURL(ws, s.Name), At: time.Now().UTC()}
+		name := s.Name
+		if w.Phase == "build" {
+			// Private finishes can still be rejected in ApplyStep. Stage
+			// outside the served namespace until the ledger points here.
+			dir = filepath.Join(dir, ".private")
+			rep.version = rand.Text() + ".html"
+			name = rep.version
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(dir, s.Name), []byte(s.HTML), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s.HTML), 0o644); err != nil {
 			return nil, err
 		}
-		out = append(out, Report{WS: ws, Name: s.Name, URL: reportURL(ws, s.Name), At: time.Now().UTC()})
+		out = append(out, rep)
 	}
 	return out, nil
 }

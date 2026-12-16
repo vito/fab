@@ -112,6 +112,7 @@ CREATE INDEX IF NOT EXISTS ws_sessions_ws ON ws_sessions (ws, n);
 // migrations add columns newer than an existing fab.db's tables; a
 // "duplicate column" error means it is already there.
 var migrations = []string{
+	`ALTER TABLE reports ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE notes ADD COLUMN images TEXT NOT NULL DEFAULT 'null'`,
 	`ALTER TABLE conversation_turns ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`,
 	privateImageSchema,
@@ -220,10 +221,12 @@ func (q Question) Open() bool { return q.Answer == nil && q.ClosedAt == nil }
 
 // Report is a rendered report, served at URL.
 type Report struct {
-	WS   string    `json:"ws"`
-	Name string    `json:"name"`
-	URL  string    `json:"url"`
-	At   time.Time `json:"at"`
+	WS       string    `json:"ws"`
+	Name     string    `json:"name"`
+	URL      string    `json:"url"`
+	At       time.Time `json:"at"`
+	Previous bool      `json:"previous,omitempty"`
+	version  string    // immutable private file; empty for ordinary reporter output
 }
 
 // FeedEntry is one change, as streamed by /v1/events.
@@ -481,7 +484,7 @@ func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state
 func workstreamEvidence(ws string, state State) []string {
 	var f struct {
 		NoPR *privateResult `json:"noPR"`
-		PRs []struct {
+		PRs  []struct {
 			URL    string `json:"url"`
 			State  string `json:"state"`
 			Merged bool   `json:"merged"`
@@ -769,6 +772,11 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	// A new blocking note may have raced the step's snapshot. Leave the
 	// event pending for another observation instead of committing success.
 	if phase == "done" && State(prev).Phase() == "build" {
+		if failure, err := pendingFailure(ctx, tx, ev.WS, State(prev)); err != nil {
+			return err
+		} else if failure != "" {
+			return fmt.Errorf("builder settled during step: %s", failure)
+		}
 		if err := checkUnblocked(ctx, tx, ev.WS); err != nil {
 			return err
 		}
@@ -897,8 +905,8 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		}
 	}
 	for _, rep := range reports {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO reports (ws, name, at) VALUES (?, ?, ?)
-			ON CONFLICT (ws, name) DO UPDATE SET at = excluded.at`, ev.WS, rep.Name, t); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO reports (ws, name, at, version) VALUES (?, ?, ?, ?)
+			ON CONFLICT (ws, name) DO UPDATE SET at = excluded.at, version = excluded.version`, ev.WS, rep.Name, t, rep.version); err != nil {
 			return err
 		}
 		if err := addFeed(ctx, tx, ev.WS, "report.added", rep); err != nil {
@@ -1089,6 +1097,17 @@ func (s *Store) AgentSettled(ctx context.Context, handle, state, errMsg string) 
 	}
 	if waiting {
 		body := map[string]any{"kind": "agent-settled", "handle": handle, "state": state}
+		if state == "FAILED" || state == "STOPPED" {
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, `SELECT state FROM workstreams WHERE id=?`, ws).Scan(&raw); err != nil {
+				return Event{}, false, err
+			}
+			var cur deliveryState
+			if err := json.Unmarshal(raw, &cur); err != nil {
+				return Event{}, false, err
+			}
+			body["attempt"] = cur.attempt()
+		}
 		if errMsg != "" {
 			body["error"] = errMsg
 		}
@@ -1183,7 +1202,9 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 
 // Reports lists ws's reports, oldest first.
 func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ws, name, at FROM reports WHERE ws = ? ORDER BY at, name`, ws)
+	rows, err := s.db.QueryContext(ctx, `SELECT ws, name, at,
+		version != '' AND json_extract(w.state, '$.noPR') IS NULL
+		FROM reports JOIN workstreams w ON w.id=reports.ws WHERE ws = ? ORDER BY at, name`, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -1192,7 +1213,7 @@ func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
 	for rows.Next() {
 		var r Report
 		var at string
-		if err := rows.Scan(&r.WS, &r.Name, &at); err != nil {
+		if err := rows.Scan(&r.WS, &r.Name, &at, &r.Previous); err != nil {
 			return nil, err
 		}
 		r.At, r.URL = parseT(at), reportURL(r.WS, r.Name)

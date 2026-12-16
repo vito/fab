@@ -138,6 +138,8 @@ type Delivery {
   Submit as your last action, after resolving blockers. Wait for receipt.
   """
   submitPrivateResult(
+    """Copy the assignment from the latest builder task, steer or retry. Never reuse one after a steer."""
+    assignment: String!,
     """Short conclusion and why no change is being published (up to 1000 characters)."""
     summary: String!,
     """1–16 concrete findings or saved note ids with revisions (e.g. captioned images); no ephemeral workspace paths."""
@@ -150,7 +152,8 @@ type Delivery {
     }
     let problems = reportProblems(html)
     if (!problems.isEmpty) { raise "submitPrivateResult: " + problems.join("; ") }
-    let attempt = pin(fabSvc, workstream, writer)
+    # Never fetch the latest attempt: a retry could cross a steer.
+    let attempt = assignment
     let result = {{summary: summary.trimSpace, evidence: evidence.map { item => item.trimSpace }}}
     let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, noPR: result, html: html}}))
     "Private result and final report saved. Reply briefly and end the turn without pushing or planning PRs."
@@ -290,7 +293,7 @@ let reportProblems(html: String!): [String!]! {
 
 let deliveryGuide: String! = """
   For a private investigation, walkthrough or supported no-change conclusion
-  requested by the brief or owner, use submitPrivateResult(summary, evidence, html)
+  requested by the brief or owner, use submitPrivateResult(assignment, summary, evidence, html)
   instead of pushing or planning PRs. Save captioned images with writeNote.
   If this would change the agreed deliverable, ask a blocking QUESTION first.
   Never substitute this for review repairs, a planned PR or failed checks.
@@ -298,7 +301,9 @@ let deliveryGuide: String! = """
   planPullRequests with the branches you pushed (bottom first) and a title
   and body for each pull request. On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
-  assignments. These tools submit directly to fab. Wait for a successful
+  assignments. After a steer, recheck your plan and repeat rejected calls,
+  including image uploads. Use the latest assignment for a private result.
+  These tools submit directly to fab. Wait for a successful
   receipt; neither a transcript nor your final reply is a submission.
 
   Review does not expand the brief. Fix material regressions from this

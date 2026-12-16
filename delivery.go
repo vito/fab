@@ -118,6 +118,19 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 			return nil, err
 		}
 		fields["waitingOn"], _ = json.Marshal(x.Blockers(ev.WS))
+		// A tick can be ahead of a terminal settlement in the queue. If
+		// the session has since gone away, don't lose that observation.
+		terminal, err := pendingFailure(ctx, s.db, ev.WS, state)
+		if err != nil {
+			return nil, err
+		}
+		if fields["attempt"] != nil {
+			// The queued event itself may belong to an older assignment.
+			delete(fields, "state")
+		}
+		if terminal != "" {
+			fields["state"], _ = json.Marshal(terminal)
+		}
 	}
 	ev.writer = rand.Text()
 	fields["writer"], _ = json.Marshal(ev.writer)
@@ -150,6 +163,31 @@ type deliveryState struct {
 		Round  int
 		Review *struct{ Findings []struct{ Number int } }
 	}
+}
+
+// A reused handle may have settled on a previous assignment. Only
+// outstanding observations for this builder and attempt fence completion.
+func pendingFailure(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, ws string, state State) (string, error) {
+	var cur deliveryState
+	if err := json.Unmarshal(state, &cur); err != nil {
+		return "", err
+	}
+	for _, a := range cur.Agents {
+		if a.Role != "builder" {
+			continue
+		}
+		var terminal string
+		err := db.QueryRowContext(ctx, `SELECT json_extract(body,'$.state') FROM events e
+			WHERE ws=? AND kind='agent-settled' AND json_extract(body,'$.handle')=?
+			AND json_extract(body,'$.attempt')=? AND json_extract(body,'$.state') IN ('FAILED','STOPPED')
+			AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq=e.seq) LIMIT 1`, ws, a.Handle, cur.attempt()).Scan(&terminal)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return terminal, err
+		}
+	}
+	return "", nil
 }
 
 func (cur deliveryState) attempt() string {

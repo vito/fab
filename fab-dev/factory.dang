@@ -999,7 +999,7 @@ let checkFactoryHandoff(source: Workspace!): String! {
   let result = factory(ws: source).step(state: state, event: JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{html: html}}}}))
   assert(message: result) { result.contains("report.html") and result.contains("private") }
   let investigation = Dagger.delivery(workstream: "investigate", fab: svc, writer: "test-investigate")
-  let ok = investigation.submitPrivateResult(summary: "No change needed", evidence: ["Trace shows a cache hit"], html: html)
+  let ok = investigation.submitPrivateResult(assignment: "1:0", summary: "No change needed", evidence: ["Trace shows a cache hit"], html: html)
   assert { ok.contains("saved") }
   let public = callback.request(fab: svc, path: "/v1/workstreams/investigate").contents
   assert { !public.contains("<p>private") and public.contains("delivery.noPR") }
@@ -1419,7 +1419,7 @@ let checkPrivateResult(f: Dagger.Factory!): String! {
   let task = f.replacementTask(state: fresh, kickback: false)
   assert { task.contains("Select B and stop here") and task.contains("submitPrivateResult") }
   let resumed = stepOf(f, parked, answer, none)
-  assert { parsed(resumed).sends[0]!.message.contains("submitPrivateResult") }
+  assert { parsed(resumed).sends[0]!.message.contains("assignment: \"1:0:1\"") and task.contains("assignment: \"1:0:1\"") }
   let walk = {{noPR: {{summary: "Selected B", evidence: ["/typo/design r2", "/typo/screens r1"]}}, html: "<html>Side by side</html>"}}
   let selected = stepOf(f, nextState(resumed), JSON.encode({{kind: "agent-settled", handle: builderH, delivery: walk}}), idleBuilder)
   assert { phaseOf(nextState(selected)) == "done" and nextState(selected).contains("Selected B") }
@@ -1427,6 +1427,9 @@ let checkPrivateResult(f: Dagger.Factory!): String! {
   assert { phaseOf(nextState(rollout)) == "done" and nextState(rollout).contains("Selected B") }
   let failedBeforeRestart = JSON.encode({{kind: "agent-settled", handle: builderH, state: "FAILED", delivery: delivery}})
   assert { parsed(stepOf(f, started, failedBeforeRestart, JSON.encode({{builderState: "GONE"}}))).state.workstream.phase == "failed" }
+  let tickBeforeStop = JSON.encode({{kind: "tick", state: "STOPPED", delivery: delivery}})
+  let stopped = parsed(stepOf(f, started, tickBeforeStop, JSON.encode({{builderState: "GONE"}})))
+  assert { stopped.state.workstream.phase == "failed" and stopped.questions[0]!.options == ["Retry", "Abandon"] }
   let repair = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", blockReport)))
   assert { parsed(stepOf(f, repair, finish, idleBuilder)).state.workstream.phase == "failed" }
   ["FAILED", "STOPPED"].each { st =>
