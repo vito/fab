@@ -110,7 +110,7 @@ func TestNoteRevisionLinks(t *testing.T) {
 		t.Fatal("reading evidence reopened the source session")
 	}
 	views.ID = "moved/check"
-	for _, q := range []string{"?rev=", "?rev=-1", "?rev=0", "?rev=3&rev=4"} {
+	for _, q := range []string{"?rev=", "?rev=-1", "?rev=0", "?rev=3&rev=4", "?rev=3;image=2", "?rev=%ZZ", "?rev=3&rev=%ZZ"} {
 		call(t, srv, "GET", noteURL(views.ID)+q, nil, 400, nil)
 	}
 	call(t, srv, "GET", noteURL(views.ID)+"?rev=5", nil, 404, nil)

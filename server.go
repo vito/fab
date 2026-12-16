@@ -879,8 +879,15 @@ func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Has("rev") || strings.HasPrefix(r.PathValue("id"), "note:") {
-		s.getRevision(w, r)
+	// URL.Query silently drops malformed pairs, which could turn a pin
+	// into a successful read of the latest revision.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		httpError(w, 400, err)
+		return
+	}
+	if query.Has("rev") || strings.HasPrefix(r.PathValue("id"), "note:") {
+		s.getRevision(w, r, query["rev"])
 		return
 	}
 	n, hist, err := s.st.Note(r.Context(), r.PathValue("id"))

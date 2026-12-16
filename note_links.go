@@ -83,13 +83,13 @@ func (s *Store) attachLinks(ctx context.Context, notes ...*Note) error {
 
 // An explicit revision is a stored snapshot, not today's blocking graph or
 // today's answer. Read it and its immediate predecessor in the same query.
-func (s *server) getRevision(w http.ResponseWriter, r *http.Request) {
+func (s *server) getRevision(w http.ResponseWriter, r *http.Request, revisions []string) {
 	ctx, id := r.Context(), r.PathValue("id")
 	seq, link := parseCitation(id)
 	where, key := "n.seq", any(seq)
-	if values, ok := r.URL.Query()["rev"]; ok {
-		rev, err := strconv.Atoi(values[0])
-		if err != nil || rev < 1 || len(values) != 1 || seq != 0 {
+	if len(revisions) > 0 {
+		rev, err := strconv.Atoi(revisions[0])
+		if err != nil || rev < 1 || len(revisions) != 1 || seq != 0 {
 			httpError(w, 400, errors.New("supply one positive revision or a citation, not both"))
 			return
 		}
