@@ -490,10 +490,16 @@ let noteText(body: String!): String! {
     + routed("labels:", strs(v, "labels")) + routed("evidence:", strs(v, "evidence"))
     + (if (str(v, "agent") != "") { [`agent: ${str(v, "agent")}`] } else { [] })
   let hist = objs(top, "history")
-  let open = kind == "QUESTION" and str(v, "status") == "OPEN"
+  let pinned = flag(top, "pinned")
+  let open = !pinned and kind == "QUESTION" and str(v, "status") == "OPEN"
+  let links = objs(v, "links").map { l =>
+    let target = if (str(l, "id") == "") { "unavailable" } else { "/" + str(l, "id") }
+    str(l, "ref") + " → " + target
+  }
   ([`NOTE ${str(v, "id")} · ${tags.join(" · ")} · rev ${toString(num(v, "rev"))} by ${str(v, "by")} · ${when(str(v, "updatedAt"))}`,
-    rel.join(" · ") + imageSummary(v)]
-    + meta
+    (if (pinned) { "Pinned revision" } else { rel.join(" · ") }) + imageSummary(v)]
+    + (if (str(v, "citation") != "") { ["citation: " + str(v, "citation")] } else { [] })
+    + meta + links
     + ["", indent(str(v, "text"), "  ")]
     + optionLines(strs(v, "options"), str(v, "recommended"), "  ")
     + (if (open) { [`  answer (when the owner says): answerNote(id: "${str(v, "id")}", answer: …)`] } else { [] })

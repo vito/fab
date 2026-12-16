@@ -1,10 +1,18 @@
 # Internal transport for calls back through fab's tunnel. Never wrap a
 # larger exec (especially a gh command) in the retry loop.
 type Callback {
-  # Decode current references once, from the same response as the text.
-  noteContent(fab: Service!, body: String!, text: String!, images: [Int!] = null): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
-    let view: {{note: {{images: [{{id: String!, type: String!, caption: String!}}!]}}!}}! = JSON.decode(body)
-    imageContent(fab, view.note.images ?? [], text, images, "revision")
+  # Use only references on the returned snapshot. An older server may
+  # ignore ?rev and send the head instead; never present that as pinned.
+  noteContent(fab: Service!, body: String!, text: String!, images: [Int!] = null, rev: Int = null, cited: Boolean! = false): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
+    let view: {{pinned: Boolean, image: Int, note: {{rev: Int, images: [{{id: String!, type: String!, caption: String!}}!]}}!}}! = JSON.decode(body)
+    if ((cited or rev != null) and !(view.pinned ?? false)) { raise "Note revision unavailable" }
+    if (rev != null and view.note.rev != rev) { raise "Wrong note revision" }
+    let image = view.image ?? 0
+    if (image > 0 and images != null and !images!.isEmpty and images != [image]) {
+      raise `Citation selects image ${image}; omit images or use [] for text only`
+    }
+    let selected = if (image > 0 and images == null) { [image] } else { images }
+    imageContent(fab, view.note.images ?? [], text, selected, "revision")
   }
 
   excerptContent(fab: Service!, body: String!, text: String!, images: [Int!] = null): LLMContent! @cache(policy: FunctionCachePolicy.NEVER) {
