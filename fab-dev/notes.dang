@@ -8,7 +8,55 @@ let notesFab(source: Workspace!): Service! {
     .withEnvVariable("FAB_HOME", "/var/lib/fab")
     .withEnvVariable("FAB_NONCE", Random.string)
     .withExposedPort(7070)
-    .asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070"])
+    .asService(args: ["fab", "serve", "--demo", "--demo-settle", "1h", "--listen", "0.0.0.0:7070"])
+}
+
+let checkDirectNoteImages(api: Service!): Void {
+  # Synthetic trace screenshots, uploaded in the opposite order to the note.
+  let pngs = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "py3-pillow"])
+    .withExec(["python3", "-c", """
+      import base64, io
+      from PIL import Image, ImageDraw
+      frame = Image.new('RGB', (240, 96), '#202030')
+      draw = ImageDraw.Draw(frame)
+      draw.multiline_text((10, 8), 'Trace\\n  Build\\n    Step 1  =====\\n    Step 2       =======', fill='white')
+      for tooltip in (False, True):
+          if tooltip:
+              draw.rectangle((90, 28, 204, 50), fill='#aaffcc')
+              draw.text((96, 31), 'Waiting for Step 1', fill='black')
+          out = io.BytesIO()
+          frame.save(out, 'PNG')
+          print(base64.b64encode(out.getvalue()).decode())
+    """]).stdout.trimSpace.split("\n")
+  let uploads = [1, 0].map { i => {{type: "image/png", data: pngs[i]!}} }
+  let body = file(name: "turn.json", contents: JSON.encode({{text: "Write these views", uploads: uploads}}))
+  let sent = callback.request(fab: api, path: "/v1/conversations", body: body).contents
+  let thread: {{conversation: {{id: String!}}!, messages: [{{images: [{{id: String!}}!]}}!]!}}! = JSON.decode(sent)
+  let ids = [1, 0].map { i => thread.messages[0]!.images![i]!.id }
+  let captions = ["Full trace", "Waiting tooltip"]
+  let chief = Dagger.fab(fab: api, persistent: true, conversation: thread.conversation.id, turn: 1)
+  let builder = Dagger.notes(fab: api, scope: "t")
+  let id = "/t/trace"
+  let first = chief.writeNote(id: id, kind: FabKind.TASK, text: "Trace", imageIds: ids.takeFirst, captions: captions.takeFirst)
+  assert(message: first) { first.contains("rev 1") }
+  let current = chief.readNote(id: id, images: []).blocks.{{text}}[0]!.text
+  assert(message: current) { current.contains("imageIds: " + ids[0]!) and current.contains("Full trace") }
+  let mismatch = chief.writeNote(id: id, kind: FabKind.TASK, text: "Wrong count", imageIds: ids, captions: ["only one"]) rescue { e: Error! => e.message }
+  assert(message: mismatch) { mismatch.contains("one caption per image") }
+  let revised = chief.writeNote(id: id, kind: FabKind.TASK, text: "Compare", imageIds: ids, captions: captions)
+  assert(message: revised) { revised.contains("rev 2") }
+  let blocks = builder.readNote(id: "trace").blocks.{{kind, text, mimeType, data}}
+  assert { blocks.length == 5 and blocks[0]!.text.contains("Compare") }
+  captions.each { caption, i =>
+    let img = blocks[2 + 2 * i]!
+    assert { blocks[1 + 2 * i]!.text == `Image ${i + 1}: ${caption}` }
+    assert { img.kind == LLMContentBlockKind.IMAGE and img.mimeType == "image/png" and toString(img.data) == pngs[i] }
+  }
+  assert { chief.writeNote(id: id, kind: FabKind.TASK, text: "Keep").contains("rev 3") }
+  assert { builder.readNote(id: "trace").blocks.{{text}}.dropFirst == blocks.{{text}}.dropFirst }
+  assert { chief.writeNote(id: id, kind: FabKind.TASK, text: "Clear", imageIds: []).contains("rev 4") }
+  assert { builder.readNote(id: "trace").blocks.{{kind}}.length == 1 }
+  null
 }
 
 let checkNotes(source: Workspace!): String! {
@@ -126,6 +174,7 @@ let checkNotes(source: Workspace!): String! {
   let current: {{id: String!, rev: Int!, text: String!, kind: String!, by: String!, status: String!, evidence: [String!]!, scope: String!}}! = JSON.decode(full)
   assert(message: full) { current.id == "t/ui/format" and current.rev == 2 and current.text == text and current.scope == "t/ui" }
   assert(message: full) { current.kind == "DECISION" and current.by == "USER" and current.status == "OPEN" and current.evidence.contains("check 123") }
+  checkDirectNoteImages(api)
   `notes: rules hold offline; through fab: ${q}` + "\n" + b
 }
 
