@@ -606,7 +606,7 @@ stateOf v =
                 (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
-                (D.maybe (D.field "noPR" (D.map2 Tuple.pair (str "summary") (listOf "evidence" D.string))))
+                (D.maybe (D.field "noPR" (D.map2 Tuple.pair (D.field "summary" D.string) (D.field "evidence" (D.list D.string)))))
     in
     D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0 }, gates = [], answers = [], report = "", noPR = Nothing }
 
@@ -1773,7 +1773,7 @@ delivery shared d st =
                     ++ [ case final of
                             Just r ->
                                 div [ class "list-item" ]
-                                    [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text "Final report" ]
+                                    [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text (if r.previous then "Previous report" else "Final report") ]
                                     , Ui.timeAgo shared.clock r.at
                                     ]
 

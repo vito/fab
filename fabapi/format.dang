@@ -396,7 +396,7 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   }
   let reports = objs(top, "reports")
   let rLines = if (reports.isEmpty) { [] } else {
-    ["REPORTS (on fab)"] + reports.map { r => `  ${str(r, "name")} · ${when(str(r, "at"))} · ${str(r, "url")}` }
+    ["REPORTS (on fab)"] + reports.map { r => (if (flag(r, "previous")) { "  Previous: " } else { "  " }) + `${str(r, "name")} · ${when(str(r, "at"))} · ${str(r, "url")}` }
   }
   let sessions = objs(top, "sessions")
   let traces = sessions.map { s =>

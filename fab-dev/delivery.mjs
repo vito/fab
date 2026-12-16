@@ -32,6 +32,9 @@ try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await shots('private-mobile');
   await page.setViewportSize({width: 1320, height: 960});
+  await visit('/ws/reopened');
+  await page.getByRole('link', {name: 'Previous report'}).waitFor();
+  assert.equal(await page.getByRole('link', {name: 'Final report'}).count(), 0);
   // Real callbacks into a seeded, unsettled build. No navigation or reload.
   await visit('/ws/typo');
   await page.getByRole('heading', { name: 'Delivery', exact: true }).waitFor({state:'hidden'});
@@ -42,6 +45,9 @@ try {
     await submit('typo', { layers: [{ layer: 1, branch: 'fab/typo/1-core', title, body: 'Proposal' }] });
     await cards.getByText(title).waitFor();
     assert.equal(await cards.count(), 1);
+    // Ordinary factory states include an explicit null, unlike the demo.
+    assert.equal(await page.locator('.private-result').count(), 0);
+    assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake', 'Build', 'Gate', 'Deliver', 'Done']);
   }
   await submit('typo', { answer: {round: 1, finding: 1, status:'FIXED', commit:'1234abc', note:'Updated the default'} });
   await page.locator('.round summary').click();

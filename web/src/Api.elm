@@ -645,12 +645,13 @@ type alias Report =
     { name : String
     , url : String
     , at : Int
+    , previous : Bool
     }
 
 
 report : Decoder Report
 report =
-    D.map3 Report (str "name") (str "url") (time "at")
+    D.map4 Report (str "name") (str "url") (time "at") (bool "previous")
 
 
 {-| FeedEntry is one change, as /v1/events streams it; data is kept as

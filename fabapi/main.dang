@@ -315,6 +315,9 @@ type Fab {
     let run = obj(state, "report") ?? [:]
     let current = num(obj(state, "round") ?? [:], "gate")
     let reported = num(run, "round")
+    if (objs(detail, "reports").any { r => str(r, "name") == "report.html" and flag(r, "previous") }) {
+      return `No current final report for ${id}. The previous private report is still on the workstream.`
+    }
     if (reported > 0 and reported < current) {
       return `No final report for ${id} round ${current} yet (previous report round ${reported}).`
     }

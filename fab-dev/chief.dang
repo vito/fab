@@ -387,6 +387,10 @@ let checkChiefHistory(): Void {
                    {"round":1,"finding":3,"status":"DEFERRED","note":"follow-up"}]}}
     ''')
     .withNewFile("/r/review/report.html", "<style>private</style><h1>One &amp; two</h1><script>private</script><p>Passed</p>")
+    .withNewFile("/v1/workstreams/reopened", """
+      {"reports":[{"name":"report.html","previous":true}],"state":{"noPR":null,"report":null,"round":{"gate":1}}}
+    """)
+    .withNewFile("/r/reopened/report.html", "<p>Obsolete conclusion</p>")
     .withNewFile("/v1/workstreams/missing", """
       {"reports":[{"name":"report.html"}],"state":{"lastGate":{"round":3,"verdict":"PASS"}}}
     """)
@@ -403,6 +407,8 @@ let checkChiefHistory(): Void {
   assert(message: unavailable) { unavailable.contains("Events unavailable") }
   let report = f.report(workstream: "review")
   assert(message: report) { report.hasPrefix("FINAL REPORT review\nOne & two") and report.contains("Passed") and !report.contains("private") }
+  let previous = f.report(workstream: "reopened")
+  assert(message: previous) { previous.contains("previous private report") and !previous.contains("Obsolete") }
   let stale = f.report(workstream: "rerun")
   assert(message: stale) { stale.contains("No final report for rerun round 3") and !stale.contains("Obsolete") }
   let rerun = f.gate(workstream: "rerun", round: 2)
