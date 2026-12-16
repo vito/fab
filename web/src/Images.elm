@@ -1,4 +1,4 @@
-module Images exposing (Image, decoder, encode, gallery)
+module Images exposing (Image, decoder, encode, gallery, pinned)
 
 import Html exposing (Html, button, div, img, span, text)
 import Html.Attributes exposing (alt, attribute, class, src, type_)
@@ -18,6 +18,24 @@ decoder =
 encode : Image -> E.Value
 encode image =
     E.object [ ( "id", E.string image.id ), ( "caption", E.string image.caption ) ]
+
+
+pinned : Int -> List Image -> Html msg
+pinned number images =
+    case List.drop (number - 1) images of
+        image :: _ ->
+            let
+                label =
+                    "Image #" ++ String.fromInt number ++ " · " ++ image.caption
+            in
+            div [ class "pinned-image" ]
+                [ button [ class "private-thumb", type_ "button", attribute "aria-label" ("View " ++ label) ]
+                    [ img [ src ("/v1/images/" ++ image.id), alt label ] [] ]
+                , div [] [ text label ]
+                ]
+
+        [] ->
+            text "The cited image is unavailable."
 
 
 gallery : List Image -> Html msg

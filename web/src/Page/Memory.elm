@@ -398,7 +398,7 @@ noteCard shared model n =
         Html.map NeedsMsg (Needs.viewNoteCard shared.clock model.cards n)
 
     else
-        card n [] evidence
+        card n [] (evidence n)
             (a [ class "read-card", href (Api.readHref n.id) ]
                 [ text (if Api.hasBody n.text then "Read full note" else if n.kind == "TASK" then "Title only · View note" else "Read note")
                 , span [ class "faint" ] [ text (revision shared.clock.now n) ]
@@ -429,11 +429,26 @@ annotatedCard annotate n attrs proof foot =
         ]
 
 
-{-| evidence links: a URL, an owner/repo#N pull request, or text (a
-commit, a check, a span).
--}
-evidence : String -> Html msg
-evidence ev =
+-- Only the server's explicit citations navigate to another note.
+evidence : Note -> String -> Html msg
+evidence n ev =
+    case List.filter (\link -> link.ref == ev) n.links of
+        link :: _ ->
+            if link.id == "" then
+                span [ class "muted" ] [ text (ev ++ " · revision unavailable") ]
+
+            else
+                a [ href (Api.readHref ev), title ev ]
+                    [ text (link.id ++ " · rev " ++ String.fromInt link.rev)
+                    , text (if link.image == 0 then "" else " · image #" ++ String.fromInt link.image)
+                    ]
+
+        [] ->
+            otherEvidence ev
+
+
+otherEvidence : String -> Html msg
+otherEvidence ev =
     if String.startsWith "http://" ev || String.startsWith "https://" ev then
         a [ href ev, target "_blank", rel "noopener" ] [ text (String.replace "https://" "" ev |> String.replace "http://" "") ]
 
@@ -488,19 +503,35 @@ reader shared delete h =
         body r =
             div [ class "note-body" ]
                 [ content Prose.markdown Ui.none r
-                , Images.gallery r.images
+                , if h.image > 0 then
+                    Images.pinned h.image r.images
+                  else
+                    Images.gallery r.images
                 , Ui.when (r.options /= [])
                     (div [ class "hint" ] [ text ("Options: " ++ String.join " · " r.options ++ (if r.recommended == "" then "" else " · recommends " ++ r.recommended)) ])
                 , Ui.when (r.evidence /= [])
                     (div [ class "proof" ]
-                        (Html.strong [] [ text "Evidence" ] :: List.map (\e -> div [] [ evidence e ]) r.evidence)
+                        (Html.strong [] [ text "Evidence" ] :: List.map (\e -> div [] [ evidence r e ]) r.evidence)
                     )
                 , Ui.when (r.labels /= []) (div [ class "tags" ] (List.map (\l -> span [ class "label" ] [ text l ]) r.labels))
+                , Ui.when (r.citation /= "" && not h.pinned)
+                    (div [ class "hint citation-links" ]
+                        (a [ href (Api.readHref r.citation), title r.citation ] [ text "Link to revision" ]
+                            :: List.indexedMap (imageLink r.citation) r.images
+                        )
+                    )
                 ]
+
+        imageLink ref i image =
+            let
+                number = String.fromInt (i + 1)
+            in
+            a [ href (Api.readHref (ref ++ ":image:" ++ number)), title image.caption ] [ text ("Image #" ++ number) ]
 
         heading r =
             span [ class "rev-head" ]
                 (span [ class "rev-n" ] [ text ("rev " ++ String.fromInt r.rev) ]
+                    :: Ui.when h.pinned (Ui.pill Green [] [ text "pinned" ])
                     :: badges (always Ui.none) r ++ [ Ui.timeAgo shared.clock r.updatedAt ]
                 )
 
@@ -521,15 +552,22 @@ reader shared delete h =
                 , Keyed.node "div" [ class "revs" ] (List.map row prior)
                 ]
             )
-        , div [ class "reader-actions" ]
-            [ Discuss.past n.id
-            , Discuss.link "note" n.id
-            , case delete of
-                Nothing ->
-                    Ui.none
+        , if h.pinned then
+            div [ class "reader-actions hint" ]
+                [ text "Evidence"
+                , Ui.mono (n.citation ++ (if h.image > 0 then ":image:" ++ String.fromInt h.image else ""))
+                , Ui.when (h.image > 0) (a [ href (Api.readHref n.citation) ] [ text "View full revision" ])
+                ]
+          else
+            div [ class "reader-actions" ]
+                [ Discuss.past n.id
+                , Discuss.link "note" n.id
+                , case delete of
+                    Nothing ->
+                        Ui.none
 
-                Just remove ->
-                    button [ type_ "button", class "link-btn danger", onClick (remove n), attribute "data-delete" ("note:" ++ n.id) ]
-                        [ Ui.icon Icon.trash2, text (if n.workstream then "delete workstream…" else "delete…") ]
-            ]
+                    Just remove ->
+                        button [ type_ "button", class "link-btn danger", onClick (remove n), attribute "data-delete" ("note:" ++ n.id) ]
+                            [ Ui.icon Icon.trash2, text (if n.workstream then "delete workstream…" else "delete…") ]
+                ]
         ]

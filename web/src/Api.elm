@@ -1253,8 +1253,14 @@ alwaysAllow p ruleScope save =
 -- NOTES
 
 
+type alias NoteLink =
+    { ref : String, id : String, rev : Int, image : Int }
+
+
 type alias Note =
-    { images : List Images.Image
+    { citation : String
+    , links : List NoteLink
+    , images : List Images.Image
     , answeredQuestion : String
     , id : String
     , rev : Int
@@ -1284,6 +1290,8 @@ type alias Note =
 note : Decoder Note
 note =
     D.succeed Note
+        |> andMap (str "citation")
+        |> andMap (opt "links" (D.list (D.map4 NoteLink (str "ref") (str "id") (int "rev") (int "image"))) [])
         |> andMap (opt "images" Images.decoder [])
         |> andMap (str "answeredQuestion")
         |> andMap (str "id")
@@ -1354,12 +1362,14 @@ getNotes params =
 type alias NoteHistory =
     { note : Note
     , history : List Note
+    , pinned : Bool
+    , image : Int
     }
 
 
 getNote : String -> (Result Error NoteHistory -> msg) -> Cmd msg
 getNote id =
-    get ("/v1/notes/" ++ escape id) (D.map2 NoteHistory (D.field "note" note) (opt "history" (D.list note) []))
+    get ("/v1/notes/" ++ escape id) (D.map4 NoteHistory (D.field "note" note) (opt "history" (D.list note) []) (bool "pinned") (int "image"))
 
 
 {-| NoteAnswered is where an answer to a QUESTION note went.
