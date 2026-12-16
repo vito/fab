@@ -3,9 +3,15 @@
 ## Restart without interrupting work
 
 Keep `$FAB_HOME` (default `~/.local/share/fab`) private. It holds `fab.db`
-(work, notes, conversations and images), configuration, reports, PR
-attachments and `sessions/` (including live tokens). Preserve the whole
-home, not just the binary. Use a separate home for the demo.
+(work, notes, private files, conversations and images), configuration,
+reports, PR attachments and `sessions/` (including live tokens). Preserve
+the whole home, not just the binary. Use a separate home for the demo.
+
+For a live database use SQLite's `.backup`, not a copy of the main file
+without its WAL. Private note files are included; there is no side directory
+or engine cache to back up. Allow temporary space for uploads and WAL growth.
+Replacing or clearing a file retains history. Deleting the last note whose
+history references the bytes frees their pages for reuse, not secure erasure.
 
 1. Leave the Dagger engine and detached `fab hold` processes running.
    Stop `fab serve` with Ctrl+C or SIGTERM. Don't use `--stop-holders`
