@@ -1,0 +1,40 @@
+# Frame the whole revision once. Only metadata crosses Dang as text;
+# never interpolate user-supplied names or captions in shell commands.
+let uploadBody(note: NoteRecord!, inputs: [File!], fileCaptions: [String!], ws: Workspace, paths: [String!], captions: [String!]): File! {
+  if ((inputs ?? []).length > 16 or (fileCaptions != null and (inputs == null or fileCaptions!.length != inputs!.length))) {
+    raise "Supply up to 16 files with optional matching captions"
+  }
+  if ((paths ?? []).length > 16 or (paths ?? []).length != (captions ?? []).length or (paths == null and captions != null)) {
+    raise "Supply up to 16 private images and one caption per image"
+  }
+  let c = container.from("alpine:3.22")
+  let parts = ["/manifest"]
+  let total = 0
+  let files = if (inputs != null) {
+    inputs.map { item, i =>
+      let size = item.size
+      total += size
+      if (size > 67108864 or total > 134217728) { raise "File limit 64 MiB each, 128 MiB total" }
+      let part = `/files/${i}`
+      c = c.withFile(part, item)
+      parts += [part]
+      {{name: item.name, size: size, caption: (fileCaptions ?? [])[i] ?? ""}}
+    }
+  } else { null }
+  let previews = if (paths != null) {
+    paths.map { p, i =>
+      if (p.hasPrefix("/") or p.split("/").contains("..") or !p.containsMatch("(?i)\\.(png|jpe?g)$")) { raise "Use relative PNG or JPEG paths" }
+      if (ws == null) { raise "Images need a workspace" }
+      let item = ws!.file(p)
+      let size = item.size
+      if (size > 5242880) { raise `Image ${p} exceeds 5 MiB` }
+      let part = `/images/${i}`
+      c = c.withFile(part, item)
+      parts += [part]
+      {{type: if (p.containsMatch("(?i)\\.png$")) { "image/png" } else { "image/jpeg" }, size: size, caption: captions![i]!}}
+    }
+  } else { null }
+  let manifest = JSON.encode({{note: note, files: files, previews: previews}})
+  c.withNewFile("/manifest", manifest + "\n")
+    .withExec(["sh", "-ec", "cat \"$@\" > /body", "--"] + parts).file("/body")
+}

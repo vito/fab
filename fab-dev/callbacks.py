@@ -16,7 +16,8 @@ first = {}
 def request(method, path, body=None):
     conn = HTTPConnection('127.0.0.1', 7071, timeout=5)
     try:
-        conn.request(method, path, body, {'Content-Type': 'application/json'})
+        content_type = 'application/octet-stream' if path.startswith('/v1/note-uploads/') else 'application/json'
+        conn.request(method, path, body, {'Content-Type': content_type})
         response = conn.getresponse()
         return response.status, response.read()
     finally:
@@ -55,13 +56,15 @@ class Proxy(BaseHTTPRequestHandler):
         assert self.headers['Host'] == 'localhost'
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         if self.path == '/verify':
-            assert attempts == {'register': 3, 'submit': 2, 'note': 2,
+            assert attempts == {'register': 3, 'submit': 2, 'note': 2, 'upload': 2,
                                 'read': 2, 'steer': 1, 'conflict': 1}, attempts
             journals = json.loads(request('GET', reviews)[1])
             assert len(journals) == 1
             entries = journals[0]['entries']
             assert len(entries) == 1 and entries[0]['actor'] == 'one'
             assert len(json.loads(request('GET', '/v1/notes/probe')[1])['history']) == 1
+            history = json.loads(request('GET', '/v1/notes/upload')[1])['history']
+            assert len(history) == 1 and history[0]['files'][0]['size'] == 4096
             return 200, b'ok'
         if self.path == reviews:
             kind = 'register' if json.loads(body)['head'] == 'abc' else 'conflict'
@@ -69,6 +72,10 @@ class Proxy(BaseHTTPRequestHandler):
             kind = 'submit'
         elif self.path.startswith('/v1/notes/') and self.command == 'POST':
             kind = 'note'
+        elif self.path.startswith('/v1/note-uploads/'):
+            assert self.headers['Content-Type'] == 'application/octet-stream'
+            assert body.partition(b'\n')[2] == bytes(4096)
+            kind = 'upload'
         elif self.path == '/v1/notes/probe':
             kind = 'read'
         else:
@@ -94,7 +101,7 @@ class Proxy(BaseHTTPRequestHandler):
                 assert process.wait(timeout=5) == 0
                 return None
             assert data == self.server.grants
-        if n == 1 and kind in ('submit', 'note', 'steer'):
+        if n == 1 and kind in ('submit', 'note', 'upload', 'steer'):
             return None
         return status, data
 

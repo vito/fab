@@ -38,11 +38,11 @@ type Callback {
   }
 
   """
-  GET or JSON POST. Writes are single-shot unless the caller supplies a
+  GET or JSON/binary POST. Writes are single-shot unless the caller supplies a
   replay-safe body and path. Files keep images and transcripts off stdout.
   """
   request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
-    chief: Boolean! = false, persistent: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
     # Host.service.ports only works while bound. The tunnel lands on
     # localhost; send that Host to pass the DNS-rebinding guard.
     let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
@@ -56,7 +56,13 @@ type Callback {
     if (persistent) { args += ["-H", "X-Fab-Persistent: 1"] }
     if (body != null) {
       c = c.withFile("/body.json", body)
-      args += ["--json", "@/body.json"]
+      if (binary) {
+        # --json and --data-binary buffer the whole upload. Reopen this
+        # immutable file at offset zero on every attempt instead.
+        args += ["-X", "POST", "-H", "Content-Type: application/octet-stream", "-T", "/body.json"]
+      } else {
+        args += ["--json", "@/body.json"]
+      }
     }
     let out = c.withExec(args, expect: ReturnType.ANY)
     let code = out.exitCode

@@ -28,6 +28,9 @@ let checkCallbacks(svc: Service!): Void {
   assert(message: refused) { refused.contains("nonce already used") and refused.contains("409") }
   let receipt = Dagger.notes(fab: svc).writeNote(ws: directory.asWorkspace, id: "probe", kind: NotesKind.TASK, text: "Unique note")
   assert(message: receipt) { receipt.contains("rev 1") }
+  let blob = container.from("alpine:3.22").withExec(["truncate", "-s", "4096", "/zeros.bin"]).file("/zeros.bin")
+  let upload = Dagger.notes(fab: svc).writeNote(ws: directory.asWorkspace, id: "upload", kind: NotesKind.TASK, text: "Unique upload", files: [blob])
+  assert(message: upload) { upload.contains("rev 1") }
   let chief = Dagger.fab(fab: svc)
   let read = chief.readNote(id: "probe").blocks.{{text}}[0]!.text
   assert(message: read) { read.contains("Unique note") }

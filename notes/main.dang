@@ -74,7 +74,7 @@ type Notes {
   }
 
   """
-  The notes tools: brief, readNote and writeNote.
+  The notes tools: brief, readNote, noteFile and writeNote.
   """
   agent(base: LLM!): LLM! @agent {
     let where = if (home != "") { `Your scope is ${home}: note ids are relative to it ("parked" is ${home}/parked), and "/" starts an absolute one.` } else { "" }
@@ -163,14 +163,18 @@ type Notes {
     images: [String!] = null,
     """One short caption per path."""
     captions: [String!] = null,
+    """Private Dagger Files, including uncommitted outputs. Up to 16, 64 MiB each, 128 MiB total. Omit to preserve, [] clears. Never published or previewed."""
+    files: [File!] = null,
+    """Optional captions in file order, one per file (empty for none)."""
+    fileCaptions: [String!] = null,
     ws: Workspace = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, labels)
     let f = fab
-    if (images != null or captions != null) {
-      if (f == null or ws == null or images == null) { raise "Images need paths, workspace and service" }
-      let payload = imageBody(ws!, JSON.encode(rec), images!, captions ?? [])
-      let response = callback.request(fab: f!, path: "/v1/notes/" + Random.string, body: payload, replay: true)
+    if (images != null or captions != null or files != null or fileCaptions != null) {
+      if (f == null) { raise "Attachments need a service" }
+      let payload = uploadBody(rec, files, fileCaptions, ws, images, captions)
+      let response = callback.request(fab: f, path: "/v1/note-uploads/" + Random.string, body: payload, replay: true, binary: true)
       let saved: {{receipt: String!}}! = JSON.decode(response.contents)
       return saved.receipt
     }
@@ -213,7 +217,8 @@ type Notes {
   Read one full note as JSON, current by default. Pass an evidence citation
   unchanged as id to follow its exact revision and optional image, even after
   a move. Copy the citation field into evidence to preserve the selection,
-  even when reading with images: [].
+  even when reading with images: []. Files are metadata only. Use noteFile
+  with the revision citation (without :image:N) and one-based file number.
   """
   readNote(
     """
@@ -232,10 +237,31 @@ type Notes {
     if (f == null) {
       return llmContent.withText(`Cannot read /${nid}: this session has no fab to read notes from.`)
     }
-    let query = if (rev != null) { `?rev=${rev}` } else { "" }
-    let res = call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F") + query, "")
+    let res = getNote(f, nid, rev)
     let view: {{note: Decoded!}}! = JSON.decode(res)
     callback.noteContent(fab: f, body: res, text: JSON.encode(view.note), images: images, rev: rev, cited: cited)
+  }
+
+  """
+  Fetch one private File by revision citation (note:42@3 from readNote)
+  and one-based index into files. Use the File in a container, not as
+  text. No checkout or original engine needed.
+  """
+  noteFile(citation: String!, index: Int!): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (!citation.containsMatch("^note:[1-9][0-9]*@[1-9][0-9]*$") or index < 1) {
+      raise "Supply a revision citation and one-based file number"
+    }
+    let f = fab
+    if (f == null) { raise "No service to fetch files from" }
+    let body = getNote(f, citation, null)
+    let view: {{pinned: Boolean, note: {{citation: String, files: [{{name: String!, size: Int!, sha256: String!}}!]}}!}}! = JSON.decode(body)
+    if (!(view.pinned ?? false) or view.note.citation != citation) { raise "Revision unavailable" }
+    let ref = (view.note.files ?? [])[index - 1]
+    if (ref == null) { raise `No file ${index} on ${citation}` }
+    let data = callback.request(fab: f, path: `/v1/note-files/${citation}/${index}`)
+    let sum = container.from("alpine:3.22").withFile("/data", data).withExec(["sha256sum", "/data"]).stdout.split(" ")[0]
+    if (data.size != ref.size or sum != ref.sha256) { raise "Incomplete or corrupt attachment" }
+    data.withName(ref.name)
   }
 
   # An id as given, made absolute: relative to the scope unless it starts
@@ -381,6 +407,11 @@ let checkPath(p: String!, what: String!): Void {
     }
   }
   null
+}
+
+let getNote(f: Service!, nid: String!, rev: Int): String! {
+  let query = if (rev != null) { `?rev=${rev}` } else { "" }
+  call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F") + query, "")
 }
 
 # Each note call names one revision. Keep that key for every attempt.
