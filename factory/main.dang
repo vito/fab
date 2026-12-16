@@ -282,7 +282,8 @@ type Factory {
     Abandon -> failed, without a question.
   - Errors in any effect -> failed, with a "failed" question. A message
     that could not reach the builder fails the step too, and is kept in
-    failure.pending for the retry to deliver. A reporter that fails, or
+    failure.pending with its image groups until a retry can deliver it,
+    even if observing the builder fails again. A reporter that fails, or
     cannot be spawned, is noted; the delivery goes on without a report.
   - An event that changes nothing still returns the waits in force.
 
@@ -338,7 +339,7 @@ type Factory {
     }
     d.sends = delivered
     if (!failures.isEmpty) {
-      d = sendFailed(d, failures, undelivered)
+      d = sendFailed(d, "could not reach the builder: " + failures.join("; "), undelivered)
     }
     JSON.encode(d)
   }
@@ -449,7 +450,9 @@ type Factory {
     if (w == "builder") {
       # A retry may replace a stopped builder; anything else leaves a
       # stopped builder stopped (someone stopped it).
-      return observeBuilder(s, retryGuidance(s, e), e.kind == "answered")
+      let retry = e.kind == "answered"
+      let guidance = if (retry) { retryGuidance(s, guidanceOf(s, e)) } else { "" }
+      return observeBuilder(s, guidance, retry)
     }
     if (w == "gate") {
       # A retry can follow a restack with no intervening builder settle.

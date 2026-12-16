@@ -1333,6 +1333,17 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   let r3p = parsed(stepOf(f, lostState, answerEv("Q-1", "Retry"), JSON.encode({{builderState: "IDLE"}})))
   assert { r3p.sends.length == 1 and r3p.sends[0]!.message.contains("Use British spelling.") }
 
+  # A retry that fails before sending keeps the original text and the
+  # owner's additional guidance. A plain Retry must not wrap it again.
+  let offline = JSON.encode({{error: "branch head unavailable"}})
+  let again = nextState(stepOf(f, lostState, answerEv("Q-1", "Retry\nKeep the title."), offline))
+  let still = stepOf(f, again, answerEv("Q-2", "Retry"), offline)
+  assert { parsed(still).state.failure!.error == "branch head unavailable" }
+  let resumed = parsed(stepOf(f, nextState(still), answerEv("Q-3", "Retry"), JSON.encode({{builderState: "IDLE"}})))
+  let message = resumed.sends[0]!.message
+  assert { resumed.state.failure == null and message.contains("Use British spelling.") and message.contains("Keep the title.") }
+  assert { message.split("never reached the builder").length == 2 }
+
   # Abandon: stays failed, question closed.
   let r5 = parsed(stepOf(f, nextState(o3), answerEv("Q-1", "Abandon"), none))
   assert { r5.transitions.isEmpty and r5.state.questions.isEmpty and r5.state.workstream.phase == "failed" }
@@ -1393,11 +1404,20 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   let partial = stepOf(f, nextState(out), JSON.encode({{kind: "steer", text: "British spelling", images: [shot], waitingOn: ["typo/scope"]}}), none)
   assert { parsed(partial).sends.isEmpty and parsed(partial).state.waitingOn == ["typo/scope"] }
   let answer = steerEv("Question: Which files?\nAnswer: README only")
+  # Losing contact while checking liveness must not consume the batch.
+  let failedSend = stepOf(f, nextState(partial), answer, JSON.encode({{error: "lookup failed"}}))
+  let retry = stepOf(f, nextState(failedSend), answerEv("Q-1", "Retry"), none)
   let resumed = stepOf(f, nextState(partial), answer, none)
   let r = parsed(resumed)
-  let media: {{sends: [{{images: [{{id: String!, caption: String!}}!]!, imageGroups: [{{text: String!, count: Int!}}!]!}}!]!, state: {{pendingGroups: [Decoded!]!}}!}}! = JSON.decode(resumed)
-  assert { media.sends[0]!.images.map { i => i.id } == [shot.id] }
-  assert { media.sends[0]!.imageGroups.map { g => g.text } == ["British spelling"] and media.state.pendingGroups.isEmpty }
+  [resumed, retry].each { result =>
+    let media: {{
+      sends: [{{images: [{{id: String!}}!]!, imageGroups: [{{text: String!}}!]!}}!]!,
+      state: {{pendingGroups: [Decoded!]!}}!,
+    }}! = JSON.decode(result)
+    assert { media.sends[0]!.images.map { i => i.id } == [shot.id] }
+    assert { media.sends[0]!.imageGroups.map { g => g.text } == ["British spelling"] and media.state.pendingGroups.isEmpty }
+    assert { parsed(result).sends[0]!.message.contains("README only") }
+  }
   assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
   assert { r.sends[0]!.resume and r.sends[0]!.message.contains("British spelling") and r.sends[0]!.message.contains("README only") }
   assert { wait.sends.isEmpty and tick.sends.isEmpty and r.state.round.planReminder == null }

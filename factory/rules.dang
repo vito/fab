@@ -844,7 +844,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed") {
-    return retrying(r, o, i, retryGuidance(d.state, e))
+    return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
     if (i == 1) {
@@ -890,7 +890,16 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   }
   let err = o.error
   if (err != null) {
-    return d.fail("build", err)
+    # Observation failed before we could deliver anything. Update the
+    # diagnostic, not the outstanding message, and keep any new guidance.
+    let r = d.fail("build", err)
+    let next = f ?? Failure(phase: "build")
+    next.error = err
+    if (guidance != "") {
+      next.pending = (next.pending + "\n\n" + ownerGuidance(guidance)).trimSpace
+    }
+    r.state.failure = next
+    return r
   }
   if (o.spawned != null) {
     return building(d, o)
@@ -899,7 +908,8 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
   }
-  d.send(b.handle, retryMessage(d.state, guidance), f.images ?? [], f.imageGroups ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
+  let message = retryMessage(d.state, retryGuidance(d.state, guidance))
+  d.send(b.handle, message, f.images ?? [], f.imageGroups ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
 # A steer outside build starts new work, even from failed (unlike Retry).
@@ -954,12 +964,13 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     return r.note("no builder yet: the steer was added to the brief")
   }
   r.state = forSteer(r.state)
+  let steer = Send(agent: b.handle, message: steerMessage(text), resume: true, images: images, imageGroups: groups)
   let phase = r.state.workstream.phase
   let err = o.error
   if (err != null) {
     # Through build, as a failed send is: done -> failed is no transition.
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
-    return moved.fail("build", err)
+    return sendFailed(moved, err, [steer])
   }
   if (phase == "deliver" or phase == "done") {
     # New work after delivery: the kick-back budget starts over.
@@ -979,7 +990,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.waitOn(spawned)
   }
-  r = r.send(b.handle, steerMessage(text), images, groups)
+  r.sends += [steer]
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
@@ -993,8 +1004,7 @@ let steerGuidance(text: String!): String! {
 
 # Sends failed to reach the builder: the step fails instead, keeping the
 # undelivered messages for the retry to deliver.
-let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
-  let error = "could not reach the builder: " + failures.join("; ")
+let sendFailed(d: Step!, error: String!, undelivered: [Send!]!): Step! {
   let r = d.fail("build", error)
   r.state.failure = Failure(
     phase: "build", error: error,
@@ -1005,16 +1015,16 @@ let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
   r
 }
 
+let ownerGuidance(text: String!): String! {
+  "Guidance from the owner:\n" + quoted(text)
+}
+
 # What a retry tells the builder beyond the failure: the owner's free-text
 # answer and the messages that never reached it.
-let retryGuidance(s: State!, e: Event!): String! {
-  if (e.kind != "answered") {
-    return ""
-  }
+let retryGuidance(s: State!, guidance: String!): String! {
   let parts: [String!]! = []
-  let g = guidanceOf(s, e)
-  if (g != "") {
-    parts += ["Guidance from the owner:\n" + quoted(g)]
+  if (guidance != "") {
+    parts += [ownerGuidance(guidance)]
   }
   let f = s.failure
   if (f != null) {
