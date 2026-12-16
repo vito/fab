@@ -64,7 +64,7 @@ let checkNotes(source: Workspace!): String! {
   let offline = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/ship", kind: NotesKind.QUESTION, text: "Ship it?", options: ["yes", "no"], recommended: "yes")
   assert(message: offline) { offline.contains("no fab") and offline.contains("QUESTION OPEN") }
   let noEvidence = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/d", kind: NotesKind.TASK, text: "done", status: NotesStatus.DONE) rescue { e: Error! => "refused: " + e.message }
-  assert(message: noEvidence) { noEvidence.contains("refused") and noEvidence.contains("evidence") }
+  assert(message: noEvidence) { noEvidence.contains("refused") and noEvidence.contains("evidence") and noEvidence.contains("RESULT path") }
   let optsOnTask = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/t", kind: NotesKind.TASK, text: "x", options: ["a"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: optsOnTask) { optsOnTask.contains("refused") and optsOnTask.contains("QUESTIONs only") }
   let badRec = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/r", kind: NotesKind.QUESTION, text: "x", options: ["a"], recommended: "b") rescue { e: Error! => "refused: " + e.message }

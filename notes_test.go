@@ -78,7 +78,12 @@ func TestTaskResults(t *testing.T) {
 		call(t, srv, "POST", "/v1/notes", bad, 400, nil)
 	}
 	checkWork()
-	putNotes(t, r, NoteInput{ID: task, Kind: "TASK", Text: "Compare models", Status: "DONE", Evidence: []string{a.ID, b.ID}})
+	done := NoteInput{ID: task, Kind: "TASK", Text: "Compare models", Status: "DONE"}
+	if _, err := r.Store.PutNote(ctx, done); err == nil || !strings.Contains(err.Error(), "RESULT path") {
+		t.Fatalf("missing evidence guidance: %v", err)
+	}
+	done.Evidence = []string{a.ID, b.ID}
+	putNotes(t, r, done)
 	if x, err := r.Store.NoteIndex(ctx); err != nil || !x.Ready("atlas/publish") {
 		t.Fatal(x, err)
 	}

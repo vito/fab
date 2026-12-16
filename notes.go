@@ -187,7 +187,7 @@ func (in NoteInput) normalize() (Note, error) {
 		return bad("status %q is not OPEN, DONE or DROPPED", in.Status)
 	}
 	if n.Status == "DONE" && len(n.Evidence) == 0 {
-		return bad("DONE needs evidence (a commit, PR, check or span)")
+		return bad("DONE needs evidence (a commit, PR, check, span or RESULT path)")
 	}
 	if n.Kind == "QUESTION" {
 		n.Design = in.Design == nil || *in.Design // an unflagged question is yours

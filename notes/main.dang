@@ -22,7 +22,7 @@ Who said it: the owner (USER), or an agent's reading (AGENT).
 enum Author { USER AGENT }
 
 """
-Where a note stands. Only a TASK takes DONE, with evidence: a commit, PR, check or span.
+Where a note stands. Only a TASK takes DONE, with evidence: a commit, PR, check, span or RESULT path.
 BLOCKED is derived by fab (a blocking question, an unresolved blockedBy),
 never written.
 """
@@ -269,7 +269,7 @@ type Notes {
       raise "note: DONE is for TASKs only. Cite evidence on a DECISION or RESULT without changing its status."
     }
     if (st == Status.DONE and ev.isEmpty) {
-      raise "note: DONE needs evidence (a commit, PR, check or span)"
+      raise "note: DONE needs evidence (a commit, PR, check, span or RESULT path)"
     }
     let opts = options ?? []
     if (kind != Kind.QUESTION) {
