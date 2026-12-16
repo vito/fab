@@ -275,11 +275,19 @@ view m =
                     Scopes -> onward "Notes" { m | scene = Notes }
                     Notes -> onward "Workstreams" work
                     Workstreams ->
-                        Html.details [ class "card small", style "padding" "12px 16px" ]
+                        div [ class "stack" ]
+                          [ Html.details [ class "card small", style "padding" "12px 16px" ]
+                            [ Html.summary [] [ strong [] [ text "Can a workstream finish without a pull request?" ] ]
+                            , Html.p [] [ text "Yes. Ask for a private investigation or walkthrough, or pick a design and tell the builder to stop there. If that changes the agreed outcome, the builder asks you first." ]
+                            , Html.p [] [ text "After blockers clear, the builder submits a conclusion, evidence and final report. Build goes straight to Done. The TASK records that evidence and unblocks dependent work. There’s no push, review verdict or GitHub delivery." ]
+                            , Html.p [] [ text "Silence or a missing push never counts. A missing PR plan still gets a reminder. A private result can’t replace a PR plan or a review repair." ]
+                            ]
+                          , Html.details [ class "card small", style "padding" "12px 16px" ]
                             [ Html.summary [] [ strong [] [ text "What if a review finding still matters after delivery?" ] ]
                             , Html.p [] [ text "PASS and merge don’t erase findings. Each is a past observation, not a current diagnosis. FIXED is the builder’s claim; a later review can mark it resolved or answered, or reopen it." ]
                             , Html.p [] [ text "Discuss a finding in Conversations, link existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
                             ]
+                          ]
 
                     Unblock -> Ui.when (m.answer /= "") (onward "Workstreams" { m | scene = Workstreams })
                     _ -> Ui.none
@@ -701,6 +709,7 @@ edges =
     [ Edge "intake" "build" "M170 77 V115" "Launch builder"
     , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
     , Edge "build" "gate" "M170 153 V191" "Valid push at turn end · even if blocked"
+    , Edge "build" "done" "M214 134 H246 Q262 134 262 150 V370 Q262 386 246 386 H214" "Agreed private result · evidence and final report · no blockers or PR work"
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · bad plan · missing push without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Kick back once more · Steer"
     , Edge "gate" "deliver" "M170 229 V275" "PASS · Accept risk and deliver a draft · Deliver anyway as a draft"

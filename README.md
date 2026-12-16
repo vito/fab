@@ -253,6 +253,38 @@ Without an engine, `fab serve --demo` (add `--demo-no-token` to see
 delivery fail) drives the UI with a built-in demo factory and fake agents,
 and seeds scopes to look at (`--demo-scopes=false` leaves them out).
 
+### Finishing privately, without a PR
+
+Ask for a report-only investigation, a design walkthrough, or a supported
+no-change conclusion in the brief or a steer. You can answer a blocking
+question with “Choose B and stop here; deliver the walkthrough privately.”
+If that changes the agreed deliverable, the builder must ask before switching.
+After blockers clear, the builder uses `submitPrivateResult(summary, evidence, html)`
+as its last action, waits for the receipt, and ends its turn. Include concrete
+findings or note ids and revisions; save captioned images with `writeNote`
+first. Workspace files alone won't survive release. The builder designs the
+final report itself, with the same sandbox as below.
+
+On settlement, Build goes straight to Done. **Delivery** keeps the conclusion,
+evidence and **Final report**. No branch publication, review or GitHub action
+is needed. This can't replace a planned PR, review repair or existing delivery.
+A missing plan still prompts once, then the ordinary push checks apply. A
+new steer or Retry requires a fresh private submission.
+
+**Already parked on a question before rollout?** Upgrade the server and
+factory checkout. Restarting the server alone leaves old tools in held
+sessions; **Upgrade session** deliberately refuses Build. Before answering,
+verify the builder is idle, no steps or prompts are pending, and everything
+worth keeping is in notes or otherwise saved. Releasing loses local edits,
+commits and in-memory context. With `fab serve` stopped, verify the holder PID
+and workstream against `$FAB_HOME/sessions/<path-with-~-for-slashes>.json`
+and the running `fab hold` command. Send SIGTERM to **that holder only**
+and wait for it to exit. Restart `fab serve`, then answer the last blocker
+with the choice, evidence locations and private stopping point. The steer
+starts a fresh builder with the new tools. If the session is already gone,
+just answer. Don't stop all holders. No historical failure or abandonment is
+converted: explicitly Retry a failed build or Steer to reopen work if wanted.
+
 ### The final report
 
 Open **Final report** on the workstream for a visual explanation of what
@@ -320,7 +352,7 @@ and replays prior calls as history, without renaming or executing them.
 - **A workstream is the TASK note at its path.** Its id is the path
   (`fab/notes/dogfood`); its TASK's first line is the title, the rest its
   brief. fab keeps that note (agents can't write it), marks it DONE with
-  the merged pull requests when the workstream is done (DROPPED if it is
+  the merged pull requests or private result and evidence (DROPPED if it is
   abandoned, OPEN again if it is reopened), and attaches
   agents, branches (`fab/<path>/<n>-<slug>`), pull requests, gate rounds
   and sessions to it. TASKs inside it are work split off. A workstream's

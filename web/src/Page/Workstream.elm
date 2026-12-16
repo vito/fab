@@ -563,6 +563,7 @@ type alias State =
     , gates : List Gate
     , answers : List FindingAnswer
     , report : String
+    , noPR : Maybe ( String, List String )
     }
 
 
@@ -599,14 +600,15 @@ stateOf v =
             D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
 
         dec =
-            D.map5 State
+            D.map6 State
                 (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
                 (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
+                (D.maybe (D.field "noPR" (D.map2 Tuple.pair (str "summary") (listOf "evidence" D.string))))
     in
-    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0 }, gates = [], answers = [], report = "" }
+    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0 }, gates = [], answers = [], report = "", noPR = Nothing }
 
 
 
@@ -771,7 +773,7 @@ header shared model d st =
                 ]
                 ++ List.map Ui.prChip st.prs
             )
-        , stepper w.phase st.round
+        , stepper w.phase st.round (st.noPR /= Nothing)
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -887,11 +889,11 @@ upgradeMenu upgrade =
         )
 
 
-stepper : String -> Api.Rounds -> Html msg
-stepper phase r =
+stepper : String -> Api.Rounds -> Bool -> Html msg
+stepper phase r private =
     let
         order =
-            Ui.mainPhases
+            if private then [ "intake", "build", "done" ] else Ui.mainPhases
 
         at =
             List.indexedMap Tuple.pair order |> List.filter (\( _, p ) -> p == phase) |> List.head |> Maybe.map Tuple.first
@@ -1324,7 +1326,7 @@ entryLink d e =
 isToolEntry : String -> Bool
 isToolEntry kind =
     String.startsWith "tool." kind
-        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.answer", "delivery.report" ]
+        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.noPR", "delivery.answer", "delivery.report" ]
 
 
 fieldStr : String -> D.Value -> String
@@ -1486,6 +1488,9 @@ story roles questions e =
 
         "delivery.answer" ->
             Just ( Icon.shieldCheck, "tone-cyan", [ text ("Round " ++ String.fromInt (fieldInt "round" d) ++ " · #" ++ String.fromInt (fieldInt "finding" d) ++ " · " ++ fieldStr "status" d) ] )
+
+        "delivery.noPR" ->
+            Just ( Icon.fileText, "tone-cyan", [ text "Builder submitted a private result and report" ] )
 
         "delivery.report" ->
             Just ( Icon.fileText, "tone-cyan", [ text "Private report submitted" ] )
@@ -1735,6 +1740,20 @@ delivery shared d st =
         planned =
             plannedPulls d st
 
+        result =
+            case st.noPR of
+                Nothing ->
+                    []
+
+                Just ( conclusion, evidence ) ->
+                    [ div [ class "private-result" ]
+                        [ Ui.pill Green [] [ Ui.icon Icon.fileText, text "Private result · no PR" ]
+                        , Html.p [] [ text conclusion ]
+                        , Html.strong [] [ text "Evidence" ]
+                        , Html.ul [] (List.map (\item -> Html.li [] [ text item ]) evidence)
+                        ]
+                    ]
+
         final =
             List.filter (\r -> r.name == "report.html") d.reports |> List.reverse |> List.head
     in
@@ -1750,6 +1769,7 @@ delivery shared d st =
                     )
                     st.prs
                     ++ planned
+                    ++ result
                     ++ [ case final of
                             Just r ->
                                 div [ class "list-item" ]

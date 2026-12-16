@@ -28,7 +28,7 @@ machine or tailnet, unauthenticated.
 - **Agents:**
   - **Builders** are bound to an engine-side checkout of the target repo.
     Their tools: editor, committer, read-only GitHub (the factory's token),
-    notes, and the delivery tools `planPullRequests` / `answerFinding`.
+    notes, and the delivery tools `planPullRequests` / `submitPrivateResult` / `answerFinding`.
   - **The gate** is `reviewer/` (fab's copy), which spawns finders and an
     editor.
   - **A reporter** writes the final report.
@@ -140,7 +140,12 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - Commits: `scope: summary`, at most 50 characters (scopes like `runner:`,
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
-- Push your branch when you're done, not after every commit. Hand fab the
+- For an agreed private investigation, walkthrough or supported no-change
+  conclusion, save evidence (including captioned images) in notes and use
+  `submitPrivateResult(summary, evidence, html)` with your final private HTML report
+  instead of pushing or planning PRs. If this changes the deliverable, ask a
+  blocking QUESTION first. Never substitute it for a repair or planned PR.
+- For changes, push when you're done, not after every commit. Hand fab the
   PR plan with `planPullRequests`. On a kick-back, use `answerFinding` for
   that round, not historical reports. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer

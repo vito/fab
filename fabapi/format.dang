@@ -365,7 +365,10 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   let text = (current["brief"] :: String) ?? str(w, "brief")
   let brief = ["BRIEF", indent(text, "  ")]
   let prs = objs(st, "prs")
-  let prLines = if (prs.isEmpty) { [] } else {
+  let result = obj(st, "noPR")
+  let prLines = if (result != null) {
+    ["PRIVATE RESULT (no PR)", indent(str(result, "summary"), "  ")] + strs(result, "evidence").map { item => "  · " + item }
+  } else if (prs.isEmpty) { [] } else {
     ["PULL REQUESTS"] + prs.map { p =>
       let url = str(p, "url")
       `  ${toString(num(p, "layer"))}. ${str(p, "branch")} → ${str(p, "base")} · ` + prLabel(p)

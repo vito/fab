@@ -13,7 +13,9 @@
 # are not all listed. The exact shapes are the types in types.dang and the
 # docs on `step`.
 #
-# Delivery: the builder decides the shape (one pull request, or a stack of
+# For an agreed private deliverable the builder uses submitPrivateResult
+# (summary, evidence and final HTML report), going directly from build to done.
+# PR delivery: the builder decides the shape (one pull request, or a stack of
 # them on fab/<ws>/1-<slug>, fab/<ws>/2-<slug>, ...) and writes each pull
 # request's title and body. It hands fab that plan, and its answers to the
 # gate's findings, with two narrow tools (delivery/: planPullRequests,
@@ -224,7 +226,11 @@ type Factory {
     branches fab/<ws>/<n>-<slug> when the brief asks for one, pushes them,
     and hands fab its plan (planPullRequests: branches bottom-up, a title
     and body each); -> build, waits on it.
-  - agent-settled (the builder, in build): reads its reply, its plan and
+  - agent-settled (the builder, in build): an explicit submitPrivateResult
+    from this attempt, without blockers or PR work, delivers the builder's
+    own final report and saves noPR (summary and evidence) -> done. No
+    branch checks, gate, GitHub delivery or separate reporter.
+    Otherwise reads its reply, its plan and
     answers (from the delivery journal) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. Unless waiting on a blocking note,
@@ -310,7 +316,7 @@ type Factory {
       # Discover once on intake, or on resuming a pre-existing workstream.
       # Don't make a PR poll or an idle tick depend on a new Git request.
       let w = workFor(s, e)
-      if (token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
+      if (token != null and s.privateRepo == null and ((w == "builder" and submitted.noPR == null) or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
       observe(s, e, prov)
@@ -547,10 +553,14 @@ type Factory {
     let h = b.handle
     let a = Dagger.agent(handle: h)
     let st = toString(a.state) rescue {
-      err: Error! => return Observed(
-        spawned: spawnBuilder(s, guidance),
-        notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
-      )
+      err: Error! => {
+        # A lost session needn't recreate an already journaled deliverable.
+        if (submitted.noPR != null) { return Observed(builderState: "GONE") }
+        return Observed(
+          spawned: spawnBuilder(s, guidance),
+          notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
+        )
+      }
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(builderState: st)
@@ -563,6 +573,9 @@ type Factory {
     }
     let reply = a.snapshot.lastReply rescue { err: Error! => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
+    if (submitted.noPR != null) {
+      return Observed(builderState: st, builderReply: reply, builderError: why)
+    }
     let planned = refreshHeads(s, submitted.plan ?? planAt(s, ""))
     let top = planned.layers.takeLast[0] ?? Layer(branch: "")
     Observed(

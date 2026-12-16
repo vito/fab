@@ -9,7 +9,7 @@ func TestSeedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	for _, id := range []string{"shots", "typo", "sample"} {
+	for _, id := range []string{"shots", "typo", "sample", "investigate", "walkthrough"} {
 		_, ev, err := st.CreateWorkstream(t.Context(), Workstream{ID: id, Title: id, Repo: "vito/fab"})
 		if err != nil {
 			t.Fatal(err)
@@ -18,8 +18,16 @@ func TestSeedDelivery(t *testing.T) {
 		if id == "sample" {
 			state = `{"workstream":{"phase":"done","id":"sample"},"round":{"build":2,"gate":1},"agents":[{"handle":"R","role":"report"}],"report":{"round":1,"status":"writing","handle":"R"}}`
 		}
+		if id == "investigate" {
+			state = `{"workstream":{"phase":"build","id":"investigate"},"round":{"build":1},"agents":[{"handle":"B-investigate","role":"builder"}]}`
+		}
+		var reports []Report
+		if id == "walkthrough" {
+			state = `{"workstream":{"phase":"done","id":"walkthrough"},"round":{"build":1},"noPR":{"summary":"The owner chose the compact layout. No implementation was requested.","evidence":["/walkthrough/screens r1 · Two mobile layouts","/walkthrough/choice r2 · Compact selected"]},"prs":[],"report":{"round":0,"status":"done"}}`
+			reports = []Report{{WS: id, Name: "report.html", URL: reportURL(id, "report.html"), At: ev.At}}
+		}
 		ev.writer = "test-" + id
-		if err := st.ApplyStep(t.Context(), ev, []byte(`{}`), StepResult{State: State(state)}, nil); err != nil {
+		if err := st.ApplyStep(t.Context(), ev, []byte(`{}`), StepResult{State: State(state)}, reports); err != nil {
 			t.Fatal(err)
 		}
 	}

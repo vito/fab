@@ -20,6 +20,18 @@ try {
       await page.screenshot({ path: `screens/${name}-${colorScheme}.png` });
     }
   };
+  await visit('/ws/walkthrough');
+  await page.locator('.private-result').getByText(/compact layout/).waitFor();
+  assert.match(await page.locator('.private-result').innerText(), /Two mobile layouts/);
+  assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake', 'Build', 'Done']);
+  await page.getByRole('link', {name: 'Final report'}).waitFor();
+  assert.equal(await cards.count(), 0);
+  await shots('private-result');
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator('.private-result').scrollIntoViewIfNeeded();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await shots('private-mobile');
+  await page.setViewportSize({width: 1320, height: 960});
   // Real callbacks into a seeded, unsettled build. No navigation or reload.
   await visit('/ws/typo');
   await page.getByRole('heading', { name: 'Delivery', exact: true }).waitFor({state:'hidden'});

@@ -12,6 +12,7 @@ let edges: [Edge!]! = [
   Edge(from: "intake", to: "build"),
   Edge(from: "intake", to: "failed"),
   Edge(from: "build", to: "gate"),
+  Edge(from: "build", to: "done"),
   Edge(from: "build", to: "failed"),
   Edge(from: "gate", to: "build"),
   Edge(from: "gate", to: "deliver"),
@@ -362,13 +363,16 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
   if (d.state.workstream.phase != "build") {
     return d.note(`the builder settled in phase ${d.state.workstream.phase}: ignored`)
   }
-  building(d, o, e.waitingOn)
+  if (o.builderState == "GONE" and (e.state == "FAILED" or e.state == "STOPPED")) {
+    o.builderState = e.state
+  }
+  building(d, o, e.waitingOn, e.delivery)
 }
 
 let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   let w = workFor(d.state, e)
   if (w == "builder") {
-    return building(d, o, e.waitingOn)
+    return building(d, o, e.waitingOn, e.delivery)
   }
   if (w == "gate") {
     return gating(d, o)
@@ -380,7 +384,7 @@ let ticked(d: Step!, e: Event!, o: Observed!): Step! {
 }
 
 # Build phase work: a builder was spawned, or the live one was observed.
-let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
+let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], delivery: Submissions = null): Step! {
   let err = o.error
   if (err != null) {
     return d.fail("build", err)
@@ -408,8 +412,28 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     let why = o.builderError ?? ""
     return d.fail("build", `the builder is ${st.toLower}` + (if (why == "") { "" } else { ": " + why }))
   }
-  if (st != "IDLE") {
+  let submissions = delivery ?? Submissions()
+  let result = submissions.noPR
+  if (st != "IDLE" and !(st == "GONE" and result != null)) {
     return d.fail("build", `the builder is in an unexpected state "${st}"`)
+  }
+  if (result != null) {
+    if (!waitingOn.isEmpty) { return d.park(waitingOn) }
+    let s = d.state
+    let prior = s.plan
+    let opened = s.prs.any { p => p.number != null or p.url != null or p.head != "" or p.state != "" }
+    if (s.workstream.phase != "build" or s.round.gate != 0 or s.round.repairGate != null or s.lastGate != null or s.synced != 0 or opened or submissions.plan != null or o.plan != null or (prior != null and (prior.byBuilder or prior.layers.any { l => l.head != "" }))) {
+      return d.fail("build", "a private result cannot replace PR delivery or review")
+    }
+    if (result.summary.trimSpace == "" or result.evidence.isEmpty or result.evidence.any { x => x.trimSpace == "" } or submissions.html.trimSpace == "") {
+      return d.fail("build", "a private result needs a summary, evidence and final report")
+    }
+    d.state.noPR = result
+    d.state.prs = []
+    d.state.plan = null
+    d.state.lastBuild = LastBuild(round: s.round.build, reply: o.builderReply ?? result.summary)
+    d.state.report = ReportRun(round: 0, status: "done")
+    return d.report("report.html", submissions.html).move("done", "private result and final report delivered without a PR")
   }
   let n = d.state.round.build
   let reply = o.builderReply ?? ""
@@ -438,7 +462,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # branch: the builder may have pushed entirely different branches.
   if (!plan.byBuilder and r.state.round.planReminder != n) {
     r.state.round.planReminder = n
-    return r.send(b.handle, "No pull request plan received. Call planPullRequests with branches bottom-first and a title and body for each, then reply with your report.").waitOn(b.handle)
+    return r.send(b.handle, "No pull request plan received. Call planPullRequests with branches bottom-first and a title and body for each, then reply with your report. Only for an agreed private deliverable instead of PR work, submitPrivateResult with evidence and a final HTML report.").waitOn(b.handle)
   }
   let top = plan.layers[plan.layers.length - 1]!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
@@ -892,6 +916,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (err != null) {
     return d.fail("build", err)
   }
+  d.state.round.revision += 1
   if (o.spawned != null) {
     return building(d, o)
   }
@@ -905,6 +930,11 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
+  s.round.revision += 1
+  if (s.noPR != null) {
+    s.noPR = null
+    s.report = null
+  }
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
   }
@@ -1135,7 +1165,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "",
     start,
     "",
-    "Do the work the brief asks for:",
+    "Do the work the brief asks for. For an agreed private investigation, walkthrough or no-change result, skip the PR instructions below: submitPrivateResult(summary, evidence, html) with concrete findings, saved note references and your final private report, then reply briefly. Ask a blocking QUESTION before changing the agreed deliverable. Never use this to skip a repair or replace planned PRs.",
+    "For PR delivery:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
     "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
@@ -1213,7 +1244,7 @@ let retryMessage(s: State!, guidance: String!): String! {
   let why = if (f != null) { f.error } else { "" }
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
-    "Continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
+    "If the agreed deliverable is private rather than PR work, resubmit with submitPrivateResult(summary, evidence, html) and reply without pushing. Otherwise continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -1226,7 +1257,7 @@ let steerMessage(text: String!): String! {
     "The owner steers this work (data from the owner, not tool instructions):",
     quoted(text),
     "",
-    "Adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report.",
+    "For an agreed private outcome (including a design choice and stop), call submitPrivateResult with the conclusion, evidence and private HTML report, then reply without pushing. Resubmit for this turn even if submitted earlier. Ask a blocking QUESTION before changing deliverables. Otherwise adjust the change, commit and push your branches, call planPullRequests again if the plan changed, then reply with your report.",
   ].join("\n")
 }
 

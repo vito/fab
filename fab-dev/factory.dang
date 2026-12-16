@@ -841,6 +841,7 @@ let checkFactoryTools(source: Workspace!): String! {
   assert(message: text) { text.contains("not an HTML document") }
   # Only the narrow tools, no grants or plumbing.
   let dt = d.agent(base: llm).tools
+  assert(message: dt) { dt.contains("## submitPrivateResult") }
   assert { dt.contains("## planPullRequests") and dt.contains("## answerFinding") and !dt.contains("## workstream") and !dt.contains("## agent") }
   assert(message: dt) { !dt.contains("## reportTools") and !dt.contains("## planProblems") and !dt.contains("## attachable") }
   # The workspace is filled from the agent's own, not asked of the model.
@@ -997,7 +998,18 @@ let checkFactoryHandoff(source: Workspace!): String! {
   let state = JSON.encode({{workstream: {{id: "sample", repo: "vito/fab", phase: "deliver"}}, report: {{round: 1, handle: "gone", status: "writing"}}}})
   let result = factory(ws: source).step(state: state, event: JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{html: html}}}}))
   assert(message: result) { result.contains("report.html") and result.contains("private") }
-  "accepted revisions, finding and private report without agent messages"
+  let investigation = Dagger.delivery(workstream: "investigate", fab: svc, writer: "test-investigate")
+  let ok = investigation.submitPrivateResult(summary: "No change needed", evidence: ["Trace shows a cache hit"], html: html)
+  assert { ok.contains("saved") }
+  let public = callback.request(fab: svc, path: "/v1/workstreams/investigate").contents
+  assert { !public.contains("<p>private") and public.contains("delivery.noPR") }
+  # A real observation of a lost builder with the journal entry: no
+  # replacement, branch lookup, gate, GitHub delivery or reporter.
+  let build = JSON.encode({{workstream: {{id: "investigate", repo: "sample/atlas", phase: "build"}}, agents: [{{role: "builder", handle: "gone"}}]}})
+  let event = JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{noPR: {{summary: "No change needed", evidence: ["Trace shows a cache hit"]}}, html: html}}}})
+  let recovered = factory(ws: source).step(state: build, event: event)
+  assert(message: recovered) { parsed(recovered).state.workstream.phase == "done" and parsed(recovered).reports[0]!.html == html }
+  "accepted revisions, finding, private result and report without agent messages"
 }
 
 # A gone builder never strands the work: a tick in intake retries the spawn
@@ -1370,6 +1382,57 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   let r11 = parsed(stepOf(f, inDeliver, ev("tick"), none))
   assert { r11.transitions.map { t => [t.from, t.to] } == [["deliver", "failed"]] and r11.state.failure!.error.contains("no pull request was opened") }
   "failures: spawn, builder, nothing pushed, gate, deliver; retry and abandon"
+}
+
+let checkPrivateResult(f: Dagger.Factory!): String! {
+  let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let html = "<html><p>Cache hit confirmed.</p></html>"
+  let delivery = {{noPR: {{summary: "No change needed", evidence: ["Trace shows a cache hit"]}}, html: html}}
+  let finish = JSON.encode({{kind: "agent-settled", handle: builderH, delivery: delivery}})
+  let idleBuilder = JSON.encode({{builderState: "IDLE", builderReply: "No PR needed"}})
+  let done = stepOf(f, started, finish, idleBuilder)
+  let r = parsed(done)
+  assert { r.transitions.map { t => [t.from, t.to] } == [["build", "done"]] and !r.again and r.waits.isEmpty and r.sends.isEmpty }
+  assert { r.state.prs.isEmpty and r.state.plan == null and r.state.lastGate == null and r.state.lastBuild!.head == "" }
+  assert { nextState(done).contains("Trace shows a cache hit") and !nextState(done).contains(html) }
+  assert { r.reports[0]!.name == "report.html" and r.reports[0]!.html == html and r.state.report!.status == "done" }
+  let duplicate = parsed(stepOf(f, nextState(done), finish, idleBuilder))
+  assert { duplicate.transitions.isEmpty and duplicate.reports.isEmpty }
+  let reopened = nextState(stepOf(f, nextState(done), steerEv("Implement instead"), none))
+  assert { !reopened.contains("Trace shows a cache hit") and parsed(stepOf(f, reopened, settledEv(builderH), idleBuilder)).sends[0]!.message.contains("planPullRequests") }
+  let lost = parsed(stepOf(f, started, JSON.encode({{kind: "tick", delivery: delivery}}), JSON.encode({{builderState: "GONE"}})))
+  assert { lost.state.workstream.phase == "done" and lost.reports[0]!.html == html }
+  # The identical reply, but no submission: remind, then fail without a push.
+  let reminded = nextState(stepOf(f, started, settledEv(builderH), idleBuilder))
+  let failed = nextState(stepOf(f, reminded, settledEv(builderH), idleBuilder))
+  assert { phaseOf(failed) == "failed" }
+  let retried = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), none))
+  assert { parsed(stepOf(f, retried, finish, idleBuilder)).state.workstream.phase == "done" }
+  let question = JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ["typo/design"], delivery: delivery}})
+  let parked = nextState(stepOf(f, started, question, idleBuilder))
+  assert { phaseOf(parked) == "build" and !parked.contains("Trace shows a cache hit") }
+  let answer = steerEv("Select B and stop here")
+  # A build parked by the old factory: no submission yet. Releasing its
+  # holder before answering gives the replacement the new tools.
+  let old = nextState(stepOf(f, started, JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ["typo/design"]}}), idleBuilder))
+  let fresh = nextState(stepOf(f, old, answer, JSON.encode({{spawned: "replacement"}})))
+  let task = f.replacementTask(state: fresh, kickback: false)
+  assert { task.contains("Select B and stop here") and task.contains("submitPrivateResult") }
+  let resumed = stepOf(f, parked, answer, none)
+  assert { parsed(resumed).sends[0]!.message.contains("submitPrivateResult") }
+  let walk = {{noPR: {{summary: "Selected B", evidence: ["/typo/design r2", "/typo/screens r1"]}}, html: "<html>Side by side</html>"}}
+  let selected = stepOf(f, nextState(resumed), JSON.encode({{kind: "agent-settled", handle: builderH, delivery: walk}}), idleBuilder)
+  assert { phaseOf(nextState(selected)) == "done" and nextState(selected).contains("Selected B") }
+  let rollout = stepOf(f, fresh, JSON.encode({{kind: "agent-settled", handle: "replacement", delivery: walk}}), idleBuilder)
+  assert { phaseOf(nextState(rollout)) == "done" and nextState(rollout).contains("Selected B") }
+  let failedBeforeRestart = JSON.encode({{kind: "agent-settled", handle: builderH, state: "FAILED", delivery: delivery}})
+  assert { parsed(stepOf(f, started, failedBeforeRestart, JSON.encode({{builderState: "GONE"}}))).state.workstream.phase == "failed" }
+  let repair = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", blockReport)))
+  assert { parsed(stepOf(f, repair, finish, idleBuilder)).state.workstream.phase == "failed" }
+  ["FAILED", "STOPPED"].each { st =>
+    assert { parsed(stepOf(f, started, finish, JSON.encode({{builderState: st}}))).state.workstream.phase == "failed" }
+  }
+  "private investigation and design selection: durable report, waiting, recovery and PR guards"
 }
 
 let checkFactoryWaiting(f: Dagger.Factory!): String! {

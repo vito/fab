@@ -133,6 +133,8 @@ type Rounds {
   Build rounds started: 1 for the first build, +1 per kick-back or new steer outside build.
   """
   build: Int! = 0
+  # Fence private submissions across steers and retries within a build.
+  revision: Int! = 0
   """
   Gate round assigned to this build for repair, through retries and builder replacement.
   """
@@ -302,6 +304,8 @@ type State {
   """
   asked: Int! = 0
   lastBuild: LastBuild = null
+  # Accepted private result; the HTML lives in report.html, not state.
+  noPR: PrivateResult = null
   lastGate: LastGate = null
   """
   Every gate round that reached a verdict, oldest first: the pull requests'
@@ -353,13 +357,21 @@ type Event {
   # Snapshot from the runner, not part of the stored event.
   waitingOn: [String!]! = []
   environments: Environments! = Environments()
+  # The runner may have observed failure before the session disappeared.
+  state: String = null
   handle: String = null
   question: String = null
   answer: String = null
   text: String = null
 }
 
+type PrivateResult {
+  summary: String!
+  evidence: [String!]!
+}
+
 type Submissions {
+  noPR: PrivateResult = null
   plan: Plan = null
   answers: [Answer!]! = []
   html: String! = ""
