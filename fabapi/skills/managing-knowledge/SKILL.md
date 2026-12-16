@@ -12,8 +12,8 @@ unclear, show the proposed change and ask whether to record it.
 
 Most conversation needs no proposal. In Conversations, use `proposeNote`
 when asked to draft, or `writeNote` directly when asked to write. Otherwise,
-propose proactively only when there's something new: a durable choice,
-concrete intended work not yet tracked, or a meaningful unresolved question.
+propose proactively only when there's something new: a durable choice, a
+useful output, untracked work or a meaningful unresolved question.
 Don't repeat notes, briefs or drafts just to summarize progress.
 
 Before proposing a DECISION, ask: **Would this still help a fresh chief
