@@ -30,9 +30,12 @@ type proposal struct {
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived only for display
 }
 
-// Only a new or reopened question acquires an owner. Revising an open
-// question cannot change its owner, even if a nearer TASK is proposed.
-func (p proposal) asksQuestion() bool {
+// New results and new or reopened questions go under their intended TASK.
+// Revising an open question cannot change its owner, even if a nearer TASK is proposed.
+func (p proposal) needsParent() bool {
+	if p.Note.Kind == "RESULT" {
+		return p.Base == nil
+	}
 	return p.Note.NeedsAnswer() && (p.Base == nil || !p.Base.NeedsAnswer())
 }
 
@@ -75,7 +78,7 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 		return nil, err
 	}
 	for i, p := range out {
-		if p.State == "pending" && p.asksQuestion() {
+		if p.State == "pending" && p.needsParent() {
 			out[i].Prerequisite, err = proposedParent(ctx, s.db, id, p.Note.ID)
 			if err != nil {
 				return nil, err
@@ -123,7 +126,7 @@ func (p *proposal) revise(in NoteInput) error {
 	if in.Labels == nil {
 		in.Labels = old.Labels
 	}
-	if in.BlockedBy == nil && in.Kind != "DECISION" {
+	if in.BlockedBy == nil && !knowledge(in.Kind) {
 		in.BlockedBy = old.BlockedBy
 	}
 	if old.Kind == "QUESTION" && in.Kind == "QUESTION" {
@@ -148,6 +151,9 @@ func (p *proposal) revise(in NoteInput) error {
 		return ErrInvalidNote{"only TASKs take DONE"}
 	}
 	if p.Base != nil {
+		if err := n.checkRevision(*p.Base); err != nil {
+			return err
+		}
 		n.Labels = mergeLabels(p.Base.Labels, n.Labels)
 		if p.Base.NeedsAnswer() {
 			if !n.NeedsAnswer() {
@@ -307,7 +313,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		if err != nil {
 			return p, err
 		}
-		if p.asksQuestion() {
+		if p.needsParent() {
 			parent, err := proposedParent(ctx, tx, id, target)
 			if err != nil {
 				return p, err

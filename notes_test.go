@@ -13,6 +13,73 @@ import (
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
 
+func TestTaskResults(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	const task = "atlas/eval"
+	putNotes(t, r,
+		NoteInput{ID: task, Kind: "TASK", Text: "Compare models"},
+		NoteInput{ID: task + "/metric", Kind: "DECISION", Text: "Use accuracy", By: "USER"},
+		NoteInput{ID: task + "/dataset", Kind: "QUESTION", Text: "Which dataset?"},
+		NoteInput{ID: "atlas/publish", Kind: "TASK", Text: "Publish", BlockedBy: []string{task}})
+	checkWork := func() {
+		t.Helper()
+		x, err := r.Store.NoteIndex(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready := x.ReadyTasks(""); len(ready) != 1 || ready[0].ID != task || ready[0].Rev != 1 || !x.Blocked("atlas/publish") || !x.Notes[task+"/dataset"].NeedsAnswer() || len(x.WS) != 0 {
+			t.Fatalf("work changed: %+v, ready: %+v", x, ready)
+		}
+	}
+	checkWork()
+	a := NoteInput{ID: task + "/model-a", Kind: "RESULT", Text: "**80%**", Evidence: []string{"run:1"}, Uploads: []ImageUpload{screenshot(t, 2)}}
+	b := NoteInput{ID: task + "/model-b", Kind: "RESULT", Text: "**90%**", By: "USER", Evidence: []string{"run:2"}}
+	for _, in := range []NoteInput{a, b} {
+		call(t, srv, "POST", "/v1/notes", in, 201, nil)
+	}
+	a.Text, a.Evidence, a.Uploads = "**82%**", []string{"run:3"}, nil
+	call(t, srv, "POST", "/v1/notes", a, 201, nil)
+	var list struct{ Notes []NoteView }
+	call(t, srv, "GET", "/v1/notes?scope="+task+"&kind=RESULT", nil, 200, &list)
+	if ns := list.Notes; len(ns) != 2 || ns[0].ID != a.ID || ns[0].Rev != 2 || ns[1].ID != b.ID || ns[1].Rev != 1 || ns[1].By != b.By || ns[1].Text != b.Text || !slices.Equal(ns[1].Evidence, b.Evidence) {
+		t.Fatal(list)
+	}
+	var got struct {
+		Note    NoteView
+		History []Note
+	}
+	call(t, srv, "GET", noteURL(a.ID), nil, 200, &got)
+	if h, n := got.History, got.Note; len(h) != 2 || h[0].Text != "**80%**" || !slices.Equal(h[0].Evidence, []string{"run:1"}) || n.Text != a.Text || n.By != "AGENT" || !slices.Equal(n.Evidence, a.Evidence) || len(n.Images) != 1 || !slices.Equal(h[0].Images, n.Images) {
+		t.Fatal(got)
+	}
+	for _, q := range []BriefQuery{{Scope: task}, {Scope: task, Decisions: true}, {Scope: task + "/next"}} {
+		brief, err := r.Store.Brief(ctx, q)
+		if err != nil || !strings.Contains(brief, "Use accuracy") {
+			t.Fatal(q, brief, err)
+		}
+		for _, want := range []string{"RESULTS", "model-a", "82%", "run:3", "1 image(s)", "model-b", "90%"} {
+			if strings.Contains(brief, want) != (q.Scope == task && !q.Decisions) {
+				t.Fatal(q, want, brief)
+			}
+		}
+	}
+	for _, bad := range []NoteInput{
+		{ID: task, Kind: "RESULT"}, {ID: task + "/dataset", Kind: "RESULT"},
+		{ID: "stray", Kind: "RESULT"}, {ID: a.ID, Kind: "TASK"},
+		{ID: a.ID, Kind: "RESULT", Status: "DONE", Evidence: a.Evidence},
+		{ID: a.ID, Kind: "RESULT", BlockedBy: []string{task}},
+	} {
+		bad.Text = "invalid"
+		call(t, srv, "POST", "/v1/notes", bad, 400, nil)
+	}
+	checkWork()
+	putNotes(t, r, NoteInput{ID: task, Kind: "TASK", Text: "Compare models", Status: "DONE", Evidence: []string{a.ID, b.ID}})
+	if x, err := r.Store.NoteIndex(ctx); err != nil || !x.Ready("atlas/publish") {
+		t.Fatal(x, err)
+	}
+}
+
 func TestNoteRequestReplay(t *testing.T) {
 	srv, r := apiServer(t)
 	in := NoteInput{ID: "one", Kind: "TASK", Text: "original"}

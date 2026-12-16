@@ -70,6 +70,41 @@ func TestConversationProposal(t *testing.T) {
 	}
 }
 
+func TestProposedResult(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	id, err := r.Store.accept(ctx, "", "Compare", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	propose := func(n NoteInput) proposalRequest {
+		t.Helper()
+		p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proposalRequest{Version: p.Version, Note: n}
+	}
+	task := propose(NoteInput{ID: "eval", Kind: "TASK", Text: "Compare"})
+	result := propose(NoteInput{ID: "eval/a", Kind: "RESULT", Text: "80%", Evidence: []string{"run:1"}})
+	ps, err := r.Store.proposals(ctx, id)
+	if err != nil || len(ps) != 2 || ps[1].Prerequisite != task.Note.ID {
+		t.Fatal(ps, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", result); err == nil {
+		t.Fatal("accepted result before task")
+	}
+	for _, req := range []proposalRequest{task, result} {
+		if _, err := r.changeProposal(ctx, id, "accept", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil || !x.Ready(task.Note.ID) || x.Notes[result.Note.ID].By != "AGENT" || !slices.Equal(x.Notes[result.Note.ID].Evidence, result.Note.Evidence) {
+		t.Fatal(x, err)
+	}
+}
+
 func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)

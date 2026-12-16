@@ -419,7 +419,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 // model (and its provider) is what its agents converse with, as Dagger's
 // llm(model:, provider:) takes them (GET /v1/models lists a catalogue);
 // none: the engine's default. 400: a bad path, blockedBy or provider; 409:
-// the path is a workstream's already, or a QUESTION's or DECISION's.
+// the path is a workstream's already, or belongs to a non-TASK note.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title, Brief, Repo, Base, Path string
