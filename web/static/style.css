@@ -873,6 +873,8 @@ html:has(.reader[open]) { overflow: hidden; }
 .note-body .note-card-question + .note-card-text { font-weight: 550; }
 .note-body .tags, .note-body .hint, .proof { margin-top: 14px; }
 .note-body .label { white-space: normal; }
+.note-file { margin-top: 6px; overflow-wrap: anywhere; }
+.note-file + .note-file { padding-top: 6px; border-top: 1px solid var(--border); }
 .citation-links { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .pinned-image { margin-bottom: 16px; font-size: 14px; }
 .pinned-image .private-thumb { display: block; width: 100%; margin-bottom: 8px; overflow: hidden; padding: 0; }
