@@ -391,7 +391,10 @@ try {
   compareSchema(sample, await read(`${task}/sample`));
   compareSchema(blockedTask, await read(task));
   compareSchema(asking, await read(question));
+  await note({ id: `${task}/previous`, kind: 'RESULT', text: 'Earlier sample', status: 'DROPPED' });
   await nav('Scopes');
+  await page.locator(`[data-scope="${task}/sample"] .node-icon.tone-cyan[title="result"]`).waitFor();
+  await page.locator(`[data-scope="${task}/previous"] .node-icon.tone-muted[title*="dropped"]`).waitFor();
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
   await scope.click();

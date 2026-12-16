@@ -310,9 +310,15 @@ node model ss s =
         isCollapsed =
             Set.member s.path model.collapsed
 
+        droppedResult =
+            s.kind == "RESULT" && s.status == "DROPPED"
+
         ( i, tone ) =
             if s.phase /= "" then
                 ( Ui.phaseIcon s.phase, "tone-blue" )
+
+            else if droppedResult then
+                ( Icon.circleX, "tone-muted" )
 
             else
                 case s.kind of
@@ -356,7 +362,7 @@ node model ss s =
             , Html.Events.preventDefaultOn "click" (Json.succeed ( Select s.path, True ))
             ]
             [ span [ class "node-name" ]
-                [ span [ class "node-icon", class tone, title (String.toLower s.kind) ] [ Ui.icon i ]
+                [ span [ class "node-icon", class tone, title (if droppedResult then "result · dropped" else String.toLower s.kind) ] [ Ui.icon i ]
                 , span [ class "node-seg" ] [ text seg ]
                 , Ui.when (s.title /= "") (span [ class "node-title" ] [ text s.title ])
                 ]
