@@ -13,6 +13,104 @@ import (
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
 
+func TestNoteRevisionLinks(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	type response struct {
+		Note    NoteView
+		History []Note
+		Pinned  bool
+		Image   int
+	}
+	get := func(id, query string) response {
+		t.Helper()
+		var out response
+		call(t, srv, "GET", noteURL(id)+query, nil, 200, &out)
+		return out
+	}
+	task := NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders"}
+	views := NoteInput{ID: task.ID + "/check", Kind: "RESULT", Text: "Draft"}
+	choice := NoteInput{ID: task.ID + "/choice", Kind: "QUESTION", Text: "Which view?"}
+	putNotes(t, r, task, views, views, choice)
+	if _, _, err := r.Store.AnswerNote(ctx, choice.ID, "The second"); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(choice.ID, "?rev=2"); got.Note.AnsweredQuestion != choice.Text {
+		t.Fatal(got)
+	}
+	views.Text = "Export menu"
+	views.Uploads = []ImageUpload{screenshot(t, 3), screenshot(t, 6)}
+	views.Uploads[1].Caption = "Download menu"
+	putNotes(t, r, views)
+	third := get(views.ID, "").Note
+	if third.Rev != 3 || third.Citation == "" {
+		t.Fatal(third)
+	}
+	selected := third.Citation + ":image:2"
+	// An independent decision and a TASK, each with mixed evidence.
+	decision := NoteInput{ID: "docs/selection", Kind: "DECISION", By: "USER", Text: "Use " + views.ID,
+		Evidence: []string{views.ID, "see " + selected, selected, "org/repo#7"}}
+	putNotes(t, r, decision, decision)
+	answer := get(decision.ID, "").Note.Citation
+	task.Status, task.Evidence = "DONE", []string{answer, selected}
+	putNotes(t, r, task)
+	views.Text, views.Uploads = "Replaced", []ImageUpload{screenshot(t, 8)}
+	putNotes(t, r, views)
+	for _, from := range []string{task.ID, "archive/run"} {
+		to := "archive/run"
+		if from == to {
+			to = "moved"
+		}
+		if err := r.MoveScope(ctx, from, to); err != nil {
+			t.Fatal(err)
+		}
+		call(t, srv, "GET", noteURL(from+"/check")+"?rev=3", nil, 404, nil)
+		current := get(to+"/check", "")
+		if current.Note.Rev != 4 || current.Pinned || current.History[2].Citation != third.Citation || len(current.Note.Images) != 1 {
+			t.Fatal(current)
+		}
+		if got := get(to, "").Note; !slices.Equal(got.Evidence, task.Evidence) || len(got.Links) != 2 || got.Links[1].ID != current.Note.ID {
+			t.Fatal(got)
+		}
+		for _, d := range []Note{get(answer, "").Note.Note, get(decision.ID, "").History[0]} {
+			if d.Text != decision.Text || !slices.Equal(d.Evidence, decision.Evidence) || len(d.Links) != 1 || d.Links[0].ID != current.Note.ID || d.Links[0].Image != 2 {
+				t.Fatal(d)
+			}
+		}
+		for _, pinned := range []response{get(selected, ""), get(current.Note.ID, "?rev=3")} {
+			if !pinned.Pinned || pinned.Note.ID != current.Note.ID || pinned.Note.Rev != 3 || pinned.Note.Text != third.Text || !slices.Equal(pinned.Note.Images, third.Images) || len(pinned.History) != 0 {
+				t.Fatal(pinned)
+			}
+		}
+		if got := get(selected, ""); got.Image != 2 || got.Note.Images[1].Caption != "Download menu" {
+			t.Fatal(got)
+		}
+	}
+	views.ID = "moved/check"
+	for _, q := range []string{"?rev=", "?rev=-1", "?rev=0", "?rev=3&rev=4"} {
+		call(t, srv, "GET", noteURL(views.ID)+q, nil, 400, nil)
+	}
+	call(t, srv, "GET", noteURL(views.ID)+"?rev=5", nil, 404, nil)
+	call(t, srv, "GET", noteURL(selected)+"?rev=4", nil, 400, nil)
+	for _, bad := range []string{third.Citation + ":image:3", "note:999999@1"} {
+		call(t, srv, "GET", noteURL(bad), nil, 404, nil)
+		call(t, srv, "POST", "/v1/notes", NoteInput{ID: "bad", Kind: "TASK", Text: "test", Evidence: []string{bad}}, 400, nil)
+	}
+	preview, err := r.PreviewDelete(ctx, "note", views.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Delete(ctx, "note", views.ID, DeleteOptions{Token: preview.Token}); err != nil {
+		t.Fatal(err)
+	}
+	views.Uploads = []ImageUpload{screenshot(t, 2), screenshot(t, 3)}
+	putNotes(t, r, views, views, views)
+	call(t, srv, "GET", noteURL(selected), nil, 404, nil)
+	if d := get(answer, "").Note; len(d.Links) != 1 || d.Links[0].ID != "" {
+		t.Fatal(d)
+	}
+}
+
 func TestTaskResults(t *testing.T) {
 	srv, r := apiServer(t)
 	ctx := t.Context()

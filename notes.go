@@ -66,8 +66,12 @@ CREATE TABLE IF NOT EXISTS note_requests (
 );
 `
 
-// Note is the latest revision of a note.
+// Note is one revision of a note.
 type Note struct {
+	// Read-only. Links resolve explicit Evidence entries at read time.
+	Citation string      `json:"citation,omitempty"`
+	Links    []*noteLink `json:"links,omitempty"`
+
 	Images      []ImageRef `json:"images,omitempty"`
 	ID          string     `json:"id"`
 	Rev         int        `json:"rev"`
@@ -560,6 +564,24 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 			}
 		}
 	}
+	// Do not let a forward reference silently acquire a target later.
+	// Allow keeping evidence even if its target has since been deleted.
+	for _, ev := range n.Evidence {
+		seq, link := parseCitation(ev)
+		if seq == 0 || slices.Contains(old.Evidence, ev) {
+			continue
+		}
+		var ok bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM note_revisions
+			WHERE seq=? AND rev=? AND coalesce(json_array_length(record,'$.images'),0)>=?)`, seq, link.Rev, link.Image).Scan(&ok)
+		if err != nil {
+			return n, err
+		}
+		if !ok {
+			return n, ErrInvalidNote{"note revision or image unavailable: " + ev}
+		}
+	}
+	n.Citation, n.Links = "", nil
 	n.Rev++
 	n.CreatedAt, n.UpdatedAt = parseT(created), parseT(t)
 	ev, _ := json.Marshal(n.Evidence)
@@ -607,19 +629,26 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 	} else if err != nil {
 		return n, nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT record FROM note_revisions WHERE id = ? ORDER BY rev`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, record FROM note_revisions WHERE id = ? ORDER BY rev`, id)
 	if err != nil {
 		return n, nil, err
 	}
 	defer rows.Close()
 	hist := []Note{}
 	for rows.Next() {
+		var seq int64
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		if err := rows.Scan(&seq, &raw); err != nil {
 			return n, nil, err
 		}
 		var r Note
-		json.Unmarshal([]byte(raw), &r)
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return n, nil, err
+		}
+		r.Citation = citation(seq, r.Rev)
+		if r.Rev == n.Rev && r.CreatedAt.Equal(n.CreatedAt) {
+			n.Citation = r.Citation
+		}
 		r.Evidence, r.Options, r.Labels, r.BlockedBy = nonNil(r.Evidence), nonNil(r.Options), nonNil(r.Labels), nonNil(r.BlockedBy)
 		hist = append(hist, r)
 	}

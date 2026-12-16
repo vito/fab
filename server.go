@@ -862,8 +862,14 @@ func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]NoteView, len(notes))
+	cards := make([]*Note, len(notes))
 	for i, n := range notes {
 		out[i] = x.View(n)
+		cards[i] = &out[i].Note
+	}
+	if err := s.st.attachLinks(r.Context(), cards...); err != nil {
+		storeError(w, err)
+		return
 	}
 	if err := s.st.attachQuestions(r.Context(), out); err != nil {
 		storeError(w, err)
@@ -873,6 +879,10 @@ func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("rev") || strings.HasPrefix(r.PathValue("id"), "note:") {
+		s.getRevision(w, r)
+		return
+	}
 	n, hist, err := s.st.Note(r.Context(), r.PathValue("id"))
 	if err != nil {
 		storeError(w, err)
@@ -884,8 +894,14 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := x.View(n)
-	for _, prev := range hist {
+	revisions := []*Note{&view.Note}
+	for i, prev := range hist {
 		view.withPrevious(prev)
+		revisions = append(revisions, &hist[i])
+	}
+	if err := s.st.attachLinks(r.Context(), revisions...); err != nil {
+		storeError(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"note": view, "history": hist})
 }
