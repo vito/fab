@@ -14,8 +14,16 @@ import (
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
 
 func TestNoteRevisionLinks(t *testing.T) {
-	srv, r := apiServer(t)
+	srv, r, sessions := apiServerWith(t)
 	ctx := t.Context()
+	ws, err := r.Create(ctx, Workstream{Title: "Atlas", Repo: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "source session held", func() bool {
+		qs, _ := r.Store.Questions(ctx, ws.ID, true)
+		return len(qs) == 1 && sessions.Held(ws.ID)
+	})
 	type response struct {
 		Note    NoteView
 		History []Note
@@ -28,7 +36,7 @@ func TestNoteRevisionLinks(t *testing.T) {
 		call(t, srv, "GET", noteURL(id)+query, nil, 200, &out)
 		return out
 	}
-	task := NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders"}
+	task := NoteInput{ID: ws.ID + "/export", Kind: "TASK", Text: "Export orders"}
 	views := NoteInput{ID: task.ID + "/check", Kind: "RESULT", Text: "Draft"}
 	choice := NoteInput{ID: task.ID + "/choice", Kind: "QUESTION", Text: "Which view?"}
 	putNotes(t, r, task, views, views, choice)
@@ -56,6 +64,18 @@ func TestNoteRevisionLinks(t *testing.T) {
 	putNotes(t, r, task)
 	views.Text, views.Uploads = "Replaced", []ImageUpload{screenshot(t, 8)}
 	putNotes(t, r, views)
+	// Moves require the enclosing workstream to be done and released.
+	if _, err := r.Answer(ctx, ws.ID+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	merge(t, r, ws.ID)
+	eventually(t, "source session released", func() bool {
+		r.mu.Lock()
+		busy := r.stepping[ws.ID]
+		r.mu.Unlock()
+		return !busy && !sessions.Held(ws.ID)
+	})
+	opened := sessions.count(&sessions.opened, ws.ID)
 	for _, from := range []string{task.ID, "archive/run"} {
 		to := "archive/run"
 		if from == to {
@@ -85,6 +105,9 @@ func TestNoteRevisionLinks(t *testing.T) {
 		if got := get(selected, ""); got.Image != 2 || got.Note.Images[1].Caption != "Download menu" {
 			t.Fatal(got)
 		}
+	}
+	if sessions.Held(ws.ID) || sessions.count(&sessions.opened, ws.ID) != opened {
+		t.Fatal("reading evidence reopened the source session")
 	}
 	views.ID = "moved/check"
 	for _, q := range []string{"?rev=", "?rev=-1", "?rev=0", "?rev=3&rev=4"} {
