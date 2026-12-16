@@ -32,8 +32,10 @@ mirroring it in `demoMachine` (`demofactory.go`), so the demo stays truthful.
 Update **How it works** (`web/src/Page/HowItWorks.elm`) alongside foundational
 changes to the model, such as a new transition or a different rule for
 resuming work. Review the guide against the rules, not a list of controls.
-A shortcut to an existing action belongs in the manual or in context.
-Follow the README walkthrough and run `fab-dev/{lifecycle,factory-kick-backs}`.
+Follow the [lifecycle walkthrough](../fab-ui/SKILL.md#lifecycle-walkthrough).
+Use the [documentation policy](../../../AGENTS.md#documentation): correct
+stale guidance or cover new operator needs in `docs/`, not every feature
+in the README. Explain shortcuts in context.
 
 ## Traps that have bitten before
 
@@ -98,6 +100,49 @@ Follow the README walkthrough and run `fab-dev/{lifecycle,factory-kick-backs}`.
 - **Reading agents:** `Dagger.agent(handle:)` gives state, messages
   (structured, incl. tool calls), lastReply and transcript. An unknown or dead
   handle errors: treat it as "gone" and respawn on the branch head.
+
+## Review contract
+
+Read the [gate policy](../../../AGENTS.md#review-gate-policy) and
+[private review API](../../../docs/api.md#trace-a-finding). Preserve the
+boundary: the runner journals and seals; the reviewer screens and tallies;
+the factory decides what happens next.
+
+- `reviewer.gateRun` binds a run to the exact head and attempt. Finders
+  use `recordFinding` and `completeReview` from their own seats. A clean
+  reply alone isn't completion. Empty ranges can skip agents only without
+  prior findings to recheck and outside full stack reviews: layers can
+  cancel out. The quick `review` tool isn't a gate.
+- Freeze writes and verify quotations at head. Require a verified citation.
+  Jev checks evidence and impact separately at 70%; one member must pass
+  both to lead an IMPORTANT merge. Without Jev the editor can classify,
+  merge or dismiss with reasons. An incomplete editor can't discard claims.
+- Refresh scoped decisions each attempt. Incomplete attempts don't advance
+  the baseline. On incremental review recheck previous findings by number;
+  after triage a new blocker requires `causedByChange` **by the delta**
+  and a verified citation in a changed file. A link to a fix isn't enough.
+  Report serious out-of-scope discoveries as IMPORTANT for owner advisory.
+- Replay sealed journals with `reviewer.tally(source:, journal:, head:,
+  base:, since:)` using recorded SHAs (omit empty `since`). Use the original
+  reviewer for unversioned incremental journals: ruling indices depend on
+  screening order. Never publish writer tokens, nonces or journal contents.
+
+## Answering a kick-back
+
+Answer each assigned finding with `answerFinding`, even as a replacement
+builder. Don't answer historical rounds. Compare against the merge base:
+fix regressions from this work or an earlier fix (`FIXED`, pushed SHA),
+decline incorrect findings or noise (`DECLINED`, reason, no TASK), and
+defer worthwhile independent issues unless essential or explicitly requested.
+
+For a deferral, check prior answers and `brief` in the affected scope and
+its parent (a brief hides its own TASK). Reuse a matching TASK even when
+numbers change. Check a new absolute path before writing: existing IDs
+are revisions, and DROPPED notes count but aren't listed. Never overwrite
+retired notes. Record one OPEN AGENT TASK with `repo:owner/name`, evidence,
+reproduction and source workstream, round and finding. Answer `DEFERRED`
+with reason and plain TASK id. If lookup or writing is uncertain, explain
+that limitation and report the details instead. Don't start the follow-up.
 
 ## Checks
 

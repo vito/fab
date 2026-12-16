@@ -1,0 +1,81 @@
+# From a conversation to a draft PR
+
+## Plan with a chief
+
+If the brief isn't clear yet, ask a chief in Conversations. No repo or
+workstream is required. Give it an explicit Git ref to inspect code. To
+pick up an old discussion, name the topic or note path and ask the chief
+to look it up. Past chat is context, not permission to act. A new builder
+gets scoped decisions, not your chat history.
+
+Ask for proposals if you want to review changes first. Accepting a TASK
+records work; it **doesn't start it**. Accept the TASK before its questions.
+If the underlying note changed, dismiss the stale proposal and ask for a
+new one. You can also explicitly ask the chief to write or start directly.
+
+Treat conversations, including tool inputs and results, as durable. Don't
+paste secrets. Attach images at the start of a turn, not as follow-ups.
+Review which images a proposal carries: an adopted TASK passes them to the
+builder. These private images are distinct from screenshots a builder
+explicitly attaches to a PR.
+
+**From a terminal:** with Fab serving locally, run `dagger --env chief agent`
+from the Fab checkout. Try “What needs me under atlas?” or “Show me the
+latest gate for atlas/export.” The `chief` environment tunnels to
+`tcp://localhost:7070`; for a different port use `dagger settings --global
+--env chief fab fab tcp://localhost:8080`. GitHub inspection uses the
+host's `gh` login if available. The `gh` role is read-only, **not** the
+session: other tools can write and push. Use a Git ref rather than switching
+checkouts to inspect another repo.
+
+## Choose a path and start work
+
+Use a path like `atlas/export` under the scope whose decisions apply.
+The brief includes decisions from ancestors and the subtree, and answers
+to dependencies elsewhere, not unrelated siblings. Use lowercase letters
+and digits joined by `-`, `_` or `.` within segments. Avoid segments like
+`1-export`: those are reserved for branch names.
+
+Start directly with a repo, base and brief, or start from a ready TASK to
+adopt it at the same path. Check the repo and model before starting. The
+workstream owns that TASK until completion; a merge of all layers marks it
+DONE with evidence. Abandoning marks it DROPPED. Steer to reopen work.
+
+**Why isn't a TASK ready?** It must be open, unblocked, without a workstream
+or `pr:` label, and not an umbrella for other open work. A follow-up waiting
+on it doesn't count against it. Check blocking questions under the TASK and
+`blockedBy` dependencies elsewhere. Needs you ranks questions by how much
+they unblock, then age. Answering can resume a waiting builder and steer
+other dependent workstreams. An unblocked TASK doesn't start automatically.
+
+## Change direction
+
+- **Steer** updates the factory brief and can return the workstream to build.
+  Use it for changes the next builder, reviewers and reporter should see.
+- **Message an agent** for a correction to that agent alone. Pausing doesn't
+  undo actions. A paused agent can queue messages; resume it to continue.
+  Stopping releases its runtime. Check [recovery steps](operations.md#avoid-repeating-a-write)
+  before sending the same instruction twice.
+- In a chief conversation, a follow-up is confirmed only when it appears in
+  the dialogue. Interrupting can discard unread messages. Check the saved
+  history before resuming or starting another turn.
+
+When a build finishes, [check the gate and report](review.md) before merging.
+
+## Reorganize or retire work
+
+**Move** in Scopes takes the full destination including the final name.
+Moving `atlas/export` to `product/export` includes descendants. Answer all
+open questions in the subtree first. Workstreams inside or enclosing either
+path must be done with no held sessions or pending work. You can't merge
+scopes or move into the source subtree. History, dependencies and explicit
+finding links follow the move; prose, evidence and Git branches don't.
+Update bookmarks: former IDs are reserved, not redirects.
+
+**Drop** a note or **abandon** a workstream to keep its history. Reserve
+deletion for mistakes. Preview dependencies and the entire removal set:
+a scope includes descendants; a workstream includes its TASK, owned notes,
+sessions, reports and attachments. Deleting stops affected work. GitHub
+cleanup is opt-in and can't delete branches with open non-draft or merged
+PRs. There is no undo. Copies can survive in conversations, agent messages,
+reports and traces; deletion isn't redaction.

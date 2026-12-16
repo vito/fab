@@ -125,15 +125,34 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - UI: `fab-dev/web` builds it. `fab serve --demo` runs everything with
   fake agents and needs no engine. Screenshot UI changes, light and dark,
   for the PR.
-- **Maintain How it works** (`web/src/Page/HowItWorks.elm`, `/how-it-works`).
-  Update the guide alongside foundational changes to fab's model, such as
-  a new phase or a change to what blocks work. For links or controls that
-  leave the model unchanged, keep the guide as is and explain them in context
-  or in the manual. Run `fab-dev/{lifecycle,factory-kick-backs}` and follow
-  the README walkthrough. Reviewers: check the model against the rules and
-  controls, not just the demo. Flag stale explanations, missing transitions
-  and exceptions. Don't write a parallel lifecycle spec.
-- Keep `README.md` true: it is the operator's manual.
+
+### Documentation
+
+Keep the README a concise introduction and getting-started guide. Update
+documentation when a change makes existing guidance inaccurate or introduces
+something an operator needs to know. Prefer discoverable UI and contextual
+help over documenting individual controls. Not every feature needs a
+documentation change.
+
+Keep operator tasks in [docs/](docs/), linked from the README. Keep
+implementation conventions and review procedures here or in the skills.
+Reviewers: flag misleading guidance or missing operational steps, not the
+absence of a docs diff. **How it works** (`web/src/Page/HowItWorks.elm`)
+explains the conceptual model. Update it for changes like a new phase or a
+new rule for unblocking work, not a shortcut to an existing action. Follow
+the [lifecycle walkthrough](.agents/skills/fab-ui/SKILL.md#lifecycle-walkthrough)
+for those reviews.
+
+### Review gate policy
+
+IMPORTANT means advise against merging until fixed. Require reproduced or
+near-certain evidence **and** material impact in realistic use. Name what
+breaks, for whom and why another build and review are warranted. Protect
+this installation's data and running work, not hypothetical deployments.
+Rare irreversible loss or disclosure can qualify; having to repeat guidance
+on an interrupted retry is usually advisory. Check origin separately from
+severity. See [gate outcomes](docs/review.md) and the
+[review contract](.agents/skills/fab-factory/SKILL.md#review-contract).
 
 ## Conventions
 
@@ -146,7 +165,8 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   work or earlier fixes. Decline errors and noise with reasons. Defer
   independent issues unless essential or explicitly requested: cite the
   reason and TASK id (or notes limitation). Never start the follow-up.
-  See README's review gate policy.
+  See [review gate policy](#review-gate-policy) and
+  [answering a kick-back](.agents/skills/fab-factory/SKILL.md#answering-a-kick-back).
 - Record decisions and questions as notes, not in code comments or PR
   prose. Questions the owner must answer get options and a recommendation.
 - Deeper guides live in `.agents/skills/`.

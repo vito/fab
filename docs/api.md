@@ -1,0 +1,123 @@
+# Use the private HTTP API
+
+The default base is `http://127.0.0.1:7070/v1`. **No authentication**:
+keep the service and its responses private. Send JSON for request bodies.
+Encode a note or workstream path as **one** URL segment (`atlas%2Fexport`),
+unlike the UI route `/ws/atlas/export`. Examples below omit `/v1`.
+
+## Find and start work
+
+```sh
+api=http://127.0.0.1:7070/v1
+curl -fsS "$api/needs"
+curl -fsS "$api/ready?scope=atlas"
+curl -fsS "$api/brief?scope=atlas%2Fexport&fold=decisions"
+```
+
+- `GET /scopes` lists the tree with counts. `GET /notes?scope=atlas` lists
+  the subtree with blocking relationships and leverage. `GET /notes/{id}`
+  reads one note. `GET /brief` returns plain text. Omit `fold=decisions`
+  for the full scoped brief.
+- `POST /workstreams` creates work (201, `workstream`), e.g. the following
+  body. `base` defaults to `main`. Pick an available path or the TASK to
+  adopt. Optional `model` and `provider` go to Dagger; see `GET /models`.
+
+```json
+{"title":"Export CSV","repo":"sample/atlas","path":"atlas/export","brief":"Add CSV export to the CLI."}
+```
+
+## Monitor and intervene
+
+- `GET /workstreams` lists work. `GET /workstreams/{ws}` includes `state`.
+  Append `/provenance` for trace links or `/events?since=0&kind=steer`
+  for up to 50 events. Omit `kind` for all; while `more` is true, pass the
+  last sequence as the exclusive `since`. `GET /events?ws=atlas%2Fexport`
+  streams new events (SSE); resume with `Last-Event-ID` or `since`.
+- `POST /workstreams/{ws}/steer` with `{"text":"Also test empty rows"}`
+  changes the brief. A 202 acknowledges the event, not agent consumption.
+- `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with
+  `{"answer":"…"}` answers a QUESTION note or factory question respectively.
+  Use `GET /questions?open=1` for factory IDs. `GET /prompts` lists engine
+  prompts; use the private UI for secrets.
+- `GET /agents/{handle}` reads one agent. POST to its `/pause`, `/resume`
+  or `/stop` route, or `/send` with `{"text":"…","resume":true}`. Without
+  `resume`, a paused agent stays paused. `delivery` can be `QUEUED`,
+  `STARTED`, `STEERED` or unavailable. A 200 with `resumeError` means the
+  message succeeded: check `resumed` and resume separately, don't resend.
+
+## Trace a finding
+
+`GET /findings?scope=atlas&q=empty` searches structured findings. Add
+`all=1` for resolved, answered and dismissed history. Use `ref` for one
+identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
+`atlas/export@1:2` (first round and number). Text-only reports aren't indexed.
+
+1. Read `state.gates[]` for verdicts and `state.incomplete[]` for attempts
+   without one. Join each `review.findings[].number` with `state.answers[]`
+   by `(round, finding)`. Historical rounds may have only text and answers.
+2. Follow `identities` across rounds. Restatements inherit `firstRound:firstNumber`;
+   merges keep all identities. A regression gets a new identity; `regressions`
+   names earlier FIXED **occurrences** (`round:number`). `review.verification[]`
+   relates the last verdict's numbers to their answers at review time and
+   `RESTATED` (`restatedAs`), `RESOLVED_OR_ANSWERED` (not restated in a
+   complete review) or `UNCONFIRMED`.
+3. `GET /workstreams/{ws}/reviews` includes interrupted journals. Join on
+   `review.run`, **not** head or round. `sources` and `rejected[].source`
+   index journal entries from 1. `verifiedSources` maps one-based ruling
+   inputs to those positions. `rulings` includes grouping, lead (zero for
+   dismissal), classification and reasons.
+
+## Continue a conversation
+
+- `POST /conversations` with `{"text":"What needs me?"}` (optional `model`)
+  or `POST /conversations/{id}/messages` with `{"text":"…"}` returns 202 on
+  acceptance. **Every send is new.** After a lost response, read history.
+  A turn opener may include `uploads` with `type` (PNG/JPEG MIME) and
+  `data` (base64), up to 16 images, 5 MiB and 24 megapixels each. Fetch
+  private images with `GET /images/{id}`.
+- `GET /conversations` lists summaries newest activity first. Poll
+  `GET /conversations/{id}` for `conversation`, `messages`, `proposals`,
+  `related` and optional `error`. While running, waiting or paused, messages
+  go to the active turn. Only `confirmed` follow-ups count as dialogue.
+  Include `pausedTurn` (turn opener count) to target a specific pause;
+  refresh on 409. POST `{}` to `/conversations/{id}/pause` or `/resume`.
+  Failed or interrupted doesn't mean nothing happened.
+- `GET /conversations/{id}/live` is optional SSE (204 if unavailable).
+  Replace the preview with each `{base,blocks,tools}` only at exactly `base`
+  committed messages. On changed base or `null`, refresh detail. Discard
+  previews on disconnect.
+- `GET /conversations/search?q=…` searches literal text, case-insensitive.
+  Add `activity=true` for tools and reasoning, or use `path` instead of
+  `q` for related turns. Page with `offset`. Chief clients must use
+  `recall=true` (owner input, chief prose and accepted proposal links only).
+  Fetch context with `GET /conversations/excerpt?id=…&turn=…&offset=…`;
+  follow `next` until zero. Opening messages can include private images.
+
+## Review proposed notes
+
+`GET /conversations/{id}/proposals` returns drafts and reviewed proposals.
+POST under that path to `/edit` with `{version,note}` (same ID, full new
+note) or `/accept` or `/dismiss` with the current version and note ID:
+
+```json
+{"version":"…","note":{"id":"atlas/export"}}
+```
+
+Only acceptance applies the stored proposal. Accept prerequisite TASKs
+first. Check `suggested` matches for findings; only if none fits, send that
+exact list as `rejected`. For moves and deletions include the stored
+`operation` on acceptance; deletion also requires the preview `token`
+below. On 409, read and review again, never substitute a newer version
+blindly. If the base note changed, dismiss and propose again.
+
+## Move or delete records
+
+Check [what survives](workstreams.md#reorganize-or-retire-work) first.
+`POST /scopes/{path}/move` takes `{"to":"product/export"}` (full path).
+
+For `DELETE /notes/{id}`, `DELETE /workstreams/{ws}` or
+`DELETE /scopes/{path}`, first send DELETE with `?preview=1`. Review the
+removal set, affected dependencies and remote branches and PRs. Confirm
+without the query using `{"token":"…","closeDraftPRs":false,"deleteBranches":false}`.
+Missing token returns 428; a changed set returns 409 and a fresh preview.
+There is no undo.
