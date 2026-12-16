@@ -448,10 +448,10 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 	return n, nil
 }
 
-// questionOwners reads just enough of the transaction's snapshot to use
-// the same nearest-TASK rule as blocking, including intermediate scopes.
-func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION')`)
+// taskOwnership reads just enough of the transaction's snapshot to check
+// the TASK ancestors of questions and results, including intermediate scopes.
+func taskOwnership(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION', 'RESULT')`)
 	if err != nil {
 		return nil, err
 	}
@@ -470,12 +470,25 @@ func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 // Keep an open question with its TASK. Removing the TASK can orphan it
 // or pass it up to another TASK; inserting one can take it over instead.
 func (x *NoteIndex) ownershipConflict(adding string, removing map[string]bool) string {
-	for id, q := range x.Notes {
-		if !q.NeedsAnswer() || removing[id] {
+	for id, n := range x.Notes {
+		if removing[id] || (n.Kind != "RESULT" && !n.NeedsAnswer()) {
 			continue
 		}
 		t, ok := x.EnclosingTask(id)
-		if ok && (removing[t.ID] || adding != "" && InScope(id, adding) && InScope(adding, t.ID)) {
+		if !ok {
+			continue
+		}
+		if n.Kind == "RESULT" {
+			// Any surviving TASK ancestor suffices for a result.
+			for removing[t.ID] {
+				t, ok = x.EnclosingTask(t.ID)
+				if !ok {
+					return fmt.Sprintf("RESULT %s needs a TASK ancestor", id)
+				}
+			}
+			continue
+		}
+		if removing[t.ID] || adding != "" && InScope(id, adding) && InScope(adding, t.ID) {
 			return fmt.Sprintf("TASK %s owns open QUESTION %s; answer it before changing its TASK", t.ID, id)
 		}
 	}
@@ -528,13 +541,13 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		}
 	}
 	changingTask := (n.Kind == "TASK") != (old.Kind == "TASK")
-	newResult := n.Kind == "RESULT" && old.Kind == ""
-	if asking || newResult || changingTask {
-		x, err := questionOwners(ctx, tx)
+	needsTask := asking || n.Kind == "RESULT"
+	if needsTask || changingTask {
+		x, err := taskOwnership(ctx, tx)
 		if err != nil {
 			return n, err
 		}
-		if _, ok := x.EnclosingTask(n.ID); (asking || newResult) && !ok {
+		if _, ok := x.EnclosingTask(n.ID); needsTask && !ok {
 			return n, ErrInvalidNote{fmt.Sprintf("%s %s needs a TASK ancestor: create the TASK first or write below an existing TASK (e.g. atlas/export/format under atlas/export)", n.Kind, n.ID)}
 		}
 		if changingTask {

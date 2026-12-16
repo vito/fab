@@ -70,15 +70,24 @@ func (r *Runner) planMove(ctx context.Context, tx *sql.Tx, from, to string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	// Even a non-blocking open question belongs to its nearest TASK and
-	// may route an answer to a workstream or waiting agent. Don't move it.
-	owners, err := questionOwners(ctx, tx)
+	owners, err := taskOwnership(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
+	_, underTask := owners.EnclosingTask(to)
 	for id, n := range owners.Notes {
-		if InScope(id, from) && n.NeedsAnswer() {
+		if !InScope(id, from) {
+			continue
+		}
+		// Even a non-blocking open question may route an answer to a waiting agent.
+		if n.NeedsAnswer() {
 			return nil, fmt.Errorf("%w: answer open QUESTION %s before moving it", errMoveConflict, id)
+		}
+		// Without a TASK above the destination, one must move with the result.
+		if n.Kind == "RESULT" && !underTask {
+			if task, ok := owners.EnclosingTask(id); !ok || !InScope(task.ID, from) {
+				return nil, fmt.Errorf("%w: RESULT %s needs a TASK ancestor at its destination", errMoveConflict, id)
+			}
 		}
 	}
 	var conflict string

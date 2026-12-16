@@ -925,8 +925,8 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 		noteIDs = append(noteIDs, n.ID)
 		gone[n.ID] = true
 	}
-	// A new question may have arrived since the preview.
-	x, err := questionOwners(ctx, tx)
+	// A new question or result may have arrived since the preview.
+	x, err := taskOwnership(ctx, tx)
 	if err != nil {
 		return err
 	}

@@ -80,6 +80,59 @@ func TestTaskResults(t *testing.T) {
 	}
 }
 
+func TestResultTaskAncestor(t *testing.T) {
+	_, r := apiServer(t)
+	ctx := t.Context()
+	const task = "atlas/eval"
+	const id = task + "/scores/model-a"
+	putNotes(t, r, NoteInput{ID: task, Kind: "TASK", Text: "Compare models"})
+	preview, err := r.PreviewDelete(ctx, "note", task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: id, Kind: "RESULT", Text: "80%"})
+	if _, err := r.PreviewDelete(ctx, "note", task); err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("deleting the only TASK: %v", err)
+	}
+	if err := r.Store.applyDelete(ctx, preview, DeleteResult{}); err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("stale deletion: %v", err)
+	}
+	if _, err := r.Store.PutNote(ctx, NoteInput{ID: task, Kind: "DECISION", Text: "Use A"}); err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("changing the only TASK: %v", err)
+	}
+	for _, from := range []string{id, task + "/scores"} {
+		if err := r.MoveScope(ctx, from, "archive/scores"); !errors.Is(err, errMoveConflict) || !strings.Contains(err.Error(), id) {
+			t.Fatalf("moving %s without a TASK: %v", from, err)
+		}
+	}
+	if err := r.MoveScope(ctx, task, "archive/eval"); err != nil {
+		t.Fatalf("moving the TASK with its result: %v", err)
+	}
+	if n, _, err := r.Store.Note(ctx, "archive/eval/scores/model-a"); err != nil || n.Kind != "RESULT" || n.Rev != 1 {
+		t.Fatalf("moved result: %+v, %v", n, err)
+	}
+
+	// Unlike open questions, even dropped results can change TASKs.
+	putNotes(t, r,
+		NoteInput{ID: "archive/eval/scores/model-a", Kind: "RESULT", Text: "80%", Status: "DROPPED"},
+		NoteInput{ID: "bench", Kind: "TASK", Text: "Benchmark"},
+		NoteInput{ID: "bench/run", Kind: "TASK", Text: "Run"})
+	if err := r.MoveScope(ctx, "archive/eval/scores", "bench/run/scores"); err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "bench/run", Kind: "DECISION", Text: "Use A"})
+	if _, err := r.PreviewDelete(ctx, "note", "bench"); err == nil {
+		t.Fatal("dropped result would lose its last TASK")
+	}
+	both, err := r.PreviewDelete(ctx, "scope", "bench")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Delete(ctx, "scope", "bench", DeleteOptions{Token: both.Token}); err != nil {
+		t.Fatalf("deleting TASK with results: %v", err)
+	}
+}
+
 func TestNoteRequestReplay(t *testing.T) {
 	srv, r := apiServer(t)
 	in := NoteInput{ID: "one", Kind: "TASK", Text: "original"}
