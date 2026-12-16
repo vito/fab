@@ -1764,13 +1764,23 @@ type alias DeletePreview =
 deletePreviewDecoder : Decoder DeletePreview
 deletePreviewDecoder =
     let
+        citation =
+            D.map5
+                (\source rev target targetRev image ->
+                    source ++ " · rev " ++ String.fromInt rev
+                        ++ " will lose access to " ++ target ++ " · rev " ++ String.fromInt targetRev
+                        ++ (if image > 0 then " · image #" ++ String.fromInt image else "")
+                )
+                (str "id") (int "rev") (str "target") (int "targetRev") (int "image")
+
         refs =
-            D.map2 (++)
+            D.map3 (\edges labels citations -> edges ++ labels ++ citations)
                 (opt "blockedBy"
                     (D.list (D.map2 (\id drops -> id ++ " stops waiting on " ++ String.join ", " drops) (str "id") (strs "drops")))
                     []
                 )
                 (opt "labelled" (D.list (D.map2 (\id l -> id ++ " loses its label " ++ l) (str "id") (str "label"))) [])
+                (opt "citations" (D.list citation) [])
 
         gh =
             opt "github"

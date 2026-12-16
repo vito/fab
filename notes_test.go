@@ -124,8 +124,33 @@ func TestNoteRevisionLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Delete(ctx, "note", views.ID, DeleteOptions{Token: preview.Token}); err != nil {
+	// The decision cites the image in both revisions; the moved TASK
+	// cites it directly as well. Neither the prose nor the bare path counts.
+	if preview.Counts.References != 3 || len(preview.Citations) != 3 {
+		t.Fatal(preview)
+	}
+	for i, c := range preview.Citations {
+		if c.Target != views.ID || c.TargetRev != 3 || c.Image != 2 || c.Ref != selected || (i < 2 && (c.ID != decision.ID || c.Rev != i+1)) {
+			t.Fatal(c)
+		}
+	}
+	scope, err := r.PreviewDelete(ctx, "scope", "moved")
+	if err != nil || scope.Counts.References != 2 || !slices.Equal(scope.Citations, preview.Citations[:2]) {
+		t.Fatal(scope, err)
+	}
+	putNotes(t, r, NoteInput{ID: "outside", Kind: "DECISION", Text: "Compare both", Evidence: []string{third.Citation, third.Citation + ":image:1"}})
+	var changed *ErrDeleteChanged
+	if err := r.Store.applyDelete(ctx, preview, DeleteResult{}); !errors.As(err, &changed) {
+		t.Fatal("a citation arriving during deletion must prevent removal", err)
+	}
+	if _, err := r.Delete(ctx, "note", views.ID, DeleteOptions{Token: preview.Token}); !errors.As(err, &changed) || len(changed.Preview.Citations) != 5 {
+		t.Fatal("new citations must invalidate confirmation", err)
+	}
+	if _, err := r.Delete(ctx, "note", views.ID, DeleteOptions{Token: changed.Preview.Token}); err != nil {
 		t.Fatal(err)
+	}
+	if d := get(decision.ID, "").Note; d.Rev != 2 || !slices.Equal(d.Evidence, decision.Evidence) {
+		t.Fatal("deletion rewrote evidence", d)
 	}
 	views.Uploads = []ImageUpload{screenshot(t, 2), screenshot(t, 3)}
 	putNotes(t, r, views, views, views)

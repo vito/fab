@@ -664,6 +664,10 @@ try {
   assert.equal(await reader.locator('.private-thumb').count(), 2);
   assert(await reader.evaluate(el => el.scrollWidth <= el.clientWidth));
   console.log('✔ moved TASK → decision → pinned image, reload and full revision');
+  await visit('/memory?note=archive%2Fexport%2Fcheck');
+  await reader.locator('[data-delete="note:archive/export/check"]').click();
+  await page.locator('.modal-body').getByText('docs/view · rev 1 will lose access to archive/export/check · rev 3 · image #2', {exact: true}).waitFor();
+  console.log('✔ deletion preview warns about the surviving decision’s image citation');
 
   const download = 'atlas/download', titleText = 'Download orders';
   const diagram = 'Orders ──→ Date filter ──→ ' + ' '.repeat(42) + 'CSV';
