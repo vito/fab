@@ -8,9 +8,9 @@ and decide whether to merge. **Fab never merges.**
 ## Build from a checkout
 
 You'll need Git, Docker, Go (see [go.mod](go.mod)), `gh` with access to
-this repo, and Dagger with an amd64 Linux engine for the Elm build.
-For live work, [check your Dagger build](docs/configuration.md#choose-a-dagger-engine)
-first: Fab uses features still under review upstream.
+this repo, and a [custom Dagger CLI and engine](docs/configuration.md#choose-a-dagger-engine).
+Set those up **before building, even for the demo**. Exporting the web
+assets requires cross-session agent support and an amd64 Linux engine.
 
 ```sh
 gh auth login --hostname github.com  # skip if already signed in
@@ -37,7 +37,8 @@ needs no running engine. Stop it with Ctrl+C before starting the real server.
 
 ## Run live
 
-Configure a model provider as for `dagger agent`. As the user who will run
+Use a [Dagger build with the prompt queue as well](docs/configuration.md#choose-a-dagger-engine)
+and configure a provider as for `dagger agent`. As the user who will run
 Fab, give the factory GitHub access for checkouts and draft PRs, and Git
 separate push access (here using `gh` as the HTTPS credential helper):
 

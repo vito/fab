@@ -2,17 +2,25 @@
 
 ## Choose a Dagger engine
 
-Run the CLI and all sessions against **one** engine. For live work use a
-matching CLI and engine with both of these changes:
+**Building Fab**, even for the demo, requires [cross-session agent lookup
+and reads](https://github.com/dagger/dagger/pull/15479). Loading `fab-dev`
+checks the whole module before exporting assets. If you see `field "agent"
+not found in Dagger`, your engine lacks `Query.agent(handle:)`.
 
-- [Cross-session agent lookup and reads](https://github.com/dagger/dagger/pull/15479)
-  (`Query.agent(handle:)`, including `Agent.messages`).
-- [Prompt queue](https://github.com/dagger/dagger/pull/15488)
-  (`dagger session --prompt-queue`) for interactive approvals and questions.
+For a demo build, start with this Dagger revision:
 
-The development host uses a local integration build. Neither PR alone is
-that build. If you have a Dagger checkout with the changes integrated at
-`~/src/dagger`, use Docker and an existing Dagger CLI to build it:
+```sh
+git clone -b agent-cross-session-lookup https://github.com/vito/dagger "$HOME/src/dagger"
+git -C "$HOME/src/dagger" checkout --detach 7dfa1189dabb36817c164f4550c73881c1f58463
+```
+
+**Live work** also needs the [prompt queue](https://github.com/dagger/dagger/pull/15488)
+(`dagger session --prompt-queue`) for approvals and questions. The revision
+above doesn't include it. For live use, instead put a local Dagger checkout
+with **both** changes integrated at `~/src/dagger`.
+
+With Docker and an existing Dagger CLI, build the matching CLI and engine
+from your chosen checkout. Don't replace an engine running active sessions.
 
 ```sh
 (cd "$HOME/src/dagger" && ./hack/dev true)
@@ -20,9 +28,9 @@ export PATH="$HOME/src/dagger/bin:$PATH"
 export DAGGER_ENGINE=container://dagger-engine.dev
 ```
 
-Keep both exports in the environment that builds and runs Fab, including
-on restart. Rebuilding that engine can end live sessions. Return to the
-[build and probes](../README.md#build-from-a-checkout) to verify the setup.
+Keep both exports in the environment for the [Fab build](../README.md#build-from-a-checkout).
+The resulting demo runs without an engine. For live use, keep the same
+exports on restart so all sessions reach one engine.
 
 ## Connect GitHub
 
