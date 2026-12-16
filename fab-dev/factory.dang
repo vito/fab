@@ -1389,11 +1389,14 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { wait.waits.isEmpty and wait.questions.isEmpty and wait.state.failure == null and !wait.again }
   let tick = parsed(stepOf(f, nextState(out), ev("tick"), none))
   assert { tick.state.waitingOn == ids and tick.waits.isEmpty and tick.transitions.isEmpty }
-  let partial = stepOf(f, nextState(out), JSON.encode({{kind: "steer", text: "British spelling", waitingOn: ["typo/scope"]}}), none)
+  let shot = {{id: "private", type: "image/png", caption: "Private screenshot"}}
+  let partial = stepOf(f, nextState(out), JSON.encode({{kind: "steer", text: "British spelling", images: [shot], waitingOn: ["typo/scope"]}}), none)
   assert { parsed(partial).sends.isEmpty and parsed(partial).state.waitingOn == ["typo/scope"] }
   let answer = steerEv("Question: Which files?\nAnswer: README only")
   let resumed = stepOf(f, nextState(partial), answer, none)
   let r = parsed(resumed)
+  let media: {{sends: [{{images: [{{id: String!, caption: String!}}!]!}}!]!}}! = JSON.decode(resumed)
+  assert { media.sends[0]!.images.map { i => i.id } == [shot.id] }
   assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
   assert { r.sends[0]!.resume and r.sends[0]!.message.contains("British spelling") and r.sends[0]!.message.contains("README only") }
   assert { wait.sends.isEmpty and tick.sends.isEmpty and r.state.round.planReminder == null }
@@ -1401,6 +1404,8 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { parsed(asked).sends[0]!.message.contains("planPullRequests") }
   let gate = nextState(stepOf(f, nextState(asked), settledEv(builderH), idle("fixed", "h1")))
   assert { phaseOf(gate) == "gate" }
+  let delivery = f.deliverPlan(state: nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", passReport))))
+  assert { !delivery.contains(shot.caption) and !delivery.contains(shot.id) }
   let back = nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", blockReport)))
   let parked = nextState(stepOf(f, back, settle, idle("Which files?", "h1")))
   assert { phaseOf(parked) == "build" }

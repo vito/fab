@@ -269,6 +269,7 @@ type Failure {
   Messages for the builder that never reached it; a retry delivers them.
   """
   pending: String! = ""
+  images: [PrivateImage!]! = []
 }
 
 """
@@ -296,6 +297,7 @@ type State {
   Steers to send together when the last blocking note is answered.
   """
   pendingSteers: [String!]! = []
+  pendingImages: [PrivateImage!]! = []
   round: Rounds! = Rounds(build: 0, gate: 0)
   """
   How many questions were ever asked; numbers the next one.
@@ -343,7 +345,7 @@ type State {
 
 """
 What happened. kind is "created", "agent-settled" (handle), "answered"
-(question, answer), "steer" (text) or "tick".
+(question, answer), "steer" (text and optional private images) or "tick".
 """
 type Event {
   kind: String!
@@ -357,6 +359,7 @@ type Event {
   question: String = null
   answer: String = null
   text: String = null
+  images: [PrivateImage!]! = []
 }
 
 type Submissions {
@@ -461,6 +464,7 @@ have sent).
 """
 type Send {
   agent: String!
+  images: [PrivateImage!]! = []
   message: String!
   """
   Resume the agent after sending, so a failed or paused one picks it up.
@@ -591,6 +595,7 @@ type Edge {
 The phases and the transitions `step` may emit.
 """
 type Machine {
+  steerImages: Boolean! = true
   phases: [String!]!
   transitions: [Edge!]!
 }

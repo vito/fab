@@ -134,8 +134,8 @@ type Step {
     self
   }
 
-  let send(handle: String!, message: String!): Step! {
-    sends += [Send(agent: handle, message: message, resume: true)]
+  let send(handle: String!, message: String!, images: [PrivateImage!]! = []): Step! {
+    sends += [Send(agent: handle, message: message, resume: true, images: images)]
     self
   }
 
@@ -899,7 +899,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
   }
-  d.send(b.handle, retryMessage(d.state, guidance)).move("build", "the owner asked to retry").waitOn(b.handle)
+  d.send(b.handle, retryMessage(d.state, guidance), f.images ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
 # A steer outside build starts new work, even from failed (unlike Retry).
@@ -920,14 +920,18 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # spawned later starts from it.
   let r = d
   r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+  r.state.workstream.images += e.images
+  let images = r.state.pendingImages + e.images
   if (!r.state.waitingOn.isEmpty) {
     r.state.waitingOn = e.waitingOn
     if (!e.waitingOn.isEmpty) {
       r.state.pendingSteers += [text]
+      r.state.pendingImages = images
       return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
     }
     text = (r.state.pendingSteers + [text]).join("\n\n")
     r.state.pendingSteers = []
+    r.state.pendingImages = []
   }
   let b = builderOf(r.state)
   if (b == null) {
@@ -959,7 +963,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.waitOn(spawned)
   }
-  r = r.send(b.handle, steerMessage(text))
+  r = r.send(b.handle, steerMessage(text), images)
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
@@ -976,7 +980,11 @@ let steerGuidance(text: String!): String! {
 let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
   let error = "could not reach the builder: " + failures.join("; ")
   let r = d.fail("build", error)
-  r.state.failure = Failure(phase: "build", error: error, pending: undelivered.map { m => m.message }.join("\n\n---\n\n"))
+  r.state.failure = Failure(
+    phase: "build", error: error,
+    images: undelivered.flatMap { m => m.images },
+    pending: undelivered.map { m => m.message }.join("\n\n---\n\n"),
+  )
   r
 }
 
