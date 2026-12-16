@@ -633,7 +633,7 @@ try {
   await note({ id: 'gallery/export', kind: 'TASK', text: 'Review export' });
   await note(output);
   await note(output);
-  await note({ ...output, uploads: uploads.slice(0, 2) });
+  await note({ ...output, text: 'Menu details.\n\n'.repeat(100), uploads: uploads.slice(0, 2) });
   const selection = (await read(output.id)).note.citation + ':image:2';
   await note({ id: 'docs/view', kind: 'DECISION', text: 'Use the menu', evidence: [selection] });
   const chosen = (await read('docs/view')).note.citation;
@@ -644,9 +644,18 @@ try {
   await visit('/memory?note=archive%2Fexport');
   await reader.getByRole('link', { name: 'docs/view · rev 1' }).click();
   await reader.getByRole('link', { name: 'archive/export/check · rev 3 · image #2' }).click();
-  await reader.locator('.pinned-image img').waitFor();
+  const checkLanding = async () => {
+    await reader.locator('.pinned-image img').evaluate(img => img.decode());
+    assert(await reader.evaluate(el => {
+      const frame = el.querySelector('.pinned-image').getBoundingClientRect();
+      return frame.top >= el.querySelector('.reader-bar').getBoundingClientRect().bottom &&
+        frame.bottom <= el.getBoundingClientRect().bottom;
+    }), 'selected image and caption above the fold');
+    assert.equal(await reader.locator('.reader-actions .mono').innerText(), selection);
+  };
+  await checkLanding();
   await page.reload();
-  await reader.locator('.pinned-image img').evaluate(img => img.decode());
+  await checkLanding();
   assert.match(await reader.innerText(), /Image #2 · Preview 2/);
   assert.doesNotMatch(await reader.innerText(), /Replacement|Preview 1|Preview 3/);
   assert.equal(await reader.locator('.private-thumb').count(), 1);

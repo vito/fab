@@ -25,10 +25,11 @@ func TestNoteRevisionLinks(t *testing.T) {
 		return len(qs) == 1 && sessions.Held(ws.ID)
 	})
 	type response struct {
-		Note    NoteView
-		History []Note
-		Pinned  bool
-		Image   int
+		Note             NoteView
+		History          []Note
+		Pinned           bool
+		Image            int
+		RevisionCitation string
 	}
 	get := func(id, query string) response {
 		t.Helper()
@@ -102,7 +103,7 @@ func TestNoteRevisionLinks(t *testing.T) {
 				t.Fatal(pinned)
 			}
 		}
-		if got := get(selected, ""); got.Image != 2 || got.Note.Images[1].Caption != "Download menu" {
+		if got := get(selected, ""); got.Image != 2 || got.Note.Citation != selected || got.RevisionCitation != third.Citation || got.Note.Images[1].Caption != "Download menu" {
 			t.Fatal(got)
 		}
 	}

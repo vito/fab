@@ -367,6 +367,8 @@ type Fab {
   """
   One note, current with history by default. Pass an evidence citation
   unchanged as id to read its exact revision and optional image after moves.
+  Copy the citation line's value into evidence to preserve that selection,
+  even when reading with images: [].
   """
   readNote(
     """

@@ -133,11 +133,15 @@ func (s *server) getRevision(w http.ResponseWriter, r *http.Request, revisions [
 		}
 	}
 	v.Scope = ScopeOf(v.ID)
-	v.Citation = citation(seq, v.Rev)
+	revision := citation(seq, v.Rev)
+	v.Citation = revision
+	if link.Image != 0 {
+		v.Citation = link.Ref
+	}
 	v.withPrevious(prev)
 	if err := s.st.attachLinks(ctx, &v.Note); err != nil {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"note": v, "pinned": true, "image": link.Image})
+	writeJSON(w, 200, map[string]any{"note": v, "pinned": true, "image": link.Image, "revisionCitation": revision})
 }

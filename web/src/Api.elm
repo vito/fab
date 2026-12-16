@@ -1364,12 +1364,14 @@ type alias NoteHistory =
     , history : List Note
     , pinned : Bool
     , image : Int
+    , revisionCitation : String
     }
 
 
 getNote : String -> (Result Error NoteHistory -> msg) -> Cmd msg
 getNote id =
-    get ("/v1/notes/" ++ escape id) (D.map4 NoteHistory (D.field "note" note) (opt "history" (D.list note) []) (bool "pinned") (int "image"))
+    get ("/v1/notes/" ++ escape id)
+        (D.map5 NoteHistory (D.field "note" note) (opt "history" (D.list note) []) (bool "pinned") (int "image") (str "revisionCitation"))
 
 
 {-| NoteAnswered is where an answer to a QUESTION note went.

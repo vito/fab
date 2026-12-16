@@ -502,11 +502,9 @@ reader shared delete h =
 
         body r =
             div [ class "note-body" ]
-                [ content Prose.markdown Ui.none r
-                , if h.image > 0 then
-                    Images.pinned h.image r.images
-                  else
-                    Images.gallery r.images
+                [ Ui.when (h.image > 0) (Images.pinned h.image r.images)
+                , content Prose.markdown Ui.none r
+                , Ui.when (h.image == 0) (Images.gallery r.images)
                 , Ui.when (r.options /= [])
                     (div [ class "hint" ] [ text ("Options: " ++ String.join " · " r.options ++ (if r.recommended == "" then "" else " · recommends " ++ r.recommended)) ])
                 , Ui.when (r.evidence /= [])
@@ -555,8 +553,8 @@ reader shared delete h =
         , if h.pinned then
             div [ class "reader-actions hint" ]
                 [ text "Evidence"
-                , Ui.mono (n.citation ++ (if h.image > 0 then ":image:" ++ String.fromInt h.image else ""))
-                , Ui.when (h.image > 0) (a [ href (Api.readHref n.citation) ] [ text "View full revision" ])
+                , Ui.mono n.citation
+                , Ui.when (h.image > 0) (a [ href (Api.readHref h.revisionCitation) ] [ text "View full revision" ])
                 ]
           else
             div [ class "reader-actions" ]

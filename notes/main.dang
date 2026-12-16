@@ -98,7 +98,8 @@ type Notes {
   the TASK enclosing it shows BLOCKED, and the question ranks by what it
   holds up. Give each useful RESULT its own path under the TASK, even
   before completion. Revise that path to correct it. Results record outputs,
-  not guidance. Only a TASK takes DONE and can cite results as evidence.
+  not guidance. Only a TASK takes DONE. A DECISION can cite a RESULT
+  revision or image as evidence without changing status.
 
   Returns a one-line receipt.
   """
@@ -211,7 +212,8 @@ type Notes {
   """
   Read one full note as JSON, current by default. Pass an evidence citation
   unchanged as id to follow its exact revision and optional image, even after
-  a move. To cite a note, copy its citation field into evidence.
+  a move. Copy the citation field into evidence to preserve the selection,
+  even when reading with images: [].
   """
   readNote(
     """

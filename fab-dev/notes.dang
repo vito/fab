@@ -78,11 +78,17 @@ let checkDirectNoteImages(api: Service!): Void {
   let read = fresh.readNote(id: target).blocks.{{text, data, mimeType}}
   assert { read.length == 3 and read[0]!.text.contains("archive/run/check") and read[0]!.text.contains("Compare") }
   assert { read[1]!.text == "Image 2: Waiting tooltip" and read[2]!.mimeType == "image/png" and toString(read[2]!.data) == pngs[1] }
-  assert { fresh.readNote(id: "/archive/run/check", rev: 3, images: [2]).blocks.{{text, data, mimeType}} == read }
-  assert { fresh.readNote(id: target, images: []).blocks.{{kind}}.length == 1 }
+  let byPath = fresh.readNote(id: "/archive/run/check", rev: 3, images: [2]).blocks.{{text, data, mimeType}}
+  assert { byPath.dropFirst == read.dropFirst and byPath[0]!.text.contains(ref.citation) }
+  let textOnly = fresh.readNote(id: target, images: []).blocks.{{text}}
+  let selected: {{citation: String!}}! = JSON.decode(textOnly[0]!.text)
+  assert { textOnly.length == 1 and textOnly[0]!.text == read[0]!.text and selected.citation == selection }
   assert { fresh.readNote(id: "/archive/run/check").blocks.{{text}}[1]!.text == "Image 1: New trace" }
   let owner = Dagger.fab(fab: api)
-  assert { owner.readNote(id: target).blocks.{{text, data, mimeType}}.dropFirst == read.dropFirst }
+  let ownerRead = owner.readNote(id: target).blocks.{{text, data, mimeType}}
+  let ownerText = owner.readNote(id: target, images: []).blocks.{{text}}
+  assert { ownerRead.dropFirst == read.dropFirst and ownerRead[0]!.text.contains("citation: " + selection + "\n") }
+  assert { ownerText.length == 1 and ownerText[0]!.text == ownerRead[0]!.text }
   assert { owner.readNote(id: "archive/run/check", rev: 3, images: [2]).blocks.{{text}}[0]!.text.contains("Pinned revision") }
   let absent = fresh.readNote(id: "/archive/run/check", rev: 5).blocks.{{text}}[0]!.text rescue { e: Error! => e.message }
   assert(message: absent) { absent.contains("revision unavailable") }
