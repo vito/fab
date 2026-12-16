@@ -162,6 +162,15 @@ let checkNotes(source: Workspace!): String! {
   assert(message: full) { full == child.readNote(id: "/t/ui/format").blocks.{{text}}[0]!.text and !full.contains("Obsolete format") }
   let pixel = container.from("alpine:3.22").withExec(["sh", "-ec", "echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII= | base64 -d >/preview.png"]).file("/preview.png")
   let screenshots = directory.withFile("preview.png", pixel).asWorkspace
+  let score = n.writeNote(ws: screenshots, id: "model-a", kind: NotesKind.RESULT, text: "80%", evidence: ["run:1"], images: ["preview.png"], captions: ["Score"])
+  assert(message: score) { score.contains("noted t/model-a (rev 1): RESULT") }
+  assert { chief.writeNote(id: "t/model-a", kind: FabKind.RESULT, text: "82%", evidence: ["run:2"]).contains("rev 2") }
+  let result = chief.readNote(id: "t/model-a").blocks.{{text, kind}}
+  assert { result[0]!.text.contains("RESULT · knowledge") and result[0]!.text.contains("run:2") and result[0]!.text.contains("80%") }
+  assert { result[1]!.text == "Image 1: Score" and result[2]!.kind == LLMContentBlockKind.IMAGE }
+  assert { n.readNote(id: "model-a", images: []).blocks.{{text}}[0]!.text.contains("82%") }
+  let found = chief.notes(scope: "t", kind: FabKind.RESULT)
+  assert(message: found) { found.contains("t/model-a") and !found.contains("t/key") }
   let captions = "abcdefghijklmnop".split("")
   let written = n.writeNote(ws: screenshots, id: "preview", kind: NotesKind.QUESTION, text: "Which preview?", blocking: true, images: captions.map { s => "preview.png" }, captions: captions)
   assert(message: written) { written.contains("rev 1") }

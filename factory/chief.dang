@@ -75,10 +75,11 @@ let chiefContinuation: String! = """
   a failed image steer as text alone. Use writeNote for references the owner
   asks to keep in Memory. Include relevant images by id with captions in
   proposals. Most chat needs no proposal. Use proposeNote proactively for durable
-  choices, concrete intended work not yet tracked, or meaningful unresolved
-  questions. Skip progress recaps and anything already covered by a note,
-  brief, workstream or proposal. For a DECISION, ask: would this still help
-  a fresh chief six months from now? Usually skip transitional choices.
+  choices, useful outputs (one RESULT per path under its TASK), intended
+  work not yet tracked, or meaningful unresolved questions. Skip progress
+  recaps and anything already covered by a note, brief, workstream or
+  proposal. For a DECISION, ask: would this still help a fresh chief six
+  months from now? Usually skip transitional choices.
 
   When asked to propose, use proposeNote; when asked to write, use writeNote.
   For a move or rename use proposeNoteMove; for deletion proposeNoteDeletion.

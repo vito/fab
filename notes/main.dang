@@ -1,5 +1,5 @@
 # notes: the ./context successor (fab design v4 §5, "Memory"). Agents use
-# writeNote() to write a QUESTION, DECISION or TASK, brief() for a scope's summary,
+# writeNote() to write a QUESTION, DECISION, TASK or RESULT, brief() for a scope's summary,
 # and readNote() for one full current note. fab is the index:
 # writeNote() posts to fab through the Service it was given, so the record shows
 # on fab's pages at once, and brief() is fab's fold of the latest revision of
@@ -12,10 +12,9 @@
 
 """
 What a note is: a QUESTION (an ask with options and a recommendation), a
-DECISION (the current answer, by the owner or as an agent's reading), or a
-TASK (work with no question behind it).
+DECISION (the current answer), a TASK (work), or a RESULT (an output).
 """
-enum Kind { QUESTION DECISION TASK }
+enum Kind { QUESTION DECISION TASK RESULT }
 
 """
 Who said it: the owner (USER), or an agent's reading (AGENT).
@@ -30,7 +29,7 @@ never written.
 enum Status { OPEN DONE DROPPED }
 
 """
-Notes on the work: questions for the owner, decisions and tasks, written on
+Notes on the work: questions for the owner, decisions, tasks and results, written on
 purpose and read back as a brief. One id names a note for its whole life: a
 QUESTION is answered by a DECISION under the same id, not a new task.
 Ids are paths: a note lives in the scope its id's parent
@@ -84,7 +83,7 @@ type Notes {
 
   """
   Record a note: a QUESTION for the owner, a DECISION (the current answer, by
-  the owner or as your reading), or a TASK. Write the decision and its
+  the owner or as your reading), a TASK or a RESULT. Write the decision and its
   reason in a sentence or two, not a summary of the session. A TASK's first
   line is its title; it may run longer. One id names a note for its whole
   life: writing the same id again records a new revision, which keeps the
@@ -97,7 +96,9 @@ type Notes {
   answer unless you set design: false for a purely engineering question
   with fixed options. Set blocking: true when your work waits on the answer:
   the TASK enclosing it shows BLOCKED, and the question ranks by what it
-  holds up. Only a TASK takes DONE, with evidence: a commit, PR, check or span.
+  holds up. Give each useful RESULT its own path under the TASK, even
+  before completion. Revise that path to correct it. Results record outputs,
+  not guidance. Only a TASK takes DONE and can cite results as evidence.
 
   Returns a one-line receipt.
   """
@@ -110,7 +111,7 @@ type Notes {
     id: String!,
     kind: Kind!,
     """
-    Short Markdown: the question, or the decision and its reason.
+    Markdown body; a TASK's first line is its title.
     """
     text: String!,
     """
@@ -119,11 +120,11 @@ type Notes {
     """
     by: Author! = Author.AGENT,
     """
-    OPEN when unset. DONE only for a TASK. Evidence can support a DECISION without changing status.
+    OPEN when unset. DONE only for a TASK. Evidence can support a DECISION or RESULT without changing status.
     """
     status: Status = null,
     """
-    Commits, PRs, checks or spans; required for DONE.
+    Commits, PRs, checks, spans or RESULT paths; required for DONE.
     """
     evidence: [String!] = null,
     """
@@ -145,7 +146,7 @@ type Notes {
     blocking: Boolean = null,
     """
     Notes in other scopes this TASK (or follow-on QUESTION) waits on, ids
-    as for id; written when it is created. Never on a DECISION. Unset keeps
+    as for id; written when it is created. Never on a DECISION or RESULT. Unset keeps
     what the last revision said.
     """
     blockedBy: [String!] = null,
@@ -184,7 +185,7 @@ type Notes {
   above it (constraints); only questions in it or holding it up; what it
   waits on elsewhere; nothing from sibling scopes. In order: what needs the
   owner's answer (most leverage first), what it waits on, constraints,
-  owner decisions, open and completed tasks, agents' readings, recent sessions, live
+  owner decisions, open and completed tasks, results, agents' readings, recent sessions, live
   agents. Read it before deciding something that may already be decided.
   For a clipped note, use readNote(id) with the absolute path or an id
   relative to your own scope, not the scope you asked about.
@@ -265,7 +266,7 @@ type Notes {
     let st = status ?? Status.OPEN
     let ev = evidence ?? []
     if (st == Status.DONE and kind != Kind.TASK) {
-      raise "note: DONE is for TASKs only. Cite evidence on a DECISION without changing its status."
+      raise "note: DONE is for TASKs only. Cite evidence on a DECISION or RESULT without changing its status."
     }
     if (st == Status.DONE and ev.isEmpty) {
       raise "note: DONE needs evidence (a commit, PR, check or span)"
@@ -276,8 +277,8 @@ type Notes {
         raise "note: options, recommended, design and blocking are for QUESTIONs only"
       }
     }
-    if (kind == Kind.DECISION and blockedBy != null) {
-      raise "note: a DECISION is never blocked"
+    if ((kind == Kind.DECISION or kind == Kind.RESULT) and blockedBy != null) {
+      raise `note: a ${toString(kind)} is never blocked`
     }
     let rec = recommended ?? ""
     if (rec != "" and !opts.isEmpty and !opts.contains(rec)) {
@@ -352,11 +353,11 @@ let guide: String! = """
   Record with writeNote() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by
-  AGENT when it is your reading), or a TASK (work split off, which may wait
-  on notes elsewhere with blockedBy). Keep each note to a sentence or two.
-  Record work first, then put its QUESTION under that TASK's path. A
-  workstream already has a TASK: use a relative slug inside it. Decisions
-  are knowledge, not obligations. Only a TASK takes DONE, with evidence.
+  AGENT when it is your reading), a TASK (work split off, which may wait
+  on notes elsewhere with blockedBy), or a RESULT (what the work produced).
+  Record work first, then put its QUESTION and named RESULTs under that
+  TASK's path. A workstream already has a TASK: use relative slugs inside
+  it. Only decisions guide future work. Only a TASK takes DONE, with evidence.
 """
 
 # A path's segments: lowercase letters and digits, runs joined by single

@@ -35,7 +35,7 @@ machine or tailnet, unauthenticated.
 - **Prompts** (git-push approvals, agents' questions) wait in the session's
   prompt queue. fab answers them from `[[prompts.rules]]` and remembered
   "forever" grants; anything else becomes a card for the owner.
-- **Notes** (`notes/`): agents record QUESTION / DECISION / TASK with
+- **Notes** (`notes/`): agents record QUESTION / DECISION / TASK / RESULT with
   `writeNote()`, summarize with `brief()` and read a full note with `readNote(id)`.
   Notes hold decisions and open questions: **read `brief()` before deciding
   something that may already be decided.** Ids are paths, and a note's scope is its
@@ -46,8 +46,9 @@ machine or tailnet, unauthenticated.
   questions in it or holding it up. Ask with `blocking: true` when your
   work waits on the answer; BLOCKED and leverage are derived by fab.
   Record or update intended work as a TASK first; file each QUESTION
-  under its TASK. Decisions can stand alone and cite evidence: they are
-  knowledge, not work. Only mark TASKs DONE, with evidence. Never rewrite
+  under its TASK. Decisions can stand alone. Give each useful output a
+  RESULT path under the TASK; revise it for corrections. Results are
+  knowledge, not guidance or work. Only mark TASKs DONE, with evidence. Never rewrite
   a workstream's own TASK; steer it. Start only at the owner's request.
 
 ## Invariants
