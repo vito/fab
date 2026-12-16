@@ -277,6 +277,8 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: adopted) { adopted.contains("started fab/chief/later") }
   let task = f.readNote(id: "fab/chief/later").blocks.{{text}}[0]!.text
   assert(message: task) { task.contains("waits on fab/chief/check/shape") }
+  let pin = f.readNote(id: "fab/chief/later", rev: 1).blocks.{{text}}[0]!.text
+  assert(message: pin) { pin.contains("Pinned revision · recorded prerequisites: fab/chief/check/shape") and !pin.contains("leverage") and !pin.contains("BLOCKED") }
   let malformed = f.steer(workstream: "fab/chief/{check,later}", text: "unintended") rescue { err: Error! => "refused: " + err.message }
   assert(message: malformed) { malformed.contains("refused: fab POST") }
   ["check", "later"].each { name =>
@@ -292,10 +294,23 @@ let checkChief(fabSvc: Service!): String! {
     .withServiceBinding("fab", fabSvc)
     .withEnvVariable("NONCE", Random.string)
     .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", JSON.encode({{id: "solo/q", kind: "QUESTION", text: "ok?", agent: "H-solo"}}), "http://fab:7070/v1/notes"]).sync
-  let revised = f.writeNote(id: "solo/q", kind: FabKind.QUESTION, text: "Still ok?")
+  let question = "Include cancelled orders?\n\n  Even if refunded in a different month?"
+  let revised = f.writeNote(id: "solo/q", kind: FabKind.QUESTION, text: question)
   assert(message: revised) { revised.contains("rev 2") }
-  let relay = f.answerNote(id: "solo/q", answer: "yes")
+  let relay = f.answerNote(id: "solo/q", answer: "Yes")
   assert(message: relay) { relay.contains("sent to H-solo") }
+  let context = "Question:\n" + question + "\n\nAnswer:\n  Yes"
+  let current = f.readNote(id: "solo/q").blocks.{{text}}[0]!.text
+  assert(message: current) { current.contains(context + "\n\nHISTORY") and current.contains("rev 1 ") }
+  let citation = current.split("citation: ")[1]!.split("\n")[0]!
+  assert { f.writeNote(id: "solo/q", kind: FabKind.DECISION, text: "Only this month").contains("rev 4") }
+  let answer = f.readNote(id: citation).blocks.{{text}}[0]!.text
+  assert(message: answer) { answer.contains(context) and !answer.contains("HISTORY") and !answer.contains("Only this month") }
+  assert { f.writeNote(id: "solo/choice", kind: FabKind.DECISION, text: "Standalone").contains("rev 1") }
+  ["solo/q", "solo/choice"].each { id =>
+    let decision = f.readNote(id: id).blocks.{{text}}[0]!.text
+    assert(message: decision) { !decision.contains("Question:") and !decision.contains(question) }
+  }
 
   # Prompts: one answered; a second answer is fab's refusal.
   let boolRef = promptRef(ps, "boolean")
