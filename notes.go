@@ -765,7 +765,7 @@ type BriefQuery struct {
 // recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
 func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if ws, ok := strings.CutPrefix(q.Label, "ws:"); ok {
-		q = BriefQuery{Scope: ws}
+		q.Scope, q.Label = ws, ""
 	}
 	q.Scope = strings.Trim(q.Scope, "/")
 	x, err := s.NoteIndex(ctx)

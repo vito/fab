@@ -58,6 +58,10 @@ func TestTaskResults(t *testing.T) {
 		if err != nil || !strings.Contains(brief, "Use accuracy") {
 			t.Fatal(q, brief, err)
 		}
+		alias, err := r.Store.Brief(ctx, BriefQuery{Label: "ws:" + q.Scope, Decisions: q.Decisions})
+		if err != nil || alias != brief {
+			t.Fatalf("%+v: scope and ws: label differ: %v\n%s\n%s", q, err, brief, alias)
+		}
 		for _, want := range []string{"RESULTS", "model-a", "82%", "run:3", "1 image(s)", "model-b", "90%"} {
 			if strings.Contains(brief, want) != (q.Scope == task && !q.Decisions) {
 				t.Fatal(q, want, brief)
