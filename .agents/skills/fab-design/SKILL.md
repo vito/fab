@@ -152,7 +152,9 @@ seat in a runner journal (`reviews.go`). Reviewers explicitly complete;
 Jev can triage instead of an editor. The factory decides from records
 (`factory/review.dang`), returns agent handles for provenance and keeps
 numbered findings, verification and incomplete attempts in state. See the
-README review gate contract; only historical rounds need text readers.
+[gate policy](../../../AGENTS.md#review-gate-policy) and
+[review contract](../fab-factory/SKILL.md#review-contract); only historical
+rounds need text readers.
 
 **Reporter:** spawned when the PRs open (and after later rounds). It writes one
 self-contained HTML report through `submitReport`, served by fab at

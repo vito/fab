@@ -11,8 +11,8 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 
 ## Building
 
-- `web/dist` is built, never committed: `dagger call fab-dev web-assets
-  export --path web/dist` before `go build` on a host. `fab-dev/web`
+- `web/dist` is built, never committed: [export the assets](../../../README.md#build-from-a-checkout)
+  before `go build` on a host. `fab-dev/web`
   checks it builds; `fabBinaryWithUi` (`demo`, `live`) builds it in, while
   the API checks' `fabBinary` leaves it out. A fab built
   without it serves a page saying how to build it.
@@ -41,10 +41,10 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 - **How it works** (`/how-it-works`, `Page/HowItWorks.elm`) explains
   fab’s model. Update it with foundational changes to that model. Review
   what an owner’s choice does, not whether the guide shows every way to
-  make it. Explain convenience links and controls in context or in the
-  manual instead. Follow the README walkthrough and run
-  `fab-dev/{lifecycle,factory-kick-backs}` (local guide, demo ledger,
-  factory phases, edges and actions).
+  make it. Follow the [lifecycle walkthrough](#lifecycle-walkthrough).
+  Prefer discoverable controls and contextual help. Apply the
+  [documentation policy](../../../AGENTS.md#documentation) in review:
+  don't require a README entry or docs change for every feature.
 - **Home** (`/`): the composer (title, repo, base, brief and the **path**,
   prefilled as `<repo name>/<slug of the title>`; a suggestion not typed is
   sent `unique`, so fab suffixes it if taken; the fields beyond the title
@@ -146,6 +146,38 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   the factory fails the workstream with Retry (a new builder) / Abandon.
 - **Delete…:** for a workstream that should never have existed (see
   above); Abandon is the way to retire real work.
+
+## Lifecycle walkthrough
+
+Review `/how-it-works` against the rules and real controls, not just the
+illustration. Can the owner predict what happens next, including exceptions?
+Flag stale explanations and missing transitions. Don't write a second spec
+or adjust the rules to fit the drawing.
+
+1. Start with the still. Distinguish recorded notes, derived badges and the
+   factory phase. Try a counterexample on paper: answer under completed work
+   or drop the last dependency. Surface surprising results for design review.
+2. Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. Chromium
+   compares Explore routes (pills, arrows and gate-cap destinations) with
+   `factory.machine` and playback with `step` on canned observations.
+3. Try the local guide with the keyboard on a narrow screen. Edit and accept
+   the proposal, inspect the export brief, answer JSON, choose `sample/atlas`
+   and start. Answer the waiting builder and find the same exchange in Notes.
+   Check the TASK after merge, steer and a second merge. Try Stop and Abandon,
+   and check drafts without PASS. Nothing here should write to the server.
+4. Separately follow `atlas/export` in a fresh demo. `fab-dev/lifecycle.mjs`
+   creates the five notes with `POST /v1/notes` before comparing them;
+   for a manual run, post the same fixtures first. The demo doesn't seed
+   `atlas` by default. Check inheritance and sibling exclusion in Brief.
+   Compare both blocked tasks before and after CSV, both revisions, a blank
+   Repo before selecting `sample/atlas`, adoption at the same path and
+   completion evidence. Reload Memory: only the answering revision pairs
+   the decision with the question.
+   The demo reruns a gate and simulates merge, not an automatic kick-back.
+5. Check causes and waits against `factory/rules.dang`, `fab-dev/factory-*`
+   (waiting, steer, kick-backs, closed PRs, retry, abandonment), TASK effects
+   in `ledger.go`, routing in `runner.go` and badges in `scopes.go`. Include
+   walkthrough results and light/dark and mobile stills for lifecycle UI changes.
 
 ## Checking a UI change
 
