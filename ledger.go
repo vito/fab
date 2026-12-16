@@ -306,7 +306,7 @@ type ErrInvalidWorkstream struct{ Reason string }
 func (e ErrInvalidWorkstream) Error() string { return "invalid workstream: " + e.Reason }
 
 // ErrExists is a workstream path that is taken: by a workstream, or by a
-// QUESTION or DECISION note.
+// QUESTION, DECISION or RESULT note.
 var ErrExists = errors.New("already exists")
 
 // CreateWorkstream records a new workstream in phase intake, with its

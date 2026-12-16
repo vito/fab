@@ -166,7 +166,7 @@ or adjust the rules to fit the drawing.
    Check the TASK after merge, steer and a second merge. Try Stop and Abandon,
    and check drafts without PASS. Nothing here should write to the server.
 4. Separately follow `atlas/export` in a fresh demo. `fab-dev/lifecycle.mjs`
-   creates the five notes with `POST /v1/notes` before comparing them;
+   creates the six notes with `POST /v1/notes` before comparing them;
    for a manual run, post the same fixtures first. The demo doesn't seed
    `atlas` by default. Check inheritance and sibling exclusion in Brief.
    Compare both blocked tasks before and after CSV, both revisions, a blank

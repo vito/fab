@@ -1,6 +1,6 @@
 module Page.Memory exposing (Field(..), Filters, Model, Msg, openDelete, reader, annotatedCard, card, follow, init, reload, update, view)
 
-{-| Memory: questions, tasks, owner decisions and agents' readings, filtered by scope or
+{-| Memory: questions, tasks, results, owner decisions and agents' readings, filtered by scope or
 label, kind and status; a note's history; the brief agents get.
 -}
 
@@ -236,6 +236,9 @@ column n =
     else if n.kind == "TASK" then
         "tasks"
 
+    else if n.kind == "RESULT" then
+        "results"
+
     else if n.kind == "DECISION" then
         if n.by == "AGENT" then
             "reading"
@@ -251,6 +254,7 @@ columns : List ( String, String, Icon.Icon )
 columns =
     [ ( "needs", "Needs your answer", Icon.messageCircle )
     , ( "tasks", "Tasks", Icon.listTodo )
+    , ( "results", "Results", Icon.fileText )
     , ( "decisions", "Owner decisions", Icon.lightbulb )
     , ( "reading", "Agents' reading", Icon.bot )
     ]
@@ -301,7 +305,12 @@ view shared model =
                                             Keyed.node "div" [ class "column-cards" ] (List.map (\n -> ( n.id, noteCard shared model n )) here)
                                         ]
                                 )
-                                cols
+                                (List.filter (\( key, _, _ ) ->
+                                    if f.kind == "RESULT" then
+                                        key == (if f.status == "DROPPED" then "dropped" else "results")
+                                    else
+                                        key /= "results" || List.any (\n -> column n == key) ns
+                                ) cols)
                             )
                 ]
             ]
@@ -351,7 +360,7 @@ filtersBar model =
         , div [ class "segmented", attribute "role" "group", attribute "aria-label" "kind" ]
             (List.map
                 (\( k, l ) -> button [ type_ "button", classList [ ( "on", f.kind == k ) ], onClick (SetKind k) ] [ text l ])
-                [ ( "", "Any" ), ( "QUESTION", "Questions" ), ( "DECISION", "Decisions" ), ( "TASK", "Tasks" ) ]
+                [ ( "", "Any" ), ( "QUESTION", "Questions" ), ( "DECISION", "Decisions" ), ( "TASK", "Tasks" ), ( "RESULT", "Results" ) ]
             )
         , select [ class "select", onInput SetStatus, attribute "aria-label" "status" ]
             (List.map (\( v, l ) -> option [ value v, selected (f.status == v) ] [ text l ])
@@ -376,7 +385,7 @@ badges annotate n =
             Ui.pill Orange [] [ Ui.icon Icon.user, text "you", annotate Author ]
           else
             Ui.pill Purple [] [ Ui.icon Icon.bot, text "agent", annotate Author ]
-        , if n.status /= "OPEN" && (n.kind /= "DECISION" || n.status == "DROPPED") then Ui.pill (if n.status == "DONE" then Green else Muted) [] [ text (String.toLower n.status) ] else Ui.none
+        , if n.status /= "OPEN" && (not (Api.isKnowledge n) || n.status == "DROPPED") then Ui.pill (if n.status == "DONE" then Green else Muted) [] [ text (String.toLower n.status) ] else Ui.none
         , if n.blocked then Ui.pill Red [ title ("blocked on " ++ String.join ", " n.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ] else Ui.none
         , if n.blocking && n.status == "OPEN" then Ui.pill Red [] [ text "blocking" ] else Ui.none
         , if n.workstream then a [ class "pill tone-blue", href (Api.wsHref n.id) ] [ Ui.icon Icon.factory, text "workstream" ] else Ui.none

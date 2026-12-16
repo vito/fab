@@ -98,6 +98,7 @@ module Api exposing
     , upgradeSession
     , wsHref
     , scopeHref
+    , isKnowledge
     , revisionKey
     , memoryHref
     , noteHref
@@ -1441,6 +1442,11 @@ getNeeds inScope =
         (opt "cloud" cloud Nothing
             |> D.andThen (\links -> D.field "needs" (D.list (need links)))
         )
+
+
+isKnowledge : Note -> Bool
+isKnowledge n =
+    n.kind == "DECISION" || n.kind == "RESULT"
 
 
 revisionKey : { a | rev : Int, updatedAt : Int } -> String

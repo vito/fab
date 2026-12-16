@@ -91,7 +91,7 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 | An agent's first turn failed, and the agent is now unknown | the engine seems to forget agents whose first turn fails | respawn |
 | A workstream (or note) shows BLOCKED and you can't see why | BLOCKED is derived: an open `blocking` question in its scope, or an unresolved `blockedBy` | `GET /v1/notes/<id escaped>` gives `blockedOn`; the workstream page lists "Blocked by" |
 | `invalid note: … is a workstream's TASK, which fab keeps` | an agent wrote the note at its workstream's own path | write inside it (`<ws>/<slug>`), or steer the workstream |
-| `409 … already exists` starting a workstream | the path is a workstream's, or a QUESTION's or DECISION's | pick another path (the composer's own suggestion is suffixed for you) |
+| `409 … already exists` starting a workstream | the path belongs to a workstream or a non-TASK note | pick another path (the composer's own suggestion is suffixed for you) |
 
 ## The demo
 

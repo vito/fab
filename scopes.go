@@ -144,10 +144,12 @@ type NoteIndex struct {
 }
 
 // open reports whether a note still asks for work or an answer.
-func (n Note) open() bool { return n.Status != "DONE" && n.Status != "DROPPED" }
+func (n Note) open() bool {
+	return !knowledge(n.Kind) && n.Status != "DONE" && n.Status != "DROPPED"
+}
 
 // unresolved reports whether n still holds up what waits on it: an open
-// question, or an open task. A DECISION never blocks.
+// question, or an open task. Knowledge never blocks.
 func (n Note) unresolved() bool {
 	switch n.Kind {
 	case "QUESTION":
@@ -181,7 +183,7 @@ func BuildNoteIndex(notes []Note, wss []Workstream, agents []AgentRow) *NoteInde
 				edge(n.ID, t.ID)
 			}
 		}
-		if n.Kind == "DECISION" || !n.open() {
+		if !n.open() {
 			continue
 		}
 		for _, b := range n.BlockedBy {
@@ -584,6 +586,7 @@ type ScopeNode struct {
 	BlockedN    int `json:"blockedTasks"` // open tasks held up
 	Done        int `json:"done"`         // tasks done
 	Decisions   int `json:"decisions"`    // decisions, not dropped
+	Results     int `json:"results"`      // results, not dropped
 	Workstreams int `json:"workstreams"`  // workstreams, any phase
 	// Leverage is the most any open question in the subtree unblocks.
 	Leverage int `json:"leverage"`
@@ -635,6 +638,8 @@ func (x *NoteIndex) Scopes() []ScopeNode {
 				}
 			case n.Kind == "DECISION":
 				s.Decisions++
+			case n.Kind == "RESULT":
+				s.Results++
 			}
 		})
 	}

@@ -13,6 +13,135 @@ import (
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
 
+func TestTaskResults(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	const task = "atlas/eval"
+	putNotes(t, r,
+		NoteInput{ID: task, Kind: "TASK", Text: "Compare models"},
+		NoteInput{ID: task + "/metric", Kind: "DECISION", Text: "Use accuracy", By: "USER"},
+		NoteInput{ID: task + "/dataset", Kind: "QUESTION", Text: "Which dataset?"},
+		NoteInput{ID: "atlas/publish", Kind: "TASK", Text: "Publish", BlockedBy: []string{task}})
+	checkWork := func() {
+		t.Helper()
+		x, err := r.Store.NoteIndex(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready := x.ReadyTasks(""); len(ready) != 1 || ready[0].ID != task || ready[0].Rev != 1 || !x.Blocked("atlas/publish") || !x.Notes[task+"/dataset"].NeedsAnswer() || len(x.WS) != 0 {
+			t.Fatalf("work changed: %+v, ready: %+v", x, ready)
+		}
+	}
+	checkWork()
+	a := NoteInput{ID: task + "/model-a", Kind: "RESULT", Text: "**80%**", Evidence: []string{"run:1"}, Uploads: []ImageUpload{screenshot(t, 2)}}
+	b := NoteInput{ID: task + "/model-b", Kind: "RESULT", Text: "**90%**", By: "USER", Evidence: []string{"run:2"}}
+	for _, in := range []NoteInput{a, b} {
+		call(t, srv, "POST", "/v1/notes", in, 201, nil)
+	}
+	a.Text, a.Evidence, a.Uploads = "**82%**", []string{"run:3"}, nil
+	call(t, srv, "POST", "/v1/notes", a, 201, nil)
+	var list struct{ Notes []NoteView }
+	call(t, srv, "GET", "/v1/notes?scope="+task+"&kind=RESULT", nil, 200, &list)
+	if ns := list.Notes; len(ns) != 2 || ns[0].ID != a.ID || ns[0].Rev != 2 || ns[1].ID != b.ID || ns[1].Rev != 1 || ns[1].By != b.By || ns[1].Text != b.Text || !slices.Equal(ns[1].Evidence, b.Evidence) {
+		t.Fatal(list)
+	}
+	var got struct {
+		Note    NoteView
+		History []Note
+	}
+	call(t, srv, "GET", noteURL(a.ID), nil, 200, &got)
+	if h, n := got.History, got.Note; len(h) != 2 || h[0].Text != "**80%**" || !slices.Equal(h[0].Evidence, []string{"run:1"}) || n.Text != a.Text || n.By != "AGENT" || !slices.Equal(n.Evidence, a.Evidence) || len(n.Images) != 1 || !slices.Equal(h[0].Images, n.Images) {
+		t.Fatal(got)
+	}
+	for _, q := range []BriefQuery{{Scope: task}, {Scope: task, Decisions: true}, {Scope: task + "/next"}} {
+		brief, err := r.Store.Brief(ctx, q)
+		if err != nil || !strings.Contains(brief, "Use accuracy") {
+			t.Fatal(q, brief, err)
+		}
+		alias, err := r.Store.Brief(ctx, BriefQuery{Label: "ws:" + q.Scope, Decisions: q.Decisions})
+		if err != nil || alias != brief {
+			t.Fatalf("%+v: scope and ws: label differ: %v\n%s\n%s", q, err, brief, alias)
+		}
+		for _, want := range []string{"RESULTS", "model-a", "82%", "run:3", "1 image(s)", "model-b", "90%"} {
+			if strings.Contains(brief, want) != (q.Scope == task && !q.Decisions) {
+				t.Fatal(q, want, brief)
+			}
+		}
+	}
+	for _, bad := range []NoteInput{
+		{ID: task, Kind: "RESULT"}, {ID: task + "/dataset", Kind: "RESULT"},
+		{ID: "stray", Kind: "RESULT"}, {ID: a.ID, Kind: "TASK"},
+		{ID: a.ID, Kind: "RESULT", Status: "DONE", Evidence: a.Evidence},
+		{ID: a.ID, Kind: "RESULT", BlockedBy: []string{task}},
+	} {
+		bad.Text = "invalid"
+		call(t, srv, "POST", "/v1/notes", bad, 400, nil)
+	}
+	checkWork()
+	done := NoteInput{ID: task, Kind: "TASK", Text: "Compare models", Status: "DONE"}
+	if _, err := r.Store.PutNote(ctx, done); err == nil || !strings.Contains(err.Error(), "RESULT path") {
+		t.Fatalf("missing evidence guidance: %v", err)
+	}
+	done.Evidence = []string{a.ID, b.ID}
+	putNotes(t, r, done)
+	if x, err := r.Store.NoteIndex(ctx); err != nil || !x.Ready("atlas/publish") {
+		t.Fatal(x, err)
+	}
+}
+
+func TestResultTaskAncestor(t *testing.T) {
+	_, r := apiServer(t)
+	ctx := t.Context()
+	const task = "atlas/eval"
+	const id = task + "/scores/model-a"
+	putNotes(t, r, NoteInput{ID: task, Kind: "TASK", Text: "Compare models"})
+	preview, err := r.PreviewDelete(ctx, "note", task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: id, Kind: "RESULT", Text: "80%"})
+	if _, err := r.PreviewDelete(ctx, "note", task); err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("deleting the only TASK: %v", err)
+	}
+	if err := r.Store.applyDelete(ctx, preview, DeleteResult{}); err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("stale deletion: %v", err)
+	}
+	if _, err := r.Store.PutNote(ctx, NoteInput{ID: task, Kind: "DECISION", Text: "Use A"}); err == nil || !strings.Contains(err.Error(), id) {
+		t.Fatalf("changing the only TASK: %v", err)
+	}
+	for _, from := range []string{id, task + "/scores"} {
+		if err := r.MoveScope(ctx, from, "archive/scores"); !errors.Is(err, errMoveConflict) || !strings.Contains(err.Error(), id) {
+			t.Fatalf("moving %s without a TASK: %v", from, err)
+		}
+	}
+	if err := r.MoveScope(ctx, task, "archive/eval"); err != nil {
+		t.Fatalf("moving the TASK with its result: %v", err)
+	}
+	if n, _, err := r.Store.Note(ctx, "archive/eval/scores/model-a"); err != nil || n.Kind != "RESULT" || n.Rev != 1 {
+		t.Fatalf("moved result: %+v, %v", n, err)
+	}
+
+	// Unlike open questions, even dropped results can change TASKs.
+	putNotes(t, r,
+		NoteInput{ID: "archive/eval/scores/model-a", Kind: "RESULT", Text: "80%", Status: "DROPPED"},
+		NoteInput{ID: "bench", Kind: "TASK", Text: "Benchmark"},
+		NoteInput{ID: "bench/run", Kind: "TASK", Text: "Run"})
+	if err := r.MoveScope(ctx, "archive/eval/scores", "bench/run/scores"); err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "bench/run", Kind: "DECISION", Text: "Use A"})
+	if _, err := r.PreviewDelete(ctx, "note", "bench"); err == nil {
+		t.Fatal("dropped result would lose its last TASK")
+	}
+	both, err := r.PreviewDelete(ctx, "scope", "bench")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Delete(ctx, "scope", "bench", DeleteOptions{Token: both.Token}); err != nil {
+		t.Fatalf("deleting TASK with results: %v", err)
+	}
+}
+
 func TestNoteRequestReplay(t *testing.T) {
 	srv, r := apiServer(t)
 	in := NoteInput{ID: "one", Kind: "TASK", Text: "original"}

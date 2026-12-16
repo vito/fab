@@ -292,18 +292,20 @@ let scopeCounts(s: Map[Decoded!]!, kind: String!): String! {
   let t = num(s, "tasks")
   let bt = num(s, "blockedTasks")
   let d = num(s, "decisions")
+  let r = num(s, "results")
   let w = num(s, "workstreams")
   let lev = num(s, "leverage")
   # A lone note counts itself: nothing worth saying.
   let own = (if (kind == "QUESTION" and str(s, "status") == "OPEN") { 1 } else { 0 })
     + (if (kind == "TASK" and str(s, "status") == "OPEN") { 1 } else { 0 })
-    + (if (kind == "DECISION" and str(s, "status") != "DROPPED") { 1 } else { 0 })
-  if (q + t + d + w <= own + (if (str(s, "phase") != "") { 1 } else { 0 })) {
+    + (if ((kind == "DECISION" or kind == "RESULT") and str(s, "status") != "DROPPED") { 1 } else { 0 })
+  if (q + t + d + r + w <= own + (if (str(s, "phase") != "") { 1 } else { 0 })) {
     return ""
   }
   let parts = (if (q > 0) { [plural(q, "open question", "open questions") + (if (bq > 0) { ` (${toString(bq)} blocking)` } else { "" })] } else { [] })
     + (if (t > 0) { [plural(t, "task", "tasks") + (if (bt > 0) { ` (${toString(bt)} blocked)` } else { "" })] } else { [] })
     + (if (d > 0) { [plural(d, "decision", "decisions")] } else { [] })
+    + (if (r > 0) { [plural(r, "result", "results")] } else { [] })
     + (if (w > 0) { [plural(w, "workstream", "workstreams")] } else { [] })
     + (if (lev > 0) { [`leverage ${toString(lev)}`] } else { [] })
   parts.join(", ")
@@ -475,7 +477,7 @@ let noteText(body: String!): String! {
   let top = decode(body)
   let v = obj(top, "note") ?? [:]
   let kind = str(v, "kind")
-  let tags = [kind, if (kind == "DECISION" and str(v, "status") != "DROPPED") { "knowledge (stored " + str(v, "status") + ")" } else { str(v, "status") }]
+  let tags = [kind, if ((kind == "DECISION" or kind == "RESULT") and str(v, "status") != "DROPPED") { "knowledge (stored " + str(v, "status") + ")" } else { str(v, "status") }]
     + (if (kind == "QUESTION") { if (flag(v, "design")) { ["the owner's"] } else { ["engineering"] } } else { [] })
     + (if (flag(v, "blocking")) { ["blocking"] } else { [] })
     + (if (flag(v, "workstream")) { ["a workstream"] } else { [] })

@@ -12,8 +12,8 @@ unclear, show the proposed change and ask whether to record it.
 
 Most conversation needs no proposal. In Conversations, use `proposeNote`
 when asked to draft, or `writeNote` directly when asked to write. Otherwise,
-propose proactively only when there's something new: a durable choice,
-concrete intended work not yet tracked, or a meaningful unresolved question.
+propose proactively only when there's something new: a durable choice, a
+useful output, untracked work or a meaningful unresolved question.
 Don't repeat notes, briefs or drafts just to summarize progress.
 
 Before proposing a DECISION, ask: **Would this still help a fresh chief
@@ -63,7 +63,11 @@ again. Page through `notes(scope: "/atlas")` for related records.
   if it can be picked up independently. Check `readNote` first: never rewrite
   a workstream's TASK. Inspect `workstream(id: "/atlas/export")` and use
   `steer` only on request; it reaches the builder and can reopen done work.
-- **A settled choice and why → DECISION.** Knowledge can stand alone,
+- **What the work produced → RESULT.** Give each useful output its own
+  path under the TASK, even before completion. Revise it for corrections.
+  Results aren't inherited guidance and don't close or steer work. A TASK
+  can cite their paths as evidence.
+- **A settled choice and why → DECISION.** A decision can stand alone,
   without a TASK. Put it directly under the narrowest scope whose work
   should inherit it. “Exclude private fields from all Atlas outputs to
   prevent disclosure” belongs at `/atlas/privacy`; an export-only rule at

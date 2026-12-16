@@ -155,6 +155,12 @@ question =
         , text = "Which format?", options = [ "CSV", "JSON" ], recommended = "CSV" }
 
 
+sample : Note
+sample =
+    { export | id = "atlas/export/sample", scope = export.id, kind = "RESULT"
+        , text = "3 of 120 sample orders were cancelled.", evidence = [ "check:sample" ] }
+
+
 cancelledId : String
 cancelledId =
     "atlas/export/cancelled"
@@ -394,6 +400,7 @@ scopes m =
                     [ strong [] [ Ui.icon Icon.notebookPen, text " Brief · ", Ui.mono chosen.id ]
                     , line Icon.lightbulb utc.text
                     , line (if detail.kind == "QUESTION" then Icon.circleQuestionMark else Icon.lightbulb) detail.text
+                    , Ui.when (m.scope == "export") (line Icon.fileText sample.text)
                     , case ( m.scope, builderNote m ) of
                         ( "export", Just n ) -> line (if n.blocking then Icon.circleQuestionMark else Icon.lightbulb) ("Cancelled · " ++ n.text)
                         _ -> Ui.none
@@ -415,10 +422,11 @@ kinds m =
                     ]
                 ]
     in
-    div [ class "kinds", classList [ ( "with-builder", builderNote m /= Nothing ) ] ]
+    div [ class "kinds", classList [ ( "four", builderNote m == Nothing ) ] ]
         [ item (taskAt m) Icon.listTodo "Intended work" (Inspect (taskAt m))
         , if m.answer == "" then item question Icon.circleQuestionMark "Uncertainty" Unblock else item (formatNote m) Icon.history "Your answer" Anatomy
-        , item utc Icon.lightbulb "Knowledge" (Inspect utc)
+        , item utc Icon.lightbulb "Guidance" (Inspect utc)
+        , item sample Icon.fileText "What the task found" (Inspect sample)
         , case builderNote m of
             Just n -> item n Icon.bot "From the builder" (if n.blocking then Workstreams else Inspect n)
             Nothing -> Ui.none
@@ -439,6 +447,8 @@ inspector m n schema =
             [ toggle "Card" (schema == Nothing) (if formatHistory then Anatomy else Inspect n)
             , toggle "Schema" (schema /= Nothing) (Schema n False)
             ]
+        , Ui.when (n.kind == "RESULT")
+            (div [ class "hint" ] [ text "Each result gets its own path under the task. Revising the sample leaves the task unchanged." ])
         , case schema of
             Nothing ->
                 if formatHistory then anatomy m else inspectNote m n

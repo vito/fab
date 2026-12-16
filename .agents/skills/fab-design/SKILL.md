@@ -221,11 +221,12 @@ The sandbox permits inline styles and data images, not scripts or requests.
 
 - **Kinds:** QUESTION (options plus a recommendation; the owner's unless
   marked engineering), DECISION (by USER, or AGENT as a reading), TASK
-  (its first line is its title; it may run longer).
+  (its first line is its title), RESULT (an output, not guidance). Give
+  each independent result a path under its TASK, even before completion.
 - **Ids:** one id for a note's whole life. A QUESTION is answered by a
   DECISION revision under the same id. File questions under their TASK;
   record intended work first. DONE is for TASKs and needs evidence (a
-  commit, PR, check or span). Decisions are knowledge, not work, even
+  commit, PR, check, span or RESULT path). Decisions are knowledge, not work, even
   legacy DONE decisions. DROPPED retires a note; BLOCKED is derived.
 - **Scopes are paths.** A note's id is a path, and its scope is the parent:
   `fab/intake/repo-discovery` lives in `fab/intake`. Roots are products or
@@ -241,7 +242,7 @@ The sandbox permits inline styles and data images, not scripts or requests.
 - **Blocking without churn.** `blocking: true` on a QUESTION (set by the
   asker, the waiting side) holds up the nearest TASK enclosing it by path.
   `blockedBy: [ids]` on a TASK or follow-on QUESTION names what it waits on
-  in other scopes, written once at creation; never on a DECISION. The edges
+  in other scopes, written once at creation; never on a DECISION or RESULT. The edges
   are derived per request (`NoteIndex`); nothing rewrites a workstream's
   TASK for them.
 - **Leverage, not priority.** Needs-you (`GET /v1/needs`) ranks by leverage,

@@ -71,7 +71,7 @@ type Note struct {
 	Images      []ImageRef `json:"images,omitempty"`
 	ID          string     `json:"id"`
 	Rev         int        `json:"rev"`
-	Kind        string     `json:"kind"`   // QUESTION | DECISION | TASK
+	Kind        string     `json:"kind"`   // QUESTION | DECISION | TASK | RESULT
 	Text        string     `json:"text"`   // short Markdown; a TASK's first line is its title
 	By          string     `json:"by"`     // USER | AGENT
 	Status      string     `json:"status"` // OPEN | DONE | DROPPED (BLOCKED only on notes from before it was derived)
@@ -86,10 +86,21 @@ type Note struct {
 	// side) sets it.
 	Blocking bool `json:"blocking"`
 	// BlockedBy are notes in other scopes this TASK (or follow-on
-	// QUESTION) waits on, written when it is created. Never on a DECISION.
+	// QUESTION) waits on, written when it is created. Never on knowledge.
 	BlockedBy []string  `json:"blockedBy"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func knowledge(kind string) bool { return kind == "DECISION" || kind == "RESULT" }
+
+// Results have their own identities. In particular, replacing a TASK with
+// its output would silently release everything waiting on the TASK.
+func (n Note) checkRevision(old Note) error {
+	if old.Kind != "" && (old.Kind == "RESULT") != (n.Kind == "RESULT") {
+		return ErrInvalidNote{"a RESULT needs its own path beneath a TASK"}
+	}
+	return nil
 }
 
 // NeedsAnswer reports whether the note is an open question.
@@ -152,8 +163,11 @@ func (in NoteInput) normalize() (Note, error) {
 	if n.ID == "" || n.Text == "" {
 		return bad("id and text are required")
 	}
-	if !slices.Contains([]string{"QUESTION", "DECISION", "TASK"}, n.Kind) {
-		return bad("kind %q is not QUESTION, DECISION or TASK", in.Kind)
+	if !slices.Contains([]string{"QUESTION", "DECISION", "TASK", "RESULT"}, n.Kind) {
+		return bad("kind %q is not QUESTION, DECISION, TASK or RESULT", in.Kind)
+	}
+	if n.Kind == "RESULT" && (n.Status == "DONE" || n.Status == "BLOCKED") {
+		return bad("a RESULT takes only OPEN or DROPPED")
 	}
 	if n.By == "" {
 		n.By = "AGENT"
@@ -173,7 +187,7 @@ func (in NoteInput) normalize() (Note, error) {
 		return bad("status %q is not OPEN, DONE or DROPPED", in.Status)
 	}
 	if n.Status == "DONE" && len(n.Evidence) == 0 {
-		return bad("DONE needs evidence (a commit, PR, check or span)")
+		return bad("DONE needs evidence (a commit, PR, check, span or RESULT path)")
 	}
 	if n.Kind == "QUESTION" {
 		n.Design = in.Design == nil || *in.Design // an unflagged question is yours
@@ -187,8 +201,8 @@ func (in NoteInput) normalize() (Note, error) {
 		return bad("blocking is for QUESTIONs only: a TASK waits on what it is blockedBy")
 	}
 	if in.BlockedBy != nil {
-		if n.Kind == "DECISION" && len(in.BlockedBy) > 0 {
-			return bad("a DECISION is never blocked")
+		if knowledge(n.Kind) && len(in.BlockedBy) > 0 {
+			return bad("a %s is never blocked", n.Kind)
 		}
 		n.BlockedBy = []string{}
 		for _, b := range in.BlockedBy {
@@ -388,7 +402,7 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 		if in.Blocking == nil && n.Kind == "QUESTION" {
 			n.Blocking = old.Blocking
 		}
-		if in.BlockedBy == nil && n.Kind != "DECISION" {
+		if in.BlockedBy == nil && !knowledge(n.Kind) {
 			n.BlockedBy = old.BlockedBy
 		}
 	}
@@ -434,10 +448,10 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 	return n, nil
 }
 
-// questionOwners reads just enough of the transaction's snapshot to use
-// the same nearest-TASK rule as blocking, including intermediate scopes.
-func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION')`)
+// taskOwnership reads just enough of the transaction's snapshot to check
+// the TASK ancestors of questions and results, including intermediate scopes.
+func taskOwnership(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, status FROM notes WHERE kind IN ('TASK', 'QUESTION', 'RESULT')`)
 	if err != nil {
 		return nil, err
 	}
@@ -456,12 +470,25 @@ func questionOwners(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 // Keep an open question with its TASK. Removing the TASK can orphan it
 // or pass it up to another TASK; inserting one can take it over instead.
 func (x *NoteIndex) ownershipConflict(adding string, removing map[string]bool) string {
-	for id, q := range x.Notes {
-		if !q.NeedsAnswer() || removing[id] {
+	for id, n := range x.Notes {
+		if removing[id] || (n.Kind != "RESULT" && !n.NeedsAnswer()) {
 			continue
 		}
 		t, ok := x.EnclosingTask(id)
-		if ok && (removing[t.ID] || adding != "" && InScope(id, adding) && InScope(adding, t.ID)) {
+		if !ok {
+			continue
+		}
+		if n.Kind == "RESULT" {
+			// Any surviving TASK ancestor suffices for a result.
+			for removing[t.ID] {
+				t, ok = x.EnclosingTask(t.ID)
+				if !ok {
+					return fmt.Sprintf("RESULT %s needs a TASK ancestor", id)
+				}
+			}
+			continue
+		}
+		if removing[t.ID] || adding != "" && InScope(id, adding) && InScope(adding, t.ID) {
 			return fmt.Sprintf("TASK %s owns open QUESTION %s; answer it before changing its TASK", t.ID, id)
 		}
 	}
@@ -478,7 +505,7 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 	if n.Kind != "QUESTION" {
 		n.Blocking = false
 	}
-	if n.Kind == "DECISION" {
+	if knowledge(n.Kind) {
 		n.BlockedBy = []string{}
 	}
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
@@ -487,6 +514,9 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 	case err != nil:
 		return n, err
 	default:
+		if err := n.checkRevision(old); err != nil {
+			return n, err
+		}
 		// Only the owner answers an open question (POST /v1/notes/:id/answer).
 		if old.NeedsAnswer() && n.Kind != "QUESTION" && feedType != "note.answered" {
 			return n, ErrInvalidNote{fmt.Sprintf("%s is an open question: only the owner's answer closes it", n.ID)}
@@ -511,13 +541,14 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		}
 	}
 	changingTask := (n.Kind == "TASK") != (old.Kind == "TASK")
-	if asking || changingTask {
-		x, err := questionOwners(ctx, tx)
+	needsTask := asking || n.Kind == "RESULT"
+	if needsTask || changingTask {
+		x, err := taskOwnership(ctx, tx)
 		if err != nil {
 			return n, err
 		}
-		if _, ok := x.EnclosingTask(n.ID); asking && !ok {
-			return n, ErrInvalidNote{fmt.Sprintf("QUESTION %s needs a TASK ancestor: create the TASK first or ask below an existing TASK (e.g. atlas/export/format under atlas/export)", n.ID)}
+		if _, ok := x.EnclosingTask(n.ID); needsTask && !ok {
+			return n, ErrInvalidNote{fmt.Sprintf("%s %s needs a TASK ancestor: create the TASK first or write below an existing TASK (e.g. atlas/export/format under atlas/export)", n.Kind, n.ID)}
 		}
 		if changingTask {
 			adding := ""
@@ -730,11 +761,11 @@ type BriefQuery struct {
 //   - nothing from siblings.
 //
 // Sections, in order: needs your answer (by leverage, then age) → waiting
-// on → constraints → decisions → open and completed tasks → agent's reading →
+// on → constraints → decisions → open and completed tasks → results → agent's reading →
 // recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
 func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if ws, ok := strings.CutPrefix(q.Label, "ws:"); ok {
-		q = BriefQuery{Scope: ws}
+		q.Scope, q.Label = ws, ""
 	}
 	q.Scope = strings.Trim(q.Scope, "/")
 	x, err := s.NoteIndex(ctx)
@@ -785,12 +816,12 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 				constraints = append(constraints, n)
 			case n.unresolved() && blocksHere(n.ID):
 				elsewhere = append(elsewhere, n)
-			case waitedOn[n.ID] && !n.unresolved():
+			case waitedOn[n.ID] && !n.unresolved() && n.Kind != "RESULT":
 				mine = append(mine, n)
 			}
 		}
 	}
-	var needs, waitingOn, decisions, tasks, done, reading []Note
+	var needs, waitingOn, decisions, tasks, done, results, reading []Note
 	for _, n := range elsewhere {
 		if n.NeedsAnswer() {
 			needs = append(needs, n)
@@ -806,6 +837,8 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			// The scope's own TASK: its text is the brief the agent has.
 		case n.NeedsAnswer():
 			needs = append(needs, n)
+		case n.Kind == "RESULT" && !q.Decisions:
+			results = append(results, n)
 		case n.Kind == "DECISION" && n.By == "AGENT":
 			reading = append(reading, n)
 		case n.Kind == "DECISION": // Includes legacy DONE, still authoritative.
@@ -933,7 +966,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			n.Text = clip(n.ID, n.Text)
 			b.WriteString(line(n))
 			b.WriteString(imageSummary(n.Images))
-			if n.Kind == "DECISION" && len(n.Evidence) > 0 {
+			if knowledge(n.Kind) && len(n.Evidence) > 0 {
 				citations = append(citations, citation{b.Len(), " · " + clip(n.ID, strings.Join(n.Evidence, ", "))})
 			}
 			b.WriteByte('\n')
@@ -1002,6 +1035,9 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	})
 	section("COMPLETED TASKS", done, func(n Note) string {
 		return fmt.Sprintf("✓ %s  %s · %s", rel(n.ID), n.Text, strings.Join(n.Evidence, ", "))
+	})
+	section("RESULTS", results, func(n Note) string {
+		return fmt.Sprintf("· %s  %s · %s", rel(n.ID), n.Text, byWho(n))
 	})
 	section("AGENT'S READING", reading, func(n Note) string {
 		return fmt.Sprintf("~ %s  %s", rel(n.ID), n.Text)

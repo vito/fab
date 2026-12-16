@@ -12,9 +12,9 @@
 
 """
 What a note is: a QUESTION (an ask with options and a recommendation), a
-DECISION (the current answer), or a TASK (work).
+DECISION (the current answer), a TASK (work), or a RESULT (an output).
 """
-enum Kind { QUESTION DECISION TASK }
+enum Kind { QUESTION DECISION TASK RESULT }
 
 """
 Who said it: the owner (USER), or an agent's reading (AGENT).
@@ -383,7 +383,7 @@ type Fab {
   """
   fab's brief of a scope (~1-2k tokens): what needs the owner's answer, what
   it waits on, constraints (decisions above it), owner decisions, open and
-  completed tasks, agents' readings, recent sessions, live agents. Read it before
+  completed tasks, results, agents' readings, recent sessions, live agents. Read it before
   recommending something that may already be decided. In the result,
   prefix relative note ids with this scope before using other tools.
   Slash-led ids are absolute.
@@ -441,14 +441,15 @@ type Fab {
   """
   Draft a note or revision for owner review, NOT a write. Use when asked.
   Proactively draft only what notes, briefs and proposals don't cover:
-  lasting guidance, concrete intended work or meaningful open questions.
+  lasting guidance, useful outputs, intended work or meaningful open questions.
   Skip progress updates. For a DECISION, would this still guide a fresh
   chief in six months? Usually skip transitional choices.
   Use the same absolute id and latest version to refine or propose again
   after review; omit version only the first time at this id. Supply the full
   proposed text. Omitted metadata inherits from the draft or current note.
   As with writeNote, USER only for the owner's words or decisions. Keep a
-  TASK title on line one; file a QUESTION under its TASK. Never answer here.
+  TASK title on line one; file questions and each independent RESULT under
+  the TASK. Never answer here.
   """
   proposeNote(
     id: String!, kind: Kind!, text: String!, version: String = null,
@@ -606,12 +607,14 @@ type Fab {
   }
 
   """
-  Write a note: a QUESTION, DECISION or TASK. Only when the owner asked
+  Write a note: a QUESTION, DECISION, TASK or RESULT. Only when the owner asked
   for it in this conversation. Writing an existing id records a new
   revision. Record or update intended work as a TASK first. File its
   QUESTION under that path (e.g. fab/export/format for TASK fab/export).
   Use answerNote to answer. A DECISION can stand alone and take evidence
-  without changing status. Only TASKs take DONE.
+  without changing status. Give each useful RESULT its own path under the
+  TASK, even before completion. Revise that path to correct it. Results
+  record outputs, not guidance. Only TASKs take DONE.
   """
   writeNote(
     """
@@ -633,7 +636,7 @@ type Fab {
     """
     status: Status = null,
     """
-    Commits, PRs, checks or spans; required for DONE.
+    Commits, PRs, checks, spans or RESULT paths; required for DONE.
     """
     evidence: [String!] = null,
     """
@@ -654,7 +657,7 @@ type Fab {
     """
     blocking: Boolean = null,
     """
-    Notes in other scopes it waits on (ids). Never on a DECISION.
+    Notes in other scopes it waits on (ids). Never on a DECISION or RESULT.
     """
     blockedBy: [String!] = null,
     """
@@ -670,7 +673,7 @@ type Fab {
       raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
     }
     if (status == Status.DONE and kind != Kind.TASK) {
-      raise "DONE is for TASKs only. Cite evidence on a DECISION without changing its status."
+      raise "DONE is for TASKs only. Cite evidence on a DECISION or RESULT without changing its status."
     }
     let deps = blockedBy
     let question = kind == Kind.QUESTION
