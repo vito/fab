@@ -28,7 +28,20 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);`
 
+// The result travels in state and TASK evidence. Its HTML only travels
+// from the private journal to the report store, never in a state projection.
+type privateResult struct {
+	Summary  string   `json:"summary"`
+	Evidence []string `json:"evidence"`
+}
+
+type privateSubmission struct {
+	NoPR *privateResult `json:"noPR"`
+	HTML string         `json:"html"`
+}
+
 type deliverySnapshot struct {
+	NoPR      *privateResult    `json:"noPR,omitempty"`
 	Plan      json.RawMessage   `json:"plan,omitempty"`
 	Answers   []json.RawMessage `json:"answers"`
 	Submitted bool              `json:"submitted"`
@@ -43,22 +56,32 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 	if err := json.Unmarshal(state, &cur); err != nil {
 		return out, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT slot,handle,payload FROM submissions WHERE seq IN
+	rows, err := s.db.QueryContext(ctx, `SELECT slot,handle,attempt,payload FROM submissions WHERE seq IN
  (SELECT max(seq) FROM submissions WHERE ws=? GROUP BY slot) ORDER BY seq`, ws)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var slot, h string
+		var slot, h, attempt string
 		var payload []byte
-		if err := rows.Scan(&slot, &h, &payload); err != nil {
+		if err := rows.Scan(&slot, &h, &attempt, &payload); err != nil {
 			return out, err
 		}
 		if !json.Valid(payload) {
 			return out, errors.New("unreadable delivery submission")
 		}
 		switch slot {
+		case "noPR":
+			// Unlike a plan, a private finish is a decision for this turn
+			// only, not a default for the next builder, retry or steer.
+			if private && cur.attempt() == attempt && cur.allows(h, "builder", nil) {
+				var sub privateSubmission
+				if err := json.Unmarshal(payload, &sub); err != nil {
+					return out, err
+				}
+				out.NoPR, out.HTML = sub.NoPR, sub.HTML
+			}
 		case "plan":
 			out.Plan = payload
 		case "report":
@@ -88,6 +111,14 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 	if err = json.Unmarshal(body, &fields); err != nil {
 		return nil, err
 	}
+	if d.NoPR != nil {
+		// Also respect explicit dependencies added after the submission.
+		x, err := s.NoteIndex(ctx)
+		if err != nil {
+			return nil, err
+		}
+		fields["waitingOn"], _ = json.Marshal(x.Blockers(ev.WS))
+	}
 	ev.writer = rand.Text()
 	fields["writer"], _ = json.Marshal(ev.writer)
 	fields["delivery"], err = json.Marshal(d)
@@ -98,8 +129,17 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 }
 
 type deliveryState struct {
-	Agents     []StateAgent
-	Round      struct{ Build, Gate, RepairGate int }
+	Agents []StateAgent
+	Round  struct{ Build, Gate, RepairGate, Revision int }
+	Synced int
+	Plan   *struct {
+		ByBuilder bool
+		Layers    []struct{ Head string }
+	}
+	PRs []struct {
+		Number           *int
+		URL, State, Head string
+	}
 	Workstream struct{ Phase string }
 	WaitingOn  []string
 	Report     *struct {
@@ -110,6 +150,49 @@ type deliveryState struct {
 		Round  int
 		Review *struct{ Findings []struct{ Number int } }
 	}
+}
+
+func (cur deliveryState) attempt() string {
+	id := fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
+	if cur.Round.Revision != 0 {
+		id += fmt.Sprintf(":%d", cur.Round.Revision)
+	}
+	return id
+}
+
+// Don't acknowledge a private delivery the factory cannot accept. An
+// unpushed fallback placeholder (e.g. after Retry) isn't a PR plan.
+func (cur deliveryState) hasPRWork() bool {
+	if cur.Round.Gate != 0 || cur.Round.RepairGate != 0 || cur.LastGate != nil || cur.Synced != 0 {
+		return true
+	}
+	for _, p := range cur.PRs {
+		if p.Number != nil || p.URL != "" || p.Head != "" || p.State != "" {
+			return true
+		}
+	}
+	if p := cur.Plan; p != nil {
+		if p.ByBuilder {
+			return true
+		}
+		for _, l := range p.Layers {
+			if l.Head != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkUnblocked(ctx context.Context, tx *sql.Tx, ws string) error {
+	notes, err := listNotes(ctx, tx, NoteQuery{})
+	if err != nil {
+		return err
+	}
+	if ids := BuildNoteIndex(notes, nil, nil).Blockers(ws); len(ids) > 0 {
+		return fmt.Errorf("still blocked by %s", strings.Join(ids, ", "))
+	}
+	return nil
 }
 
 type proposedLayer struct {
@@ -126,6 +209,7 @@ type disposition struct {
 	Note    string `json:"note"`
 }
 type deliveryInput struct {
+	NoPR    *privateResult  `json:"noPR,omitempty"`
 	Token   string          `json:"token"`
 	Attempt string          `json:"attempt"`
 	Nonce   string          `json:"nonce"`
@@ -145,6 +229,17 @@ var (
 
 func (in deliveryInput) value(ws string) (string, any, error) {
 	bad := errors.New("invalid delivery submission")
+	if result := in.NoPR; result != nil {
+		valid := func(s string) bool { return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= 1000 }
+		if !valid(result.Summary) || len(result.Evidence) == 0 || len(result.Evidence) > 16 || in.Layers != nil || in.Answer != nil {
+			return "", nil, bad
+		}
+		for _, item := range result.Evidence {
+			if !valid(item) {
+				return "", nil, bad
+			}
+		}
+	}
 	switch {
 	case in.Layers != nil && in.Answer == nil && in.HTML == "":
 		if len(in.Layers) == 0 || len(in.Layers) > 8 {
@@ -190,6 +285,9 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 		lower := strings.ToLower(in.HTML)
 		if (!strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype")) || unsafeReport.MatchString(in.HTML) || utf8.RuneCountInString(in.HTML) > 400000 {
 			return "", nil, bad
+		}
+		if in.NoPR != nil {
+			return "noPR", privateSubmission{in.NoPR, in.HTML}, nil
 		}
 		return "report", in.HTML, nil
 	}
@@ -302,7 +400,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 409, conflict)
 		return
 	}
-	attempt := fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
+	attempt := cur.attempt()
 	if pin {
 		writeJSON(w, 200, attempt)
 		return
@@ -310,6 +408,25 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 	if in.Attempt != attempt || (slot == "report") != (role == "report") {
 		httpError(w, 409, conflict)
 		return
+	}
+	if slot == "noPR" || slot == "plan" {
+		var competing bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND
+			((?='noPR' AND slot='plan') OR (?='plan' AND slot='noPR' AND handle=? AND attempt=?)))`, ws, slot, slot, h, attempt).Scan(&competing)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		if competing || slot == "noPR" && cur.hasPRWork() {
+			httpError(w, 409, errors.New("cannot mix a private delivery with a PR plan or review"))
+			return
+		}
+	}
+	if slot == "noPR" {
+		if err := checkUnblocked(ctx, tx, ws); err != nil {
+			httpError(w, 409, err)
+			return
+		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?,?,?,?,?,?)`, ws, h, attempt, in.Nonce, slot, string(payload))
 	kind := strings.Split(slot, ":")[0]

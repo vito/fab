@@ -476,10 +476,11 @@ func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state
 	return err
 }
 
-// workstreamEvidence is what shows a workstream done: its merged pull
-// requests' URLs (state.prs), or any it opened, or else fab's word for it.
+// workstreamEvidence records the private conclusion and supporting evidence,
+// or the URLs of the merged PRs, falling back to opened PRs or the ledger.
 func workstreamEvidence(ws string, state State) []string {
 	var f struct {
+		NoPR *privateResult `json:"noPR"`
 		PRs []struct {
 			URL    string `json:"url"`
 			State  string `json:"state"`
@@ -487,6 +488,9 @@ func workstreamEvidence(ws string, state State) []string {
 		} `json:"prs"`
 	}
 	json.Unmarshal(state, &f)
+	if result := f.NoPR; result != nil {
+		return append([]string{"Private result: " + result.Summary}, result.Evidence...)
+	}
 	var merged, any []string
 	for _, p := range f.PRs {
 		if p.URL == "" || slices.Contains(any, p.URL) {
@@ -761,6 +765,13 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	var prev, prevErr string
 	if err := tx.QueryRowContext(ctx, `SELECT state, error FROM workstreams WHERE id = ?`, ev.WS).Scan(&prev, &prevErr); err != nil {
 		return err
+	}
+	// A new blocking note may have raced the step's snapshot. Leave the
+	// event pending for another observation instead of committing success.
+	if phase == "done" && State(prev).Phase() == "build" {
+		if err := checkUnblocked(ctx, tx, ev.WS); err != nil {
+			return err
+		}
 	}
 	// A tick that changed nothing (a merge poll of a PR still open, say)
 	// leaves no trace but its step row: every few minutes, those would

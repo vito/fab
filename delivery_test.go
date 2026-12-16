@@ -9,6 +9,117 @@ import (
 	"testing"
 )
 
+func TestPrivateDelivery(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	path := filepath.Join(t.TempDir(), "fab.db")
+	open := func() *Store {
+		st, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Store = st
+		return st
+	}
+	st := open()
+	defer func() { st.Close() }()
+	const ws = "test/design"
+	w, ev, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Design walkthrough"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const build = `{"workstream":{"id":"test/design","phase":"build"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":1},"prs":[{"branch":"fab/test/design/1-design"}]}`
+	ev.writer = rand.Text()
+	if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: State(build)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	post := func(in deliveryInput, want int) {
+		t.Helper()
+		body, _ := json.Marshal(in)
+		req := httptest.NewRequest("POST", "/v1/workstreams/test%2Fdesign/delivery/submit", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Host = "localhost"
+		out := httptest.NewRecorder()
+		Handler(st, r).ServeHTTP(out, req)
+		if out.Code != want {
+			t.Fatalf("want %d, got %d: %s", want, out.Code, out.Body)
+		}
+	}
+	result := deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), HTML: "<html>Private walkthrough</html>", NoPR: &privateResult{"Selected B", []string{"/test/design/screens r1"}}}
+	bad := result
+	bad.NoPR = &privateResult{"Selected B", []string{" "}}
+	post(bad, 400)
+	bad.HTML, bad.NoPR = "<html><script>", result.NoPR
+	post(bad, 400)
+	plan := result
+	plan.Layers = []proposedLayer{{1, "fab/test/design/1-design", "design", ""}}
+	post(plan, 400)
+	plan.HTML, plan.NoPR, plan.Nonce = "", nil, rand.Text()
+	for _, extra := range []string{`"waitingOn":["question"]`, `"round":{"repairGate":1,"build":1}`, `"prs":[{"number":12}]`, `"plan":{"byBuilder":true}`} {
+		if _, err := st.db.Exec(`UPDATE workstreams SET state=?`, strings.TrimSuffix(build, "}")+","+extra+"}"); err != nil {
+			t.Fatal(err)
+		}
+		post(result, 409)
+	}
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=?`, build); err != nil {
+		t.Fatal(err)
+	}
+	blocking := true
+	q, err := st.PutNote(ctx, NoteInput{ID: ws + "/choice", Kind: "QUESTION", Text: "Which design?", Blocking: &blocking, Options: []string{"A", "B"}, Recommended: "B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(result, 409)
+	if _, _, err := st.AnswerNote(ctx, q.ID, "B and stop"); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := st.PutNote(ctx, NoteInput{ID: "test/docs", Kind: "TASK", Text: "Write docs", BlockedBy: []string{ws}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(result, 200)
+	st.Close() // Submission committed, response lost, runner restarted.
+	st = open()
+	post(plan, 409)
+	post(result, 200)
+	for _, state := range []string{strings.Replace(build, `"build":1`, `"build":1,"revision":1`, 1), strings.Replace(build, `"B"`, `"replacement"`, 1)} {
+		d, err := st.delivery(ctx, ws, State(state), true)
+		if err != nil || d.NoPR != nil || d.HTML != "" {
+			t.Fatalf("stale submission: %+v %v", d, err)
+		}
+	}
+	settle, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "agent-settled", "handle": "B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := st.deliveryEvent(ctx, &settle, State(build), settle.Body)
+	var input struct{ Delivery deliverySnapshot }
+	if err != nil || json.Unmarshal(body, &input) != nil || input.Delivery.NoPR == nil || input.Delivery.HTML != result.HTML {
+		t.Fatalf("missing private submission: %s %v", body, err)
+	}
+	state, _ := json.Marshal(map[string]any{"workstream": map[string]string{"phase": "done", "id": ws}, "noPR": input.Delivery.NoPR})
+	res := StepResult{State: State(state), Reports: []ReportSpec{{Name: "report.html", HTML: input.Delivery.HTML}}}
+	reports, err := r.writeReports(w, res.Reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyStep(ctx, settle, []byte(`{}`), res, reports); err != nil {
+		t.Fatal(err)
+	}
+	r.releaseIfIdle(ctx, ws)
+	post(result, 200)
+	x, err := st.NoteIndex(ctx)
+	if err != nil || !x.Ready(dep.ID) || x.Notes[ws].Status != "DONE" || !strings.Contains(strings.Join(x.Notes[ws].Evidence, " "), result.NoPR.Evidence[0]) {
+		t.Fatalf("task not completed with evidence: %+v %v", x, err)
+	}
+	if len(e.released) != 1 || e.released[0] != ws {
+		t.Fatal("not released", e.released)
+	}
+	if saved, err := st.Reports(ctx, ws); err != nil || len(saved) != 1 || saved[0].Name != "report.html" {
+		t.Fatal(saved, err)
+	}
+}
+
 func TestDeliveryJournal(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "fab.db")

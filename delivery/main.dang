@@ -1,5 +1,6 @@
 # delivery: the tools fab gives its agents to hand it their work. A builder
-# gets planPullRequests and answerFinding, a reporter submitReport. Success
+# gets planPullRequests, submitPrivateResult and answerFinding; a reporter
+# gets submitReport. Success
 # means the runner committed the submission, not just that a tool ran.
 #
 # A module of its own, like notes/, and on purpose: an agent's tools are
@@ -22,8 +23,8 @@ for later; say where).
 enum FindingStatus { FIXED DECLINED DEFERRED }
 
 """
-fab's delivery tools for a builder: hand fab the pull requests to open, and
-answer the review gate's findings. Both submit directly to fab.
+Submit a private result or plan pull requests and answer review findings.
+These tools submit directly to fab.
 """
 type Delivery {
   """
@@ -128,6 +129,31 @@ type Delivery {
     let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, layers: layers}}))
     let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
     `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; push every branch before you finish."
+  }
+
+  """
+  Finish privately, without a push, gate or PR, only when the brief or
+  owner calls for that outcome. If this changes the deliverable ask a
+  blocking QUESTION first. Never for a repair or after planning a PR.
+  Submit as your last action, after resolving blockers. Wait for receipt.
+  """
+  submitPrivateResult(
+    """Short conclusion and why no change is being published (up to 1000 characters)."""
+    summary: String!,
+    """1–16 concrete findings or saved note ids with revisions (e.g. captioned images); no ephemeral workspace paths."""
+    evidence: [String!]!,
+    """Your final private report: complete self-contained HTML (up to 400000 characters). Explain the question, evidence, result and limitations visually. Inline CSS, SVG, data images and native interactions only; no scripts, frames, external links or resources."""
+    html: String!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (summary.trimSpace == "" or summary.length > 1000 or evidence.isEmpty or evidence.length > 16 or evidence.any { item => item.trimSpace == "" or item.length > 1000 }) {
+      raise "submitPrivateResult: provide a conclusion and 1–16 pieces of evidence, each nonblank and at most 1000 characters"
+    }
+    let problems = reportProblems(html)
+    if (!problems.isEmpty) { raise "submitPrivateResult: " + problems.join("; ") }
+    let attempt = pin(fabSvc, workstream, writer)
+    let result = {{summary: summary.trimSpace, evidence: evidence.map { item => item.trimSpace }}}
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, noPR: result, html: html}}))
+    "Private result and final report saved. Reply briefly and end the turn without pushing or planning PRs."
   }
 
   # Upload each image the bodies reference to fab, so delivery can attach
@@ -263,7 +289,12 @@ let reportProblems(html: String!): [String!]! {
 }
 
 let deliveryGuide: String! = """
-  You have fab's delivery tools. Before your final reply, call
+  For a private investigation, walkthrough or supported no-change conclusion
+  requested by the brief or owner, use submitPrivateResult(summary, evidence, html)
+  instead of pushing or planning PRs. Save captioned images with writeNote.
+  If this would change the agreed deliverable, ask a blocking QUESTION first.
+  Never substitute this for review repairs, a planned PR or failed checks.
+  Otherwise, before your final reply, call
   planPullRequests with the branches you pushed (bottom first) and a title
   and body for each pull request. On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
