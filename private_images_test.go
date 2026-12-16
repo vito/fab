@@ -73,6 +73,59 @@ func TestPrivateTaskImages(t *testing.T) {
 	}
 }
 
+func TestDirectNoteImageSources(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	srv := httptest.NewServer(Handler(s, &Runner{Store: s}))
+	defer srv.Close()
+	upload := func(width int) (string, ImageRef) {
+		t.Helper()
+		id, err := s.accept(ctx, "", "review", "", false, screenshot(t, width))
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread, err := s.thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, thread.replay()[0].Images[0]
+	}
+	first, trace := upload(2)
+	second, tooltip := upload(3)
+	_, unrelated := upload(4)
+	trace.Caption, tooltip.Caption = "Full trace", "Waiting tooltip"
+	post := func(source string, turn int, text string, refs []ImageRef, status int) {
+		t.Helper()
+		in := NoteInput{ID: "views", Kind: "TASK", Text: text, Conversation: source, Turn: turn, Images: refs}
+		call(t, srv, "POST", "/v1/notes", in, status, nil)
+	}
+	post(first, 1, "bad create", []ImageRef{trace, unrelated}, 400)
+	post(first, 1, "initial", []ImageRef{trace}, 201)
+	// The current revision alone authorizes the first image now.
+	if _, err := s.db.Exec(`DELETE FROM conversation_turns WHERE id=?`, first); err != nil {
+		t.Fatal(err)
+	}
+	both := []ImageRef{trace, tooltip}
+	post("", 0, "unbound", both, 400)
+	post(second, 2, "wrong turn", both, 409)
+	post(second, 1, "too many", slices.Repeat(both, 9), 400)
+	for _, bad := range []ImageRef{unrelated, {ID: "missing"}, {ID: tooltip.ID, Type: "image/jpeg"}, {ID: tooltip.ID, Caption: strings.Repeat("x", 513)}} {
+		post(second, 1, "bad revision", []ImageRef{tooltip, bad}, 400)
+	}
+	post(second, 1, "expanded", both, 201)
+	post(second, 1, "text only", nil, 201)
+	post(second, 1, "clear", []ImageRef{}, 201)
+	post(second, 1, "history is not the current note", both, 400)
+	current, history, err := s.Note(ctx, "views")
+	if err != nil || current.Rev != 4 || current.Text != "clear" || len(current.Images) != 0 || len(history) != 4 {
+		t.Fatal(current, history, err)
+	}
+	for i, want := range [][]ImageRef{{trace}, both, both, nil} {
+		if !slices.Equal(history[i].Images, want) {
+			t.Fatalf("rev %d: got %v, want %v", i+1, history[i].Images, want)
+		}
+	}
+}
+
 func TestPrivateQuestionRevisions(t *testing.T) {
 	ctx, s := t.Context(), openTestStore(t)
 	yes := true

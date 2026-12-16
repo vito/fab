@@ -280,16 +280,8 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			}
 			p.refreshHistory(source)
 		}
-		if err = checkImages(ctx, tx, p.Note.Images); err != nil {
+		if err = checkImageRefs(ctx, tx, id, p.Base, p.Note.Images); err != nil {
 			return p, err
-		}
-		for _, img := range p.Note.Images {
-			if p.Base != nil && slices.ContainsFunc(p.Base.Images, func(b ImageRef) bool { return b.ID == img.ID }) {
-				continue
-			}
-			if err := checkOwnerImage(ctx, tx, id, img.ID); err != nil {
-				return p, err
-			}
 		}
 	case "dismiss":
 		p.State = "dismissed"
@@ -308,7 +300,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		// accept request. Run the same ownership, path and dependency checks
 		// as PutNote, including any TASKs accepted since this was drafted.
 		n := p.Note
-		in := NoteInput{Images: append([]ImageRef{}, n.Images...), ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
+		in := NoteInput{ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
 			Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Blocking: &n.Blocking,
 			Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true}
 		n, err = in.normalize()
@@ -324,6 +316,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 				return p, ErrInvalidNote{"accept TASK /" + parent + " first"}
 			}
 		}
+		n.Images = append([]ImageRef{}, p.Note.Images...) // an empty reviewed list clears
 		p.Note, err = recordNote(ctx, tx, in, n)
 		if err != nil {
 			return p, err

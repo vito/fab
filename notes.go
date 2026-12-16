@@ -113,6 +113,9 @@ func (n Note) WS() string {
 // QUESTION is the owner's. Blocking and BlockedBy left out of a new
 // revision keep the last one's.
 type NoteInput struct {
+	Conversation string `json:"conversation,omitempty"` // source of new image references
+	Turn         int    `json:"turn,omitempty"`
+
 	Images      []ImageRef    `json:"images"`
 	Uploads     []ImageUpload `json:"uploads,omitempty"`
 	nonce       string        // keyed callback route only
@@ -398,17 +401,24 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 			return n, ErrInvalidNote{fmt.Sprintf("blockedBy %s: no such note", b)}
 		}
 	}
-	n.Images = in.Images
-	if in.Uploads != nil {
-		if in.Images != nil {
-			return n, ErrInvalidNote{"choose uploads or existing images"}
-		}
+	switch {
+	case in.Uploads != nil && in.Images != nil:
+		return n, ErrInvalidNote{"choose uploads or existing images"}
+	case in.Uploads != nil:
 		n.Images, err = storeImages(ctx, tx, in.Uploads)
-		if err != nil {
-			return n, err
+	case in.Images != nil:
+		if len(in.Images) > 0 && in.Conversation != "" {
+			if err := checkImageTurn(ctx, tx, in.Conversation, in.Turn); err != nil {
+				return n, err
+			}
 		}
+		n.Images = in.Images
+		err = checkImageRefs(ctx, tx, in.Conversation, &old, n.Images)
+	default:
+		// Accepted proposals carry their already reviewed references on n.
+		err = checkImages(ctx, tx, n.Images)
 	}
-	if err = checkImages(ctx, tx, n.Images); err != nil {
+	if err != nil {
 		return n, err
 	}
 	n, err = putNote(ctx, tx, n, "note.recorded")
