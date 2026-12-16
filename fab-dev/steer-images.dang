@@ -1,0 +1,80 @@
+# Four distinct synthetic screenshots. Upload in reverse order, so reading
+# the original conversation instead of following the steer cannot pass.
+let checkSteerImages(source: Workspace!, svc: Service!): Void {
+  let captions = ["Collapsed trace", "Expanded trace", "Outer debug view", "Inner debug view"]
+  let pngs = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "py3-pillow"])
+    .withExec(["python3", "-c", """
+      import base64, io
+      from PIL import Image, ImageDraw
+      for label, rows in [('Trace', ['+ Step']), ('Trace', ['- Step', '  Debug']), ('Debug', ['- Outer', '  + Inner']), ('Debug', ['- Outer', '  - Inner', '    Result'])]:
+          frame = Image.new('RGB', (160, 96), '#202030')
+          draw = ImageDraw.Draw(frame)
+          draw.text((8, 6), label, fill='#aaffcc')
+          draw.multiline_text((12, 26), '\\n'.join(rows), fill='white')
+          out = io.BytesIO()
+          frame.save(out, 'PNG')
+          print(base64.b64encode(out.getvalue()).decode())
+    """]).stdout.trimSpace.split("\n")
+  let uploads = [3, 2, 1, 0].map { i => {{type: "image/png", data: pngs[i]!}} }
+  let chief = fab(fab: svc)
+  let started = chief.startWorkstream(path: "shots", title: "Screenshots", brief: "Layout", repo: "vito/fab")
+  let sent = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", svc).withEnvVariable("NONCE", Random.string)
+    .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", JSON.encode({{text: "Steer with these", uploads: uploads}}), "http://fab:7070/v1/conversations"]).stdout
+  let thread: {{conversation: {{id: String!}}!, messages: [{{images: [{{id: String!}}!]}}!]!}}! = JSON.decode(sent)
+  let ids = [3, 2, 1, 0].map { i => thread.messages[0]!.images![i]!.id }
+  let bound = fab(fab: svc, persistent: true, conversation: thread.conversation.id, turn: 1)
+  let text = "Compare the four views."
+  let outside = chief.steer(workstream: "shots", text: text, imageIds: ids) rescue { e: Error! => e.message }
+  assert { outside.contains("current conversation") }
+  let mismatch = bound.steer(workstream: "shots", text: text, imageIds: ids, captions: ["oops"]) rescue { e: Error! => e.message }
+  assert { mismatch.contains("one caption per image") }
+  let receipt = bound.steer(workstream: "shots", text: text, imageIds: ids, captions: captions)
+  assert(message: receipt) { receipt.contains("steered shots") }
+  let feed = callback.request(fab: svc, path: "/v1/workstreams/shots/events?kind=steer").contents
+  let events: {{events: [{{data: {{body: {{kind: String!, text: String!, images: [{{id: String!, caption: String!, type: String!}}!]!}}!}}!}}!]!}}! = JSON.decode(feed)
+  assert(message: feed) { events.events.length == 1 }
+  let body = events.events[0]!.data.body
+  assert { body.images.map { i => i.id } == ids and body.images.map { i => i.caption } == captions }
+
+  # Replay the queued event through both real effects. Hold the live
+  # builder in a tool call, using a recording with this caller's origin.
+  let f = factory(ws: source, fab: svc)
+  let machine: {{steerImages: Boolean!}}! = JSON.decode(f.machine)
+  assert { machine.steerImages }
+  let slow = container.from("alpine:3.22").withEnvVariable("NONCE", Random.string)
+    .withExec(["sh", "-c", "sleep 3; echo ok >/work"]).file("/work")
+  let seed = llm(model: "recording/W10=").withTools(slow)
+  let probe = seed.spawn(name: "steer-seed").handle
+  let opened = agent(probe).send("Start").ref
+  let prefix = JSON.encode(agent(probe).wait.messages.{{role, origin.{{kind, agentName, ref, replyTo}}, content.{{kind, text}}}})
+  let recording = prefix.trimSuffix("]") + `,{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"a","toolName":"contents","arguments":"{}"}]}]`
+  let live = seed.withModel("recording/" + recording.toBase64).spawn(name: "steer-check").handle
+  let running = agent(live).send("Start").ref
+  [false, true].each { released =>
+    let handle = if (released) { "gone-" + Random.string } else { live }
+    let phase = if (released) { "done" } else { "build" }
+    let state = JSON.encode({{privateRepo: false, workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: phase, model: "recording/W10="}}, agents: [{{role: "builder", handle: handle}}]}})
+    let result = f.step(state: state, event: JSON.encode(body))
+    let step = parsed(result)
+    assert(message: result) { step.state.workstream.phase == "build" and step.waits.length == 1 }
+    let target = step.waits[0]!.agent
+    assert { if (released) { target != handle and step.sends.isEmpty } else { target == handle and step.sends.length == 1 } }
+    if (!released) {
+      let sent: {{sends: [{{delivery: String!}}!]!}}! = JSON.decode(result)
+      assert(message: result) { sent.sends[0]!.delivery == "STEERED" }
+    }
+    let messages = agent(target).wait.messages.{{role, content.{{kind, text, mimeType, data}}}}
+    let user = messages.filter { m => toString(m.role) == "USER" and m.content[0]!.kind == LLMContentBlockKind.TEXT }
+    assert { if (released) { user.length == 1 } else { user.length == 2 } }
+    let blocks = user.takeLast[0]!.content
+    assert { blocks.length == 9 and blocks[0]!.text.contains(text) }
+    captions.each { caption, i =>
+      let label = blocks[1 + 2 * i]!
+      let img = blocks[2 + 2 * i]!
+      assert { label.text.contains(caption) and label.text.contains(ids[i]!) }
+      assert { img.kind == LLMContentBlockKind.IMAGE and img.mimeType == "image/png" and toString(img.data) == pngs[i] }
+    }
+  }
+  null
+}

@@ -135,10 +135,11 @@ type ReportSpec struct {
 
 // SendSpec is a message a step delivered to an agent.
 type SendSpec struct {
-	Agent    string `json:"agent"`
-	Message  string `json:"message"`
-	Resume   bool   `json:"resume"`
-	Delivery string `json:"delivery,omitempty"`
+	Agent    string     `json:"agent"`
+	Message  string     `json:"message"`
+	Resume   bool       `json:"resume"`
+	Delivery string     `json:"delivery,omitempty"`
+	Images   []ImageRef `json:"images,omitempty"`
 }
 
 // StepResult is what step returns.
@@ -211,8 +212,9 @@ func stepAgents(res StepResult) []StepAgent {
 
 // Machine is the table of phase transitions the module allows.
 type Machine struct {
-	Phases []string            `json:"phases"`
-	Next   map[string][]string `json:"next"`
+	Phases      []string            `json:"phases"`
+	Next        map[string][]string `json:"next"`
+	SteerImages bool                `json:"steerImages,omitempty"`
 }
 
 // Allows reports whether from → to is in the table.
@@ -258,6 +260,7 @@ func ParseMachine(raw []byte) (Machine, error) {
 		return m, fmt.Errorf("machine: %w", err)
 	}
 	if o, ok := v.(map[string]any); ok {
+		m.SteerImages, _ = o["steerImages"].(bool)
 		if ps, ok := o["phases"].([]any); ok {
 			for _, p := range ps {
 				if s, ok := p.(string); ok {
@@ -419,11 +422,7 @@ func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error)
 	if err != nil {
 		return m, err
 	}
-	var data map[string]map[string]string
-	if err := c.Query(ctx, fmt.Sprintf(`{ %s { machine } }`, f.field()), nil, &data); err != nil {
-		return m, fmt.Errorf("%s.machine: %w", f.field(), err)
-	}
-	m, err = ParseMachine([]byte(data[f.field()]["machine"]))
+	m, err = f.sessionMachine(ctx, c)
 	if err != nil {
 		return m, err
 	}
@@ -434,6 +433,35 @@ func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error)
 	f.machines[ws] = m
 	f.mu.Unlock()
 	return m, nil
+}
+
+func (f *EngineFactory) sessionMachine(ctx context.Context, c *Client) (Machine, error) {
+	var data map[string]map[string]string
+	if err := c.Query(ctx, fmt.Sprintf(`{ %s { machine } }`, f.field()), nil, &data); err != nil {
+		return Machine{}, fmt.Errorf("%s.machine: %w", f.field(), err)
+	}
+	return ParseMachine([]byte(data[f.field()]["machine"]))
+}
+
+// A held factory can predate image steers and would silently ignore the
+// images. Probe that exact session, not a cached machine for this path.
+func (f *EngineFactory) checkSteerSupport(ctx context.Context, ws string) error {
+	hs, ok := f.Sessions.(heldSessioner)
+	if !ok {
+		return nil
+	}
+	c, _, held := hs.HeldSession(ws)
+	if !held {
+		return nil
+	}
+	m, err := f.sessionMachine(ctx, c)
+	if err != nil {
+		return err
+	}
+	if !m.SteerImages {
+		return ErrInvalidNote{"this session needs a factory upgrade before steering with images"}
+	}
+	return nil
 }
 
 // Preflighter is a Factory that can say what a step on a state would use,

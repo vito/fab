@@ -298,6 +298,11 @@ type FabDev {
     null
   }
 
+  """Private conversation screenshots through the chief, ledger and native agent messages."""
+  factorySteerImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    checkSteerImages(source, demo(source, settle: "1h", instance: Random.string))
+  }
+
   """
   Delivery lasts until the owner merges: open waits, merged is done, closed
   asks (reopen, abandon); a later round rewrites the open pull request.

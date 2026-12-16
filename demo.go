@@ -280,8 +280,8 @@ type DemoAgents struct {
 
 	mu      sync.Mutex
 	since   map[string]time.Time
-	sent    map[string][]string // consumed, visible in Conversation
-	queued  map[string][]string // waiting for Resume
+	sent    map[string][]SendSpec // consumed, visible in Conversation
+	queued  map[string][]SendSpec // waiting for Resume
 	paused  map[string]bool
 	stopped map[string]bool
 }
@@ -336,18 +336,23 @@ func (d *DemoAgents) State(_ context.Context, h string) (string, error) {
 }
 
 func (d *DemoAgents) Send(_ context.Context, h, text string) (MessageReceipt, error) {
+	return d.send(SendSpec{Agent: h, Message: text})
+}
+
+func (d *DemoAgents) send(m SendSpec) (MessageReceipt, error) {
+	h := m.Agent
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.stopped[h] {
 		return MessageReceipt{}, fmt.Errorf("agent %s is stopped", h)
 	}
 	if d.sent == nil {
-		d.sent = map[string][]string{}
-		d.queued = map[string][]string{}
+		d.sent = map[string][]SendSpec{}
+		d.queued = map[string][]SendSpec{}
 	}
 	receipt := MessageReceipt{Ref: fmt.Sprintf("#%d", len(d.sent[h])+len(d.queued[h])+1)}
 	if d.paused[h] {
-		d.queued[h] = append(d.queued[h], text)
+		d.queued[h] = append(d.queued[h], m)
 		receipt.Delivery = "QUEUED"
 	} else {
 		if time.Now().Before(d.since[h].Add(d.Settle)) {
@@ -359,7 +364,7 @@ func (d *DemoAgents) Send(_ context.Context, h, text string) (MessageReceipt, er
 			}
 			d.since[h] = time.Now()
 		}
-		d.sent[h] = append(d.sent[h], text)
+		d.sent[h] = append(d.sent[h], m)
 	}
 	return receipt, nil
 }
@@ -412,7 +417,7 @@ func (d *DemoAgents) Stop(_ context.Context, h string) error {
 func (d *DemoAgents) Conversation(ctx context.Context, h string) (Conversation, error) {
 	state, _ := d.State(ctx, h)
 	d.mu.Lock()
-	sent := append([]string(nil), d.sent[h]...)
+	sent := append([]SendSpec(nil), d.sent[h]...)
 	d.mu.Unlock()
 	text := func(role, s string, usage *TokenUsage) AgentMessage {
 		return AgentMessage{Role: role, Text: s, Blocks: []MessageBlock{{Kind: "TEXT", Text: s}}, TokenUsage: usage}
@@ -441,7 +446,9 @@ func (d *DemoAgents) Conversation(ctx context.Context, h string) (Conversation, 
 		conv.TokenUsage = &TokenUsage{InputTokens: 6310, OutputTokens: 692, CachedTokenReads: 18000, TotalTokens: 25002}
 	}
 	for _, s := range sent {
-		conv.Messages = append(conv.Messages, text("USER", s, nil))
+		m := text("USER", s.Message, nil)
+		m.Images = s.Images
+		conv.Messages = append(conv.Messages, m)
 	}
 	return conv, nil
 }

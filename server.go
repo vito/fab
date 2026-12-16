@@ -67,6 +67,9 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
+	// A distinct path so a chief calling an older server cannot silently
+	// send just the text (the original endpoint ignores extra JSON fields).
+	mux.HandleFunc("POST /v1/workstreams/{ws}/steer/images", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/upgrade", s.needRunner(s.upgrade))
@@ -553,7 +556,11 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) steer(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Text string }
+	var in struct {
+		Text, Conversation string
+		Turn               int
+		Images             []ImageRef
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -561,9 +568,18 @@ func (s *server) steer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("text is required"))
 		return
 	}
-	ev, err := s.r.Steer(r.Context(), r.PathValue("ws"), in.Text)
+	if strings.HasSuffix(r.Pattern, "/images") && len(in.Images) == 0 {
+		httpError(w, http.StatusBadRequest, errors.New("images are required"))
+		return
+	}
+	ev, err := s.r.steer(r.Context(), r.PathValue("ws"), in.Text, in.Conversation, in.Turn, in.Images)
+	var bad ErrInvalidNote
+	if errors.As(err, &bad) {
+		httpError(w, http.StatusBadRequest, errors.New(bad.Reason))
+		return
+	}
 	if err != nil {
-		storeError(w, err)
+		conversationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})

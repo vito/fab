@@ -41,6 +41,7 @@ type Fab {
   let api: Service!
   let token: Secret
   let persistent: Boolean! = false
+  let conversationId: String! = ""
   let proposalPath: String! = ""
   let turnNumber: Int! = 0
 
@@ -60,6 +61,7 @@ type Fab {
     conversation: String! = "", turn: Int! = 0,
   ) {
     if (persistent and conversation != "" and turn > 0) {
+      self.conversationId = conversation
       self.proposalPath = "/v1/conversations/" + esc(conversation) + "/proposals"
       self.turnNumber = turn
     }
@@ -568,9 +570,24 @@ type Fab {
     """
     workstream: String!,
     text: String!,
+    """Up to 16 private owner image ids from this conversation, in order. Sent with the text; no note needed."""
+    imageIds: [String!] = null,
+    """One caption per image, in the same order."""
+    captions: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let wid = clean(workstream)
-    let ev = postFor("/v1/workstreams/" + esc(wid) + "/steer", JSON.encode({{text: text}}), "event")
+    let refs = imageIds ?? []
+    if (captions != null and captions.length != refs.length) { raise "Supply one caption per image" }
+    let path = "/v1/workstreams/" + esc(wid) + "/steer"
+    let body = JSON.encode({{text: text}})
+    if (!refs.isEmpty) {
+      if (conversationId == "") { raise "Images require the current conversation." }
+      path += "/images"
+      body = JSON.encode({{text: text, conversation: conversationId, turn: turnNumber,
+        images: refs.map { ref, i => {{id: ref, caption: (captions ?? [])[i] ?? ""}} },
+      }})
+    }
+    let ev = postFor(path, body, "event")
     `steered ${wid} (event ${toString(num(ev, "seq"))})`
   }
 

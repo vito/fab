@@ -80,12 +80,13 @@ type demoGate struct {
 type demoState struct {
 	Schema     int `json:"schema"`
 	Workstream struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		Brief string `json:"brief"`
-		Repo  string `json:"repo"`
-		Base  string `json:"base"`
-		Phase string `json:"phase"`
+		ID     string     `json:"id"`
+		Title  string     `json:"title"`
+		Brief  string     `json:"brief"`
+		Repo   string     `json:"repo"`
+		Base   string     `json:"base"`
+		Phase  string     `json:"phase"`
+		Images []ImageRef `json:"images,omitempty"`
 		// The model its agents get, kept as the factory keeps it.
 		Model    string `json:"model"`
 		Provider string `json:"provider"`
@@ -116,9 +117,10 @@ type demoState struct {
 		Phase string `json:"phase"`
 		Error string `json:"error"`
 	} `json:"failure,omitempty"`
-	WaitingOn     []string `json:"waitingOn,omitempty"`
-	PendingSteers []string `json:"pendingSteers,omitempty"`
-	Waiting       string   `json:"waiting,omitempty"` // the agent in force, demo-only
+	WaitingOn     []string   `json:"waitingOn,omitempty"`
+	PendingSteers []string   `json:"pendingSteers,omitempty"`
+	PendingImages []ImageRef `json:"pendingImages,omitempty"`
+	Waiting       string     `json:"waiting,omitempty"` // the agent in force, demo-only
 }
 
 // demoLayers is the builder's plan for the demo: a stack of two when the
@@ -153,6 +155,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
 		WaitingOn                                   []string
+		Images                                      []ImageRef
 	}
 	if err := json.Unmarshal(event, &ev); err != nil {
 		return nil, err
@@ -202,7 +205,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	top := func() string { ls := layers(); return ls[len(ls)-1].Branch }
 	spawnBuilder := func(task string) {
 		spawn("builder", "U1")
-		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task, Resume: true})
+		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task, Images: s.Workstream.Images, Resume: true})
 		note(fmt.Sprintf("builder %s spawned on %s (round %d)", s.Waiting, top(), s.Round.Build))
 	}
 	fail := func(phase, why string) {
@@ -436,15 +439,18 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			break
 		}
 		s.Workstream.Brief = strings.TrimSpace(s.Workstream.Brief + "\n\nSteer from the owner: " + ev.Text)
+		s.Workstream.Images = append(s.Workstream.Images, ev.Images...)
 		note("steer: " + ev.Text)
 		if len(s.WaitingOn) > 0 {
 			s.WaitingOn = ev.WaitingOn
 			s.PendingSteers = append(s.PendingSteers, ev.Text)
+			s.PendingImages = append(s.PendingImages, ev.Images...)
 			if len(s.WaitingOn) > 0 {
 				break
 			}
 			ev.Text = strings.Join(s.PendingSteers, "\n\n")
 			s.PendingSteers = nil
+			ev.Images, s.PendingImages = s.PendingImages, nil
 			for _, a := range s.Agents {
 				if a.Role == "builder" {
 					s.Waiting = a.Handle
@@ -452,7 +458,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			}
 		}
 		if s.Workstream.Phase == "build" && s.Waiting != "" && roleOf(s.Waiting) == "builder" {
-			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text, Resume: true})
+			res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: ev.Text, Images: ev.Images, Resume: true})
 			break
 		}
 		// Anywhere else, the steer reopens build with a fresh builder on the
@@ -469,7 +475,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	}
 	if f.Agents != nil {
 		for i, m := range res.Sends {
-			receipt, _ := f.Agents.Send(ctx, m.Agent, m.Message)
+			receipt, _ := f.Agents.send(m)
 			res.Sends[i].Delivery = receipt.Delivery
 			if m.Resume {
 				f.Agents.Resume(ctx, m.Agent)

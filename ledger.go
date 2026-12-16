@@ -508,11 +508,20 @@ func workstreamEvidence(ws string, state State) []string {
 
 // AppendEvent records a step input for ws. body must have a "kind".
 func (s *Store) AppendEvent(ctx context.Context, ws string, body map[string]any) (Event, error) {
+	return s.queueEvent(ctx, ws, body, nil)
+}
+
+func (s *Store) queueEvent(ctx context.Context, ws string, body map[string]any, validate func(*sql.Tx) error) (Event, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Event{}, err
 	}
 	defer tx.Rollback()
+	if validate != nil {
+		if err := validate(tx); err != nil {
+			return Event{}, err
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, ws).Scan(&n); err != nil {
 		return Event{}, err
