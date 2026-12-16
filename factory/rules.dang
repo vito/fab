@@ -134,8 +134,8 @@ type Step {
     self
   }
 
-  let send(handle: String!, message: String!, images: [PrivateImage!]! = []): Step! {
-    sends += [Send(agent: handle, message: message, resume: true, images: images)]
+  let send(handle: String!, message: String!, images: [PrivateImage!]! = [], groups: [ImageGroup!]! = []): Step! {
+    sends += [Send(agent: handle, message: message, resume: true, images: images, imageGroups: groups)]
     self
   }
 
@@ -899,7 +899,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
   }
-  d.send(b.handle, retryMessage(d.state, guidance), f.images ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
+  d.send(b.handle, retryMessage(d.state, guidance), f.images ?? [], f.imageGroups ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
 # A steer outside build starts new work, even from failed (unlike Retry).
@@ -911,6 +911,19 @@ let forSteer(s: State!): State! {
   s
 }
 
+let imageGroup(e: Event!): [ImageGroup!]! {
+  if (e.images.isEmpty) { return [] }
+  [ImageGroup(text: (e.text ?? "").trimSpace, count: e.images.length)]
+}
+
+# Observation (immediate replacement) and decision (later replacements)
+# must extend the same history, even while the builder is parked.
+let withSteerImages(w: Workstream!, e: Event!): Workstream! {
+  w.images += e.images
+  w.imageGroups += imageGroup(e)
+  w
+}
+
 let steered(d: Step!, e: Event!, o: Observed!): Step! {
   let text = (e.text ?? "").trimSpace
   if (text == "") {
@@ -920,18 +933,21 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # spawned later starts from it.
   let r = d
   r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
-  r.state.workstream.images += e.images
+  r.state.workstream = withSteerImages(r.state.workstream, e)
   let images = r.state.pendingImages + e.images
+  let groups = r.state.pendingGroups + imageGroup(e)
   if (!r.state.waitingOn.isEmpty) {
     r.state.waitingOn = e.waitingOn
     if (!e.waitingOn.isEmpty) {
       r.state.pendingSteers += [text]
       r.state.pendingImages = images
+      r.state.pendingGroups = groups
       return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
     }
     text = (r.state.pendingSteers + [text]).join("\n\n")
     r.state.pendingSteers = []
     r.state.pendingImages = []
+    r.state.pendingGroups = []
   }
   let b = builderOf(r.state)
   if (b == null) {
@@ -963,7 +979,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.waitOn(spawned)
   }
-  r = r.send(b.handle, steerMessage(text), images)
+  r = r.send(b.handle, steerMessage(text), images, groups)
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
@@ -983,6 +999,7 @@ let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
   r.state.failure = Failure(
     phase: "build", error: error,
     images: undelivered.flatMap { m => m.images },
+    imageGroups: undelivered.flatMap { m => m.imageGroups },
     pending: undelivered.map { m => m.message }.join("\n\n---\n\n"),
   )
   r

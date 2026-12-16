@@ -24,7 +24,7 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let thread: {{conversation: {{id: String!}}!, messages: [{{images: [{{id: String!}}!]}}!]!}}! = JSON.decode(sent)
   let ids = [3, 2, 1, 0].map { i => thread.messages[0]!.images![i]!.id }
   let bound = fab(fab: svc, persistent: true, conversation: thread.conversation.id, turn: 1)
-  let text = "Compare the four views."
+  let text = "Compare the first image with the other three views."
   let outside = chief.steer(workstream: "shots", text: text, imageIds: ids) rescue { e: Error! => e.message }
   assert { outside.contains("current conversation") }
   let mismatch = bound.steer(workstream: "shots", text: text, imageIds: ids, captions: ["oops"]) rescue { e: Error! => e.message }
@@ -49,13 +49,28 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let opened = agent(probe).send("Start").ref
   let prefix = JSON.encode(agent(probe).wait.messages.{{role, origin.{{kind, agentName, ref, replyTo}}, content.{{kind, text}}}})
   let recording = prefix.trimSuffix("]") + `,{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"a","toolName":"contents","arguments":"{}"}]}]`
+  # Distinguish the TASK, two queued steers and the steer that unblocks
+  # them. The latter reuses images, but numbering still starts over.
+  let task = body.images[3]!
+  let first = "Use the first image for the collapsed trace."
+  let second = "Use the first image here for the expanded trace."
+  let grouped = [{{heading: first, indices: [0]}}, {{heading: second, indices: [1, 2]}}, {{heading: text, indices: [0, 1, 2, 3]}}]
+  let opening = [{{heading: "TASK", indices: [3]}}] + grouped
   let live = seed.withModel("recording/" + recording.toBase64).spawn(name: "steer-check").handle
+  let pending = JSON.encode({{
+    privateRepo: false, waitingOn: ["shots/layout"], agents: [{{role: "builder", handle: live}}],
+    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", model: "recording/W10=", images: [task]}},
+  }})
+  grouped.takeFirst(2).each { group =>
+    let event = JSON.encode({{kind: "steer", text: group.heading, images: group.indices.map { i => body.images[i]! }, waitingOn: ["shots/layout"]}})
+    let saved = f.step(state: pending, event: event)
+    assert { parsed(saved).sends.isEmpty and parsed(saved).waits.isEmpty }
+    pending = nextState(saved)
+  }
   let running = agent(live).send("Start").ref
   [false, true].each { released =>
     let handle = if (released) { "gone-" + Random.string } else { live }
-    let phase = if (released) { "done" } else { "build" }
-    let state = JSON.encode({{privateRepo: false, workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: phase, model: "recording/W10="}}, agents: [{{role: "builder", handle: handle}}]}})
-    let result = f.step(state: state, event: JSON.encode(body))
+    let result = f.step(state: pending.replace(live, handle), event: JSON.encode(body))
     let step = parsed(result)
     assert(message: result) { step.state.workstream.phase == "build" and step.waits.length == 1 }
     let target = step.waits[0]!.agent
@@ -64,17 +79,29 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
       let sent: {{sends: [{{delivery: String!}}!]!}}! = JSON.decode(result)
       assert(message: result) { sent.sends[0]!.delivery == "STEERED" }
     }
-    let messages = agent(target).wait.messages.{{role, content.{{kind, text, mimeType, data}}}}
-    let user = messages.filter { m => toString(m.role) == "USER" and m.content[0]!.kind == LLMContentBlockKind.TEXT }
-    assert { if (released) { user.length == 1 } else { user.length == 2 } }
-    let blocks = user.takeLast[0]!.content
-    assert { blocks.length == 9 and blocks[0]!.text.contains(text) }
-    captions.each { caption, i =>
-      let label = blocks[1 + 2 * i]!
-      let img = blocks[2 + 2 * i]!
-      assert { label.text.contains(caption) and label.text.contains(ids[i]!) }
+    checkSteerBlocks(target, if (released) { 1 } else { 2 }, if (released) { opening } else { grouped }, ids, captions, pngs, [first, second, text])
+  }
+  null
+}
+
+let checkSteerBlocks(target: String!, turns: Int!, groups: [{{heading: String!, indices: [Int!]!}}!]!, ids: [String!]!, captions: [String!]!, pngs: [String!]!, guidance: [String!]!): Void {
+  let messages = agent(target).wait.messages.{{role, content.{{kind, text, mimeType, data}}}}
+  let user = messages.filter { m => toString(m.role) == "USER" and m.content[0]!.kind == LLMContentBlockKind.TEXT }
+  assert { user.length == turns }
+  let blocks = user.takeLast[0]!.content
+  assert { guidance.all { text => blocks[0]!.text.contains(text) } }
+  let pos = 1
+  groups.each { group =>
+    assert { blocks[pos]!.kind == LLMContentBlockKind.TEXT and blocks[pos]!.text.contains(group.heading) }
+    pos += 1
+    group.indices.each { i, local =>
+      let label = blocks[pos]!
+      let img = blocks[pos + 1]!
+      assert { label.text == `Private image ${local + 1} (${ids[i]!}; do not publish): ${captions[i]!}` }
       assert { img.kind == LLMContentBlockKind.IMAGE and img.mimeType == "image/png" and toString(img.data) == pngs[i] }
+      pos += 2
     }
   }
+  assert { blocks.length == pos }
   null
 }

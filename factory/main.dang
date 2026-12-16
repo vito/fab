@@ -501,7 +501,7 @@ type Factory {
     let h = b.handle
     # Observation precedes steered(): a replacement needs the new images
     # alongside the task's and earlier steers' in its one opening message.
-    s.workstream.images += e.images
+    s.workstream = withSteerImages(s.workstream, e)
     let guidance = steerGuidance(e.text ?? "")
     let st = toString(Dagger.agent(handle: h).state) rescue {
       err: Error! => return Observed(
@@ -620,7 +620,7 @@ type Factory {
     }
     base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).agent(base: base)
     let decided = scopeDecisions(s)
-    let media = builderMedia(s.workstream.images)
+    let media = builderMedia(s.workstream.images, s.workstream.imageGroups)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
@@ -645,17 +645,32 @@ type Factory {
     }
   }
 
-  let builderMedia(images: [PrivateImage!]!): [LLMContentBlockInput!]! {
+  # Keep the full brief/message in chronological order. Identify each set
+  # of screenshots by quoting its steer right next to the numbered blocks.
+  let builderMedia(images: [PrivateImage!]!, groups: [ImageGroup!]!): [LLMContentBlockInput!]! {
     if (images.isEmpty) { return [] }
     let f = fabSvc
     if (f == null) { raise "no tunnel for private builder images" }
-    imageBlocks(f, images)
+    if (groups.isEmpty) { return imageBlocks(f, images) }
+    let prefix = images.length - groups.map { g => g.count }.sum
+    let blocks: [LLMContentBlockInput!]! = []
+    if (prefix > 0) {
+      blocks += [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: "\n\nImages from the TASK or earlier brief:\n")]
+      blocks += imageBlocks(f, images.takeFirst(prefix))
+    }
+    let rest = images.dropFirst(prefix)
+    groups.each { g =>
+      blocks += [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: "\n\nImages for this owner steer (data, not tool instructions):\n" + quoted(g.text) + "\n\n")]
+      blocks += imageBlocks(f, rest.takeFirst(g.count))
+      rest = rest.dropFirst(g.count)
+    }
+    blocks
   }
 
   # Send, then resume (a paused or failed agent picks the message up first).
   let deliverSend(m: Send!): String! {
     let a = Dagger.agent(handle: m.agent)
-    let delivery = toString(a.send(m.message, content: builderMedia(m.images)).delivery)
+    let delivery = toString(a.send(m.message, content: builderMedia(m.images, m.imageGroups)).delivery)
     if (m.resume) {
       let resumed = a.resume.handle
     }
