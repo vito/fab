@@ -444,6 +444,29 @@ func TestStepPassesFab(t *testing.T) {
 	}
 }
 
+type privateMachineFactory struct{ DemoFactory }
+
+func (privateMachineFactory) Machine(context.Context, string) (Machine, error) {
+	return Machine{Next: map[string][]string{"build": {"done"}}}, nil
+}
+
+func TestMachineAfterHolderTurnover(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	f := EngineFactory{Sessions: e}
+	ctx := t.Context()
+	before, err := f.Machine(ctx, "x")
+	if err != nil || before.Allows("build", "done") {
+		t.Fatal(before, err)
+	}
+	// Same server and port, new holder, no explicit session upgrade.
+	e.Release("x")
+	e.factory = privateMachineFactory{}
+	after, err := f.Machine(ctx, "x")
+	if err != nil || !after.Allows("build", "done") {
+		t.Fatal(after, err)
+	}
+}
+
 // badFactory returns whatever step its func makes.
 type badFactory struct {
 	step func(state State) StepResult

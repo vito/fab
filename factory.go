@@ -357,7 +357,7 @@ type EngineFactory struct {
 	FabHost string
 
 	mu       sync.Mutex
-	machines map[string]Machine
+	machines map[string]sessionMachine
 	fabIDs   map[string]string // session URL -> fab Service ID in it
 	oldStep  map[string]bool   // session URLs whose factory's step takes no provenance
 }
@@ -408,17 +408,34 @@ func (f *EngineFactory) forgetSession(ws string, c *Client) {
 	delete(f.oldStep, c.BaseURL)
 }
 
+// A later holder generation can bind the same port.
+type sessionMachine struct {
+	url, generation string
+	machine         Machine
+}
+
 func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error) {
-	f.mu.Lock()
-	m, ok := f.machines[ws]
-	f.mu.Unlock()
-	if ok {
-		return m, nil
-	}
+	var m Machine
 	c, err := f.Sessions.Session(ctx, ws)
 	if err != nil {
 		return m, err
 	}
+	var gen string
+	if h, ok := f.Sessions.(heldSessioner); ok {
+		if _, info, held := h.HeldSession(ws); held {
+			gen = generation(info)
+		}
+	}
+	f.mu.Lock()
+	if cached, ok := f.machines[ws]; ok {
+		if cached.url == c.BaseURL && cached.generation == gen {
+			f.mu.Unlock()
+			return cached.machine, nil
+		}
+		delete(f.fabIDs, cached.url)
+		delete(f.oldStep, cached.url)
+	}
+	f.mu.Unlock()
 	var data map[string]map[string]string
 	if err := c.Query(ctx, fmt.Sprintf(`{ %s { machine } }`, f.field()), nil, &data); err != nil {
 		return m, fmt.Errorf("%s.machine: %w", f.field(), err)
@@ -429,9 +446,9 @@ func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error)
 	}
 	f.mu.Lock()
 	if f.machines == nil {
-		f.machines = map[string]Machine{}
+		f.machines = map[string]sessionMachine{}
 	}
-	f.machines[ws] = m
+	f.machines[ws] = sessionMachine{url: c.BaseURL, generation: gen, machine: m}
 	f.mu.Unlock()
 	return m, nil
 }
