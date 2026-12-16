@@ -13,6 +13,7 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -106,6 +107,13 @@ func checkImages(ctx context.Context, tx *sql.Tx, refs []ImageRef) error {
 }
 
 func checkSteerImages(ctx context.Context, tx *sql.Tx, conversation string, turn int, images []ImageRef) error {
+	if err := checkImageTurn(ctx, tx, conversation, turn); err != nil {
+		return err
+	}
+	return checkImageRefs(ctx, tx, conversation, nil, images)
+}
+
+func checkImageTurn(ctx context.Context, tx *sql.Tx, conversation string, turn int) error {
 	var current int
 	var state string
 	err := tx.QueryRowContext(ctx, `SELECT turn,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, conversation).Scan(&current, &state)
@@ -118,10 +126,22 @@ func checkSteerImages(ctx context.Context, tx *sql.Tx, conversation string, turn
 	if current != turn || !(threadSummary{State: state}).active() {
 		return errBusy
 	}
+	return nil
+}
+
+// A note may reuse images from its current revision. Every other reference
+// must come from the owner's turns in this conversation.
+func checkImageRefs(ctx context.Context, tx *sql.Tx, conversation string, base *Note, images []ImageRef) error {
 	if err := checkImages(ctx, tx, images); err != nil {
 		return err
 	}
 	for _, img := range images {
+		if base != nil && slices.ContainsFunc(base.Images, func(b ImageRef) bool { return b.ID == img.ID }) {
+			continue
+		}
+		if conversation == "" {
+			return ErrInvalidNote{"new images require the current conversation"}
+		}
 		if err := checkOwnerImage(ctx, tx, conversation, img.ID); err != nil {
 			return err
 		}

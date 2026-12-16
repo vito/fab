@@ -828,7 +828,7 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	} else if err != nil {
-		storeError(w, err)
+		conversationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"note": n, "receipt": n.Receipt()})

@@ -463,11 +463,9 @@ type Fab {
     imageIds: [String!] = null, captions: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
-    let refs = imageIds ?? []
-    if (captions != null and captions.length != refs.length) { raise "Supply one caption per image" }
     let body = JSON.encode({{turn: turnNumber, version: version, finding: finding, note: {{
       id: clean(id), kind: toString(kind), text: text,
-      images: if (imageIds == null) { null } else { refs.map { ref, i => {{id: ref, caption: (captions ?? [])[i] ?? ""}} } },
+      images: noteImages(imageIds, captions),
       by: if (by == null) { null } else { toString(by) },
       status: if (status == null) { "" } else { toString(status) },
       evidence: evidence, options: options, recommended: recommended, design: design,
@@ -663,6 +661,10 @@ type Fab {
     Labels, e.g. "repo:vito/fab" or "pr:vito/fab#12".
     """
     labels: [String!] = null,
+    """Up to 16 private image ids from this conversation or the current note. Omit to keep; a list replaces in order; [] clears."""
+    imageIds: [String!] = null,
+    """One caption per image, in the same order."""
+    captions: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if ((labels ?? []).any { l => l.trimSpace.hasPrefix("ws:") }) {
       raise "Legacy ws: labels can redirect the note. Use its absolute id instead."
@@ -675,6 +677,8 @@ type Fab {
     let body = JSON.encode({{
       id: clean(id),
       keepAgent: question,
+      conversation: conversationId, turn: turnNumber,
+      images: noteImages(imageIds, captions),
       kind: toString(kind),
       text: text,
       by: toString(by),
@@ -836,6 +840,13 @@ type Fab {
     let res = post(path, body)
     obj(decode(res), key)!
   }
+}
+
+let noteImages(imageIds: [String!], captions: [String!]): [{{id: String!, caption: String!}}!] {
+  let refs = imageIds ?? []
+  if (captions != null and captions.length != refs.length) { raise "Supply one caption per image" }
+  if (imageIds == null) { return null }
+  refs.map { ref, i => {{id: ref, caption: (captions ?? [])[i] ?? ""}} }
 }
 
 let hasToken(token: Secret!): Boolean! {
