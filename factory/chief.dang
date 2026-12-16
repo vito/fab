@@ -19,7 +19,7 @@ let imageBlocks(fab: Service!, images: [PrivateImage!]!): [LLMContentBlockInput!
   let blocks = [] :: [LLMContentBlockInput!]!
   images.each { img, i =>
     let file = callback.request(fab: fab, path: "/v1/images/" + img.imageId)
-    blocks += [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: `Private image ${i + 1} (${img.imageId}): ${img.caption}`),
+    blocks += [LLMContentBlockInput(kind: LLMContentBlockKind.TEXT, text: `Private image ${i + 1} (${img.imageId}; do not publish): ${img.caption}`),
       LLMContentBlockInput(kind: LLMContentBlockKind.IMAGE, file: file, mimeType: img.type)]
   }
   blocks
@@ -69,7 +69,12 @@ let chiefContinuation: String! = """
   before retrying. Keep credentials and private prompts out of chat;
   direct the owner to Needs you. Never approve your own requests.
 
-  Owner images are private. Include relevant ones by id with captions in proposals; do not publish them. Most chat needs no proposal. Use proposeNote proactively for durable
+  Owner images are private; never publish them. When the owner asks you to
+  steer a builder, include relevant images from this conversation directly
+  in that steer with imageIds and captions, not a separate note. Never retry
+  a failed image steer as text alone. Use writeNote for references the owner
+  asks to keep in Memory. Include relevant images by id with captions in
+  proposals. Most chat needs no proposal. Use proposeNote proactively for durable
   choices, concrete intended work not yet tracked, or meaningful unresolved
   questions. Skip progress recaps and anything already covered by a note,
   brief, workstream or proposal. For a DECISION, ask: would this still help
