@@ -287,12 +287,8 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			if p.Base != nil && slices.ContainsFunc(p.Base.Images, func(b ImageRef) bool { return b.ID == img.ID }) {
 				continue
 			}
-			var submitted bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns t,json_each(t.images) i WHERE t.id=? AND i.value ->> 'id'=?)`, id, img.ID).Scan(&submitted); err != nil {
+			if err := checkOwnerImage(ctx, tx, id, img.ID); err != nil {
 				return p, err
-			}
-			if !submitted {
-				return p, ErrInvalidNote{"image not submitted in this conversation"}
 			}
 		}
 	case "dismiss":

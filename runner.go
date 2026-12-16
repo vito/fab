@@ -2,6 +2,7 @@ package fab
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -909,7 +910,29 @@ func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
 
 // Steer appends a steer event.
 func (r *Runner) Steer(ctx context.Context, ws, text string) (Event, error) {
-	ev, err := r.Store.AppendEvent(ctx, ws, map[string]any{"kind": "steer", "text": text})
+	return r.steer(ctx, ws, text, "", 0, nil)
+}
+
+func (r *Runner) steer(ctx context.Context, ws, text, conversation string, turn int, images []ImageRef) (Event, error) {
+	body := map[string]any{"kind": "steer", "text": text}
+	var validate func(*sql.Tx) error
+	if len(images) > 0 {
+		if !r.ownsThread(conversation) {
+			return Event{}, ErrNotFound
+		}
+		if f, ok := r.Factory.(*EngineFactory); ok {
+			if err := f.checkSteerSupport(ctx, ws); err != nil {
+				return Event{}, err
+			}
+		}
+		// Check and pin the complete set atomically with enqueue. Only the
+		// references travel with the workstream, not the conversation itself.
+		body["images"] = images
+		validate = func(tx *sql.Tx) error {
+			return checkSteerImages(ctx, tx, conversation, turn, images)
+		}
+	}
+	ev, err := r.Store.queueEvent(ctx, ws, body, validate)
 	if err != nil {
 		return ev, err
 	}

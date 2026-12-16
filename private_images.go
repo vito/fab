@@ -39,9 +39,14 @@ CREATE TABLE IF NOT EXISTS private_images (
 );
 -- No standalone uploads. Each write creates a durable root in the same
 -- transaction. A proposal can only reference its own turn history or base.
-CREATE VIEW IF NOT EXISTS referenced_images AS
+-- Refresh existing installations too. A queued steer already owns the
+-- references, before the factory can copy them into its workstream state.
+BEGIN IMMEDIATE;
+DROP VIEW IF EXISTS referenced_images;
+CREATE VIEW referenced_images AS
  SELECT i.value ->> 'id' AS id FROM conversation_turns t, json_each(t.images) i
  UNION ALL SELECT i.value ->> 'id' FROM note_revisions n, json_each(n.record,'$.images') i
+ UNION ALL SELECT i.value ->> 'id' FROM events e, json_each(e.body,'$.images') i WHERE e.kind='steer'
  UNION ALL SELECT i.value ->> 'id' FROM workstreams w, json_each(w.state,'$.workstream.images') i
  UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.note.images') i
  UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.base.images') i;
@@ -50,7 +55,8 @@ CREATE TRIGGER IF NOT EXISTS collect_turn_images AFTER DELETE ON conversation_tu
 END;
 CREATE TRIGGER IF NOT EXISTS collect_proposal_images AFTER DELETE ON conversation_proposals BEGIN
  DELETE FROM private_images WHERE id NOT IN referenced_images;
-END;`
+END;
+COMMIT;`
 
 func storeImages(ctx context.Context, tx *sql.Tx, uploads []ImageUpload) ([]ImageRef, error) {
 	refs := make([]ImageRef, 0, len(uploads))
@@ -95,6 +101,41 @@ func checkImages(ctx context.Context, tx *sql.Tx, refs []ImageRef) error {
 			return err
 		}
 		refs[i].Type = mime
+	}
+	return nil
+}
+
+func checkSteerImages(ctx context.Context, tx *sql.Tx, conversation string, turn int, images []ImageRef) error {
+	var current int
+	var state string
+	err := tx.QueryRowContext(ctx, `SELECT turn,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, conversation).Scan(&current, &state)
+	if err == sql.ErrNoRows {
+		return ErrInvalidNote{"images require the current conversation"}
+	}
+	if err != nil {
+		return err
+	}
+	if current != turn || !(threadSummary{State: state}).active() {
+		return errBusy
+	}
+	if err := checkImages(ctx, tx, images); err != nil {
+		return err
+	}
+	for _, img := range images {
+		if err := checkOwnerImage(ctx, tx, conversation, img.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkOwnerImage(ctx context.Context, tx *sql.Tx, conversation, image string) error {
+	var submitted bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns t,json_each(t.images) i WHERE t.id=? AND i.value ->> 'id'=?)`, conversation, image).Scan(&submitted); err != nil {
+		return err
+	}
+	if !submitted {
+		return ErrInvalidNote{"image not submitted in this conversation"}
 	}
 	return nil
 }
