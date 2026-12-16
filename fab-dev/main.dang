@@ -655,6 +655,19 @@ type FabDev {
     null
   }
 
+  """Recover a real profile after a restart on a clean independent engine."""
+  noteFiles(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let run = ["dagger", "api", "with-session", "sh", "/probe"]
+    let probe = Random.string
+    let written = profileClient(source, "writer", probe).withExec(run + ["write"], disableDaggerInDagger: true)
+    print(written.stdout)
+    let reader = profileClient(source, "reader", probe)
+      .withFile("/var/lib/fab/fab.db", written.file("/var/lib/fab/fab.db"))
+      .withFile("/expected", written.file("/expected"))
+    print(reader.withExec(run + ["read"], disableDaggerInDagger: true).stdout)
+    null
+  }
+
   """
   The owner's chief-of-staff tools (fabapi/, installed as `fab` in the
   chief env), model-free, against `fab serve --demo`: the overview and

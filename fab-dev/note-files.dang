@@ -1,0 +1,74 @@
+# Two separate client containers, CLI sessions, tunnels and disposable engines.
+# Pass only the closed ledger and expected checksum between clients.
+let profileClient(source: Workspace!, role: String!, probe: String!): Container! {
+  let release = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
+  let engine = release
+    .withMountedCache("/var/lib/dagger", cacheVolume("fab-profile-" + Random.string))
+    .withExposedPort(1234)
+    .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
+  container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl", "jq"])
+    .withFile("/usr/local/bin/dagger", release.file("/usr/local/bin/dagger"))
+    .withFile("/usr/local/bin/fab", fabBinary(source))
+    .withWorkdir("/src")
+    .withNewFile(".git/HEAD", "ref: refs/heads/main\n")
+    .withDirectory("notes", source.directory("notes"))
+    .withDirectory("callback", source.directory("callback"))
+    .withEnvVariable("FAB_HOME", "/var/lib/fab")
+    .withServiceBinding(role, engine)
+    .withEnvVariable("DAGGER_ENGINE", `tcp://${role}:1234`)
+    .withEnvVariable("PROBE", probe)
+    .withNewFile("/probe", profileScript)
+}
+
+let profileScript: String! = '''
+  set -eu -o pipefail
+  api=http://127.0.0.1:7070/v1
+  fab serve --demo --listen 127.0.0.1:7070 >/tmp/fab.log 2>&1 &
+  pid=$!
+  for i in $(seq 30); do curl -sf "$api/workstreams" >/dev/null && break; sleep 1; done
+  curl -fsS "$api/workstreams" >/dev/null || { cat /tmp/fab.log; exit 1; }
+  gql() {
+    jq -n --arg q "$1" --argjson vars "${2:-null}" '{query:$q,variables:$vars}' |
+      curl -sS -u "$DAGGER_SESSION_TOKEN:" --json @- "http://127.0.0.1:$DAGGER_SESSION_PORT/query" |
+      jq -ec 'if .errors then error(.errors[0].message) else .data end'
+  }
+  gql '{ moduleSource(refString:"/src/notes") { asModule { serve } } }' >/dev/null
+  port=$((20000 + RANDOM % 10000))
+  service=$(gql 'query($port:Int!) { host { service(host:"localhost", ports:[{frontend:$port,backend:7070}]) { id } } }' "$(jq -n --argjson port "$port" '{port:$port}')" | jq -er .host.service.id)
+  vars=$(jq -n --arg fab "$service" '{fab:$fab}')
+  # Fail if the two clients accidentally share an engine cache.
+  cache=$(gql 'query($key:String!){cacheVolume(key:$key){id}}' "$(jq -n --arg key "$PROBE" '{key:$key}')" | jq -er .cacheVolume.id)
+  marker='query($cache:ID!, $op:String!) {container {from(address:"alpine:3.22"){withMountedCache(path:"/check",cache:$cache){withExec(args:["sh","-ec",$op]){stdout}}}}}'
+  op='test ! -e /check/written'
+  if [ "$1" = write ]; then op='touch /check/written'; fi
+  gql "$marker" "$(jq -n --arg cache "$cache" --arg op "$op" '{cache:$cache,op:$op}')" >/dev/null
+  if [ "$1" = write ]; then
+    # Generate a real compressed heap profile as an exec output. Neither
+    # client ever sees its contents through GraphQL or in the checkout.
+    go='package main; import ("os"; "runtime/pprof"); func main(){ if err:=pprof.WriteHeapProfile(os.Stdout); err!=nil {panic(err)} }'
+    src=$(jq -n --arg src "$go" '{src:$src}')
+    result=$(gql 'query($src:String!) {container {from(address:"golang:1.26-alpine") {withNewFile(path:"/main.go",contents:$src) {withExec(args:["sh","-ec","go run /main.go >/heap.pprof; sha256sum /heap.pprof"]) {stdout file(path:"/heap.pprof"){id}}}}}}' "$src" | jq -e '.container.from.withNewFile.withExec')
+    printf '%s' "$result" | jq -er '.stdout | split(" ")[0]' >/expected
+    post='query($fab:ID!, $file:ID!) {notes(fab:$fab){writeNote(id:"profile",kind:DECISION,text:"Heap sample",files:[$file],fileCaptions:["Heap"])}}'
+    attach() {
+      gql "$post" "$(printf '%s' "$vars" | jq --arg file "$1" '.file=$file')" | jq -er .notes.writeNote
+    }
+    attach "$(printf '%s' "$result" | jq -er .file.id)" | grep 'rev 1'
+    replacement=$(gql '{file(name:"heap.pprof", contents:"replacement"){id}}' | jq -er .file.id)
+    attach "$replacement" | grep 'rev 2'
+  else
+    pin=$(gql 'query($fab:ID!){notes(fab:$fab){readNote(id:"/profile", rev:1){blocks{text}}}}' "$vars" | jq -er '.notes.readNote.blocks[0].text | fromjson | select(.files[0].name=="heap.pprof" and .files[0].caption=="Heap") | .citation')
+    head=$(curl -fsS "$api/notes/profile" | jq -er '.note | select(.rev==2 and .files[0].name=="heap.pprof") | .citation')
+    test "$(curl -fsS "$api/note-files/$head/1")" = replacement
+    curl -fsS "$api/note-files/$pin/1" -o /download
+    test "$(sha256sum /download | cut -d' ' -f1)" = "$(cat /expected)"
+    vars=$(printf '%s' "$vars" | jq --arg pin "$pin" '.pin=$pin')
+    id=$(gql 'query($fab:ID!, $pin:String!){notes(fab:$fab){noteFile(citation:$pin,index:1){id name}}}' "$vars" | jq -er '.notes.noteFile | select(.name=="heap.pprof") | .id')
+    vars=$(jq -n --arg file "$id" '{file:$file}')
+    gql 'query($file:ID!){container{from(address:"golang:1.26-alpine"){withMountedFile(path:"/heap.pprof",source:$file){withExec(args:["sh","-ec","sha256sum /heap.pprof; gzip -t /heap.pprof; go tool pprof -top /heap.pprof"]){stdout}}}}}' "$vars" | jq -er .container.from.withMountedFile.withExec.stdout >/result
+    grep -F "$(cat /expected)  /heap.pprof" /result
+    grep 'Type:' /result
+  fi
+  kill "$pid"
+  wait "$pid"
+'''
