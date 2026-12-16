@@ -165,11 +165,14 @@ or adjust the rules to fit the drawing.
    and start. Answer the waiting builder and find the same exchange in Notes.
    Check the TASK after merge, steer and a second merge. Try Stop and Abandon,
    and check drafts without PASS. Nothing here should write to the server.
-4. Separately follow `atlas/export` in a fresh demo (`fab-dev/lifecycle.mjs`).
-   Check inheritance and sibling exclusion in Brief. Compare both blocked
-   tasks before and after CSV, both revisions, a blank Repo before selecting
-   `sample/atlas`, adoption at the same path and completion evidence. Reload
-   Memory: only the answering revision pairs the decision with the question.
+4. Separately follow `atlas/export` in a fresh demo. `fab-dev/lifecycle.mjs`
+   creates the five notes with `POST /v1/notes` before comparing them;
+   for a manual run, post the same fixtures first. The demo doesn't seed
+   `atlas` by default. Check inheritance and sibling exclusion in Brief.
+   Compare both blocked tasks before and after CSV, both revisions, a blank
+   Repo before selecting `sample/atlas`, adoption at the same path and
+   completion evidence. Reload Memory: only the answering revision pairs
+   the decision with the question.
    The demo reruns a gate and simulates merge, not an automatic kick-back.
 5. Check causes and waits against `factory/rules.dang`, `fab-dev/factory-*`
    (waiting, steer, kick-backs, closed PRs, retry, abandonment), TASK effects

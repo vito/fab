@@ -1,7 +1,9 @@
 # Use the private HTTP API
 
 The default base is `http://127.0.0.1:7070/v1`. **No authentication**:
-keep the service and its responses private. Send JSON for request bodies.
+keep the service and its responses private. Set `Content-Type: application/json`
+on every POST and DELETE, **even without a body** (including previews and
+agent controls), or expect 415. Send JSON when a body is required.
 Encode a note or workstream path as **one** URL segment (`atlas%2Fexport`),
 unlike the UI route `/ws/atlas/export`. Examples below omit `/v1`.
 
@@ -10,11 +12,11 @@ unlike the UI route `/ws/atlas/export`. Examples below omit `/v1`.
 ```sh
 api=http://127.0.0.1:7070/v1
 curl -fsS "$api/needs"
-curl -fsS "$api/ready?scope=atlas"
-curl -fsS "$api/brief?scope=atlas%2Fexport&fold=decisions"
+curl -fsS "$api/ready?scope=fab"
+curl -fsS "$api/brief?scope=fab&fold=decisions"
 ```
 
-- `GET /scopes` lists the tree with counts. `GET /notes?scope=atlas` lists
+- `GET /scopes` lists the tree with counts. `GET /notes?scope=fab` lists
   the subtree with blocking relationships and leverage. `GET /notes/{id}`
   reads one note. `GET /brief` returns plain text. Omit `fold=decisions`
   for the full scoped brief.

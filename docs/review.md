@@ -24,11 +24,16 @@ changed intermediate stack heads or rewritten stack top triggers full review.
 On a delta review, a serious new discovery outside the delta is an owner
 advisory, not an automatic repair request. Steer for more work if needed.
 
-## Check what will ship
+## Know what gets published
 
-Inspect the planned PR description and attachments before delivery. Treat
-these as public. The footer includes trace links, finding locations and
-dispositions, not private notes. Each layer of a stack gets its own
+**After PASS, Fab publishes the draft PR without waiting for your review.**
+Treat descriptions and screenshots as public. Set any attachment restrictions
+in the brief before starting work. For branches without a PR, **Planned**
+can show proposed body text, including image paths, not the images. It
+isn't an approval step.
+
+The footer includes trace links, finding locations and dispositions, not
+private notes. Each layer of a stack gets its own
 findings; unattributed ones appear on top. If reusing a ready PR after a
 BLOCK, convert it back to draft on GitHub first.
 
