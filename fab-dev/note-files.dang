@@ -1,5 +1,5 @@
 # Two separate client containers, CLI sessions, tunnels and disposable engines.
-# Pass only the closed ledger and expected checksum between clients.
+# Pass only the offline backup (ledger and blobs) and expected checksum.
 let profileClient(source: Workspace!, role: String!, probe: String!): Container! {
   let release = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
   let engine = release
@@ -71,4 +71,10 @@ let profileScript: String! = '''
   fi
   kill "$pid"
   wait "$pid"
+  if [ "$1" = write ]; then
+    mkdir -m 700 /backup
+    test ! -s "$FAB_HOME/fab.db-wal"
+    cp -a "$FAB_HOME/fab.db" "$FAB_HOME/blobs" /backup/
+    test -f "/backup/blobs/$(cat /expected)"
+  fi
 '''
