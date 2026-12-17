@@ -1,5 +1,7 @@
 module Api exposing
-    ( Agent
+    ( Activity
+    , getActivity
+    , Agent
     , AgentDetail
     , AlwaysAllowed
     , Block
@@ -662,6 +664,27 @@ report =
         (D.field "final" D.bool)
         (D.field "previous" D.bool)
         (D.maybe (D.field "result" note))
+
+
+type alias Activity =
+    { key : String, at : Int, id : String, title : String, from : String, to : String, state : String }
+
+
+getActivity : (Result Error (List Activity) -> msg) -> Cmd msg
+getActivity toMsg =
+    let
+        entry =
+            D.map7 Activity (str "key") (time "at") (str "id") (str "title") (str "from") (str "to") (str "state")
+    in
+    Http.request
+        { method = "GET"
+        , headers = []
+        , url = "/v1/activity"
+        , body = Http.emptyBody
+        , expect = expect toMsg (D.list entry)
+        , timeout = Just 5000
+        , tracker = Nothing
+        }
 
 
 {-| FeedEntry is one change, as /v1/events streams it; data is kept as
