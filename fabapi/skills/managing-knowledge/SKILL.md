@@ -100,11 +100,16 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
   options: ["CSV", "JSON"], recommended: "CSV", blocking: true)
 ```
 
-**Before `answerNote`**, use `readNote` and `scopes()` to find enclosing
-and waiting workstreams. Check each with `workstream(id: "/atlas/export")`.
-Even answering a nonblocking question under a plain child TASK can steer
-the enclosing workstream and reopen completed work. Confirm with the owner
-before reopening it.
+**Before `answerNote`**, check `noteProposals()` in Conversations. If the
+owner answers while the QUESTION is only a draft, use `proposeNote` to fold
+the answer into the pending TASK at its latest version. Suggest that the
+owner dismiss the obsolete QUESTION rather than accept it.
+
+Use `answerNote` only for a recorded, open QUESTION. First use `readNote`
+and `scopes()` to find enclosing and waiting workstreams. Check each with
+`workstream(id: "/atlas/export")`. Even answering a nonblocking question
+under a plain child TASK can steer the enclosing workstream and reopen
+completed work. Confirm with the owner before reopening it.
 
 Only if the owner answers here, record their exact answer as a DECISION at
 the same ID: `answerNote(id: "/atlas/export/format", answer: "CSV")`.
