@@ -8,9 +8,17 @@ import Markdown.Block as Block
 import Markdown.Html
 import Markdown.Parser
 import Markdown.Renderer as Markdown
+import Regex
 import Related
 import Ui
 import Url
+
+
+-- Match ValidWorkstreamPath in scopes.go, excluding branch-like segments (1-slug).
+reportPath : Regex.Regex
+reportPath =
+    Regex.fromString "^/r/(?:(?![0-9]+-)[a-z0-9]+(?:[._-][a-z0-9]+)*/)+report\\.html$"
+        |> Maybe.withDefault Regex.never
 
 
 markdown : String -> Html msg
@@ -28,26 +36,25 @@ prose editing paths body =
             Markdown.defaultHtmlRenderer
 
         link info children =
-            case Url.fromString info.destination of
-                Just _ ->
-                    -- Only absolute HTTP(S) links, and only on explicit navigation.
-                    a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
+            if Url.fromString info.destination /= Nothing || Regex.contains reportPath info.destination then
+                -- Open absolute HTTP(S) links and private HTML reports outside the app.
+                a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
 
-                Nothing ->
-                    -- Allow local citations, not arbitrary relative URLs.
-                    case String.split "?turn=" info.destination of
-                        [ path, number ] ->
-                            let
-                                name = String.dropLeft (String.length "/conversations/") path
-                            in
-                            if path == "/conversations/" ++ Api.escape name && name /= "" && String.all (\c -> Char.isAlphaNum c || c == '-') name && String.toInt number /= Nothing then
-                                a (href info.destination :: Related.protect editing) children
+            else
+                -- Allow local citations, not arbitrary relative URLs.
+                case String.split "?turn=" info.destination of
+                    [ path, number ] ->
+                        let
+                            name = String.dropLeft (String.length "/conversations/") path
+                        in
+                        if path == "/conversations/" ++ Api.escape name && name /= "" && String.all (\c -> Char.isAlphaNum c || c == '-') name && String.toInt number /= Nothing then
+                            a (href info.destination :: Related.protect editing) children
 
-                            else
-                                span [] children
-
-                        _ ->
+                        else
                             span [] children
+
+                    _ ->
+                        span [] children
 
         -- Delay rendering until we know whether we're already inside a
         -- Markdown link. Never nest anchors or rewrite the Markdown source.

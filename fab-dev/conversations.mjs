@@ -1303,6 +1303,29 @@ try {
   await page.unroute('https://example.org/**');
   console.log('✔ Markdown in both roles, numbering, code spacing, table, literal fallback and no raw HTML, unsafe links or image requests');
 
+  // Load a saved reply and follow its report in a new tab, as in Delivery.
+  const reportPath = '/r/atlas/v2.1/order_export/check-totals/report.html';
+  const reportURL = new URL(reportPath, page.url()).href;
+  await page.context().route(reportURL, route => route.fulfill({
+    contentType: 'text/html', body: '<h1>Order totals verified</h1>',
+  }), { times: 1 });
+  review.messages.push(msg('ASSISTANT', [
+    `[Final report](${reportPath})`, '[Other](/settings)', '[Relative](report.html)',
+    '[Wrong file](/r/atlas/log.html)', '[Traversal](/r/atlas/../orders/report.html)',
+    '[Empty segment](/r/atlas//orders/report.html)', '[Branch](/r/atlas/1-orders/report.html)',
+  ].join(' ')));
+  await reload();
+  const reply = history.locator('p').filter({ hasText: 'Final report' });
+  assert.equal(await reply.innerText(), 'Final report Other Relative Wrong file Traversal Empty segment Branch');
+  assert.deepEqual(await reply.locator('a').allTextContents(), ['Final report']);
+  const popup = page.waitForEvent('popup');
+  await reply.getByRole('link', { name: 'Final report' }).click();
+  const reportTab = await popup;
+  await reportTab.waitForURL(reportURL);
+  assert.equal(await reportTab.locator('h1').innerText(), 'Order totals verified');
+  await reportTab.close();
+  console.log('✔ saved Markdown opens the nested final report alone, not arbitrary relative paths');
+
   // One structured reply exceeding both former cutoffs: 32,768 characters and 512 delimiters.
   const batches = Array.from({ length: 160 }, (_, i) => [
     `## Batch ${i + 1}`,
