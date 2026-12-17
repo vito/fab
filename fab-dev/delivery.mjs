@@ -274,7 +274,7 @@ try {
   // choice, but a live refresh must not reset it before confirmation.
   await visit('/ws/atlas/export');
   const open = page.getByRole('button', {name:'Abandon…', exact:true});
-  const preview = page.locator('.section').filter({hasText:'Abandon this workstream?'}).last();
+  const preview = page.getByRole('dialog', {name:/^abandon workstream /});
   const cleanup = preview.getByRole('checkbox');
   const confirm = preview.getByRole('button', {name:'Abandon', exact:true});
   const read = async path => (await page.request.get(path)).json();
@@ -320,15 +320,65 @@ try {
   ]);
   assert.equal(conflict.request().postDataJSON().closeDraftPRs, false);
   assert.equal(conflict.status(), 409);
-  await failed.getByText('Abandon', {exact:true}).click();
+  await preview.getByText('Preview again').click();
   await preview.getByText('atlas/search/order').waitFor();
   assert(await cleanup.isChecked());
-  await confirm.click();
-  await failed.waitFor({state:'hidden'});
+  await preview.getByText('Cancel').click();
+
+  // Both entry points exist on the failed workstream. A late header
+  // preview must not replace the card's unchecked choice or its answer.
+  await visit('/ws/atlas/search');
+  const answer = failed.getByText('Abandon', {exact:true});
+  await answer.click();
+  assert(await cleanup.isChecked());
+  await cleanup.uncheck();
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  assert.equal(await page.locator('[data-opt="closeDraftPRs"]').count(), 1);
+  assert(await open.evaluate(el => !!el.closest('[inert]')));
+  await open.dispatchEvent('click'); // even a queued second trigger cannot replace it
+  assert(!await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+  const unchanged = await read(path);
+  assert.equal(unchanged.workstream.phase, 'failed');
+  assert.deepEqual(unchanged.state.prs.map(pr => pr.state), ['OPEN']);
+  const endpoint = '**' + path + '/abandon';
+  const {promise:delayed, resolve:hold} = Promise.withResolvers();
+  await page.route(endpoint, hold, {times:1});
+  await open.click();
+  const held = await delayed;
+  const original = await held.fetch();
+  await preview.getByLabel('close', {exact:true}).click();
+  await answer.click();
+  await cleanup.uncheck();
+  await held.fulfill({response:original});
+  await Promise.all([page.waitForResponse('**' + path), refresh()]);
+  assert(!await cleanup.isChecked());
+  await page.locator('.modal-backdrop').click({position:{x:5,y:5}});
+  await open.click();
+  assert(await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+
+  // A second tab must retire its header dialog on the terminal feed
+  // refresh, even though it did not submit the answer.
+  const other = await browser.newPage();
+  await other.goto(page.url());
+  await other.getByRole('button', {name:'Abandon…', exact:true}).click();
+  await other.getByRole('dialog').getByRole('checkbox').waitFor();
+  await answer.click();
+  assert(await cleanup.isChecked());
+  const [submitted] = await Promise.all([page.waitForResponse(endpoint), confirm.click()]);
+  assert.equal(submitted.status(), 200);
+  assert.equal(submitted.request().postDataJSON().answer, 'Abandon');
+  for (const tab of [page, other]) {
+    await tab.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
+    assert.equal(await tab.locator('.modal-backdrop').count(), 0);
+    assert.equal(await tab.getByRole('button', {name:/^Abandon/}).count(), 0);
+  }
+  await other.close();
   const closed = await read(path);
   assert.equal(closed.workstream.phase, 'abandoned');
   assert.deepEqual(closed.state.prs.map(pr => pr.state), ['CLOSED']);
-  console.log('✔ Needs you confirms the answer and closes the draft by default');
+  console.log('✔ one Abandon dialog; cancellation, delayed preview, confirmed answer and terminal refresh');
 
   // A parked first build has questions to drop but no GitHub choice.
   await post('/v1/notes', {id:'atlas/tax', kind:'TASK', text:'Calculate tax'});

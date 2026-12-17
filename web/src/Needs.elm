@@ -10,9 +10,10 @@ module Needs exposing
     , viewNoteCard
     , questionNote
     , answeredLabel
-    , Retirement
-    , retirement
-    , abandonPreview
+    , background
+    , dismissAbandon
+    , openAbandon
+    , dialog
     , optionButtons
     , waitingOn
     )
@@ -26,9 +27,12 @@ stays (with where the answer went) until you dismiss it.
 
 -}
 
+import Abandon
 import Images
 import Api exposing (Need, NeedItem(..), Note, Prompt, Question)
+import Delete
 import Dict exposing (Dict)
+import Json.Encode as E
 import Html exposing (Html, a, button, div, input, label, p, pre, span, text, textarea)
 import Html.Attributes exposing (attribute, checked, class, classList, disabled, href, name, placeholder, rel, rows, target, title, type_, value)
 import Html.Events exposing (onClick, onInput)
@@ -46,7 +50,7 @@ type alias Model =
     , sent : Dict String String
     , errors : Dict String String
     , answered : List AnsweredNote
-    , retirement : Dict String ( String, Retirement )
+    , abandon : Abandon.Model
     , rules : Dict String RuleBox
     , ready : Dict String String
     }
@@ -75,7 +79,7 @@ init =
     , sent = Dict.empty
     , errors = Dict.empty
     , answered = []
-    , retirement = Dict.empty
+    , abandon = Abandon.init
     , rules = Dict.empty
     , ready = Dict.empty
     }
@@ -93,10 +97,8 @@ type Msg
     = Draft String String
     | NoteDraft String String
     | AnswerQuestion Question String
-    | PreviewReady String String (Result Api.Error Api.AbandonPreview)
-    | CancelRetirement String
-    | CloseDrafts String Bool
-    | ConfirmRetirement Question
+    | OpenAbandon String String String
+    | DialogMsg Abandon.Msg
     | AnswerNote Note String
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
@@ -159,7 +161,7 @@ sync needs model =
     { model
         | sent = Dict.filter (\k _ -> Set.member k keys) model.sent
         , answered = List.filter (\receipt -> not (List.any (supersedes receipt) needs)) model.answered
-        , retirement = Dict.filter (\k _ -> Set.member k keys) model.retirement
+        , abandon = Abandon.sync needs model.abandon
     }
 
 
@@ -185,6 +187,26 @@ withNote option note =
         option ++ "\n\n" ++ String.trim note
 
 
+background : Delete.Model -> Model -> Html.Attribute msg
+background deletion model =
+    Html.Attributes.property "inert" (E.bool (Delete.isOpen deletion || Abandon.active model.abandon /= Nothing))
+
+
+dismissAbandon : Model -> Model
+dismissAbandon model =
+    { model | abandon = Abandon.dismiss model.abandon }
+
+
+openAbandon : String -> Msg
+openAbandon ws =
+    OpenAbandon ws "" ""
+
+
+dialog : Model -> Html Msg
+dialog model =
+    Html.map DialogMsg (Abandon.view model.abandon)
+
+
 update : Msg -> Model -> ( Model, Cmd Msg, List Out )
 update msg model =
     case msg of
@@ -203,45 +225,24 @@ update msg model =
                 ( model, Cmd.none, [] )
 
             else if retires q answer then
-                ( { model | sending = Set.insert key model.sending, errors = Dict.remove key model.errors, retirement = Dict.remove key model.retirement }
-                , Api.previewAbandon q.ws (PreviewReady key answer)
-                , []
-                )
+                update (OpenAbandon q.ws q.key answer) model
 
             else
                 ( sending key answer model, Api.answerQuestion q.id answer (Answered key answer), [] )
 
-        PreviewReady key answer result ->
-            case result of
-                Err e ->
-                    ( { model | sending = Set.remove key model.sending, errors = Dict.insert key e.message model.errors }, Cmd.none, [] )
-
-                Ok preview ->
-                    ( { model | sending = Set.remove key model.sending, retirement = Dict.insert key ( answer, retirement preview ) model.retirement }, Cmd.none, [] )
-
-        CancelRetirement key ->
-            ( { model | retirement = Dict.remove key model.retirement }, Cmd.none, [] )
-
-        CloseDrafts key close ->
+        OpenAbandon ws question answer ->
             let
-                set ( answer, choice ) =
-                    ( answer, { choice | closeDraftPRs = close } )
+                ( abandon, cmd ) =
+                    Abandon.open { ws = ws, question = question, answer = answer } model.abandon
             in
-            ( { model | retirement = Dict.update key (Maybe.map set) model.retirement }, Cmd.none, [] )
+            ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, [] )
 
-        ConfirmRetirement q ->
+        DialogMsg action ->
             let
-                key = "q:" ++ q.id
+                ( abandon, cmd, reload ) =
+                    Abandon.update action model.abandon
             in
-            case Dict.get key model.retirement of
-                Just ( answer, choice ) ->
-                    ( sending key answer { model | retirement = Dict.remove key model.retirement }
-                    , Api.abandon q.ws choice.preview choice.closeDraftPRs q.key answer (Answered key answer)
-                    , []
-                    )
-
-                Nothing ->
-                    ( model, Cmd.none, [] )
+            ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, if reload then [ Reload ] else [] )
 
         AnswerNote n answer ->
             if String.trim answer == "" then
@@ -554,64 +555,6 @@ freeText key hint model send =
         ]
 
 
-type alias Retirement =
-    { preview : Api.AbandonPreview, closeDraftPRs : Bool }
-
-
-retirement : Api.AbandonPreview -> Retirement
-retirement preview =
-    { preview = preview, closeDraftPRs = List.any .closable preview.pulls }
-
-
-abandonPreview : Retirement -> (Bool -> msg) -> msg -> msg -> msg -> Html msg
-abandonPreview { preview, closeDraftPRs } change dismiss refresh confirm =
-    let
-        cancel = Ui.btn "ghost" [ onClick dismiss ] [ text "Cancel" ]
-
-        pull pr =
-            div [ class "row" ]
-                [ a [ href pr.url, target "_blank", rel "noopener" ] [ text (pr.repo ++ "#" ++ String.fromInt pr.number) ]
-                , Ui.pill (if pr.state == "OPEN" && not pr.closable then Orange else Muted) []
-                    [ text (if pr.closable then "Open draft" else if pr.state == "OPEN" then "Ready for review" else pr.state) ]
-                , Ui.mono pr.branch
-                ]
-
-        blocked = List.any (\pr -> pr.state == "OPEN" && not pr.closable) preview.pulls
-        drafts = List.length (List.filter .closable preview.pulls)
-    in
-    Ui.section { icon = Icon.circleStop, title = "Abandon this workstream?", count = Nothing, aside = [] }
-        [ div [ class "delete-sec" ]
-            [ div [ class "delete-sec-title" ] [ text "In fab · permanent" ]
-            , p [] [ text "The session ends and the TASK is dropped. Unsaved work is lost. You can’t retry or steer this workstream." ]
-            , Ui.when (not (List.isEmpty preview.questions))
-                (p [] [ text "Drop without answering: ", Ui.mono (String.join ", " preview.questions) ])
-            , Ui.when (not (List.isEmpty preview.shared))
-                (p [] [ text "Keep open for other work: ", Ui.mono (String.join ", " preview.shared) ])
-            , p [] [ text "History, findings, results and branches stay." ]
-            ]
-        , Ui.when (not (List.isEmpty preview.pulls))
-            (div [ class "delete-sec" ]
-                [ div [ class "delete-sec-title" ] [ Ui.icon Icon.gitPullRequest, text "On GitHub" ]
-                , div [ class "delete-list" ] (List.map pull preview.pulls)
-                , Ui.when (drafts > 0)
-                    (Ui.cleanupOption "closeDraftPRs" closeDraftPRs blocked change
-                        ("Close owned draft pull requests (" ++ String.fromInt drafts ++ ")")
-                    )
-                , Ui.when blocked (Ui.errorBanner "Close ready PRs on GitHub first, then preview again. No drafts will close yet.")
-                ]
-            )
-        , div [ class "modal-actions" ]
-            [ span [ class "grow" ] []
-            , cancel
-            , if blocked then
-                Ui.btn "ghost" [ onClick refresh ] [ text "Preview again" ]
-
-              else
-                Ui.btn "danger" [ onClick confirm ] [ text "Abandon" ]
-            ]
-        ]
-
-
 retires : Question -> String -> Bool
 retires q answer =
     let
@@ -645,22 +588,14 @@ questionCard clock showWs model nd q =
                 sentView ("You answered “" ++ what ++ "”")
 
             Nothing ->
-                case Dict.get key model.retirement of
-                    Just ( answer, choice ) ->
-                        div []
-                            [ p [] [ text answer ]
-                            , abandonPreview choice (CloseDrafts key) (CancelRetirement key) (AnswerQuestion q answer) (ConfirmRetirement q)
-                            ]
+                if busy || Abandon.finished q.ws model.abandon then
+                    Ui.none
 
-                    Nothing ->
-                        if busy then
-                            Ui.none
-
-                        else
-                            div [ class "need-actions" ]
-                                [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
-                                , freeText key "Or answer in your own words…" model (AnswerQuestion q)
-                                ]
+                else
+                    div [ class "need-actions" ]
+                        [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
+                        , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                        ]
         , status key model
         ]
 
