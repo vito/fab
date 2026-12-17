@@ -210,6 +210,11 @@ function inspect(series, initial) {
   const center = () => ({ x: innerWidth / 2, y: innerHeight / 2 });
   zoom.onclick = () => toggle(center());
   close.onclick = dismiss;
+  // A second touch can outlive the closing dialog. Don't let the browser
+  // synthesize a click on the control exposed beneath it.
+  dialog.addEventListener('touchstart', event => {
+    if (closing) event.preventDefault();
+  }, { passive: false });
   dialog.oncancel = event => {
     event.preventDefault();
     dismiss();

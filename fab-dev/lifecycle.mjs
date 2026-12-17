@@ -729,8 +729,7 @@ try {
   }
   await page.mouse.click(10, 120);
   await viewer.waitFor({state: 'detached'});
-  // Dismissing without animation must still consume the synthesized touch
-  // click. Put a real answer under the backdrop, below the fitted image.
+  // Put a real answer under the backdrop, below the fitted image.
   const lastLayout = gallery.getByText('Last layout', {exact: true});
   const spot = await lastLayout.evaluate(button => {
     scrollBy(0, button.getBoundingClientRect().top - 610);
@@ -740,15 +739,29 @@ try {
     return { x, y };
   });
   const beforeDismiss = mutations.length;
-  await thumb.click();
-  await image.waitFor();
-  assert(await viewer.evaluate((el, {x,y}) => document.elementFromPoint(x, y) === el, spot));
-  await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [spot]});
-  await touch('touchEnd');
-  await viewer.waitFor({state: 'detached'});
+  const touchBackdrop = () => cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [spot]});
+  for (const reducedMotion of ['reduce', 'no-preference']) {
+    await page.emulateMedia({ reducedMotion });
+    await thumb.click();
+    await image.waitFor();
+    await image.evaluate(img => Promise.all(img.getAnimations().map(a => a.finished)));
+    assert(await viewer.evaluate((el, {x,y}) => document.elementFromPoint(x, y) === el, spot));
+    await touchBackdrop();
+    await touch('touchEnd');
+    if (reducedMotion === 'no-preference') {
+      // Hold the second tap across the closing animation. Its synthesized
+      // click would land on the answer once the dialog is gone.
+      await touchBackdrop();
+      assert(await viewer.evaluate(el => el.classList.contains('closing')));
+    }
+    await viewer.waitFor({state: 'detached'});
+    assert(await lastLayout.evaluate((el, {x,y}) => el.contains(document.elementFromPoint(x, y)), spot));
+    if (reducedMotion === 'no-preference') await touch('touchEnd');
+    assert.equal((await read('gallery/layout')).note.kind, 'QUESTION');
+    assert.deepEqual(mutations.slice(beforeDismiss), [], 'backdrop tap must not submit an answer');
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await cdp.detach();
-  assert.equal((await read('gallery/layout')).note.kind, 'QUESTION');
-  assert.deepEqual(mutations.slice(beforeDismiss), [], 'backdrop tap must not submit an answer');
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith('/answer') && r.ok()),
     lastLayout.click(),
