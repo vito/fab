@@ -68,9 +68,8 @@ func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int,
 		storeError(w, err)
 		return
 	}
-	if err := s.st.previewStarts(r.Context(), ps); err != nil {
-		storeError(w, err)
-		return
+	for i, p := range ps {
+		ps[i].StartCandidate = p.startCandidate()
 	}
 	d, err := s.st.discussion(r.Context(), t, ps)
 	if err != nil {

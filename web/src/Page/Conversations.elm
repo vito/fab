@@ -348,7 +348,7 @@ update shared msg m =
     in
     case msg of
         Refresh ->
-            refresh stay
+            refresh (update shared (Review Proposals.PollReadiness) m)
 
         GotThreads gen result ->
             if gen /= m.generation then
@@ -369,15 +369,9 @@ update shared msg m =
                         let
                             summary =
                                 List.filter (\c -> c.id == name) (Maybe.withDefault [] next.threads) |> List.head
-
-                            -- Readiness can change without a new turn.
-                            reviewingTask =
-                                m.review.open
-                                    && List.any (\p -> p.state == "pending" && p.note.kind == "TASK")
-                                        (Maybe.map .proposals m.detail |> Maybe.withDefault [])
                         in
                         -- Avoid downloading a long, idle transcript on every tick.
-                        if reviewingTask || next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
+                        if next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
                             fetch name next
 
                         else

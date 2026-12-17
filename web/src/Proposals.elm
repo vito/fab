@@ -22,6 +22,8 @@ type alias Model =
     , busy : Dict Int String
     , previews : Dict String Api.DeletePreview
     , starts : Dict Int ( Proposal, Start )
+    , readiness : Dict String String
+    , cursor : String
     }
 
 
@@ -34,7 +36,7 @@ type Start
 
 init : Model
 init =
-    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty
+    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty ""
 
 
 type Msg
@@ -49,6 +51,8 @@ type Msg
     | Saved String Proposal Bool (Result Api.Error Proposal)
     | RetryStart Proposal
     | StartResult String Proposal (Result Api.Error Api.Workstream)
+    | PollReadiness
+    | Readiness String String (Result Api.Error (Maybe ( String, Dict String String )))
     | Focused
 
 
@@ -77,8 +81,40 @@ update thread proposals msg m =
 
                     else
                         List.filter (\p -> p.state /= "pending") proposals |> List.map .version
+
+                ( next, poll ) =
+                    update thread proposals PollReadiness { m | open = True, seen = seen, previous = previous }
             in
-            ( { m | open = True, seen = seen, previous = previous }, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) )
+            ( next, Cmd.batch [ poll, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) ] )
+
+        PollReadiness ->
+            let
+                candidates =
+                    List.filter .startCandidate proposals
+
+                cursor =
+                    if List.all (\p -> Dict.member p.version m.readiness) candidates then m.cursor else ""
+            in
+            if m.open && not (List.isEmpty candidates) then
+                ( m, Api.proposalReadiness thread cursor (Readiness thread m.cursor) )
+
+            else
+                ( m, Cmd.none )
+
+        Readiness owner cursor result ->
+            if thread /= owner || m.cursor /= cursor then
+                ( m, Cmd.none )
+
+            else
+                case result of
+                    Ok (Just ( seq, reasons )) ->
+                        ( { m | readiness = reasons, cursor = seq }, Cmd.none )
+
+                    Ok Nothing ->
+                        ( m, Cmd.none )
+
+                    Err _ ->
+                        ( { m | readiness = Dict.empty, cursor = "" }, Cmd.none )
 
         Close ->
             ( { m | open = False, previews = Dict.empty }, Dom.focus "proposal-toggle" |> Task.attempt (always Focused) )
@@ -466,6 +502,9 @@ card m p =
         additions =
             List.filter (\l -> not (List.member l (inheritedLabels p))) n.labels
 
+        reason =
+            Dict.get p.version m.readiness |> Maybe.withDefault "Checking readiness…"
+
         -- A detail refresh can show the new version before Save replies.
         busy =
             Dict.member p.slot m.busy
@@ -506,12 +545,14 @@ card m p =
                       else
                         div [ class "row" ]
                             [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text (if List.isEmpty p.suggested then "Accept" else "Reject matches and accept separate TASK") ]
-                            , Ui.when (p.canStart && n.kind == "TASK")
-                                (Ui.btn "" [ disabled busy, onClick (AcceptAndStart p) ]
+                            , Ui.when p.startCandidate
+                                (Ui.btn "" [ disabled (busy || reason /= ""), onClick (AcceptAndStart p) ]
                                     [ text (if List.isEmpty p.suggested then "Accept and start" else "Reject matches, accept and start separate TASK") ])
                             , Ui.btn "" [ disabled busy, onClick (Edit (editable { p | note = { n | labels = additions } })) ] [ text "Edit" ]
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]
+                    , Ui.when p.startCandidate
+                        (div [ class "small muted ellipsis" ] [ text (if reason == "" then "Ready on main" else reason) ])
                     ]
 
             ( _, Just draft ) ->

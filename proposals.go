@@ -30,7 +30,8 @@ type proposal struct {
 	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
-	CanStart     bool         `json:"canStart,omitempty"`     // projected for review only
+
+	StartCandidate bool `json:"startCandidate,omitempty"` // independent of live readiness
 }
 
 // New results and new or reopened questions go under their intended TASK.
@@ -399,6 +400,10 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.r.ownsThread(id) {
 		storeError(w, ErrNotFound)
+		return
+	}
+	if r.URL.Query().Has("readiness") {
+		s.proposalReadiness(w, r, id)
 		return
 	}
 	ps, err := s.st.proposals(r.Context(), id)

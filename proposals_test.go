@@ -86,10 +86,10 @@ func TestStartAcceptedTask(t *testing.T) {
 	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: task}, 200, &p)
 	checkReady := func(want bool) {
 		t.Helper()
-		var d threadDetail
-		call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
-		if len(d.Proposals) != 1 || d.Proposals[0].CanStart != want {
-			t.Fatalf("want canStart=%v: %+v", want, d.Proposals)
+		var result struct{ Reasons map[string]string }
+		call(t, srv, "GET", path+"?readiness", nil, 200, &result)
+		if reason, ok := result.Reasons[p.Version]; !ok || (reason == "") != want {
+			t.Fatalf("want ready=%v: %+v", want, result)
 		}
 	}
 	checkReady(false)
@@ -133,11 +133,7 @@ func TestStartAcceptedTask(t *testing.T) {
 	task.ID = "atlas/archive"
 	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: task}, 200, &p)
 	call(t, srv, "POST", "/v1/workstreams", map[string]string{"path": task.ID, "title": "Archive"}, 201, nil)
-	var d threadDetail
-	call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
-	if len(d.Proposals) != 3 || d.Proposals[2].CanStart {
-		t.Fatal(d.Proposals)
-	}
+	checkReady(false)
 }
 
 func TestWithdrawProposal(t *testing.T) {

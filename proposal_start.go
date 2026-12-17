@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 )
 
 var taskRepo = regexp.MustCompile(`^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$`)
@@ -20,31 +22,60 @@ func startRepo(n Note) string {
 	return repos[0]
 }
 
-// Project each draft independently, including replacements of an existing
-// TASK's blockedBy. A different pending proposal isn't a recorded note.
-func (s *Store) previewStarts(ctx context.Context, ps []proposal) error {
-	var notes []Note
-	var wss []Workstream
-	for i, p := range ps {
-		if p.State != "pending" || p.Operation != "" || startRepo(p.Note) == "" {
+func (p proposal) startCandidate() bool {
+	return p.State == "pending" && p.Operation == "" && startRepo(p.Note) != ""
+}
+
+// Only poll this projection while reviewing candidates. A new proposal
+// version needs a fresh projection even when the ledger hasn't changed.
+func (s *server) proposalReadiness(w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	seq, err := s.st.LastFeedSeq(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	cursor := strconv.FormatInt(seq, 10)
+	if r.URL.Query().Get("readiness") == cursor {
+		writeJSON(w, http.StatusOK, nil)
+		return
+	}
+	ps, err := s.st.proposals(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	notes, err := s.st.Notes(ctx, NoteQuery{})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	wss, err := s.st.Workstreams(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	// Project drafts independently, replacing any existing TASK's blockedBy.
+	reasons := map[string]string{}
+	for _, p := range ps {
+		if !p.startCandidate() {
 			continue
-		}
-		if notes == nil {
-			var err error
-			notes, err = s.Notes(ctx, NoteQuery{})
-			if err != nil {
-				return err
-			}
-			wss, err = s.Workstreams(ctx)
-			if err != nil {
-				return err
-			}
 		}
 		projected := slices.DeleteFunc(slices.Clone(notes), func(n Note) bool { return n.ID == p.Note.ID })
 		x := BuildNoteIndex(append(projected, p.Note), wss, nil)
-		ps[i].CanStart = x.Ready(p.Note.ID) && dependenciesExist(x, p.Note)
+		_, exists := x.WS[p.Note.ID]
+		switch {
+		case exists:
+			reasons[p.Version] = "Workstream already exists"
+		case !dependenciesExist(x, p.Note) || x.Blocked(p.Note.ID):
+			reasons[p.Version] = "Blocked by dependencies"
+		case !x.Ready(p.Note.ID):
+			reasons[p.Version] = "Work already underway"
+		default:
+			reasons[p.Version] = ""
+		}
 	}
-	return nil
+	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "reasons": reasons})
 }
 
 func dependenciesExist(x *NoteIndex, n Note) bool {

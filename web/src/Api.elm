@@ -15,6 +15,7 @@ module Api exposing
     , Proposal
     , Operation(..)
     , reviewProposal
+    , proposalReadiness
     , ConversationAction(..)
     , getConversations
     , ConversationHit
@@ -863,7 +864,7 @@ type Operation
 
 type alias Proposal =
     { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
-    , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, canStart : Bool
+    , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, startCandidate : Bool
     }
 
 
@@ -895,7 +896,13 @@ proposal =
         |> andMap (str "withdrawal")
         |> andMap (D.oneOf [ D.field "suggested" (D.list D.string), D.succeed [] ])
         |> andMap (str "snapshot")
-        |> andMap (bool "canStart")
+        |> andMap (bool "startCandidate")
+
+
+proposalReadiness : String -> String -> (Result Error (Maybe ( String, Dict String String )) -> msg) -> Cmd msg
+proposalReadiness thread cursor =
+    conversationRequest ("/" ++ escape thread ++ "/proposals?readiness=" ++ escape cursor) Nothing
+        (D.nullable (D.map2 Tuple.pair (D.field "cursor" D.string) (D.field "reasons" (D.dict D.string))))
 
 
 startAccepted : Proposal -> (Result Error Workstream -> msg) -> Cmd msg

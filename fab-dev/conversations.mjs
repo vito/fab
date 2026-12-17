@@ -824,11 +824,31 @@ try {
   const startsURL = 'http://fab:7070/v1/workstreams';
   assert.deepEqual(otherWrites.splice(0), [startsURL]);
 
-  await probe([{ ...startDraft, id: 'orders/after', blockedBy: [startDraft.id] },
+  const prerequisite = { id: 'orders/before', kind: 'TASK', text: 'Before grouping' };
+  await postJSON('/v1/notes', prerequisite);
+  const blockedURL = await probe([{ ...startDraft, id: 'orders/after', blockedBy: [prerequisite.id] },
     { ...startDraft, id: 'orders/unknown', labels: [] }, { ...startDraft, id: 'orders/choice', labels: ['repo:a/b', 'repo:c/d'] }]);
-  await button('Accept').nth(2).waitFor();
+  await panel.getByText('Blocked by dependencies').waitFor();
   assert.equal(await button('Accept').count(), 3);
-  assert.equal(await acceptStart.count(), 0);
+  assert.equal(await acceptStart.count(), 1);
+  assert(await acceptStart.isDisabled());
+  // Leave the pointer on Edit while the live readiness projection changes.
+  const editFirst = panel.locator('[data-path="orders/after"]').getByText('Edit', { exact: true });
+  await editFirst.hover();
+  const editPos = await editFirst.boundingBox();
+  const polls = [];
+  const observePoll = req => { if (req.url().includes(blockedURL.replace('/proposals', ''))) polls.push(req.url()); };
+  page.on('request', observePoll);
+  await postJSON('/v1/notes', { ...prerequisite, status: 'DONE', evidence: ['done'] });
+  await panel.getByText('Ready on main').waitFor();
+  page.off('request', observePoll);
+  assert(polls.length && polls.every(url => url.includes('/proposals?readiness=')), polls.join(', '));
+  assert(await acceptStart.isEnabled());
+  assert.deepEqual(await editFirst.boundingBox(), editPos);
+  await page.mouse.down();
+  await page.mouse.up();
+  await panel.getByLabel('Note text').waitFor();
+  assert.deepEqual(otherWrites, []);
 
   const retryURL = await probe([{ ...startDraft, id: 'orders/group' }]);
   await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Try again shortly' } }), { times: 1 });
