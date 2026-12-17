@@ -104,6 +104,8 @@ type wsDetail struct {
 	Questions  []Question      `json:"questions"`
 	Reports    []Report        `json:"reports"`
 	Log        []FeedEntry     `json:"log"`
+
+	ResultsSince string `json:"resultsSince"`
 }
 
 func TestAPIWorkstreamLifecycle(t *testing.T) {
@@ -182,6 +184,10 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		return d.Workstream.Phase == "done"
 	})
 
+	if d.ResultsSince != "" {
+		t.Fatalf("initial build superseded results at %q", d.ResultsSince)
+	}
+	first := d.Reports[0].At
 	// A steer reopens a done workstream: a fresh builder, round 2, and a
 	// new pull request beside the merged one.
 	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
@@ -190,6 +196,9 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		return d.Workstream.Phase == "deliver" && len(d.Agents) == 4 && strings.Count(string(d.State), `"number"`) == 2
 	})
 	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	if cutoff := parseT(d.ResultsSince); !cutoff.After(first) || !cutoff.Before(d.Reports[0].At) {
+		t.Fatalf("expected result cutoff %q between publications %v and %v", d.ResultsSince, first, d.Reports[0].At)
+	}
 	if gates := list.Workstreams[0].Gates; len(gates) != 1 || gates[0] != (GateSummary{Round: 2, Verdict: "PASS"}) {
 		t.Fatalf("delivery after steer: %+v", gates)
 	}
