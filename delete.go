@@ -231,6 +231,7 @@ type DeleteCounts struct {
 	Steps       int `json:"steps"`
 	Feed        int `json:"feed"`
 	Files       int `json:"files"`
+	PrivateRefs int `json:"privateRefs"` // attachment references, including history
 	Grants      int `json:"grants"`
 	Rules       int `json:"rules"`
 	References  int `json:"references"`
@@ -386,9 +387,13 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 		_, ws := x.WS[n.ID]
 		d := DeleteNote{ID: n.ID, Kind: n.Kind, Status: n.Status, Rev: n.Rev,
 			Title: truncate(firstLine(n.Text), 120), Workstream: ws && n.Kind == "TASK"}
-		if err := db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(seq), 0) FROM note_revisions WHERE id = ?`, n.ID).Scan(&d.Revisions, &d.lastSeq); err != nil {
+		var refs int
+		if err := db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(seq), 0),
+			coalesce(sum(json_array_length(record,'$.files')), 0)
+			FROM note_revisions WHERE id = ?`, n.ID).Scan(&d.Revisions, &d.lastSeq, &refs); err != nil {
 			return p, err
 		}
+		p.Counts.PrivateRefs += refs
 		p.Notes = append(p.Notes, d)
 		p.Counts.Revisions += d.Revisions
 	}

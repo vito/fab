@@ -102,6 +102,10 @@ func TestRevisionFiles(t *testing.T) {
 	if len(cleared.Files) != 0 || !slices.Equal(cleared.Images, v3.Images) {
 		t.Fatal(cleared)
 	}
+	preview, err := (&Runner{Store: s}).PreviewDelete(ctx, "note", "a")
+	if err != nil || preview.Counts.PrivateRefs != 4 || preview.Counts.Files != 0 {
+		t.Fatal(preview.Counts, err)
+	}
 	if got := upload("same", body, 201); got.Rev != 1 {
 		t.Fatal(got)
 	}
