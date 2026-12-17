@@ -503,7 +503,7 @@ questionCard clock showWs model nd q =
         busy =
             Set.member key model.sending
     in
-    div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id ]
+    div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id, Html.Attributes.id ("answer-" ++ q.id), Html.Attributes.tabindex -1 ]
         [ head clock
             (kindLabel Icon.circleQuestionMark "Question" Orange)
             [ wsLink showWs q.ws, Ui.when q.design (Ui.pill Purple [] [ text "design" ]) ]

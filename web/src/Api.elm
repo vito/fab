@@ -667,14 +667,14 @@ report =
 
 
 type alias Activity =
-    { key : String, at : Int, id : String, title : String, from : String, to : String, state : String }
+    { key : String, at : String, id : String, title : String, from : String, to : String, state : String, question : String }
 
 
 getActivity : (Result Error (List Activity) -> msg) -> Cmd msg
 getActivity toMsg =
     let
         entry =
-            D.map7 Activity (str "key") (time "at") (str "id") (str "title") (str "from") (str "to") (str "state")
+            D.map8 Activity (str "key") (str "at") (str "id") (str "title") (str "from") (str "to") (str "state") (str "question")
     in
     Http.request
         { method = "GET"

@@ -1,4 +1,4 @@
-module Page.Home exposing (Model, Msg, Prefill, card, init, reload, update, view)
+module Page.Home exposing (Model, Msg, Prefill, card, init, jump, reload, update, view)
 
 {-| Home: start a workstream, the board of workstreams by phase, what is
 ready to start, and what
@@ -67,6 +67,7 @@ type Section
 
 type alias Model =
     { workstreams : Maybe (List Summary)
+    , jumpTarget : String
     , beforeJump : List Section
     , needs : List Need
     , ready : List Ready
@@ -99,12 +100,13 @@ type Msg
     | NoOp
 
 
-init : Shared -> Maybe Prefill -> Bool -> ( Model, Cmd Msg )
-init _ prefill jumpToNeeds =
+init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
+init _ prefill fragment =
     let
         model =
             { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Delete.init
-            , beforeJump = if jumpToNeeds then [ Board, ReadyList, NeedsList ] else []
+            , jumpTarget = fragment
+            , beforeJump = if fragment == "needs-you" || String.startsWith "answer-" fragment then [ Board, ReadyList, NeedsList ] else []
             }
     in
     case prefill of
@@ -196,6 +198,18 @@ autoPath c =
         }
 
 
+{-| A new question can reach Activity before Home reloads. Fetch its card
+without discarding drafts when we're already here.
+-}
+jump : String -> Model -> ( Model, Cmd Msg )
+jump fragment model =
+    if String.startsWith "answer-" fragment then
+        ( { model | jumpTarget = fragment, beforeJump = [ NeedsList ] }, Api.getNeeds "" GotNeeds )
+
+    else
+        ( { model | beforeJump = [] }, Cmd.none )
+
+
 {-| On mobile the board and Ready list push the rail down. Measure only
 once, after the initial layout has rendered, never on later feed updates.
 -}
@@ -207,9 +221,14 @@ settled section model =
     in
     ( { model | beforeJump = pending }
     , if not (List.isEmpty model.beforeJump) && List.isEmpty pending then
-        Dom.getElement "needs-you"
-            |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
-            |> Task.attempt (always NoOp)
+        if model.jumpTarget == "needs-you" then
+            Dom.getElement "needs-you"
+                |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
+                |> Task.attempt (always NoOp)
+
+        else
+            -- Focus scrolls the nested desktop rail as well as the page.
+            Dom.focus model.jumpTarget |> Task.attempt (always NoOp)
 
       else
         Cmd.none

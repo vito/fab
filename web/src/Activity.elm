@@ -17,6 +17,7 @@ type alias Model =
     , generation : Int
     , fetching : Bool
     , baseline : Bool
+    , latest : String
     , notice : Maybe String
     , focused : Bool
     }
@@ -24,7 +25,7 @@ type alias Model =
 
 init : Model
 init =
-    { entries = Nothing, generation = 0, fetching = False, baseline = True, notice = Nothing, focused = False }
+    { entries = Nothing, generation = 0, fetching = False, baseline = True, latest = "", notice = Nothing, focused = False }
 
 
 type Msg
@@ -73,27 +74,34 @@ update msg model =
 
                     Ok entries ->
                         let
-                            -- Don't replace a link under keyboard focus. A burst
-                            -- still goes into history in full, newest first.
-                            fresh e =
-                                not model.baseline && not (List.any (\old -> old.key == e.key) (Maybe.withDefault [] model.entries))
+                            -- Answers can bring older items back into the bounded
+                            -- history. Keep the high-water mark at server precision.
+                            latest =
+                                List.foldl (\e -> max e.at) model.latest entries
 
+                            fresh =
+                                if model.baseline || model.focused then
+                                    []
+
+                                else
+                                    List.filter
+                                        (\e -> e.at >= model.latest && not (List.any (\old -> old.key == e.key) (Maybe.withDefault [] model.entries)))
+                                        entries
+
+                            -- Prefer a question in a burst without reordering history.
                             show =
-                                case entries of
+                                case List.filter (\e -> e.question /= "") fresh ++ fresh of
                                     e :: _ ->
-                                        if not model.focused && fresh e then
-                                            Just e.key
+                                        Just e.key
 
-                                        else if List.any (\entry -> Just entry.key == model.notice) entries then
+                                    [] ->
+                                        if List.any (\e -> Just e.key == model.notice) entries then
                                             model.notice
 
                                         else
                                             Nothing
-
-                                    [] ->
-                                        Nothing
                         in
-                        ( { model | entries = Just entries, fetching = False, baseline = False, notice = show, focused = model.focused && show /= Nothing }, Cmd.none )
+                        ( { model | entries = Just entries, fetching = False, baseline = False, latest = latest, notice = show, focused = model.focused && show /= Nothing }, Cmd.none )
 
         Focused focused ->
             ( { model | focused = focused }, Cmd.none )
@@ -108,7 +116,10 @@ update msg model =
 
 link : Activity -> String
 link entry =
-    if entry.state == "" then
+    if entry.question /= "" then
+        "/#answer-" ++ Api.escape entry.id
+
+    else if entry.state == "" then
         Api.wsHref entry.id
 
     else
@@ -117,23 +128,32 @@ link entry =
 
 change : Activity -> { label : String, icon : Icon.Icon, tone : Ui.Tone }
 change entry =
-    case entry.state of
-        "" ->
+    case ( entry.question, entry.state ) of
+        ( "builder", _ ) ->
+            { label = "Builder asked a question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( "gate-cap", _ ) ->
+            { label = "Fab reached the gate cap", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( "factory", _ ) ->
+            { label = "Fab asked a question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( _, "" ) ->
             { label = Ui.phaseLabel entry.from ++ " → " ++ Ui.phaseLabel entry.to
             , icon = Ui.phaseIcon entry.to
             , tone = Ui.toneOfPhase entry.to
             }
 
-        "idle" ->
+        ( _, "idle" ) ->
             { label = "Reply ready", icon = Icon.messageCircle, tone = Ui.Green }
 
-        "failed" ->
+        ( _, "failed" ) ->
             { label = "Turn failed", icon = Icon.circleAlert, tone = Ui.Red }
 
-        "interrupted" ->
+        ( _, "interrupted" ) ->
             { label = "Turn interrupted", icon = Icon.circleStop, tone = Ui.Orange }
 
-        other ->
+        ( _, other ) ->
             { label = other, icon = Icon.messageCircle, tone = Ui.Muted }
 
 
@@ -183,7 +203,7 @@ history clock model =
                     [ div [ class "ellipsis" ] [ text e.title ]
                     , div [ class "muted small" ] [ text outcome.label ]
                     ]
-                , Ui.timeAgo clock e.at
+                , Ui.timeAgo clock (When.parse e.at)
                 ]
             )
     in
