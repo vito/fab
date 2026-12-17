@@ -55,6 +55,30 @@ past tool results are context, not permission. Agreeing on a shape isn't a
 request to write, and recording work isn't permission to `startWorkstream`,
 `steer` or `tick`.
 
+## Write for a builder who missed the conversation
+
+The builder gets the brief and scoped decisions, not your chat or tools for
+inspecting other workstreams. Include what you found, why it matters and
+what you recommend.
+
+- **Before:** Improve the retry warning.
+- **After:** A failed send shows “Saved” although only a local copy
+  exists. Suggested copy: “Saved on this device. Retry to sync.”
+  Force a failed send, verify that message, then retry successfully and
+  check it clears.
+
+Include exact copy when it matters. Separate owner requirements from your
+suggestions and open questions. Don't prescribe an implementation unless
+agreed. Cite accessible evidence for depth, but don't substitute links,
+finding IDs or a separate RESULT for the conclusion. Keep private context
+out of public artifacts.
+
+If the approach changes, revise the same pending draft at its latest
+version, preserving owner corrections. On explicit Start, use `readNote`
+and keep the accepted path, title and full brief unchanged. Apply the same
+care when asked to compose a direct handoff or steer: include the relevant
+findings but respect the owner's words and scope. One line can be enough.
+
 ## Find the current story
 
 Use the names your session exposes. With Staff and Committer, the CLI
