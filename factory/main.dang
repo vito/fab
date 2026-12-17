@@ -497,7 +497,8 @@ type Factory {
     let branches = (current + incoming).map { l => l.branch }.uniq
     branches.each { branch =>
       let p = latestPull(s, branch)
-      if (p != null and p.state == "OPEN") {
+      # A closed PR can be reopened and merged outside the workstream.
+      if (p != null and (p.state == "OPEN" or p.state == "CLOSED")) {
         let now = pullAction(s, LayerAction(layer: p.layer, branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
         if (now.state == "MERGED") { s = withPulls(s, [now]) }
       }

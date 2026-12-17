@@ -167,7 +167,7 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			if latest != nil && latest.State == "MERGED" {
 				continue
 			}
-			if latest == nil || latest.State != "OPEN" {
+			if latest == nil || (latest.State != "OPEN" && latest.State != "CLOSED") {
 				break
 			}
 			status, err := r.Pulls.PullState(ctx, repoName(w.Repo), *latest.Number)
@@ -198,7 +198,7 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			reader, ok := r.Pulls.(interface {
 				MergedHead(context.Context, string, int, string) (string, error)
 			})
-			if ok && pr != nil && (pr.State == "OPEN" || pr.State == "MERGED") {
+			if ok && pr != nil && (pr.State == "OPEN" || pr.State == "CLOSED" || pr.State == "MERGED") {
 				merged, lookupErr := reader.MergedHead(ctx, repoName(w.Repo), *pr.Number, layer.Branch)
 				if lookupErr != nil {
 					return fmt.Errorf("cannot verify PR #%d: %w", *pr.Number, lookupErr)

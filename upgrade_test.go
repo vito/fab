@@ -114,6 +114,7 @@ func TestUpgradePartialStack(t *testing.T) {
 	check(raw, "no longer points")
 	proof("MERGED", upperBranch, e.builderHead)
 	check(raw, "")
+	check([]byte(strings.Replace(string(raw), "OPEN", "CLOSED", 1)), "")
 	e.dirty = true
 	check(raw, "local changes")
 	e.dirty = false
@@ -124,7 +125,10 @@ func TestUpgradePartialStack(t *testing.T) {
 	poll := &fakePulls{state: "CLOSED"}
 	r.Pulls = poll
 	check(stale, "no pushed head")
+	closed := []byte(strings.Replace(string(stale), "OPEN", "CLOSED", 1))
+	check(closed, "no pushed head")
 	poll.set("MERGED", nil)
+	check(closed, "")
 	check(stale, "")
 
 	// The merge may instead follow Build, leaving a saved lower SHA.

@@ -699,6 +699,15 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert(message: updated) { now.map { p => [p.state, p.base] } == [["MERGED", "main"], ["OPEN", "main"]] }
   assert { deliverPlanOf(f, nextState(updated), "").map { a => a.action } == ["merged", "view"] }
 
+  # The owner can reopen and merge on GitHub while pr-closed waits.
+  let closed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("CLOSED", "OPEN", "")))
+  let lowerGh = directory.withNewFile("gh", "#!/bin/sh\n" + lateMergeScript.replace("test -f /tmp/edited || exit 1; ", "")).file("gh")
+  let revise = steerEv("Revise")
+  let refreshed = f.refreshWith(state: closed, event: revise, gh: lowerGh)
+  let resumed = nextState(stepOf(f, refreshed, revise, none))
+  let onlyUpper = parsed(stepOf(f, resumed, settledEv(builderH), stackPlan("", "s3")))
+  assert { onlyUpper.state.workstream.phase == "gate" and onlyUpper.state.prs.map { p => p.state } == ["MERGED", "OPEN"] }
+
   # Half merged, then a steer's round changes layer 2: it is rewritten onto
   # the base, as GitHub moved it when the layer below merged.
   let halfState = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "OPEN", "")))
