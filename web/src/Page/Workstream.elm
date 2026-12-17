@@ -860,7 +860,9 @@ instructions d =
             case d.task of
                 Just n ->
                     a [ class "task-link", href (Api.readHref n.id) ]
-                        [ Ui.icon Icon.listTodo, text (if Api.hasBody n.text then "Read task" else "Task · title only") ]
+                        [ Ui.icon Icon.listTodo
+                        , text (if n.evidence /= [] then "Task & evidence" else if Api.hasBody n.text then "Read task" else "Task · title only")
+                        ]
 
                 Nothing ->
                     Ui.none
@@ -925,7 +927,7 @@ stepper phase r withResults =
             else
                 ""
     in
-    div [ class "stepper", classList [ ( "failed", phase == "failed" ), ( "results", withResults ) ] ]
+    div [ class "stepper", classList [ ( "failed", phase == "failed" ) ] ]
         (List.indexedMap
             (\i p ->
                 let

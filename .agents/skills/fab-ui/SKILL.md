@@ -76,7 +76,12 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   - **Results** (`Page/Results.elm`): expandable RESULT excerpts and the
     report note. The sandboxed HTML loads only on request; there's also a
     standalone link. Previous reports and notes predating the latest steer
-    or return to Build are marked stale, unless the TASK cites that revision.
+    or return to Build are marked stale. A citation of the whole revision
+    (not just an image) in TASK evidence reaffirms a note.
+  - On phones the shared stepper puts labels and rounds below the dots to
+    keep every phase visible. The rail still follows agents and Activity,
+    even on Done. Use **Task & evidence** above Results for quick access
+    to the same citations without scrolling through Activity.
 - **Scopes** (`/scopes?scope=<path>`): the tree of paths (workstreams with
   their phase, notes by kind, namespaces) with counts over each subtree
   (open and blocking questions, max leverage, tasks and blocked tasks,

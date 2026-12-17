@@ -224,6 +224,11 @@ try {
   assert.equal(await page.frames()[1].evaluate(() => self.origin), 'null');
   await page.setViewportSize({width:375,height:800});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(await page.locator('.stepper').evaluate(el => el.scrollWidth <= el.clientWidth &&
+    el.querySelector('.step:last-child .step-label').getBoundingClientRect().right <= el.getBoundingClientRect().right));
+  assert.equal(await page.locator('.step-round:visible').count(), 2);
+  const shortcut = page.getByRole('link', {name:'Task & evidence'});
+  assert((await shortcut.boundingBox()).y < (await page.locator('.results-card').boundingBox()).y);
   stack.workstream.title = 'Verify refunds for ' + 'an-unusually-long-order-identifier'.repeat(5);
   stack.reports[0].previous = true;
   stack.state.report = {status:'failed'};
