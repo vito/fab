@@ -176,6 +176,90 @@ func TestAbandonLostReplacement(t *testing.T) {
 	}
 }
 
+// The replacement only becomes visible after a different layer closes.
+type delayedReplacement struct {
+	*fakeGitHub
+	replacement GitHubPull
+}
+
+func (g delayedReplacement) ClosePull(ctx context.Context, repo string, n int) error {
+	if err := g.fakeGitHub.ClosePull(ctx, repo, n); err != nil {
+		return err
+	}
+	g.pulls[repo+"#401"] = g.replacement
+	return nil
+}
+
+func TestAbandonLegacyLateMerge(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	// A held factory saw the merge and opened #401 during a steer, but
+	// failed reading it. Its last saved receipt still says OPEN.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=json_set(state,
+		'$.workstream.phase','failed','$.failure',json_object('phase','deliver','error','view failed')) WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("sample/shop#%d", p.Pulls[0].Number)
+	old := gh.pulls[key]
+	old.State = "MERGED"
+	gh.pulls[key] = old
+	replacement := gh.pulls["sample/shop#401"]
+	delete(gh.pulls, "sample/shop#401")
+	call(t, srv, "GET", url, nil, 200, &p)
+	gh.pulls["sample/shop#401"] = replacement
+	var problem struct{ Error string }
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
+	if !strings.Contains(problem.Error, "#401") || phaseOf(t, r, abandonWS) != "failed" || len(gh.calls) != 0 {
+		t.Fatal(problem, gh.calls)
+	}
+	call(t, srv, "GET", url, nil, 409, nil)
+
+	// The post-close recheck must not use the pre-close listing. The
+	// other layers stay closed and a fresh preview can finish retirement
+	// once the unknown draft is resolved outside the workstream.
+	delete(gh.pulls, "sample/shop#401")
+	r.GitHub = delayedReplacement{gh, replacement}
+	before := gh.reads
+	call(t, srv, "GET", url, nil, 200, &p)
+	if gh.reads-before != len(p.Pulls) {
+		t.Fatal("expected one listing per layer, including the stale receipt")
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
+	if !strings.Contains(problem.Error, "closed #") || !strings.Contains(problem.Error, "#401") || phaseOf(t, r, abandonWS) != "failed" {
+		t.Fatal(problem, gh.calls)
+	}
+	replacement.State = "CLOSED"
+	gh.pulls["sample/shop#401"] = replacement
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+	if len(gh.calls) != len(p.Pulls)-1 || slices.Contains(gh.calls, "close sample/shop#401") || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonUnresolvedReads(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	url := wsURL(abandonWS) + "/abandon"
+	// The failed create left both a placeholder and an unresolved marker.
+	clear(gh.pulls)
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=json_set(json_remove(state,'$.prs[0].number'),
+		'$.workstream.phase','failed','$.unresolvedOpens',json_array(json_extract(state,'$.prs[0].branch'))) WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if gh.reads != 1 {
+		t.Errorf("preview read the branch %d times, want once", gh.reads)
+	}
+	before := gh.reads
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+	if n := gh.reads - before; n != 2 {
+		t.Errorf("confirmation read the branch %d times, want once before and once after cleanup", n)
+	}
+}
+
 func TestAbandonUnresolvedLayer(t *testing.T) {
 	srv, r, gh := deliveredDrafts(t, true)
 	url := wsURL(abandonWS) + "/abandon"
