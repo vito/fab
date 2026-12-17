@@ -113,6 +113,12 @@ func (n Note) NeedsAnswer() bool {
 	return n.Kind == "QUESTION" && (n.Status == "OPEN" || n.Status == "BLOCKED")
 }
 
+// Even a new QUESTION recorded as DROPPED needs a TASK. Editing an
+// existing QUESTION only requires one when reopening it.
+func (n Note) newOrReopenedQuestion(old *Note) bool {
+	return n.Kind == "QUESTION" && (old == nil || old.Kind != "QUESTION" || n.NeedsAnswer() && !old.NeedsAnswer())
+}
+
 // WS is the workstream a note is labeled with (ws:<id>), if any: notes
 // from before scopes (and from notes modules in sessions held since) carry
 // one. A note's scope says the same thing now.
@@ -573,9 +579,6 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		n.Rev = old.Rev
 		created = old.CreatedAt.UTC().Format(timeFormat)
 	}
-	// Existing open questions (including historical orphans) can still
-	// be edited and answered. A new or reopened question needs a TASK.
-	asking := n.Kind == "QUESTION" && (old.Kind != "QUESTION" || n.NeedsAnswer() && !old.NeedsAnswer())
 	if old.Kind == "TASK" && n.Kind != "TASK" {
 		// Preserve the historical feed event, not an active link to a non-TASK.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM finding_links WHERE task=?`, n.ID); err != nil {
@@ -583,7 +586,7 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		}
 	}
 	changingTask := (n.Kind == "TASK") != (old.Kind == "TASK")
-	needsTask := asking || n.Kind == "RESULT"
+	needsTask := n.newOrReopenedQuestion(&old) || n.Kind == "RESULT"
 	if needsTask || changingTask {
 		x, err := taskOwnership(ctx, tx)
 		if err != nil {

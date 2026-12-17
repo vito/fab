@@ -38,7 +38,7 @@ func (p proposal) needsParent() bool {
 	if p.Note.Kind == "RESULT" {
 		return p.Base == nil
 	}
-	return p.Note.NeedsAnswer() && (p.Base == nil || !p.Base.NeedsAnswer())
+	return p.Note.newOrReopenedQuestion(p.Base)
 }
 
 type proposalRequest struct {
@@ -62,7 +62,7 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 	return readProposals(ctx, s.db, id, "")
 }
 
-// For TASK withdrawal, resolve only pending descendants in the review transaction.
+// When checking a proposed TASK's dependents, resolve only pending descendants.
 func readProposals(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -277,26 +277,12 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			p.Turns = append(p.Turns, turn)
 		}
 	}
+	wasTask := !fresh && p.Operation == "" && p.Note.Kind == "TASK"
 	switch action {
 	case "withdraw":
 		p.Withdrawal = strings.TrimSpace(req.Reason)
 		if p.Withdrawal == "" || utf8.RuneCountInString(p.Withdrawal) > 240 {
 			return p, ErrInvalidNote{"give a withdrawal reason of 1–240 characters"}
-		}
-		if p.Operation == "" && p.Note.Kind == "TASK" {
-			drafts, err := readProposals(ctx, tx, id, target)
-			if err != nil {
-				return p, err
-			}
-			var dependents []string
-			for _, draft := range drafts {
-				if draft.Prerequisite == target {
-					dependents = append(dependents, draft.Note.Kind+" /"+draft.Note.ID)
-				}
-			}
-			if len(dependents) > 0 {
-				return p, ErrInvalidNote{"cannot withdraw TASK /" + target + "; resolve dependent drafts first: " + strings.Join(dependents, ", ")}
-			}
 		}
 		p.State = "withdrawn"
 	case "propose", "edit":
@@ -369,6 +355,23 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		p.State = "accepted"
 	default:
 		return p, ErrNotFound
+	}
+	// Check before replacing the stored TASK: a chief must not orphan a
+	// draft or silently change which TASK it will block on acceptance.
+	if wasTask && (action == "withdraw" || action == "propose" && p.Note.Kind != "TASK") {
+		drafts, err := readProposals(ctx, tx, id, target)
+		if err != nil {
+			return p, err
+		}
+		var dependents []string
+		for _, draft := range drafts {
+			if draft.Prerequisite == target {
+				dependents = append(dependents, draft.Note.Kind+" /"+draft.Note.ID)
+			}
+		}
+		if len(dependents) > 0 {
+			return p, ErrInvalidNote{"TASK /" + target + " is required; resolve dependent drafts first: " + strings.Join(dependents, ", ")}
+		}
 	}
 	p.Version = rand.Text()
 	data, err := json.Marshal(p)

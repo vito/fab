@@ -191,6 +191,46 @@ func TestWithdrawRequiredTask(t *testing.T) {
 	}
 }
 
+func TestWithdrawOnlyTaskForDroppedQuestion(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	id, err := r.Store.accept(ctx, "", "Export", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export"}, Reason: "Superseded"}
+	q := proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/export/format", Kind: "QUESTION", Text: "Format?"}}
+	for _, req := range []*proposalRequest{&task, &q} {
+		p, err := r.changeProposal(ctx, id, "propose", *req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Version = p.Version
+	}
+	// The owner wants to record the question as dropped, not dismiss the draft.
+	q.Note.Status = "DROPPED"
+	edited, err := r.changeProposal(ctx, id, "edit", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Version = edited.Version
+	var bad ErrInvalidNote
+	_, err = r.changeProposal(ctx, id, "withdraw", task)
+	if !errors.As(err, &bad) || !strings.Contains(bad.Reason, q.Note.ID) {
+		t.Fatalf("expected withdrawal to name the dropped question, got %v", err)
+	}
+	ps, err := r.Store.proposals(ctx, id)
+	if err != nil || len(ps) != 2 || ps[1].Prerequisite != task.Note.ID {
+		t.Fatal(ps, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", task); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := r.changeProposal(ctx, id, "accept", q); err != nil || p.Note.Status != "DROPPED" {
+		t.Fatal(p, err)
+	}
+}
+
 func TestOwnerReviewBeforeWithdrawal(t *testing.T) {
 	for _, action := range []string{"edit", "accept", "dismiss"} {
 		t.Run(action, func(t *testing.T) {
@@ -316,6 +356,15 @@ func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	ps, err := s.proposals(ctx, id)
 	if err != nil || ps[0].Prerequisite != task.Note.ID {
 		t.Fatal(ps, err)
+	}
+	// A chief refinement must not let the already-reviewed question fall
+	// back to the umbrella TASK without changing the question's version.
+	decision := task
+	decision.Turn, decision.Note.Kind = 1, "DECISION"
+	var bad ErrInvalidNote
+	_, err = (&Runner{Store: s}).changeProposal(ctx, id, "propose", decision)
+	if !errors.As(err, &bad) || !strings.Contains(bad.Reason, q.Note.ID) {
+		t.Fatalf("expected refinement to name the blocking question, got %v", err)
 	}
 	if _, err := (&Runner{Store: s}).changeProposal(ctx, id, "accept", q); err == nil {
 		t.Fatal("attached question to umbrella task")

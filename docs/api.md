@@ -130,7 +130,8 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 to `/withdraw` under that path with headers `X-Fab-Client: chief` and
 `X-Fab-Persistent: 1` and body `{turn,version,note:{id},reason}` (reason:
 1–240 characters after trimming). If pending drafts require this TASK as
-their parent, withdrawal fails and lists those drafts. Resolve them first.
+their parent, the chief cannot withdraw it or change its kind. Both requests
+list the dependent drafts to resolve first.
 The `withdrawn` entry retains the draft and a separate `withdrawal` reason,
 even if the base note has changed.
 
