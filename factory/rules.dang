@@ -982,6 +982,8 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (err != null) {
     return retryFailed(d, err, f, guidance)
   }
+  # Render the undelivered suffix before incorporating it into the repair.
+  let retryText = retryGuidance(d.state, guidance)
   d.state = rememberCorrections(forRetry(d.state), guidance)
   if (o.spawned != null) {
     return building(d, o)
@@ -990,7 +992,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
   }
-  let message = retryMessage(d.state, retryGuidance(d.state, guidance))
+  let message = retryMessage(d.state, retryText)
   d.send(b.handle, message, f.images ?? [], f.imageGroups ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
@@ -1139,7 +1141,11 @@ let sendFailed(d: Step!, error: String!, undelivered: [Send!]!, steers: [Pending
     images: undelivered.flatMap { m => m.images },
     imageGroups: undelivered.flatMap { m => m.imageGroups },
     steers: steers,
-    pending: if (steers.isEmpty) { undelivered.map { m => m.message }.join("\n\n---\n\n") } else { "" },
+    # The report and guidance are already saved. Never freeze a branch
+    # instruction here: the destination may merge before Retry.
+    pending: if (!steers.isEmpty) { "" } else if (d.transitions.any { t => t.from == "gate" and t.to == "build" }) {
+      "kickback"
+    } else { undelivered.map { m => m.message }.join("\n\n---\n\n") },
   )
   r
 }
@@ -1178,7 +1184,10 @@ let rememberCorrections(s: State!, guidance: String!): State! {
 let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): String! {
   let parts: [String!]! = []
   let f = s.failure ?? Failure()
-  if (f.pending.trimSpace != "") {
+  if (f.pending == "kickback" or (s.round.repairGate != null and f.pending.hasPrefix("fab's review gate blocked "))) {
+    # A replacement already gets the assignment from builderTask.
+    if (!replacement) { parts += [kickBackMessage(s, s.ownerRepair.guidance ?? "")] }
+  } else if (f.pending.trimSpace != "") {
     parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
   }
   if (!f.steers.isEmpty) {
@@ -1433,11 +1442,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let g = s.lastGate
   # A replacement inherits the build's assignment, even after partial answers.
   if (!kickback and g != null and s.round.repairGate == g.round) {
-    # Retry may already carry this round's kick-back, with owner guidance
-    # inserted before the report. Match its unquoted heading, not the body.
-    if (!guidance.split("\n").contains(kickBackHeading(s, toString(g.round)))) {
-      parts += ["", kickBackMessage(s, s.ownerRepair.guidance ?? "")]
-    }
+    parts += ["", kickBackMessage(s, s.ownerRepair.guidance ?? "")]
   } else if (!kickback and resuming and g != null) {
     parts += [
       "",

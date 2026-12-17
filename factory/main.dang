@@ -439,11 +439,10 @@ type Factory {
     builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback)
   }
 
-  """Preview Retry to a replacement when a canned kick-back step's send failed."""
-  retryTaskAfterMissedKickBack(step: String!, guidance: String! = ""): String! {
+  """Exercise the failed-send path for a canned kick-back."""
+  missedKickBack(step: String!): String! {
     let d: Step! = JSON.decode(step)
-    let s = sendFailed(d, "builder unreachable", d.sends, []).state
-    builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
+    JSON.encode(sendFailed(d, "builder unreachable", d.sends, []).state)
   }
 
   """Preview the prior findings and author context passed to review."""

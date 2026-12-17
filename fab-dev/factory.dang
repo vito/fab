@@ -842,7 +842,21 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let correction = "Instead, keep the example and fix its URL."
   let retryNote = "Use the published URL."
   let assign = answerEv("Q-1", "Kick back once more\n" + removeExample)
-  let assignedRepair = nextState(stepOf(f, cap, assign, none))
+  let assignmentStep = stepOf(f, cap, assign, none)
+  let assignedRepair = nextState(assignmentStep)
+  # The failed send targeted #12, but by Retry even its branch is gone.
+  let unsent = f.missedKickBack(step: assignmentStep)
+  let retrySend = answerEv("Q-2", "Retry\n" + correction)
+  let refreshedRetry = f.refreshWith(state: unsent, event: retrySend, gh: mergedGh)
+  let replayLive = stepOf(f, refreshedRetry, retrySend, none)
+  let replaySpawn = stepOf(f, refreshedRetry, retrySend, JSON.encode({{spawned: "fresh-repair"}}))
+  assert { parsed(replayLive).state.round.repairGate == 4 and parsed(replaySpawn).waits[0]!.agent == "fresh-repair" }
+  let replayOpening = f.replacementTask(state: refreshedRetry, kickback: false, guidance: correction)
+  [parsed(replayLive).sends[0]!.message, replayOpening].each { msg =>
+    assert { msg.contains("fresh plan on main") and !msg.contains("Continue only on") }
+    assert { msg.split("answerFinding(round: 4,").length == 2 and msg.split(blockReport).length == 2 }
+    assert { msg.split(removeExample).length == 2 and msg.split(correction).length == 2 }
+  }
   let stoppedRepair = nextState(stepOf(f, assignedRepair, settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
   let corrected = nextState(stepOf(f, stoppedRepair, answerEv("Q-2", "Retry\n" + correction), JSON.encode({{spawned: "retry-builder"}})))
   let subsequent = nextState(stepOf(f, corrected, ev("tick"), JSON.encode({{spawned: "next-builder"}})))
@@ -1551,8 +1565,8 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
       assert(message: `missing ${phrase} in:\n${opening}`) { opening.contains(phrase) }
     }
   }
-  # Retry can already carry the full assignment as pending guidance.
-  let replay = f.retryTaskAfterMissedKickBack(step: again)
+  # The replacement regenerates the missed assignment just once.
+  let replay = f.replacementTask(state: f.missedKickBack(step: again), kickback: false)
   assert { replay.contains(live) and replay.split("answerFinding(round: 2,").length == 2 }
   [live, fresh, guided, resumed, replay].each { repair =>
     assert(message: repair) { repair.split("Fix the rule, not just the example").length == 2 }
@@ -1691,7 +1705,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
   assert { on.sends.length == 1 and on.sends[0]!.message.contains(note) }
   # The missed assignment already includes the owner's note before the report.
   let later = "Keep the existing wording."
-  let replay = f.retryTaskAfterMissedKickBack(step: guided, guidance: later)
+  let replay = f.replacementTask(state: f.missedKickBack(step: guided), kickback: false, guidance: later)
   let counts = ["answerFinding(round: 3,", "BLOCK · private report", note, later].map { part => replay.split(part).length - 1 }
   assert(message: "assignment, report, note, retry: " + JSON.encode(counts)) { counts == [1, 1, 1, 1] }
   assert { replay.contains(on.sends[0]!.message) and replay.hasSuffix("> " + later) }

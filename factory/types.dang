@@ -289,7 +289,8 @@ type Failure {
   phase: String! = ""
   error: String! = ""
   """
-  Messages for the builder that never reached it; a retry delivers them.
+  An undelivered message, or "kickback" to regenerate the assignment
+  from the saved gate and current branches on Retry.
   """
   pending: String! = ""
   # Owner steers, distinct from pending factory messages (e.g. repairs).
