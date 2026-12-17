@@ -157,6 +157,15 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 	for _, prior := range t[:len(t)-1] {
 		base += len(prior.Output)
 	}
+	if mode == retryStep {
+		// A retry starts a new engine loop on the same handle. Reset the
+		// optional preview before exposing the cursor or resuming.
+		if hs, ok := r.Sessions.(heldSessioner); ok {
+			if _, info, held := hs.HeldSession(x.session()); held {
+				info.requestDisplay(ctx, "POST", x.Handle, x.LastFailedAt, x.nextStep())
+			}
+		}
+	}
 	if attach {
 		w.publishCursor(base, x)
 	}

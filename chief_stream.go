@@ -11,18 +11,22 @@ import (
 // assistant message. An unmatched step (including dropped telemetry) falls
 // back to normal transcript reads, never a textual prefix guess.
 type replyCursor struct {
-	session, handle, state string
-	base, next             int
+	session, handle, state, generation string
+	base, next                         int
+}
+
+func (x turn) nextStep() int {
+	next := 1
+	for _, m := range x.Output {
+		if m.Role == "ASSISTANT" {
+			next++
+		}
+	}
+	return next
 }
 
 func (w *chiefWorker) publishCursor(base int, x turn) {
-	c := &replyCursor{x.session(), x.Handle, x.State, base + len(x.Output), 1}
-	for _, m := range x.Output {
-		if m.Role == "ASSISTANT" {
-			c.next++
-		}
-	}
-	w.cursor.Store(c)
+	w.cursor.Store(&replyCursor{x.session(), x.Handle, x.State, x.LastFailedAt, base + len(x.Output), x.nextStep()})
 }
 
 // Sample replaceable snapshots only while someone is watching. No browser
@@ -84,7 +88,9 @@ func (s *server) liveReply(w http.ResponseWriter, r *http.Request) {
 		if worker.cursor.Load() != c {
 			continue
 		}
-		if f.Step != c.next {
+		// Never show a previous loop's partial reply, even if the reset
+		// failed or this holder predates retry support.
+		if f.Generation != c.generation || f.Step != c.next {
 			f = displayFrame{Blocks: []displayBlock{}}
 		}
 		data, _ := json.Marshal(struct {

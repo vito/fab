@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,6 +51,13 @@ func receiveChief(o HoldOptions, info *HolderInfo) ([]string, func()) {
 			d.handle = h
 		}
 		match := d.handle == h
+		if generation := r.Header.Get("X-Retry"); match && r.Method == "POST" && generation > d.generation {
+			failed, err := time.Parse(timeFormat, generation)
+			next, _ := strconv.Atoi(r.Header.Get("X-Next-Step"))
+			if err == nil && next > 0 {
+				d.retry(generation, uint64(failed.UnixNano()), next)
+			}
+		}
 		d.mu.Unlock()
 		if !match {
 			w.WriteHeader(403)
@@ -71,6 +79,10 @@ func receiveChief(o HoldOptions, info *HolderInfo) ([]string, func()) {
 var displayClient = &http.Client{Timeout: 250 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (i HolderInfo) display(ctx context.Context, method, handle string) (displayFrame, bool) {
+	return i.requestDisplay(ctx, method, handle, "", 0)
+}
+
+func (i HolderInfo) requestDisplay(ctx context.Context, method, handle, generation string, next int) (displayFrame, bool) {
 	var f displayFrame
 	if i.DisplayPort == 0 || i.DisplayKey == "" {
 		return f, false
@@ -81,6 +93,10 @@ func (i HolderInfo) display(ctx context.Context, method, handle string) (display
 	}
 	req.Header.Set("X-Agent", handle)
 	req.Header.Set("X-Display", i.DisplayKey)
+	if generation != "" {
+		req.Header.Set("X-Retry", generation)
+		req.Header.Set("X-Next-Step", strconv.Itoa(next))
+	}
 	res, err := displayClient.Do(req)
 	if err != nil {
 		return f, false
