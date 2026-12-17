@@ -1115,13 +1115,19 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	}
 	if q.Agent != "" {
 		// A note outside the tree can still address a workstream agent.
-		if a, err := r.Store.Agent(ctx, q.Agent); err == nil {
+		a, err := r.Store.Agent(ctx, q.Agent)
+		if err == nil {
 			use := r.sessionLock(a.WS)
 			use.RLock()
 			defer use.RUnlock()
 		}
-		ctx := r.actionCtx(ctx, q.Agent)
-		receipt, err := r.Agents.Send(ctx, q.Agent, msg)
+		if err == nil || errors.Is(err, ErrNotFound) {
+			ctx, err = r.actionCtx(ctx, q.Agent)
+		}
+		var receipt MessageReceipt
+		if err == nil {
+			receipt, err = r.Agents.Send(ctx, q.Agent, msg)
+		}
 		if err != nil {
 			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
@@ -1200,7 +1206,10 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 			return result, err
 		}
 	}
-	ctx = r.actionCtx(ctx, handle)
+	ctx, err = r.actionCtx(ctx, handle)
+	if err != nil {
+		return result, err
+	}
 	result.MessageReceipt, err = r.Agents.Send(ctx, handle, text)
 	if err != nil {
 		return result, err
@@ -1279,7 +1288,11 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 		return "", errAgentBusy
 	}
 	defer r.controls.Delete(handle)
-	state, err := r.applyControl(r.actionCtx(ctx, handle), a, feedType, verb)
+	ctx, err = r.actionCtx(ctx, handle)
+	if err != nil {
+		return "", err
+	}
+	state, err := r.applyControl(ctx, a, feedType, verb)
 	r.publish()
 	return state, err
 }

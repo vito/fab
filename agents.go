@@ -103,30 +103,45 @@ type EngineAgents struct {
 // action. A session can end before we record the receipt.
 type agentRoute struct{}
 
-func (r *Runner) actionCtx(ctx context.Context, handle string) context.Context {
+func (r *Runner) actionCtx(ctx context.Context, handle string) (context.Context, error) {
 	ctx = r.controlCtx(ctx)
 	if a, ok := r.Agents.(*EngineAgents); ok {
-		if c, info, held := a.owner(ctx, handle); held {
-			return context.WithValue(WithTrace(ctx, info.TraceID, ""), agentRoute{}, c)
+		c, info, err := a.owner(ctx, handle)
+		if err != nil {
+			return ctx, err
 		}
-		return context.WithValue(ctx, agentRoute{}, (*Client)(nil))
+		if c != nil {
+			ctx = WithTrace(ctx, info.TraceID, "")
+		}
+		ctx = context.WithValue(ctx, agentRoute{}, c)
 	}
-	return ctx
+	return ctx, nil
 }
 
-func (a *EngineAgents) owner(ctx context.Context, handle string) (*Client, HolderInfo, bool) {
+// Only a successful negative lookup permits fallback. A control-session
+// miss for a holder-only handle would turn a retryable DB error into LOST.
+func (a *EngineAgents) owner(ctx context.Context, handle string) (*Client, HolderInfo, error) {
 	if hs, ok := a.Sessions.(heldSessioner); ok && a.Store != nil {
-		if row, err := a.Store.Agent(ctx, handle); err == nil {
-			return hs.HeldSession(row.WS)
+		row, err := a.Store.Agent(ctx, handle)
+		if err == nil {
+			if c, info, held := hs.HeldSession(row.WS); held {
+				return c, info, nil
+			}
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, HolderInfo{}, err
 		}
 	}
-	return nil, HolderInfo{}, false
+	return nil, HolderInfo{}, nil
 }
 
 func (a *EngineAgents) client(ctx context.Context, handle string) (*Client, error) {
 	c, pinned := ctx.Value(agentRoute{}).(*Client)
 	if !pinned {
-		c, _, _ = a.owner(ctx, handle)
+		var err error
+		c, _, err = a.owner(ctx, handle)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if c != nil {
 		return c, nil

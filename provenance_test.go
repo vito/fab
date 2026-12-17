@@ -96,6 +96,55 @@ func TestOwnerActionSession(t *testing.T) {
 	}
 }
 
+func TestAgentRouteLookupFailure(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := provenanceRunner(t, e)
+	w, err := r.Create(ctx, Workstream{Title: "Probe", Repo: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := r.Store.Agents(ctx, w.ID)
+	if err != nil || len(rows) == 0 {
+		t.Fatal(rows, err)
+	}
+	h := rows[0].Handle
+	// Fail only the routing read, not the runner's own agent checks.
+	bad := openTestStore(t)
+	if _, err := bad.db.Exec(`DROP TABLE agents`); err != nil {
+		t.Fatal(err)
+	}
+	a := &EngineAgents{Store: bad, Sessions: &ControlSessions{Sessions: e, Control: e.client("server")}}
+	r.Agents = a
+	check := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "no such table") {
+			t.Errorf("expected retryable ledger error, got %v", err)
+		}
+	}
+	_, err = a.State(ctx, h)
+	check(err)
+	_, err = a.Wait(ctx, h)
+	check(err)
+	_, err = r.PauseAgent(ctx, h)
+	check(err)
+	_, err = r.Send(ctx, h, "test", false)
+	check(err)
+	if n := e.callsTo("server", "agent("); n != 0 {
+		t.Fatalf("sent %d queries to control after failed lookup", n)
+	}
+	a.Store = r.Store
+	if _, err := a.State(ctx, h); err != nil || e.callsTo("server", "agent(") != 0 {
+		t.Fatal("holder lookup did not recover", err)
+	}
+	_, _ = a.State(ctx, "unregistered")
+	if e.callsTo("server", "agent(") != 1 {
+		t.Fatal("unknown handle did not fall back to control")
+	}
+}
+
 func TestProvenance(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := provenanceRunner(t, e)
