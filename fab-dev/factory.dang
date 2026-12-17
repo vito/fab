@@ -272,7 +272,7 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r1.transitions.map { t => [t.from, t.to] } == [["intake", "build"]] }
   assert { r1.waits.map { w => w.agent } == [builderH] }
   assert { r1.state.agents.map { a => [a.handle, a.role] } == [[builderH, "builder"]] }
-  assert { r1.state.prs.map { p => [p.repo, p.branch, p.base] } == [["vito/fab", branch1, "main"]] }
+  assert { r1.state.prs.isEmpty }
   assert { r1.state.round.build == 1 }
   assert { !r1.again }
 
@@ -342,6 +342,44 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let o7 = stepOf(f, nextState(o6), ev("tick"), none)
   assert { parsed(o7).transitions.isEmpty and parsed(o7).waits.isEmpty }
   "happy path: intake -> build -> gate -> deliver (draft open, reporter writing) -> merged -> done -> report.html"
+}
+
+let checkFactoryResults(f: Dagger.Factory!): String! {
+  let seed = JSON.encode({{workstream: {{id: "shop/orders", repo: "shop/sample", title: "Investigate refunds", brief: "Report only"}}}})
+  let start = nextState(stepOf(f, seed, ev("created"), JSON.encode({{spawned: builderH}})))
+  let finish = {{submission: "private-report", evidence: ["note:9@2"]}}
+  let idleFinish = JSON.encode({{builderState: "IDLE", finish: finish}})
+  let done = stepOf(f, start, settledEv(builderH), idleFinish)
+  let r = parsed(done)
+  assert { r.transitions.map { t => [t.from, t.to] } == [["build", "done"]] and !r.again and r.waits.isEmpty and r.sends.isEmpty }
+  assert { r.state.prs.isEmpty and r.state.plan == null and r.state.lastGate == null and r.state.report!.status == "done" }
+  assert { r.reports.map { p => [p.name, p.submission] } == [["report.html", "private-report"]] and done.contains("note:9@2") }
+  let running = parsed(stepOf(f, start, ev("tick"), JSON.encode({{builderState: "RUNNING", finish: finish}})))
+  assert { running.waits.length == 1 and running.reports.isEmpty }
+  # Real observation with no engine agent: no respawn, branch lookup or gate.
+  let tick = f.step(state: start, event: JSON.encode({{kind: "tick", delivery: {{finish: finish}}}}))
+  assert { parsed(tick).waits.length == 1 and parsed(tick).reports.isEmpty }
+  let lost = f.step(state: start, event: JSON.encode({{kind: "agent-settled", handle: builderH, delivery: {{finish: finish}}}}))
+  assert(message: lost) { parsed(lost).state.workstream.phase == "done" }
+  let stopped = stepOf(f, start, ev("tick"), JSON.encode({{builderState: "GONE", finish: {{submission: "private-report", evidence: ["note:9@2"], terminal: "STOPPED"}}}}))
+  assert { parsed(stopped).state.workstream.phase == "failed" and parsed(stopped).reports.isEmpty }
+  let retried = nextState(stepOf(f, nextState(stopped), answerEv("Q-1", "Retry"), JSON.encode({{spawned: "fresh"}})))
+  assert { retried.contains("\"assignment\":1") and parsed(stepOf(f, retried, settledEv("fresh"), idleFinish)).state.workstream.phase == "done" }
+  let blocked = JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ["shop/orders/design"]}})
+  let parked = nextState(stepOf(f, start, blocked, idleFinish))
+  assert { parsed(stepOf(f, parked, ev("tick"), idleFinish)).reports.isEmpty }
+  let answer = steerEv("Use gross sales. Stop after the walkthrough, no PR.")
+  let failed = nextState(stepOf(f, parked, answer, JSON.encode({{error: "send failed"}})))
+  let retry = stepOf(f, failed, answerEv("Q-1", "Retry"), none)
+  let message = parsed(retry).sends[0]!.message
+  assert { message.contains("Stop after the walkthrough") and message.contains("finishWithResults") and !message.contains("Adjust the change accordingly") }
+  let opening = f.replacementTask(state: failed, kickback: false)
+  assert { opening.contains("finishWithResults") and opening.split("Stop after the walkthrough").length == 2 and !opening.contains("adjust the change accordingly") }
+  let replacement = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), JSON.encode({{spawned: "replacement"}})))
+  assert { replacement.contains("Stop after the walkthrough") and parsed(stepOf(f, replacement, settledEv("replacement"), idleFinish)).state.workstream.phase == "done" }
+  let repair = nextState(stepOf(f, nextState(stepOf(f, start, settledEv(builderH), idle("change", "h1", "fab/shop/orders/1-change"))), ev("tick"), JSON.encode({{legacyVerdict: "BLOCK", head: "h1"}})))
+  assert { parsed(stepOf(f, repair, settledEv(builderH), idleFinish)).state.workstream.phase == "failed" }
+  "explicit results: investigation, loss, Stop, Retry, design choice through failed steer delivery, no repair bypass"
 }
 
 let checkFactoryNoPlan(f: Dagger.Factory!): String! {
@@ -845,7 +883,7 @@ let checkFactoryTools(source: Workspace!): String! {
   assert(message: text) { text.contains("not an HTML document") }
   # Only the narrow tools, no grants or plumbing.
   let dt = d.agent(base: llm).tools
-  assert { dt.contains("## planPullRequests") and dt.contains("## answerFinding") and !dt.contains("## workstream") and !dt.contains("## agent") }
+  assert { dt.contains("## finishWithResults") and dt.contains("## planPullRequests") and dt.contains("## answerFinding") and !dt.contains("## workstream") and !dt.contains("## agent") }
   assert(message: dt) { !dt.contains("## reportTools") and !dt.contains("## planProblems") and !dt.contains("## attachable") }
   # The workspace is filled from the agent's own, not asked of the model.
   assert(message: dt) { dt.contains("\"branches\"") and !dt.contains("\"ws\"") }
@@ -1001,7 +1039,11 @@ let checkFactoryHandoff(source: Workspace!): String! {
   let state = JSON.encode({{workstream: {{id: "sample", repo: "vito/fab", phase: "deliver"}}, round: {{gate: 1}}, report: {{round: 1, handle: "gone", status: "writing"}}}})
   let result = factory(ws: source).step(state: state, event: JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{submission: "private-id"}}}}))
   assert(message: result) { result.contains("report.html") and result.contains("private") }
-  "accepted revisions, finding and private report without agent messages"
+  let builder = Dagger.notes(fab: svc, scope: "orders")
+  let ref: {{citation: String!}}! = JSON.decode(builder.readNote(id: "coverage", images: []).blocks.{{text}}[0]!.text)
+  let finished = Dagger.delivery(workstream: "orders", fab: svc, writer: "test-orders").finishWithResults(description: "Gross sales only.", evidence: [ref.citation], html: html)
+  assert { finished.contains("Finish submitted") }
+  "accepted revisions, finding, investigation and private report without agent messages"
 }
 
 # A gone builder never strands the work: a tick in intake retries the spawn

@@ -51,7 +51,7 @@ var demoMachine = Machine{
 	Phases: Phases,
 	Next: map[string][]string{
 		"intake":  {"build", "failed"},
-		"build":   {"gate", "failed"},
+		"build":   {"gate", "done", "failed"},
 		"gate":    {"build", "deliver", "failed"},
 		"deliver": {"done", "build", "failed"},
 		"done":    {"build"},
