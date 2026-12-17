@@ -114,6 +114,42 @@ func TestUpgradeRefusesPendingAndRunningStep(t *testing.T) {
 	refuse("busy")
 }
 
+type beforeResults struct{ DemoFactory }
+
+func (beforeResults) Machine(context.Context, string) (Machine, error) {
+	return Machine{Phases: Phases, Next: map[string][]string{"build": {"gate", "failed"}}}, nil
+}
+
+func TestMachineAfterAdoptedHolderLoss(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	old := newFakeGQL(t, beforeResults{})
+	original := testHolder(t, old, dir)
+	if _, err := original.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	fresh := newFakeGQL(t, DemoFactory{})
+	h := testHolder(t, fresh, dir)
+	if adopted, err := h.Reattach(ctx); err != nil || len(adopted) != 1 {
+		t.Fatalf("adopted %v: %v", adopted, err)
+	}
+	f := &EngineFactory{Sessions: h}
+	check := func(results bool) {
+		t.Helper()
+		m, err := f.Machine(ctx, upgradeWS)
+		if err != nil || m.Allows("build", "done") != results {
+			t.Fatalf("want direct finish %t; got %+v, %v", results, m, err)
+		}
+	}
+	check(false)
+	original.Release(upgradeWS) // no Upgrade session or server restart
+	check(true)
+	check(true)
+	if fresh.callsTo(upgradeWS, "{ machine }") != 1 {
+		t.Fatal("expected one machine lookup in the replacement")
+	}
+}
+
 func TestUpgradeSession(t *testing.T) {
 	ctx := t.Context()
 	old := newFakeGQL(t, DemoFactory{})
