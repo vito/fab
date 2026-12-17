@@ -27,6 +27,14 @@ type FabDev {
       .withExec(["node", "conversations.mjs"])
   }
 
+  """Check question notices, activity history and answer links in Chromium."""
+  activityWeb(source: Workspace!): Void @check {
+    print(browser.withFile("activity.mjs", source.file("fab-dev/activity.mjs"))
+      .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
+      .withExec(["node", "activity.mjs"]).stdout)
+    null
+  }
+
   """Check requesting call links on prompt cards and in Activity."""
   promptLinks(source: Workspace!): Void @check {
     print(browser.withFile("prompt-links.mjs", source.file("fab-dev/prompt-links.mjs"))

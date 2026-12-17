@@ -239,7 +239,7 @@ route shared url =
                     Just { start = q "start", title = q "title", brief = q "brief", repos = String.split "," (q "repos") |> List.filter ((/=) ""), base = q "base" }
 
             ( m, c ) =
-                Home.init shared prefill (url.fragment == Just "needs-you")
+                Home.init shared prefill (url.fragment |> Maybe.andThen Url.percentDecode |> Maybe.withDefault "")
         in
         ( Home m
         , Cmd.batch
@@ -330,9 +330,9 @@ within page url =
             else
                 Nothing
 
-        Home _ ->
+        Home m ->
             if url.path == "/" && url.query == Nothing then
-                Just ( page, Cmd.none )
+                Just (Home.jump (url.fragment |> Maybe.andThen Url.percentDecode |> Maybe.withDefault "") m |> Tuple.mapBoth Home (Cmd.map HomeMsg))
 
             else
                 Nothing
@@ -377,7 +377,7 @@ reload : Model -> ( Model, Cmd Msg )
 reload model =
     case model.page of
         Home m ->
-            setPage model ( model.page, Cmd.map HomeMsg (Home.reload m) )
+            Home.reload m |> Tuple.mapBoth Home (Cmd.map HomeMsg) |> setPage model
 
         Workstream m ->
             Workstream.reload m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model

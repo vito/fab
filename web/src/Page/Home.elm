@@ -1,4 +1,4 @@
-module Page.Home exposing (Model, Msg, Prefill, card, init, reload, update, view)
+module Page.Home exposing (Model, Msg, Prefill, card, init, jump, reload, update, view)
 
 {-| Home: start a workstream, the board of workstreams by phase, what is
 ready to start, and what
@@ -67,6 +67,8 @@ type Section
 
 type alias Model =
     { workstreams : Maybe (List Summary)
+    , jumpTarget : String
+    , needsGeneration : Int
     , beforeJump : List Section
     , needs : List Need
     , ready : List Ready
@@ -80,7 +82,7 @@ type alias Model =
 
 type Msg
     = GotWorkstreams (Result Api.Error (List Summary))
-    | GotNeeds (Result Api.Error (List Need))
+    | GotNeeds Int (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
     | GotModels (Result Api.Error (List CatalogModel))
     | Open
@@ -99,12 +101,14 @@ type Msg
     | NoOp
 
 
-init : Shared -> Maybe Prefill -> Bool -> ( Model, Cmd Msg )
-init _ prefill jumpToNeeds =
+init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
+init _ prefill fragment =
     let
         model =
             { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Delete.init
-            , beforeJump = if jumpToNeeds then [ Board, ReadyList, NeedsList ] else []
+            , needsGeneration = 0
+            , jumpTarget = fragment
+            , beforeJump = if fragment == "needs-you" || String.startsWith "answer-" fragment then [ Board, ReadyList, NeedsList ] else []
             }
     in
     case prefill of
@@ -113,15 +117,33 @@ init _ prefill jumpToNeeds =
                 ( m, cmd ) =
                     fill p model
             in
-            ( m, Cmd.batch [ reload m, Api.getModels GotModels, cmd ] )
+            reloadWith (Cmd.batch [ Api.getModels GotModels, cmd ]) m
 
         Nothing ->
-            ( model, Cmd.batch [ reload model, Api.getModels GotModels ] )
+            reloadWith (Api.getModels GotModels) model
 
 
-reload : Model -> Cmd Msg
-reload _ =
-    Cmd.batch [ Api.getWorkstreams GotWorkstreams, Api.getNeeds "" GotNeeds, Api.getReady "" GotReady ]
+reload : Model -> ( Model, Cmd Msg )
+reload =
+    reloadWith Cmd.none
+
+
+reloadWith : Cmd Msg -> Model -> ( Model, Cmd Msg )
+reloadWith cmd model =
+    readNeeds model
+        |> Tuple.mapSecond (\get -> Cmd.batch [ cmd, Api.getWorkstreams GotWorkstreams, get, Api.getReady "" GotReady ])
+
+
+{-| Sequence every read, including feed and post-answer reloads. A jump's
+response can itself be stale by the time a question reopens.
+-}
+readNeeds : Model -> ( Model, Cmd Msg )
+readNeeds model =
+    let
+        generation =
+            model.needsGeneration + 1
+    in
+    ( { model | needsGeneration = generation }, Api.getNeeds "" (GotNeeds generation) )
 
 
 {-| fill prefills the composer to start a workstream at a ready TASK (its
@@ -196,6 +218,18 @@ autoPath c =
         }
 
 
+{-| A new question can reach Activity before Home reloads. Fetch its card
+without discarding drafts when we're already here.
+-}
+jump : String -> Model -> ( Model, Cmd Msg )
+jump fragment model =
+    if String.startsWith "answer-" fragment then
+        readNeeds { model | jumpTarget = fragment, beforeJump = [ NeedsList ] }
+
+    else
+        ( { model | beforeJump = [] }, Cmd.none )
+
+
 {-| On mobile the board and Ready list push the rail down. Measure only
 once, after the initial layout has rendered, never on later feed updates.
 -}
@@ -207,9 +241,14 @@ settled section model =
     in
     ( { model | beforeJump = pending }
     , if not (List.isEmpty model.beforeJump) && List.isEmpty pending then
-        Dom.getElement "needs-you"
-            |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
-            |> Task.attempt (always NoOp)
+        if model.jumpTarget == "needs-you" then
+            Dom.getElement "needs-you"
+                |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
+                |> Task.attempt (always NoOp)
+
+        else
+            -- Focus scrolls the nested desktop rail as well as the page.
+            Dom.focus model.jumpTarget |> Task.attempt (always NoOp)
 
       else
         Cmd.none
@@ -236,11 +275,17 @@ update shared msg model =
         GotWorkstreams (Err e) ->
             settled Board { model | error = e.message }
 
-        GotNeeds (Ok n) ->
-            settled NeedsList { model | needs = n, cards = Needs.sync n model.cards }
+        GotNeeds generation result ->
+            if generation /= model.needsGeneration then
+                ( model, Cmd.none )
 
-        GotNeeds (Err _) ->
-            settled NeedsList model
+            else
+                case result of
+                    Ok n ->
+                        settled NeedsList { model | needs = n, cards = Needs.sync n model.cards }
+
+                    Err _ ->
+                        settled NeedsList model
 
         GotReady (Ok r) ->
             settled ReadyList { model | ready = r }
@@ -303,7 +348,7 @@ update shared msg model =
                 )
 
         Created (Ok w) ->
-            ( { model | composer = { emptyComposer | status = Started w.id } }, reload model )
+            reload { model | composer = { emptyComposer | status = Started w.id } }
 
         Created (Err e) ->
             setComposer { composer | status = Failed e.message }
@@ -323,7 +368,11 @@ update shared msg model =
                 ( d, cmd, out ) =
                     Delete.update m model.delete
             in
-            ( { model | delete = d }, if out == Nothing then Cmd.map DeleteMsg cmd else reload model )
+            if out == Nothing then
+                ( { model | delete = d }, Cmd.map DeleteMsg cmd )
+
+            else
+                reload { model | delete = d }
 
         NoOp ->
             ( model, Cmd.none )
@@ -333,7 +382,8 @@ handleOut : Shared -> Needs.Out -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 handleOut shared out ( model, cmd ) =
     case out of
         Needs.Reload ->
-            ( model, Cmd.batch [ cmd, reload model ] )
+            -- A receipt can also arrive after the reopened card.
+            reloadWith cmd { model | cards = Needs.sync model.needs model.cards }
 
         Needs.ShowAgent ws handle ->
             ( model, Cmd.batch [ cmd, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ handle) ] )

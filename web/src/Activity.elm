@@ -17,14 +17,16 @@ type alias Model =
     , generation : Int
     , fetching : Bool
     , baseline : Bool
-    , notice : Maybe String
+    , latest : String
+    , notices : List String -- current key, then any waiting questions
+    , validating : Bool -- hide the next link until its refresh completes
     , focused : Bool
     }
 
 
 init : Model
 init =
-    { entries = Nothing, generation = 0, fetching = False, baseline = True, notice = Nothing, focused = False }
+    { entries = Nothing, generation = 0, fetching = False, baseline = True, latest = "", notices = [], validating = False, focused = False }
 
 
 type Msg
@@ -50,7 +52,7 @@ update msg model =
         Connection False ->
             -- Also sent when the tab hides. Ignore outstanding reads, and
             -- treat the first snapshot on return as history, not news.
-            ( { model | generation = model.generation + 1, fetching = False, baseline = True, notice = Nothing, focused = False }, Cmd.none )
+            ( { model | generation = model.generation + 1, fetching = False, baseline = True, notices = [], validating = False, focused = False }, Cmd.none )
 
         Connection True ->
             update Poll model
@@ -69,46 +71,88 @@ update msg model =
             else
                 case result of
                     Err _ ->
-                        ( { model | fetching = False, baseline = True }, Cmd.none )
+                        ( { model | fetching = False, baseline = True, notices = [], validating = False, focused = False }, Cmd.none )
 
                     Ok entries ->
                         let
-                            -- Don't replace a link under keyboard focus. A burst
-                            -- still goes into history in full, newest first.
-                            fresh e =
-                                not model.baseline && not (List.any (\old -> old.key == e.key) (Maybe.withDefault [] model.entries))
+                            -- Answers can bring older items back into the bounded
+                            -- history. Keep the high-water mark at server precision.
+                            latest =
+                                List.foldl (\e -> max e.at) model.latest entries
 
-                            show =
-                                case entries of
-                                    e :: _ ->
-                                        if not model.focused && fresh e then
-                                            Just e.key
-
-                                        else if List.any (\entry -> Just entry.key == model.notice) entries then
-                                            model.notice
-
-                                        else
-                                            Nothing
-
-                                    [] ->
-                                        Nothing
+                            queue =
+                                noticesFor model entries
                         in
-                        ( { model | entries = Just entries, fetching = False, baseline = False, notice = show, focused = model.focused && show /= Nothing }, Cmd.none )
+                        ( { model
+                            | entries = Just entries
+                            , fetching = False
+                            , baseline = False
+                            , latest = latest
+                            , notices = queue
+                            , validating = False
+                            , focused = model.focused && List.head queue == List.head model.notices
+                          }
+                        , Cmd.none
+                        )
 
         Focused focused ->
             ( { model | focused = focused }, Cmd.none )
 
         Faded key ->
-            if model.notice == Just key then
-                ( { model | notice = Nothing, focused = False }, Cmd.none )
+            if List.head model.notices /= Just key then
+                ( model, Cmd.none )
+
+            else if model.notices == [ key ] then
+                ( { model | notices = [], focused = False }, Cmd.none )
 
             else
-                ( model, Cmd.none )
+                -- Even an in-flight poll may predate an answer. Require a
+                -- new snapshot before exposing the next question.
+                update Poll
+                    { model
+                        | notices = List.drop 1 model.notices
+                        , focused = False
+                        , generation = model.generation + 1
+                        , fetching = False
+                        , validating = True
+                    }
+
+
+{-| Keep questions until their fade ends or they leave history. A routine
+notice can be replaced unless it has keyboard focus. Never queue routine
+updates behind questions.
+-}
+noticesFor : Model -> List Activity -> List String
+noticesFor model entries =
+    let
+        seen =
+            List.map .key (Maybe.withDefault [] model.entries)
+
+        fresh =
+            List.filter (\e -> e.at >= model.latest && not (List.member e.key seen)) entries
+
+        keep key =
+            List.any (\e -> e.key == key && (model.focused || e.question /= "" || List.isEmpty fresh)) entries
+
+        queue =
+            List.filter keep model.notices ++ List.map .key (List.filter (\e -> e.question /= "") fresh)
+    in
+    if model.baseline then
+        []
+
+    else if List.isEmpty queue then
+        List.map .key (List.take 1 fresh)
+
+    else
+        queue
 
 
 link : Activity -> String
 link entry =
-    if entry.state == "" then
+    if entry.question /= "" then
+        "/#answer-" ++ Api.escape entry.id
+
+    else if entry.state == "" then
         Api.wsHref entry.id
 
     else
@@ -117,23 +161,35 @@ link entry =
 
 change : Activity -> { label : String, icon : Icon.Icon, tone : Ui.Tone }
 change entry =
-    case entry.state of
-        "" ->
+    case ( entry.question, entry.state ) of
+        ( "note", _ ) ->
+            { label = "Blocking question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( "builder", _ ) ->
+            { label = "Builder asked a question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( "gate-cap", _ ) ->
+            { label = "Fab reached the gate cap", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( "factory", _ ) ->
+            { label = "Fab asked a question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
+        ( _, "" ) ->
             { label = Ui.phaseLabel entry.from ++ " → " ++ Ui.phaseLabel entry.to
             , icon = Ui.phaseIcon entry.to
             , tone = Ui.toneOfPhase entry.to
             }
 
-        "idle" ->
+        ( _, "idle" ) ->
             { label = "Reply ready", icon = Icon.messageCircle, tone = Ui.Green }
 
-        "failed" ->
+        ( _, "failed" ) ->
             { label = "Turn failed", icon = Icon.circleAlert, tone = Ui.Red }
 
-        "interrupted" ->
+        ( _, "interrupted" ) ->
             { label = "Turn interrupted", icon = Icon.circleStop, tone = Ui.Orange }
 
-        other ->
+        ( _, other ) ->
             { label = other, icon = Icon.messageCircle, tone = Ui.Muted }
 
 
@@ -163,7 +219,7 @@ notice model =
     in
     Keyed.node "div" [ class "activity-slot" ]
         (Maybe.withDefault [] model.entries
-            |> List.filter (\e -> model.notice == Just e.key)
+            |> List.filter (\e -> not model.validating && List.head model.notices == Just e.key)
             |> List.map item
         )
 
@@ -183,7 +239,7 @@ history clock model =
                     [ div [ class "ellipsis" ] [ text e.title ]
                     , div [ class "muted small" ] [ text outcome.label ]
                     ]
-                , Ui.timeAgo clock e.at
+                , Ui.timeAgo clock (When.parse e.at)
                 ]
             )
     in

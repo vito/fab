@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS notes (
 	blocking    INTEGER NOT NULL DEFAULT 0, -- a QUESTION its scope's work waits on
 	blocked_by  TEXT NOT NULL DEFAULT '[]'  -- notes (in other scopes) it waits on
 );
+CREATE INDEX IF NOT EXISTS notes_open_questions ON notes (id) WHERE kind='QUESTION' AND status IN ('OPEN','BLOCKED');
 CREATE TABLE IF NOT EXISTS note_revisions (
 	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
 	id     TEXT NOT NULL,
@@ -473,7 +474,18 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 	if in.batch != nil {
 		n.Files = in.batch.refs
 	}
-	n, err = putNote(ctx, tx, n, "note.recorded")
+	// Capture what this writer supplied, not the merged labels. Chief
+	// edits and proposals (KeepAgent) may retain a builder's metadata.
+	var askSource string
+	if n.NeedsAnswer() && n.By == "AGENT" && !in.KeepAgent {
+		switch {
+		case slices.ContainsFunc(n.Labels, func(l string) bool { return strings.HasPrefix(l, "branch:") }):
+			askSource = "branch"
+		case in.Agent != "":
+			askSource = "agent"
+		}
+	}
+	n, err = putRevision(ctx, tx, n, "note.recorded", askSource)
 	if err != nil {
 		return n, err
 	}
@@ -543,6 +555,10 @@ func (x *NoteIndex) ownershipConflict(adding string, removing map[string]bool) s
 // putNote writes n as the next revision of its id, with a feed entry of
 // feedType. Workstream creation also comes through here.
 func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, error) {
+	return putRevision(ctx, tx, n, feedType, "")
+}
+
+func putRevision(ctx context.Context, tx *sql.Tx, n Note, feedType, askSource string) (Note, error) {
 	t := now()
 	created := t
 	n.Rev = 0
@@ -646,7 +662,11 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy), string(images), string(files)); err != nil {
 		return n, err
 	}
-	rec, _ := json.Marshal(n)
+	// Attribution belongs to this write only, not the mutable note.
+	rec, _ := json.Marshal(struct {
+		Note
+		AskSource string `json:"askSource,omitempty"`
+	}{n, askSource})
 	if _, err := tx.ExecContext(ctx, `INSERT INTO note_revisions (id, rev, record, at) VALUES (?, ?, ?, ?)`, n.ID, n.Rev, string(rec), t); err != nil {
 		return n, err
 	}

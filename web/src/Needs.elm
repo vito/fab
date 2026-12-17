@@ -126,7 +126,7 @@ cardKey nd =
 
 noteKey : Note -> String
 noteKey n =
-    "n:" ++ n.id ++ "@" ++ String.fromInt n.rev
+    "n:" ++ n.id ++ "@" ++ String.fromInt n.createdAt ++ ":" ++ String.fromInt n.rev
 
 
 {-| sync forgets what was sent for cards no longer waiting, so one asked
@@ -137,8 +137,20 @@ sync needs model =
     let
         keys =
             Set.fromList (List.map cardKey needs)
+
+        supersedes receipt need =
+            case need.item of
+                NeedNote n ->
+                    -- Deleting and recreating a path restarts its revisions.
+                    n.id == receipt.note.id && ( n.createdAt, n.rev ) > ( receipt.note.createdAt, receipt.note.rev )
+
+                _ ->
+                    False
     in
-    { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
+    { model
+        | sent = Dict.filter (\k _ -> Set.member k keys) model.sent
+        , answered = List.filter (\receipt -> not (List.any (supersedes receipt) needs)) model.answered
+    }
 
 
 draft : String -> Model -> String
@@ -503,7 +515,7 @@ questionCard clock showWs model nd q =
         busy =
             Set.member key model.sending
     in
-    div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id ]
+    div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id, Html.Attributes.id ("answer-" ++ q.id), Html.Attributes.tabindex -1 ]
         [ head clock
             (kindLabel Icon.circleQuestionMark "Question" Orange)
             [ wsLink showWs q.ws, Ui.when q.design (Ui.pill Purple [] [ text "design" ]) ]
