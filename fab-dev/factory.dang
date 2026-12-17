@@ -839,6 +839,17 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { missing.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
   let onBase = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "b0")))
   assert { onBase.state.failure!.error.contains("2-docs has no commits on top of main") }
+  # Merger can preempt a rerun, not erase the evidence already gathered.
+  let partial = JSON.encode({{head: "s3", review: {{run: "partial", answered: 1, complete: false, missing: ["behavior"], findings: [{{
+    path: "README.md", line: 3, severity: "IMPORTANT", claim: "second typo remains", evidence: "fabb", worth: "impact", fix: "fix", fixKind: "change", reproduction: "", anchored: true, causedByChange: true, finders: ["one"], sources: [1],
+  }}]}}}})
+  let unfinished = stepOf(f, rebuilt, ev("tick"), partial)
+  let rerun = nextState(stepOf(f, nextState(unfinished), answerEv("Q-1", "Rerun the gate"), none))
+  let overtaken = f.refreshWith(state: rerun, event: ev("tick"), gh: allGh)
+  let interrupted = f.reportTask(state: nextState(stepOf(f, overtaken, ev("tick"), none)))
+  assert { interrupted.contains("merged before the rerun") and interrupted.contains("round 2 at s3 was incomplete") }
+  assert { interrupted.contains("second typo remains") and interrupted.contains("Unfinished finders: behavior") and !interrupted.contains("chose draft delivery") }
+
   # Gate was offline. The owner updated and merged #12 at a different
   # SHA before Retry, then deleted the branch. No review or PR is due.
   let outage = nextState(stepOf(f, rebuilt, ev("tick"), JSON.encode({{error: "offline"}})))

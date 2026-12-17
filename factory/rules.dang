@@ -1805,7 +1805,13 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   let current = gatesOf(s).find { g => g.round == s.round.gate }
   let outcome = `Delivery gate round ${s.round.gate}: `
   if (s.mergedBefore == "review") {
-    parts += ["", "The stack merged before review of this build. No new verdict was reached. Earlier verdicts are historical, not approval of this build."]
+    let attempt = s.incomplete.find { g => g.round == s.round.gate }
+    if (attempt != null) {
+      parts += ["", `The stack merged before the rerun. Gate round ${attempt.round} at ${attempt.head} was incomplete.` + incompleteDetails(attempt)]
+    } else {
+      parts += ["", "The stack merged before review of this build."]
+    }
+    parts += ["No new verdict was reached. Earlier verdicts are historical, not approval of this build."]
   } else if (s.mergedBefore == "repair") {
     parts += ["", `The stack merged before repair. Gate round ${s.round.gate} recorded BLOCK at ${short(s.lastGate!.head)}. The BLOCK stands; no draft delivery decision was made.`]
     let attention = current.review.attention ?? ""
