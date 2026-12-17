@@ -681,6 +681,7 @@ let delivering(d: Step!, o: Observed!): Step! {
   }
   let err = o.error
   if (err != null) {
+    d.state.pendingReopens = []
     return d.fail("deliver", err)
   }
   let pe = o.pollError
@@ -1012,10 +1013,11 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (i == 2) {
       return abandon(r)
     }
-    # An earlier layer may fail before we reach some or all of the
-    # closed PRs. Subsequent ticks and Retry must honor the same choice.
-    r.state.pendingReopens = if (i == 1) { [] } else {
-      currentPulls(r.state).filter { p => p.state == "CLOSED" }.map { p => p.number! }
+    # A poll may stop before reaching the closed PRs. Preserve Reopen
+    # through automatic ticks and a poll-limit Retry. An actual failed
+    # mutation still follows the existing failed-delivery decision.
+    if (i != 1 and o.pollError != null) {
+      r.state.pendingReopens = currentPulls(r.state).filter { p => p.state == "CLOSED" }.map { p => p.number! }
     }
     if (o.error == null and o.pollError == null and o.pulls.isEmpty) {
       return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })

@@ -803,8 +803,12 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let earlyError = JSON.encode({{pollError: "#11 offline"}})
   let stillClosed = nextState(stepOf(f, upperClosed, answerEv("Q-1", "Reopen"), earlyError))
   assert { deliverPlanOf(f, stillClosed, "").map { a => a.action } == ["view", "reopen"] }
-  let badReopen = nextState(stepOf(f, stillClosed, ev("tick"), JSON.encode({{error: "cannot reopen"}})))
-  let tryAgain = nextState(stepOf(f, badReopen, answerEv("Q-2", "Retry"), none))
+  let offlineStack = stillClosed
+  [2, 3, 4, 5].each { n =>
+    offlineStack = nextState(stepOf(f, offlineStack, ev("tick"), earlyError))
+  }
+  assert { phaseOf(offlineStack) == "failed" }
+  let tryAgain = nextState(stepOf(f, offlineStack, answerEv("Q-2", "Retry"), none))
   assert { deliverPlanOf(f, tryAgain, "").map { a => a.action } == ["view", "reopen"] }
   let newInstead = nextState(stepOf(f, upperClosed, answerEv("Q-1", "Open a new PR"), earlyError))
   assert { deliverPlanOf(f, newInstead, "").map { a => a.action } == ["view", "open"] }
