@@ -14,9 +14,8 @@ import (
 
 const abandonWS = "sample/export"
 
-// Deliver with the demo factory and fake GitHub. Neither the inferred
-// branch namespace nor other PRs on a delivery branch confer ownership.
-func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fakeGitHub) {
+// Deliver through the demo API and wait for all draft receipts.
+func demoDrafts(t *testing.T, repo string, stack bool) (*httptest.Server, *Runner, demoState) {
 	t.Helper()
 	srv, r := apiServer(t)
 	ctx := t.Context()
@@ -24,7 +23,7 @@ func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fake
 	if stack {
 		title = "Export stack"
 	}
-	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": title, "path": abandonWS, "repo": "sample/shop", "brief": title}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": title, "path": abandonWS, "repo": repo, "brief": title}, 201, nil)
 	eventually(t, "gate", func() bool { qs, _ := r.Store.Questions(ctx, abandonWS, true); return len(qs) == 1 })
 	if _, err := r.Answer(ctx, abandonWS+":Q-1", "B"); err != nil {
 		t.Fatal(err)
@@ -35,6 +34,14 @@ func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fake
 		state = demoState{}
 		return json.Unmarshal(raw, &state) == nil && len(state.PRs) > 0 && state.PRs[0]["state"] == "OPEN" && !r.SessionHeld(ctx, abandonWS)
 	})
+	return srv, r, state
+}
+
+// Neither the inferred branch namespace nor other PRs on a delivery
+// branch confer ownership.
+func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fakeGitHub) {
+	t.Helper()
+	srv, r, state := demoDrafts(t, "sample/shop", stack)
 	gh := &fakeGitHub{pulls: map[string]GitHubPull{}}
 	for _, pr := range state.PRs {
 		n := int(pr["number"].(float64))
@@ -288,6 +295,36 @@ func TestAbandonAfterLegacyFailure(t *testing.T) {
 			call(t, srv, "GET", url, nil, 200, &p)
 			call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
 		})
+	}
+}
+
+func TestAbandonDemoRepoWhitespace(t *testing.T) {
+	const repo = "sample/shop "
+	srv, r, state := demoDrafts(t, repo, true)
+	gh := &DemoGitHub{Store: r.Store}
+	r.GitHub = gh
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) != 2 {
+		t.Fatal(p)
+	}
+	for i, pr := range p.Pulls {
+		if !pr.Closable || state.PRs[i]["repo"] != "sample/shop" || pr.URL != fmt.Sprintf("https://github.com/sample/shop/pull/%d", pr.Number) {
+			t.Fatal(pr, state.PRs[i])
+		}
+	}
+	// A saved demo receipt from before normalization must also resolve.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs[0].repo',?) WHERE id=?`, repo, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	for _, pr := range p.Pulls {
+		pulls, err := gh.Pulls(t.Context(), "sample/shop", pr.Branch)
+		if err != nil || len(pulls) != 1 || pulls[0].State != "CLOSED" {
+			t.Fatal(pulls, err)
+		}
 	}
 }
 

@@ -154,7 +154,7 @@ func (d *DemoGitHub) demoPRs(ctx context.Context) ([]trackedPull, error) {
 			if p.Repo == "" {
 				p.Repo = f.Workstream.Repo
 			}
-			p.Repo = repoName(p.Repo)
+			p.Repo = deliveryRepo(p.Repo)
 			out = append(out, p)
 		}
 	}
@@ -162,6 +162,7 @@ func (d *DemoGitHub) demoPRs(ctx context.Context) ([]trackedPull, error) {
 }
 
 func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]string, error) {
+	repo = deliveryRepo(repo)
 	prs, err := d.demoPRs(ctx)
 	if err != nil {
 		return nil, err
@@ -179,6 +180,7 @@ func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]strin
 }
 
 func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
+	repo = deliveryRepo(repo)
 	prs, err := d.demoPRs(ctx)
 	if err != nil {
 		return nil, err
@@ -205,7 +207,7 @@ func (d *DemoGitHub) ClosePull(_ context.Context, repo string, number int) error
 	if d.closed == nil {
 		d.closed = map[string]bool{}
 	}
-	d.closed[fmt.Sprintf("%s#%d", repo, number)] = true
+	d.closed[fmt.Sprintf("%s#%d", deliveryRepo(repo), number)] = true
 	return nil
 }
 
@@ -215,6 +217,6 @@ func (d *DemoGitHub) DeleteBranch(_ context.Context, repo, branch string) error 
 	if d.deleted == nil {
 		d.deleted = map[string]bool{}
 	}
-	d.deleted[repo+":"+branch] = true
+	d.deleted[deliveryRepo(repo)+":"+branch] = true
 	return nil
 }

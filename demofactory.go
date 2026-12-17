@@ -303,7 +303,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 					if l.Layer > 1 {
 						base = s.Plan.Layers[l.Layer-2].Branch
 					}
-					s.PRs = append(s.PRs, map[string]any{"repo": s.Workstream.Repo, "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title})
+					s.PRs = append(s.PRs, map[string]any{"repo": deliveryRepo(s.Workstream.Repo), "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title})
 				}
 			}
 			what := top()
@@ -369,12 +369,13 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 						if l.Layer > 1 {
 							base = layers()[l.Layer-2].Branch
 						}
-						pr = map[string]any{"repo": s.Workstream.Repo, "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title}
+						pr = map[string]any{"branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title}
 						s.PRs = append(s.PRs, pr)
 					}
 					n := 1000 + 10*len(ws) + countNumbered(s.PRs) + 1
 					pr["number"] = n
-					pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, n)
+					pr["repo"] = deliveryRepo(s.Workstream.Repo)
+					pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", pr["repo"], n)
 					pr["state"], pr["draft"], pr["head"] = "OPEN", true, l.Head
 					pr["openedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 					opened = append(opened, fmt.Sprintf("#%d", n))
