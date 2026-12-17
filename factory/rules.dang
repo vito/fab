@@ -723,6 +723,7 @@ let delivering(d: Step!, o: Observed!): Step! {
   r.state.prs = placeholders(r.state)
   r.state.synced = r.state.round.gate
   r.state.stackPending = false
+  r.state.pendingReopens = []
   let link = o.stackLink
   if (link != null) {
     if (link == "linked" or link == "unsupported") {
@@ -860,7 +861,7 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
     return if (p.head != "" and l.head == p.head) { "merged" } else { "open" }
   }
   if (p.state == "CLOSED") {
-    return if (reopen) { "reopen" } else { "open" }
+    return if (reopen or s.pendingReopens.contains(p.number!)) { "reopen" } else { "open" }
   }
   if (s.synced < s.round.gate) { "edit" } else { "view" }
 }
@@ -1010,6 +1011,11 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   if (q.kind == "pr-closed") {
     if (i == 2) {
       return abandon(r)
+    }
+    # An earlier layer may fail before we reach some or all of the
+    # closed PRs. Subsequent ticks and Retry must honor the same choice.
+    r.state.pendingReopens = if (i == 1) { [] } else {
+      currentPulls(r.state).filter { p => p.state == "CLOSED" }.map { p => p.number! }
     }
     if (o.error == null and o.pollError == null and o.pulls.isEmpty) {
       return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })

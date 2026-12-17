@@ -383,6 +383,8 @@ type State {
   # create may have succeeded without returning its number.
   stackPending: Boolean! = false
   unresolvedOpens: [String!]! = []
+  # Reopen is consent for these numbers, never for a replacement.
+  pendingReopens: [Int!]! = []
   """
   The final report (report.html), once a reporter has been asked for it.
   """

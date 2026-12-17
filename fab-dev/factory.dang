@@ -797,6 +797,17 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { finalStack.prs.map { p => p.state } == ["MERGED", "MERGED", "MERGED"] }
 
   let closed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("CLOSED", "OPEN", "")))
+  # A read failure before the closed layer must preserve the owner's
+  # choice through automatic polling and explicit Retry alike.
+  let upperClosed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("OPEN", "CLOSED", "")))
+  let earlyError = JSON.encode({{pollError: "#11 offline"}})
+  let stillClosed = nextState(stepOf(f, upperClosed, answerEv("Q-1", "Reopen"), earlyError))
+  assert { deliverPlanOf(f, stillClosed, "").map { a => a.action } == ["view", "reopen"] }
+  let badReopen = nextState(stepOf(f, stillClosed, ev("tick"), JSON.encode({{error: "cannot reopen"}})))
+  let tryAgain = nextState(stepOf(f, badReopen, answerEv("Q-2", "Retry"), none))
+  assert { deliverPlanOf(f, tryAgain, "").map { a => a.action } == ["view", "reopen"] }
+  let newInstead = nextState(stepOf(f, upperClosed, answerEv("Q-1", "Open a new PR"), earlyError))
+  assert { deliverPlanOf(f, newInstead, "").map { a => a.action } == ["view", "open"] }
   # Reopen succeeded but #12 could not be read. A retry is only a poll;
   # even a fallback body rewrite would overwrite the owner's edits.
   let pollScript = '''
