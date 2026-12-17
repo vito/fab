@@ -75,6 +75,7 @@ module Api exposing
     , cloudUrl
     , conversationUrl
     , createWorkstream
+    , startAccepted
     , deleteFor
     , deletePreview
     , escape
@@ -862,7 +863,7 @@ type Operation
 
 type alias Proposal =
     { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
-    , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String
+    , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, canStart : Bool
     }
 
 
@@ -894,6 +895,14 @@ proposal =
         |> andMap (str "withdrawal")
         |> andMap (D.oneOf [ D.field "suggested" (D.list D.string), D.succeed [] ])
         |> andMap (str "snapshot")
+        |> andMap (bool "canStart")
+
+
+startAccepted : Proposal -> (Result Error Workstream -> msg) -> Cmd msg
+startAccepted p =
+    post "/v1/workstreams"
+        (E.object [ ( "path", E.string p.note.id ), ( "acceptedVersion", E.string p.version ) ])
+        (D.field "workstream" workstream)
 
 
 reviewProposal : String -> String -> Proposal -> String -> (Result Error Proposal -> msg) -> Cmd msg

@@ -672,13 +672,13 @@ try {
   } });
   assert.equal(changed.status(), 200);
   await taskCard.getByText('Review update ↑').waitFor();
-  assert.equal(await taskCard.getByText('Accept').count(), 0);
+  assert.equal(await taskCard.getByText('Accept', { exact: true }).count(), 0);
   await taskCard.getByText('Review update ↑').click();
   await page.waitForFunction(() => {
     const heading = document.querySelector('.proposal .row');
     return heading === document.activeElement && heading.getBoundingClientRect().top >= 0;
   });
-  assert((await taskCard.getByText('Accept').boundingBox()).y > 840);
+  assert((await taskCard.getByText('Accept', { exact: true }).boundingBox()).y > 840);
   await taskCard.getByText('Edit').click();
   const noteText = taskCard.getByLabel('Note text');
   const restoredHeight = await height(noteText);
@@ -722,7 +722,7 @@ try {
   assert(await button('Interrupt').isEnabled());
   assert(await history.getByText('Checking returns…').isVisible());
   assert(await page.evaluate(() => window.reply === window.beforeReview));
-  await taskCard.getByText('Accept').click();
+  await taskCard.getByText('Accept', { exact: true }).click();
   await link(exportsID).getByText('1 pending').waitFor();
   await history.getByText(/Accepted TASK/).waitFor();
   assert(await history.getByText('Checking returns…').isVisible());
@@ -800,6 +800,51 @@ try {
     await button('Proposals · ' + notes.length).click();
     return path + '/proposals';
   };
+  // Race the *displayed* version, not the next detail poll. A conflict
+  // must stop before even attempting the workstream POST.
+  const startDraft = { kind: 'TASK', id: 'orders/summary', labels: ['repo:sample/atlas'], text: 'Summarize orders' };
+  const acceptStart = button('Accept and start');
+  const versionURL = await probe([startDraft]);
+  const details = 'Group by region.\n\nInclude archived orders.';
+  await page.route('**/proposals/accept', async route => {
+    await postJSON(versionURL + '/edit', { version: route.request().postDataJSON().version,
+      note: { ...startDraft, text: startDraft.text + '\n\n' + details } });
+    await route.continue();
+  }, { times: 1 });
+  await acceptStart.click();
+  await panel.getByText(/proposal changed/).waitFor();
+  await button('Review update ↑').click();
+  assert.deepEqual(otherWrites, []);
+  assert.equal((await page.request.get('/v1/workstreams/orders%2Fsummary')).status(), 404);
+  await acceptStart.click();
+  await panel.getByText('Workstream started →').waitFor();
+  const summaryWS = (await (await page.request.get('/v1/workstreams/orders%2Fsummary')).json()).workstream;
+  assert.deepEqual([summaryWS.id, summaryWS.title, summaryWS.brief, summaryWS.repo, summaryWS.base],
+    [startDraft.id, startDraft.text, details, 'sample/atlas', 'main']);
+  const startsURL = 'http://fab:7070/v1/workstreams';
+  assert.deepEqual(otherWrites.splice(0), [startsURL]);
+
+  await probe([{ ...startDraft, id: 'orders/after', blockedBy: [startDraft.id] },
+    { ...startDraft, id: 'orders/unknown', labels: [] }, { ...startDraft, id: 'orders/choice', labels: ['repo:a/b', 'repo:c/d'] }]);
+  await button('Accept').nth(2).waitFor();
+  assert.equal(await button('Accept').count(), 3);
+  assert.equal(await acceptStart.count(), 0);
+
+  const retryURL = await probe([{ ...startDraft, id: 'orders/group' }]);
+  await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Try again shortly' } }), { times: 1 });
+  await acceptStart.click();
+  await panel.getByText('Start failed: Try again shortly').waitFor();
+  await panel.getByText('Accepted TASK').waitFor();
+  const [acceptedDraft] = await (await page.request.get(retryURL)).json();
+  assert.equal(acceptedDraft.state, 'accepted');
+  await button('Close ×').click();
+  await button('Review results').click();
+  await button('Retry Start').click();
+  await panel.getByText('Workstream started →').waitFor();
+  assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
+  assert.deepEqual(await (await page.request.get(retryURL)).json(), [acceptedDraft]);
+  console.log('✔ accept and start checks readiness, fences stale versions and retries only the start');
+
   await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);
   await button('Resume').click();

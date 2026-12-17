@@ -369,9 +369,15 @@ update shared msg m =
                         let
                             summary =
                                 List.filter (\c -> c.id == name) (Maybe.withDefault [] next.threads) |> List.head
+
+                            -- Readiness can change without a new turn.
+                            reviewingTask =
+                                m.review.open
+                                    && List.any (\p -> p.state == "pending" && p.note.kind == "TASK")
+                                        (Maybe.map .proposals m.detail |> Maybe.withDefault [])
                         in
                         -- Avoid downloading a long, idle transcript on every tick.
-                        if next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
+                        if reviewingTask || next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
                             fetch name next
 
                         else
@@ -607,12 +613,14 @@ update shared msg m =
                     { m | review = review }
             in
             case action of
-                Proposals.Saved owner _ _ ->
-                    if thread == owner then
+                Proposals.Saved owner _ _ _ ->
+                    (if thread == owner then
                         refresh (fetch thread (invalidateReads next))
 
-                    else
+                     else
                         refresh stay
+                    )
+                        |> withCmd (Cmd.map Review cmd)
 
                 _ ->
                     ( next, Cmd.map Review cmd )
@@ -775,7 +783,7 @@ show d m =
 
     else
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
-              , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits then Proposals.init else m.review
+              , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits && Dict.isEmpty m.review.starts then Proposals.init else m.review
               , pendingTurn = if jump then 0 else m.pendingTurn
           }
         , Cmd.batch
@@ -1286,10 +1294,10 @@ threadView target m =
                 [ div [ class "chat-heading" ]
                     [ div [ class "row" ]
                         [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
-                        , case List.filter (\p -> p.state == "pending") d.proposals |> List.head of
+                        , case List.filter (\p -> p.state == "pending" || Dict.member p.slot m.review.starts) d.proposals |> List.head of
                             Just first ->
                                 Ui.btn "" [ id "proposal-toggle", attribute "aria-expanded" (if m.review.open then "true" else "false"), onClick (Review (if m.review.open then Proposals.Close else Proposals.Open first.version)) ]
-                                    [ text ("Proposals · " ++ String.fromInt c.pending) ]
+                                    [ text (Proposals.panelTitle c.pending) ]
 
                             Nothing ->
                                 Ui.none
