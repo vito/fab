@@ -88,7 +88,43 @@ try {
   snapshot = entries;
   await rows.first().filter({ hasText: 'Fab asked' }).waitFor({ state: 'attached' });
   assert.equal(await notice.count(), 0);
-  console.log('Question notices, answer cards, edits, silent baseline and simultaneous transitions passed.');
+  // An older Home read must neither consume a jump nor undo it later.
+  const needs = await (await page.request.get('/v1/needs')).json();
+  for (const staleFirst of [true, false]) {
+    const reads = [];
+    await page.route('**/v1/needs', route => { reads.push(route); });
+    await page.goto('/');
+    await rows.first().waitFor({ state: 'attached' });
+    await page.locator('.live').click();
+    await rows.first().click();
+    for (let i = 0; i < 50 && reads.length < 2; i++) await page.waitForTimeout(20);
+    assert.equal(reads.length, 2);
+    const settle = async (route, json) => {
+      await route.fulfill({ json });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    if (staleFirst) await settle(reads[0], []);
+    await settle(reads[1], needs);
+    await focused(factory.id);
+    if (!staleFirst) {
+      await settle(reads[0], []);
+      await focused(factory.id);
+    }
+    await page.unroute('**/v1/needs');
+  }
+
+  // Stay on Home with the receipt visible. Only a newer open revision
+  // supersedes it, and the same path must be answerable again.
+  await page.locator(`[data-note="${note.id}"] .need-actions button`).first().click();
+  const receipt = page.locator(`[data-answered="${note.id}"]`);
+  await receipt.waitFor();
+  await post('notes', { ...note, text: 'Include hidden columns?' });
+  snapshot = await activity();
+  await notice.filter({ hasText: 'Builder asked' }).click();
+  await focused(note.id);
+  assert.equal(await receipt.count(), 0);
+  assert.match(await page.locator(`[data-note="${note.id}"]`).textContent(), /Include hidden columns/);
+  console.log('Question notices, answer cards, edits, reopening, stale reads, silent baseline and simultaneous transitions passed.');
 } finally {
   await browser.close();
 }

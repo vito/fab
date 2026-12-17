@@ -68,6 +68,7 @@ type Section
 type alias Model =
     { workstreams : Maybe (List Summary)
     , jumpTarget : String
+    , needsGeneration : Int
     , beforeJump : List Section
     , needs : List Need
     , ready : List Ready
@@ -81,7 +82,7 @@ type alias Model =
 
 type Msg
     = GotWorkstreams (Result Api.Error (List Summary))
-    | GotNeeds (Result Api.Error (List Need))
+    | GotNeeds Int (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
     | GotModels (Result Api.Error (List CatalogModel))
     | Open
@@ -105,6 +106,7 @@ init _ prefill fragment =
     let
         model =
             { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Delete.init
+            , needsGeneration = 0
             , jumpTarget = fragment
             , beforeJump = if fragment == "needs-you" || String.startsWith "answer-" fragment then [ Board, ReadyList, NeedsList ] else []
             }
@@ -122,8 +124,8 @@ init _ prefill fragment =
 
 
 reload : Model -> Cmd Msg
-reload _ =
-    Cmd.batch [ Api.getWorkstreams GotWorkstreams, Api.getNeeds "" GotNeeds, Api.getReady "" GotReady ]
+reload model =
+    Cmd.batch [ Api.getWorkstreams GotWorkstreams, Api.getNeeds "" (GotNeeds model.needsGeneration), Api.getReady "" GotReady ]
 
 
 {-| fill prefills the composer to start a workstream at a ready TASK (its
@@ -204,7 +206,15 @@ without discarding drafts when we're already here.
 jump : String -> Model -> ( Model, Cmd Msg )
 jump fragment model =
     if String.startsWith "answer-" fragment then
-        ( { model | jumpTarget = fragment, beforeJump = [ NeedsList ] }, Api.getNeeds "" GotNeeds )
+        let
+            -- A read started before the click can neither settle the
+            -- jump nor replace its card after focus has moved.
+            generation =
+                model.needsGeneration + 1
+        in
+        ( { model | jumpTarget = fragment, beforeJump = [ NeedsList ], needsGeneration = generation }
+        , Api.getNeeds "" (GotNeeds generation)
+        )
 
     else
         ( { model | beforeJump = [] }, Cmd.none )
@@ -255,11 +265,17 @@ update shared msg model =
         GotWorkstreams (Err e) ->
             settled Board { model | error = e.message }
 
-        GotNeeds (Ok n) ->
-            settled NeedsList { model | needs = n, cards = Needs.sync n model.cards }
+        GotNeeds generation result ->
+            if generation /= model.needsGeneration then
+                ( model, Cmd.none )
 
-        GotNeeds (Err _) ->
-            settled NeedsList model
+            else
+                case result of
+                    Ok n ->
+                        settled NeedsList { model | needs = n, cards = Needs.sync n model.cards }
+
+                    Err _ ->
+                        settled NeedsList model
 
         GotReady (Ok r) ->
             settled ReadyList { model | ready = r }
@@ -352,7 +368,8 @@ handleOut : Shared -> Needs.Out -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 handleOut shared out ( model, cmd ) =
     case out of
         Needs.Reload ->
-            ( model, Cmd.batch [ cmd, reload model ] )
+            -- A receipt can also arrive after the reopened card.
+            ( { model | cards = Needs.sync model.needs model.cards }, Cmd.batch [ cmd, reload model ] )
 
         Needs.ShowAgent ws handle ->
             ( model, Cmd.batch [ cmd, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ handle) ] )

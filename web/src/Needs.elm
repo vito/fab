@@ -137,8 +137,19 @@ sync needs model =
     let
         keys =
             Set.fromList (List.map cardKey needs)
+
+        supersedes receipt need =
+            case need.item of
+                NeedNote n ->
+                    n.id == receipt.note.id && n.rev > receipt.note.rev
+
+                _ ->
+                    False
     in
-    { model | sent = Dict.filter (\k _ -> Set.member k keys) model.sent }
+    { model
+        | sent = Dict.filter (\k _ -> Set.member k keys) model.sent
+        , answered = List.filter (\receipt -> not (List.any (supersedes receipt) needs)) model.answered
+    }
 
 
 draft : String -> Model -> String
