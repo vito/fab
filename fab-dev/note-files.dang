@@ -60,8 +60,9 @@ let profileScript: String! = '''
     pin=$(gql 'query($fab:ID!){notes(fab:$fab){readNote(id:"/profile", rev:1){blocks{text}}}}' "$vars" | jq -er '.notes.readNote.blocks[0].text | fromjson | select(.files[0].name=="heap.pprof" and .files[0].caption=="Heap") | .citation')
     head=$(curl -fsS "$api/notes/profile" | jq -er '.note | select(.rev==2 and .files[0].name=="heap.pprof") | .citation')
     test "$(curl -fsS "$api/note-files/$head/1")" = replacement
-    curl -fsS "$api/note-files/$pin/1" -o /download
-    test "$(sha256sum /download | cut -d' ' -f1)" = "$(cat /expected)"
+    mkdir /download
+    (cd /download && curl -fsS -OJ "$api/note-files/$pin/1")
+    test "$(sha256sum /download/heap.pprof | cut -d' ' -f1)" = "$(cat /expected)"
     vars=$(printf '%s' "$vars" | jq --arg pin "$pin" '.pin=$pin')
     id=$(gql 'query($fab:ID!, $pin:String!){notes(fab:$fab){noteFile(citation:$pin,index:1){id name}}}' "$vars" | jq -er '.notes.noteFile | select(.name=="heap.pprof") | .id')
     vars=$(jq -n --arg file "$id" '{file:$file}')

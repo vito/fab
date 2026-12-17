@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -166,10 +167,15 @@ func (s *server) noteFile(w http.ResponseWriter, r *http.Request) {
 	privateHeaders(w)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(ref.Size, 10))
-	// Always use RFC 5987: browsers may decode percent escapes even in a
-	// plain ASCII filename parameter. QueryEscape also escapes literal +.
-	name := strings.ReplaceAll(url.QueryEscape(ref.Name), "+", "%20")
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+name)
+	// Keep filename for curl -OJ on ordinary ASCII names. FormatMediaType
+	// uses filename* for non-ASCII; force it for literal percent escapes
+	// too, since browsers may decode them in a plain filename parameter.
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": ref.Name})
+	if strings.Contains(ref.Name, "%") {
+		name := strings.ReplaceAll(url.QueryEscape(ref.Name), "+", "%20")
+		disposition = "attachment; filename*=UTF-8''" + name
+	}
+	w.Header().Set("Content-Disposition", disposition)
 	if _, err := io.CopyN(w, data, ref.Size); err != nil {
 		panic(http.ErrAbortHandler)
 	}
