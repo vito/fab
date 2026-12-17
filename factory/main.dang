@@ -493,19 +493,24 @@ type Factory {
   # installing new layers: yesterday's single tip can be today's bottom.
   let refreshMerges(s: State!, work: String!, proposed: Plan, gh: File = null): State! {
     if (!["liveness", "builder", "gate", "kickback"].contains(work)) { return s }
+    withPulls(s, discoverMerges(s, proposed, gh))
+  }
+
+  let discoverMerges(s: State!, proposed: Plan, gh: File = null): [Pull!]! {
     let current = layersOf(s)
     let incoming = proposed.layers ?? []
-    if (current.length < 2 and incoming.length < 2) { return s }
+    if (current.length < 2 and incoming.length < 2) { return [] }
+    let merged: [Pull!]! = []
     let branches = (current + incoming).map { l => l.branch }.uniq
     branches.each { branch =>
       let p = latestPull(s, branch)
       # A closed PR can be reopened and merged outside the workstream.
       if (p != null and (p.state == "OPEN" or p.state == "CLOSED")) {
         let now = pullAction(s, LayerAction(layer: p.layer, branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
-        if (now.state == "MERGED") { s = withPulls(s, [now]) }
+        if (now.state == "MERGED") { merged += [now] }
       }
     }
-    s
+    merged
   }
 
   # ---------------------------------------------------------------- observe
@@ -547,8 +552,12 @@ type Factory {
       let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
       if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
         let report = "BLOCK · " + review.body
-        # A kick-back follows: it needs a live builder to take it.
-        let after = snapshot
+        # The review can take long enough for a lower PR to merge.
+        # Use the same fresh ledger for a replacement and a live send,
+        # without changing which branches the reviewers actually saw.
+        o.pulls = discoverMerges(snapshot, null)
+        let after = withPulls(snapshot, o.pulls)
+        if (completedStack(after)) { return o }
         after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report, review: review)
         return liveBuilderFor(after, o, "")
       }

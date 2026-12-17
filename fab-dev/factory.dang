@@ -688,6 +688,21 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   # from that same stale ledger without trying to restore a deleted base.
   let live = nextState(stepOf(f, nextState(o2), steerEv("Revise"), none))
   let building = nextState(stepOf(f, live, settledEv(builderH), stackPlan("s1", "s3")))
+  # A BLOCK covered both branches but the repair must not recreate #11.
+  let lateBlock = gateSaid("s3", blockReport).trimSuffix("}") + "," + stackPulls("MERGED", "OPEN", "").trimPrefix("{")
+  let repair = stepOf(f, building, ev("tick"), lateBlock)
+  let assignment = parsed(repair).sends[0]!.message
+  let replacementRepair = f.replacementTask(state: nextState(repair), kickback: true)
+  [assignment, replacementRepair].each { task =>
+    assert { task.contains("Continue only on fab/typo/2-docs") and !task.contains("1-core") and !task.contains("Push every layer") }
+  }
+  let original: {{lastGate: {{branches: [String!]!, boundaries: [String!]!}}!}}! = JSON.decode(nextState(repair))
+  assert { original.lastGate.branches == ["fab/typo/1-core", "fab/typo/2-docs"] and original.lastGate.boundaries == ["s1"] }
+  let repaired = parsed(stepOf(f, nextState(repair), settledEv(builderH), stackPlan("", "s4")))
+  assert { repaired.state.workstream.phase == "gate" and repaired.state.plan!.layers.map { l => l.head } == ["s1", "s4"] }
+  let noRepair = parsed(stepOf(f, building, ev("tick"), lateBlock.replace("OPEN", "MERGED")))
+  assert { noRepair.sends.isEmpty and noRepair.state.workstream.phase == "deliver" }
+
   let late = nextState(stepOf(f, building, ev("tick"), gateSaid("s3", passReport)))
   let gh = directory.withNewFile("gh", "#!/bin/sh\n" + lateMergeScript).file("gh")
   let offline = directory.withNewFile("gh", "#!/bin/sh\nFAIL=yes\n" + lateMergeScript).file("gh")

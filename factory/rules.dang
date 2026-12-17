@@ -542,6 +542,12 @@ let gating(d: Step!, o: Observed!): Step! {
     return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
   }
   if (verdict == "BLOCK") {
+    # The review and its verification belong to the original snapshot.
+    # Only the assignment follows merges observed during that review.
+    r.state = withPulls(r.state, o.pulls)
+    if (completedStack(r.state)) {
+      return r.move("deliver", `the entire stack merged during gate round ${n} (BLOCK); no branches left to repair`).andTick
+    }
     if (r.state.round.kickbacks < maxKickbacks) {
       return kickBack(r, o, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
