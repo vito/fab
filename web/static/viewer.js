@@ -9,8 +9,8 @@ document.addEventListener('click', event => {
   inspect(series, series.findIndex(item => button.contains(item.thumb)));
 });
 
-function contain(rect, width, height) {
-  const scale = Math.min(rect.width / width, rect.height / height);
+function contain(rect, width, height, maxScale = Infinity) {
+  const scale = Math.min(maxScale, rect.width / width, rect.height / height);
   return {
     scale,
     x: rect.left + (rect.width - width * scale) / 2,
@@ -49,6 +49,16 @@ function inspect(series, initial) {
   const image = dialog.querySelector('img');
   const area = dialog.querySelector('.viewer-area');
   const caption = dialog.querySelector('p');
+  // Stack invisible copies in the caption row so its height tracks the
+  // longest wrapped caption, not which alternative happens to be visible.
+  for (const item of series) {
+    if (!item.caption) continue;
+    const reserve = document.createElement('div');
+    reserve.className = 'viewer-reserve';
+    reserve.inert = true;
+    reserve.textContent = item.caption;
+    dialog.append(reserve);
+  }
   const counter = dialog.querySelector('span');
   const [previous, next, zoom, close] = dialog.querySelectorAll('button');
   const percent = zoom.querySelector('span');
@@ -111,10 +121,12 @@ function inspect(series, initial) {
     wake();
   }
 
+  // Fit never enlarges a crop beyond its native CSS pixel dimensions.
+  const fittedView = () => contain(area.getBoundingClientRect(), width, height, 1);
+
   function layout() {
     if (!fit || closing) return;
-    const rect = area.getBoundingClientRect();
-    const resized = contain(rect, width, height);
+    const resized = fittedView();
     if (resized.x === fit.x && resized.y === fit.y && resized.scale === fit.scale) return;
     const fitted = view === fit;
     fit = resized;
@@ -140,7 +152,7 @@ function inspect(series, initial) {
       const sameSize = width === image.naturalWidth && height === image.naturalHeight;
       width = image.naturalWidth;
       height = image.naturalHeight;
-      fit = contain(area.getBoundingClientRect(), width, height);
+      fit = fittedView();
       image.hidden = false;
       if (opening) render(contain(thumb.getBoundingClientRect(), width, height));
       render(inspecting && sameSize && view.scale > fit.scale ? view : fit, opening);

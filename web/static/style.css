@@ -52,14 +52,16 @@ html:has(.private-viewer[open]) { overflow: hidden; }
 .viewer-tools button:hover, .viewer-tools button:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); }
 .viewer-zoom { margin-left: auto; margin-right: 4px; }
 .private-viewer.inspecting .viewer-zoom path:last-child { display: none; }
-.private-viewer p {
-  justify-self: center; max-width: min(80ch, 94vw); margin: 16px auto 19px;
+.private-viewer :is(p, .viewer-reserve) {
+  grid-area: 3 / 1; place-self: start center; max-width: min(80ch, 94vw);
+  padding: 6px 12px; margin: 10px auto 13px;
   max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; scrollbar-width: none;
   text-align: center; text-wrap: pretty; user-select: text;
 }
-.private-viewer p:empty { margin: 0 0 14px; }
+.viewer-reserve { visibility: hidden; }
+.private-viewer p:empty { margin: 0 0 14px; padding: 0; }
 .private-viewer.inspecting .viewer-tools { background: linear-gradient(var(--shade), color-mix(in srgb, var(--shade) 70%, transparent) 65%, transparent); }
-.private-viewer.inspecting p:not(:empty) { background: color-mix(in srgb, var(--shade) 88%, transparent); padding: 6px 12px; margin-block: 10px 13px; border-radius: 10px; }
+.private-viewer.inspecting p:not(:empty) { background: color-mix(in srgb, var(--shade) 88%, transparent); border-radius: 10px; }
 .private-viewer.inspecting.quiet .viewer-tools:not(:has(:hover, :focus-visible)) { opacity: .45; }
 @media (hover: hover) {
   .private-viewer.inspecting.quiet .viewer-tools:not(:has(:hover, :focus-visible)) { opacity: 0; }

@@ -595,6 +595,10 @@ try {
   const uploads = Array.from({length: 16}, (_, i) => ({
     type: 'image/png', caption: `Preview ${i + 1}`, data: preview,
   }));
+  const clip = async (width, height) => (await page.screenshot({clip: {x: 0, y: 0, width, height}})).toString('base64');
+  uploads[2].data = await clip(320, 200);
+  uploads[3].data = uploads[4].data = await clip(390, 844);
+  uploads[3].caption = 'A longer explanation of the first alternative that wraps across multiple lines on a phone.';
   await note({ id: 'gallery', kind: 'TASK', text: 'Review screenshots' });
   await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
   await page.setViewportSize({width: 390, height: 760});
@@ -672,7 +676,28 @@ try {
   assert(await thumb.evaluate(el => el === document.activeElement));
   await thumb.click();
   await image.waitFor();
-  await page.mouse.click(30, 120);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await image.waitFor();
+  await page.keyboard.press('+');
+  assert((await image.boundingBox()).width > 320);
+  await page.keyboard.press('1');
+  near((await image.boundingBox()).width, 320);
+  near((await image.boundingBox()).height, 200);
+
+  // A shorter caption must not make a modest zoom fall below a new fit.
+  await page.keyboard.press('ArrowRight');
+  await image.waitFor();
+  const portrait = await image.boundingBox();
+  await image.dispatchEvent('wheel', {deltaY: -12, clientX: 190, clientY: 360});
+  const detail = await image.boundingBox();
+  assert(detail.width > portrait.width);
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    await page.keyboard.press(key);
+    await image.waitFor();
+    assert.deepEqual(await image.boundingBox(), detail);
+  }
+  await page.mouse.click(10, 120);
   await viewer.waitFor({state: 'detached'});
   // Dismissing without animation must still consume the synthesized touch
   // click. Put a real answer under the backdrop, below the fitted image.
@@ -684,7 +709,7 @@ try {
     if (!button.contains(document.elementFromPoint(x, y))) throw Error('answer not exposed');
     return { x, y };
   });
-  const writes = mutations.length;
+  const beforeDismiss = mutations.length;
   await thumb.click();
   await image.waitFor();
   assert(await viewer.evaluate((el, {x,y}) => document.elementFromPoint(x, y) === el, spot));
@@ -693,7 +718,7 @@ try {
   await viewer.waitFor({state: 'detached'});
   await cdp.detach();
   assert.equal((await read('gallery/layout')).note.kind, 'QUESTION');
-  assert.deepEqual(mutations.slice(writes), [], 'backdrop tap must not submit an answer');
+  assert.deepEqual(mutations.slice(beforeDismiss), [], 'backdrop tap must not submit an answer');
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith('/answer') && r.ok()),
     lastLayout.click(),
