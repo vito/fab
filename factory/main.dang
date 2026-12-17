@@ -417,15 +417,22 @@ type Factory {
   }
 
   """
-  Preview a replacement builder's opening message for fab-dev's checks.
-  Spawned builders get this directly, not via step.sends.
+  Preview a builder's opening message for fab-dev's checks. Set resuming
+  to false for a fresh checkout. Spawned builders get this directly, not via step.sends.
   """
-  replacementTask(state: String!, kickback: Boolean!, guidance: String! = ""): String! {
+  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true): String! {
     let s: State! = JSON.decode(state)
     if (!kickback and !(s.failure.steers ?? []).isEmpty) {
-      return builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
+      return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
     }
-    builderTask(s, true, guidance, "", kickback)
+    builderTask(s, resuming, guidance, "", kickback)
+  }
+
+  """Preview Retry to a replacement when a canned kick-back step's send failed."""
+  retryTaskAfterMissedKickBack(step: String!, guidance: String! = ""): String! {
+    let d: Step! = JSON.decode(step)
+    let s = sendFailed(d, "builder unreachable", d.sends, []).state
+    builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
   }
 
   """Preview the reporter's private assignment for the delivery checks."""

@@ -1251,20 +1251,25 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     privateFinishGuide(s),
     "For a repository change or existing PR delivery:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
+    "- For behavior changes, identify the main observable guarantee the owner relies on and try to disprove it before handoff. Exercise the most plausible nearby case that could break it, not just the supplied example. Verify the result where the caller or user consumes it.",
+    "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
     "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
     "- Do not open pull requests: fab opens drafts after PASS or explicit owner approval, and links a stack. After two automatic kick-backs a final BLOCK waits for the owner. Keep private notes out of the PRs.",
     "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
-    "- Then reply with a short report: what changed, the commits, how you verified it, and anything left open. That reply is what fab's gate and the owner read.",
+    "- Then reply with a short report: what changed, the commits, how you verified it (expected vs observed, any meaningful verification limits), and anything left open. That reply is what fab's gate and the owner read.",
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Don't guess at owner decisions. If this build needs one, even during review repairs, call writeNote(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or planning pull requests. Work resumes with the answer.",
   ]
   let g = s.lastGate
   # A replacement inherits the build's assignment, even after partial answers.
   if (!kickback and g != null and s.round.repairGate == g.round) {
-    let assignment = kickBackMessage(s, "")
-    if (!guidance.contains(assignment)) { parts += ["", assignment] }
+    # Retry may already carry this round's kick-back, with owner guidance
+    # inserted before the report. Match its unquoted heading, not the body.
+    if (!guidance.split("\n").contains(kickBackHeading(s, toString(g.round)))) {
+      parts += ["", kickBackMessage(s, "")]
+    }
   } else if (!kickback and resuming and g != null) {
     parts += [
       "",
@@ -1286,6 +1291,10 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   parts.join("\n")
 }
 
+let kickBackHeading(s: State!, round: String!): String! {
+  `fab's review gate blocked ${branchOf(s)} (gate round ${round}). Answer each finding in this round with answerFinding(round: ${round}, finding: <its #number>, ...). The next gate reads your answers.`
+}
+
 # The same assignment for a live builder and one spawned for this kick-back.
 let kickBackMessage(s: State!, guidance: String!): String! {
   let w = s.workstream
@@ -1295,9 +1304,10 @@ let kickBackMessage(s: State!, guidance: String!): String! {
   let fork = if (g != null and g.review != null) { g.review!.forkSha } else { "" }
   let base = if (fork != "") { fork } else { `with ${w.base}` }
   let parts = [
-    `fab's review gate blocked ${branchOf(s)} (gate round ${round}). Answer each finding in this round with answerFinding(round: ${round}, finding: <its #number>, ...). The next gate reads your answers.`,
+    kickBackHeading(s, round),
     `IMPORTANT describes impact, not scope. Compare the branch with its merge base ${base}, not today's base tip. Check earlier fixes too. A BLOCK need not mean a code change.`,
     "- Fix missed requirements and material regressions introduced or worsened by this work, including earlier gate fixes. Back out an optional change if safer. Test, commit and push; answer FIXED with the pushed SHA.",
+    "  Fix the rule, not just the example. For a confirmed defect, identify the invariant the counterexample exposed. Check the nearest alternate path or ordering that could violate it and a case that must remain unaffected. Keep the repair within the brief.",
     "- Keep unrelated pre-existing defects out of the diff unless essential to the brief or explicitly requested by the owner.",
     "  Example: changing note lifecycles doesn't mean fixing an old answer receipt. But if your last fix broke answering, fix that regression.",
     "- Incorrect finding or trivial noise: DECLINED with a concrete reason, no TASK.",
