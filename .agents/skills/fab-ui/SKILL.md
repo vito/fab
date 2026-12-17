@@ -66,15 +66,21 @@ page and its assets at `/static/`, from `web/dist`, embedded.
     of;
   - the phase stepper with rounds, the Dagger Cloud trace link, and a
     menu with Tick, its scope, its notes and Delete;
-  - Steer, then the agents (each unfolds its transcript and a message
-    box; pause, resume and stop, a stop confirmed in place);
-  - Activity: one line per thing that happened, or raw; entries link
-    where they happened;
-  - a side panel: Needs you (its scope's, by leverage, plus questions
+  - **Live**: Steer, then agents (transcript, message box, pause, resume
+    and stop, confirmed in place) and Activity (linked entries or raw).
+    The side panel holds Needs you (its scope's, by leverage, plus questions
     elsewhere that hold it up), **Blocked by**, Delivery (pull requests,
     the final report), gate rounds with their `r<N>/` agents and answers,
-    the notes in its scope, and folded Details (session, prompt queue,
-    sessions and their traces, the factory state).
+    scope notes and folded Details (session, prompt queue, sessions and
+    their traces, factory state).
+  - **Done** (`Page/Completed.elm`): the main column leads with the report
+    note and independently expandable RESULT excerpts. The sandboxed HTML
+    loads only on request; there's also a standalone link. Instead of
+    Delivery, the side panel leads with TASK evidence in citation order
+    and the original request and steers. Uncited PRs appear separately.
+    On narrow screens this follows results. Continue with a steer and
+    Activity are folded below the results, with agents between them.
+    Continuing reopens Build and brings the local receipt into view.
 - **Scopes** (`/scopes?scope=<path>`): the tree of paths (workstreams with
   their phase, notes by kind, namespaces) with counts over each subtree
   (open and blocking questions, max leverage, tasks and blocked tasks,
