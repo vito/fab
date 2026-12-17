@@ -521,7 +521,7 @@ update shared msg model =
         ConfirmAbandon ->
             case model.abandon of
                 Preview preview ->
-                    ( { model | abandon = Abandoning }, Api.abandon model.id preview GotAbandon )
+                    ( { model | abandon = Abandoning }, Api.abandon model.id preview "" "" GotAbandon )
 
                 _ ->
                     ( model, Cmd.none )
@@ -790,7 +790,7 @@ header shared model d st =
                 Nothing ->
                     Ui.none
             , span [ class "grow" ] []
-            , Ui.when (List.member w.phase [ "failed", "deliver" ] || (w.phase == "build" && not (List.isEmpty w.waitingOn)) || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap") d.questions))
+            , Ui.when (List.member w.phase [ "failed", "deliver" ] || (w.phase == "build" && not (List.isEmpty w.waitingOn)) || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap" && q.answer == Nothing && q.closedAt == Nothing) d.questions))
                 (Ui.btn "ghost" [ onClick OpenAbandon, disabled (model.abandon /= Hidden) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
             , Discuss.past w.id
             , Discuss.link "workstream" w.id
@@ -1024,14 +1024,6 @@ abandonPanel : Abandon -> Html Msg
 abandonPanel state =
     let
         cancel = Ui.btn "ghost" [ onClick CancelAbandon ] [ text "Cancel" ]
-
-        pull pr =
-            div [ class "row" ]
-                [ Ui.pill (if pr.closable then Orange else Muted) []
-                    [ text (if pr.closable then "Close draft" else if pr.state == "OPEN" then "Ready for review" else pr.state) ]
-                , a [ href pr.url, target "_blank", rel "noopener" ] [ text (pr.repo ++ "#" ++ String.fromInt pr.number) ]
-                , Ui.mono pr.branch
-                ]
     in
     case state of
         Hidden ->
@@ -1050,26 +1042,7 @@ abandonPanel state =
                 ]
 
         Preview preview ->
-            let
-                blocked = List.any (\pr -> pr.state == "OPEN" && not pr.closable) preview.pulls
-                close = List.any .closable preview.pulls
-            in
-            Ui.section { icon = Icon.circleStop, title = "Abandon this workstream?", count = Nothing, aside = [] }
-                [ p [] [ text "This drops the task permanently. History, findings, results and branches stay. You won’t be able to retry or steer it." ]
-                , Ui.when (not (List.isEmpty preview.questions))
-                    (p [] [ text "Drop without answering: ", Ui.mono (String.join ", " preview.questions) ])
-                , div [] (List.map pull preview.pulls)
-                , Ui.when blocked (Ui.errorBanner "Close ready PRs on GitHub first, then preview again. No drafts will close yet.")
-                , div [ class "row" ]
-                    [ cancel
-                    , if blocked then
-                        Ui.btn "ghost" [ onClick OpenAbandon ] [ text "Preview again" ]
-
-                      else
-                        Ui.btn "danger" [ onClick ConfirmAbandon, Html.Attributes.style "white-space" "normal" ]
-                            [ text (if close then "Close owned draft PRs and abandon" else "Abandon workstream") ]
-                    ]
-                ]
+            Needs.abandonPreview preview CancelAbandon OpenAbandon ConfirmAbandon
 
 
 steerBox : Model -> Html Msg

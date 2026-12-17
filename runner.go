@@ -952,11 +952,6 @@ func (r *Runner) steer(ctx context.Context, ws, text, conversation string, turn 
 // Answer records your answer to a question and appends the answered event.
 func (r *Runner) Answer(ctx context.Context, id, answer string) (Question, error) {
 	q, _, err := r.Store.AnswerQuestion(ctx, id, answer)
-	if errors.Is(err, errPreviewAbandon) {
-		q.Answer = &answer
-		err := r.abandon(ctx, q.WS, DeleteOptions{}, &q)
-		return q, err
-	}
 	if err != nil {
 		return q, err
 	}

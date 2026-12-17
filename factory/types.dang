@@ -393,7 +393,9 @@ type State {
 
 """
 What happened. kind is "created", "agent-settled" (handle), "answered"
-(question, answer), "steer" (text and optional private images) or "tick".
+(question, answer), "steer" (text and optional private images), "tick", or
+"abandon" (retired: verified delivery PR outcomes, plus question and answer
+when initiated on a question card). Abandoned ignores every event.
 """
 type Event {
   # Runner-verified outcomes for recorded delivery PRs at abandonment.

@@ -1861,19 +1861,19 @@ deletePullDecoder =
 
 
 type alias AbandonPreview =
-    { token : String, pulls : List DeletePull, questions : List String }
+    { token : String, pulls : List DeletePull, questions : List String, shared : List String }
 
 
 previewAbandon : String -> (Result Error AbandonPreview -> msg) -> Cmd msg
 previewAbandon id =
     get ("/v1/workstreams/" ++ escape id ++ "/abandon")
-        (D.map3 AbandonPreview (D.field "token" D.string) (D.field "pulls" (D.list deletePullDecoder)) (strs "questions"))
+        (D.map4 AbandonPreview (D.field "token" D.string) (D.field "pulls" (D.list deletePullDecoder)) (strs "questions") (strs "shared"))
 
 
-abandon : String -> AbandonPreview -> (Result Error () -> msg) -> Cmd msg
-abandon id preview =
+abandon : String -> AbandonPreview -> String -> String -> (Result Error () -> msg) -> Cmd msg
+abandon id preview key answer =
     post ("/v1/workstreams/" ++ escape id ++ "/abandon")
-        (E.object [ ( "token", E.string preview.token ), ( "closeDraftPRs", E.bool (List.any .closable preview.pulls) ) ])
+        (E.object [ ( "token", E.string preview.token ), ( "closeDraftPRs", E.bool (List.any .closable preview.pulls) ), ( "question", E.string key ), ( "answer", E.string answer ) ])
         (D.succeed ())
 
 

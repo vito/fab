@@ -49,6 +49,8 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   Confirm with `POST` to the same URL and `{"token":"…","closeDraftPRs":true}`.
   Omit the close option only if no PR is open. On conflict, check the error
   for partial closes and review a fresh preview. Abandonment is terminal.
+  For an Abandon or gate Stop answer, include `question` (the local key)
+  and `answer` with any annotation on this confirmation, not `/answer`.
 - `POST /workstreams/{ws}/steer` with `{"text":"Also test empty rows"}`
   changes the brief. A 202 acknowledges the event, not agent consumption.
 - `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with

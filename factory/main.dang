@@ -188,6 +188,7 @@ type Factory {
       {"kind": "created"}
       {"kind": "agent-settled", "handle": "<agent handle>"}
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
+      {"kind": "abandon", "retired": [{"repo": "org/project", "branch": "fab/example/1-fix", "number": 7, "state": "CLOSED", "draft": true}]}
       {"kind": "steer", "text": "...", "images": [{"id": "...", "caption": "...", "type": "image/png"}]}
       {"kind": "tick"}
 
@@ -280,7 +281,7 @@ type Factory {
     session is gone). Ticks do nothing while a question is open.
   - steer: text added to the brief (the gate reads it) and sent together
     with any private images to the builder. Retain the images for future
-    builders. Any phase but build moves back to build (a new build
+    builders. Except for abandoned, a non-build phase returns to build (a new build
     round), and reopening deliver or done resets the kick-back count. If
     the builder is gone (its session released) or stopped, a new one
     starts on the top of the stack with the brief, the steer, its earlier

@@ -176,7 +176,8 @@ type Fab {
   }
 
   """
-  Workstreams by phase (intake, build, gate, deliver, failed, done): repo,
+  Workstreams by phase (intake, build, gate, deliver, failed, done,
+  abandoned): failed awaits a retry decision; abandoned is terminal. Repo,
   live agents, pull requests, open questions and prompts, what blocks them.
   """
   workstreams(

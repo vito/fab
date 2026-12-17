@@ -195,7 +195,7 @@ func abandonToken(w Workstream, state State, p abandonPreview, qs []Note) string
 // Synchronous and exclusive like upgrade. Never enqueue an unverified
 // abandon for replay after a crash. Preview again after partial success:
 // only drafts still open will require confirmation and a close call.
-func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer *Question) (err error) {
+func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err error) {
 	r.deleteMu.RLock()
 	defer r.deleteMu.RUnlock()
 	use := r.sessionLock(ws)
@@ -245,11 +245,18 @@ func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer
 	if err != nil {
 		return err
 	}
-	if answer != nil {
-		if len(p.Pulls)+len(p.Questions) > 0 {
+	if p.Token != o.Token || o.DeleteBranches {
+		return errPreviewAbandon
+	}
+	if o.Question != "" {
+		qs, err := r.Store.Questions(ctx, ws, true)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(qs, func(q Question) bool { return q.Key == o.Question && abandons(q, o.Answer) }) {
 			return errPreviewAbandon
 		}
-	} else if p.Token != o.Token || o.DeleteBranches {
+	} else if o.Answer != "" {
 		return errPreviewAbandon
 	}
 	for _, pr := range p.Pulls {
@@ -319,8 +326,8 @@ func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer
 		retired[i] = live
 	}
 	body := map[string]any{"kind": "abandon", "retired": retired}
-	if answer != nil {
-		body = map[string]any{"kind": "answered", "question": answer.Key, "answer": *answer.Answer}
+	if o.Question != "" {
+		body["question"], body["answer"] = o.Question, o.Answer
 	}
 	event, _ := json.Marshal(body)
 	result, err := r.Factory.Step(ctx, session, state, event)
@@ -360,10 +367,10 @@ func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer
 		}
 	}
 	var ev Event
-	if answer == nil {
+	if o.Question == "" {
 		ev, err = appendEvent(ctx, tx, ws, body)
 	} else {
-		*answer, ev, err = answerQuestion(ctx, tx, ws, answer.Key, *answer.Answer, true)
+		_, ev, err = answerQuestion(ctx, tx, ws, o.Question, o.Answer, body)
 	}
 	if err != nil {
 		return err
@@ -376,14 +383,20 @@ func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer
 	return nil
 }
 
+type abandonOptions struct {
+	DeleteOptions
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
 func (s *server) abandon(w http.ResponseWriter, req *http.Request) {
 	ctx, ws := req.Context(), req.PathValue("ws")
 	if req.Method == http.MethodPost {
-		var o DeleteOptions
+		var o abandonOptions
 		if !readBody(w, req, &o) {
 			return
 		}
-		if err := s.r.abandon(ctx, ws, o, nil); err != nil {
+		if err := s.r.abandon(ctx, ws, o); err != nil {
 			httpError(w, http.StatusConflict, err)
 			return
 		}

@@ -1238,14 +1238,14 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 		return Question{}, Event{}, err
 	}
 	defer tx.Rollback()
-	q, ev, err := answerQuestion(ctx, tx, ws, key, answer, false)
+	q, ev, err := answerQuestion(ctx, tx, ws, key, answer, nil)
 	if err != nil {
 		return q, ev, err
 	}
 	return q, ev, tx.Commit()
 }
 
-func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, retiring bool) (Question, Event, error) {
+func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, retirement map[string]any) (Question, Event, error) {
 	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, Event{}, ErrNotFound
@@ -1255,7 +1255,7 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, ret
 	if !q.Open() {
 		return q, Event{}, ErrAnswered
 	}
-	if abandons(q, answer) != retiring {
+	if abandons(q, answer) != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon
 	}
 	t := now()
@@ -1268,7 +1268,11 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, ret
 	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
 		return q, Event{}, err
 	}
-	ev, err := appendEvent(ctx, tx, q.WS, map[string]any{"kind": "answered", "question": q.Key, "answer": answer})
+	body := retirement
+	if body == nil {
+		body = map[string]any{"kind": "answered", "question": q.Key, "answer": answer}
+	}
+	ev, err := appendEvent(ctx, tx, q.WS, body)
 	if err != nil {
 		return q, Event{}, err
 	}
