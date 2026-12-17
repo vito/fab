@@ -782,8 +782,44 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert(message: updated) { now.map { p => [p.state, p.base] } == [["MERGED", "main"], ["OPEN", "main"]] }
   assert { deliverPlanOf(f, nextState(updated), "").map { a => a.action } == ["merged", "view"] }
 
-  # The owner can reopen and merge on GitHub while pr-closed waits.
+  # A held factory could still replace a merged lower PR. Consume both
+  # receipts, unlike the normal late merge above where #11 stays retired.
+  let replacementThenError = JSON.encode({{pulls: [
+    {{repo: "vito/fab", branch: "fab/typo/1-core", layer: 1, number: 11, state: "MERGED"}},
+    {{repo: "vito/fab", branch: "fab/typo/1-core", layer: 1, number: 13, state: "OPEN"}},
+  ], error: "upper offline"}})
+  let replacedLower = nextState(stepOf(f, late, ev("tick"), replacementThenError))
+  let retryUpper = nextState(stepOf(f, replacedLower, answerEv("Q-1", "Retry"), none))
+  assert { deliverPlanOf(f, retryUpper, "").map { a => a.number ?? 0 } == [13, 12] }
+  let current = nextState(stepOf(f, retryUpper, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported").replace("11", "13")))
+  let finalStack = parsed(stepOf(f, current, ev("tick"), stackPulls("MERGED", "MERGED", "").replace("11", "13"))).state
+  assert { finalStack.workstream.phase == "done" and finalStack.prs.map { p => p.number ?? 0 } == [11, 12, 13] }
+  assert { finalStack.prs.map { p => p.state } == ["MERGED", "MERGED", "MERGED"] }
+
   let closed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("CLOSED", "OPEN", "")))
+  # Reopen succeeded but #12 could not be read. A retry is only a poll;
+  # even a fallback body rewrite would overwrite the owner's edits.
+  let pollScript = '''
+    case "$*" in
+      'pr reopen 11 '*) touch /tmp/reopened ;;
+      'pr view 11 '*)
+        if [ "$FAIL" = yes ]; then test -f /tmp/reopened || exit 1; fi
+        printf '11\tu11\tOPEN\ttrue\ts1\tmain\n' ;;
+      'pr view 12 '*)
+        if [ "$FAIL" = yes ]; then echo 'offline' >&2; exit 1; fi
+        printf '12\tu12\tOPEN\ttrue\ts2\tfab/typo/1-core\n' ;;
+      *) echo "unexpected write: $*" >&2; exit 1 ;;
+    esac
+  '''
+  let pollOutage = directory.withNewFile("gh", "#!/bin/sh\nFAIL=yes\n" + pollScript).file("gh")
+  let readOnly = directory.withNewFile("gh", "#!/bin/sh\n" + pollScript).file("gh")
+  let reopenedLower = stepOf(f, closed, answerEv("Q-1", "Reopen"), f.deliverWith(state: closed, gh: pollOutage, reopen: true))
+  assert { parsed(reopenedLower).notes.any { n => n.contains("offline") } }
+  let polling = nextState(reopenedLower)
+  assert { deliverPlanOf(f, polling, "").map { a => a.action } == ["view", "view"] }
+  let polled = parsed(stepOf(f, polling, ev("tick"), f.deliverWith(state: polling, gh: readOnly)))
+  assert(message: polled.state.failure.error ?? "unexpected linking") { polled.state.workstream.phase == "deliver" and polled.notes.isEmpty }
+
   let revise = steerEv("Revise")
   let refreshed = f.refreshWith(state: closed, event: revise, gh: lowerGh)
   let resumed = nextState(stepOf(f, refreshed, revise, none))

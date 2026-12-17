@@ -497,9 +497,9 @@ type Factory {
   Exercise bottom-up delivery against fake gh, without linking or spawning
   a reporter. Returns an observation for a canned step, like pullWith.
   """
-  deliverWith(state: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  deliverWith(state: String!, gh: File!, reopen: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
-    JSON.encode(observeDeliver(s, Provenance(), false, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
+    JSON.encode(observeDeliver(s, Provenance(), reopen, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
   }
 
   """Exercise pre-observation merge discovery with fake gh, before a canned step."""
@@ -926,13 +926,13 @@ type Factory {
     }
     if (failure != "") { return Observed(pulls: pulls, error: failure) }
     if (pollError != "") { return Observed(pulls: pulls, pollError: pollError) }
-    if (fakeGh != null) { return Observed(pulls: pulls, notes: notes) }
-    finishDelivery(s, prov, pulls, opened, notes) rescue {
+    finishDelivery(s, prov, pulls, opened, notes, fakeGh) rescue {
       err: Error! => Observed(pulls: pulls, error: plain(err.message))
     }
   }
 
-  let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!): Observed! {
+  let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!, fakeGh: File): Observed! {
+    if (fakeGh != null and s.stack != "unsupported") { return Observed(pulls: pulls, notes: notes) }
     let after = withPulls(s, pulls)
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
@@ -950,7 +950,7 @@ type Factory {
         layersOf(marked).filter { l => l.layer > 1 }.each { l =>
           let p = latestPull(marked, l.branch)
           if (p != null and p.state == "OPEN" and rewriteError == "") {
-            let updated = pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov))) rescue {
+            let updated = pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)), fakeGh) rescue {
               err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
             }
             if (updated.state == "ERROR") {
@@ -971,7 +971,7 @@ type Factory {
     let o = Observed(pulls: pulls, stackLink: link, notes: notes)
     # The final report, once the pull requests are open (or merged), for a
     # round that has none; a failed spawn is noted, never a failed delivery.
-    if (needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
+    if (fakeGh == null and needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
       let h = spawnReporter(after, pulls) rescue { err: Error! => "FAILED: " + plain(err.message) }
       if (h.hasPrefix("FAILED: ")) {
         o.reporterError = h.trimPrefix("FAILED: ")

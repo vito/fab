@@ -664,9 +664,18 @@ let delivering(d: Step!, o: Observed!): Step! {
       prior == null or prior.state != "OPEN"
     }
     if (!receipts.isEmpty) {
-      d.state = withPulls(d.state, receipts)
+      # Once a replacement takes over, latestPull won't poll its predecessor
+      # again. Keep the paired merge, not unrelated partial reads.
+      let predecessors = o.pulls.filter { old =>
+        old.state == "MERGED" and old.number != null and receipts.any { p => p.branch == old.branch and p.number != old.number }
+      }
+      d.state = withPulls(d.state, predecessors + receipts)
       d.state.prs = placeholders(d.state)
-      d.state.stackPending = layersOf(before).length > 1
+      # Reopening a known number doesn't change the stack. Only a new
+      # receipt can make a later poll responsible for linking or rewriting.
+      if (receipts.any { p => tracked(before, p) == null } and layersOf(before).length > 1) {
+        d.state.stackPending = true
+      }
     }
     if (o.stackLink == "unsupported") { d.state.stack = "unsupported" }
   }
