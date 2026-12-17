@@ -332,6 +332,8 @@ type State {
   # Cleared on reopen; the TASK and final report retain their history.
   resultEvidence: [String!]! = []
   lastGate: LastGate = null
+  # A completed stack review awaiting fresh PR state before automatic repair.
+  pendingKickback: Boolean! = false
   """
   Every gate round that reached a verdict, oldest first: the pull requests'
   footer folds their findings.
@@ -565,8 +567,7 @@ type Observed {
   gateAgents: [StepAgent!]! = []
   """
   The pull requests the deliver step opened, found, rewrote, reopened or
-  read, one per layer it acted on, bottom first. On a blocking Gate,
-  merges observed after the review and before assigning the repair.
+  read, one per layer it acted on, bottom first.
   """
   pulls: [Pull!]! = []
   """

@@ -222,6 +222,7 @@ let workFor(s: State!, e: Event!): String! {
     if (!s.questions.isEmpty) {
       return ""
     }
+    if (phase == "gate" and s.pendingKickback) { return "kickback" }
     # A tick in intake retries the spawn a failed `created` step never made.
     return if (phase == "intake" or phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
   }
@@ -383,6 +384,10 @@ let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   }
   if (w == "gate") {
     return gating(d, o)
+  }
+  if (w == "kickback") {
+    let g = d.state.lastGate!
+    return kickBack(d, o, "", `gate round ${g.round} blocked ${short(g.head)}: kicked back to the builder`)
   }
   if (w == "deliver") {
     return delivering(d, o)
@@ -546,13 +551,13 @@ let gating(d: Step!, o: Observed!): Step! {
     return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
   }
   if (verdict == "BLOCK") {
-    # The review and its verification belong to the original snapshot.
-    # Only the assignment follows merges observed during that review.
-    r.state = withPulls(r.state, o.pulls)
-    if (completedStack(r.state)) {
-      return r.move("deliver", `the entire stack merged during gate round ${n} (BLOCK); no branches left to repair`).andTick
-    }
     if (r.state.round.kickbacks < maxKickbacks) {
+      # Commit the verdict and agents before any fallible PR lookup. A
+      # failed refresh then retries the handoff, not the review.
+      if (refreshBeforeRepair(r.state)) {
+        r.state.pendingKickback = true
+        return r.andTick
+      }
       return kickBack(r, o, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
     let checked = g.review
@@ -574,6 +579,12 @@ let gating(d: Step!, o: Observed!): Step! {
   )
 }
 
+# A numbered stack can merge during review. Persist its BLOCK before
+# refreshing the surviving branches on a separate tick.
+let refreshBeforeRepair(s: State!): Boolean! {
+  layersOf(s).length > 1 and !currentPulls(s).isEmpty
+}
+
 # Back to the builder with the last gate report (and the owner's guidance).
 # When the builder was gone (its session ended), observe spawned a new one
 # on the branch head with the report in its task, so nothing is sent.
@@ -583,6 +594,10 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
     return d.fail("gate", err)
   }
   let r = d
+  r.state.pendingKickback = false
+  if (completedStack(r.state)) {
+    return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
+  }
   r.state.round.build += 1
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
@@ -970,6 +985,7 @@ let forRetry(s: State!): State! {
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
+  s.pendingKickback = false
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
     s.round.build += 1

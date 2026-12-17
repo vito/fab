@@ -247,7 +247,9 @@ type Factory {
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
-    automatic kick-backs; then ask the owner ("gate-cap"). Missing reviews
+    automatic kick-backs; then ask the owner ("gate-cap"). With tracked
+    stack PRs, persist BLOCK first: the next tick refreshes merges and
+    assigns the repair. Retry of that tick does not repeat review. Missing reviews
     -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
@@ -550,20 +552,16 @@ type Factory {
       let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
       let review: Review! = JSON.decode(run.review)
       let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
-      if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+      if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks and !refreshBeforeRepair(snapshot)) {
         let report = "BLOCK · " + review.body
-        # The review can take long enough for a lower PR to merge.
-        # Use the same fresh ledger for a replacement and a live send,
-        # without changing which branches the reviewers actually saw.
-        o.pulls = discoverMerges(snapshot, null)
-        let after = withPulls(snapshot, o.pulls)
-        if (completedStack(after)) { return o }
+        let after = snapshot
         after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report, review: review)
         return liveBuilderFor(after, o, "")
       }
       return o
     }
     if (w == "kickback") {
+      if (completedStack(s)) { return Observed() }
       return liveBuilderFor(s, Observed(), guidanceOf(s, e))
     }
     if (w == "deliver") {

@@ -689,8 +689,20 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let live = nextState(stepOf(f, nextState(o2), steerEv("Revise"), none))
   let building = nextState(stepOf(f, live, settledEv(builderH), stackPlan("s1", "s3")))
   # A BLOCK covered both branches but the repair must not recreate #11.
-  let lateBlock = gateSaid("s3", blockReport).trimSuffix("}") + "," + stackPulls("MERGED", "OPEN", "").trimPrefix("{")
-  let repair = stepOf(f, building, ev("tick"), lateBlock)
+  let lateBlock = JSON.encode({{head: "s3", gate: blockReport, legacyVerdict: "BLOCK", gateAgents: [{{handle: "finder", name: "general", role: "gate"}}]}})
+  let recorded = stepOf(f, building, ev("tick"), lateBlock)
+  assert { parsed(recorded).again and parsed(recorded).agents[0]!.name == "r2/general" and parsed(recorded).sends.isEmpty }
+  let pending = nextState(recorded)
+  let down = directory.withNewFile("gh", "#!/bin/sh\necho offline >&2; exit 1").file("gh")
+  let lookup = f.refreshWith(state: pending, event: ev("tick"), gh: down) rescue { err: Error! => JSON.encode({{error: err.message}}) }
+  let failedLookup = stepOf(f, pending, ev("tick"), lookup)
+  let saved = parsed(failedLookup).state
+  assert { saved.failure!.error.contains("offline") and saved.lastGate!.verdict == "BLOCK" and saved.lastGate!.head == "s3" and saved.round.gate == 2 }
+  let retryLookup = nextState(stepOf(f, nextState(failedLookup), answerEv("Q-1", "Retry"), none))
+  let views = lateMergeScript.replace("test -f /tmp/edited || exit 1; ", "")
+  let lowerGh = directory.withNewFile("gh", "#!/bin/sh\n" + views).file("gh")
+  let repair = stepOf(f, f.refreshWith(state: retryLookup, event: ev("tick"), gh: lowerGh), ev("tick"), none)
+  assert { parsed(repair).state.round.repairGate == 2 and parsed(repair).state.round.kickbacks == 1 and parsed(repair).agents.isEmpty }
   let assignment = parsed(repair).sends[0]!.message
   let replacementRepair = f.replacementTask(state: nextState(repair), kickback: true)
   [assignment, replacementRepair].each { task =>
@@ -700,7 +712,9 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { original.lastGate.branches == ["fab/typo/1-core", "fab/typo/2-docs"] and original.lastGate.boundaries == ["s1"] }
   let repaired = parsed(stepOf(f, nextState(repair), settledEv(builderH), stackPlan("", "s4")))
   assert { repaired.state.workstream.phase == "gate" and repaired.state.plan!.layers.map { l => l.head } == ["s1", "s4"] }
-  let noRepair = parsed(stepOf(f, building, ev("tick"), lateBlock.replace("OPEN", "MERGED")))
+  let allGh = directory.withNewFile("gh", "#!/bin/sh\n" + views.replace("OPEN", "MERGED")).file("gh")
+  let mergedDuringBlock = stepOf(f, f.refreshWith(state: pending, event: ev("tick"), gh: allGh), ev("tick"), none)
+  let noRepair = parsed(mergedDuringBlock)
   assert { noRepair.sends.isEmpty and noRepair.state.workstream.phase == "deliver" }
 
   let late = nextState(stepOf(f, building, ev("tick"), gateSaid("s3", passReport)))
@@ -716,7 +730,6 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
 
   # The owner can reopen and merge on GitHub while pr-closed waits.
   let closed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("CLOSED", "OPEN", "")))
-  let lowerGh = directory.withNewFile("gh", "#!/bin/sh\n" + lateMergeScript.replace("test -f /tmp/edited || exit 1; ", "")).file("gh")
   let revise = steerEv("Revise")
   let refreshed = f.refreshWith(state: closed, event: revise, gh: lowerGh)
   let resumed = nextState(stepOf(f, refreshed, revise, none))
