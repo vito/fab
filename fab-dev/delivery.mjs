@@ -47,11 +47,39 @@ try {
   await page.route('**/v1/images/demo', route => route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'}));
   await page.route('**/v1/notes?scope=orders', route => route.fulfill({json:{notes:rows}}));
   await page.route('**/v1/workstreams/orders', route => route.fulfill({json:direct}));
+  const finished = structuredClone(direct);
+  rows[1].updatedAt = '2026-01-01T00:00:00Z';
+  rows[2].updatedAt = '2026-01-01T00:00:00Z';
+  direct.workstream.phase = 'build';
+  direct.state = {};
+  direct.task = {id:'orders', kind:'TASK'};
+  direct.reports = [];
+  const refresh = () => page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
   await visit('/ws/orders');
+  await page.getByText('First check').waitFor();
+  assert.equal(await page.locator('.result-toggle').count(), 3);
+  assert.equal(await page.getByText('Stale').count(), 0);
+  await page.locator('.steer-input').fill('Check May');
+  direct.resultsSince = '2026-02-01T00:00:00Z';
+  direct.reports = [{...finished.reports[0], previous:true}];
+  await refresh();
+  await page.locator('.result-report').getByText('Stale').waitFor();
+  const stale = page.locator('.result-row').getByText('Stale');
+  await stale.nth(1).waitFor();
+  rows[2].updatedAt = '2026-03-01T00:00:00Z';
+  await refresh();
+  await stale.nth(1).waitFor({state:'hidden'});
+  assert.equal(await stale.count(), 1);
+  // Finishing explicitly cites the first note's unchanged revision.
+  Object.assign(direct, finished, {resultsSince:direct.resultsSince});
+  await refresh();
   assert.equal(await page.getByRole('link', {name:'Final report · open in new tab'}).getAttribute('href'), '/report.html');
+  await page.getByText('Stale').first().waitFor({state:'hidden'});
+  assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
+  assert.equal(await page.locator('.step-dot:visible').count(), 3);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
   assert.equal(await page.locator('.planned, .rounds, a[href*="/pull/"]').count(), 0);
-  await page.locator('.completion-proof').getByText('orders/one · rev 2').waitFor();
+  await page.locator('.task-evidence .list-item').getByText('orders/one · rev 2').waitFor();
   await page.locator('.result-toggle').nth(1).waitFor();
   assert.equal(await page.locator('.result-toggle').count(), 2);
   assert.equal(await page.locator('.expanded-result, iframe, .result-row img').count(), 0);
@@ -64,7 +92,7 @@ try {
   for (const row of await page.locator('.result-toggle').all()) await row.click();
   assert.equal(loads, 0);
   await page.getByText('Show final report').click();
-  const frame = page.frameLocator('.completion-report iframe');
+  const frame = page.frameLocator('.result-report iframe');
   await frame.locator('summary').press('Enter');
   assert.equal(await frame.locator('details[open]').count(), 1);
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
@@ -76,9 +104,6 @@ try {
   assert.equal(await frame.locator('details[open]').count(), 1);
   assert.equal(loads, 1);
   await page.getByText('Hide final report').click();
-  await page.locator('.continue-work summary').click();
-  await page.locator('.steer-input').fill('Check May');
-  await page.locator('.past-activity > summary').click();
   await page.locator('#raw-toggle').click();
   assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
   console.log('✔ private results, note comparison and open report through refresh');
@@ -124,9 +149,9 @@ try {
   await page.locator('.answer').getByText('Missing default').waitFor();
   await page.locator('.answer').getByText('Updated the default').waitFor();
   await visit('/ws/sample');
-  await page.locator('.completion-status').getByText(/writing the final report/).waitFor();
+  await page.locator('.report-status').getByText(/writing the final report/).waitFor();
   await submit('sample', { html: '<html>PRIVATE REPORT</html>' });
-  await page.locator('.completion-status').getByText('Private report submitted').waitFor();
+  await page.locator('.report-status').getByText('Private report submitted').waitFor();
   assert(!(await page.content()).includes('PRIVATE REPORT'));
   console.log('✔ live revision, answer and private report');
 
@@ -153,8 +178,11 @@ try {
   await drafts.nth(1).waitFor();
   assert.equal(await drafts.count(), 2);
   assert.equal(await cards.count(), 0);
+  await page.locator('.main').getByText('Show final report').waitFor();
+  assert.equal(await page.locator('.step-dot:visible').count(), 5);
+  assert.equal(await page.locator('.result-row, iframe').count(), 0);
   await shots('drafts');
-  await page.getByRole('link', {name: 'Result note'}).click();
+  await page.getByRole('link', {name: /Final report note/}).click();
   await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
   console.log('✔ planned stack through two opened drafts');
 
@@ -166,8 +194,8 @@ try {
   stack.task.evidence = stack.state.prs.map(pr => pr.url);
   await page.route('**' + stackPath, route => route.fulfill({ json: stack }));
   await visit('/ws/atlas/export');
-  await page.getByText('Merged stack').waitFor();
-  assert.equal(await page.locator('.completion-proof a').count(), 2);
+  await page.locator('.step-done .step-dot').nth(4).waitFor();
+  assert.equal(await page.locator('.task-evidence a').count(), 2);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Gate','Deliver','Done']);
   await page.getByText('Show final report').click();
   await frame.getByText('Export orders', {exact:true}).waitFor();
@@ -189,14 +217,14 @@ try {
   first.state = 'CLOSED';
   stack.task.evidence = ['Unit tests passed', replacement.url, 'Smoke check passed'];
   await page.reload({waitUntil:'domcontentloaded'});
-  const single = page.getByText('Merged pull request', {exact:true});
+  const single = page.locator('.task-evidence .chip-merged').first();
   await single.waitFor();
-  const proofs = page.locator('.completion-proof');
+  const proofs = page.locator('.task-evidence .list-item');
   assert.equal(await proofs.count(), 3);
   assert.equal(await proofs.nth(0).innerText(), 'Unit tests passed');
   assert.equal(await proofs.nth(1).locator('a.chip-merged').getAttribute('href'), replacement.url);
   assert.equal(await proofs.nth(2).innerText(), 'Smoke check passed');
-  assert.equal(await page.locator('.completion-pull a.chip-closed').getAttribute('href'), first.url);
+  assert.equal(await page.locator('.rail a.chip-closed').getAttribute('href'), first.url);
 
   // A steer can also leave two *merged* PRs on a single branch.
   first.state = 'MERGED';
@@ -204,7 +232,7 @@ try {
   await page.reload({waitUntil:'domcontentloaded'});
   await single.waitFor();
   assert.deepEqual(await proofs.locator('a.chip-merged').evaluateAll(links => links.map(a => a.href)), stack.task.evidence);
-  assert.equal(await page.locator('.completion-pull').count(), 0);
+  assert.equal(await page.locator('.rail .chip-merged').count(), 2);
   await page.setViewportSize({width:1320,height:960});
   await page.unroute('**' + stackPath);
   console.log('✔ merged stack, sandboxed publication and mobile layout');
