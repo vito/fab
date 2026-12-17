@@ -1,0 +1,55 @@
+"""Prepare an isolated dev client, never the live workspace or owner's home."""
+from pathlib import Path
+import subprocess
+
+
+assert Path.cwd() == Path('/fab') and Path('/tmp/gate-fixture').exists()
+
+
+def patch(name, old, new):
+    file = Path(name + '/main.dang')
+    source = file.read_text()
+    assert source.count(old) == 1, old
+    file.write_text(source.replace(old, new))
+
+
+# Stand in for the push and the external PR write. Keep the actual Gate
+# step, role composition, tools, callbacks, screening and verdict.
+patch('factory', 'self.writer = e.writer', '''self.writer = e.writer
+    if (e.kind == "created") {
+      s.privateRepo = false
+      s.plan = Plan(layers: [Layer(branch: "fab/restart/1-probe")])
+      let h = llm(model: "recording/W10=").spawn(name: "builder").handle
+      s.agents = [AgentRef(role: "builder", handle: h)]
+      return JSON.encode(Step(state: s).move("build", "fixture").move("gate", "fixture").andTick)
+    }
+    if (s.workstream.phase == "deliver") { return JSON.encode(Step(state: s).note("Delivered once")) }''')
+patch('factory', 'l.head = lsRemote(slug, "refs/heads/" + l.branch)',
+      'l.head = "322af2b1bd70168d4f02790e80e902518eb307fc"')
+patch('factory', 'let base = baseHead(s)\n    if (base == "")',
+      'let base = "bde7479d46be481a5735e73c164b53064850cb3d"\n    if (base == "")')
+
+# Build a recording from each role's exact system prompts and task. Only
+# the test recorder has this tool. Keep the turn open after journalling.
+patch('reviewer', 'let h = bound.spawn(name: name, expertise: exp).handle rescue', '''
+    let seed = bound.spawn(name: "seed-" + name, expertise: exp).handle
+    let sent = Dagger.agent(handle: seed).send(task).ref
+    let prefix = JSON.encode(Dagger.agent(handle: seed).wait.messages.{{role, origin.{{kind, agentName, ref, replyTo}}, content.{{kind, text}}}})
+    Dagger.agent(handle: seed).stop
+    let call = {{kind: "TOOL_CALL", callId: "fixture", toolName: "exercise", arguments: "{}"}}
+    let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + `,{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"fixture","text":"ok"}]},{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}]`
+    let h = bound.withModel("recording/" + recording.toBase64).spawn(name: name, expertise: exp).handle rescue''')
+patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
+  exercise: String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (size == 0) {
+      recordFinding("Probe", "Test", Severity.NIT, "Fix", true, ["agents-dev/readonly.dang"], [56], ["# A builder can publish with Committer while Contributor stays read-only."])
+    } else {
+      classifyFinding([1, 2], 1, Severity.NIT, true, "One issue")
+    }
+    let wait = container.from("alpine:3.22").withEnvVariable("RUN", Random.string).withExec(["sleep", "25"]).stdout
+    completeReview
+    "ok"
+  }
+''')
+if not Path('.git').exists():
+    subprocess.run('git init -q && git add -A && git -c user.name=dev -c user.email=dev@example.org commit -qm probe', shell=True, check=True)

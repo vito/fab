@@ -111,6 +111,25 @@ type FabDev {
     null
   }
 
+  # Real holder, serve and agent sessions. Only the model and the two
+  # outside boundaries (the push and publishing a PR) are fixtures.
+  gateRestart(source: Workspace!): Container! {
+    devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+      .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
+      .withExec(["apk", "add", "git", "curl", "jq", "python3"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withEnvVariable("FAB_HOME", "/tmp/probe")
+      .withNewFile("/tmp/gate-fixture", "isolated")
+      .withExec(["python3", "fab-dev/gate-restart.py"])
+      .withExposedPort(7070)
+  }
+
+  gateRestartCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    print(gateRestart(source).withExec(["sh", "fab-dev/gate-restart.sh"]).stdout)
+    null
+  }
+
   recordedReview(source: Workspace!, binary: File!): String! {
     let svc = container.from("alpine:3.22").withFile("/usr/local/bin/fab", binary)
       .withEnvVariable("FAB_NONCE", Random.string)
