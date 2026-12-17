@@ -36,6 +36,13 @@ interrupt() {
   test -s /tmp/$1 || fail
   cp "$info" /tmp/before
   curl -sf "$ws" >/tmp/pre-$1
+  # Exercise both shutdown paths against the very same pending call.
+  # Keep the barrier up until the second serve has joined it.
+  kill -TERM "$(cat /tmp/serve.pid)"
+  wait "$pid" || :
+  serve
+  cmp -s /tmp/before "$info" || fail
+  sleep 1
   kill -KILL "$(cat /tmp/serve.pid)"
   wait "$pid" || :
   rm /tmp/block-$1
