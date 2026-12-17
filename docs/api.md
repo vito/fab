@@ -127,9 +127,12 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 
 `GET /conversations/{id}/proposals` returns drafts and outcomes. Only
 `pending` entries await review. The active conversation chief can POST
-to `/withdraw` under that path with `{turn,version,note:{id},reason}`
-(1–240 characters after trimming). The `withdrawn` entry retains the draft
-and a separate `withdrawal` reason, even if the base note has changed.
+to `/withdraw` under that path with headers `X-Fab-Client: chief` and
+`X-Fab-Persistent: 1` and body `{turn,version,note:{id},reason}` (reason:
+1–240 characters after trimming). If pending drafts require this TASK as
+their parent, withdrawal fails and lists those drafts. Resolve them first.
+The `withdrawn` entry retains the draft and a separate `withdrawal` reason,
+even if the base note has changed.
 
 For owner review, POST under that path to `/edit` with `{version,note}`
 (same ID, full new note) or `/accept` or `/dismiss` with the current
