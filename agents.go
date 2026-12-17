@@ -98,15 +98,43 @@ type EngineAgents struct {
 	Session string
 }
 
+// Pin the client for a synchronous owner operation together with the trace
+// used to record it. A holder can disappear between the call and the feed.
+type agentClientKey struct{}
+
+func (r *Runner) agentOperation(ctx context.Context, handle string) (context.Context, error) {
+	ctx = r.controlCtx(ctx)
+	a, ok := r.Agents.(*EngineAgents)
+	if !ok {
+		return ctx, nil
+	}
+	c, info, err := a.selectClient(ctx, handle)
+	if err != nil {
+		return ctx, err
+	}
+	if info != nil {
+		ctx = WithTrace(ctx, info.TraceID, "")
+	}
+	return context.WithValue(ctx, agentClientKey{}, c), nil
+}
+
 func (a *EngineAgents) client(ctx context.Context, handle string) (*Client, error) {
+	if c, ok := ctx.Value(agentClientKey{}).(*Client); ok {
+		return c, nil
+	}
+	c, _, err := a.selectClient(ctx, handle)
+	return c, err
+}
+
+func (a *EngineAgents) selectClient(ctx context.Context, handle string) (*Client, *HolderInfo, error) {
 	if h, ok := a.Sessions.(heldSessioner); ok && a.Store != nil {
 		row, err := a.Store.Agent(ctx, handle)
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, err
+			return nil, nil, err
 		}
 		if err == nil {
-			if c, _, held := h.HeldSession(row.WS); held {
-				return c, nil
+			if c, info, held := h.HeldSession(row.WS); held {
+				return c, &info, nil
 			}
 		}
 	}
@@ -114,7 +142,8 @@ func (a *EngineAgents) client(ctx context.Context, handle string) (*Client, erro
 	if name == "" {
 		name = "control"
 	}
-	return a.Sessions.Session(ctx, name)
+	c, err := a.Sessions.Session(ctx, name)
+	return c, nil, err
 }
 
 func (a *EngineAgents) Wait(ctx context.Context, handle string) (string, error) {
