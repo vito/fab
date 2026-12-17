@@ -268,7 +268,7 @@ update shared msg model =
         GotWorkstreams (Ok ws) ->
             let
                 recentFirst =
-                    List.sortBy (\w -> negate w.ws.updatedAt) ws
+                    ws |> List.filter (\w -> w.ws.phase /= "abandoned") |> List.sortBy (\w -> negate w.ws.updatedAt)
             in
             settled Board { model | workstreams = Just recentFirst, error = "" }
 

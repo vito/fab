@@ -342,6 +342,9 @@ phaseIcon p =
         "done" ->
             Icon.circleCheck
 
+        "abandoned" ->
+            Icon.circleStop
+
         "failed" ->
             Icon.circleX
 
@@ -366,6 +369,9 @@ phaseLabel p =
 
         "done" ->
             "Done"
+
+        "abandoned" ->
+            "Abandoned"
 
         "failed" ->
             "Failed"

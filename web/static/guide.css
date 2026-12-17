@@ -149,7 +149,7 @@
 .guide .override { color: var(--fg); }
 .guide .stop, .guide .failure, .guide .abandon { left: 50px; top: 232px; color: var(--red); }
 .guide .failure { top: 194px; }
-.guide .abandon { left: 72px; top: 248px; }
+.guide .abandon { left: 56px; top: 318px; }
 .guide .merge { left: 176px; top: 328px; }
 .guide .loop { top: 159px; left: 1px; color: var(--red); }
 .guide .steer-label { top: 302px; left: 298px; }
@@ -160,6 +160,7 @@
 .guide .at-intake { --y: 58px; }
 .guide .at-deliver { --y: 294px; }
 .guide .at-done { --y: 386px; }
+.guide .at-abandoned { --y: 386px; }
 .guide .at-failed { --y: 294px; }
 .guide .at-failed::before { width: 356px; height: 16px; border: 1px solid var(--accent); border-radius: 0 0 0 10px; border-width: 0 0 1px 1px; background: none; top: calc(50% + 21px); }
 .guide .at-failed::after { top: calc(50% + 33px); }

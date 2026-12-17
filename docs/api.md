@@ -45,6 +45,10 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for up to 50 events. Omit `kind` for all; while `more` is true, pass the
   last sequence as the exclusive `since`. `GET /events?ws=atlas%2Fexport`
   streams new events (SSE); resume with `Last-Event-ID` or `since`.
+- `GET /workstreams/{ws}/abandon` previews delivery PRs and questions.
+  Confirm with `POST` to the same URL and `{"token":"…","closeDraftPRs":true}`.
+  Omit the close option only if no PR is open. On conflict, check the error
+  for partial closes and review a fresh preview. Abandonment is terminal.
 - `POST /workstreams/{ws}/steer` with `{"text":"Also test empty rows"}`
   changes the brief. A 202 acknowledges the event, not agent consumption.
 - `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with

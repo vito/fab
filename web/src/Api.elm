@@ -102,6 +102,9 @@ module Api exposing
     , sendToAgent
     , steer
     , previewUpgrade
+    , AbandonPreview
+    , previewAbandon
+    , abandon
     , tick
     , upgradeSession
     , wsHref
@@ -1845,6 +1848,35 @@ type alias DeletePull =
     }
 
 
+deletePullDecoder : Decoder DeletePull
+deletePullDecoder =
+    D.succeed DeletePull
+        |> andMap (str "repo")
+        |> andMap (int "number")
+        |> andMap (str "url")
+        |> andMap (str "branch")
+        |> andMap (str "state")
+        |> andMap (bool "draft")
+        |> andMap (bool "closable")
+
+
+type alias AbandonPreview =
+    { token : String, pulls : List DeletePull, questions : List String }
+
+
+previewAbandon : String -> (Result Error AbandonPreview -> msg) -> Cmd msg
+previewAbandon id =
+    get ("/v1/workstreams/" ++ escape id ++ "/abandon")
+        (D.map3 AbandonPreview (D.field "token" D.string) (D.field "pulls" (D.list deletePullDecoder)) (strs "questions"))
+
+
+abandon : String -> AbandonPreview -> (Result Error () -> msg) -> Cmd msg
+abandon id preview =
+    post ("/v1/workstreams/" ++ escape id ++ "/abandon")
+        (E.object [ ( "token", E.string preview.token ), ( "closeDraftPRs", E.bool (List.any .closable preview.pulls) ) ])
+        (D.succeed ())
+
+
 type alias DeleteBranch =
     { name : String
     , deletable : Bool
@@ -1896,20 +1928,7 @@ deletePreviewDecoder =
                 (D.map4 (\c e p b -> { checked = c, error = e, pulls = p, branches = b })
                     (bool "checked")
                     (str "error")
-                    (opt "pulls"
-                        (D.list
-                            (D.succeed DeletePull
-                                |> andMap (str "repo")
-                                |> andMap (int "number")
-                                |> andMap (str "url")
-                                |> andMap (str "branch")
-                                |> andMap (str "state")
-                                |> andMap (bool "draft")
-                                |> andMap (bool "closable")
-                            )
-                        )
-                        []
-                    )
+                    (opt "pulls" (D.list deletePullDecoder) [])
                     (opt "branches" (D.list (D.map3 DeleteBranch (str "name") (bool "deletable") (str "why"))) [])
                 )
                 { checked = False, error = "", pulls = [], branches = [] }

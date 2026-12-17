@@ -190,9 +190,9 @@ try {
   const edge = (from, to) => guide.locator(`path[data-from="${from}"][data-to="${to}"]`);
   const pathLabels = () => guide.locator('.path-label:visible').allTextContents();
   const dropped = async (from, cause) => {
-    assert.equal(await edge(from, 'failed').count(), 1);
-    assert.equal(await guide.locator('path[data-to=failed]').count(), 1);
-    assert.equal(await guide.locator('path[data-from=failed]').count(), 0);
+    assert.equal(await edge(from, 'abandoned').count(), 1);
+    assert.equal(await guide.locator('path[data-to=abandoned]').count(), 1);
+    assert.equal(await guide.locator('path[data-from=abandoned]').count(), 0);
     assert((await pathLabels()).includes(cause));
     assert(!(await pathLabels()).includes('Retry'));
     assert.match(await guide.locator('.origin').innerText(), /dropped/);
@@ -207,7 +207,7 @@ try {
     await phase('gate');
     await press(action);
     await phase(to);
-    if (to === 'failed') await dropped('gate', 'Stop');
+    if (to === 'abandoned') await dropped('gate', 'Stop');
     if (to === 'deliver') await override('Accept risk · BLOCK');
     if (to === 'build') assert((await pathLabels()).includes('Kick back'));
   }
@@ -229,12 +229,12 @@ try {
   }
   for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
       ['No verdict','Deliver anyway as a draft','deliver'],
-      ['PR closed','Abandon','failed'], ['Failure','Retry','build'], ['Failure','Abandon','failed']]) {
+      ['PR closed','Abandon','abandoned'], ['Failure','Retry','build'], ['Failure','Abandon','abandoned']]) {
     await press(scenario);
     await press(action);
     await phase(to);
-    if (scenario === 'PR closed' && to === 'failed') await dropped('deliver','Abandon');
-    if (scenario === 'Failure' && to === 'failed') await dropped('build','Build failed');
+    if (scenario === 'PR closed' && to === 'abandoned') await dropped('deliver','Abandon');
+    if (scenario === 'Failure' && to === 'abandoned') await dropped('failed','Abandon');
     if (action === 'Retry') assert.equal(await edge('failed','build').count(), 1);
     if (scenario === 'No verdict' && to === 'deliver') {
       await override('No verdict · deliver');
