@@ -833,9 +833,14 @@ let gateStandard = """
     warrants another build, checks and review. Consider the brief, written
     rules, scoped decisions and this project's actual deployment and users,
     not hypothetical installations or upgrade histories.
-  Reproduction alone proves no stake. An interrupted retry that just needs
-  another manual step is usually advisory; even rare irreversible loss of
-  real data or disclosure of private information can warrant a blocker.
+  Judge impact relative to the purpose of the change. A supported use that
+  defeats the central promise of the brief, violates a relied-upon invariant,
+  or silently returns, omits or acts on the wrong thing can be material even
+  when the trigger is narrow, the damage reversible or the fix small. Explain
+  who relies on the correct outcome. A retry that just needs another step is
+  usually advisory; one that applies the wrong instruction can warrant a
+  blocker. So can rare irreversible loss of real data or disclosure of private
+  information. Reproduction alone proves no stake.
   Keep worthwhile lesser findings as CONCERN or NIT. Raise one cause once,
   not one example per round.
 """
@@ -1324,7 +1329,10 @@ let triageRequest(client: Dagger.Jev!, s: Subject!, kept: [Finding!]!): Dagger.J
     if (f.severity == "IMPORTANT") {
       req = req
         .withNoul("certain_" + n, "Does " + at(i, "claim") + " follow with near certainty from the code and reasoning given for this finding?")
-        .withNoul("material_" + n, "Do " + at(i, "claim") + " and " + at(i, "worth") + " show who suffers material harm in realistic use under this project's constraints, enough to advise against merging until repaired? Rare irreversible loss or disclosure counts; reproduction or minor inconvenience alone does not.")
+        .withNoul("material_" + n, "Do " + at(i, "claim") + " and " + at(i, "worth") +
+          " show who relies on the outcome and why the impact in realistic use under this project's constraints warrants holding the merge? " +
+          "A supported use that defeats the central promise of the brief, breaks a relied-upon invariant or silently returns, omits or acts on the wrong thing can qualify even if narrow, reversible or easy to fix. " +
+          "So can rare irreversible loss or disclosure. A retry applying the wrong instruction can qualify; reproduction or an extra step alone does not.")
     }
   }
   kept.each { a, i =>
@@ -2001,14 +2009,14 @@ let finderPrompt: String! = """
   SEVERITY:
   - IMPORTANT only if you would advise against merging: reproduced or
     near-certain from code AND material under this project's constraints.
-    In "worth" say who suffers and why it warrants another repair round.
+    In "worth" say who relies on the outcome and why repair is needed.
   - CONCERN: useful lesser defects, even if reproduced, or design
-    guidance, framed as a question or a tradeoff for the
-    author ("the cache key now ignores the locale; is that intended for
-    multi-language sites?"), in one or two sentences. Report only your
-    strongest few. Cite every place that shows it (up to five, the most
-    telling first).
-  - NIT: a quick fix: the claim says what is wrong, "fix" what to change.
+    guidance, framed as a question or a tradeoff for the author ("switching
+    locales now evicts the previous entry but still returns the right text;
+    is the memory saving worth the extra fetch?"), in one or two sentences.
+    Report only your strongest few. Cite every place that shows it (up to
+    five, the most telling first).
+  - NIT: a minor quick fix: the claim says what is wrong, "fix" what to change.
   causedByChange: true when the change causes the finding, even if the
   cited line is outside the diff (docs or comments it leaves out of date, a
   caller it breaks, an old limitation it turns from an error into a wrong
@@ -2107,14 +2115,18 @@ let editorPrompt: String! = """
   author reads: the strongest evidence (a reproduction over reasoning), the
   clearest trigger and consequence, the location closest to the cause.
 
-  CHALLENGE SEVERITY for every problem, even a singleton or restatement.
-  Keeping a correct observation does not mean blocking. Ask independently:
-  is it reproduced or near-certain from code? Is the realistic impact
-  material enough to advise against merging? Downgrade correct but
-  immaterial findings to CONCERN or NIT, even with a passing repro probe.
-  Neither a merge nor finder agreement supplies missing evidence or impact.
+  CHALLENGE SEVERITY in both directions for every problem, even a singleton
+  or restatement. Is it reproduced or near-certain from code? Is the impact
+  material in realistic use? Would you advise merging with this known
+  counterexample? Promote an understated CONCERN to IMPORTANT when the
+  evidence and consequence warrant repair, even if every finder called it
+  a CONCERN. Downgrade correct but immaterial findings to CONCERN or NIT,
+  even with a passing repro probe. Neither a merge nor finder agreement
+  supplies missing evidence or impact.
   For IMPORTANT choose a lead whose claim and worth demonstrate both;
   explain in "why" who is affected and why another repair round is needed.
+  If you leave a demonstrated failure of the stated objective at CONCERN
+  or NIT, use "why" to explain why merging is acceptable.
   List the problems most important first.
 
   CAUSED BY THE CHANGE is your call too: true when the change introduced
