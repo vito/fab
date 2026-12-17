@@ -71,7 +71,7 @@ type turn struct {
 	threadSummary
 	Number        int
 	Input, Handle string
-	Failure       string // safe category, never raw engine errors
+	Failure       string
 	Output        []AgentMessage
 	Followups     []followup
 }
@@ -184,7 +184,6 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 		if d.Error == "" {
 			d.Error = "The turn failed."
 		}
-		d.Error += " Check any actions before asking again."
 	}
 	return d
 }
@@ -321,8 +320,27 @@ func (s *Store) renameThread(ctx context.Context, id, title string) error {
 	return nil
 }
 
+// Commit before resuming: recovery observes, never retries on its own.
+// When there's no agent left, reuse the original input and image refs.
+func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
+	query := `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input,images)
+		SELECT id,turn+1,title,model,?,'running',input,images FROM conversation_turns`
+	if resume {
+		query = `UPDATE conversation_turns SET updated_at=?,state='running',failure=''`
+	}
+	res, err := s.db.ExecContext(ctx, query+` WHERE id=? AND turn=? AND state='failed' AND updated_at=?
+		AND handle=? AND turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=?)`, now(), x.ID, x.Number, x.UpdatedAt, x.Handle, x.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errBusy
+	}
+	return nil
+}
+
 func (s *Store) checkpoint(ctx context.Context, x turn) error {
-	if !x.active() {
+	if !x.active() && x.State != "failed" {
 		x.Handle = ""
 	}
 	data, err := json.Marshal(x.Output)

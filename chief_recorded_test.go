@@ -250,7 +250,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			if _, ok := info.display(ctx, "POST", h); !ok {
 				t.Fatal("receiver unavailable")
 			}
-			if err := c.control(ctx, false); err != nil {
+			if err := c.control(ctx, startChief); err != nil {
 				t.Fatal(err)
 			}
 			wait, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -375,7 +375,7 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 	}
 	wait, cancel := context.WithCancel(wait)
 	r := &Runner{Store: st, Chief: runtime, ctx: wait}
-	r.watchChief(thread{x}, true)
+	r.watchChief(thread{x}, recoverChief)
 	worker, _ := r.chiefs.Load(id)
 	defer func() { cancel(); <-worker.(*chiefWorker).done }()
 	send := func(pausedTurn int) {

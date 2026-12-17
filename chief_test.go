@@ -95,13 +95,17 @@ func TestChiefReattach(t *testing.T) {
 						return
 					}
 					reply := ""
+					if mode == "failed" {
+						reply = `,{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","toolName":"brief","callId":"1"}]},
+							{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"1","text":"saved"}]}`
+					}
 					if resumed.Load() {
-						reply = `,{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}`
+						reply += `,{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}`
 					}
 					fmt.Fprintf(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}%s]}}}`, reply)
 				case strings.Contains(q.Query, " error "):
-					fmt.Fprint(w, `{"data":{"agent":{"error":"provider rate limit PRIVATE"}}}`)
-				case q.Query == resumeQuery && mode == "live" && !resumed.Swap(true):
+					fmt.Fprint(w, `{"data":{"agent":{"error":"stream error: stream ID 39; INTERNAL_ERROR; received from peer\nprovider details"}}}`)
+				case q.Query == resumeQuery && (mode == "live" || mode == "failed") && !resumed.Swap(true):
 					fmt.Fprint(w, `{"data":{}}`)
 				default:
 					t.Errorf("unexpected write %s", q.Query)
@@ -136,11 +140,15 @@ func TestChiefReattach(t *testing.T) {
 				}
 			} else if mode == "failed" {
 				d := chatState(t, srv, url, "failed")
-				if !strings.Contains(d.Error, "provider rate limit") || strings.Contains(d.Error, "PRIVATE") {
+				if d.Error != "stream error: stream ID 39; INTERNAL_ERROR; received from peer\nprovider details" || sessions.released.Load() {
 					t.Fatal(d)
 				}
-				if reason := chiefFailure("Chief launch failed", "cannot query field PRIVATE"); !strings.Contains(reason, "module") || strings.Contains(reason, "PRIVATE") {
-					t.Fatal(reason)
+				call(t, srv, "POST", url+"/retry", map[string]string{"failedAt": "stale"}, 409, nil)
+				retry := map[string]string{"failedAt": d.Conversation.UpdatedAt}
+				call(t, srv, "POST", url+"/retry", retry, 202, nil)
+				call(t, srv, "POST", url+"/retry", retry, 409, nil)
+				if d := chatState(t, srv, url, "idle"); d.Error != "" || len(d.Messages) != 4 || d.Messages[2].Blocks[0].Text != "saved" || d.Messages[3].Text != "done" {
+					t.Fatal(d)
 				}
 			} else {
 				chatState(t, srv, url, "interrupted")
@@ -148,6 +156,34 @@ func TestChiefReattach(t *testing.T) {
 			eventually(t, "retired", sessions.released.Load)
 		})
 	}
+}
+
+type launchFailure struct{ DemoChief }
+
+func (c launchFailure) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
+	if len(t) == 1 {
+		return nil, "", fmt.Errorf("cannot query field <chief> on module")
+	}
+	return c.DemoChief.open(ctx, t, attach)
+}
+
+func TestChiefRetryLaunch(t *testing.T) {
+	srv, _ := chatServer(t, filepath.Join(t.TempDir(), "fab.db"), launchFailure{})
+	var accepted threadDetail
+	call(t, srv, "POST", chats, map[string]any{"text": "check", "model": "example", "uploads": []ImageUpload{screenshot(t, 3)}}, 202, &accepted)
+	url := chats + "/" + accepted.Conversation.ID
+	failed := chatState(t, srv, url, "failed")
+	if failed.Error != "cannot query field <chief> on module" {
+		t.Fatal(failed)
+	}
+	retry := map[string]string{"failedAt": failed.Conversation.UpdatedAt}
+	call(t, srv, "POST", url+"/retry", retry, 202, nil)
+	d := chatState(t, srv, url, "idle")
+	if d.Error != "" || d.Conversation.Model != "example" || len(d.Messages) != 3 || d.Messages[0].TurnState != "failed" ||
+		d.Messages[1].Text != "check" || len(d.Messages[1].Images) != 1 || d.Messages[1].Images[0].ID != d.Messages[0].Images[0].ID {
+		t.Fatal(d)
+	}
+	call(t, srv, "POST", url+"/retry", retry, 409, nil)
 }
 
 // While a step runs, accept a send even if the preceding reply wins
