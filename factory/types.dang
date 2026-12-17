@@ -129,6 +129,10 @@ type Question {
 type OwnerRepair {
   round: Int!
   guidance: String!
+  # Keep later steers in the ledger brief, but present them once alongside
+  # Retry annotations, in submission order, while this repair is active.
+  briefLength: Int = null
+  updates: [String!]! = []
 }
 
 """

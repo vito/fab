@@ -890,6 +890,21 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { ordered(f.replacementTask(state: nextState(resumedRepair), kickback: false), repairNotes) }
   let queuedGate = nextState(stepOf(f, nextState(resumedRepair), settledEv(builderH), stackPlan("", "s6")))
   assert { ordered(f.reviewTask(state: queuedGate), repairNotes) }
+  # An answer to a parked repair is a Steer. It must follow the original
+  # guidance in both prompts, without a second copy in the opening brief.
+  let waitingRepair = stepOf(f, assignedRepair, blockedOn, stackPlan("", "s5"))
+  assert { parsed(waitingRepair).state.waitingOn == ["typo/scope"] }
+  let keepExample = "Keep the example and fix its URL."
+  let answeredRepair = stepOf(f, nextState(waitingRepair), steerEv(keepExample), none)
+  assert { parsed(answeredRepair).sends[0]!.message.contains(keepExample) }
+  let resumedState = nextState(answeredRepair)
+  let resumedGate = nextState(stepOf(f, resumedState, settledEv(builderH), stackPlan("", "s6")))
+  [f.replacementTask(state: resumedState, kickback: false), f.reviewTask(state: resumedGate)].each { prompt =>
+    assert { ordered(prompt, [removeExample, keepExample]) and prompt.contains("Latest guidance") }
+  }
+  let editedRepair = nextState(stepOf(f, corrected, steerEv(keepExample), none))
+  let editedGate = nextState(stepOf(f, editedRepair, settledEv("retry-builder"), stackPlan("", "s6")))
+  assert { ordered(f.reviewTask(state: editedGate), [removeExample, correction, keepExample]) }
   let missing = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "")))
   assert { missing.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
   let onBase = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "b0")))
