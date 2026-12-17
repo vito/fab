@@ -563,6 +563,7 @@ type alias State =
     , gates : List Gate
     , answers : List FindingAnswer
     , report : String
+    , resultEvidence : List String
     }
 
 
@@ -599,14 +600,15 @@ stateOf v =
             D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
 
         dec =
-            D.map5 State
+            D.map6 State
                 (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
                 (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
+                (listOf "resultEvidence" D.string)
     in
-    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0 }, gates = [], answers = [], report = "" }
+    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0 }, gates = [], answers = [], report = "", resultEvidence = [] }
 
 
 
@@ -771,7 +773,7 @@ header shared model d st =
                 ]
                 ++ List.map Ui.prChip st.prs
             )
-        , stepper w.phase st.round
+        , stepper w.phase st.round (st.resultEvidence /= [])
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -887,11 +889,15 @@ upgradeMenu upgrade =
         )
 
 
-stepper : String -> Api.Rounds -> Html msg
-stepper phase r =
+stepper : String -> Api.Rounds -> Bool -> Html msg
+stepper phase r withResults =
     let
         order =
-            Ui.mainPhases
+            if withResults then
+                [ "intake", "build", "done" ]
+
+            else
+                Ui.mainPhases
 
         at =
             List.indexedMap Tuple.pair order |> List.filter (\( _, p ) -> p == phase) |> List.head |> Maybe.map Tuple.first
@@ -906,7 +912,7 @@ stepper phase r =
             else
                 ""
     in
-    div [ class "stepper", classList [ ( "failed", phase == "failed" ) ] ]
+    div [ class "stepper", classList [ ( "failed", phase == "failed" ), ( "results", withResults ) ] ]
         (List.indexedMap
             (\i p ->
                 let
@@ -1324,7 +1330,7 @@ entryLink d e =
 isToolEntry : String -> Bool
 isToolEntry kind =
     String.startsWith "tool." kind
-        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.answer", "delivery.report" ]
+        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.answer", "delivery.report", "delivery.finish" ]
 
 
 fieldStr : String -> D.Value -> String
@@ -1486,6 +1492,9 @@ story roles questions e =
 
         "delivery.answer" ->
             Just ( Icon.shieldCheck, "tone-cyan", [ text ("Round " ++ String.fromInt (fieldInt "round" d) ++ " · #" ++ String.fromInt (fieldInt "finding" d) ++ " · " ++ fieldStr "status" d) ] )
+
+        "delivery.finish" ->
+            Just ( Icon.fileText, "tone-cyan", [ text "Builder submitted results and a private report" ] )
 
         "delivery.report" ->
             Just ( Icon.fileText, "tone-cyan", [ text "Private report submitted" ] )

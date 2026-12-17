@@ -20,6 +20,21 @@ try {
       await page.screenshot({ path: `screens/${name}-${colorScheme}.png` });
     }
   };
+  // Replay the direct finish projection. Unlike the demo stack below,
+  // this workstream never had a review round or a pull request.
+  const direct = await (await page.request.get('/v1/workstreams/orders')).json();
+  direct.workstream.phase = direct.state.workstream.phase = 'done';
+  direct.state.resultEvidence = ['note:9@2'];
+  direct.state.report = {round: 0, status: 'done'};
+  direct.reports = [{name: 'report.html', url: '/report.html', at: direct.workstream.updatedAt,
+    final: true, previous: false, result: {id: 'orders/final-report'}}];
+  await page.route('**/v1/workstreams/orders', route => route.fulfill({json:direct}));
+  await visit('/ws/orders');
+  await page.getByRole('link', {name:'Final report'}).waitFor();
+  assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
+  assert.equal(await page.locator('.planned, .rounds, a[href*="/pull/"]').count(), 0);
+  console.log('✔ saved results without PRs or gate rounds');
+
   // Real callbacks into a seeded, unsettled build. No navigation or reload.
   await visit('/ws/typo');
   await page.getByRole('heading', { name: 'Delivery', exact: true }).waitFor({state:'hidden'});
