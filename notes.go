@@ -708,23 +708,28 @@ func (v *NoteView) withPrevious(prev Note) {
 	}
 }
 
-// attachQuestions looks up just the candidate predecessors in one indexed
-// join. Use the revisions being displayed, not a fresh read of the heads.
-func (s *Store) attachQuestions(ctx context.Context, views []NoteView) error {
+// attachListRevisions looks up answered questions and download citations in
+// one indexed join. Use the displayed revisions, not a fresh read of the heads.
+func (s *Store) attachListRevisions(ctx context.Context, views []NoteView) error {
 	wanted := map[string]int{}
 	byID := map[string]*NoteView{}
 	for i := range views {
 		v := &views[i]
-		if v.Kind == "DECISION" && v.By == "USER" && v.Rev > 1 {
+		switch {
+		case v.Kind == "DECISION" && v.By == "USER" && v.Rev > 1:
 			wanted[v.ID] = v.Rev - 1
-			byID[v.ID] = v
+		case v.Kind == "RESULT" && len(v.Files) > 0:
+			wanted[v.ID] = v.Rev
+		default:
+			continue
 		}
+		byID[v.ID] = v
 	}
 	if len(wanted) == 0 {
 		return nil
 	}
 	ids, _ := json.Marshal(wanted)
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.record FROM json_each(?) w
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.seq, r.record FROM json_each(?) w
 		CROSS JOIN note_revisions r ON r.id = w.key AND r.rev = w.value`, string(ids))
 	if err != nil {
 		return err
@@ -732,9 +737,14 @@ func (s *Store) attachQuestions(ctx context.Context, views []NoteView) error {
 	defer rows.Close()
 	for rows.Next() {
 		var id string
+		var seq int64
 		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
+		if err := rows.Scan(&id, &seq, &raw); err != nil {
 			return err
+		}
+		if v := byID[id]; v.Kind == "RESULT" {
+			v.Citation = citation(seq, v.Rev)
+			continue
 		}
 		var prev Note
 		if err := json.Unmarshal(raw, &prev); err != nil {

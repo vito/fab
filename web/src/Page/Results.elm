@@ -1,18 +1,16 @@
-module Page.Completed exposing (Model, Msg, evidence, init, outcomes, pullHistory, splitNotes, update)
+module Page.Results exposing (Model, Msg, init, splitNotes, update, view)
 
 {-| Presentation state only. Notes come from the scope and the published
 report comes from workstream detail, independently of the recent activity log.
 -}
 
 import Api exposing (Note, WorkstreamDetail)
-import Dict
 import Html exposing (Html, a, button, div, span, text)
 import Html.Attributes exposing (attribute, class, href, rel, src, target, title, type_)
 import Html.Events exposing (onClick)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
-import Json.Decode as D
 import Markdown.Block as Block
 import Markdown.Parser
 import Page.Memory as Memory
@@ -46,7 +44,7 @@ update msg model =
 
 
 -- Results belong to the nearest enclosing TASK, not every ancestor whose
--- scope includes them. Leave nested tasks and their notes in Context.
+-- scope includes them. Leave nested tasks and their notes in the rail.
 splitNotes : String -> List Note -> ( List Note, List Note )
 splitNotes ws notes =
     let
@@ -58,73 +56,6 @@ splitNotes ws notes =
         notes
 
 
-pullRow : Api.Pull -> List (Html msg)
-pullRow pr =
-    [ Ui.prChip pr, span [] [ text (if pr.title == "" then pr.branch else pr.title) ] ]
-
-
-evidence : Maybe Note -> List Api.Pull -> Html msg
-evidence task pulls =
-    let
-        item n ref =
-            div [ class "completion-proof" ] <|
-                case List.filter (\pr -> pr.url == ref) pulls |> List.head of
-                    Just pr ->
-                        pullRow pr
-
-                    Nothing ->
-                        [ Memory.evidence n ref ]
-
-        items =
-            Maybe.map (\n -> List.map (item n) n.evidence) task |> Maybe.withDefault []
-    in
-    Ui.when (items /= [])
-        (Ui.section { icon = Icon.listTodo, title = "Task evidence", count = Nothing, aside = [] }
-            [ div [ class "card" ] items ]
-        )
-
-
-pullHistory : Maybe Note -> List Api.Pull -> Html msg
-pullHistory task pulls =
-    let
-        cited =
-            Maybe.map .evidence task |> Maybe.withDefault []
-
-        other =
-            List.filter (\pr -> not (List.member pr.url cited)) pulls
-    in
-    Ui.when (other /= [])
-        (Ui.section { icon = Icon.gitPullRequest, title = "Other pull requests", count = Nothing, aside = [] }
-            [ div [ class "card" ] (List.map (div [ class "completion-pull" ] << pullRow) other) ]
-        )
-
-
--- A branch can have several PRs after a replacement or a steer. Only
--- its last PR represents the layer in the delivered plan.
-mergedLayers : D.Value -> List Api.Pull -> Int
-mergedLayers state pulls =
-    let
-        merged pr =
-            String.toUpper pr.state == "MERGED"
-
-        latest key =
-            List.foldl (\pr -> Dict.insert (key pr) pr) Dict.empty pulls
-
-        branches =
-            D.decodeValue (D.at [ "plan", "layers" ] (D.list (D.field "branch" D.string))) state
-                |> Result.withDefault []
-    in
-    if List.isEmpty branches then
-        Dict.values (latest .layer) |> List.filter merged |> List.length
-
-    else
-        let
-            byBranch =
-                latest .branch
-        in
-        branches |> List.filterMap (\branch -> Dict.get branch byBranch) |> List.filter merged |> List.length
-
-
 toggle : Bool -> Msg -> String -> List (Html Msg) -> Html Msg
 toggle open msg css children =
     button
@@ -134,8 +65,8 @@ toggle open msg css children =
         (Ui.icon Icon.chevronRight :: children)
 
 
-outcomes : Model -> WorkstreamDetail -> { a | prs : List Api.Pull, report : String, resultEvidence : List String } -> List Note -> Html Msg
-outcomes model d state results =
+view : Model -> WorkstreamDetail -> String -> List Note -> Html Msg
+view model d status results =
     let
         final =
             List.filter .final d.reports |> List.head
@@ -152,60 +83,57 @@ outcomes model d state results =
         allOpen =
             List.all (\id -> Set.member id model.expanded) ids
 
-        heading =
-            if state.resultEvidence /= [] then
-                "Private result · no pull request"
+        -- A direct finish can explicitly reaffirm a pre-steer revision.
+        cited =
+            Maybe.map .links d.task |> Maybe.withDefault []
 
-            else
-                case mergedLayers d.state state.prs of
-                    0 -> "Completed work"
-                    1 -> "Merged pull request"
-                    _ -> "Merged stack"
+        row n =
+            let
+                stale =
+                    n.updatedAt < d.resultsSince && not (List.any (\ref -> ref.image == 0 && ref.id == n.id && ref.rev == n.rev) cited)
+            in
+            ( n.id, Lazy.lazy3 resultBody (Set.member n.id model.expanded) stale n )
 
-        current =
-            case final of
-                Just r ->
-                    not r.previous
-
-                Nothing ->
-                    False
-
-        status =
-            case state.report of
-                "writing" -> "The reporter is writing the final report."
-                "submitted" -> "Private report submitted."
-                _ -> "No final report was published."
-
-        expandAll =
-            button [ class "link-btn", type_ "button", onClick (Expand (not allOpen) ids) ]
-                [ text (if allOpen then "Collapse all notes" else "Expand all notes") ]
+        progress =
+            case status of
+                "writing" -> Just "The reporter is writing the final report."
+                "submitted" -> Just "Private report submitted."
+                "failed" -> Just "No final report was published."
+                _ -> Nothing
     in
-    div [ class "main completion-results" ]
-        [ Ui.section { icon = Icon.packageCheck, title = heading, count = Nothing, aside = [] }
-            [ div [ class "card" ]
-                [ Ui.when (not current) (div [ class "completion-status muted" ] [ text status ])
-                , case final of
-                    Just report ->
-                        reportCard model report
+    if notes == [] && final == Nothing && progress == Nothing then
+        Ui.none
+
+    else
+        Ui.section
+            { icon = Icon.packageCheck, title = "Results", count = Nothing
+            , aside =
+                [ Ui.when (List.length ids > 1)
+                    (button [ class "link-btn", type_ "button", onClick (Expand (not allOpen) ids) ]
+                        [ text (if allOpen then "Collapse all notes" else "Expand all notes") ]
+                    )
+                ]
+            }
+            [ div [ class "card results-card" ]
+                [ case progress of
+                    Just message -> div [ class "report-status hint" ] [ text message ]
+                    Nothing -> Ui.none
+                , Maybe.map (reportCard model) final |> Maybe.withDefault Ui.none
+                , case List.filter (\r -> r.previous && not r.final) d.reports |> List.head of
+                    Just old ->
+                        div [ class "report-tools" ]
+                            [ staleBadge, a [ href old.url, target "_blank", rel "noopener" ] [ text "Legacy report ↗" ] ]
 
                     Nothing ->
                         Ui.none
+                , Keyed.node "div" [] (List.map row notes)
                 ]
-            , case List.filter (\r -> r.previous && not r.final) d.reports |> List.head of
-                Just old ->
-                    a [ href old.url, target "_blank", rel "noopener" ] [ text "Legacy report" ]
-
-                Nothing ->
-                    Ui.none
             ]
-        , Ui.when (notes /= [])
-            (Ui.section
-                { icon = Icon.fileText, title = "Results", count = Just (List.length notes)
-                , aside = [ Ui.when (List.length notes > 1) expandAll ]
-                }
-                [ Keyed.node "div" [ class "card" ] (List.map (resultRow model) notes) ]
-            )
-        ]
+
+
+staleBadge : Html msg
+staleBadge =
+    Ui.pill Ui.Yellow [ title "From an earlier round or before the latest steer" ] [ text "Stale" ]
 
 
 reportCard : Model -> Api.Report -> Html Msg
@@ -227,13 +155,13 @@ reportCard model report =
         label =
             if report.previous then "Previous report" else "Final report"
     in
-    div [ class "completion-report" ]
+    div [ class "result-report" ]
         [ case report.result of
             Just n ->
                 reportNote model report.previous n
 
             Nothing ->
-                Ui.none
+                Ui.when report.previous (div [ class "report-status" ] [ staleBadge ])
         , div [ class "report-tools" ]
             [ toggle open (ShowReport (if open then Nothing else Just url)) "link-btn"
                 [ text ((if open then "Hide " else "Show ") ++ String.toLower label) ]
@@ -267,7 +195,8 @@ reportNote model previous n =
             if previous then "Previous report note" else "Final report note"
     in
     div [ class "report-note" ]
-        [ droppedBadge n
+        [ Ui.when previous staleBadge
+        , droppedBadge n
         , if open then
             Memory.noteBody 0 False n
 
@@ -319,13 +248,8 @@ headingBody first rest =
             Nothing
 
 
-resultRow : Model -> Note -> ( String, Html Msg )
-resultRow model n =
-    ( n.id, Lazy.lazy2 resultBody (Set.member n.id model.expanded) n )
-
-
-resultBody : Bool -> Note -> Html Msg
-resultBody open n =
+resultBody : Bool -> Bool -> Note -> Html Msg
+resultBody open stale n =
     let
         ( heading, excerpt ) =
             case String.lines (String.trim n.text) of
@@ -349,8 +273,7 @@ resultBody open n =
                 [ Html.strong [] [ text (if open then n.id else heading) ]
                 , Ui.when (not open && String.trim excerpt /= "") (span [ class "result-excerpt" ] [ text excerpt ])
                 ]
-            , droppedBadge n
-            , span [ class "muted small" ] [ text ("r" ++ String.fromInt n.rev) ]
+            , span [ class "muted small" ] [ Ui.when stale staleBadge, droppedBadge n, text ("r" ++ String.fromInt n.rev) ]
             ]
         , if open then
             div [ class "expanded-result" ]

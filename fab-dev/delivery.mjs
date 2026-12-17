@@ -24,14 +24,17 @@ try {
   // this workstream never had a review round or a pull request.
   const direct = await (await page.request.get('/v1/workstreams/orders')).json();
   direct.workstream.phase = direct.state.workstream.phase = 'done';
-  direct.state.resultEvidence = ['note:9@2'];
+  direct.state.resultEvidence = ['note:9@2', 'note:10@2:image:1'];
   direct.state.report = {round: 0, status: 'done'};
   const result = (name, text) => ({ id: 'orders/' + name, kind: 'RESULT', rev: 2, text });
   const lead = result('published', '**Gross sales** match the CSV.\n\nCheck the ledger for refunds.');
   const rows = [lead, result('one', 'First check\n\n**March** matches.'), result('two', 'Second check\n\nApril matches.'),
     {id:'orders/child',kind:'TASK'}, result('child/output','Another task')];
   rows[1].images = [{id:'demo',caption:'CSV totals'}];
-  direct.task = {id:'orders',kind:'TASK', evidence:['note:9@2'], links:[{id:rows[1].id,ref:'note:9@2',rev:2}]};
+  rows[2].images = [{id:'demo',caption:'April totals'}];
+  direct.task = {id:'orders',kind:'TASK', evidence:direct.state.resultEvidence, links:[
+    {id:rows[1].id,ref:'note:9@2',rev:2}, {id:rows[2].id,ref:'note:10@2:image:1',rev:2,image:1},
+  ]};
   direct.reports = [{name: 'report.html', url: '/report.html', at: direct.workstream.updatedAt,
     final: true, previous: false, result: lead}];
   await page.addInitScript(() => {
@@ -47,11 +50,41 @@ try {
   await page.route('**/v1/images/demo', route => route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'}));
   await page.route('**/v1/notes?scope=orders', route => route.fulfill({json:{notes:rows}}));
   await page.route('**/v1/workstreams/orders', route => route.fulfill({json:direct}));
+  const finished = structuredClone(direct);
+  rows[1].updatedAt = '2026-01-01T00:00:00Z';
+  rows[2].updatedAt = '2026-01-01T00:00:00Z';
+  direct.workstream.phase = 'build';
+  direct.state = {};
+  direct.task = {id:'orders', kind:'TASK'};
+  direct.reports = [];
+  const refresh = () => page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
   await visit('/ws/orders');
+  await page.getByText('First check').waitFor();
+  assert.equal(await page.locator('.result-toggle').count(), 3);
+  assert.equal(await page.getByText('Stale').count(), 0);
+  await page.locator('.steer-input').fill('Check May');
+  direct.resultsSince = '2026-02-01T00:00:00Z';
+  direct.reports = [{...finished.reports[0], previous:true}];
+  await refresh();
+  await page.locator('.result-report').getByText('Stale').waitFor();
+  const stale = page.locator('.result-row').getByText('Stale');
+  await stale.nth(1).waitFor();
+  // A whole revision reaffirms the first result; an image alone doesn't
+  // reaffirm the second result's conclusion.
+  Object.assign(direct, finished, {resultsSince:direct.resultsSince});
+  await refresh();
   assert.equal(await page.getByRole('link', {name:'Final report · open in new tab'}).getAttribute('href'), '/report.html');
+  assert.equal(await stale.count(), 1);
+  assert(await page.locator('.result-row').nth(1).getByText('Stale').isVisible());
+  rows[2].updatedAt = '2026-03-01T00:00:00Z';
+  rows[2].rev++;
+  await refresh();
+  await page.getByText('Stale').first().waitFor({state:'hidden'});
+  assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
+  assert.equal(await page.locator('.step-dot:visible').count(), 3);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
   assert.equal(await page.locator('.planned, .rounds, a[href*="/pull/"]').count(), 0);
-  await page.locator('.completion-proof').getByText('orders/one · rev 2').waitFor();
+  await page.locator('.task-evidence .list-item').getByText('orders/one · rev 2').waitFor();
   await page.locator('.result-toggle').nth(1).waitFor();
   assert.equal(await page.locator('.result-toggle').count(), 2);
   assert.equal(await page.locator('.expanded-result, iframe, .result-row img').count(), 0);
@@ -64,7 +97,7 @@ try {
   for (const row of await page.locator('.result-toggle').all()) await row.click();
   assert.equal(loads, 0);
   await page.getByText('Show final report').click();
-  const frame = page.frameLocator('.completion-report iframe');
+  const frame = page.frameLocator('.result-report iframe');
   await frame.locator('summary').press('Enter');
   assert.equal(await frame.locator('details[open]').count(), 1);
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
@@ -76,9 +109,6 @@ try {
   assert.equal(await frame.locator('details[open]').count(), 1);
   assert.equal(loads, 1);
   await page.getByText('Hide final report').click();
-  await page.locator('.continue-work summary').click();
-  await page.locator('.steer-input').fill('Check May');
-  await page.locator('.past-activity > summary').click();
   await page.locator('#raw-toggle').click();
   assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
   console.log('✔ private results, note comparison and open report through refresh');
@@ -110,7 +140,24 @@ try {
 
   // Real callbacks into a seeded, unsettled build. No navigation or reload.
   await visit('/ws/typo');
-  await page.getByRole('heading', { name: 'Delivery', exact: true }).waitFor({state:'hidden'});
+  await page.locator('#steer').waitFor();
+  await page.waitForFunction(() => window.feed?.readyState === EventSource.OPEN);
+  const note = {id:'typo/metrics/count', kind:'RESULT', text:'Count was 422'};
+  const csv = 'count\n422\n';
+  const manifest = {note, files:[{name:'study.csv', size:csv.length}]};
+  await post(`/v1/note-uploads/${randomUUID()}`, Buffer.from(JSON.stringify(manifest) + '\n' + csv));
+  await page.locator('.result-toggle').getByText(note.text).click();
+  const download = await page.getByRole('link', {name:'Download study.csv'}).getAttribute('href');
+  assert.match(download, /^\/v1\/note-files\/note:\d+@1\/1$/);
+  assert.equal(await (await page.request.get(download)).text(), csv);
+  // Creating a nearer TASK and revising its result must update the parent tab.
+  await post('/v1/workstreams', {path:'typo/metrics', title:'Count orders', repo:'sample/atlas'});
+  await page.locator('.rail .note-line').getByText(note.text).waitFor();
+  assert.equal(await page.locator('.result-row').count(), 0);
+  await post('/v1/notes', {...note, text:'Count was actually 678'});
+  await page.locator('.rail .note-line').getByText('Count was actually 678').waitFor();
+  assert.equal(await page.locator('.result-row').count(), 0);
+  console.log('✔ revision download and live transfer of results to a child task');
   const submit = (id, data) => post(`/v1/workstreams/${id}/delivery/submit`, {
     token: `test-${id}`, attempt: '2:1', nonce: randomUUID(), ...data,
   });
@@ -124,9 +171,9 @@ try {
   await page.locator('.answer').getByText('Missing default').waitFor();
   await page.locator('.answer').getByText('Updated the default').waitFor();
   await visit('/ws/sample');
-  await page.locator('.completion-status').getByText(/writing the final report/).waitFor();
+  await page.locator('.report-status').getByText(/writing the final report/).waitFor();
   await submit('sample', { html: '<html>PRIVATE REPORT</html>' });
-  await page.locator('.completion-status').getByText('Private report submitted').waitFor();
+  await page.locator('.report-status').getByText('Private report submitted').waitFor();
   assert(!(await page.content()).includes('PRIVATE REPORT'));
   console.log('✔ live revision, answer and private report');
 
@@ -153,8 +200,11 @@ try {
   await drafts.nth(1).waitFor();
   assert.equal(await drafts.count(), 2);
   assert.equal(await cards.count(), 0);
+  await page.locator('.main').getByText('Show final report').waitFor();
+  assert.equal(await page.locator('.step-dot:visible').count(), 5);
+  assert.equal(await page.locator('.result-row, iframe').count(), 0);
   await shots('drafts');
-  await page.getByRole('link', {name: 'Result note'}).click();
+  await page.getByRole('link', {name: /Final report note/}).click();
   await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
   console.log('✔ planned stack through two opened drafts');
 
@@ -166,14 +216,19 @@ try {
   stack.task.evidence = stack.state.prs.map(pr => pr.url);
   await page.route('**' + stackPath, route => route.fulfill({ json: stack }));
   await visit('/ws/atlas/export');
-  await page.getByText('Merged stack').waitFor();
-  assert.equal(await page.locator('.completion-proof a').count(), 2);
+  await page.locator('.step-done .step-dot').nth(4).waitFor();
+  assert.equal(await page.locator('.task-evidence a').count(), 2);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Gate','Deliver','Done']);
   await page.getByText('Show final report').click();
   await frame.getByText('Export orders', {exact:true}).waitFor();
   assert.equal(await page.frames()[1].evaluate(() => self.origin), 'null');
   await page.setViewportSize({width:375,height:800});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(await page.locator('.stepper').evaluate(el => el.scrollWidth <= el.clientWidth &&
+    el.querySelector('.step:last-child .step-label').getBoundingClientRect().right <= el.getBoundingClientRect().right));
+  assert.equal(await page.locator('.step-round:visible').count(), 2);
+  const shortcut = page.getByRole('link', {name:'Task & evidence'});
+  assert((await shortcut.boundingBox()).y < (await page.locator('.results-card').boundingBox()).y);
   stack.workstream.title = 'Verify refunds for ' + 'an-unusually-long-order-identifier'.repeat(5);
   stack.reports[0].previous = true;
   stack.state.report = {status:'failed'};
@@ -189,14 +244,14 @@ try {
   first.state = 'CLOSED';
   stack.task.evidence = ['Unit tests passed', replacement.url, 'Smoke check passed'];
   await page.reload({waitUntil:'domcontentloaded'});
-  const single = page.getByText('Merged pull request', {exact:true});
+  const single = page.locator('.task-evidence .chip-merged').first();
   await single.waitFor();
-  const proofs = page.locator('.completion-proof');
+  const proofs = page.locator('.task-evidence .list-item');
   assert.equal(await proofs.count(), 3);
   assert.equal(await proofs.nth(0).innerText(), 'Unit tests passed');
   assert.equal(await proofs.nth(1).locator('a.chip-merged').getAttribute('href'), replacement.url);
   assert.equal(await proofs.nth(2).innerText(), 'Smoke check passed');
-  assert.equal(await page.locator('.completion-pull a.chip-closed').getAttribute('href'), first.url);
+  assert.equal(await page.locator('.rail a.chip-closed').getAttribute('href'), first.url);
 
   // A steer can also leave two *merged* PRs on a single branch.
   first.state = 'MERGED';
@@ -204,7 +259,7 @@ try {
   await page.reload({waitUntil:'domcontentloaded'});
   await single.waitFor();
   assert.deepEqual(await proofs.locator('a.chip-merged').evaluateAll(links => links.map(a => a.href)), stack.task.evidence);
-  assert.equal(await page.locator('.completion-pull').count(), 0);
+  assert.equal(await page.locator('.rail .chip-merged').count(), 2);
   await page.setViewportSize({width:1320,height:960});
   await page.unroute('**' + stackPath);
   console.log('✔ merged stack, sandboxed publication and mobile layout');

@@ -717,6 +717,7 @@ type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
     , steers : List String
+    , resultsSince : Int
     , parents : List String
     , session : String
     , state : D.Value
@@ -737,6 +738,7 @@ workstreamDetail =
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
         |> andMap (strs "steers")
+        |> andMap (time "resultsSince")
         |> andMap (strs "parents")
         |> andMap (str "session")
         |> andMap (opt "state" D.value E.null)

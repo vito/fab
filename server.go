@@ -524,20 +524,18 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Like the note reader, resolve only explicit revision citations. The
 	// completion evidence may refer to a different revision than today's.
-	if ws.Phase == "done" {
-		var cards []*Note
-		if task != nil {
-			cards = append(cards, &task.Note)
+	var cards []*Note
+	if task != nil {
+		cards = append(cards, &task.Note)
+	}
+	for _, report := range reports {
+		if report.Result != nil {
+			cards = append(cards, report.Result)
 		}
-		for _, report := range reports {
-			if report.Result != nil {
-				cards = append(cards, report.Result)
-			}
-		}
-		if err := s.st.attachLinks(ctx, cards...); err != nil {
-			storeError(w, err)
-			return
-		}
+	}
+	if err := s.st.attachLinks(ctx, cards...); err != nil {
+		storeError(w, err)
+		return
 	}
 	parents := []string{}
 	for _, a := range Ancestors(id) {
@@ -559,18 +557,30 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	// A steer (even during Build) or a return to Build can supersede
+	// earlier results. Look beyond the recent activity window.
+	var resultsSince string
+	err = s.st.db.QueryRowContext(ctx, `SELECT coalesce((SELECT at FROM feed WHERE ws = ? AND (
+		(type = 'step' AND json_extract(data, '$.kind') = 'steer') OR
+		(type = 'transition' AND json_extract(data, '$.to') = 'build' AND json_extract(data, '$.from') != 'intake')
+	) ORDER BY seq DESC LIMIT 1), '')`, id).Scan(&resultsSince)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"steers":     steers,
-		"task":       task,
-		"parents":    parents,
-		"workstream": ws,
-		"session":    session,
-		"state":      state,
-		"delivery":   delivery,
-		"agents":     agents,
-		"questions":  qs,
-		"reports":    reports,
-		"log":        conversationFeed(r, feed),
+		"resultsSince": resultsSince,
+		"steers":       steers,
+		"task":         task,
+		"parents":      parents,
+		"workstream":   ws,
+		"session":      session,
+		"state":        state,
+		"delivery":     delivery,
+		"agents":       agents,
+		"questions":    qs,
+		"reports":      reports,
+		"log":          conversationFeed(r, feed),
 		// Provenance: where links to traces go (null without a Cloud
 		// org), the workstream's sessions and their traces, and fab's own
 		// trace (what fab did from its own session, a message you sent).
@@ -900,7 +910,7 @@ func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	if err := s.st.attachQuestions(r.Context(), out); err != nil {
+	if err := s.st.attachListRevisions(r.Context(), out); err != nil {
 		storeError(w, err)
 		return
 	}
@@ -1267,7 +1277,8 @@ func (s *server) workstreamEvents(w http.ResponseWriter, r *http.Request) {
 
 // events streams the feed as server-sent events. The cursor is a feed seq:
 // ?since=N (or Last-Event-ID) resumes after N; ?since=0 replays everything;
-// without one, only new entries are sent. ?ws= narrows to one workstream.
+// without one, only new entries are sent. ?ws= follows one workstream
+// including changes to notes in its subtree (see Store.Feed).
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	fl, ok := w.(http.Flusher)

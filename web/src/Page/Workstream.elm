@@ -16,8 +16,9 @@ import Html.Attributes exposing (attribute, class, classList, disabled, href, id
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
-import Page.Completed as Completed
 import Page.Findings as Findings
+import Page.Memory as Memory
+import Page.Results as Results
 import Json.Decode as D
 import Json.Encode as E
 import Needs
@@ -36,7 +37,6 @@ type alias Model =
     , lastRead : Dict String Int
     , steerRequest : Int
     , steerEditedSinceSend : Bool
-    , revealSteer : Bool
     , upgrade : Upgrade
     , upgradeRequest : Int
     , tickRequest : Int
@@ -48,7 +48,7 @@ type alias Model =
     , queues : List Api.Queue
     , blockers : Dict String Note
     , cards : Needs.Model
-    , completed : Completed.Model
+    , results : Results.Model
     , findings : Findings.Model
     , delete : Delete.Model
     , open : Set String
@@ -92,7 +92,7 @@ type Read
 
 type Msg
     = Loaded Int Read
-    | Completion Completed.Msg
+    | ResultMsg Results.Msg
     | Review Findings.Msg
     | CheckedUpgrade Int (Result Api.Error String)
     | UpgradeSession
@@ -129,7 +129,6 @@ init _ wsId agent =
             , lastRead = Dict.empty
             , steerRequest = 0
             , steerEditedSinceSend = False
-            , revealSteer = False
             , upgrade = Checking
             , upgradeRequest = 0
             , tickRequest = 0
@@ -141,7 +140,7 @@ init _ wsId agent =
             , queues = []
             , blockers = Dict.empty
             , cards = Needs.init
-            , completed = Completed.init
+            , results = Results.init
             , findings = Findings.inline wsId
             , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
@@ -171,30 +170,6 @@ scrollTo handle =
         |> Task.andThen (\_ -> Dom.getElement ("agent-" ++ handle))
         |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
         |> Task.attempt (\_ -> NoOp)
-
-
--- Wait for the local POST to succeed and the form to move out of Done,
--- in either order. A failed handoff can skip straight to Failed.
-revealContinuation : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
-revealContinuation ( model, cmd ) =
-    if not model.revealSteer || model.steerStatus == Sending then
-        ( model, cmd )
-
-    else
-        case Maybe.map (\d -> d.ws.phase) model.detail of
-            Just "done" ->
-                ( model, cmd )
-
-            Nothing ->
-                ( model, cmd )
-
-            Just _ ->
-                ( { model | revealSteer = False }, cmd )
-                    |> withCmd
-                        (Dom.getElement "steer"
-                            |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
-                            |> Task.attempt (\_ -> NoOp)
-                        )
 
 
 reload : Model -> ( Model, Cmd Msg )
@@ -282,7 +257,6 @@ applyRead request response model =
                     |> Cmd.batch
                     |> Cmd.map (Loaded request)
                 )
-                    |> revealContinuation
 
         GotDetail (Err e) ->
             if e.status == 404 then
@@ -335,8 +309,8 @@ update shared msg model =
             else
                 ( model, Cmd.none )
 
-        Completion sub ->
-            ( { model | completed = Completed.update sub model.completed }, Cmd.none )
+        ResultMsg sub ->
+            ( { model | results = Results.update sub model.results }, Cmd.none )
 
         Review sub ->
             let
@@ -423,7 +397,7 @@ update shared msg model =
             ( { model | steer = s, steerEditedSinceSend = True }, Cmd.none )
 
         DismissSteerStatus ->
-            ( { model | steerStatus = Idle, revealSteer = False }, Cmd.none )
+            ( { model | steerStatus = Idle }, Cmd.none )
 
         SendSteer ->
             if not (hasTarget model) || String.trim model.steer == "" then
@@ -434,12 +408,7 @@ update shared msg model =
                     next =
                         model.steerRequest + 1
                 in
-                ( { model
-                    | steerStatus = Sending
-                    , steerRequest = next
-                    , steerEditedSinceSend = False
-                    , revealSteer = Maybe.map (\d -> d.ws.phase) model.detail == Just "done"
-                  }
+                ( { model | steerStatus = Sending, steerRequest = next, steerEditedSinceSend = False }
                 , Api.steer model.id (String.trim model.steer) (Steered next)
                 )
 
@@ -455,10 +424,9 @@ update shared msg model =
                                 | steer = if model.steerEditedSinceSend then model.steer else ""
                                 , steerStatus = Receipt "Sent to the factory."
                             }
-                            |> revealContinuation
 
                     Err e ->
-                        ( { model | steerStatus = Receipt e.message, revealSteer = False }, Cmd.none )
+                        ( { model | steerStatus = Receipt e.message }, Cmd.none )
 
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
@@ -692,47 +660,25 @@ page shared model d =
         st =
             withSubmissions d.delivery (stateOf d.state)
 
-        done =
-            d.ws.phase == "done"
-
         ( results, context ) =
-            if done then Completed.splitNotes model.id model.notes else ( [], model.notes )
-
-        work =
-            div [ class "main" ]
-                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
-                , if done then
-                    details [ class "continue-work card" ]
-                        [ summary [] [ Ui.icon Icon.chevronRight, b [] [ text "Continue with a steer" ], span [ class "muted small" ] [ text "Reopens build" ] ]
-                        , steerBox model
-                        ]
-
-                  else
-                    steerBox model
-                , Ui.when (not done || d.agents /= []) (agentsSection shared model d)
-                , if done then
-                    details [ class "past-activity card" ]
-                        [ summary [] [ Ui.icon Icon.chevronRight, b [] [ text "Activity" ] ]
-                        , activity shared model d
-                        ]
-
-                  else
-                    activity shared model d
-                ]
+            Results.splitNotes model.id model.notes
     in
-    div [ classList [ ( "completed", done ) ] ]
+    div []
         [ header shared model d st
         , div [ class "layout" ]
-            [ if done then Html.map Completion (Completed.outcomes model.completed d st results) else work
+            [ div [ class "main" ]
+                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                , steerBox model
+                , Html.map ResultMsg (Results.view model.results d st.report results)
+                , agentsSection shared model d
+                , activity shared model d
+                ]
             , Html.aside [ class "rail" ]
-                [ Ui.when done (Completed.evidence d.task st.prs)
-                , Ui.when done (instructions d)
-                , Ui.when (not done || model.needs /= [])
-                    (Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-                        [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
-                    )
+                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
+                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
                 , blockedBy d model
-                , Ui.when (not done) (delivery shared d st)
+                , taskEvidence d.task st.prs
+                , delivery d st
                 , gates model.findings d st
                 , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
                     g :: _ ->
@@ -752,11 +698,9 @@ page shared model d =
 
                     [] ->
                         Ui.none
-                , Ui.when done (Completed.pullHistory d.task st.prs)
                 , notesSection { model | notes = context }
                 , detailsSection shared model d
                 ]
-            , Ui.when done work
             ]
         ]
 
@@ -840,10 +784,10 @@ header shared model d st =
                     [] ->
                         Ui.none
                 ]
-                ++ (if w.phase == "done" then [] else List.map Ui.prChip st.prs)
+                ++ List.map Ui.prChip st.prs
             )
         , stepper w.phase st.round (st.resultEvidence /= [])
-        , Ui.when (w.phase /= "done") (instructions d)
+        , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
             Upgrading ->
@@ -916,7 +860,9 @@ instructions d =
             case d.task of
                 Just n ->
                     a [ class "task-link", href (Api.readHref n.id) ]
-                        [ Ui.icon Icon.listTodo, text (if Api.hasBody n.text then "Read task" else "Task · title only") ]
+                        [ Ui.icon Icon.listTodo
+                        , text (if n.evidence /= [] then "Task & evidence" else if Api.hasBody n.text then "Read task" else "Task · title only")
+                        ]
 
                 Nothing ->
                     Ui.none
@@ -981,7 +927,7 @@ stepper phase r withResults =
             else
                 ""
     in
-    div [ class "stepper", classList [ ( "failed", phase == "failed" ), ( "results", withResults ) ] ]
+    div [ class "stepper", classList [ ( "failed", phase == "failed" ) ] ]
         (List.indexedMap
             (\i p ->
                 let
@@ -1807,68 +1753,49 @@ plannedPulls d st =
     List.indexedMap preview layers |> List.filterMap identity
 
 
-delivery : Shared -> WorkstreamDetail -> State -> Html Msg
-delivery shared d st =
+delivery : WorkstreamDetail -> State -> Html Msg
+delivery d st =
     let
-        planned =
-            plannedPulls d st
+        cited =
+            Maybe.map .evidence d.task |> Maybe.withDefault []
 
-        final =
-            List.filter .final d.reports |> List.head
+        other =
+            List.filter (\pr -> not (List.member pr.url cited)) st.prs
+
+        rows =
+            List.map pullRow other ++ plannedPulls d st
     in
-    Ui.when (planned /= [] || st.prs /= [] || final /= Nothing || st.report /= "")
-        (Ui.section { icon = Icon.packageCheck, title = "Delivery", count = Nothing, aside = [] }
-            [ div [ class "list" ]
-                (List.map
-                    (\pr ->
-                        div [ class "list-item" ]
-                            [ Ui.prChip pr
-                            , span [ class "ellipsis" ] [ text (if pr.title == "" then pr.branch else pr.title) ]
-                            ]
-                    )
-                    st.prs
-                    ++ planned
-                    ++ [ case final of
-                            Just r ->
-                                div [ class "list-item" ]
-                                    [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text (if r.previous then "Previous report" else "Final report") ]
-                                    , case r.result of
-                                        Just result ->
-                                            a [ href (Api.readHref result.id) ] [ text "Result note" ]
+    Ui.when (rows /= [])
+        (Ui.section { icon = Icon.gitPullRequest, title = if cited == [] then "Delivery" else "Other pull requests", count = Nothing, aside = [] }
+            [ div [ class "list" ] rows ]
+        )
 
-                                        Nothing ->
-                                            Ui.none
-                                    , Ui.timeAgo shared.clock r.at
-                                    ]
 
-                            Nothing ->
-                                Ui.none
-                       , -- Activity only shows recent events. Keep the disk copy
-                         -- reachable even after its publication has scrolled out.
-                         case List.filter (\r -> r.previous && not r.final) d.reports |> List.head of
-                            Just old ->
-                                div [ class "list-item" ]
-                                    [ a [ href old.url, target "_blank" ] [ text "Legacy report" ]
-                                    , Ui.timeAgo shared.clock old.at
-                                    ]
+pullRow : Api.Pull -> Html msg
+pullRow pr =
+    div [ class "list-item" ]
+        [ Ui.prChip pr
+        , span [ class "ellipsis" ] [ text (if pr.title == "" then pr.branch else pr.title) ]
+        ]
 
-                            Nothing ->
-                                Ui.none
-                       , case st.report of
-                            "submitted" ->
-                                div [ class "list-item hint" ] [ Ui.icon Icon.check, text "Private report submitted" ]
 
-                            "writing" ->
-                                div [ class "list-item hint" ] [ Ui.spinner, text "The reporter is writing the report." ]
+taskEvidence : Maybe Note -> List Api.Pull -> Html msg
+taskEvidence task pulls =
+    let
+        item n ref =
+            case List.filter (\pr -> pr.url == ref) pulls |> List.head of
+                Just pr ->
+                    pullRow pr
 
-                            "failed" ->
-                                div [ class "list-item hint" ] [ Ui.icon Icon.circleAlert, text "The reporter wrote no report." ]
+                Nothing ->
+                    div [ class "list-item" ] [ Memory.evidence n ref ]
 
-                            _ ->
-                                Ui.none
-                       ]
-                )
-            ]
+        items =
+            Maybe.map (\n -> List.map (item n) n.evidence) task |> Maybe.withDefault []
+    in
+    Ui.when (items /= [])
+        (Ui.section { icon = Icon.listTodo, title = "Task evidence", count = Nothing, aside = [] }
+            [ div [ class "list task-evidence" ] items ]
         )
 
 
