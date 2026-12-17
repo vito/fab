@@ -264,8 +264,18 @@ function gestures(dialog, { wake, tap, swipe, adjust }) {
     lastScale = event.scale;
   });
 
-  let start, dragged, pinched;
+  // Keep the modal in place through the click generated after touchend.
+  // Removing it on pointerup can send that click to an answer underneath.
+  let start, dragged, pinched, pendingTap;
+  dialog.addEventListener('click', event => {
+    if (!pendingTap || !event.detail) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tap(pendingTap);
+    pendingTap = null;
+  }, true);
   dialog.onpointerdown = event => {
+    pendingTap = null;
     if (event.button !== 0 || event.target.closest('button, p')) return;
     wake();
     dialog.setPointerCapture(event.pointerId);
@@ -301,7 +311,7 @@ function gestures(dialog, { wake, tap, swipe, adjust }) {
     const dx = event.x - start.x;
     const dy = event.y - start.y;
     if (!dragged && distance(start, event) <= 5) {
-      tap(start);
+      pendingTap = start;
     } else if (Math.abs(dx) > Math.max(48, 1.4 * Math.abs(dy))) {
       swipe(dx);
     }

@@ -666,7 +666,6 @@ try {
   await touch('touchStart', 80);
   await touch('touchMove', 270);
   await touch('touchEnd');
-  await cdp.detach();
   assert.equal(await viewer.locator('p').innerText(), 'Preview 1');
   await page.keyboard.press('Escape');
   await viewer.waitFor({state: 'detached'});
@@ -675,9 +674,29 @@ try {
   await image.waitFor();
   await page.mouse.click(30, 120);
   await viewer.waitFor({state: 'detached'});
+  // Dismissing without animation must still consume the synthesized touch
+  // click. Put a real answer under the backdrop, below the fitted image.
+  const lastLayout = gallery.getByText('Last layout', {exact: true});
+  const spot = await lastLayout.evaluate(button => {
+    scrollBy(0, button.getBoundingClientRect().top - 610);
+    const rect = button.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    if (!button.contains(document.elementFromPoint(x, y))) throw Error('answer not exposed');
+    return { x, y };
+  });
+  const writes = mutations.length;
+  await thumb.click();
+  await image.waitFor();
+  assert(await viewer.evaluate((el, {x,y}) => document.elementFromPoint(x, y) === el, spot));
+  await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [spot]});
+  await touch('touchEnd');
+  await viewer.waitFor({state: 'detached'});
+  await cdp.detach();
+  assert.equal((await read('gallery/layout')).note.kind, 'QUESTION');
+  assert.deepEqual(mutations.slice(writes), [], 'backdrop tap must not submit an answer');
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith('/answer') && r.ok()),
-    gallery.getByText('Last layout', {exact: true}).click(),
+    lastLayout.click(),
   ]);
   await visit('/memory?note=gallery%2Flayout');
   await page.locator('.history .private-thumb').first().waitFor();
