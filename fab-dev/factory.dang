@@ -652,11 +652,41 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   # Half merged, then a steer's round changes layer 2: it is rewritten onto
   # the base, as GitHub moved it when the layer below merged.
   let halfState = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "OPEN", "")))
-  let resteered = nextState(stepOf(f, halfState, steerEv("Tweak the docs."), none))
-  let rebuilt = nextState(stepOf(f, resteered, settledEv(builderH), stackPlan("s1", "s3")))
+  let resume = stepOf(f, halfState, steerEv("Tweak the docs."), none)
+  let msg = parsed(resume).sends[0]!.message
+  assert { msg.contains("fab/typo/2-docs") and !msg.contains("1-core") }
+  let resteered = nextState(resume)
+  let opening = f.replacementTask(state: resteered, kickback: false)
+  assert { opening.contains("Never recreate") and !opening.contains("1-core") and !opening.contains("Push every layer") }
+  # The old submission still has both layers. The first ref is gone.
+  let rebuilt = nextState(stepOf(f, resteered, settledEv(builderH), stackPlan("", "s3")))
+  let missing = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "")))
+  assert { missing.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
+  let onBase = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "b0")))
+  assert { onBase.state.failure!.error.contains("2-docs has no commits on top of main") }
   let regated = nextState(stepOf(f, rebuilt, ev("tick"), gateSaid("s3", passReport)))
   let rp = deliverPlanOf(f, regated, "")
   assert(message: toString(rp.map { a => [a.branch, a.action, a.base] })) { rp.map { a => [a.action, a.base] } == [["merged", "main"], ["edit", "main"]] }
+
+  assert { rp[1]!.number == 12 and !rp[1]!.body.contains("Depends on") }
+  let reviewed: {{gates: [{{head: String!, branches: [String!]!, boundaries: [String!]!}}!]!}}! = JSON.decode(regated)
+  assert { reviewed.gates.map { g => g.branches } == [["fab/typo/1-core", "fab/typo/2-docs"], ["fab/typo/2-docs"]] }
+  assert { reviewed.gates[1]!.boundaries.isEmpty and reviewed.gates[1]!.head == "s3" }
+  let upper = JSON.encode({{pulls: [{{repo: "vito/fab", branch: "fab/typo/2-docs", base: "main", layer: 2, number: 12, url: "u12", state: "OPEN", head: "s3"}}]}})
+  let synced = nextState(stepOf(f, regated, ev("tick"), upper))
+  assert { deliverPlanOf(f, synced, "").map { a => a.action } == ["merged", "view"] }
+  let finished = parsed(stepOf(f, synced, ev("tick"), upper.replace("OPEN", "MERGED")))
+  assert { finished.state.workstream.phase == "done" and finished.state.prs.map { p => p.number } == [11, 12] }
+
+  # Explicit replan: keep original slots and the new attachment version.
+  let suffix = JSON.encode({{builderState: "IDLE", baseHead: "b0", plan: {{byBuilder: true, images: "shots", layers: [{{layer: 2, branch: "fab/typo/2-docs", head: "s3", title: "Revised", body: "![shot](tmp/shot.png)"}}]}}}})
+  let revised = stepOf(f, resteered, settledEv(builderH), suffix)
+  assert { parsed(revised).state.plan!.layers.map { l => l.head } == ["s1", "s3"] }
+  let delivered = nextState(stepOf(f, nextState(revised), ev("tick"), gateSaid("s3", passReport)))
+  let edit = deliverPlanOf(f, delivered, "")[1]!
+  assert { delivered.contains("shots") and edit.title == "Revised" and edit.body.contains("tmp/shot.png") and edit.number == 12 }
+  assert { parsed(stepOf(f, started, settledEv(builderH), suffix)).state.workstream.phase == "failed" }
+  assert { parsed(stepOf(f, resteered, settledEv(builderH), suffix.replace("2-docs", "2-other"))).state.workstream.phase == "failed" }
 
   # A steer turns the single pull request into a stack: the new layers
   # open, then the old one is closed, and done needs only the new ones.
@@ -1036,6 +1066,11 @@ let deliveryFixture(source: Workspace!): Service! {
 let checkFactoryHandoff(source: Workspace!): String! {
   let svc = deliveryFixture(source)
   let d = Dagger.delivery(workstream: "typo", fab: svc, writer: "test-typo")
+  let partial = Dagger.delivery(workstream: "partial", fab: svc, writer: "test-partial")
+  let remaining = partial.planPullRequests(ws: source, branches: ["fab/partial/2-docs"], titles: ["docs"], bodies: ["updated"])
+  assert { remaining.contains("2-docs") }
+  let invalid = partial.planPullRequests(ws: source, branches: ["fab/partial/2-other"], titles: ["docs"], bodies: ["updated"]) rescue { err: Error! => "refused" }
+  assert { invalid == "refused" }
   let first = d.planPullRequests(ws: source, branches: ["fab/typo/1-x"], titles: ["first"], bodies: ["x"])
   let revised = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core", "docs"], bodies: ["a", "b"])
   let answer = d.answerFinding(round: 1, finding: 1, status: DeliveryFindingStatus.DECLINED, note: "not applicable")

@@ -19,7 +19,7 @@ func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, 
 	for _, pr := range cur.PRs {
 		planned = planned || pr.Number != nil
 	}
-	if planned || cur.Plan != nil && cur.Plan.ByBuilder || cur.Round.Gate != 0 ||
+	if planned || cur.Plan.ByBuilder || cur.Round.Gate != 0 ||
 		cur.Round.RepairGate != 0 || cur.LastGate != nil || len(cur.Questions) != 0 {
 		f.Problem = "cannot replace a PR plan, review or pending question with results"
 		return nil

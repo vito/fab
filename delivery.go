@@ -129,11 +129,64 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 	return json.Marshal(fields)
 }
 
+// Only a numbered PR on this branch can retire a plan entry. A branch
+// may have several PRs across steers: only the last one counts. Never
+// exempt the tip (including a single-PR plan) from pushed-head checks.
+func latestPull(prs []trackedPull, branch string) *trackedPull {
+	for i := len(prs) - 1; i >= 0; i-- {
+		p := &prs[i]
+		if p.Branch == branch && p.Number != nil && *p.Number > 0 {
+			return p
+		}
+	}
+	return nil
+}
+
+type planHeads struct {
+	ByBuilder bool
+	Layers    []struct{ Branch, Head string }
+}
+
+func (plan planHeads) mergedPrefix(prs []trackedPull) int {
+	n := 0
+	for n < len(plan.Layers)-1 {
+		p := latestPull(prs, plan.Layers[n].Branch)
+		if p == nil || p.State != "MERGED" {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// A continuation can omit the merged prefix, not pick arbitrary layer
+// numbers or silently replace a surviving PR. Check after replay detection:
+// an acknowledged submission remains valid across subsequent merges.
+func (cur deliveryState) acceptsPlan(layers []proposedLayer) bool {
+	prior := cur.Plan.Layers
+	n := cur.Plan.mergedPrefix(cur.PRs)
+	if n == 0 {
+		return layers[0].Layer == 1
+	}
+	if layers[0].Layer != 1 {
+		prior = prior[n:]
+	}
+	if len(prior) != len(layers) {
+		return false
+	}
+	for i, l := range layers {
+		if prior[i].Branch != l.Branch {
+			return false
+		}
+	}
+	return true
+}
+
 type deliveryState struct {
 	Agents         []StateAgent
 	Round          struct{ Build, Gate, RepairGate, Assignment int }
-	Plan           *struct{ ByBuilder bool }
-	PRs            []struct{ Number *int }
+	Plan           planHeads
+	PRs            []trackedPull
 	Questions      []json.RawMessage
 	ResultEvidence []string
 	Workstream     struct{ Phase string }
@@ -192,10 +245,14 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 		if len(in.Layers) == 0 || len(in.Layers) > 8 {
 			return "", nil, bad
 		}
+		first := in.Layers[0].Layer
+		if first < 1 || first > 9-len(in.Layers) {
+			return "", nil, bad
+		}
 		for i, l := range in.Layers {
 			b := l.Branch
-			prefix := fmt.Sprintf("fab/%s/%d-", ws, i+1)
-			if l.Layer != i+1 || !strings.HasPrefix(b, prefix) || b == prefix || !planBranch.MatchString(b) || strings.Contains(b, "..") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock") || strings.TrimSpace(l.Title) == "" {
+			prefix := fmt.Sprintf("fab/%s/%d-", ws, first+i)
+			if l.Layer != first+i || !strings.HasPrefix(b, prefix) || b == prefix || !planBranch.MatchString(b) || strings.Contains(b, "..") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock") || strings.TrimSpace(l.Title) == "" {
 				return "", nil, bad
 			}
 			seen := map[string]bool{}
@@ -358,6 +415,10 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 			storeError(w, err)
 			return
 		}
+	}
+	if slot == "plan" && !cur.acceptsPlan(in.Layers) {
+		httpError(w, 400, errors.New("start a new stack at 1 or list the surviving branches of the existing stack in order"))
+		return
 	}
 	if busy {
 		httpError(w, 503, errors.New("step in progress"))

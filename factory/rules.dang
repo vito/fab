@@ -443,9 +443,15 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # The builder's plan as it stands, with the heads it left: observed, or
   # (canned observations, or a builder that planned nothing) the state's
   # plan with `head` as its top layer's head.
-  let plan = o.plan ?? planAt(r.state, o.head ?? "")
+  let plan = continuedPlan(r.state, o.plan ?? planAt(r.state, o.head ?? ""))
+  if (!mergedPrefix(r.state).isEmpty and plan.layers.map { l => l.branch } != layersOf(r.state).map { l => l.branch }) {
+    return r.fail("build", "the plan must retain the surviving branches of the stack in order")
+  }
   # The plan rules are the delivery tools' (delivery/), so the tool refuses
   # what this would.
+  if (!plan.layers.map { l, i => l.layer == i + 1 }.all { ok => ok }) {
+    return r.fail("build", "the builder's pull request plan is unusable: invalid layer numbers")
+  }
   let problems = Dagger.delivery(workstream: r.state.workstream.wsid).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder)
   if (!problems.isEmpty) {
     return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
@@ -453,9 +459,11 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # Before recording a completed build: keep an interrupted kick-back
   # active for a replacement builder. A partial push still needs checking.
   if (!waitingOn.isEmpty) {
-    let previous = layersOf(d.state)
-    let unchanged = plan.layers.length == previous.length and plan.layers.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
-    if (unchanged or plan.layers.all { l => l.head == "" }) {
+    let previous = activeLayers(d.state)
+    let nMerged = mergedPrefix(d.state).length
+    let proposed = plan.layers.filter { l => l.layer > nMerged }
+    let unchanged = proposed.length == previous.length and proposed.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
+    if (unchanged or proposed.all { l => l.head == "" }) {
       return d.park(waitingOn)
     }
   }
@@ -470,21 +478,22 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   r.state.plan = plan
   r.state.prs = placeholders(r.state)
   let said = excerpt(reply, 300)
-  let unpushed = plan.layers.find { l => l.head == "" }
+  let active = activeLayers(r.state)
+  let unpushed = active.find { l => l.head == "" }
   if (unpushed != null) {
     return r.fail("build", `the builder finished without pushing to ${unpushed.branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
   }
   let below = o.baseHead ?? ""
-  let empty = plan.layers.find { l =>
-    let under = if (l.layer == 1) { below } else { (plan.layers[l.layer - 2] ?? Layer(branch: "")).head }
+  let empty = active.find { l =>
+    let under = if (l.layer == active[0]!.layer) { below } else { (plan.layers[l.layer - 2] ?? Layer(branch: "")).head }
     l.head == under
   }
   if (empty != null) {
-    let under = if (empty.layer == 1) { d.state.workstream.base } else { (plan.layers[empty.layer - 2] ?? Layer(branch: "?")).branch }
+    let under = layerBase(r.state, empty.layer)
     return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
   }
   r.state.round.repairGate = null
-  let shape = if (plan.layers.length == 1) { top.branch } else { `a stack of ${toString(plan.layers.length)} (${plan.layers.map { l => l.branch }.join(", ")})` }
+  let shape = if (active.length == 1) { top.branch } else { `a stack of ${toString(active.length)} (${active.map { l => l.branch }.join(", ")})` }
   let noted = if (plan.byBuilder) { r } else { r.note("still no planPullRequests after a reminder: falling back to one pull request with the workstream's title and a placeholder description") }
   noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
 }
@@ -501,9 +510,9 @@ let gating(d: Step!, o: Observed!): Step! {
   let verdict = if (review != null) { reviewVerdict(d.state.lastGate, review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let r = d
-  r.state.plan = o.plan ?? planAt(d.state, head)
+  r.state.plan = continuedPlan(d.state, o.plan ?? planAt(d.state, head))
   let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: boundaries(r.state),
-    branches: layersOf(r.state).map { l => l.branch },
+    branches: activeLayers(r.state).map { l => l.branch },
     review: if (review != null) { verify(d.state, n, review) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
@@ -742,7 +751,7 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
     # branch", a suggestion committed in review). Only a later round (a
     # steer after the merge) can bring new work: then the layer needs a new
     # pull request unless the builder left it at the merged head.
-    if (s.synced >= s.round.gate) {
+    if (s.synced >= s.round.gate or l.layer <= mergedPrefix(s).length) {
       return "merged"
     }
     return if (p.head != "" and l.head == p.head) { "merged" } else { "open" }
@@ -804,7 +813,7 @@ let layerBody(s: State!, l: Layer!, p: Provenance!): String! {
   let text = if (own != "") { own } else { "(No description supplied.)" }
   let parts: [String!]! = []
   if (s.stack == "unsupported" and l.layer > 1) {
-    let below = layersOf(s)[l.layer - 2]
+    let below = layersOf(s).find { x => x.branch == layerBase(s, l.layer) }
     if (below != null) {
       let bp = latestPull(s, below.branch)
       if (bp != null) {
@@ -1127,9 +1136,44 @@ let layersOf(s: State!): [Layer!]! {
   [Layer(layer: 1, branch: firstBranch(s), head: if (b != null) { b.head } else { "" })]
 }
 
+# The ledger keeps the full plan. Only a contiguous prefix with numbered,
+# merged PRs is history. Leave the tip in play for steers after done.
+let mergedPrefix(s: State!): [Layer!]! {
+  let ls = layersOf(s)
+  let first = ls.find { l =>
+    let p = latestPull(s, l.branch)
+    l.layer == ls.length or p == null or (p.number ?? 0) < 1 or p.state != "MERGED"
+  }
+  ls.filter { l => l.layer < (first.layer ?? 1) }
+}
+
+let activeLayers(s: State!): [Layer!]! {
+  let n = mergedPrefix(s).length
+  layersOf(s).filter { l => l.layer > n }
+}
+
+# The last journal submission may be the whole stack or a surviving
+# suffix (possibly before another merge). Restore the original slots and
+# freeze merged heads from PR history, not from mutable/deleted refs.
+let continuedPlan(s: State!, plan: Plan!): Plan! {
+  let history = mergedPrefix(s)
+  if (history.isEmpty or plan.layers.isEmpty) { return plan }
+  let prior = layersOf(s)
+  let omitted = prior.length - plan.layers.length
+  if (omitted < 0 or omitted > history.length) { return plan }
+  let full = history.filter { l => l.layer <= omitted } + plan.layers
+  if (full.map { l => l.branch } != prior.map { l => l.branch }) { return plan }
+  plan.layers = history.map { l =>
+    let p = latestPull(s, l.branch)!
+    if (p.head != "") { l.head = p.head }
+    l
+  } + full.filter { l => l.layer > history.length }
+  plan
+}
+
 let boundaries(s: State!): [String!]! {
-  let layers = layersOf(s)
-  layers.filter { l => l.layer < layers.length }.map { l => l.head }
+  let top = branchOf(s)
+  activeLayers(s).filter { l => l.branch != top }.map { l => l.head }
 }
 
 # The state's plan with `head` as its top layer's head (canned
@@ -1220,7 +1264,8 @@ let firstLine(text: String!): String! {
 let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!, kickback: Boolean!): String! {
   let w = s.workstream
   let branch = branchOf(s)
-  let layers = layersOf(s)
+  let layers = activeLayers(s)
+  let continuing = !mergedPrefix(s).isEmpty
   let start = if (resuming) {
     if (layers.length > 1) {
       `Your workspace is ${repoSlug(w.repo)} at the head of ${branch}, the top of the stack an earlier builder left (detached HEAD): ${layers.map { l => l.branch }.join(" <- ")}. Read its commits (log against ${w.base}) before you continue.`
@@ -1253,10 +1298,10 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- For behavior changes, identify the main observable guarantee the owner relies on and try to disprove it before handoff. Exercise the most plausible nearby case that could break it, not just the supplied example. Verify the result where the caller or user consumes it.",
     "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
-    "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
-    "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
+    if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
+    if (continuing) { remainingWork(s) } else { "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
     "- Do not open pull requests: fab opens drafts after PASS or explicit owner approval, and links a stack. After two automatic kick-backs a final BLOCK waits for the owner. Keep private notes out of the PRs.",
-    "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer).",
+    if (continuing) { "- Reuse the existing plan and screenshots unless the PR text needs to change." } else { "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer)." },
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it (expected vs observed, any meaningful verification limits), and anything left open. That reply is what fab's gate and the owner read.",
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
@@ -1280,7 +1325,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let p = s.plan
   if (resuming and p != null) {
     if (p.byBuilder) {
-      parts += ["", "The earlier builder's plan, which fab delivers unless you call planPullRequests again:"] + p.layers.map { l => `- ${l.branch}: ${l.title}` }
+      parts += ["", "The earlier builder's plan, which fab delivers unless you call planPullRequests again:"] + layers.map { l => `- ${l.branch}: ${l.title}` }
     }
   }
   if (kickback) {
@@ -1317,7 +1362,8 @@ let kickBackMessage(s: State!, guidance: String!): String! {
     `  Record one writeNote(id: ..., kind: TASK, by: AGENT, status: OPEN, labels: ["repo:${repoSlug(w.repo)}"], text: ..., evidence: [...]). Give a title, reproduction (expected vs actual), evidence (SHA and file/test) and source ${w.wsid} round ${round} #<finding>.`,
     "  If notes are unavailable, lookup is truncated or inconclusive, or the write isn't confirmed, don't risk a duplicate or invent a TASK. Answer DEFERRED with the reason and limitation, include follow-up details in your report and continue.",
   ]
-  if (layersOf(s).length > 1) {
+  if (!mergedPrefix(s).isEmpty) { parts += [remainingWork(s)] }
+  if (activeLayers(s).length > 1) {
     parts += ["A fix belongs in the layer that owns the code: commit it there, rebase the layers above onto it, and push every layer you changed."]
   }
   parts += ["Call planPullRequests again if the pull requests' text should change. Then reply with a short report."]
@@ -1344,13 +1390,18 @@ let privateFinishGuide(s: State!): String! {
   `For an agreed investigation, design choice or supported conclusion that needs no PR, save the outputs as RESULT notes under this TASK. Before replying, call finishWithResults(assignment: "${id}", ...) with your private visual report, conclusion and evidence (exact RESULT and relevant decision citations from readNote). No push or PR plan for this outcome. Never substitute it for a planned PR or review repair. Ask before changing the deliverable. After a Retry or steer, reassess and use only the new assignment ID.`
 }
 
+let remainingWork(s: State!): String! {
+  let names = activeLayers(s).map { l => l.branch }.join(", ")
+  `Lower PRs already merged. Never recreate or push merged branches. Continue only on ${names}, bottom first on ${s.workstream.base}. Keep these names; push only changes. If already pushed, verify and report. Reuse the plan and screenshots unless revising PR text; then call planPullRequests with just these remaining branches and preserve their images.`
+}
+
 let retryMessage(s: State!, guidance: String!): String! {
   let f = s.failure
   let why = if (f != null) { f.error } else { "" }
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
-    "For repository changes, continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "Continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report." },
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -1364,7 +1415,7 @@ let steerMessage(s: State!, text: String!): String! {
     quoted(text),
     "",
     privateFinishGuide(s),
-    "For repository changes, adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report.",
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "Adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report." },
   ].join("\n")
 }
 
@@ -1373,13 +1424,16 @@ let steerMessage(s: State!, text: String!): String! {
 # and the builder's report and answers to earlier findings.
 let gateBriefing(s: State!): String! {
   let parts = [s.workstream.title, "", s.workstream.brief]
-  let ls = layersOf(s)
+  let ls = activeLayers(s)
+  if (!mergedPrefix(s).isEmpty) {
+    parts += ["", `Review only the remaining change from ${s.workstream.base} to ${branchOf(s)}. Lower PRs already merged; their findings are historical, not requests to review merged code.`]
+  }
   if (ls.length > 1) {
     parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
-    parts += ls.map { l =>
-      let below = if (l.layer == 1) { s.workstream.base } else { (ls[l.layer - 2] ?? Layer(branch: "?")).branch }
+    parts += ls.map { l, i =>
+      let below = layerBase(s, l.layer)
       let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
-      `- layer ${toString(l.layer)}: ${l.branch}${at}, its own diff ${below}..${l.branch}` + (if (l.title == "") { "" } else { `: ${l.title}` })
+      `- layer ${toString(i + 1)}: ${l.branch}${at}, its own diff ${below}..${l.branch}` + (if (l.title == "") { "" } else { `: ${l.title}` })
     }
   }
   let b = s.lastBuild
@@ -1566,7 +1620,8 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   }
   gs.each { g =>
     let fs = gateFindings(g)
-    let scope = if (stack) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
+    let single = g.branches.length == 1 and g.branches[0] == layer.branch
+    let scope = if (stack and !single) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
     let summary = `Review gate round ${g.round}: ${g.verdict} · ${scope} at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
     let own: [String!]! = []
@@ -1575,7 +1630,7 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
       # Match by reviewed branch, not today's layer number. Older reviews,
       # invalid numbers and replaced branches go to the top PR only.
       let branch = if (f.layer > 0) { g.branches[f.layer - 1] ?? "" } else { "" }
-      if (!stack or branch == layer.branch) {
+      if (!stack or single or branch == layer.branch) {
         own += [publicFinding(s, g, f)]
       } else if (layer.layer == branches.length and !branches.contains(branch)) {
         other += [publicFinding(s, g, f)]

@@ -9,7 +9,7 @@ func TestSeedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	for _, id := range []string{"shots", "typo", "sample", "orders"} {
+	for _, id := range []string{"shots", "typo", "sample", "orders", "partial"} {
 		_, ev, err := st.CreateWorkstream(t.Context(), Workstream{ID: id, Title: id, Repo: "vito/fab"})
 		if err != nil {
 			t.Fatal(err)
@@ -20,6 +20,9 @@ func TestSeedDelivery(t *testing.T) {
 			if _, err := st.PutNote(t.Context(), NoteInput{ID: "orders/coverage", Kind: "RESULT", Text: "No refunds in the export"}); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if id == "partial" {
+			state = state[:len(state)-1] + `,"plan":{"layers":[{"layer":1,"branch":"fab/partial/1-core"},{"layer":2,"branch":"fab/partial/2-docs"}]},"prs":[{"branch":"fab/partial/1-core","number":11,"state":"MERGED"},{"branch":"fab/partial/2-docs","number":12,"state":"OPEN"}]}`
 		}
 		if id == "sample" {
 			state = `{"workstream":{"phase":"done","id":"sample"},"round":{"build":2,"gate":1},"agents":[{"handle":"R","role":"report"}],"report":{"round":1,"status":"writing","handle":"R"}}`

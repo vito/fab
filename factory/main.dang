@@ -232,8 +232,10 @@ type Factory {
     wait for the builder; idle or lost with no blockers -> done, publishing
     its final report. No branch lookup, gate, reporter or PR.
   - agent-settled (the builder, in build): otherwise reads its reply, its plan and
-    answers (from the delivery journal) and every planned branch's head; -> gate
-    with again. Failed, a branch not pushed, a layer with no commits of its
+    answers (from the delivery journal) and every active branch's head; -> gate
+    with again. Keep merged lower PRs as history, not required pushes;
+    review the remaining branches from base, retaining their names.
+    Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. Unless waiting on a blocking note,
     ask once per build round for a missing plan before checking the work
     branch. Still none: note the fallback to one pull request on that
@@ -322,6 +324,18 @@ type Factory {
       let w = workFor(s, e)
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
+      }
+      # A steer can beat the next delivery poll. Confirm outstanding lower
+      # merges before instructing a builder or depending on those refs.
+      if (w == "liveness" or w == "builder" or w == "gate" or w == "kickback") {
+        let ls = layersOf(s)
+        ls.filter { l => l.layer < ls.length }.each { l =>
+          let p = latestPull(s, l.branch)
+          if (p != null and p.state == "OPEN") {
+            let now = pullAction(s, LayerAction(layer: l.layer, branch: l.branch, base: p.base, title: p.title, number: p.number, action: "view"))
+            if (now.state == "MERGED") { s = withPulls(s, [now]) }
+          }
+        }
       }
       observe(s, e, prov)
     } rescue {
@@ -495,9 +509,9 @@ type Factory {
       # A retry can follow a restack with no intervening builder settle.
       let snapshot = s
       let plan = refreshHeads(s, s.plan ?? Plan(layers: layersOf(s)))
-      let missing = plan.layers.find { l => l.head == "" }
-      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
       snapshot.plan = plan
+      let missing = activeLayers(snapshot).find { l => l.head == "" }
+      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
       let head = plan.layers.takeLast[0]!.head
       # One selection: each read of gateRun would run the gate again.
       let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
@@ -628,8 +642,13 @@ type Factory {
 
   let refreshHeads(s: State!, planned: Plan!): Plan! {
     let slug = repoSlug(s.workstream.repo)
-    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
-    Plan(layers: layers, byBuilder: planned.byBuilder, images: planned.images)
+    let plan = continuedPlan(s, planned)
+    let history = mergedPrefix(s).map { l => l.branch }
+    plan.layers = plan.layers.map { l =>
+      if (!history.contains(l.branch)) { l.head = lsRemote(slug, "refs/heads/" + l.branch) }
+      l
+    }
+    plan
   }
 
   let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false): String! {
@@ -637,7 +656,8 @@ type Factory {
     # Resume on that stack without changing the last settled heads used by
     # the waiting-on-questions check.
     let s = prior
-    s.plan = submitted.plan ?? prior.plan
+    let proposed = submitted.plan
+    if (proposed != null) { s.plan = continuedPlan(prior, proposed) }
     let slug = repoSlug(s.workstream.repo)
     let head = branchHead(s)
     let start = if (head != "") { head } else { baseHead(s) }
@@ -737,7 +757,7 @@ type Factory {
     if (g != null) {
       if (g.head != "") {
         # Even identical top trees can redistribute changes across PRs.
-        if (g.boundaries == boundaries(s)) { since = repo.ref(g.head) }
+        if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = repo.ref(g.head) }
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
@@ -756,7 +776,7 @@ type Factory {
       preexistingNumbers: priorExisting(g),
       previousAdvisories: priorAdvisories(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, stack: layersOf(s).length > 1,
+      previousFork: previousFork, stack: activeLayers(s).length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
@@ -808,7 +828,9 @@ type Factory {
           # as the builder left it: the owner may have updated it before
           # merging.
           let later = s.synced < s.round.gate
-          if (later and pr.state == "MERGED" and pr.head != "" and lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) != pr.head) {
+          let checkTip = later and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
+          let current = if (checkTip) { lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) } else { "" }
+          if (current != "" and current != pr.head) {
             let rest = a
             rest.action = "open"
             pulls += [pullAction(s, rest)]
