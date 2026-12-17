@@ -98,11 +98,14 @@ type Delivery {
   inline CSS, SVG and data images, native interactions, in-page links only;
   no scripts, submissions, frames or network. Then reply briefly and stop.
   """
-  finishWithResults(html: String!, description: String!, evidence: [String!]!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  finishWithResults(
+    """Copy the assignment ID from the latest builder instructions. Never guess or update it on a rejected submission."""
+    assignment: String!, html: String!, description: String!, evidence: [String!]!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (!evidence.any { item => item.containsMatch(`^note:[1-9][0-9]*@[1-9][0-9]*$`) }) {
       raise "finishWithResults: cite a saved RESULT revision from readNote"
     }
-    sendReport(fabSvc, workstream, writer, html, description, evidence, true)
+    sendReport(fabSvc, workstream, writer, html, description, evidence, assignment)
   }
 
   """
@@ -252,18 +255,21 @@ type Reporting {
   1–32 evidence items (PRs, commits, checks or spans, up to 2 KiB each).
   """
   submitReport(html: String!, description: String!, evidence: [String!]!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    sendReport(fabSvc, workstream, writer, html, description, evidence, false)
+    sendReport(fabSvc, workstream, writer, html, description, evidence, null)
   }
 }
 
-let sendReport(fab: Service, ws: String!, writer: String!, html: String!, description: String!, evidence: [String!]!, finish: Boolean!): String! {
+let sendReport(fab: Service, ws: String!, writer: String!, html: String!, description: String!, evidence: [String!]!, assignment: String): String! {
+  let finish = assignment != null
   let op = if (finish) { "finishWithResults" } else { "submitReport" }
   let problems = reportProblems(html)
   if (description.trimSpace == "" or evidence.isEmpty or evidence.any { item => item.trimSpace == "" }) {
     raise op + ": supply a Markdown description and evidence"
   }
   if (!problems.isEmpty) { raise op + ": " + problems.join("; ") }
-  let attempt = pin(fab, ws, writer)
+  # A builder may be reused while this callback is in flight. Only the
+  # single-purpose reporter may discover its attempt at submission time.
+  let attempt = assignment ?? pin(fab, ws, writer)
   let receipt = submit(fab, ws, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html, description: description, evidence: evidence, finish: finish}}))
   if (finish) { `Finish submitted for ${ws}. End your turn now.` } else { `fab keeps this report for ${ws} (${toString(html.length)} characters).` }
 }

@@ -21,7 +21,7 @@ func (lostBuilder) State(context.Context, string) (string, error) {
 }
 
 func TestFinishWithResults(t *testing.T) {
-	for _, journey := range []string{"investigation", "design", "stop", "failure", "plan"} {
+	for _, journey := range []string{"investigation", "design", "stop", "failure", "plan", "steer"} {
 		t.Run(journey, func(t *testing.T) {
 			ctx := t.Context()
 			const ws = "shop/orders"
@@ -101,6 +101,19 @@ func TestFinishWithResults(t *testing.T) {
 			in.Evidence = []string{result.Citation, "fixture order 17"}
 			blocked(true)
 			plan := deliveryInput{Token: in.Token, Nonce: rand.Text(), Attempt: in.Attempt, Layers: []proposedLayer{{Layer: 1, Branch: "fab/" + ws + "/1-orders", Title: "Orders"}}}
+			if journey == "steer" {
+				// A callback that started before the owner requested a PR
+				// retries the identical submission, not a new attempt lookup.
+				queue("steer")
+				must(st.StepStarted(ctx, ev.Seq))
+				submit(in, 503)
+				build(1)
+				submit(in, 409)
+				plan.Attempt = "1:0:1"
+				submit(plan, 200)
+				blocked(true)
+				return
+			}
 			if journey == "plan" {
 				submit(plan, 200)
 				submit(in, 409)

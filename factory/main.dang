@@ -420,7 +420,7 @@ type Factory {
   replacementTask(state: String!, kickback: Boolean!, guidance: String! = ""): String! {
     let s: State! = JSON.decode(state)
     if (!kickback and !(s.failure.steers ?? []).isEmpty) {
-      return builderTask(beforeBatch(s), true, retryGuidance(s, guidance, true), "", false)
+      return builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
     }
     builderTask(s, true, guidance, "", kickback)
   }
@@ -476,7 +476,7 @@ type Factory {
       }
       let retry = e.kind == "answered"
       let guidance = if (retry) { retryGuidance(s, guidanceOf(s, e), true) } else { "" }
-      return observeBuilder(if (retry) { beforeBatch(s) } else { s }, guidance, retry)
+      return observeBuilder(if (retry) { forRetry(beforeBatch(s)) } else { s }, guidance, retry)
     }
     if (w == "gate") {
       # A retry can follow a restack with no intervening builder settle.

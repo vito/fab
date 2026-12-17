@@ -347,6 +347,9 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
 let checkFactoryResults(f: Dagger.Factory!): String! {
   let seed = JSON.encode({{workstream: {{id: "shop/orders", repo: "shop/sample", title: "Investigate refunds", brief: "Report only"}}}})
   let start = nextState(stepOf(f, seed, ev("created"), JSON.encode({{spawned: builderH}})))
+  assert { f.replacementTask(state: seed, kickback: false).contains(`assignment: "1:0"`) }
+  let steer = parsed(stepOf(f, start, steerEv("Compare the other export too"), none))
+  assert { steer.sends[0]!.message.contains(`assignment: "1:0:1"`) }
   let finish = {{submission: "private-report", evidence: ["note:9@2"]}}
   let idleFinish = JSON.encode({{builderState: "IDLE", finish: finish}})
   let done = stepOf(f, start, settledEv(builderH), idleFinish)
@@ -374,6 +377,7 @@ let checkFactoryResults(f: Dagger.Factory!): String! {
   let message = parsed(retry).sends[0]!.message
   assert { message.contains("Stop after the walkthrough") and message.contains("finishWithResults") and !message.contains("Adjust the change accordingly") }
   let opening = f.replacementTask(state: failed, kickback: false)
+  assert { message.contains(`assignment: "1:0:2"`) and opening.contains(`assignment: "1:0:2"`) }
   assert { opening.contains("finishWithResults") and opening.split("Stop after the walkthrough").length == 2 and !opening.contains("adjust the change accordingly") }
   let replacement = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), JSON.encode({{spawned: "replacement"}})))
   assert { replacement.contains("Stop after the walkthrough") and parsed(stepOf(f, replacement, settledEv("replacement"), idleFinish)).state.workstream.phase == "done" }
@@ -1041,7 +1045,10 @@ let checkFactoryHandoff(source: Workspace!): String! {
   assert(message: result) { result.contains("report.html") and result.contains("private") }
   let builder = Dagger.notes(fab: svc, scope: "orders")
   let ref: {{citation: String!}}! = JSON.decode(builder.readNote(id: "coverage", images: []).blocks.{{text}}[0]!.text)
-  let finished = Dagger.delivery(workstream: "orders", fab: svc, writer: "test-orders").finishWithResults(description: "Gross sales only.", evidence: [ref.citation], html: html)
+  let orders = Dagger.delivery(workstream: "orders", fab: svc, writer: "test-orders")
+  let stale = orders.finishWithResults(assignment: "1:0:9", description: "Earlier assignment.", evidence: [ref.citation], html: html) rescue { err: Error! => "rejected" }
+  assert { stale == "rejected" }
+  let finished = orders.finishWithResults(assignment: "1:0", description: "Gross sales only.", evidence: [ref.citation], html: html)
   assert { finished.contains("Finish submitted") }
   "accepted revisions, finding, investigation and private report without agent messages"
 }
@@ -1548,7 +1555,7 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   let abandoned = stepOf(f, annotated, answerEv("Q-2", "Abandon"), none)
   assert { parsed(abandoned).state.failure!.error == "lookup failed" and parsed(abandoned).state.workstream.brief.contains("Use tabs.") }
   let fresh = parsed(stepOf(f, started, second, none)).sends[0]!.message
-  assert { parsed(stepOf(f, nextState(abandoned), second, none)).sends[0]!.message == fresh }
+  assert { parsed(stepOf(f, nextState(abandoned), second, none)).sends[0]!.message == fresh.replace(`assignment: "1:0:1"`, `assignment: "2:0:2"`) }
   [stepOf(f, first, second, none), stepOf(f, both, answerEv("Q-2", "Retry"), none)].each { result =>
     let resumed = parsed(result)
     assert { resumed.state.failure == null and resumed.state.questions.isEmpty and resumed.sends.length == 1 }
