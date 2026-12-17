@@ -221,10 +221,13 @@ func (q Question) Open() bool { return q.Answer == nil && q.ClosedAt == nil }
 
 // Report is a rendered report, served at URL.
 type Report struct {
-	WS   string    `json:"ws"`
-	Name string    `json:"name"`
-	URL  string    `json:"url"`
-	At   time.Time `json:"at"`
+	Final    bool      `json:"final"`
+	Previous bool      `json:"previous"`
+	Result   *Note     `json:"result,omitempty"`
+	WS       string    `json:"ws"`
+	Name     string    `json:"name"`
+	URL      string    `json:"url"`
+	At       time.Time `json:"at"`
 }
 
 // FeedEntry is one change, as streamed by /v1/events.
@@ -759,7 +762,8 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 }
 
 // ApplyStep persists a validated step: the new state and phase, the step
-// record, agents, questions, reports (already written to disk) and notes.
+// record, agents, questions and notes, including final publication. The
+// reports argument is only for importing legacy disk report metadata.
 func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepResult, reports []Report) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -892,6 +896,11 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	}
 	for _, s := range res.Sends {
 		if err := addFeed(ctx, tx, ev.WS, "agent.sent", map[string]any{"handle": s.Agent, "text": s.Message, "delivery": s.Delivery, "resume": s.Resume, "by": "factory"}); err != nil {
+			return err
+		}
+	}
+	if len(res.Reports) > 0 {
+		if err := s.publishReport(ctx, tx, ev, prev, res); err != nil {
 			return err
 		}
 	}
@@ -1197,7 +1206,37 @@ func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
 		r.At, r.URL = parseT(at), reportURL(r.WS, r.Name)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	final, err := s.finalReport(ctx, ws, "")
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		// Historical on-disk reports predate explicit publication.
+		if out[i].Name == finalName {
+			if final != nil {
+				out[i].URL += "?legacy=1"
+				out[i].Previous = true
+			} else {
+				out[i].Final = true
+				_, state, err := s.Workstream(ctx, ws)
+				if err != nil {
+					return nil, err
+				}
+				var cur deliveryState
+				if err := json.Unmarshal(state, &cur); err != nil {
+					return nil, err
+				}
+				out[i].Previous = (cur.Workstream.Phase != "done" && cur.Workstream.Phase != "deliver") || cur.Report != nil && (cur.Report.Status != "done" || cur.Report.Round != cur.Round.Gate)
+			}
+		}
+	}
+	if final != nil {
+		out = append(out, *final)
+	}
+	return out, nil
 }
 
 func reportURL(ws, name string) string { return "/r/" + ws + "/" + name }

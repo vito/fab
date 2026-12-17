@@ -227,14 +227,19 @@ type Reporting {
   400000 characters). Inline CSS, SVG, data images and optional native
   HTML/CSS interactions. Sandboxed: no scripts, form submissions, frames,
   external links or resources. fab keeps the last successful submission.
+  Include a short standalone Markdown description (up to 8 KiB) and
+  1–32 evidence items (PRs, commits, checks or spans, up to 2 KiB each).
   """
-  submitReport(html: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  submitReport(html: String!, description: String!, evidence: [String!]!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let problems = reportProblems(html)
+    if (description.trimSpace == "" or evidence.isEmpty or evidence.any { item => item.trimSpace == "" }) {
+      raise "submitReport: supply a Markdown description and evidence"
+    }
     if (!problems.isEmpty) {
       raise "submitReport: " + problems.join("; ")
     }
     let attempt = pin(fabSvc, workstream, writer)
-    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html}}))
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html, description: description, evidence: evidence}}))
     `fab keeps this report for ${workstream} (${toString(html.length)} characters).`
   }
 }

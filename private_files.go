@@ -33,7 +33,7 @@ const (
 )
 
 type fileBatch struct {
-	data   *os.File
+	data   io.ReaderAt
 	refs   []FileRef
 	digest [sha256.Size]byte
 }

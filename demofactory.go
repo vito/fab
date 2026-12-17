@@ -239,7 +239,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			Round  int    `json:"round"`
 			Status string `json:"status"`
 		}{"", s.Round.Gate, "done"}
-		res.Reports = append(res.Reports, ReportSpec{Name: "report.html", HTML: demoReport(s)})
+		res.Reports = append(res.Reports, ReportSpec{Name: finalName, Submission: "demo"})
 		note(fmt.Sprintf("the final report for gate round %d is written (report.html)", s.Round.Gate))
 	}
 	gateOpts := []string{"Rerun the gate", "Deliver anyway"}
@@ -307,7 +307,9 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
 			res.Again = true // the PRs open in their own tick
 		case "report":
-			keepReport()
+			if s.Report != nil && s.Report.Status == "writing" && s.Report.Handle == ev.Handle && s.Report.Round == s.Round.Gate {
+				keepReport()
+			}
 		}
 	case "tick":
 		if len(s.Questions) > 0 {
@@ -465,6 +467,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		// branch head (the last one may be gone with its session).
 		if p := s.Workstream.Phase; p == "deliver" || p == "done" {
 			s.Round.Kickbacks = 0
+			s.Report = nil
 		}
 		s.Round.Build++
 		s.Failure = nil

@@ -397,6 +397,14 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 		p.Notes = append(p.Notes, d)
 		p.Counts.Revisions += d.Revisions
 	}
+	var detached bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM final_reports f JOIN note_revisions n ON n.seq=f.seq
+		WHERE n.id IN (SELECT value FROM json_each(?1)) AND f.ws NOT IN (SELECT value FROM json_each(?1)))`, jsonList(noteIDs)).Scan(&detached); err != nil {
+		return p, err
+	}
+	if detached {
+		return p, ErrInvalidDelete{"delete the final report with its workstream"}
+	}
 	if reason := x.ownershipConflict("", gone); reason != "" {
 		return p, ErrInvalidDelete{reason}
 	}
@@ -1028,7 +1036,7 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 			return err
 		}
 	}
-	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews", "finding_links", "delivery_grants", "submissions"} {
+	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews", "finding_links", "delivery_grants", "submissions", "final_reports"} {
 		col := "ws"
 		if table == "workstreams" {
 			col = "id"

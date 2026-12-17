@@ -114,9 +114,9 @@ func TestWorkstreamPaths(t *testing.T) {
 	if err != nil || n.Status != "DONE" || len(n.Evidence) != 1 || !strings.HasPrefix(n.Evidence[0], "https://github.com/vito/fab/pull/") {
 		t.Errorf("TASK once done: %+v %v", n, err)
 	}
-	// The final report, at /r/<path>/, kept under the path's file name.
-	if _, err := os.Stat(filepath.Join(r.ReportsDir, "fab~notes~dogfood", "report.html")); err != nil {
-		t.Error(err)
+	// The standalone viewer no longer needs a second copy.
+	if _, err := os.Stat(filepath.Join(r.ReportsDir, "fab~notes~dogfood", "report.html")); !os.IsNotExist(err) {
+		t.Errorf("unexpected report file: %v", err)
 	}
 	resp, err = http.Get(srv.URL + "/r/fab/notes/dogfood/report.html")
 	if err != nil || resp.StatusCode != 200 {

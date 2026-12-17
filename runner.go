@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -434,11 +432,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err := Validate(State(cur), res, m); err != nil {
 		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
 	}
-	reports, err := r.writeReports(w, res.Reports)
-	if err != nil {
-		return err
-	}
-	if err := r.Store.ApplyStep(ctx, ev, raw, res, reports); err != nil {
+	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); err != nil {
 		return err
 	}
 	r.publish()
@@ -651,22 +645,6 @@ func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string
 	}
 	r.publish()
 	return nil
-}
-
-func (r *Runner) writeReports(w Workstream, specs []ReportSpec) ([]Report, error) {
-	ws := w.ID
-	var out []Report
-	for _, s := range specs {
-		dir := filepath.Join(r.ReportsDir, wsFile(w.filesID()))
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(filepath.Join(dir, s.Name), []byte(s.HTML), 0o644); err != nil {
-			return nil, err
-		}
-		out = append(out, Report{WS: ws, Name: s.Name, URL: reportURL(ws, s.Name), At: time.Now().UTC()})
-	}
-	return out, nil
 }
 
 type watcher struct {

@@ -414,6 +414,15 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 	case err != nil:
 		return n, err
 	default:
+		if old.Kind == "RESULT" {
+			var managed bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM final_reports f JOIN note_revisions n ON n.seq=f.seq WHERE n.id=?)`, n.ID).Scan(&managed); err != nil {
+				return n, err
+			}
+			if managed {
+				return n, ErrInvalidNote{n.ID + " is a workstream's final report, which fab keeps"}
+			}
+		}
 		// Keep the waiting agent when the owner edits an open question.
 		// Read it here, not in the client: another revision can reassign it.
 		if in.KeepAgent && n.Agent == "" && old.NeedsAnswer() && n.NeedsAnswer() {

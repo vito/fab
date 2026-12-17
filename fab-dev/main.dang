@@ -85,7 +85,7 @@ type FabDev {
   reports(source: Workspace!): Void @check {
     let tool = Dagger.delivery(workstream: "sample", fab: deliveryFixture(source), writer: "test-sample").reportTools
     ["structured-findings", "page-width"].each { name =>
-      print(tool.submitReport(html: source.file(`fab-dev/reports/${name}.html`).contents))
+      print(tool.submitReport(description: name, evidence: ["browser check"], html: source.file(`fab-dev/reports/${name}.html`).contents))
     }
     print(reportBrowser(source).stdout)
     null

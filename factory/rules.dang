@@ -110,8 +110,8 @@ type Step {
     self
   }
 
-  let report(name: String!, html: String!): Step! {
-    reports += [Report(name: name, html: html)]
+  let report(name: String!, submission: String!): Step! {
+    reports += [Report(name: name, submission: submission)]
     self
   }
 
@@ -252,7 +252,7 @@ let isBuilder(s: State!, handle: String!): Boolean! {
 # The reporter the state waits on, by handle.
 let isReporter(s: State!, handle: String!): Boolean! {
   let r = s.report
-  r != null and handle != "" and r.handle == handle and r.status == "writing"
+  r != null and handle != "" and r.handle == handle and r.status == "writing" and r.round == s.round.gate and (s.workstream.phase == "deliver" or s.workstream.phase == "done")
 }
 
 # An answer to a "failed" question asking to retry a build.
@@ -672,10 +672,10 @@ let reported(d: Step!, o: Observed!): Step! {
   }
   let r = d
   r.waits = r.waits.reject { w => w.agent == h }
-  let html = o.reportHtml ?? ""
-  if (html.trimSpace != "") {
+  let submission = o.reportSubmission ?? ""
+  if (submission != "") {
     r.state.report = ReportRun(handle: "", round: rep.round, status: "done")
-    return r.report("report.html", html).note(`the final report for gate round ${toString(rep.round)} is written (report.html)`)
+    return r.report("report.html", submission).note(`the final report for gate round ${toString(rep.round)} is written (report.html)`)
   }
   r.state.report = ReportRun(handle: "", round: rep.round, status: "failed")
   let why = o.error ?? (if (st == "") { "it submitted none" } else { `it is ${st.toLower} and submitted none` })
@@ -990,6 +990,9 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     return r.note("no builder yet: the steer was added to the brief")
   }
   r.state = forSteer(r.state)
+  # The last published revision stays readable, not current. Stop
+  # accepting a superseded writer even before the next gate runs.
+  r.state.report = null
   let batch = steerBatch(d.state, e)
   let f = d.state.failure
   if (f != null and !f.steers.isEmpty) {
@@ -1614,5 +1617,6 @@ let reportGuide: String! = """
 
 let reportSubmission: String! = """
   Produce one private, accessible, self-contained HTML page. Inline CSS, SVG and data images are fine. Native HTML and CSS interactions (e.g. radio controls with :checked, details, popovers) work in the sandbox; scripts, forms that submit, frames and network access don't. Use only in-page links; PRs are already linked on the workstream.
-  When it is done, call submitReport(html) with the whole document, then reply in one line. Without submitReport there is no report.
+  When it is done, call submitReport(html, description, evidence) with the whole document, then reply in one line. Without submitReport there is no report.
+  The private RESULT should stand alone without the page. Give it a short Markdown description of what changed and how it was verified, with supporting PRs, commits or checks as evidence.
 """

@@ -150,8 +150,8 @@ func TestLoopEndToEnd(t *testing.T) {
 		t.Fatalf("reports = %+v", reports)
 	}
 	for _, rep := range reports {
-		if _, err := os.Stat(filepath.Join(r.ReportsDir, w.ID, rep.Name)); err != nil {
-			t.Error(err)
+		if !rep.Final || rep.Result == nil || rep.Previous {
+			t.Error(rep)
 		}
 	}
 	if pending, _ := r.Store.PendingEvents(ctx, w.ID); len(pending) != 0 {
@@ -194,7 +194,11 @@ func TestDemoStackAndReport(t *testing.T) {
 	if a := agents[len(agents)-1]; a.Role != "report" {
 		t.Errorf("last agent %+v, want the reporter", a)
 	}
-	html, err := os.ReadFile(filepath.Join(r.ReportsDir, w.ID, "report.html"))
+	rep, err := r.Store.finalReport(ctx, w.ID, "")
+	if err != nil || rep == nil {
+		t.Fatal(err)
+	}
+	html, err := r.Store.blobs.bucket.ReadAll(ctx, rep.Result.Files[0].SHA256)
 	if err != nil || !strings.Contains(string(html), "Split it") || !strings.Contains(string(html), "Simulated delivery") {
 		t.Errorf("report.html: %v %.200s", err, html)
 	}
