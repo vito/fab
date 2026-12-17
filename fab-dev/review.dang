@@ -76,10 +76,13 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let model = llm(model: "recording/W10=").withWorkspace(source)
   let tools = editor.bind(base: model).tools
   assert(message: tools) { tools.contains("## classifyFinding") and tools.contains("## dismissFinding") and !tools.contains("## recordFinding") and !tools.contains("## request") }
+  # The tool help the editor sees must challenge severity both ways.
+  assert { tools.contains("Promote an understated CONCERN") and tools.contains("Downgrade") and tools.contains("promised outcome") }
   g.finders.each { key, i =>
     let seat = Dagger.recorder(fab: svc, endpoint: endpoint, token: key)
     let exposed = seat.bind(base: model).tools
     assert(message: exposed) { exposed.contains("## recordFinding") and exposed.contains("## completeReview") and !exposed.contains("## classifyFinding") and !exposed.contains("## request") }
+    assert { exposed.contains("promised outcome") and exposed.contains("who relies") }
     seat.recordFinding(claim: "problem", layer: 2, severity: RecorderSeverity.IMPORTANT, worth: "private impact", fix: "private fix", causedByChange: true,
       paths: ["go.mod", "missing"], lines: [1, 2], evidence: ["module github.com/vito/fab", "nothing"])
     if (i == 0) {

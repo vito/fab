@@ -29,8 +29,10 @@ type Recorder {
 
   """
   Record one problem immediately. IMPORTANT means advise against merging:
-  reproduced or near-certain from code AND material in realistic use. Claim
-  what breaks; say in worth for whom and why another repair round is needed.
+  reproduced or near-certain from code AND material in realistic use. Even
+  a narrow case can defeat the promised outcome, break an invariant or
+  silently do the wrong thing. Claim what breaks; say in worth who relies
+  on the correct outcome and why another repair round is needed.
   Keep lesser issues as CONCERN or NIT even if reproduced. Cite one to five
   locations at head in parallel arrays (line numbers from 1 and exact code).
   For no clear fix give the reason in fix and choose FOUNDATIONAL or DECISION.
@@ -63,10 +65,13 @@ type Recorder {
 
   """
   Keep one finding or merge several describing a single problem. Choose
-  a lead whose claim and worth justify your severity. Challenge IMPORTANT:
-  advise against merging only for reproduced or near-certain defects with
-  material impact in realistic use. Downgrade correct but immaterial ones
-  to CONCERN or NIT. Explain why. When merging decisions and defects,
+  a lead whose claim and worth justify your severity. Challenge severity in
+  both directions. IMPORTANT requires reproduction or near-certainty from
+  code AND material impact in realistic use. Promote an understated CONCERN
+  when both warrant repair, even if all finders agree on CONCERN. Downgrade
+  immaterial findings to CONCERN or NIT. Explain the ruling in "why". If
+  a demonstrated failure of the promised outcome stays at CONCERN or NIT,
+  say why merging is acceptable. When merging decisions and defects,
   supply explicit decision text to record a decision, or choose a defect as
   lead and leave decision empty to keep the defect.
   """
