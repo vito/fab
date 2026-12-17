@@ -1139,6 +1139,19 @@ func (r *Runner) stopForDelete(ctx context.Context, ws string) []string {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// Cancelling the join alone leaves the detached factory running.
+	// Close admission and cancel it before individual agent cleanup.
+	if hs, ok := r.Sessions.(heldSessioner); ok {
+		if _, info, held := hs.HeldSession(ws); held && info.StepPort != 0 {
+			stop, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := info.cancelSelection(stop)
+			cancel()
+			if err != nil {
+				errs = append(errs, ws+": "+err.Error())
+				r.release(ctx, ws)
+			}
+		}
+	}
 	r.unwatch(ws, nil)
 	agents, err := r.Store.Agents(ctx, ws)
 	if err != nil {

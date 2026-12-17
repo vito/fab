@@ -1250,6 +1250,21 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
 		return q, Event{}, err
 	}
+	if q.Kind == "held-retry" {
+		if answer != "Retry original step" {
+			return q, Event{}, ErrInvalidNote{"choose Retry original step to authorize repeating an uncertain operation"}
+		}
+		// Keep event order, including steers queued meanwhile. Rotate the
+		// assignment and revoke the old journal only on explicit retry.
+		var seq int64
+		if err := tx.QueryRowContext(ctx, `DELETE FROM held_steps WHERE ws=? RETURNING seq`, ws).Scan(&seq); err != nil {
+			return q, Event{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE events SET step_started_at=NULL WHERE seq=?`, seq); err != nil {
+			return q, Event{}, err
+		}
+		return q, Event{WS: ws, Seq: seq}, tx.Commit()
+	}
 	ev, err := appendEvent(ctx, tx, q.WS, map[string]any{"kind": "answered", "question": q.Key, "answer": answer})
 	if err != nil {
 		return q, Event{}, err

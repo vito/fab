@@ -285,7 +285,7 @@ view m =
                         div [ class "card small", style "padding" "12px 16px" ]
                         [ Html.details []
                             [ Html.summary [] [ strong [] [ text "What happens to a review on restart?" ] ]
-                            , Html.p [] [ text "Look under Agents for the current round’s finders and editor. The holder keeps the review running across a server restart, including any paused turns. The server reconnects to the same handles. Findings are saved as they arrive, but only a completed review can pass. This requires the same holder and engine." ]
+                            , Html.p [] [ text "Look under Agents for the current round’s finders and editor. The holder keeps the review running across a server restart, including any paused turns. The server reconnects to the same handles. Findings are saved as they arrive, but only a completed review can pass. This requires the same holder and engine. If the holder loses the engine’s reply, the queue pauses. Check for messages and PR changes before authorizing a retry." ]
                             ]
                         , Html.details []
                             [ Html.summary [] [ strong [] [ text "What if a review finding still matters after delivery?" ] ]

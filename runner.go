@@ -291,7 +291,7 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 				// from anywhere else could end a session a step is using.
 				r.releaseIfIdle(r.ctx, ws)
 			}
-			if err == nil || r.ctx.Err() != nil || r.isDeleting(ws) {
+			if err == nil || errors.Is(err, errAwaitConfirmation) || r.ctx.Err() != nil || r.isDeleting(ws) {
 				backoff = delay
 				break
 			}
@@ -324,6 +324,13 @@ func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 		}
 		if len(evs) == 0 {
 			return nil
+		}
+		var paused bool
+		if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM questions WHERE ws=? AND kind='held-retry' AND answer IS NULL AND closed_at IS NULL)`, ws).Scan(&paused); err != nil {
+			return err
+		}
+		if paused {
+			return errAwaitConfirmation
 		}
 		for _, ev := range evs {
 			if err := stop.Err(); err != nil {
@@ -459,6 +466,21 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")
 	}
+	// Refusing a malformed result must not release the replay fence
+	// either: even an invalid selection may already have sent a message.
+	refuse := func(reason string) error {
+		if held.StepPort == 0 {
+			return r.refuse(ctx, ev, raw, reason)
+		}
+		if err := r.Store.pauseSelection(ctx, ev, w.Phase, reason); err != nil {
+			return err
+		}
+		r.publish()
+		return errAwaitConfirmation
+	}
+	if errors.Is(err, errUnknownStep) {
+		return refuse(err.Error())
+	}
 	if err != nil {
 		var gqlErr GraphQLErrors
 		if errors.As(err, &gqlErr) {
@@ -469,15 +491,15 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	var res StepResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return r.refuse(ctx, ev, raw, "step returned invalid JSON: "+err.Error())
+		return refuse("step returned invalid JSON: "+err.Error())
 	}
 	if err := Validate(State(cur), res, m); err != nil {
-		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
+		return refuse("refused: "+err.Error())
 	}
 	var next deliveryState
 	if len(res.Waits) > 0 {
 		if err := json.Unmarshal(res.State, &next); err != nil {
-			return r.refuse(ctx, ev, raw, "invalid wait assignment: "+err.Error())
+			return refuse("invalid wait assignment: "+err.Error())
 		}
 	}
 	if w.Phase == "build" && res.State.Phase() == "done" {

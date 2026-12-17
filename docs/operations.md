@@ -168,6 +168,12 @@ GitHub or chief actions like starts and steers. After a lost response or
 interrupted turn, check the ledger, transcript and external results before
 asking again. A saved transcript may lack the last action.
 
+If the holder itself loses the engine reply, the event and later work stay
+paused, even across restarts. Check for completed effects before choosing
+**Retry original step**: this explicitly authorizes repeating the operation.
+An unanswered retry keeps the queue paused. A disconnected server alone
+does not require a retry.
+
 If a message was accepted but resuming failed, resume the paused agent
 without resending. If a waited-on builder was stopped, Retry starts a new
 builder from Git, not the old agent's runtime. For a review without a
