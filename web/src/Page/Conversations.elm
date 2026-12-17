@@ -1359,7 +1359,7 @@ progress busy d =
                     [ div [ class "chat-warning mono" ] [ text d.error ]
                     , div [ class "row" ]
                         [ Ui.btn "" [ disabled busy, onClick (RetryFailed d.conversation.id d.revision) ] [ text "Retry" ]
-                        , text "Resumes the failed step or resends the original input if the session ended."
+                        , text "Resumes the failed step or continues in a new turn if the session ended."
                         ]
                     ]
 

@@ -117,9 +117,11 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   `conversation.updatedAt` from a failed detail) returns 202, or 409 if
   stale. Retry resumes the same agent at the failed step, keeping completed
   tool results. Failed sessions are held for up to 30 minutes. If the session
-  is gone or launch failed, Retry sends the opening input and images as a new
-  turn with the saved history, not unconfirmed follow-ups. Check partial work
-  before retrying. After a lost response, refresh rather than resending.
+  is gone or launch failed, Retry starts a new turn with the saved history
+  and images. It reuses the opener only if there is no recorded progress or
+  confirmed follow-up. Otherwise it asks to continue under the latest
+  instructions without repeating completed actions. Unconfirmed follow-ups
+  aren't resent. After a lost response, refresh rather than resending.
 - `GET /conversations/{id}/live` is optional SSE (204 if unavailable).
   Replace the preview with each `{base,blocks,tools}` only at exactly `base`
   committed messages. On changed base or `null`, refresh detail. Discard

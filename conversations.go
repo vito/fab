@@ -321,15 +321,23 @@ func (s *Store) renameThread(ctx context.Context, id, title string) error {
 }
 
 // Commit before resuming: recovery observes, never retries on its own.
-// When there's no agent left, reuse the original input and image refs.
+// The last seed prompt is new authority. Once the chief has made progress
+// or received corrections, never put the opener after them again.
 func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
-	query := `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input,images)
-		SELECT id,turn+1,title,model,?,'running',input,images FROM conversation_turns`
-	if resume {
-		query = `UPDATE conversation_turns SET updated_at=?,state='running',failure=''`
+	args := []any{now()}
+	query := `UPDATE conversation_turns SET updated_at=?,state='running',failure=''`
+	if !resume {
+		input := x.Input
+		if len(x.Output) > 0 {
+			input = "Continue the failed turn from where it stopped. Follow my latest instructions, including corrections and cancellations. Check uncertain outcomes first and do not repeat completed actions."
+		}
+		query = `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input,images)
+			SELECT id,turn+1,title,model,?,'running',?,images FROM conversation_turns`
+		args = append(args, input)
 	}
+	args = append(args, x.ID, x.Number, x.UpdatedAt, x.Handle, x.ID)
 	res, err := s.db.ExecContext(ctx, query+` WHERE id=? AND turn=? AND state='failed' AND updated_at=?
-		AND handle=? AND turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=?)`, now(), x.ID, x.Number, x.UpdatedAt, x.Handle, x.ID)
+		AND handle=? AND turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=?)`, args...)
 	if err != nil {
 		return err
 	}

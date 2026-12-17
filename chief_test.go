@@ -158,6 +158,42 @@ func TestChiefReattach(t *testing.T) {
 	}
 }
 
+func TestRetryWithoutHolderKeepsCorrection(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.accept(ctx, "", "Start the export workstream", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	correction := textMessage("USER", "Actually do not start it")
+	correction.SendIndex, correction.SendState = 1, "confirmed"
+	x := turn{threadSummary: threadSummary{ID: id, State: "failed"}, Number: 1, Handle: "gone",
+		Output: []AgentMessage{correction}, Followups: []followup{{Text: correction.Text}, {Text: "unconfirmed"}}}
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: st, Chief: DemoChief{}, ctx: ctx}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
+	url := chats + "/" + id
+	d := chatState(t, srv, url, "failed")
+	call(t, srv, "POST", url+"/retry", map[string]string{"failedAt": d.Conversation.UpdatedAt}, 202, nil)
+	chatState(t, srv, url, "idle")
+	history, err := st.thread(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := history.replay()
+	if len(seed) != 5 || seed[1].Text != correction.Text || seed[3].Role != "USER" ||
+		!strings.Contains(seed[3].Text, "corrections and cancellations") || strings.Contains(seed[3].Text, seed[0].Text) {
+		t.Fatalf("retry reordered or lost instructions: %+v", seed)
+	}
+}
+
 type launchFailure struct{ DemoChief }
 
 func (c launchFailure) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
