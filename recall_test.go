@@ -121,10 +121,11 @@ func TestRelatedSpellings(t *testing.T) {
 	x := turn{Input: "Use `/atlas/new_name`, **atlas/final**. Not /atlas/final/missing or ~/atlas/link.\n" +
 		"https://docs.example:80/atlas/link?q=/atlas/link\n```sh\n/atlas/sample\n```\n",
 		Output: []AgentMessage{textMessage("ASSISTANT", "In /atlas: /atlas/new_name and /atlas/final.")}}
-	links, err := s.related(ctx, thread{x}, nil)
+	detail, err := s.discussion(ctx, thread{x}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	links := detail.Related
 	if len(links) != 2 || links[0].Kind != "scope" || links[1].Path != "atlas/final" || strings.Join(links[1].Mentions, ",") != "/atlas/new_name,atlas/final,/atlas/final" {
 		t.Fatal(links)
 	}
@@ -141,7 +142,7 @@ func TestRecallPathLocation(t *testing.T) {
 			x.Output = []AgentMessage{textMessage("ASSISTANT", long)}
 		}
 		q := conversationSearch{recall: true, path: path, paths: paths}
-		ref := x.references(paths, nil, false)[path]
+		ref := x.references(paths, nil, nil)[path]
 		got := q.pathHit(x, 0, ref)
 		if got.Offset == 0 || got.Match != "/old/orders" || (got.Kind == "chief") != chief {
 			t.Fatal(got)

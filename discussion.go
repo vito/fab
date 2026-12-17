@@ -48,7 +48,7 @@ func (paths formerPaths) current(path string) string {
 	return path
 }
 
-func (s *Store) related(ctx context.Context, t thread, ps []proposal) ([]discussionLink, error) {
+func (s *Store) discussion(ctx context.Context, t thread, ps []proposal) (*threadDetail, error) {
 	paths, err := s.formerPaths(ctx)
 	if err != nil {
 		return nil, err
@@ -74,23 +74,20 @@ func (s *Store) related(ctx context.Context, t thread, ps []proposal) ([]discuss
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := []discussionLink{}
-	for _, x := range t {
-		refs := x.references(paths, ps, true)
-		for path, ref := range refs {
-			if link, ok := objects[path]; ok {
-				link.Turn, link.Relation, link.Mentions = x.Number, ref.relation, ref.mentions
-				out = append(out, link)
-			}
+	d := t.project(paths, objects, ps)
+	return &d, nil
+}
+
+func (x turn) related(paths formerPaths, objects map[string]discussionLink, ps []proposal, calls []*toolCall) []discussionLink {
+	var out []discussionLink
+	for path, ref := range x.references(paths, ps, calls) {
+		if link, ok := objects[path]; ok {
+			link.Turn, link.Relation, link.Mentions = x.Number, ref.relation, ref.mentions
+			out = append(out, link)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b discussionLink) int {
-		if a.Turn != b.Turn {
-			return a.Turn - b.Turn
-		}
-		return strings.Compare(a.Path, b.Path)
-	})
-	return out, nil
+	slices.SortFunc(out, func(a, b discussionLink) int { return strings.Compare(a.Path, b.Path) })
+	return out
 }
 
 type speech struct {
@@ -175,7 +172,7 @@ type discussionRef struct {
 	pos, end int // byte offsets within part.Text
 }
 
-func (x turn) references(paths formerPaths, ps []proposal, actions bool) map[string]discussionRef {
+func (x turn) references(paths formerPaths, ps []proposal, calls []*toolCall) map[string]discussionRef {
 	refs := map[string]discussionRef{}
 	base := 0
 	for _, part := range x.dialogue() {
@@ -201,42 +198,86 @@ func (x turn) references(paths formerPaths, ps []proposal, actions bool) map[str
 			refs[path] = ref
 		}
 	}
-	if !actions {
-		return refs
-	}
-	// Only successful calls from this turn. Use the receipt for starts:
-	// the server may have chosen the path, including a collision suffix.
-	calls := map[string]MessageBlock{}
-	for _, msg := range x.Output {
-		for _, b := range msg.Blocks {
-			if b.CallID == "" {
-				continue
-			}
-			if b.Kind == "TOOL_CALL" && msg.Role == "ASSISTANT" {
-				calls[b.CallID] = b
-				continue
-			}
-			if b.Kind != "TOOL_RESULT" || msg.Role != "USER" {
-				continue
-			}
-			call := calls[b.CallID]
-			delete(calls, b.CallID)
-			if b.Errored {
-				continue
-			}
-			path, relation := call.reference(b.Text)
-			path = paths.current(path)
-			ref := refs[path]
-			if path != "" && ref.relation != "Accepted proposal" && (relation != "Inspected" || ref.relation == "" || ref.relation == "Mentioned") {
-				ref.relation = relation
-				refs[path] = ref
-			}
+	for _, call := range calls {
+		path, relation := call.Path, call.Verb
+		if call.Read != "" {
+			relation = "Inspected"
+		}
+		ref := refs[path]
+		if path != "" && ref.relation != "Accepted proposal" && (relation != "Inspected" || ref.relation == "" || ref.relation == "Mentioned") {
+			ref.relation = relation
+			refs[path] = ref
 		}
 	}
 	return refs
 }
 
-func (b MessageBlock) reference(receipt string) (string, string) {
+// Only a confirmed call gets display metadata. Target is the kind of
+// link, not the kind of object: a TASK and its workstream share a path.
+type toolActivity struct {
+	Verb   string `json:"verb,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Target string `json:"target,omitempty"`
+	Read   string `json:"read,omitempty"` // one unit per successful query
+}
+
+type toolCall struct {
+	block   *MessageBlock
+	results []*MessageBlock
+	toolActivity
+}
+
+// Pair in this turn only. Keep call order, even if parallel results come
+// back in reverse. Don't promote ambiguous results or partial failures.
+func (x turn) calls(paths formerPaths) []*toolCall {
+	var calls []*toolCall
+	latest := map[string]*toolCall{}
+	for _, msg := range x.Output {
+		for i := range msg.Blocks {
+			b := &msg.Blocks[i]
+			switch {
+			case msg.Role == "ASSISTANT" && b.Kind == "TOOL_CALL":
+				c := &toolCall{block: b}
+				calls = append(calls, c)
+				latest[b.CallID] = c
+			case msg.Role == "USER" && b.Kind == "TOOL_RESULT":
+				if c := latest[b.CallID]; c != nil {
+					c.results = append(c.results, b)
+				}
+			}
+		}
+	}
+	for _, c := range calls {
+		if c.block.CallID == "" || len(c.results) != 1 || c.results[0].Errored {
+			continue
+		}
+		c.toolActivity = c.block.reference(c.results[0].Text)
+		c.Path = paths.current(c.Path)
+	}
+	return calls
+}
+
+// Called only on the display copy. Activity search uses this same copy.
+func (c *toolCall) display(objects map[string]discussionLink) {
+	if c.block.ToolName == "answerPrompt" {
+		c.block.Arguments = nil
+		for _, result := range c.results {
+			result.Text = ""
+		}
+	}
+	if c.Read != "" {
+		c.block.Activity = &toolActivity{Read: c.Read}
+	} else if c.Verb != "" && ValidPath(c.Path) == nil {
+		a := c.toolActivity
+		link, ok := objects[a.Path]
+		if !ok || link.Kind == "scope" || (a.Target == "workstream" && !link.Workstream) {
+			a.Target = "" // keep the history, not a dead link
+		}
+		c.block.Activity = &a
+	}
+}
+
+func (b MessageBlock) reference(receipt string) toolActivity {
 	args := b.Arguments
 	var quoted string
 	if json.Unmarshal(args, &quoted) == nil {
@@ -249,13 +290,13 @@ func (b MessageBlock) reference(receipt string) (string, string) {
 	case "startWorkstream":
 		if rest, ok := strings.CutPrefix(receipt, "started "); ok {
 			if id, _, ok := strings.Cut(rest, ":"); ok && ValidPath(id) == nil {
-				return id, "Started workstream"
+				return toolActivity{Verb: "Started workstream", Path: id, Target: "workstream"}
 			}
 		}
 	case "writeNote":
-		return clean(a.ID), "Wrote note"
+		return toolActivity{Verb: "Wrote note", Path: clean(a.ID), Target: "note"}
 	case "answerNote":
-		return clean(a.ID), "Answered question"
+		return toolActivity{Verb: "Answered question", Path: clean(a.ID), Target: "note"}
 	case "answerQuestion", "answerPrompt":
 		// Only the workstream is a navigation target. Never index a
 		// prompt's private id, question, answer or receipt.
@@ -264,20 +305,32 @@ func (b MessageBlock) reference(receipt string) (string, string) {
 			id, relation = a.Prompt, "Answered prompt"
 		}
 		if ws, key, ok := strings.Cut(id, ":"); ok && key != "" {
-			return clean(ws), relation
+			return toolActivity{Verb: relation, Path: clean(ws), Target: "workstream"}
 		}
-	case "readNote", "note", "workstream":
-		return clean(a.ID), "Inspected"
-	case "events", "report", "gate", "prompts":
-		return clean(a.Workstream), "Inspected"
-	case "brief", "notes", "ready", "needs":
-		return clean(a.Scope), "Inspected"
-	case "scopes":
-		return clean(a.Under), "Inspected"
 	case "steer":
-		return clean(a.Workstream), "Steered workstream"
+		return toolActivity{Verb: "Steered workstream", Path: clean(a.Workstream), Target: "workstream"}
 	case "tick":
-		return clean(a.Workstream), "Ticked workstream"
+		return toolActivity{Verb: "Ticked workstream", Path: clean(a.Workstream), Target: "workstream"}
+	case "readNote", "note":
+		return toolActivity{Read: "note", Path: clean(a.ID)}
+	case "workstream":
+		return toolActivity{Read: "workstream", Path: clean(a.ID)}
+	case "events":
+		return toolActivity{Read: "event page", Path: clean(a.Workstream)}
+	case "report", "gate":
+		return toolActivity{Read: b.ToolName + " check", Path: clean(a.Workstream)}
+	case "prompts":
+		return toolActivity{Read: "prompt list", Path: clean(a.Workstream)}
+	case "brief":
+		return toolActivity{Read: "brief", Path: clean(a.Scope)}
+	case "notes":
+		return toolActivity{Read: "note list", Path: clean(a.Scope)}
+	case "ready", "needs":
+		return toolActivity{Read: b.ToolName + " list", Path: clean(a.Scope)}
+	case "scopes":
+		return toolActivity{Read: "scope list", Path: clean(a.Under)}
+	case "workstreams":
+		return toolActivity{Read: "workstream list"}
 	}
-	return "", ""
+	return toolActivity{}
 }

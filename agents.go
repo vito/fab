@@ -63,6 +63,7 @@ type MessageBlock struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"` // as the engine sends it
 	Errored   bool            `json:"errored,omitempty"`
 	Signature string          `json:"signature,omitempty"` // opaque, replay only
+	Activity  *toolActivity   `json:"activity,omitempty"`  // conversation display only
 }
 
 // TokenUsage counts tokens an LLM call (or a whole conversation) used.

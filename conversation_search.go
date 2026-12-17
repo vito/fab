@@ -147,7 +147,11 @@ func (q conversationSearch) search(t thread, ps []proposal, yield func(conversat
 	message := 0
 	for _, x := range t {
 		if q.path != "" {
-			ref, ok := x.references(q.paths, ps, !q.recall)[q.path]
+			var calls []*toolCall
+			if !q.recall {
+				calls = x.calls(q.paths)
+			}
+			ref, ok := x.references(q.paths, ps, calls)[q.path]
 			if ok && !yield(q.pathHit(x, message, ref)) {
 				return
 			}

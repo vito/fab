@@ -63,13 +63,12 @@ func (s *server) conversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int, t thread) {
-	d := t.detail()
-	ps, err := s.st.proposals(r.Context(), d.Conversation.ID)
+	ps, err := s.st.proposals(r.Context(), t.latest().ID)
 	if err != nil {
 		storeError(w, err)
 		return
 	}
-	d.Related, err = s.st.related(r.Context(), t, ps)
+	d, err := s.st.discussion(r.Context(), t, ps)
 	if err != nil {
 		storeError(w, err)
 		return
