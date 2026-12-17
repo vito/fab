@@ -154,6 +154,9 @@ reference p =
         n =
             p.note
 
+        operationDraft scope =
+            [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+
         label =
             case p.operation of
                 Draft ->
@@ -194,8 +197,11 @@ reference p =
                             Draft ->
                                 [ diff p.base n ]
 
-                            _ ->
-                                [ div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+                            MoveNote to notes refs ->
+                                operationDraft (moveScope n.id to notes refs)
+
+                            DeleteNoteProposal ->
+                                operationDraft Ui.none
                         )
                     ]
                 ]
@@ -263,6 +269,20 @@ moveVerb from to =
     if parent from == parent to then "Rename" else "Move"
 
 
+moveScope : String -> String -> List String -> List String -> Html msg
+moveScope from to notes refs =
+    let
+        path source =
+            div [ class "mono" ] [ text ("/" ++ source ++ " → /" ++ to ++ String.dropLeft (String.length from) source) ]
+    in
+    div []
+        [ Ui.when (List.length notes > 1)
+            (div [] (text "Also moves:" :: List.map path (List.drop 1 notes)))
+        , Ui.when (refs /= [])
+            (div [] [ text "Updates references in ", Ui.mono (String.join ", " (List.map ((++) "/") refs)) ])
+        ]
+
+
 reviewCard : Model -> Proposal -> Html Msg
 reviewCard m p =
     let
@@ -302,17 +322,11 @@ reviewCard m p =
             let
                 verb =
                     moveVerb n.id to
-
-                path source =
-                    div [ class "mono" ] [ text ("/" ++ source ++ " → /" ++ to ++ String.dropLeft (String.length n.id) source) ]
             in
             action verb
                 (div [ class "proposal-diff" ]
                     [ Html.ins [ class "mono" ] [ text ("→ /" ++ to) ]
-                    , Ui.when (List.length notes > 1)
-                        (div [] (text "Also moves:" :: List.map path (List.drop 1 notes)))
-                    , Ui.when (refs /= [])
-                        (div [] [ text "Updates references in ", Ui.mono (String.join ", " (List.map ((++) "/") refs)) ])
+                    , moveScope n.id to notes refs
                     , Ui.moveHint
                     ]
                 )
