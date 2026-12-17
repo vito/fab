@@ -249,21 +249,21 @@ try {
   const finished = detail(B);
   finished.workstream.phase = 'done';
   finished.task = { id: B, evidence: Array.from({length: 20}, (_, i) => `Check ${i}`) };
-  const build = detail(B);
-  build.workstream.phase = 'build';
-  build.log = finished.task.evidence.map((reason, seq) => ({
-    seq, type: 'transition', at: now, data: { to: 'build', reason },
-  }));
   const feedDetail = async data => (await hold(`GET ${path(B)}`, refresh))(data);
-  for (const feedFirst of [false, true]) {
+  async function checkContinuation(phase, feedFirst) {
+    const reopened = detail(B);
+    reopened.workstream.phase = phase;
+    reopened.log = finished.task.evidence.map((reason, seq) => ({
+      seq, type: 'transition', at: now, data: { to: phase, reason },
+    }));
     await feedDetail(finished);
     await page.locator('.continue-work summary').click();
     const continueWork = await submit('Check refunds');
     assert(await page.evaluate(() => scrollY > innerHeight));
-    if (feedFirst) await feedDetail(build);
+    if (feedFirst) await feedDetail(reopened);
     const reload = await hold(`GET ${path(B)}`, () => continueWork({}));
-    await reload(feedFirst ? build : finished);
-    if (!feedFirst) await feedDetail(build);
+    await reload(feedFirst ? reopened : finished);
+    if (!feedFirst) await feedDetail(reopened);
     await page.waitForFunction(() => {
       const box = document.querySelector('#steer [role=status]')?.getBoundingClientRect();
       return box && box.top >= 60 && box.bottom <= innerHeight;
@@ -271,11 +271,15 @@ try {
     assert.equal(await receipt.innerText(), 'Sent to the factory.');
     const away = await page.evaluate(() => { scrollTo(0, document.body.scrollHeight); return scrollY; });
     assert((await receipt.boundingBox()).y < 0);
-    await feedDetail(build);
+    await feedDetail(reopened);
     assert.equal(await page.evaluate(() => scrollY), away);
   }
+  for (const phase of ['build', 'failed']) {
+    await checkContinuation(phase, false);
+    await checkContinuation(phase, true);
+  }
   await page.setViewportSize(desktop);
-  console.log('✔ local Done → Build reveals the receipt once, regardless of response order');
+  console.log('✔ leaving Done for Build or Failed reveals the local receipt once in either response order');
 
   // Keep one more refresh outstanding at every paint, including initial load.
   // The rail and the transcript can lag behind detail independently.

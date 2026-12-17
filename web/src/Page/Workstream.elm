@@ -173,8 +173,8 @@ scrollTo handle =
         |> Task.attempt (\_ -> NoOp)
 
 
--- The feed can show Build before the POST returns, or the POST can
--- succeed while detail still says Done. Wait for both, then scroll once.
+-- Wait for the local POST to succeed and the form to move out of Done,
+-- in either order. A failed handoff can skip straight to Failed.
 revealContinuation : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 revealContinuation ( model, cmd ) =
     if not model.revealSteer || model.steerStatus == Sending then
@@ -185,16 +185,16 @@ revealContinuation ( model, cmd ) =
             Just "done" ->
                 ( model, cmd )
 
-            Just "build" ->
+            Nothing ->
+                ( model, cmd )
+
+            Just _ ->
                 ( { model | revealSteer = False }, cmd )
                     |> withCmd
                         (Dom.getElement "steer"
                             |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
                             |> Task.attempt (\_ -> NoOp)
                         )
-
-            _ ->
-                ( { model | revealSteer = False }, cmd )
 
 
 reload : Model -> ( Model, Cmd Msg )
