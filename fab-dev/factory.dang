@@ -716,6 +716,8 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let mergedDuringBlock = stepOf(f, f.refreshWith(state: pending, event: ev("tick"), gh: allGh), ev("tick"), none)
   let noRepair = parsed(mergedDuringBlock)
   assert { noRepair.sends.isEmpty and noRepair.state.workstream.phase == "deliver" }
+  let blockedReport = f.reportTask(state: nextState(mergedDuringBlock))
+  assert { blockedReport.contains("BLOCK at s3") and blockedReport.contains("merged before repair") and !blockedReport.contains("accepted the risk") }
 
   let late = nextState(stepOf(f, building, ev("tick"), gateSaid("s3", passReport)))
   let gh = directory.withNewFile("gh", "#!/bin/sh\n" + lateMergeScript).file("gh")
@@ -819,6 +821,12 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let retired = stepOf(f, atMerge, ev("tick"), none)
   assert { parsed(retired).state.workstream.phase == "deliver" and parsed(retired).state.round.gate == 1 }
   assert { parsed(retired).state.plan!.layers.map { l => l.head } == ["s1", "s2"] }
+  let skippedReport = f.reportTask(state: nextState(retired))
+  assert { skippedReport.contains("merged before review") and skippedReport.contains("PASS at s2") and !skippedReport.contains("Delivery gate round") }
+  let freshStart = nextState(stepOf(f, nextState(retired), steerEv("Start fresh"), none))
+  let freshGate = nextState(stepOf(f, freshStart, settledEv(builderH), idle("fresh", "s5")))
+  let freshReport = f.reportTask(state: nextState(stepOf(f, freshGate, ev("tick"), gateSaid("s5", passReport))))
+  assert { freshReport.contains("Delivery gate round 2: PASS") and !freshReport.contains("merged before review") }
   assert { deliverPlanOf(f, nextState(retired), "").map { a => a.action } == ["merged", "merged"] }
   assert { parsed(stepOf(f, nextState(retired), ev("tick"), none)).state.workstream.phase == "done" }
 

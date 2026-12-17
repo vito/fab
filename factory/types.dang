@@ -334,6 +334,9 @@ type State {
   lastGate: LastGate = null
   # A completed stack review awaiting fresh PR state before automatic repair.
   pendingKickback: Boolean! = false
+  # An already-merged stack can bypass review or repair without an owner
+  # delivery decision. Empty for ordinary delivery.
+  mergedBefore: String! = ""
   """
   Every gate round that reached a verdict, oldest first: the pull requests'
   footer folds their findings.

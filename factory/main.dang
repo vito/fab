@@ -1015,7 +1015,9 @@ type Factory {
   # stack, and the one tool that hands fab its report.
   let spawnReporter(s: State!, pulls: [Pull!]!): String! {
     let slug = repoSlug(s.workstream.repo)
-    let head = branchHead(s)
+    # When merger itself ended Gate, inspect the merged code, not a
+    # deleted or subsequently moved PR branch.
+    let head = if (s.mergedBefore != "") { "" } else { branchHead(s) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${slug}`

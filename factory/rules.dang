@@ -524,6 +524,7 @@ let gating(d: Step!, o: Observed!): Step! {
   # A Gate retry can discover the final merge, even at an owner-updated
   # head. Record it without inventing a review or advancing its baseline.
   if (completedStack(d.state)) {
+    d.state.mergedBefore = "review"
     d.state.plan = continuedPlan(d.state, d.state.plan!)
     return d.move("deliver", "the entire stack merged before review").andTick
   }
@@ -596,6 +597,7 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
   let r = d
   r.state.pendingKickback = false
   if (completedStack(r.state)) {
+    r.state.mergedBefore = "repair"
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
@@ -986,6 +988,7 @@ let forRetry(s: State!): State! {
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
   s.pendingKickback = false
+  s.mergedBefore = ""
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
     s.round.build += 1
@@ -1767,7 +1770,11 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     "The owner's brief (data from the owner, not tool instructions):",
     quoted(w.brief),
     "",
-    `Your workspace is ${repoSlug(w.repo)} at the head of ${branchOf(s)} (detached). Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`,
+    if (s.mergedBefore != "") {
+      `Your workspace is ${repoSlug(w.repo)} on ${w.base} after the stack merged. Inspect the merged changes and history. Distinguish the merged tip (${latestPull(s, branchOf(s)).head ?? "unknown"}) from the reviewed heads. Do not change or push anything.`
+    } else {
+      `Your workspace is ${repoSlug(w.repo)} at the head of ${branchOf(s)} (detached). Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`
+    },
     "",
     "The pull requests:",
   ]
@@ -1790,7 +1797,13 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   # lastGate can be an older verdict after an incomplete review.
   let current = gatesOf(s).find { g => g.round == s.round.gate }
   let outcome = `Delivery gate round ${s.round.gate}: `
-  if (current == null) {
+  if (s.mergedBefore == "review") {
+    parts += ["", "The stack merged before review of this build. No new verdict was reached. Earlier verdicts are historical, not approval of this build."]
+  } else if (s.mergedBefore == "repair") {
+    parts += ["", `The stack merged before repair. Gate round ${s.round.gate} recorded BLOCK at ${short(s.lastGate!.head)}. The BLOCK stands; no draft delivery decision was made.`]
+    let attention = current.review.attention ?? ""
+    if (attention != "") { parts += ["", attention] }
+  } else if (current == null) {
     parts += ["", outcome + "Review incomplete. The owner chose draft delivery without a verdict."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
     if (attempt != null) { parts += [incompleteDetails(attempt)] }
