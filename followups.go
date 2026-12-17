@@ -170,7 +170,7 @@ func (s *Store) followUp(ctx context.Context, in followUpRequest) error {
 			return ErrInvalidNote{"path taken; link existing work instead"}
 		}
 		n.Text = row.withContext(n.Text)
-		if _, err = recordNote(ctx, tx, input, n); err != nil {
+		if _, err = s.recordNote(ctx, tx, input, n); err != nil {
 			return err
 		}
 	default:

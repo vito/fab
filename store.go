@@ -3,7 +3,9 @@ package fab
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +50,7 @@ CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions (started_at);
 // Store is the SQLite index of sessions.
 type Store struct {
 	db           *sql.DB
+	blobs        *privateBlobs
 	chiefPrompts sync.Map // private queue payloads, only while pending
 }
 
@@ -77,10 +80,15 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s to scopes: %w", path, err)
 	}
-	return &Store{db: db}, nil
+	blobs, err := openBlobs(filepath.Dir(path))
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, blobs: blobs}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.db.Close(), s.blobs.bucket.Close()) }
 
 // SyncResult summarizes one Sync.
 type SyncResult struct {

@@ -946,7 +946,8 @@ func TestAgentsCannotDelete(t *testing.T) {
 			t.Errorf("%s says %q: agents must not delete", f, m)
 		}
 	}
-	// The notes module's calls to fab: writeNote(), brief() and readNote() only.
+	// The notes module uses call for text, callback.request directly for
+	// private uploads and downloads (writeNote and noteFile).
 	src, _ := os.ReadFile(filepath.Join("notes", "main.dang"))
 	calls := regexp.MustCompile(`call\([^,]+,\s*"([A-Z]+)",\s*"([^"?]+)`).FindAllStringSubmatch(string(src), -1)
 	var got []string

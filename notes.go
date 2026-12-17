@@ -72,6 +72,7 @@ type Note struct {
 	Citation string      `json:"citation,omitempty"`
 	Links    []*noteLink `json:"links,omitempty"`
 
+	Files       []FileRef  `json:"files,omitempty"`
 	Images      []ImageRef `json:"images,omitempty"`
 	ID          string     `json:"id"`
 	Rev         int        `json:"rev"`
@@ -134,6 +135,7 @@ type NoteInput struct {
 	Images      []ImageRef    `json:"images"`
 	Uploads     []ImageUpload `json:"uploads,omitempty"`
 	nonce       string        // keyed callback route only
+	batch       *fileBatch    // only from the binary route, never client-supplied references
 	ID          string        `json:"id"`
 	Kind        string        `json:"kind"`
 	Text        string        `json:"text"`
@@ -284,13 +286,16 @@ func (n Note) Receipt() string {
 	return b.String()
 }
 
-const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by, images`
+const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by, images, files`
 
 func scanNote(sc interface{ Scan(...any) error }) (Note, error) {
 	var n Note
 	var ev, opts, labels, blockedBy, c, u string
-	var images string
-	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy, &images)
+	var images, files string
+	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy, &images, &files)
+	if err == nil {
+		err = json.Unmarshal([]byte(files), &n.Files)
+	}
 	if err == nil {
 		err = json.Unmarshal([]byte(images), &n.Images)
 	}
@@ -316,7 +321,7 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		return n, err
 	}
 	defer tx.Rollback()
-	n, err = recordNote(ctx, tx, in, n)
+	n, err = s.recordNote(ctx, tx, in, n)
 	if err != nil {
 		return n, err
 	}
@@ -324,13 +329,19 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 }
 
 // recordNote also runs inside the transaction consuming a reviewed proposal.
-func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, error) {
+func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, error) {
 	// The immediate transaction serializes retries with the original write.
 	// Return that revision, even if someone has since edited the note.
 	var digest [sha256.Size]byte
 	if in.nonce != "" {
-		body, _ := json.Marshal(in)
-		digest = sha256.Sum256(body)
+		if in.batch != nil {
+			// Bind the nonce to the manifest and all bytes, including
+			// the distinction between preserve (null) and clear ([]).
+			digest = in.batch.digest
+		} else {
+			body, _ := json.Marshal(in)
+			digest = sha256.Sum256(body)
+		}
 		var record []byte
 		err := tx.QueryRowContext(ctx, `SELECT r.record FROM note_requests q
 			LEFT JOIN note_revisions r ON r.seq = q.seq AND q.digest = ? WHERE q.nonce = ?`, digest[:], in.nonce).Scan(&record)
@@ -343,6 +354,11 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 		default:
 			var saved Note
 			err := json.Unmarshal(record, &saved)
+			if err == nil && in.batch != nil {
+				// A receipt proves the revision exists, not that every
+				// blob survived a restore. Recheck or replace missing bytes.
+				err = s.blobs.publish(ctx, in.batch)
+			}
 			return saved, err
 		}
 	}
@@ -439,9 +455,19 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 	if err != nil {
 		return n, err
 	}
+	if in.batch != nil {
+		n.Files = in.batch.refs
+	}
 	n, err = putNote(ctx, tx, n, "note.recorded")
 	if err != nil {
 		return n, err
+	}
+	// Finish validation before creating any objects. The new revision
+	// isn't visible until the transaction commits after publication.
+	if in.batch != nil {
+		if err := s.blobs.publish(ctx, in.batch); err != nil {
+			return n, err
+		}
 	}
 	if in.nonce != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO note_requests(nonce,digest,seq)
@@ -528,6 +554,9 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		// A revision keeps the labels before it, so one that names only
 		// some (a note marked DONE without its pr: label) leaves no
 		// scope it was in; a new branch: replaces the old one.
+		if n.Files == nil {
+			n.Files = old.Files
+		}
 		if n.Images == nil {
 			n.Images = old.Images
 		}
@@ -592,13 +621,17 @@ func putNote(ctx context.Context, tx *sql.Tx, n Note, feedType string) (Note, er
 		n.Images = nil
 	}
 	images, _ := json.Marshal(n.Images)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if len(n.Files) == 0 {
+		n.Files = nil
+	}
+	files, _ := json.Marshal(n.Files)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, kind = excluded.kind, text = excluded.text, by = excluded.by,
 			status = excluded.status, evidence = excluded.evidence, options = excluded.options,
 			recommended = excluded.recommended, design = excluded.design, labels = excluded.labels,
-			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by, images=excluded.images`,
+			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by, images=excluded.images, files=excluded.files`,
 		n.ID, n.Rev, n.Kind, n.Text, n.By, n.Status, string(ev), string(opts), n.Recommended, n.Design,
-		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy), string(images)); err != nil {
+		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy), string(images), string(files)); err != nil {
 		return n, err
 	}
 	rec, _ := json.Marshal(n)
@@ -995,6 +1028,9 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			n.Text = clip(n.ID, n.Text)
 			b.WriteString(line(n))
 			b.WriteString(imageSummary(n.Images))
+			if len(n.Files) > 0 {
+				fmt.Fprintf(&b, " · %d file(s)", len(n.Files))
+			}
 			if knowledge(n.Kind) && len(n.Evidence) > 0 {
 				citations = append(citations, citation{b.Len(), " · " + clip(n.ID, strings.Join(n.Evidence, ", "))})
 			}

@@ -638,8 +638,8 @@ type FabDev {
   }
 
   """
-  The notes module, model-free: its rules without fab, and writeNote(), brief()
-  and readNote() through a real fab (`fab serve --demo` as a service).
+  The notes module, model-free: its rules without fab, and writeNote(), brief(),
+  readNote() and noteFile() through a real fab (`fab serve --demo` as a service).
   """
   notesModule(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkNotes(source))
@@ -652,6 +652,19 @@ type FabDev {
   """
   notesHostTunnel(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkNotesHostTunnel(source))
+    null
+  }
+
+  """Recover a real profile after a restart on a clean independent engine."""
+  noteFiles(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let run = ["dagger", "api", "with-session", "sh", "/probe"]
+    let probe = Random.string
+    let written = profileClient(source, "writer", probe).withExec(run + ["write"], disableDaggerInDagger: true)
+    print(written.stdout)
+    let reader = profileClient(source, "reader", probe)
+      .withDirectory("/var/lib/fab", written.directory("/backup"))
+      .withFile("/expected", written.file("/expected"))
+    print(reader.withExec(run + ["read"], disableDaggerInDagger: true).stdout)
     null
   }
 

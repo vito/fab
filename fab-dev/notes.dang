@@ -1,6 +1,6 @@
 # Model-free checks of the notes module: its rules without fab, and its
 # round trip through a real fab (`fab serve --demo` as a service, standing in
-# for the runner) for writeNote(), brief() and readNote().
+# for the runner) for writeNote(), brief(), readNote() and noteFile().
 
 let notesFab(source: Workspace!): Service! {
   container.from("alpine:3.22")
@@ -198,13 +198,28 @@ let checkNotes(source: Workspace!): String! {
   assert(message: full) { full == child.readNote(id: "/t/ui/format").blocks.{{text}}[0]!.text and !full.contains("Obsolete format") }
   let pixel = container.from("alpine:3.22").withExec(["sh", "-ec", "echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII= | base64 -d >/preview.png"]).file("/preview.png")
   let screenshots = directory.withFile("preview.png", pixel).asWorkspace
-  let score = n.writeNote(ws: screenshots, id: "model-a", kind: NotesKind.RESULT, text: "80%", evidence: ["run:1"], images: ["preview.png"], captions: ["Score"])
+  let score = n.writeNote(ws: screenshots, id: "model-a", kind: NotesKind.RESULT, text: "80%", evidence: ["run:1"], images: ["preview.png"], captions: ["Score"], files: [pixel.withName("raw.bin"), pixel.withName("two.bin")], fileCaptions: ["First", "Second"])
   assert(message: score) { score.contains("noted t/model-a (rev 1): RESULT") }
   assert { chief.writeNote(id: "t/model-a", kind: FabKind.RESULT, text: "82%", evidence: ["run:2"]).contains("rev 2") }
   let result = chief.readNote(id: "t/model-a").blocks.{{text, kind}}
   assert { result[0]!.text.contains("RESULT · knowledge") and result[0]!.text.contains("run:2") and result[0]!.text.contains("80%") }
   assert { result[1]!.text == "Image 1: Score" and result[2]!.kind == LLMContentBlockKind.IMAGE }
   assert { n.readNote(id: "model-a", images: []).blocks.{{text}}[0]!.text.contains("82%") }
+  let metadata: {{citation: String!, files: [{{caption: String!}}!]!}}! = JSON.decode(n.readNote(id: "model-a", images: []).blocks.{{text}}[0]!.text)
+  assert { metadata.files[1]!.caption == "Second" }
+  assert { child.noteFile(citation: metadata.citation, index: 2).name == "two.bin" }
+  let seed = child.agent(base: llm(model: "recording/W10=").withPrompt("Retrieve the second file"))
+  let args = JSON.encode({{citation: metadata.citation, index: 2}})
+  let tool = chiefToolResults(seed, [{{kind: "TOOL_CALL", callId: "get", toolName: "noteFile", arguments: args}}])[0]!
+  assert(message: tool.text.truncate(250)) { !tool.errored and tool.text.contains("two.bin") }
+  let handle: {{id: ID!}}! = JSON.decode(tool.text)
+  let retrieved = node(id: handle.id).{{ ... on File! }}
+  let mounted = container.from("alpine:3.22").withMountedFile("/data", retrieved).withExec(["wc", "-c", "/data"]).stdout
+  assert(message: mounted) { retrieved.name == "two.bin" and mounted.trimSpace == `${pixel.size} /data` }
+  assert { n.writeNote(ws: screenshots, id: "model-a", kind: NotesKind.RESULT, text: "83%", files: []).contains("rev 3") }
+  let pinned = chief.readNote(id: metadata.citation, images: []).blocks.{{text}}[0]!.text
+  let files = `File 1: raw.bin · ${pixel.size} bytes · image/png · First` + "\n" + `File 2: two.bin · ${pixel.size} bytes · image/png · Second`
+  assert(message: pinned) { result[0]!.text.contains(files) and pinned.contains(files) and pinned.contains("Pinned revision") }
   let found = chief.notes(scope: "t", kind: FabKind.RESULT)
   assert(message: found) { found.contains("t/model-a") and !found.contains("t/key") }
   let captions = "abcdefghijklmnop".split("")

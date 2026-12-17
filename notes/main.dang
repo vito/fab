@@ -1,6 +1,7 @@
 # notes: the ./context successor (fab design v4 §5, "Memory"). Agents use
 # writeNote() to write a QUESTION, DECISION, TASK or RESULT, brief() for a scope's summary,
-# and readNote() for one full current note. fab is the index:
+# readNote() for one revision and noteFile() for a private attachment.
+# fab is the index:
 # writeNote() posts to fab through the Service it was given, so the record shows
 # on fab's pages at once, and brief() is fab's fold of the latest revision of
 # every note. The call's own span stays in the trace as provenance; without
@@ -74,11 +75,13 @@ type Notes {
   }
 
   """
-  The notes tools: brief, readNote and writeNote.
+  The notes tools: brief, readNote, noteFile and writeNote.
   """
   agent(base: LLM!): LLM! @agent {
     let where = if (home != "") { `Your scope is ${home}: note ids are relative to it ("parked" is ${home}/parked), and "/" starts an absolute one.` } else { "" }
-    base.withTools(currentNode).withSystemPrompt(guide + "\n" + where)
+    base.withTools(currentNode, except: ["noteFile"])
+      .withTools(callback.fileTools(fab: fab), except: ["file"])
+      .withSystemPrompt(guide + "\n" + where)
   }
 
   """
@@ -163,14 +166,18 @@ type Notes {
     images: [String!] = null,
     """One short caption per path."""
     captions: [String!] = null,
+    """Private Dagger Files, including uncommitted outputs. Up to 16, 64 MiB each, 128 MiB total. Omit to preserve, [] clears. Never published or previewed."""
+    files: [File!] = null,
+    """Optional captions in file order, one per file (empty for none)."""
+    fileCaptions: [String!] = null,
     ws: Workspace = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, labels)
     let f = fab
-    if (images != null or captions != null) {
-      if (f == null or ws == null or images == null) { raise "Images need paths, workspace and service" }
-      let payload = imageBody(ws!, JSON.encode(rec), images!, captions ?? [])
-      let response = callback.request(fab: f!, path: "/v1/notes/" + Random.string, body: payload, replay: true)
+    if (images != null or captions != null or files != null or fileCaptions != null) {
+      if (f == null) { raise "Attachments need a service" }
+      let payload = uploadBody(rec, files, fileCaptions, ws, images, captions)
+      let response = callback.request(fab: f, path: "/v1/note-uploads/" + Random.string, body: payload, replay: true, binary: true)
       let saved: {{receipt: String!}}! = JSON.decode(response.contents)
       return saved.receipt
     }
@@ -213,7 +220,8 @@ type Notes {
   Read one full note as JSON, current by default. Pass an evidence citation
   unchanged as id to follow its exact revision and optional image, even after
   a move. Copy the citation field into evidence to preserve the selection,
-  even when reading with images: [].
+  even when reading with images: []. Files are metadata only. Use noteFile
+  with the revision citation (without :image:N) and one-based file number.
   """
   readNote(
     """
@@ -232,10 +240,18 @@ type Notes {
     if (f == null) {
       return llmContent.withText(`Cannot read /${nid}: this session has no fab to read notes from.`)
     }
-    let query = if (rev != null) { `?rev=${rev}` } else { "" }
-    let res = call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F") + query, "")
+    let res = getNote(f, nid, rev)
     let view: {{note: Decoded!}}! = JSON.decode(res)
     callback.noteContent(fab: f, body: res, text: JSON.encode(view.note), images: images, rev: rev, cited: cited)
+  }
+
+  """
+  Fetch one private File by revision citation (note:42@3 from readNote)
+  and one-based index into files. Use the File in a container, not as
+  text. No checkout or original engine needed.
+  """
+  noteFile(citation: String!, index: Int!): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    callback.fileTools(fab: fab).file(citation: citation, index: index)
   }
 
   # An id as given, made absolute: relative to the scope unless it starts
@@ -357,6 +373,9 @@ let guide: String! = """
   You have notes tools. Call brief() before a decision that may already be
   made. For the full note, call readNote with its id, e.g.
   readNote(id: "/fab/intake/repo-discovery") for an inherited constraint.
+  For private files, noteFile returns a session File id. In DangEval use
+  notes.noteFile directly, e.g. container.from("alpine:3.22").withMountedFile("/data",
+  notes.noteFile(citation: "note:42@3", index: 1)).withExec(["wc", "-c", "/data"]).stdout
   Record with writeNote() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by
@@ -381,6 +400,11 @@ let checkPath(p: String!, what: String!): Void {
     }
   }
   null
+}
+
+let getNote(f: Service!, nid: String!, rev: Int): String! {
+  let query = if (rev != null) { `?rev=${rev}` } else { "" }
+  call(f, "GET", "/v1/notes/" + nid.replace("/", "%2F") + query, "")
 }
 
 # Each note call names one revision. Keep that key for every attempt.

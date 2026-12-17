@@ -3,7 +3,7 @@
 The default base is `http://127.0.0.1:7070/v1`. **No authentication**:
 keep the service and its responses private. Set `Content-Type: application/json`
 on every POST and DELETE, **even without a body** (including previews and
-agent controls), or expect 415. Send JSON when a body is required.
+agent controls), or expect 415. The only exception is the [binary note upload](#private-note-files), which requires `application/octet-stream`.
 Encode a note or workstream path as **one** URL segment (`atlas%2Fexport`),
 unlike the UI route `/ws/atlas/export`. Examples below omit `/v1`.
 
@@ -46,6 +46,24 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   `resume`, a paused agent stays paused. `delivery` can be `QUEUED`,
   `STARTED`, `STEERED` or unavailable. A 200 with `resumeError` means the
   message succeeded: check `resumed` and resume separately, don't resend.
+
+## Private note files
+
+`GET /notes/{id}` (optional `?rev=3`) includes a `citation` and, when
+present, ordered `files` metadata. `GET /note-files/note:42@3/1` downloads
+file 1 of that exact revision. Use the returned revision citation, not a
+filename or digest. Attachments are private, unrelated to PR uploads.
+
+The notes module uses one exception to the JSON write rule:
+`POST /note-uploads/{nonce}` with `Content-Type: application/octet-stream`.
+Send a compact JSON line (including LF, ≤1 MiB) with `note` (normal fields),
+`files` (name, size, optional caption) and `previews` (PNG/JPEG type, size,
+caption), then their raw bytes in order, files first. Each list is optional
+(omit to preserve, `[]` clears), up to 16 items. Files are ≤64 MiB each,
+≤128 MiB combined; names are basenames ≤255 bytes. Previews have the same
+limits as conversation images. Captions are ≤512 bytes. Retry the identical
+body with the same nonce after a lost receipt; use a fresh nonce for a new
+revision.
 
 ## Trace a finding
 

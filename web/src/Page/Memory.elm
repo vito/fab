@@ -505,6 +505,10 @@ reader shared delete h =
                 [ Ui.when (h.image > 0) (Images.pinned h.image r.images)
                 , content Prose.markdown Ui.none r
                 , Ui.when (h.image == 0) (Images.gallery r.images)
+                , Ui.when (r.files /= [] && h.image == 0)
+                    (div [ class "proof note-files" ]
+                        (Html.strong [] [ text "Private files" ] :: List.indexedMap (download r.citation) r.files)
+                    )
                 , Ui.when (r.options /= [])
                     (div [ class "hint" ] [ text ("Options: " ++ String.join " · " r.options ++ (if r.recommended == "" then "" else " · recommends " ++ r.recommended)) ])
                 , Ui.when (r.evidence /= [])
@@ -518,6 +522,23 @@ reader shared delete h =
                             :: List.indexedMap (imageLink r.citation) r.images
                         )
                     )
+                ]
+
+        download ref i file =
+            let
+                number = String.fromInt (i + 1)
+            in
+            div [ class "note-file" ]
+                [ div []
+                    [ a
+                        [ href ("/v1/note-files/" ++ ref ++ "/" ++ number)
+                        , attribute "download" file.name
+                        , title ("SHA-256: " ++ file.sha256)
+                        ]
+                        [ text ("Download " ++ file.name) ]
+                    , span [ class "muted" ] [ text (" · " ++ file.mediaType ++ " · " ++ String.fromInt file.size ++ " bytes") ]
+                    ]
+                , Ui.when (file.caption /= "") (div [] [ text file.caption ])
                 ]
 
         imageLink ref i image =

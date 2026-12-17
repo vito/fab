@@ -1257,8 +1257,13 @@ type alias NoteLink =
     { ref : String, id : String, rev : Int, image : Int }
 
 
+type alias NoteFile =
+    { name : String, size : Int, mediaType : String, caption : String, sha256 : String }
+
+
 type alias Note =
     { citation : String
+    , files : List NoteFile
     , links : List NoteLink
     , images : List Images.Image
     , answeredQuestion : String
@@ -1291,6 +1296,7 @@ note : Decoder Note
 note =
     D.succeed Note
         |> andMap (str "citation")
+        |> andMap (opt "files" (D.list (D.map5 NoteFile (str "name") (int "size") (str "type") (str "caption") (str "sha256"))) [])
         |> andMap (opt "links" (D.list (D.map4 NoteLink (str "ref") (str "id") (int "rev") (int "image"))) [])
         |> andMap (opt "images" Images.decoder [])
         |> andMap (str "answeredQuestion")

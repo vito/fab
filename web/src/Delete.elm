@@ -267,7 +267,8 @@ impact p =
                 , if c "agents" > 0 then Ui.plural (c "agents") "agent" else ""
                 , if c "prompts" > 0 then Ui.plural (c "prompts") "prompt" else ""
                 , if c "feed" > 0 then Ui.plural (c "feed") "log entry" else ""
-                , if c "files" > 0 then Ui.plural (c "files") "file" else ""
+                , if c "files" > 0 then Ui.plural (c "files") "workstream file" else ""
+                , if c "privateRefs" > 0 then Ui.plural (c "privateRefs") "private attachment reference" ++ " across note history" else ""
                 ]
 
     in
