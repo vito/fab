@@ -321,6 +321,10 @@ type Factory {
     if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
       raise "runner did not supply a delivery snapshot"
     }
+    # A periodic tick is a liveness check until the builder settles. Do
+    # not let even repo visibility discovery interrupt a live assignment.
+    let busy = busyBuilder(s, e)
+    if (busy != null) { return JSON.encode(decide(s, e, busy)) }
     self.environments = e.environments
     let prov = provenanceOf(provenance)
     let o = {
@@ -495,10 +499,22 @@ type Factory {
   }
 
   """Exercise pre-observation merge discovery with fake gh, before a canned step."""
-  refreshWith(state: String!, event: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  refreshWith(state: String!, event: String!, gh: File!, builderState: String! = ""): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
     let e: Event! = JSON.decode(event)
+    if (busyBuilder(s, e, builderState) != null) { return state }
     JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, gh))
+  }
+
+  let busyBuilder(s: State!, e: Event!, simulated: String = null): Observed {
+    if (e.kind != "tick" or s.workstream.phase != "build" or workFor(s, e) != "builder") { return null }
+    let b = builderOf(s)
+    if (b == null) { return null }
+    let st = simulated ?? (toString(Dagger.agent(handle: b.handle).state) rescue { err: Error! => "" })
+    if (["RUNNING", "WAITING_INPUT", "PAUSED"].contains(st)) { return Observed(builderState: st) }
+    # Lost session or settlement: refresh before choosing a checkout or
+    # checking pushes. The normal observer handles lookup errors.
+    null
   }
 
   # A steer or Retry can beat the poll, including the very last merge.

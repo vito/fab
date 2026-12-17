@@ -694,6 +694,21 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { parsed(recorded).again and parsed(recorded).agents[0]!.name == "r2/general" and parsed(recorded).sends.isEmpty }
   let pending = nextState(recorded)
   let down = directory.withNewFile("gh", "#!/bin/sh\necho offline >&2; exit 1").file("gh")
+  # A broken GitHub connection cannot take a busy builder out of Build
+  # or revoke its assignment. The same handle can still settle its plan.
+  ["RUNNING", "PAUSED", "WAITING_INPUT"].each { st =>
+    let unchanged = f.refreshWith(state: live, event: ev("tick"), gh: down, builderState: st)
+    let poll = stepOf(f, unchanged, ev("tick"), JSON.encode({{builderState: st}}))
+    let waiting = parsed(poll)
+    assert { waiting.transitions.isEmpty and waiting.questions.isEmpty and waiting.waits.map { w => w.agent } == [builderH] }
+    assert { waiting.state.workstream.phase == "build" and waiting.state.waitingOn.isEmpty and nextState(poll) == live }
+    let submitted = parsed(stepOf(f, nextState(poll), settledEv(builderH), stackPlan("s1", "s3")))
+    assert { submitted.state.workstream.phase == "gate" and submitted.state.lastBuild!.head == "s3" }
+  }
+  ["IDLE", "GONE"].each { st =>
+    let checked = f.refreshWith(state: live, event: ev("tick"), gh: down, builderState: st) rescue { err: Error! => err.message }
+    assert { checked.contains("offline") }
+  }
   let lookup = f.refreshWith(state: pending, event: ev("tick"), gh: down) rescue { err: Error! => JSON.encode({{error: err.message}}) }
   let failedLookup = stepOf(f, pending, ev("tick"), lookup)
   let saved = parsed(failedLookup).state
