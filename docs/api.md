@@ -47,8 +47,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   streams new events (SSE); resume with `Last-Event-ID` or `since`.
 - `GET /workstreams/{ws}/abandon` previews delivery PRs and questions.
   Confirm with `POST` to the same URL and `{"token":"…","closeDraftPRs":true}`.
-  Omit the close option only if no PR is open. On conflict, check the error
-  for partial closes and review a fresh preview. Abandonment is terminal.
+  Set `closeDraftPRs` to `false` to leave the listed drafts open. Ready PRs
+  still block abandonment. On conflict, check the error for partial closes
+  and review a fresh preview. Abandonment is terminal.
   For an Abandon or gate Stop answer, include `question` (the local key)
   and `answer` with any annotation on this confirmation, not `/answer`.
 - `POST /workstreams/{ws}/steer` with `{"text":"Also test empty rows"}`
