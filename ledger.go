@@ -118,6 +118,7 @@ var migrations = []string{
 	`ALTER TABLE notes ADD COLUMN files TEXT NOT NULL DEFAULT 'null'`,
 	`ALTER TABLE conversation_turns ADD COLUMN followups TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE conversation_turns ADD COLUMN failure TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE conversation_turns ADD COLUMN last_failed_at TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
 	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,
 	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,

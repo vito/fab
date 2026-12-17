@@ -54,12 +54,13 @@ type threadSettings struct {
 
 type threadSummary struct {
 	threadSettings
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Model     string `json:"model"`
-	State     string `json:"state"`
-	UpdatedAt string `json:"updatedAt"`
-	Pending   int    `json:"pending"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Model        string `json:"model"`
+	State        string `json:"state"`
+	UpdatedAt    string `json:"updatedAt"`
+	LastFailedAt string `json:"-"` // unchanged by proposal review or a resume
+	Pending      int    `json:"pending"`
 }
 
 func (s threadSummary) active() bool {
@@ -204,7 +205,7 @@ func (s *Store) organizeThread(ctx context.Context, id string, pinned, archived 
 
 // Search and worker recovery need the full activity order, including archives.
 func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at,last_failed_at,
 		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending),
 		COALESCE(pinned,0),COALESCE(archived,0)
 		FROM conversation_turns AS t LEFT JOIN conversation_settings USING(id)
@@ -216,7 +217,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	list := []threadSummary{}
 	for rows.Next() {
 		var c threadSummary
-		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt, &c.Pending, &c.Pinned, &c.Archived); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
@@ -225,7 +226,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,followups,images,
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
 		COALESCE(pinned,0),COALESCE(archived,0)
 		FROM conversation_turns LEFT JOIN conversation_settings USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
@@ -237,7 +238,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw, sends, images string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &sends, &images, &x.Pinned, &x.Archived); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
@@ -359,8 +360,12 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,followups=?,updated_at=?
-		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, string(sends), now(), x.ID, x.Number)
+	at := now()
+	if x.State == "failed" {
+		x.LastFailedAt = at
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, x.LastFailedAt, string(sends), at, x.ID, x.Number)
 	if err != nil {
 		return err
 	}

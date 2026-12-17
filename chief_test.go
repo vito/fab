@@ -167,6 +167,59 @@ func TestChiefReattach(t *testing.T) {
 	}
 }
 
+func TestFailedChiefRetention(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.accept(ctx, "", "check", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{ID: id, State: "failed"}, Number: 1, Handle: "held"}
+	sessions := &adoptedChief{name: x.session()}
+	r := &Runner{Store: st, Sessions: sessions, ctx: ctx}
+	req := proposalRequest{Turn: 1, Note: NoteInput{ID: "/atlas/export", Kind: "TASK", Text: "Export"}}
+	p, err := r.changeProposal(ctx, id, "propose", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fail := func() turn {
+		t.Helper()
+		if err := st.checkpoint(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		h, err := st.thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.latest()
+	}
+	first := fail()
+	if err := st.retryTurn(ctx, first, true); err != nil {
+		t.Fatal(err)
+	}
+	second := fail()
+	r.releaseFailedChief(id, 1, first.LastFailedAt)
+	if sessions.released.Load() {
+		t.Fatal("first timer released a later failure")
+	}
+	req.Version = p.Version
+	if _, err := r.changeProposal(ctx, id, "dismiss", req); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.threads(ctx)
+	if err != nil || list[0].UpdatedAt <= second.LastFailedAt || list[0].LastFailedAt != second.LastFailedAt {
+		t.Fatalf("recovery after review: %+v %v", list, err)
+	}
+	r.releaseFailedChief(id, 1, second.LastFailedAt)
+	if !sessions.released.Load() {
+		t.Fatal("proposal review prevented holder expiry")
+	}
+}
+
 func TestRetryWithoutHolderKeepsCorrection(t *testing.T) {
 	ctx := t.Context()
 	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))

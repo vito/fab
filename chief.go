@@ -142,7 +142,7 @@ func (r *Runner) watchChief(t thread, mode chiefAction) {
 		if mode == startChief && len(t) > 1 {
 			prev := t[len(t)-2]
 			if prev.State == "failed" && prev.Handle != "" {
-				r.releaseFailedChief(prev.ID, prev.Number, prev.UpdatedAt)
+				r.releaseFailedChief(prev.ID, prev.Number, prev.LastFailedAt)
 			}
 		}
 		w.run(r, t, mode)
@@ -399,7 +399,7 @@ func (r *Runner) releaseFailedChief(id string, number int, cutoff string) {
 	// Compete with retryTurn in the database. Stopping a holder can take
 	// seconds; don't block sends in unrelated conversations on chiefStart.
 	res, err := r.Store.db.ExecContext(r.ctx, `UPDATE conversation_turns SET handle=''
-		WHERE id=? AND turn=? AND state='failed' AND handle!='' AND updated_at<=?`, id, number, cutoff)
+		WHERE id=? AND turn=? AND state='failed' AND handle!='' AND last_failed_at<=?`, id, number, cutoff)
 	if err != nil {
 		log.Printf("conversation %s: release failed chief: %v", id, err)
 		return
@@ -423,7 +423,7 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 		if !r.ownsThread(s.ID) || (!s.active() && s.State != "failed") {
 			continue
 		}
-		failed, _ := time.Parse(timeFormat, s.UpdatedAt)
+		failed, _ := time.Parse(timeFormat, s.LastFailedAt)
 		if s.State == "failed" && time.Since(failed) >= failedChiefTTL {
 			continue
 		}
