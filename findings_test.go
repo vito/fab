@@ -81,6 +81,28 @@ func TestFindingSplitAndPartialMerge(t *testing.T) {
 			t.Fatal(rows)
 		}
 	}
+
+	// A split on two branches. Only the upper occurrence is in the next
+	// review. The lower remains searchable, even if it ranked second.
+	const layers = `,{"round":3,"verdict":"PASS","branches":["core","docs"],"review":{"complete":true,"findings":[
+	 {"number":1,"layer":1,"claim":"core.go","severity":"NIT","identities":["1:2"]},
+	 {"number":2,"layer":2,"claim":"docs.md","severity":"CONCERN","identities":["1:2"]}],
+	 "verification":[{"round":1,"finding":1,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":1,"finding":2,"status":"RESTATED","restatedAs":[1,2]}]}}`
+	const clean = `,{"round":4,"verdict":"PASS","branches":["docs"],"review":{"complete":true,"verification":[
+	 {"round":3,"finding":2,"identities":["1:2"],"status":"RESOLVED_OR_ANSWERED"}]}}`
+	set(layers + clean)
+	rows := queryFindings(t, st, "").Rows
+	if len(rows) != 1 || rows[0].Claim != "core.go" || rows[0].Status != "Still open" || rows[0].Checked != 0 {
+		t.Fatalf("lost merged occurrence: %+v", rows)
+	}
+	const both = `,{"round":4,"verdict":"PASS","review":{"complete":true,"verification":[
+	 {"round":3,"finding":1,"identities":["1:2"],"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":3,"finding":2,"identities":["1:2"],"status":"RESOLVED_OR_ANSWERED"}]}}`
+	set(layers + both)
+	if rows := queryFindings(t, st, "").Rows; len(rows) != 0 {
+		t.Fatalf("both occurrences verified: %+v", rows)
+	}
 }
 
 func TestLastPartialObservation(t *testing.T) {
