@@ -111,7 +111,7 @@ blocking question before starting the new plan, answer it to resume.
 1. Deploy the runner and factory together. Check the lower PR is merged and
    the upper PR is open on the expected base and pushed commit.
 2. Before answering anything, use **Upgrade session** if an old session is
-   held. If the last poll still says open, Upgrade checks the numbered
+   held. If the last poll says open or closed, Upgrade checks the numbered
    lower PR for merger even when a pre-merge SHA is recorded. It doesn't
    rewrite the ledger; the factory refreshes the PR on resumption. If the
    *entire* stack merged and the tip is gone, Upgrade needs the numbered
@@ -125,6 +125,9 @@ blocking question before starting the new plan, answer it to resume.
    for it to run; leaving Failed clears the old Retry. Don't click both.
    Without a note to answer, or if Build is still failed after checking the
    event and resolving the cause, use the current failed-build **Retry**.
+   If a merge invalidated a replacement plan during Build, Retry uses the
+   last settled plan and its screenshots. Verify the original surviving
+   branches contain the intended work before continuing.
 4. Verify Gate sees the pushed tip and only the remaining range. Check the
    original PR numbers, images and review footer after delivery. Completion
    still waits for the owner to merge the remaining PRs.
