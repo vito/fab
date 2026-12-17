@@ -518,6 +518,23 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		v := x.View(n)
 		task = &v
 	}
+	// Like the note reader, resolve only explicit revision citations. The
+	// completion evidence may refer to a different revision than today's.
+	if ws.Phase == "done" {
+		var cards []*Note
+		if task != nil {
+			cards = append(cards, &task.Note)
+		}
+		for _, report := range reports {
+			if report.Result != nil {
+				cards = append(cards, report.Result)
+			}
+		}
+		if err := s.st.attachLinks(ctx, cards...); err != nil {
+			storeError(w, err)
+			return
+		}
+	}
 	parents := []string{}
 	for _, a := range Ancestors(id) {
 		if _, ok := x.WS[a]; ok {
@@ -1332,7 +1349,12 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 	// Apply even to historical documents, independent of submitReport's
 	// authoring checks. Give reports an opaque origin. Native controls work
 	// without lifting the sandbox for scripts, forms or automatic navigation.
-	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	ancestors := "'none'"
+	if file == finalName {
+		// Allow the workstream to frame a final report, not vice versa.
+		ancestors = "'self'"
+	}
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors "+ancestors)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-DNS-Prefetch-Control", "off")
 	w.Header().Set("Cache-Control", "no-store")

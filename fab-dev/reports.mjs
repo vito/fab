@@ -70,6 +70,47 @@ try {
     console.log(`${name}: delivered, sandboxed and exercised at desktop and mobile widths`);
   }
   assert.deepEqual(unexpected, []);
+
+  // Exercise the actual response policy, including the ancestor restriction.
+  // Substitute only the body to probe even a historical document that didn't
+  // go through current authoring checks. No probe should leave this browser.
+  const path = '/r/page-width/report.html';
+  await page.route('**/probe*', route => {
+    unexpected.push(route.request().url());
+    return route.abort();
+  });
+  await page.route('**' + path, async route => {
+    const response = await route.fetch();
+    assert(response.ok());
+    await route.fulfill({ response, body: `<script>document.title = 'ran'</script>
+      <style>body{background-image:url(/probe-style)}</style><img src="/probe-image">
+      <form action="/probe-form"><button>Submit</button></form>
+      <details><summary>Inspect</summary>Inside</details>` });
+  });
+  for (const origin of ['http://fab:7070', 'http://other.test']) {
+    const parent = origin + '/parent';
+    await page.route(parent, route => route.fulfill({ contentType: 'text/html',
+      body: `<iframe src="http://fab:7070${path}"></iframe>` }));
+    const denied = origin !== 'http://fab:7070';
+    const refusal = denied && page.waitForEvent('console', {predicate: msg => msg.text().includes('frame-ancestors')});
+    await page.goto(parent);
+    const frame = page.frames()[1];
+    if (denied) {
+      await refusal;
+      assert.equal(await frame.locator('summary').count(), 0);
+    } else {
+      await frame.locator('summary').click();
+      assert.match(await frame.locator('details').innerText(), /Inside/);
+      await frame.locator('button').click();
+      assert.equal(await frame.title(), '');
+      assert.equal(await frame.evaluate(() => self.origin), 'null');
+      for (const probe of [() => parent.document.title, () => localStorage.length]) {
+        await assert.rejects(frame.evaluate(probe), /SecurityError|denied|Blocked/);
+      }
+    }
+  }
+  assert.deepEqual(unexpected, []);
+  console.log('✔ final report allows same-origin ancestors only, with opaque origin and no scripts or subrequests');
 } finally {
   await browser.close();
 }
