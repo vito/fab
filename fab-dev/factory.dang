@@ -635,10 +635,10 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
 
   # Layer one succeeded before the second open failed. Keep both the
   # numbered receipt and the still unresolved second branch.
-  let partial = JSON.encode({{pulls: [{{repo: "vito/fab", branch: "fab/typo/1-core", number: 11, state: "OPEN", draft: true}}], error: "layer two failed"}})
-  let interrupted = parsed(stepOf(f, inDeliver, ev("tick"), partial)).state
-  assert { interrupted.workstream.phase == "failed" and interrupted.prs.length == 2 }
-  assert { interrupted.prs.any { p => p.number == 11 } and interrupted.prs.any { p => p.branch == "fab/typo/2-docs" and p.number == null } }
+  let failedOpen = JSON.encode({{pulls: [{{repo: "vito/fab", branch: "fab/typo/1-core", number: 11, state: "OPEN", draft: true}}], error: "layer two failed"}})
+  let firstOnly = parsed(stepOf(f, inDeliver, ev("tick"), failedOpen)).state
+  assert { firstOnly.workstream.phase == "failed" and firstOnly.prs.length == 2 }
+  assert { firstOnly.prs.any { p => p.number == 11 } and firstOnly.prs.any { p => p.branch == "fab/typo/2-docs" and p.number == null } }
 
   # Opened, but stacks are not enabled: each body above the bottom says
   # which it depends on.
@@ -660,13 +660,13 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   # Both drafts exist, but the fallback edit failed. Even an edit-only
   # retry must restore the dependency and finish linking.
   let bodyFailure = stackPulls("OPEN", "OPEN", "unsupported").trimSuffix("}") + ",\"error\":\"body edit failed\"}"
-  let missed = nextState(stepOf(f, inDeliver, ev("tick"), bodyFailure))
-  let resume = nextState(stepOf(f, missed, answerEv("Q-1", "Retry"), none))
-  let pending: {{stackPending: Boolean!}}! = JSON.decode(resume)
-  let edits = deliverPlanOf(f, resume, "")
-  assert { pending.stackPending and edits.map { a => a.action } == ["edit", "edit"] and edits[1]!.body.hasPrefix("Depends on #11\n") }
-  let completed: {{stackPending: Boolean!}}! = JSON.decode(nextState(stepOf(f, resume, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported"))))
-  assert { !completed.stackPending }
+  let missedLink = nextState(stepOf(f, inDeliver, ev("tick"), bodyFailure))
+  let resumeLink = nextState(stepOf(f, missedLink, answerEv("Q-1", "Retry"), none))
+  let retryLink: {{stackPending: Boolean!}}! = JSON.decode(resumeLink)
+  let edits = deliverPlanOf(f, resumeLink, "")
+  assert { retryLink.stackPending and edits.map { a => a.action } == ["edit", "edit"] and edits[1]!.body.hasPrefix("Depends on #11\n") }
+  let finishedLink: {{stackPending: Boolean!}}! = JSON.decode(nextState(stepOf(f, resumeLink, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported"))))
+  assert { !finishedLink.stackPending }
 
   # Linked: noted, no "Depends on".
   let linked = parsed(stepOf(f, inDeliver, ev("tick"), stackPulls("OPEN", "OPEN", "linked")))
