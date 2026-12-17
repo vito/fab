@@ -71,8 +71,9 @@ type findingRow struct {
 	partial   string
 }
 type findingPage struct {
-	Rows []*findingRow `json:"findings"`
-	Gaps []string      `json:"gaps"`
+	Rows             []*findingRow  `json:"findings"`
+	Gaps             []string       `json:"gaps"`
+	LatestIncomplete map[string]int `json:"latestIncomplete,omitempty"`
 }
 
 func occurrence(round, number int) string { return fmt.Sprintf("%d:%d", round, number) }
@@ -214,6 +215,15 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 	}
 	if len(rounds) == 0 {
 		return nil
+	}
+	// A verdict on an earlier round isn't a verdict on the latest attempt,
+	// even when that attempt yielded no searchable observations.
+	latest := rounds[len(rounds)-1]
+	if latest.Verdict != "PASS" && latest.Verdict != "BLOCK" {
+		if page.LatestIncomplete == nil {
+			page.LatestIncomplete = make(map[string]int)
+		}
+		page.LatestIncomplete[ws] = latest.Round
 	}
 	// Delivery accepts answers before the next step incorporates them in state.
 	submitted, err := tx.QueryContext(ctx, `SELECT payload FROM submissions WHERE ws=? AND slot LIKE 'answer:%' ORDER BY seq`, ws)

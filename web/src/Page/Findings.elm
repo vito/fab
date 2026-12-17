@@ -7,6 +7,7 @@ import Html exposing (Html, a, details, div, h1, input, label, span, summary, te
 import Html.Attributes exposing (checked, class, disabled, href, placeholder, rows, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
+import Set
 import Shared exposing (Shared)
 import Ui
 import Url.Builder as B
@@ -144,14 +145,18 @@ review embedded m =
                 Ui.errorBanner m.loadError
 
         Just ( results, gaps ) ->
+            let
+                coverage =
+                    Ui.when (not (List.isEmpty gaps))
+                        (details [ class "small muted compact" ]
+                            [ summary [] [ text ("Limited coverage · " ++ Ui.plural (List.length gaps) "incomplete or text-only round") ]
+                            , div [ class "prose" ] [ text (String.join "\n" gaps) ]
+                            ]
+                        )
+            in
             div [ class "review-history" ]
                 [ Ui.when (m.loadError /= "") (Ui.errorBanner m.loadError)
-                , Ui.when (not (List.isEmpty gaps))
-                    (details [ class "small muted" ]
-                        [ summary [] [ text ("Limited coverage · " ++ String.fromInt (List.length gaps) ++ " incomplete or text-only rounds") ]
-                        , div [ class "prose" ] [ text (String.join "\n" gaps) ]
-                        ]
-                    )
+                , Ui.when (not embedded) coverage
                 , if embedded then
                     Ui.when (not (List.isEmpty results))
                         (div [ class "finding-caption" ] [ Html.strong [] [ text "Review findings" ], span [ class "muted small" ] [ text "As observed at review" ] ])
@@ -159,6 +164,7 @@ review embedded m =
                   else
                     div [ class "finding-count" ] [ text (if List.isEmpty results then "No matching structured findings" else String.fromInt (List.length results) ++ " matching") ]
                 , findingList embedded m (List.sortBy priority results)
+                , Ui.when embedded coverage
                 ]
 
 
@@ -168,14 +174,17 @@ findingList embedded m results =
         rowsFor =
             List.map (\f -> ( f.ref, row embedded m f ))
 
-        group label items =
+        group label hint items =
             if List.isEmpty items then
                 []
 
             else
                 [ ( label
                   , details [ class "finding-group compact" ]
-                        [ summary [] [ text (label ++ " (" ++ String.fromInt (List.length items) ++ ")") ]
+                        [ summary []
+                            [ text (label ++ " (" ++ String.fromInt (List.length items) ++ ")")
+                            , Ui.when (hint /= "") (span [ class "small muted finding-caution" ] [ text hint ])
+                            ]
                         , Keyed.node "div" [] (rowsFor items)
                         ]
                   )
@@ -189,8 +198,14 @@ findingList embedded m results =
 
     else
         let
+            ( partial, reviewed ) =
+                List.partition (\f -> f.status == "Partial observation") results
+
+            rounds =
+                List.map .first partial |> Set.fromList |> Set.toList |> List.map (\n -> "R" ++ String.fromInt n) |> String.join ", "
+
             ( settled, active ) =
-                List.partition collapsed results
+                List.partition collapsed reviewed
 
             ( dismissed, others ) =
                 List.partition (\f -> f.status == "Dismissed") settled
@@ -200,9 +215,10 @@ findingList embedded m results =
         in
         list
             (rowsFor active
-                ++ group "Fixed" fixed
-                ++ group "Resolved or answered" answered
-                ++ group "Dismissed" dismissed
+                ++ group "Incomplete review observations" (rounds ++ " · Limited coverage. Observations may overlap later findings or be outdated.") partial
+                ++ group "Fixed" "" fixed
+                ++ group "Resolved or answered" "" answered
+                ++ group "Dismissed" "" dismissed
             )
 
 

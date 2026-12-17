@@ -1,8 +1,11 @@
 package fab
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
-// One merged workstream shared by chief and browser checks. No model calls.
+// Synthetic workstreams shared by chief and browser checks. No model calls.
 func TestSeedFindings(t *testing.T) {
 	st, err := OpenStore("/tmp/fab.db")
 	if err != nil {
@@ -71,6 +74,63 @@ func TestSeedFindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.PutNote(ctx, NoteInput{Kind: "TASK", ID: "atlas/cursor", Text: "Keep the cursor steady"}); err != nil {
+		t.Fatal(err)
+	}
+	seedAttempts(t, st, "atlas/export", 5, "")
+	// The retry saw the R5 nit again. It cannot replace the verdict or
+	// hide that completed finding among partial-only observations.
+	seedAttempts(t, st, "atlas/retry", 6, `,{"round":6,"verdict":"INCOMPLETE","head":"cd72000","review":{"missing":["editor"],"findings":[
+	 {"number":1,"identities":["5:1"],"severity":"IMPORTANT","claim":"Labels may be inconsistent"}]}}`)
+}
+
+func seedAttempts(t *testing.T, st *Store, id string, round int, retry string) {
+	t.Helper()
+	ctx := t.Context()
+	_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: id, Title: "Export charts", Repo: "sample/atlas", Brief: "Download charts as SVG."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{
+	 "workstream":{"phase":"done","id":%q},"round":{"build":3,"gate":%d},
+	 "incomplete":[
+	 {"round":1,"verdict":"INCOMPLETE","head":"afa8101","report":"Export checks stopped early","review":{"missing":["behavior"],"findings":[
+	 {"number":1,"severity":"IMPORTANT","claim":"Legend disappears on wide charts","path":"legend.go","line":18,"evidence":"width > 900","reproduction":"Export a panoramic chart."},
+	 {"number":2,"severity":"CONCERN","claim":"Axis is clipped"},
+	 {"number":3,"severity":"CONCERN","claim":"Zero shown as missing"},
+	 {"number":4,"severity":"CONCERN","claim":"Dark palette is ignored"},
+	 {"number":5,"severity":"CONCERN","claim":"Grid lines disappear"},
+	 {"number":6,"severity":"CONCERN","claim":"Series overlap"},
+	 {"number":7,"severity":"CONCERN","claim":"Caption is clipped"}]}},
+	 {"round":3,"verdict":"INCOMPLETE","head":"aca9012","review":{"missing":["editor"],"findings":[
+	 {"number":1,"severity":"IMPORTANT","claim":"Plot is blank"},
+	 {"number":2,"severity":"CONCERN","claim":"Wrong locale"},
+	 {"number":3,"severity":"CONCERN","claim":"Incorrect units"}]}}%s],
+	 "gates":[
+	 {"round":2,"verdict":"BLOCK","head":"afa8101","review":{"complete":true,"findings":[
+	 {"number":1,"severity":"IMPORTANT","claim":"Axis is clipped"},
+	 {"number":2,"severity":"CONCERN","claim":"Zero shown as missing"},
+	 {"number":3,"severity":"CONCERN","claim":"Dark palette is ignored"},
+	 {"number":4,"severity":"CONCERN","claim":"Grid lines disappear"},
+	 {"number":5,"severity":"CONCERN","claim":"Series overlap"},
+	 {"number":6,"severity":"CONCERN","claim":"Caption is clipped"}]}},
+	 {"round":4,"verdict":"BLOCK","head":"aca9012","review":{"complete":true,"verification":[
+	 {"round":2,"finding":1,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":2,"finding":2,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":2,"finding":3,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":2,"finding":4,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":2,"finding":5,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":2,"finding":6,"status":"RESOLVED_OR_ANSWERED"}],"findings":[
+	 {"number":1,"severity":"IMPORTANT","claim":"Plot is blank"},
+	 {"number":2,"severity":"CONCERN","claim":"Wrong locale"},
+	 {"number":3,"severity":"CONCERN","claim":"Incorrect units"}]}},
+	 {"round":5,"verdict":"PASS","head":"aef8710","review":{"complete":true,"verification":[
+	 {"round":4,"finding":1,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":4,"finding":2,"status":"RESOLVED_OR_ANSWERED"},
+	 {"round":4,"finding":3,"status":"RESOLVED_OR_ANSWERED"}],"findings":[
+	 {"number":1,"severity":"NIT","claim":"Use sentence case for the export label"}]}}],
+	 "answers":[{"round":4,"finding":1,"status":"FIXED","commit":"aef8710"},{"round":4,"finding":2,"status":"FIXED","commit":"aef8710"},{"round":4,"finding":3,"status":"FIXED","commit":"aef8710"}]
+	}`, id, round, retry)
+	if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: State(state)}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
