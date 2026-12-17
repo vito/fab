@@ -882,10 +882,12 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
 }
 
 let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
+  let f = d.state.failure
   if (i == 1) {
+    # Retire the delivery batch, not the diagnostic or workstream history.
+    if (f != null) { d.state.failure = Failure(phase: f.phase, error: f.error) }
     return d.note("the owner abandoned the workstream")
   }
-  let f = d.state.failure
   let where = if (f != null) { f.phase } else { "build" }
   if (where == "gate" or where == "deliver") {
     let r = if (guidance == "") { d } else { d.note("guidance has no use when retrying " + where + ": ignored") }
@@ -933,7 +935,10 @@ let withSteerImages(w: Workstream!, e: Event!): Workstream! {
 let steerBatch(s: State!, e: Event!): [PendingSteer!]! {
   let f = s.failure ?? Failure()
   let queued = s.pendingSteers.map { t => PendingSteer(text: t) }
-  let before = if (f.steers.isEmpty) { [] } else { f.guidance }
+  # An annotated Retry may be the first missed owner input. Leave it
+  # behind only if it belonged to a repair rather than a steer.
+  let repair = s.round.repairGate != null and f.steers.isEmpty
+  let before = if (repair) { [] } else { f.guidance }
   f.steers + queued + [PendingSteer(text: (e.text ?? "").trimSpace, before: before)]
 }
 

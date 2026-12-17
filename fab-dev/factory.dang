@@ -1112,8 +1112,11 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   # A missed kick-back is not an outstanding steer. Even if the new
   # steer fails too, its Retry must not reassign the old repair.
   let missed = stopped.replace("\"pending\":\"\"", "\"pending\":\"Obsolete repair assignment\"")
-  let failedSteer = nextState(stepOf(f, missed, steerEv("Just the title."), JSON.encode({{error: "lookup failed"}})))
-  let recovered = parsed(stepOf(f, failedSteer, answerEv("Q-2", "Retry"), none))
+  let lookup = JSON.encode({{error: "lookup failed"}})
+  let missedRetry = nextState(stepOf(f, missed, answerEv("Q-1", "Retry\nRepair finding 2 first."), lookup))
+  let failedSteer = nextState(stepOf(f, missedRetry, steerEv("Just the title."), lookup))
+  let recovered = parsed(stepOf(f, failedSteer, answerEv("Q-3", "Retry"), none))
+  assert { !recovered.sends[0]!.message.contains("Repair finding 2 first.") }
   assert { recovered.sends[0]!.message.contains("Just the title.") and !recovered.sends[0]!.message.contains("Obsolete repair assignment") }
   assert { recovered.state.round.repairGate == null and !f.replacementTask(state: failedSteer, kickback: false).contains("answerFinding(round: 2") }
   let resumed = f.replacementTask(state: stopped, kickback: false, guidance: "Guidance from the owner:\n> Keep legacy answers working.")
@@ -1360,6 +1363,13 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   assert { now == parsed(stepOf(f, later, answerEv("Q-3", "Retry"), none)).sends[0]!.message }
   assert { now.contains("Use British spelling.\n\nGuidance from the owner:\n> use dark\n\nLatest guidance from the owner:\n> use light") }
 
+  # Ordinary failure, missed Retry guidance, then a steer that also
+  # misses. The next Retry gets both owner instructions exactly once.
+  let guided = nextState(stepOf(f, nextState(o3), answerEv("Q-1", "Retry\nKeep the title."), offline))
+  let missed = nextState(stepOf(f, guided, steerEv("Fix the links."), offline))
+  let recovered = parsed(stepOf(f, missed, answerEv("Q-3", "Retry"), none)).sends[0]!.message
+  assert { recovered.contains("Keep the title.\n> \n> Fix the links.") and recovered.split("Keep the title.").length == 2 }
+
   # Abandon: stays failed, question closed.
   let r5 = parsed(stepOf(f, nextState(o3), answerEv("Q-1", "Abandon"), none))
   assert { r5.transitions.isEmpty and r5.state.questions.isEmpty and r5.state.workstream.phase == "failed" }
@@ -1488,6 +1498,11 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   assert { stale.sends.isEmpty and stale.state.questions.map { q => q.id } == ["Q-2"] }
   let annotated = nextState(stepOf(f, first, answerEv("Q-1", "Retry\nExcept in YAML."), lookup))
   assert { parsed(stepOf(f, annotated, second, none)).sends[0]!.message.contains("Use tabs.\n> \n> Except in YAML.\n> \n> Keep comments.") }
+  # Abandon keeps the diagnostic and the brief, but nothing to resend.
+  let abandoned = stepOf(f, annotated, answerEv("Q-2", "Abandon"), none)
+  assert { parsed(abandoned).state.failure!.error == "lookup failed" and parsed(abandoned).state.workstream.brief.contains("Use tabs.") }
+  let fresh = parsed(stepOf(f, started, second, none)).sends[0]!.message
+  assert { parsed(stepOf(f, nextState(abandoned), second, none)).sends[0]!.message == fresh }
   [stepOf(f, first, second, none), stepOf(f, both, answerEv("Q-2", "Retry"), none)].each { result =>
     let resumed = parsed(result)
     assert { resumed.state.failure == null and resumed.state.questions.isEmpty and resumed.sends.length == 1 }

@@ -495,7 +495,7 @@ type Factory {
       return observeReporter(s)
     }
     if (w == "liveness") {
-      return observeLiveness(forSteer(s), e)
+      return observeLiveness(s, e)
     }
     Observed()
   }
@@ -513,10 +513,12 @@ type Factory {
     # alongside the task's and earlier steers' in its one opening message.
     s.workstream = withSteerImages(s.workstream, e)
     let guidance = steerGuidance(e.text ?? "")
-    if (s.failure != null and !s.failure!.steers.isEmpty) {
+    if (s.failure != null) {
+      # Classify Retry guidance before forSteer clears the old repair.
       guidance = steerGuidance(batchText(steerBatch(s, e)))
       s = beforeBatch(s)
     }
+    s = forSteer(s)
     let st = toString(Dagger.agent(handle: h).state) rescue {
       err: Error! => return Observed(
         spawned: spawnBuilder(s, guidance),
