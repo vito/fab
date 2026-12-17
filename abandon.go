@@ -138,7 +138,7 @@ func (r *Runner) deliveryLookup(ctx context.Context, w Workstream) deliveryLooku
 		if prs, ok := seen[branch]; ok {
 			return prs, nil
 		}
-		prs, err := r.previewPulls(ctx, w.ID, repoName(w.Repo), branch)
+		prs, err := r.previewPulls(ctx, w.ID, deliveryRepo(w.Repo), branch)
 		if err == nil {
 			seen[branch] = prs
 		}
@@ -173,6 +173,39 @@ func deliveryLayer(ws, branch string) bool {
 	return false
 }
 
+// Match the factory's repoSlug, even for a padded API submission.
+func deliveryRepo(repo string) string { return repoName(strings.TrimSpace(repo)) }
+
+// Old holders did not persist unresolved creates. A later tick can write
+// an empty list, and a steer can even remove the original placeholders.
+// Recover candidate branches from accepted delivery failures, never close
+// authority: only the current ledger's numbered receipts can grant that.
+func legacyDeliveryPulls(ctx context.Context, tx *sql.Tx, ws string) ([]trackedPull, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT json_extract(result,'$.state.prs') FROM steps
+		WHERE ws=? AND error='' AND json_valid(result)
+		AND json_extract(result,'$.state.workstream.phase')='failed'
+		AND json_extract(result,'$.state.failure.phase')='deliver'
+		AND json_extract(result,'$.state.unresolvedOpens') IS NULL
+		AND json_type(result,'$.state.prs')='array'`, ws)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pulls []trackedPull
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var prs []trackedPull
+		if err := json.Unmarshal(raw, &prs); err != nil {
+			return nil, err
+		}
+		pulls = append(pulls, prs...)
+	}
+	return pulls, rows.Err()
+}
+
 func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (abandonPreview, error) {
 	p := abandonPreview{Pulls: []DeletePull{}, Questions: []string{}}
 	var st struct {
@@ -192,6 +225,11 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		return p, err
 	}
 	qs, err := abandonQuestions(ctx, tx, w.ID, &p.Shared)
+	if err != nil {
+		tx.Rollback()
+		return p, err
+	}
+	legacy, err := legacyDeliveryPulls(ctx, tx, w.ID)
 	tx.Rollback()
 	if err != nil {
 		return p, err
@@ -199,12 +237,17 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 	for _, q := range qs {
 		p.Questions = append(p.Questions, q.ID)
 	}
-	repo := repoName(w.Repo)
+	repo := deliveryRepo(w.Repo)
 	lookup := r.deliveryLookup(ctx, w)
-	legacyFailure := st.UnresolvedOpens == nil && w.Phase == "failed"
+	if st.UnresolvedOpens == nil && w.Phase == "failed" {
+		legacy = append(legacy, st.PRs...)
+	}
+	inScope := func(t trackedPull) bool {
+		return deliveryLayer(w.ID, t.Branch) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
+	}
 	p.unresolved = slices.Clone(st.UnresolvedOpens)
 	for _, t := range st.PRs {
-		if !deliveryLayer(w.ID, t.Branch) || (t.Repo != "" && !strings.EqualFold(repoName(t.Repo), repo)) {
+		if !inScope(t) {
 			continue
 		}
 		if t.Number == nil {
@@ -215,12 +258,19 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		if err != nil {
 			return p, err
 		}
+		p.Pulls = append(p.Pulls, pr)
+	}
+	for _, t := range legacy {
+		if !inScope(t) {
+			continue
+		}
 		// A held factory could discover a merge and create a replacement
 		// before failing to read it, leaving even the merge unrecorded.
-		if legacyFailure && (t.State == "CLOSED" || t.State == "MERGED" || pr.State == "MERGED") {
+		if t.Number == nil || t.State == "CLOSED" || t.State == "MERGED" || !slices.ContainsFunc(p.Pulls, func(pr DeletePull) bool {
+			return pr.Branch == t.Branch && pr.Number == *t.Number && pr.State == "OPEN"
+		}) {
 			p.unresolved = append(p.unresolved, t.Branch)
 		}
-		p.Pulls = append(p.Pulls, pr)
 	}
 	slices.Sort(p.unresolved)
 	p.unresolved = slices.Compact(p.unresolved)
@@ -234,7 +284,7 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 // A branch alone never authorizes a close. Refuse an unaccounted-for
 // draft even if the branch already has a receipt for an earlier PR.
 func (lookup deliveryLookup) checkUnresolved(w Workstream, p abandonPreview) error {
-	repo := repoName(w.Repo)
+	repo := deliveryRepo(w.Repo)
 	for _, branch := range p.unresolved {
 		if !deliveryLayer(w.ID, branch) {
 			return fmt.Errorf("cannot verify unresolved delivery branch %s", branch)

@@ -239,6 +239,80 @@ func TestAbandonLegacyLateMerge(t *testing.T) {
 	}
 }
 
+func TestAbandonAfterLegacyFailure(t *testing.T) {
+	for _, next := range []string{"tick", "steer and park"} {
+		t.Run(next, func(t *testing.T) {
+			srv, r, gh := deliveredDrafts(t, false)
+			ctx := t.Context()
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			key := fmt.Sprintf("sample/shop#%d", p.Pulls[0].Number)
+			old := gh.pulls[key]
+			old.State = "MERGED"
+			gh.pulls[key] = old
+			// Model the last delivery step of an old holder. The next
+			// factory may know unresolvedOpens but can't recover its value.
+			if _, err := r.Store.db.Exec(`UPDATE steps SET result=json_set(result,
+				'$.state.workstream.phase','failed','$.state.failure',json_object('phase','deliver','error','view failed'))
+				WHERE seq=(SELECT max(seq) FROM steps WHERE ws=?)`, abandonWS); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=(SELECT json_extract(result,'$.state') FROM steps WHERE ws=? ORDER BY seq DESC LIMIT 1) WHERE id=?`, abandonWS, abandonWS); err != nil {
+				t.Fatal(err)
+			}
+			if next == "tick" {
+				if _, err := r.Tick(ctx, abandonWS); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, "tick", func() bool { es, _ := r.Store.PendingEvents(ctx, abandonWS); return len(es) == 0 })
+				if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.unresolvedOpens',json_array()) WHERE id=?`, abandonWS); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				call(t, srv, "POST", "/v1/notes", map[string]any{"id": abandonWS + "/which", "kind": "QUESTION", "blocking": true, "text": "Which?"}, 201, nil)
+				if _, err := r.Steer(ctx, abandonWS, "Revisit"); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, "parked", func() bool {
+					w, _, _ := r.Store.Workstream(ctx, abandonWS)
+					return w.Phase == "build" && len(w.WaitingOn) > 0
+				})
+			}
+			var problem struct{ Error string }
+			call(t, srv, "GET", url, nil, 409, &problem)
+			if !strings.Contains(problem.Error, "#401") || len(gh.calls) != 0 {
+				t.Fatal(problem, gh.calls)
+			}
+			delete(gh.pulls, "sample/shop#401")
+			call(t, srv, "GET", url, nil, 200, &p)
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+		})
+	}
+}
+
+func TestAbandonRepoWhitespace(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	url := wsURL(abandonWS) + "/abandon"
+	for _, receipt := range []string{"sample/shop", " sample/shop.git "} {
+		if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo=' https://github.com/sample/shop.git/ ',state=json_set(state,'$.prs[0].repo',?) WHERE id=?`, receipt, abandonWS); err != nil {
+			t.Fatal(err)
+		}
+		var p abandonPreview
+		call(t, srv, "GET", url, nil, 200, &p)
+		if len(p.Pulls) != 1 || p.Pulls[0].Repo != "sample/shop" || !p.Pulls[0].Closable {
+			t.Fatal(p)
+		}
+		call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 409, nil)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if !slices.Equal(gh.calls, []string{fmt.Sprintf("close sample/shop#%d", p.Pulls[0].Number)}) {
+		t.Fatal(gh.calls)
+	}
+}
+
 func TestAbandonUnresolvedReads(t *testing.T) {
 	srv, r, gh := deliveredDrafts(t, false)
 	url := wsURL(abandonWS) + "/abandon"
