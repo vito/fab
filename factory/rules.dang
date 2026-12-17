@@ -643,6 +643,12 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
 }
 
 let delivering(d: Step!, o: Observed!): Step! {
+  # A later layer can fail after earlier writes succeeded. Keep the
+  # receipts without marking the entire plan synced.
+  if ((o.error != null or o.pollError != null) and !o.pulls.isEmpty) {
+    d.state = withPulls(d.state, o.pulls)
+    d.state.prs = placeholders(d.state)
+  }
   let err = o.error
   if (err != null) {
     return d.fail("deliver", err)
@@ -974,11 +980,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (i == 2) {
       return abandon(r)
     }
-    let err = o.error
-    if (err != null) {
-      return r.fail("deliver", err)
-    }
-    if (o.pulls.isEmpty) {
+    if (o.error == null and o.pollError == null and o.pulls.isEmpty) {
       return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })
     }
     return delivering(r, o)

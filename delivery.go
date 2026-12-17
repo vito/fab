@@ -259,6 +259,11 @@ var (
 	unsafeReport  = regexp.MustCompile(`(?i)<script|<link\b|<iframe\b|<meta\b[^>]*http-equiv|@import|\bsrc\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//)|<[^>]*\bhref\s*=\s*["']?[^"'\s#]`)
 )
 
+func deliveryBranch(ws, branch string, layer int) bool {
+	prefix := fmt.Sprintf("fab/%s/%d-", ws, layer)
+	return strings.HasPrefix(branch, prefix) && branch != prefix && planBranch.MatchString(branch) && !strings.Contains(branch, "..") && !strings.HasSuffix(branch, "/") && !strings.HasSuffix(branch, ".lock")
+}
+
 func (in deliveryInput) value(ws string) (string, any, error) {
 	bad := errors.New("invalid delivery submission")
 	if (in.Finish || in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Answer != nil) {
@@ -274,9 +279,7 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 			return "", nil, bad
 		}
 		for i, l := range in.Layers {
-			b := l.Branch
-			prefix := fmt.Sprintf("fab/%s/%d-", ws, first+i)
-			if l.Layer != first+i || !strings.HasPrefix(b, prefix) || b == prefix || !planBranch.MatchString(b) || strings.Contains(b, "..") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock") || strings.TrimSpace(l.Title) == "" {
+			if l.Layer != first+i || !deliveryBranch(ws, l.Branch, l.Layer) || strings.TrimSpace(l.Title) == "" {
 				return "", nil, bad
 			}
 			seen := map[string]bool{}

@@ -859,10 +859,11 @@ type Factory {
     let after = s
     let pulls: [Pull!]! = []
     let notes: [String!]! = []
+    let failure = ""
     let pollError = ""
     let opened = false
     acts.each { planned =>
-      if (pollError == "") {
+      if (pollError == "" and failure == "") {
         # A lower edit may have found a merge since Gate. Derive the
         # next base and dependency line from what GitHub just returned,
         # including when retrying with an old ledger snapshot.
@@ -878,9 +879,10 @@ type Factory {
           # A failed read is not a failed delivery: noted, and retried by
           # the next tick (deliver fails after maxPollErrors in a row).
           if (a.action != "view") {
-            raise `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+            failure = `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+          } else {
+            pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
           }
-          pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
         } else {
           if (a.action == "open") {
             opened = true
@@ -899,23 +901,38 @@ type Factory {
           # merging.
           let later = s.synced < s.round.gate
           after = withPulls(after, [pr])
-          let checkTip = fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
-          let current = if (checkTip) { lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) } else { "" }
-          if (current != "" and current != pr.head) {
-            let rest = a
-            rest.action = "open"
-            let fresh = pullAction(s, rest)
-            pulls += [fresh]
-            after = withPulls(after, [fresh])
-            opened = true
+          if (fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != "") {
+            let extra = {
+              let rest = a
+              rest.action = "open"
+              let current = lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch)
+              if (current != "" and current != pr.head) {
+                pullAction(s, rest)
+              } else { null }
+            } rescue { err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message)) }
+            if (extra != null) {
+              if (extra.state == "ERROR") {
+                failure = extra.url ?? "could not open a replacement draft"
+              } else {
+                pulls += [extra]
+                after = withPulls(after, [extra])
+                opened = true
+              }
+            }
           }
         }
       }
     }
-    if (pollError != "") {
-      return Observed(pollError: pollError)
-    }
+    if (failure != "") { return Observed(pulls: pulls, error: failure) }
+    if (pollError != "") { return Observed(pulls: pulls, pollError: pollError) }
     if (fakeGh != null) { return Observed(pulls: pulls, notes: notes) }
+    finishDelivery(s, prov, pulls, opened, notes) rescue {
+      err: Error! => Observed(pulls: pulls, error: plain(err.message))
+    }
+  }
+
+  let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!): Observed! {
+    let after = withPulls(s, pulls)
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
     if (opened and open.length > 1) {

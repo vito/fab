@@ -139,6 +139,39 @@ func TestAbandonChanged(t *testing.T) {
 	}
 }
 
+func TestAbandonUnresolvedLayer(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	delete(gh.pulls, "sample/shop#401")
+	delete(gh.pulls, fmt.Sprintf("sample/shop#%d", p.Pulls[1].Number))
+	// Old failed delivery: first draft opened but neither receipt persisted.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed', state=json_remove(json_set(state,'$.workstream.phase','failed'),'$.prs[0].number','$.prs[1].number') WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 409, nil)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+	if phaseOf(t, r, abandonWS) != "failed" || len(gh.calls) != 0 {
+		t.Fatal(gh.calls)
+	}
+	// With the receipt we can retire it, even on a nested delivery slug.
+	first := p.Pulls[0]
+	first.Branch += "/refactor"
+	gh.pulls[fmt.Sprintf("sample/shop#%d", first.Number)] = GitHubPull{Number: first.Number, Branch: first.Branch, State: "OPEN", Draft: true}
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs[0].number',?,'$.prs[0].branch',?) WHERE id=?`, first.Number, first.Branch, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) != 1 || p.Pulls[0].Branch != first.Branch {
+		t.Fatal(p)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if !slices.Equal(gh.calls, []string{fmt.Sprintf("close sample/shop#%d", first.Number)}) {
+		t.Fatal(gh.calls)
+	}
+}
+
 type oldHeldFactory struct{ Factory }
 
 func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {

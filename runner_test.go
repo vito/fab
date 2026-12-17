@@ -220,6 +220,7 @@ func TestDemoStackAndReport(t *testing.T) {
 func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{NoToken: true})
 	r, ctx := newTestRunner(t, e)
+	r.GitHub = &fakeGitHub{}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

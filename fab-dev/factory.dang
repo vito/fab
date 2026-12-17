@@ -625,6 +625,13 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { acts[0]!.body.hasPrefix("Renames the constant.") and acts[1]!.body.hasPrefix("Fixes README.") }
   assert { acts.all { a => !a.body.contains(briefText) and a.body.contains("<sub>Built by fab.</sub>") } }
 
+  # Layer one succeeded before the second open failed. Keep both the
+  # numbered receipt and the still unresolved second branch.
+  let partial = JSON.encode({{pulls: [{{repo: "vito/fab", branch: "fab/typo/1-core", number: 11, state: "OPEN", draft: true}}], error: "layer two failed"}})
+  let interrupted = parsed(stepOf(f, inDeliver, ev("tick"), partial)).state
+  assert { interrupted.workstream.phase == "failed" and interrupted.prs.length == 2 }
+  assert { interrupted.prs.any { p => p.number == 11 } and interrupted.prs.any { p => p.branch == "fab/typo/2-docs" and p.number == null } }
+
   # Opened, but stacks are not enabled: each body above the bottom says
   # which it depends on.
   let o2 = stepOf(f, inDeliver, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported"))

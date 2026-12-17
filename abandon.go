@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -87,6 +86,17 @@ func (r *Runner) readDeliveryPull(ctx context.Context, pr DeletePull) (DeletePul
 	return pr, fmt.Errorf("cannot verify %s#%d on %s", pr.Repo, pr.Number, pr.Branch)
 }
 
+// Older receipts may omit the layer. The numbered first segment,
+// not the basename, distinguishes a delivery branch from a child scope.
+func deliveryLayer(ws, branch string) bool {
+	for i := 1; i <= 8; i++ {
+		if deliveryBranch(ws, branch, i) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (abandonPreview, error) {
 	p := abandonPreview{Pulls: []DeletePull{}, Questions: []string{}}
 	var st struct {
@@ -114,7 +124,24 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 	}
 	repo := repoName(w.Repo)
 	for _, t := range st.PRs {
-		if t.Number == nil || !ownBranch(w.ID, t.Branch) || !branchSegmentRE.MatchString(path.Base(t.Branch)) || (t.Repo != "" && !strings.EqualFold(repoName(t.Repo), repo)) {
+		if !deliveryLayer(w.ID, t.Branch) || (t.Repo != "" && !strings.EqualFold(repoName(t.Repo), repo)) {
+			continue
+		}
+		if t.Number == nil {
+			// An earlier factory may have failed after opening a layer,
+			// or GitHub accepted a write but the receipt never came back.
+			if r.GitHub == nil {
+				return p, errors.New("cannot verify unresolved delivery branches without GitHub")
+			}
+			matches, err := r.previewPulls(ctx, w.ID, repo, t.Branch)
+			if err != nil {
+				return p, err
+			}
+			for _, match := range matches {
+				if match.State != "CLOSED" && match.State != "MERGED" {
+					return p, fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, t.Branch)
+				}
+			}
 			continue
 		}
 		pr, err := r.readDeliveryPull(ctx, DeletePull{WS: w.ID, Repo: repo, Number: *t.Number, Branch: t.Branch})
