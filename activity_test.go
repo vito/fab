@@ -51,8 +51,24 @@ func TestQuestionActivity(t *testing.T) {
 	read(0)
 	q.Blocking = &blocking
 	put()
-	if reopened := read(1)[0]; reopened.Key == first.Key || reopened.At <= first.At {
-		t.Fatalf("reused arrival after answer: %+v", reopened)
+	if reopened := read(1)[0]; reopened.Key == first.Key || reopened.At <= first.At || reopened.Question != "builder" {
+		t.Fatalf("want a new builder arrival after answer: %+v", reopened)
+	}
+	// A chief can reopen the path without supplying a branch. Its stored
+	// labels still include the original one, but the ask isn't the builder's.
+	if _, _, err := st.AnswerNote(ctx, q.ID, "CSV"); err != nil {
+		t.Fatal(err)
+	}
+	q.Labels, q.KeepAgent = []string{}, true
+	put()
+	chief := read(1)[0]
+	if chief.Question != "note" {
+		t.Fatalf("inherited builder attribution: %+v", chief)
+	}
+	q.KeepAgent, q.Labels = false, []string{"branch:fab/atlas/export/2-tsv"}
+	put()
+	if edited := read(1)[0]; edited != chief {
+		t.Fatalf("edit changed attribution: %+v", edited)
 	}
 	q.Status = "DROPPED"
 	put()

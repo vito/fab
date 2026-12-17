@@ -58,9 +58,11 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 			'', '', '',
 			-- Builders write with a branch label. Use the arrival revision,
 			-- not the last editor, and don't infer authorship from path alone.
-			CASE WHEN w.id IS NOT NULL AND json_extract(b.record,'$.by')='AGENT' AND (
-				EXISTS (SELECT 1 FROM json_each(b.record,'$.labels') WHERE value GLOB 'branch:*') OR
-				EXISTS (SELECT 1 FROM agents WHERE handle=json_extract(b.record,'$.agent') AND ws=w.id AND role='builder')
+			CASE WHEN w.id IS NOT NULL AND (
+				json_extract(b.record,'$.askSource')='branch' OR
+				(json_extract(b.record,'$.askSource')='agent' AND EXISTS (
+					SELECT 1 FROM agents WHERE handle=json_extract(b.record,'$.agent') AND ws=w.id AND role='builder'
+				))
 			) THEN 'builder' ELSE 'note' END, b.seq
 		FROM blocking b LEFT JOIN notes t ON t.id=(
 			SELECT id FROM notes WHERE kind='TASK' AND b.id GLOB id || '/*' ORDER BY length(id) DESC LIMIT 1
