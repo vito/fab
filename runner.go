@@ -138,7 +138,7 @@ func (r *Runner) Start(ctx context.Context) error {
 			return err
 		}
 		for _, name := range hn.HeldNames() {
-			if name == "control" || strings.HasPrefix(name, chiefPrefix) {
+			if strings.HasPrefix(name, chiefPrefix) {
 				continue
 			}
 			if _, _, err := r.Store.Workstream(ctx, name); errors.Is(err, ErrNotFound) {
@@ -1098,9 +1098,10 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 			use.RLock()
 			defer use.RUnlock()
 		}
+		ctx := r.actionCtx(ctx, q.Agent)
 		receipt, err := r.Agents.Send(ctx, q.Agent, msg)
 		if err != nil {
-			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
 			r.recordSend(ctx, q.WS(), q.Agent, msg, "fab", receipt)
@@ -1150,7 +1151,7 @@ type SendResult struct {
 }
 
 func (r *Runner) recordSend(ctx context.Context, ws, handle, text, by string, receipt MessageReceipt) {
-	r.Store.AddFeed(r.controlCtx(ctx), ws, "agent.sent", map[string]any{
+	r.Store.AddFeed(ctx, ws, "agent.sent", map[string]any{
 		"handle": handle, "ref": receipt.Ref, "delivery": receipt.Delivery, "text": text, "by": by,
 	})
 }
@@ -1177,6 +1178,7 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 			return result, err
 		}
 	}
+	ctx = r.actionCtx(ctx, handle)
 	result.MessageReceipt, err = r.Agents.Send(ctx, handle, text)
 	if err != nil {
 		return result, err
@@ -1185,7 +1187,7 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 	if resume {
 		if _, err := r.applyControl(ctx, a, "agent.resumed", r.resumePaused); err != nil {
 			result.ResumeError = "Message accepted, but resume failed. If still paused, retry Resume without sending again. " + err.Error()
-			r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.resume-failed", map[string]string{
+			r.Store.AddFeed(ctx, a.WS, "agent.resume-failed", map[string]string{
 				"handle": handle, "ref": result.Ref, "by": "you", "error": result.ResumeError,
 			})
 		} else {
@@ -1255,7 +1257,7 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 		return "", errAgentBusy
 	}
 	defer r.controls.Delete(handle)
-	state, err := r.applyControl(ctx, a, feedType, verb)
+	state, err := r.applyControl(r.actionCtx(ctx, handle), a, feedType, verb)
 	r.publish()
 	return state, err
 }
@@ -1271,7 +1273,7 @@ func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, 
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
-	if err := r.Store.AddFeed(r.controlCtx(context.WithoutCancel(ctx)), a.WS, feedType, info); err != nil {
+	if err := r.Store.AddFeed(context.WithoutCancel(ctx), a.WS, feedType, info); err != nil {
 		return "", err
 	}
 	state, err := r.Agents.State(ctx, handle)

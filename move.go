@@ -153,7 +153,7 @@ func (r *Runner) movableWorkstreams(ctx context.Context, tx *sql.Tx, from, to st
 		}
 		if InScope(ws, from) {
 			dest := to + strings.TrimPrefix(ws, from)
-			if dest == "control" || ok && hs.Held(dest) {
+			if ok && hs.Held(dest) {
 				return nil, fmt.Errorf("%w: session name %s is in use", errMoveConflict, dest)
 			}
 			if err := ValidWorkstreamPath(dest); err != nil {

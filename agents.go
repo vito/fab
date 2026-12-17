@@ -99,15 +99,40 @@ type EngineAgents struct {
 	Session string
 }
 
-func (a *EngineAgents) client(ctx context.Context, handle string) (*Client, error) {
+// Pin the client and its trace together for the duration of one owner
+// action. A session can end before we record the receipt.
+type agentRoute struct{}
+
+func (r *Runner) actionCtx(ctx context.Context, handle string) context.Context {
+	ctx = r.controlCtx(ctx)
+	if a, ok := r.Agents.(*EngineAgents); ok {
+		if c, info, held := a.owner(ctx, handle); held {
+			return context.WithValue(WithTrace(ctx, info.TraceID, ""), agentRoute{}, c)
+		}
+		return context.WithValue(ctx, agentRoute{}, (*Client)(nil))
+	}
+	return ctx
+}
+
+func (a *EngineAgents) owner(ctx context.Context, handle string) (*Client, HolderInfo, bool) {
 	if hs, ok := a.Sessions.(heldSessioner); ok && a.Store != nil {
-		row, err := a.Store.Agent(ctx, handle)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, err
+		if row, err := a.Store.Agent(ctx, handle); err == nil {
+			return hs.HeldSession(row.WS)
 		}
-		if c, _, held := hs.HeldSession(row.WS); err == nil && held {
-			return c, nil
-		}
+	}
+	return nil, HolderInfo{}, false
+}
+
+func (a *EngineAgents) client(ctx context.Context, handle string) (*Client, error) {
+	c, pinned := ctx.Value(agentRoute{}).(*Client)
+	if !pinned {
+		c, _, _ = a.owner(ctx, handle)
+	}
+	if c != nil {
+		return c, nil
+	}
+	if s, ok := a.Sessions.(*ControlSessions); ok && s.Control != nil && a.Session == "" {
+		return s.Control, nil
 	}
 	name := a.Session
 	if name == "" {
