@@ -1379,7 +1379,7 @@ history name messages proposals preview selected links editing =
                             (div [ class "small muted" ] [ text (count frame.tools "tool call") ])
                 in
                 div [ class "chat-preview chat-message" ]
-                    (Html.strong [] [ text "Chief" ] :: reply name editing Dict.empty (List.map (Located Nothing) frame.blocks) ++ [ tools ])
+                    (Html.strong [] [ text "Chief" ] :: reply name editing (Related.index []) (List.map (Located Nothing) frame.blocks) ++ [ tools ])
 
             Nothing ->
                 Ui.none
@@ -1414,7 +1414,7 @@ committed name messages proposals hit links editing =
                     if item.ref == "" then "You" else "You · " ++ item.ref
 
                 body =
-                    dialogue editing (if item.sendState == "confirmed" then paths else Dict.empty) located
+                    dialogue editing (if item.sendState == "confirmed" then paths else Related.index []) located
             in
             case item.sendState of
                 "pending" ->
@@ -1569,7 +1569,7 @@ reply name editing paths blocks =
             List.foldl pair ( Dict.empty, Dict.empty, [] ) (List.indexedMap Tuple.pair blocks)
 
         flush pending rows =
-            if List.isEmpty pending then rows else activity name editing pending ++ rows
+            if List.isEmpty pending then rows else activity name editing paths pending ++ rows
 
         render ( i, b ) ( pending, rows ) =
             if b.content.kind == "TEXT" then
@@ -1589,23 +1589,28 @@ count n noun =
     String.fromInt n ++ " " ++ noun ++ (if n == 1 then "" else "s")
 
 
-actionRow : Bool -> String -> String -> String -> Html Msg
-actionRow editing verb path target =
+actionRow : Bool -> Related.Index -> String -> String -> String -> Html Msg
+actionRow editing paths verb path target =
     let
-        link destination =
-            a (href destination :: Related.protect editing) [ text path ]
+        row label object =
+            div [ class "chat-action" ] [ Ui.icon Icon.check, text (label ++ " · "), object ]
 
-        object =
-            case target of
-                "note" -> link (Api.memoryHref [ ( "note", path ) ])
-                "workstream" -> link (Api.wsHref path)
-                _ -> text path
+        -- The icon names the target, but not what was answered there.
+        shortLabel =
+            case String.words verb of
+                [ action, noun ] -> if noun == target then action else verb
+                _ -> verb
     in
-    div [ class "chat-action" ] [ Ui.icon Icon.check, text (verb ++ " · "), object ]
+    case Related.actionLink editing paths path target of
+        Just link ->
+            row shortLabel link
+
+        Nothing ->
+            row verb (text path)
 
 
-activity : String -> Bool -> List Entry -> List (Html Msg)
-activity name editing entries =
+activity : String -> Bool -> Related.Index -> List Entry -> List (Html Msg)
+activity name editing paths entries =
     let
         calls =
             List.filter (\entry -> entry.block.content.kind == "TOOL_CALL") entries
@@ -1613,7 +1618,7 @@ activity name editing entries =
         classify entry ( changes, counts, other ) =
             case entry.block.content.activity of
                 Just (Api.Changed verb path target) ->
-                    ( actionRow editing verb path target :: changes, counts, other )
+                    ( actionRow editing paths verb path target :: changes, counts, other )
 
                 Just (Api.Read kind) ->
                     ( changes, Dict.update kind (Maybe.withDefault 0 >> (+) 1 >> Just) counts, other )

@@ -1025,6 +1025,7 @@ try {
   assert.equal(await lastOwner.locator('strong a').getAttribute('href'), '/scopes?scope=inbox');
   assert.equal(await lastChief.locator('code a').getAttribute('href'), '/memory?note=inbox%2Fretention');
   assert.deepEqual(await lastChief.locator('.chat-object').allTextContents(), ['/fab/intake/triage-box', 'inbox/retention']);
+  const [branchIcon, noteIcon] = await lastChief.locator('.chat-object .icon').evaluateAll(icons => icons.map(icon => icon.outerHTML));
   const firstChief = history.locator('article:not(.mine)').first();
   assert.deepEqual(await firstChief.locator('.chat-object').allTextContents(), ['/inbox/limits']);
   assert.equal(await firstChief.locator('pre a, a a').count(), 0);
@@ -1069,10 +1070,16 @@ try {
   const checkActions = async () => {
     await history.getByText('Read 32 notes, 1 note list · 4 other tool calls · 1 error').waitFor();
     assert.deepEqual(await actions.allInnerTexts(), [
-      'Wrote note · shipping/csv-2', 'Started workstream · shipping/csv-2', 'Answered prompt · shipping/csv-2',
+      'Wrote · shipping/csv-2', 'Started · shipping/csv-2', 'Answered prompt · shipping/csv-2',
     ]);
-    assert.deepEqual(await actions.locator('a').evaluateAll(links => links.map(a => a.getAttribute('href'))),
-      ['/memory?note=shipping%2Fcsv-2', '/ws/shipping/csv-2', '/ws/shipping/csv-2']);
+    const targets = actions.locator('a.chat-object');
+    assert.deepEqual(await targets.evaluateAll(links => links.map(a => [a.getAttribute('href'), a.title, a.getAttribute('aria-label')])), [
+      ['/memory?note=shipping%2Fcsv-2', 'TASK /shipping/csv-2', 'TASK /shipping/csv-2'],
+      ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2', 'Workstream /shipping/csv-2'],
+      ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2', 'Workstream /shipping/csv-2'],
+    ]);
+    assert.deepEqual(await targets.locator('.icon').evaluateAll(icons => icons.map(icon => icon.outerHTML)),
+      [noteIcon, branchIcon, branchIcon]);
     assert.equal(await history.locator('.chat-detail').count(), 40);
     assert.equal(await history.locator('.chat-detail.errored summary').textContent(), 'writeNote · Error');
     assert.equal(await history.getByText('No result recorded').count(), 1);
