@@ -1822,19 +1822,21 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   let traces = p.traces.filter { t => t.url.hasPrefix(cloudBase) }
   let sessionTrace = traces.takeLast[0]
   let usedSession = false
-  let gateNames: [String!]! = []
   rounds.each { n =>
     let prefix = `r${toString(n)}/`
-    let mine = linked.filter { a => a.role == "gate" and a.name.hasPrefix(prefix) }
+    # A steer can supersede a run without consuming its round number.
+    let review = gatesOf(s).find { g => g.round == n }.review
+    let mine = linked.filter { a =>
+      a.role == "gate" and (if (review == null or (review.reviewers.isEmpty and !review.emptyRange)) { a.name.hasPrefix(prefix) } else { review.reviewers.any { r => r.handle == a.handle } })
+    }
     if (!mine.isEmpty) {
-      gateNames += mine.map { a => a.handle }
       parts += [`gate round ${toString(n)} ` + mine.map { a => link(a.name.trimPrefix(prefix), a.url) }.join(", ")]
     } else if (sessionTrace != null) {
       usedSession = true
       parts += [`gate round ${toString(n)} ` + link("session trace", sessionTrace.url)]
     }
   }
-  let rest = linked.filter { a => !builders.any { b => b.handle == a.handle } and !gateNames.contains(a.handle) }
+  let rest = linked.filter { a => a.role != "gate" and !builders.any { b => b.handle == a.handle } }
   let restTraces = if (usedSession and sessionTrace != null) { traces.reject { t => t.traceId == sessionTrace.traceId } } else { traces }
   let others = rest.map { a => link(agentLabel(a), a.url) } + restTraces.map { t => link((if (t.title == "") { t.traceId.truncate(8) } else { t.title }), t.url) }
   if (!others.isEmpty) {
