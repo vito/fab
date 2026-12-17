@@ -1,4 +1,4 @@
-module Page.Memory exposing (Field(..), Filters, Model, Msg, openDelete, reader, annotatedCard, card, follow, init, reload, update, view)
+module Page.Memory exposing (Field(..), Filters, Model, Msg, openDelete, reader, noteBody, evidence, annotatedCard, card, follow, init, reload, update, view)
 
 {-| Memory: questions, tasks, results, owner decisions and agents' readings, filtered by scope or
 label, kind and status; a note's history; the brief agents get.
@@ -500,52 +500,8 @@ reader shared delete h =
                 |> List.filter (\r -> r.rev < n.rev)
                 |> List.reverse
 
-        body r =
-            div [ class "note-body" ]
-                [ Ui.when (h.image > 0) (Images.pinned h.image r.images)
-                , content Prose.markdown Ui.none r
-                , Ui.when (h.image == 0) (Images.gallery r.images)
-                , Ui.when (r.files /= [] && h.image == 0)
-                    (div [ class "proof note-files" ]
-                        (Html.strong [] [ text "Private files" ] :: List.indexedMap (download r.citation) r.files)
-                    )
-                , Ui.when (r.options /= [])
-                    (div [ class "hint" ] [ text ("Options: " ++ String.join " · " r.options ++ (if r.recommended == "" then "" else " · recommends " ++ r.recommended)) ])
-                , Ui.when (r.evidence /= [])
-                    (div [ class "proof" ]
-                        (Html.strong [] [ text "Evidence" ] :: List.map (\e -> div [] [ evidence r e ]) r.evidence)
-                    )
-                , Ui.when (r.labels /= []) (div [ class "tags" ] (List.map (\l -> span [ class "label" ] [ text l ]) r.labels))
-                , Ui.when (r.citation /= "" && not h.pinned)
-                    (div [ class "hint citation-links" ]
-                        (a [ href (Api.readHref r.citation), title r.citation ] [ text "Link to revision" ]
-                            :: List.indexedMap (imageLink r.citation) r.images
-                        )
-                    )
-                ]
-
-        download ref i file =
-            let
-                number = String.fromInt (i + 1)
-            in
-            div [ class "note-file" ]
-                [ div []
-                    [ a
-                        [ href ("/v1/note-files/" ++ ref ++ "/" ++ number)
-                        , attribute "download" file.name
-                        , title ("SHA-256: " ++ file.sha256)
-                        ]
-                        [ text ("Download " ++ file.name) ]
-                    , span [ class "muted" ] [ text (" · " ++ file.mediaType ++ " · " ++ String.fromInt file.size ++ " bytes") ]
-                    ]
-                , Ui.when (file.caption /= "") (div [] [ text file.caption ])
-                ]
-
-        imageLink ref i image =
-            let
-                number = String.fromInt (i + 1)
-            in
-            a [ href (Api.readHref (ref ++ ":image:" ++ number)), title image.caption ] [ text ("Image #" ++ number) ]
+        body =
+            noteBody h.image h.pinned
 
         heading r =
             span [ class "rev-head" ]
@@ -590,3 +546,56 @@ reader shared delete h =
                             [ Ui.icon Icon.trash2, text (if n.workstream then "delete workstream…" else "delete…") ]
                 ]
         ]
+
+
+noteBody : Int -> Bool -> Note -> Html msg
+noteBody imageNumber pinned r =
+    let
+        body =
+            div [ class "note-body" ]
+                [ Ui.when (imageNumber > 0) (Images.pinned imageNumber r.images)
+                , content Prose.markdown Ui.none r
+                , Ui.when (imageNumber == 0) (Images.gallery r.images)
+                , Ui.when (r.files /= [] && imageNumber == 0)
+                    (div [ class "proof note-files" ]
+                        (Html.strong [] [ text "Private files" ] :: List.indexedMap (download r.citation) r.files)
+                    )
+                , Ui.when (r.options /= [])
+                    (div [ class "hint" ] [ text ("Options: " ++ String.join " · " r.options ++ (if r.recommended == "" then "" else " · recommends " ++ r.recommended)) ])
+                , Ui.when (r.evidence /= [])
+                    (div [ class "proof" ]
+                        (Html.strong [] [ text "Evidence" ] :: List.map (\e -> div [] [ evidence r e ]) r.evidence)
+                    )
+                , Ui.when (r.labels /= []) (div [ class "tags" ] (List.map (\l -> span [ class "label" ] [ text l ]) r.labels))
+                , Ui.when (r.citation /= "" && not pinned)
+                    (div [ class "hint citation-links" ]
+                        (a [ href (Api.readHref r.citation), title r.citation ] [ text "Link to revision" ]
+                            :: List.indexedMap (imageLink r.citation) r.images
+                        )
+                    )
+                ]
+
+        download ref i file =
+            let
+                number = String.fromInt (i + 1)
+            in
+            div [ class "note-file" ]
+                [ div []
+                    [ a
+                        [ href ("/v1/note-files/" ++ ref ++ "/" ++ number)
+                        , attribute "download" file.name
+                        , title ("SHA-256: " ++ file.sha256)
+                        ]
+                        [ text ("Download " ++ file.name) ]
+                    , span [ class "muted" ] [ text (" · " ++ file.mediaType ++ " · " ++ String.fromInt file.size ++ " bytes") ]
+                    ]
+                , Ui.when (file.caption /= "") (div [] [ text file.caption ])
+                ]
+
+        imageLink ref i image =
+            let
+                number = String.fromInt (i + 1)
+            in
+            a [ href (Api.readHref (ref ++ ":image:" ++ number)), title image.caption ] [ text ("Image #" ++ number) ]
+    in
+    body

@@ -12,7 +12,7 @@ try {
   await page.goto(ws);
   await reopened.waitFor();
   await page.locator('.rail .note-line').first().waitFor();
-  assert.match((await page.locator('.rail .section-title').allTextContents()).join(' '), /Delivery Gate rounds Notes/);
+  assert.match((await page.locator('.rail .section-title').allTextContents()).join(' '), /Task evidence Gate rounds Notes/);
   assert.equal(await page.locator('.main #steer').count(), 1);
   assert.match((await page.locator('.main .section-title').allTextContents()).join(' '), /Agents.*Activity/);
   assert.equal(await page.locator('.main .round, .main .finding').count(), 0);

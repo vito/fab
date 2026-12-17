@@ -16,6 +16,7 @@ import Html.Attributes exposing (attribute, class, classList, disabled, href, id
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
+import Page.Completed as Completed
 import Page.Findings as Findings
 import Json.Decode as D
 import Json.Encode as E
@@ -46,6 +47,7 @@ type alias Model =
     , queues : List Api.Queue
     , blockers : Dict String Note
     , cards : Needs.Model
+    , completed : Completed.Model
     , findings : Findings.Model
     , delete : Delete.Model
     , open : Set String
@@ -89,6 +91,7 @@ type Read
 
 type Msg
     = Loaded Int Read
+    | Completion Completed.Msg
     | Review Findings.Msg
     | CheckedUpgrade Int (Result Api.Error String)
     | UpgradeSession
@@ -136,6 +139,7 @@ init _ wsId agent =
             , queues = []
             , blockers = Dict.empty
             , cards = Needs.init
+            , completed = Completed.init
             , findings = Findings.inline wsId
             , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
@@ -303,6 +307,9 @@ update shared msg model =
 
             else
                 ( model, Cmd.none )
+
+        Completion sub ->
+            ( { model | completed = Completed.update sub model.completed }, Cmd.none )
 
         Review sub ->
             let
@@ -651,21 +658,48 @@ page shared model d =
     let
         st =
             withSubmissions d.delivery (stateOf d.state)
+
+        done =
+            d.ws.phase == "done"
+
+        ( results, context ) =
+            if done then Completed.splitNotes model.id model.notes else ( [], model.notes )
+
+        work =
+            div [ class "main" ]
+                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                , if done then
+                    details [ class "continue-work card" ]
+                        [ summary [] [ Ui.icon Icon.chevronRight, b [] [ text "Continue with a steer" ], span [ class "muted small" ] [ text "Reopens build" ] ]
+                        , steerBox model
+                        ]
+
+                  else
+                    steerBox model
+                , Ui.when (not done || d.agents /= []) (agentsSection shared model d)
+                , if done then
+                    details [ class "past-activity card" ]
+                        [ summary [] [ Ui.icon Icon.chevronRight, b [] [ text "Activity" ] ]
+                        , activity shared model d
+                        ]
+
+                  else
+                    activity shared model d
+                ]
     in
-    div []
+    div [ classList [ ( "completed", done ) ] ]
         [ header shared model d st
         , div [ class "layout" ]
-            [ div [ class "main" ]
-                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
-                , steerBox model
-                , agentsSection shared model d
-                , activity shared model d
-                ]
+            [ if done then Html.map Completion (Completed.outcomes model.completed d st results) else work
             , Html.aside [ class "rail" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                [ Ui.when done (Completed.evidence d.task st.prs)
+                , Ui.when done (instructions d)
+                , Ui.when (not done || model.needs /= [])
+                    (Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
+                        [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                    )
                 , blockedBy d model
-                , delivery shared d st
+                , Ui.when (not done) (delivery shared d st)
                 , gates model.findings d st
                 , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
                     g :: _ ->
@@ -685,9 +719,10 @@ page shared model d =
 
                     [] ->
                         Ui.none
-                , notesSection model
+                , notesSection { model | notes = context }
                 , detailsSection shared model d
                 ]
+            , Ui.when done work
             ]
         ]
 
@@ -771,10 +806,10 @@ header shared model d st =
                     [] ->
                         Ui.none
                 ]
-                ++ List.map Ui.prChip st.prs
+                ++ (if w.phase == "done" then [] else List.map Ui.prChip st.prs)
             )
         , stepper w.phase st.round (st.resultEvidence /= [])
-        , instructions d
+        , Ui.when (w.phase /= "done") (instructions d)
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
             Upgrading ->
@@ -1764,8 +1799,8 @@ delivery shared d st =
                                 div [ class "list-item" ]
                                     [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text (if r.previous then "Previous report" else "Final report") ]
                                     , case r.result of
-                                        Just id ->
-                                            a [ href (Api.readHref id) ] [ text "Result note" ]
+                                        Just result ->
+                                            a [ href (Api.readHref result.id) ] [ text "Result note" ]
 
                                         Nothing ->
                                             Ui.none
