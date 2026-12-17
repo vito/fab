@@ -76,8 +76,7 @@ type Step {
   """
   reports: [Report!]! = []
   """
-  Agents this step ran that nobody waits on (a gate round's finders and
-  editor), for the runner to record.
+  Additional agents to record, including a gate round's live reviewers.
   """
   agents: [StepAgent!]! = []
   """
@@ -101,6 +100,7 @@ type Step {
   let move(to: String!, reason: String!): Step! {
     let from = state.workstream.phase
     transitions += [Transition(from: from, to: to, reason: reason.truncate(300))]
+    if (from == "gate") { state.gateWork = null }
     state.workstream.phase = to
     state.questions = []
     waits = []
@@ -227,6 +227,8 @@ let workFor(s: State!, e: Event!): String! {
     if (!s.questions.isEmpty) {
       return ""
     }
+    let work = s.gateWork
+    if (work != null and !work.again) { return "" }
     if (phase == "gate" and s.pendingKickback) { return "kickback" }
     # A tick in intake retries the spawn a failed `created` step never made.
     return if (phase == "intake" or phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
@@ -341,6 +343,10 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   let phase = s.workstream.phase
+  let work = s.gateWork
+  if (work != null and e.kind != "steer" and (e.kind != "tick" or !work.again)) {
+    return advanceReviewer(s, work, e)
+  }
   if (phase == "abandoned") { return d }
   if (e.kind == "abandon" and (phase == "deliver" or phase == "failed" or (phase == "build" and !s.waitingOn.isEmpty) or (phase == "gate" and s.questions.any { q => q.kind == "gate-cap" }))) {
     d.state.prs = s.prs.map { p =>
@@ -546,6 +552,12 @@ let gating(d: Step!, o: Observed!): Step! {
     d.state.plan = continuedPlan(d.state, d.state.plan!)
     return d.move("deliver", "the entire stack merged before review").andTick
   }
+  let work = o.progress
+  if (work != null) {
+    d.state.plan = o.plan
+    return checkpoint(d.state, work)
+  }
+  d.state.gateWork = null
   let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
@@ -574,7 +586,7 @@ let gating(d: Step!, o: Observed!): Step! {
     if (r.state.round.kickbacks < maxKickbacks) {
       # Commit the verdict and agents before any fallible PR lookup. A
       # failed refresh then retries the handoff, not the review.
-      if (refreshBeforeRepair(r.state)) {
+      if (o.checkpointed or refreshBeforeRepair(r.state)) {
         r.state.pendingKickback = true
         return r.andTick
       }

@@ -1885,6 +1885,21 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
 }
 
 let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
+  let seats = ["a", "b"].map { h => {{name: h, handle: h, waiting: true}} }
+  let waiting = nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{progress: {{
+    run: "one", base: "b0", decisions: "", briefing: "", environments: {{}}, agents: seats,
+  }}}})))
+  let stale = stepOf(f, waiting, settledEv("former"), none)
+  assert { parsed(stale).waits.length == 2 and !parsed(stale).again }
+  let first = stepOf(f, nextState(stale), JSON.encode({{kind: "agent-settled", handle: "b", state: "STOPPED"}}), none)
+  let dup = stepOf(f, nextState(first), settledEv("b"), none)
+  let poll = stepOf(f, nextState(dup), ev("tick"), none)
+  assert { parsed(poll).waits.map { w => w.agent } == ["a"] and !parsed(poll).again }
+  let last = stepOf(f, nextState(poll), JSON.encode({{kind: "agent-settled", handle: "a", state: "IDLE"}}), none)
+  assert { parsed(last).waits.isEmpty and parsed(last).again }
+  let verdict = parsed(stepOf(f, nextState(last), ev("tick"), JSON.encode({{checkpointed: true, legacyVerdict: "BLOCK", head: "h1"}})))
+  assert { verdict.state.lastGate.verdict == "BLOCK" and verdict.again and verdict.sends.isEmpty and verdict.state.round.kickbacks == 0 }
+
   let o = stepOf(f, inGate(f), ev("tick"), gateSaid("h1", "INCOMPLETE · 0 important\nIncomplete: a finder did not answer"))
   let r = parsed(o)
   assert { r.transitions.isEmpty and r.questions[0]!.kind == "gate-incomplete" }

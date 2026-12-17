@@ -127,6 +127,43 @@ type FabDev {
     null
   }
 
+  # Real holder, serve and agent sessions. Only the model and the two
+  # outside boundaries (the push and publishing a PR) are fixtures.
+  gateRestart(source: Workspace!): Container! {
+    # Fault injection in the isolated binary only. Count actual Dagger calls
+    # (not commits), and let the script kill serve on either side of one.
+    let instrumented = source.file("dispatch.go").contents
+      .replace("return c.Query(ctx, q.Query, q.Variables, out)", '''
+        probe(seq, q.Variables["state"].(string), "before")
+        err := c.Query(ctx, q.Query, q.Variables, out)
+        probe(seq, string(*out), "after")
+        return err''')
+    let binary = goSource(source)
+      .withNewFile("dispatch.go", instrumented)
+      .withFile("fault.go", source.file("fab-dev/gate-probe.go.txt"))
+      .withDirectory("web/dist", webAssetsOf(source))
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"]).file("/out/fab")
+    devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+      .withFile("/usr/local/bin/fab", binary)
+      .withExec(["apk", "add", "git", "curl", "jq", "python3"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withEnvVariable("FAB_HOME", "/tmp/probe")
+      .withNewFile("/tmp/gate-fixture", "isolated")
+      .withExec(["python3", "fab-dev/gate-restart.py"])
+      .withExposedPort(7070)
+  }
+
+  gateUi(source: Workspace!): Service! {
+    gateRestart(source).asService(args: ["dagger", "api", "with-session", "fab", "serve", "--listen", "0.0.0.0:7070", "--host", "probe", "--tick", "0"])
+  }
+
+  gateRestartCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    print(gateRestart(source).withExec(["sh", "fab-dev/gate-restart.sh"]).stdout)
+    null
+  }
+
   recordedReview(source: Workspace!, binary: File!): String! {
     let svc = container.from("alpine:3.22").withFile("/usr/local/bin/fab", binary)
       .withEnvVariable("FAB_NONCE", Random.string)

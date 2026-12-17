@@ -99,7 +99,9 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
    `RESTATED` (`restatedAs`), `RESOLVED_OR_ANSWERED` (not restated in a
    complete review) or `UNCONFIRMED`.
 3. `GET /workstreams/{ws}/reviews` includes interrupted journals. Join on
-   `review.run`, **not** head or round. `sources` and `rejected[].source`
+   `review.run`, **not** head or round. During Gate, use `state.gateWork.run`
+   and join `state.gateWork.agents[].handle` with the workstream's `agents`
+   for current waits, state and controls. `sources` and `rejected[].source`
    index journal entries from 1. `verifiedSources` maps one-based ruling
    inputs to those positions. `rulings` includes grouping, lead (zero for
    dismissal), classification and reasons.

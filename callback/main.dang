@@ -95,6 +95,11 @@ let script: String! = '''
   delay=1
   while :; do
     remaining=$(( deadline - $(date +%s) ))
+    # Review journal writes are idempotent and scoped to the lifetime
+    # of the held session. Losing serve is not a reviewer failure.
+    case "$mode:$1" in
+      retry:http://fab:*/v1/workstreams/*/reviews|retry:http://fab:*/v1/workstreams/*/reviews/*) remaining=600 ;;
+    esac
     [ "$remaining" -gt 0 ] || break
     timeout=30
     [ "$remaining" -ge "$timeout" ] || timeout=$remaining
@@ -113,7 +118,7 @@ let script: String! = '''
       22:408|22:429|22:502|22:503|22:504|6:*|7:*|18:*|28:*|52:*|55:*|56:*) ;;
       *) break ;;
     esac
-    [ $(( $(date +%s) + delay )) -lt "$deadline" ] || break
+    [ "$delay" -lt "$remaining" ] || break
     echo "fab is away ($why); trying again in ${delay}s" >&2
     sleep "$delay"
     delay=$(( delay * 2 ))

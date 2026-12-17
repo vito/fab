@@ -19,10 +19,16 @@ home for the demo.
 
 During shutdown, in-flight steps have 8 seconds to finish. For more time
 raise the wrapper timeout too, e.g. `dagger api with-session --cleanup-timeout
-70s fab serve --grace 1m`. An interrupted step can leave unrecorded agents;
-Fab ends that workstream session and replays the pending event in a new
-one. A recorded failure still needs attention. A server restart is **not**
-an engine restart: losing a session can lose unpushed work.
+70s fab serve --grace 1m`. For holders started with this version, Gate
+records reviewers as they start. With the same listener and surviving
+session, serve resumes the waits, not the reviewers. Pause and Stop are
+not undone. Gate and delivery dispatches rejoin the holder's last request;
+if the session or its receipt is lost mid-dispatch, automation stops rather
+than risk a second send or write. Inspect the engine and remote before
+intervening. Other interrupted steps (and older holders) can leave
+unrecorded agents; Fab ends that workstream session and replays the pending
+event in a new one. A server restart is **not** an engine restart: losing a
+session can lose unpushed work.
 
 ## Back up and restore private note files
 
