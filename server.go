@@ -909,7 +909,7 @@ func (s *server) listNotes(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	if err := s.st.attachQuestions(r.Context(), out); err != nil {
+	if err := s.st.attachListRevisions(r.Context(), out); err != nil {
 		storeError(w, err)
 		return
 	}
@@ -1276,7 +1276,8 @@ func (s *server) workstreamEvents(w http.ResponseWriter, r *http.Request) {
 
 // events streams the feed as server-sent events. The cursor is a feed seq:
 // ?since=N (or Last-Event-ID) resumes after N; ?since=0 replays everything;
-// without one, only new entries are sent. ?ws= narrows to one workstream.
+// without one, only new entries are sent. ?ws= follows one workstream
+// including changes to notes in its subtree (see Store.Feed).
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	fl, ok := w.(http.Flusher)

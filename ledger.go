@@ -1287,11 +1287,14 @@ func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
 
 func reportURL(ws, name string) string { return "/r/" + ws + "/" + name }
 
-// Feed returns entries after seq, of ws if set (plus moves and deletions,
-// since ws's own entries go with it), oldest first, at most limit.
+// Feed returns entries after seq, oldest first, at most limit. A workstream
+// subscribes to its own events, moves and deletions, and descendant note
+// writes: a new child TASK can take ownership of an existing result.
 func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]FeedEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
-		WHERE seq > ?1 AND (?2 = '' OR ws = ?2 OR type IN ('deleted','scope.moved')) ORDER BY seq LIMIT ?3`, after, ws, limit)
+		WHERE seq > ?1 AND (?2 = '' OR ws = ?2 OR type IN ('deleted','scope.moved')
+			OR (type = 'note.recorded' AND instr(ws, ?2 || '/') = 1
+				AND EXISTS (SELECT 1 FROM workstreams WHERE id = ?2))) ORDER BY seq LIMIT ?3`, after, ws, limit)
 	if err != nil {
 		return nil, err
 	}

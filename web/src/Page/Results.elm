@@ -90,7 +90,7 @@ view model d status results =
         row n =
             let
                 stale =
-                    n.updatedAt < d.resultsSince && not (List.any (\ref -> ref.id == n.id && ref.rev == n.rev) cited)
+                    n.updatedAt < d.resultsSince && not (List.any (\ref -> ref.image == 0 && ref.id == n.id && ref.rev == n.rev) cited)
             in
             ( n.id, Lazy.lazy3 resultBody (Set.member n.id model.expanded) stale n )
 
