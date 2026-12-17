@@ -99,12 +99,19 @@ A merged lower PR stays in history even if GitHub deleted its branch.
 Keep the original upper branches and PRs. Review starts at the workstream
 base again, with the remaining branches in order. A builder can reuse the
 previous plan (including its screenshots) or revise just the surviving PRs
-without renumbering. Never push the merged branch to satisfy an old failure.
+without renumbering. For verification alone, don't resubmit the plan. If
+revising text from a fresh checkout, retain published screenshot URLs rather
+than referencing missing temporary files. Never push the merged branch to
+satisfy an old failure. Once the entire stack merges, a new steer can start
+a fresh plan at layer 1 with new branch names.
 
 1. Deploy the runner and factory together. Check the lower PR is merged and
    the upper PR is open on the expected base and pushed commit.
 2. Before answering anything, use **Upgrade session** if an old session is
-   held. Confirm the new session loaded. A failure or refusal is a stop
+   held. If the last poll still says open, Upgrade checks the numbered
+   lower PR for merger even when a pre-merge SHA is recorded. It doesn't
+   rewrite the ledger; the factory refreshes the PR on resumption.
+   Confirm the new session loaded. A failure or refusal is a stop
    signal: check pending messages, dirty files, local commits and remote
    heads. Don't force release. A released session already opens fresh.
 3. If a delivery QUESTION note is pending, answer it with the intended

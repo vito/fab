@@ -39,12 +39,12 @@ func failedGate(t *testing.T, r *Runner, builder, head string) {
 
 func seedUpgradeFailure(t *testing.T, r *Runner, builder, head, failure string) {
 	t.Helper()
-	seedUpgradePlan(t, r, builder, head, failure, false)
+	seedUpgradePlan(t, r, builder, head, failure, "", "")
 }
 
 const upperBranch = "fab/" + upgradeWS + "/2-docs"
 
-func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure string, partial bool) {
+func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure, lowerState, lowerHead string) {
 	t.Helper()
 	ctx := t.Context()
 	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: upgradeWS, Repo: "dagger/cloud", Base: "main", Title: "Anchors", Brief: "link spans"})
@@ -53,12 +53,11 @@ func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure string, par
 	}
 	q := QuestionSpec{ID: "Q-2", Kind: "failed", Text: "step failed", Options: []string{"Retry", "Abandon"}, Recommended: "Retry"}
 	prs, lower, tip, layer := `[]`, "", upgradeBranch, 1
-	if partial {
-		// Build recorded the upper push before failing on the vanished
-		// lower ref. The last PR poll predates that push.
-		prs = fmt.Sprintf(`[{"repo":"dagger/cloud","number":11,"branch":%q,"state":"MERGED","head":"merged"},
-			{"repo":"dagger/cloud","number":12,"branch":%q,"state":"OPEN","base":"main","head":"previous"}]`, upgradeBranch, upperBranch)
-		lower = fmt.Sprintf(`{"layer":1,"branch":%q,"title":"Lower","head":""},`, upgradeBranch)
+	if lowerState != "" {
+		// Build recorded the upper push. The last PR poll predates it.
+		prs = fmt.Sprintf(`[{"repo":"dagger/cloud","number":11,"branch":%q,"state":%q,"head":"merged"},
+			{"repo":"dagger/cloud","number":12,"branch":%q,"state":"OPEN","base":"main","head":"previous"}]`, upgradeBranch, lowerState, upperBranch)
+		lower = fmt.Sprintf(`{"layer":1,"branch":%q,"title":"Lower","head":%q},`, upgradeBranch, lowerHead)
 		tip, layer = upperBranch, 2
 	}
 	state := fmt.Sprintf(`{"schema":1,"workstream":{"id":%q,"title":"Anchors","brief":"link spans","repo":"dagger/cloud","base":"main","phase":"failed"},
@@ -83,7 +82,7 @@ func TestUpgradePartialStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedUpgradePlan(t, r, "builder", e.builderHead, `{"phase":"build"}`, true)
+	seedUpgradePlan(t, r, "builder", e.builderHead, `{"phase":"build"}`, "MERGED", "")
 	w, raw, _ := r.Store.Workstream(ctx, upgradeWS)
 	remote := &pushedBranch{head: e.builderHead, branch: upperBranch}
 	r.GitHub = remote
@@ -108,6 +107,20 @@ func TestUpgradePartialStack(t *testing.T) {
 	check(stale, "no pushed head")
 	poll.set("MERGED", nil)
 	check(stale, "")
+
+	// The merge may instead follow Build, leaving a saved lower SHA.
+	saved := []byte(strings.Replace(string(stale), `"head":""`, `"head":"old"`, 1))
+	check(saved, "")
+	remote.head = "moved"
+	check(saved, "no longer points")
+	remote.head = e.builderHead
+	e.builderHead = "unpushed"
+	check(saved, "local changes")
+	e.builderHead = remote.head
+	poll.set("OPEN", nil)
+	check(saved, "cannot verify "+upgradeBranch)
+	poll.set("", fmt.Errorf("offline"))
+	check(saved, "cannot verify PR #11")
 }
 
 func TestUpgradeRefusesUndeliveredMessages(t *testing.T) {

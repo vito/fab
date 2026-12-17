@@ -44,12 +44,13 @@ func TestUpgradeFactory(t *testing.T) {
 	head := git("--git-dir=/remote", "rev-parse", upgradeBranch)
 	git("-C", "/old", "push", "/remote", "HEAD:refs/heads/"+upperBranch)
 	t.Setenv("FAB_TEST_CHILD", "1")
-	t.Run("failed gate", func(t *testing.T) { exerciseUpgrade(t, head, false) })
+	t.Run("failed gate", func(t *testing.T) { exerciseUpgrade(t, head, "", "") })
 	git("--git-dir=/remote", "branch", "-D", upgradeBranch)
-	t.Run("failed build after merge", func(t *testing.T) { exerciseUpgrade(t, head, true) })
+	t.Run("failed build after merge", func(t *testing.T) { exerciseUpgrade(t, head, "MERGED", "") })
+	t.Run("merge after failed gate", func(t *testing.T) { exerciseUpgrade(t, head, "OPEN", git("-C", "/old", "rev-parse", "HEAD^")) })
 }
 
-func exerciseUpgrade(t *testing.T, head string, partial bool) {
+func exerciseUpgrade(t *testing.T, head, lowerState, lowerHead string) {
 	ctx := t.Context()
 	h := &Holder{StateDir: t.TempDir(), Dir: "/old", StartTimeout: 90 * time.Second}
 	defer h.Close()
@@ -71,12 +72,15 @@ func exerciseUpgrade(t *testing.T, head string, partial bool) {
 		t.Fatal(err)
 	}
 	branch := upgradeBranch
-	if partial {
+	failure := `{"phase":"gate","error":"fixture"}`
+	if lowerState != "" {
 		branch = upperBranch
-		seedUpgradePlan(t, r, d.Factory.Idle, head, `{"phase":"build","error":"without pushing to lower"}`, true)
-	} else {
-		failedGate(t, r, d.Factory.Idle, head)
+		if lowerState == "MERGED" {
+			failure = `{"phase":"build","error":"without pushing to lower"}`
+		}
+		r.Pulls = GHPulls{Command: []string{"sh", "-c", `test "$*" = 'pr view 11 --repo dagger/cloud --json state' && echo '{"state":"MERGED"}'`, "gh"}}
 	}
+	seedUpgradePlan(t, r, d.Factory.Idle, head, failure, lowerState, lowerHead)
 	// Use the production ref check against the sandbox's local remote.
 	r.GitHub = GHPulls{Command: []string{"sh", "-c", `test "$2" = "repos/dagger/cloud/git/ref/heads/` + branch + `" && git --git-dir=/remote rev-parse ` + branch, "gh"}}
 	h.Dir = "/fab"
@@ -90,7 +94,7 @@ func exerciseUpgrade(t *testing.T, head string, partial bool) {
 	if !held || next.PID == first.PID || string(before) != string(after) || len(qs) != 1 || qs[0].Key != "Q-2" {
 		t.Fatal("expected a new session and unchanged failure")
 	}
-	if partial {
+	if lowerState == "MERGED" {
 		// Exercise the replacement factory with the actual saved state.
 		// Simulate the new builder rather than spawning a model on GitHub.
 		step := func(state, event, observed string) StepResult {
@@ -139,7 +143,11 @@ func exerciseUpgrade(t *testing.T, head string, partial bool) {
 		t.Fatal(err)
 	}
 	evs, _ = r.Store.PendingEvents(ctx, upgradeWS)
-	if w.Phase != "gate" || len(s.Plan.Layers) != 1 || s.Plan.Layers[0].Head != head || s.Round.Build != 1 || len(evs) != 1 || evs[0].Kind != "tick" || r.waitsOn(ctx, upgradeWS) {
+	tip := 0
+	if lowerState == "OPEN" {
+		tip = 1
+	}
+	if w.Phase != "gate" || len(s.Plan.Layers) != tip+1 || s.Plan.Layers[tip].Head != head || s.Round.Build != 1 || len(evs) != 1 || evs[0].Kind != "tick" || r.waitsOn(ctx, upgradeWS) {
 		t.Fatalf("Retry: %+v %s, pending: %+v", w, raw, evs)
 	}
 	t.Logf("holders %d → %d; separate Retry resumed gate on %s (build 1)", first.PID, next.PID, head)

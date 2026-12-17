@@ -158,14 +158,15 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 	if len(layers) == 0 && (len(builders) > 0 || state.LastBuild.Head != "") {
 		return errors.New("no pushed plan to resume from")
 	}
-	// Old failed builds can record an empty head for a deleted, merged
-	// lower branch. The tip and every other active ref still need proof.
-	// A steer can also beat the delivery poll. For an empty lower
-	// head, accept fresh proof of merger of that exact PR, never a
-	// missing branch by itself. Retry refreshes the factory's copy.
+	// A lower PR can merge before Build (empty head) or after it
+	// (saved SHA). Refresh only a contiguous prefix, never the tip.
+	// This is local proof for Upgrade; the factory refreshes on Retry.
 	if r.Pulls != nil {
-		for i := state.Plan.mergedPrefix(state.PRs); i < len(layers)-1 && layers[i].Head == ""; i++ {
+		for i := state.Plan.mergedPrefix(state.PRs); i < len(layers)-1; i++ {
 			latest := latestPull(state.PRs, layers[i].Branch)
+			if latest != nil && latest.State == "MERGED" {
+				continue
+			}
 			if latest == nil || latest.State != "OPEN" {
 				break
 			}
