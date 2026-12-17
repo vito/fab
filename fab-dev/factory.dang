@@ -567,6 +567,21 @@ let stackPulls(s1: String!, s2: String!, link: String!): String! {
   }})
 }
 
+let lateMergeScript: String! = '''
+  case "$*" in
+    'pr view 11 '*headRefOid*) printf '11\tu11\tMERGED\tfalse\ts1\tmain\n' ;;
+    'pr view 11 '*) echo MERGED false main ;;
+    'pr view 12 '*headRefOid*) test -f /tmp/edited || exit 1; printf '12\tu12\tOPEN\ttrue\ts3\tmain\n' ;;
+    'pr view 12 '*) echo OPEN true main ;;
+    'pr edit 12 '*--base*) echo 'deleted base' >&2; exit 1 ;;
+    'pr edit 12 '*)
+      if grep -q 'Depends on #11' /tmp/body.md; then echo 'stale dependency' >&2; exit 1; fi
+      if [ -n "$FAIL" ]; then echo 'upper offline' >&2; exit 1; fi
+      touch /tmp/edited ;;
+    *) echo "unexpected: $*" >&2; exit 1 ;;
+  esac
+'''
+
 let checkFactoryStack(f: Dagger.Factory!): String! {
   let started = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
   let o1 = stepOf(f, started, settledEv(builderH), stackPlan("s1", "s2"))
@@ -667,6 +682,22 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   }})
   let rd = parsed(stepOf(f, inDeliver, ev("tick"), dup))
   assert(message: rd.notes.join("; ")) { rd.notes.any { n => n.contains("draft pull requests #11, #12 are open") } and rd.state.prs.length == 2 }
+
+  # Both PRs were open at Gate. The first edit discovers #11 merged
+  # and #12 is already on main. A failed upper edit must be retriable
+  # from that same stale ledger without trying to restore a deleted base.
+  let live = nextState(stepOf(f, nextState(o2), steerEv("Revise"), none))
+  let building = nextState(stepOf(f, live, settledEv(builderH), stackPlan("s1", "s3")))
+  let late = nextState(stepOf(f, building, ev("tick"), gateSaid("s3", passReport)))
+  let gh = directory.withNewFile("gh", "#!/bin/sh\n" + lateMergeScript).file("gh")
+  let offline = directory.withNewFile("gh", "#!/bin/sh\nFAIL=yes\n" + lateMergeScript).file("gh")
+  let failedEdit = stepOf(f, late, ev("tick"), f.deliverWith(state: late, gh: offline))
+  assert { parsed(failedEdit).state.failure!.error.contains("upper offline") }
+  let retryDelivery = nextState(stepOf(f, nextState(failedEdit), answerEv("Q-1", "Retry"), none))
+  let updated = stepOf(f, retryDelivery, ev("tick"), f.deliverWith(state: retryDelivery, gh: gh))
+  let now = parsed(updated).state.prs
+  assert(message: updated) { now.map { p => [p.state, p.base] } == [["MERGED", "main"], ["OPEN", "main"]] }
+  assert { deliverPlanOf(f, nextState(updated), "").map { a => a.action } == ["merged", "view"] }
 
   # Half merged, then a steer's round changes layer 2: it is rewritten onto
   # the base, as GitHub moved it when the layer below merged.

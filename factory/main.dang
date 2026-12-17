@@ -481,6 +481,15 @@ type Factory {
     JSON.encode(pr)
   }
 
+  """
+  Exercise bottom-up delivery against fake gh, without linking or spawning
+  a reporter. Returns an observation for a canned step, like pullWith.
+  """
+  deliverWith(state: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s: State! = JSON.decode(state)
+    JSON.encode(observeDeliver(s, Provenance(), false, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
+  }
+
   # ---------------------------------------------------------------- observe
 
   let observe(s: State!, e: Event!, prov: Provenance!): Observed! {
@@ -793,15 +802,24 @@ type Factory {
 
   # Deliver: open, rewrite or read each layer's pull request, bottom-up;
   # link a stack; then ask for the final report.
-  let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!): Observed! {
+  let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!, fakeGh: File = null): Observed! {
     let acts = deliverActions(s, prov, reopen).filter { a => a.action != "merged" }
+    let after = s
     let pulls: [Pull!]! = []
     let notes: [String!]! = []
     let pollError = ""
     let opened = false
-    acts.each { a =>
+    acts.each { planned =>
       if (pollError == "") {
-        let pr = pullAction(s, a) rescue {
+        # A lower edit may have found a merge since Gate. Derive the
+        # next base and dependency line from what GitHub just returned,
+        # including when retrying with an old ledger snapshot.
+        let a = planned
+        if (a.layer > 1) {
+          a.base = layerBase(after, a.layer)
+          a.body = layerBody(after, layersOf(after)[a.layer - 1]!, prov)
+        }
+        let pr = pullAction(after, a, fakeGh) rescue {
           err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
         }
         if (pr.state == "ERROR") {
@@ -828,12 +846,15 @@ type Factory {
           # as the builder left it: the owner may have updated it before
           # merging.
           let later = s.synced < s.round.gate
-          let checkTip = later and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
+          after = withPulls(after, [pr])
+          let checkTip = fakeGh == null and later and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
           let current = if (checkTip) { lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) } else { "" }
           if (current != "" and current != pr.head) {
             let rest = a
             rest.action = "open"
-            pulls += [pullAction(s, rest)]
+            let fresh = pullAction(s, rest)
+            pulls += [fresh]
+            after = withPulls(after, [fresh])
             opened = true
           }
         }
@@ -842,7 +863,7 @@ type Factory {
     if (pollError != "") {
       return Observed(pollError: pollError)
     }
-    let after = withPulls(s, pulls)
+    if (fakeGh != null) { return Observed(pulls: pulls, notes: notes) }
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
     if (opened and open.length > 1) {
