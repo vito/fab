@@ -63,7 +63,7 @@ func OpenStore(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + ledgerSchema + deliverySchema + reviewsSchema + followUpSchema + notesSchema + promptsSchema + conversationsSchema); err != nil {
+	if _, err := db.Exec(schema + ledgerSchema + heldStepsSchema + deliverySchema + reviewsSchema + followUpSchema + notesSchema + promptsSchema + conversationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}

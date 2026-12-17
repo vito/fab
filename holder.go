@@ -297,6 +297,8 @@ type HolderInfo struct {
 	Name         string    `json:"name"`
 	Port         int       `json:"port"` // 0 while the session starts
 	SessionToken string    `json:"session_token"`
+	StepPort     int       `json:"stepPort,omitempty"`
+	StepKey      string    `json:"stepKey,omitempty"`
 	DisplayPort  int       `json:"displayPort,omitempty"`
 	DisplayKey   string    `json:"displayKey,omitempty"`
 	PID          int       `json:"pid"` // the holder's, not its session child's
@@ -481,6 +483,15 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	}
 	cancel()
 	log.Printf("hold %s: trace %q (%s)", o.Name, info.TraceID, info.CloudURL)
+	if !strings.HasPrefix(o.Name, chiefPrefix) {
+		closeSteps, err := serveSteps(ctx, &info, held.Client)
+		if err != nil {
+			removeHolderInfo(o.StateDir, o.Name, pid)
+			held.Close()
+			return err
+		}
+		defer closeSteps()
+	}
 	info.Started = time.Now().UTC()
 	if err := writeHolderInfo(o.StateDir, info); err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)

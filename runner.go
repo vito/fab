@@ -101,6 +101,7 @@ type Runner struct {
 	stepCtx     context.Context
 	cancelSteps context.CancelFunc
 	stepping    map[string]bool // workstreams with a step in flight (under mu)
+	joining     map[string]bool // detached calls: cancel the join, never release on shutdown
 	// stepCancel cancels a workstream's step in flight (under mu), and
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
@@ -206,28 +207,38 @@ func (r *Runner) Stop(grace time.Duration) (cancelled []string) {
 	if r.cancelSteps == nil {
 		return nil
 	}
-	busy := func() []string {
+	busy := func(includeJoins bool) []string {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		var wss []string
 		for ws := range r.stepping {
-			wss = append(wss, ws)
+			if includeJoins || !r.joining[ws] {
+				wss = append(wss, ws)
+			}
 		}
 		slices.Sort(wss)
 		return wss
 	}
 	deadline := time.Now().Add(grace)
-	for len(busy()) > 0 && time.Now().Before(deadline) {
+	for len(busy(false)) > 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	cancelled = busy()
+	cancelled = busy(false)
 	if len(cancelled) > 0 {
 		log.Printf("stop: cancelling steps still running after %s: %s", grace, strings.Join(cancelled, ", "))
 	}
 	r.cancelSteps()
 	// Let them return, so nothing steps once Stop has.
-	for deadline := time.Now().Add(time.Second); len(busy()) > 0 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(time.Second); len(busy(true)) > 0 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
+	}
+	// During (re)attachment shutdown can race the machine lookup,
+	// before joining is set. The durable marker, not timing, decides
+	// whether this session may contain untracked side effects.
+	if len(cancelled) > 0 {
+		if unsafe, err := r.Store.InterruptedSteps(context.Background()); err == nil {
+			cancelled = slices.DeleteFunc(cancelled, func(ws string) bool { return !slices.Contains(unsafe, ws) })
+		}
 	}
 	return cancelled
 }
@@ -342,6 +353,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	if r.stepping == nil {
 		r.stepping = map[string]bool{}
+		r.joining = map[string]bool{}
 		r.stepCancel = map[string]context.CancelFunc{}
 	}
 	r.stepping[ev.WS] = true
@@ -353,6 +365,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		cancel()
 		r.mu.Lock()
 		delete(r.stepping, ev.WS)
+		delete(r.joining, ev.WS)
 		delete(r.stepCancel, ev.WS)
 		r.mu.Unlock()
 	}()
@@ -410,6 +423,25 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			return err
 		}
 	}
+	// Protect the review, including its BLOCK send, and the next
+	// delivery selection. Old holders without the join protocol retain
+	// the old cancel-and-release semantics.
+	factory, engine := r.Factory.(*EngineFactory)
+	var held HolderInfo
+	if hs, ok := r.Sessions.(heldSessioner); ok && engine && (w.Phase == "gate" || w.Phase == "deliver") {
+		_, held, ok = hs.HeldSession(ev.WS)
+		if !ok {
+			return errors.New("session ended before step")
+		}
+		if held.StepPort != 0 {
+			r.mu.Lock()
+			r.joining[ev.WS] = true
+			r.mu.Unlock()
+			if err := r.Store.reserveStep(ctx, ev, held); err != nil {
+				return err
+			}
+		}
+	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
@@ -417,7 +449,12 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		return fmt.Errorf("read delivery submissions: %w", err)
 	}
-	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
+	var raw json.RawMessage
+	if held.StepPort != 0 {
+		raw, err = r.Store.joinStep(ctx, &ev, held, factory, State(cur), body)
+	} else {
+		raw, err = r.Factory.Step(ctx, ev.WS, State(cur), body)
+	}
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")
@@ -676,8 +713,8 @@ type watcher struct {
 	cancel  context.CancelFunc
 }
 
-// watch waits on an agent from the control session and records its
-// settling as an agent-settled event.
+// watch records a settlement, waking the factory unless the holder
+// already owns the wait inside its step.
 func (r *Runner) watch(ws, handle, attempt string) {
 	if r.ctx == nil {
 		return

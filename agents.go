@@ -89,14 +89,26 @@ const conversationQuery = `query($h: String!) { agent(handle: $h) {
 	tokenUsage ` + tokenUsageFields + `
 } }`
 
-// EngineAgents addresses agents from the runner's control session.
+// EngineAgents prefers the owning holder: module children can be live
+// there yet invisible to a newly opened control session. Never open a
+// replacement session just to inspect an old handle.
 type EngineAgents struct {
 	Sessions Sessions
+	Store    *Store
 	// Session names the control session, default "control".
 	Session string
 }
 
-func (a *EngineAgents) client(ctx context.Context) (*Client, error) {
+func (a *EngineAgents) client(ctx context.Context, handle string) (*Client, error) {
+	if hs, ok := a.Sessions.(heldSessioner); ok && a.Store != nil {
+		row, err := a.Store.Agent(ctx, handle)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if c, _, held := hs.HeldSession(row.WS); err == nil && held {
+			return c, nil
+		}
+	}
 	name := a.Session
 	if name == "" {
 		name = "control"
@@ -105,7 +117,7 @@ func (a *EngineAgents) client(ctx context.Context) (*Client, error) {
 }
 
 func (a *EngineAgents) Wait(ctx context.Context, handle string) (string, error) {
-	c, err := a.client(ctx)
+	c, err := a.client(ctx, handle)
 	if err != nil {
 		return "", err
 	}
@@ -117,7 +129,7 @@ func (a *EngineAgents) Wait(ctx context.Context, handle string) (string, error) 
 }
 
 func (a *EngineAgents) State(ctx context.Context, handle string) (string, error) {
-	c, err := a.client(ctx)
+	c, err := a.client(ctx, handle)
 	if err != nil {
 		return "", err
 	}
@@ -128,7 +140,7 @@ func (a *EngineAgents) State(ctx context.Context, handle string) (string, error)
 
 // Error is why a FAILED agent failed (Agent.error).
 func (a *EngineAgents) Error(ctx context.Context, handle string) (string, error) {
-	c, err := a.client(ctx)
+	c, err := a.client(ctx, handle)
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +173,7 @@ func sendMessage(ctx context.Context, c *Client, handle, text string) (string, e
 }
 
 func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageReceipt, error) {
-	c, err := a.client(ctx)
+	c, err := a.client(ctx, handle)
 	if err != nil {
 		return MessageReceipt{}, err
 	}
@@ -201,7 +213,7 @@ func (a *EngineAgents) Stop(ctx context.Context, handle string) error {
 
 // verb runs query, an Agent verb (which returns the agent's ID) on $h.
 func (a *EngineAgents) verb(ctx context.Context, handle, query string) error {
-	c, err := a.client(ctx)
+	c, err := a.client(ctx, handle)
 	if err != nil {
 		return err
 	}
@@ -211,7 +223,7 @@ func (a *EngineAgents) verb(ctx context.Context, handle, query string) error {
 // Conversation reads Agent.messages, lastReply and tokenUsage. An engine
 // without them answers "Cannot query field": that is ErrNoMessages.
 func (a *EngineAgents) Conversation(ctx context.Context, handle string) (Conversation, error) {
-	c, err := a.client(ctx)
+	c, err := a.client(ctx, handle)
 	if err != nil {
 		return Conversation{}, err
 	}

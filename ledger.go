@@ -609,12 +609,12 @@ func (s *Store) StepStarted(ctx context.Context, seq int64) error {
 	return err
 }
 
-// InterruptedSteps lists workstreams with an event whose step began but
-// recorded nothing: fab went mid-step, and whatever the step did (a spawn,
-// say) went unrecorded.
+// InterruptedSteps lists unfinished steps without a resumable assignment.
+// Their effects (a spawn, say) may be unrecorded.
 func (s *Store) InterruptedSteps(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
-		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq)
+		AND NOT EXISTS (SELECT 1 FROM held_steps h WHERE h.seq=e.seq) ORDER BY ws`)
 }
 
 func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {
@@ -1133,9 +1133,9 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 		return Event{}, false, err
 	}
 	defer tx.Rollback()
-	var ws, trace, span string
+	var ws, trace, span, role string
 	var waiting bool
-	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting, trace_id, span_id FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting, &trace, &span); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting, trace_id, span_id, role FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting, &trace, &span, &role); err != nil {
 		return Event{}, false, err
 	}
 	// The same handle can already be working on a newer assignment. A
@@ -1149,6 +1149,17 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 	}
 	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg, "attempt": attempt}); err != nil {
 		return Event{}, false, err
+	}
+	// The holder is already waiting for these replies in the original
+	// event. A second settlement event could wake a new assignment.
+	if role == "gate" {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM held_steps WHERE ws=?)`, ws).Scan(&held); err != nil {
+			return Event{}, false, err
+		}
+		if held {
+			return Event{}, false, tx.Commit()
+		}
 	}
 	if waiting {
 		body := map[string]any{"kind": "agent-settled", "handle": handle, "state": state}
