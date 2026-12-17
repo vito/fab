@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,13 +23,13 @@ type EngineChief struct {
 }
 
 type engineTurn struct {
-	client              *Client
-	store               *Store
-	name, handle, input string
-	parked              string
-	parkedOutput        []AgentMessage
-	priorInputs         int // earlier seed prompts identical to this turn's input
-	settling            bool
+	client                   *Client
+	store                    *Store
+	name, handle             string
+	parked                   string
+	parkedOutput             []AgentMessage
+	seed, previous, snapshot []AgentMessage
+	settling                 bool
 }
 
 func (e EngineChief) canStart() bool { return e.Factory.FabPort != 0 }
@@ -36,17 +37,8 @@ func (e EngineChief) canStart() bool { return e.Factory.FabPort != 0 }
 func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
 	x := t.latest()
 	f := e.Factory
-	c := &engineTurn{store: e.Store, name: x.session(), input: x.Input, handle: x.Handle}
-	for _, prior := range t[:len(t)-1] {
-		if prior.Input == x.Input {
-			c.priorInputs++
-		}
-		for _, m := range prior.Output {
-			if m.SendState == "confirmed" && m.Text == x.Input {
-				c.priorInputs++
-			}
-		}
-	}
+	c := &engineTurn{store: e.Store, name: x.session(), handle: x.Handle}
+	c.seed, c.previous = t.replay(), x.Output
 	if attach {
 		hs, ok := f.Sessions.(heldSessioner)
 		if !ok {
@@ -71,7 +63,7 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if err != nil {
 		return nil, "", err
 	}
-	history, err := json.Marshal(t.replay())
+	history, err := json.Marshal(c.seed)
 	if err != nil {
 		return nil, "", err
 	}
@@ -100,13 +92,24 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 func (t thread) replay() []AgentMessage {
 	var history []AgentMessage
 	for _, x := range t {
+		if x.ModelContext != nil && x.State == "idle" {
+			history = slices.Clip(x.ModelContext)
+			continue
+		}
 		input := textMessage("USER", x.Input)
 		input.Images = x.Images
 		history = append(history, input)
 		if x.active() {
 			break
 		}
-		history = append(history, x.Output...)
+		for _, msg := range x.Output {
+			if msg.SendIndex > 0 && msg.SendIndex <= len(x.Followups) {
+				if header := x.Followups[msg.SendIndex-1].Header; header != "" {
+					msg.Blocks = append([]MessageBlock{{Kind: "TEXT", Text: header}}, msg.Blocks...)
+				}
+			}
+			history = append(history, msg)
+		}
 		if x.State != "idle" {
 			results := map[string]bool{}
 			for _, m := range x.Output {
@@ -168,7 +171,7 @@ func (c *engineTurn) control(ctx context.Context, action chiefAction) error {
 
 // Request only the immediate ref: delivery can block on the in-flight
 // step, and even QUEUED is a historical classification, not live state.
-func (c *engineTurn) send(ctx context.Context, text string) string {
+func (c *engineTurn) send(ctx context.Context, f followup) string {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	c.settling = false
@@ -177,8 +180,11 @@ func (c *engineTurn) send(ctx context.Context, text string) string {
 	if c.parked != "PAUSED" {
 		c.parked = ""
 	}
-	id, err := sendMessage(ctx, c.client, c.handle, text)
-	if err != nil {
+	var d struct{ Agent struct{ Send string } }
+	err := c.client.Query(ctx, `query($h:String!, $header:String!, $m:String!){ agent(handle:$h){ send(message:$header, content:[{kind:TEXT, text:$m}]) } }`,
+		map[string]any{"h": c.handle, "header": f.Header, "m": f.Text}, &d)
+	id := d.Agent.Send
+	if err != nil || id == "" {
 		return ""
 	}
 	var receipt struct{ Node MessageReceipt }
@@ -255,6 +261,7 @@ func (c *engineTurn) observeOnce(ctx context.Context, sends []followup) (string,
 	if err != nil {
 		return "", nil, err
 	}
+	c.previous = out
 	if park != "" {
 		c.parked, c.parkedOutput = state, out
 		return park, out, nil
@@ -264,7 +271,13 @@ func (c *engineTurn) observeOnce(ctx context.Context, sends []followup) (string,
 		// A last-step send can open another engine turn between reads.
 		// Check again on the next poll rather than retiring on the old
 		// reply. Stable IDLE leaves any missing sends visibly uncertain.
-		complete := len(out) > 0 && out[len(out)-1].Role == "ASSISTANT" && out[len(out)-1].Text != ""
+		// A reply in the preserved transcript is not necessarily the
+		// last message in the agent (e.g. a rewrite followed by a stop).
+		tail := out
+		if c.snapshot != nil {
+			tail = c.snapshot
+		}
+		complete := len(tail) > 0 && tail[len(tail)-1].Role == "ASSISTANT" && tail[len(tail)-1].Text != ""
 		observed := turn{Followups: sends, Output: out}
 		if len(sends) > 0 && !c.settling && (!complete || len(observed.outstanding()) > 0) {
 			c.settling = true
@@ -280,10 +293,6 @@ func (c *engineTurn) observeOnce(ctx context.Context, sends []followup) (string,
 		return "running", out, nil
 	}
 	return "interrupted", out, nil
-}
-
-func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error) {
-	return (&engineTurn{input: input}).project(messages, nil)
 }
 
 // Client sends can appear as plain USER prompts without origins. Align the
@@ -311,7 +320,7 @@ func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
 	// best[j] covers the messages seen so far and the first j intents.
 	best := make([]alignment, len(sends)+1)
 	for i, m := range messages {
-		if m.Role != "USER" || len(m.Content) != 1 || m.Content[0].Kind != "TEXT" || (m.Origin.Kind != "" && m.Origin.Kind != "USER") {
+		if m.Role != "USER" || len(m.Content) == 0 || m.Content[0].Kind != "TEXT" || (m.Origin.Kind != "" && m.Origin.Kind != "USER") {
 			continue
 		}
 		prior := best[0]
@@ -323,10 +332,17 @@ func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
 			}
 			// A discarded send cannot claim a later, identical prompt,
 			// nor can a later receipt claim an already confirmed prompt.
-			if f.Interrupt == "interrupted" || candidate.total < f.After {
+			if f.Interrupt == "interrupted" {
 				continue
 			}
-			if f.Ref != "" && m.Origin.Ref != "" {
+			if f.Header != "" {
+				if len(m.Content) != 2 || m.Content[0].Text != f.Header || m.Content[1].Kind != "TEXT" || m.Content[1].Text != f.Text {
+					continue
+				}
+				candidate.refs++
+			} else if len(m.Content) != 1 || candidate.total < f.After {
+				continue
+			} else if f.Ref != "" && m.Origin.Ref != "" {
 				if f.Ref != m.Origin.Ref {
 					continue
 				}
@@ -351,34 +367,14 @@ func matchFollowups(messages []engineMessage, sends []followup) map[int]int {
 	return matched
 }
 
-// Anchor on the seed occurrence, not the last matching text: a follow-up
-// can repeat it. System prompts and interruption markers may change length.
-func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]AgentMessage, error) {
-	start, skip := -1, c.priorInputs
-	for i, m := range messages {
-		if m.Role == "USER" && m.Origin.Kind == "" && len(m.Content) >= 1 && m.Content[0].Kind == "TEXT" && m.Content[0].Text == c.input {
-			if skip == 0 {
-				start = i + 1
-				break
-			}
-			skip--
-		}
-	}
-	if start < 0 {
-		return nil, errors.New("missing input")
-	}
+// Strip system instructions, non-owner mailbox events and raw media. Keep
+// private attachments only as references to images from this seed.
+func modelMessages(messages []engineMessage, seed []AgentMessage) ([]AgentMessage, []engineMessage) {
 	var out []AgentMessage
+	var sources []engineMessage
 	calls := map[string]bool{}
-	messages = messages[start:]
-	matched := matchFollowups(messages, sends)
-	for i, m := range messages {
-		if j, ok := matched[i]; ok {
-			msg := textMessage("USER", m.Content[0].Text)
-			msg.Ref, msg.SendState, msg.SendIndex = sends[j].Ref, "confirmed", j+1
-			if m.Origin.Ref != "" {
-				msg.Ref = m.Origin.Ref
-			}
-			out = append(out, msg)
+	for _, m := range messages {
+		if m.Role == "USER" && m.Origin.Kind != "" && m.Origin.Kind != "USER" {
 			continue
 		}
 		msg := AgentMessage{Role: m.Role}
@@ -386,6 +382,9 @@ func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]Agen
 		for _, raw := range m.Content {
 			var b MessageBlock
 			switch {
+			case m.Role == "USER" && raw.Kind == "TEXT":
+				b = MessageBlock{Kind: raw.Kind, Text: raw.Text}
+				texts = append(texts, b.Text)
 			case m.Role == "ASSISTANT" && (raw.Kind == "TEXT" || raw.Kind == "THINKING"):
 				b = MessageBlock{Kind: raw.Kind, Text: raw.Text}
 				if b.Kind == "TEXT" {
@@ -409,8 +408,12 @@ func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]Agen
 		}
 		msg.Text = strings.Join(texts, "\n\n")
 		if len(msg.Blocks) > 0 {
+			if m.Role == "USER" && len(m.Content) > len(msg.Blocks) {
+				msg = restoreImages(m, msg, seed)
+			}
 			out = append(out, msg)
+			sources = append(sources, m)
 		}
 	}
-	return out, nil
+	return out, sources
 }

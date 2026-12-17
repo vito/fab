@@ -29,6 +29,7 @@ func TestRecordedChief(t *testing.T) {
 	}
 	t.Run("interrupt", func(t *testing.T) { runRecordedChief(t, true) })
 	t.Run("replay", func(t *testing.T) { runRecordedChief(t, false) })
+	t.Run("continuation", recordedContinuation)
 }
 
 func runRecordedChief(t *testing.T, interrupt bool) {
@@ -160,7 +161,13 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 
 			if i == 0 {
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"THINKING","text":"synthetic summary","signature":"opaque-A+/="},{"kind":"TEXT","text":"checking","signature":"opaque-B"},{"kind":"THINKING","text":"second summary","signature":"opaque-C"},{"kind":"TOOL_CALL","signature":"opaque-D","callId":"check-1","toolName":"needs","arguments":"{\"limit\":2}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-1","text":"result"}]}`))
-				msgs = append(msgs, json.RawMessage(`{"role":"USER","content":[{"kind":"TEXT","text":"include events"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TEXT","text":"and prompts"}]}`))
+				first := 1
+				if interrupt {
+					first = 3
+				}
+				for j, text := range []string{"include events", "and prompts"} {
+					msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"USER","content":[{"kind":"TEXT","text":"Owner follow-up 1.%d:\n"},{"kind":"TEXT","text":%q}]}`, first+j, text)))
+				}
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-2","toolName":"events","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-2","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-3","toolName":"prompts","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-3","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-4","toolName":"readNote","arguments":"{\"id\":\"/work/oops\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-4","text":"result"}]}`))
@@ -285,12 +292,14 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 					time.Sleep(50 * time.Millisecond)
 				}
 				for _, text := range []string{"include events", "and prompts"} {
-					ref := c.send(wait, text)
+					f := newFollowup(history[i], text, 0)
+					ref := c.send(wait, f)
 					if ref == "" {
 						close(release)
 						t.Fatal("no mailbox ref while tool blocked")
 					}
-					history[i].Followups = append(history[i].Followups, followup{Text: text, Ref: ref})
+					f.Ref = ref
+					history[i].Followups = append(history[i].Followups, f)
 				}
 				close(release)
 			}
@@ -332,6 +341,9 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			x := history.latest()
 			x.State, x.Output = state, out
+			if c.replacement() != nil {
+				t.Fatal("ordinary append should not store a full model snapshot")
+			}
 			for j, f := range x.Followups {
 				if len(out) <= j+2 || out[j+2].Ref != f.Ref || out[j+2].Text != f.Text || out[j+2].SendState != "confirmed" {
 					t.Fatalf("missing mailbox entry %v at %d of %d", f, j+2, len(out))
