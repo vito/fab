@@ -139,6 +139,58 @@ func TestWithdrawProposal(t *testing.T) {
 	call(t, srv, "POST", path+"/dismiss", req, 409, nil)
 }
 
+func TestWithdrawRequiredTask(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	putNotes(t, r, NoteInput{ID: "atlas", Kind: "TASK", Text: "Atlas"})
+	id, err := r.Store.accept(ctx, "", "Export", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := func(n NoteInput) proposalRequest {
+		t.Helper()
+		p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proposalRequest{Turn: 1, Version: p.Version, Note: n, Reason: "Superseded"}
+	}
+	task := draft(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export"})
+	blocking := true
+	q := draft(NoteInput{ID: "atlas/export/format", Kind: "QUESTION", Text: "Format?", Blocking: &blocking})
+	result := draft(NoteInput{ID: "atlas/export/tests/csv", Kind: "RESULT", Text: "Passed"})
+	// This result needs a nearer draft, not the TASK being withdrawn.
+	nested := draft(NoteInput{ID: "atlas/export/pdf", Kind: "TASK", Text: "PDF"})
+	other := draft(NoteInput{ID: "atlas/export/pdf/test", Kind: "RESULT", Text: "Passed"})
+
+	for i, child := range []proposalRequest{q, result} {
+		_, err := r.changeProposal(ctx, id, "withdraw", task)
+		var bad ErrInvalidNote
+		if !errors.As(err, &bad) || !strings.Contains(err.Error(), result.Note.ID) ||
+			strings.Contains(err.Error(), q.Note.ID) != (i == 0) || strings.Contains(err.Error(), other.Note.ID) {
+			t.Fatalf("wrong dependent drafts: %v", err)
+		}
+		ps, err := r.Store.proposals(ctx, id)
+		if err != nil || len(ps) != 5 || ps[0].State != "pending" || ps[0].Version != task.Version ||
+			ps[i+1].Prerequisite != task.Note.ID || ps[i+1].Version != child.Version {
+			t.Fatal(ps, err)
+		}
+		if _, err := r.changeProposal(ctx, id, "accept", child); err == nil {
+			t.Fatal("attached draft to umbrella TASK")
+		}
+		if _, err := r.changeProposal(ctx, id, "withdraw", child); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.changeProposal(ctx, id, "withdraw", task); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := r.Store.proposals(ctx, id)
+	if err != nil || len(ps) != 5 || ps[0].State != "withdrawn" || ps[4].Prerequisite != nested.Note.ID || ps[4].Version != other.Version {
+		t.Fatal(ps, err)
+	}
+}
+
 func TestOwnerReviewBeforeWithdrawal(t *testing.T) {
 	for _, action := range []string{"edit", "accept", "dismiss"} {
 		t.Run(action, func(t *testing.T) {

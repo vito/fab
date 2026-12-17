@@ -29,7 +29,7 @@ type proposal struct {
 	Reason       string       `json:"reason,omitempty"`
 	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
-	Prerequisite string       `json:"prerequisite,omitempty"` // derived only for display
+	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
 }
 
 // New results and new or reopened questions go under their intended TASK.
@@ -59,7 +59,16 @@ var (
 )
 
 func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=? ORDER BY seq`, id)
+	return readProposals(ctx, s.db, id, "")
+}
+
+// For TASK withdrawal, resolve only pending descendants in the review transaction.
+func readProposals(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id, pendingUnder string) ([]proposal, error) {
+	rows, err := db.QueryContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=?1
+		AND (?2='' OR (pending AND target GLOB ?2 || '/*')) ORDER BY seq`, id, pendingUnder)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +90,7 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 	}
 	for i, p := range out {
 		if p.State == "pending" && p.needsParent() {
-			out[i].Prerequisite, err = proposedParent(ctx, s.db, id, p.Note.ID)
+			out[i].Prerequisite, err = proposedParent(ctx, db, id, p.Note.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -273,6 +282,21 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		p.Withdrawal = strings.TrimSpace(req.Reason)
 		if p.Withdrawal == "" || utf8.RuneCountInString(p.Withdrawal) > 240 {
 			return p, ErrInvalidNote{"give a withdrawal reason of 1–240 characters"}
+		}
+		if p.Operation == "" && p.Note.Kind == "TASK" {
+			drafts, err := readProposals(ctx, tx, id, target)
+			if err != nil {
+				return p, err
+			}
+			var dependents []string
+			for _, draft := range drafts {
+				if draft.Prerequisite == target {
+					dependents = append(dependents, draft.Note.Kind+" /"+draft.Note.ID)
+				}
+			}
+			if len(dependents) > 0 {
+				return p, ErrInvalidNote{"cannot withdraw TASK /" + target + "; resolve dependent drafts first: " + strings.Join(dependents, ", ")}
+			}
 		}
 		p.State = "withdrawn"
 	case "propose", "edit":
