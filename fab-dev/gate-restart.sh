@@ -119,6 +119,22 @@ with sqlite3.connect('/tmp/probe/fab.db') as db:
 PY
 echo "One BLOCK, one repair send, one kick-back"
 
+for id in drift drift-block; do
+  create "$id"
+  waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("moved since Gate"))'
+  jq -e '(.state.gates|length)==1 and .state.round.kickbacks==0 and .state.lastGate.head!="new-head"' /tmp/detail || fail
+done
+echo "Head drift withheld delivery and repair"
+
+# Losing the engine result (not just the waiter) must not wedge the queue.
+create lost
+waitfor '.workstream.phase=="failed" and (.state.questions[0].text|contains("dispatch outcome unknown"))'
+kill -TERM "$(cat /tmp/serve.pid)"; wait "$pid" || :
+serve
+waitfor '.workstream.phase=="failed" and (.state.questions|length)==1'
+curl -sf "$ws/reviews" | jq -e 'length==1' || fail
+echo 'Lost receipt produced one decision, no replay'
+
 create controls
 waitfor '[.agents[]|select(.waiting and .state=="RUNNING")] | length==2'
 h=$(jq -r '.agents[1].handle' /tmp/detail)

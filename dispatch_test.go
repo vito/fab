@@ -95,7 +95,7 @@ func TestPinnedDispatch(t *testing.T) {
 		t.Fatalf("would retire dispatch holder: %v %v", interrupted, err)
 	}
 	session.token = "two"
-	if _, _, err = r.startStep(ctx, &ev, state, ev.Body); err == nil {
+	if _, _, err = r.startStep(ctx, &ev, state, ev.Body); err != errDispatchLost {
 		t.Fatal("would send again on replacement holder")
 	}
 }

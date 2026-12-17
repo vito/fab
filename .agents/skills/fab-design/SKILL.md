@@ -39,7 +39,7 @@ factory(fab: <Host.service tunnel>) {
   gate, kickbacks}`, `plan`, `answers`, `resultEvidence` and `lastBuild`. The runner stores it
   verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
   see §8): ids from before paths are one segment and kept as they were.
-- **event**: `created` | `agent-settled{handle}` | `answered{question,
+- **event**: `created` | `agent-settled{handle,state,error?}` | `answered{question,
   answer}` | `steer{text}` | `tick` | `abandon{retired}`.
 - **provenance** (optional; an old factory refuses it and the runner falls
   back): `{cloud: {org, url}|null, fabUrl: null, traces: [...], agents:
@@ -49,8 +49,10 @@ factory(fab: <Host.service tunnel>) {
   again?}`.
   - `waits` is the full set of agent handles to wait on.
   - `again: true` means "persist, then tick immediately".
-  - `agents` lists agents the step spawned that the runner doesn't wait on
-    (e.g. the gate's finders, named `r<N>/<name>`), for provenance.
+  - `agents` records additional agents for provenance, including reviewers
+    named `r<N>/<name>`. Live reviewers also appear in `waits`. `gateWork`
+    checkpoints the run, inputs, handles, outcomes and screened editor input.
+    A reviewer needs both IDLE settlement and explicit journal completion.
 - `machine` publishes `{phases, transitions}`. The runner refuses a step whose
   transitions aren't listed. Phases: intake → build → gate → deliver → done,
   or build → done for explicit results, plus `failed` and terminal `abandoned`. done → build reopens
@@ -110,8 +112,10 @@ How a phase reacts to an event:
 - **Restarts.** `fab serve` reattaches to live holders on start, resumes its
   waits from the ledger, and drops dead holders (their agents settle LOST).
   It releases holders of done, idle or unknown workstreams.
-- **Interrupted steps.** A step cut off mid-way ends that session, because it
-  may hold agents it never recorded.
+- **Interrupted steps.** Gate and delivery dispatches on new holders rejoin
+  one receipt by event sequence; pure Gate settlements recompute. A lost
+  waiter never resumes a paused agent. Other interrupted steps retire the
+  session because they may hold agents the runner never recorded.
 - **Traces.**
   - A held session is one Dagger Cloud trace per workstream session. Holders
     strip `TRACEPARENT`/`TRACESTATE`/`BAGGAGE`, every `OTEL_*`, and the

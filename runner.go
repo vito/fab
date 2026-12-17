@@ -410,11 +410,19 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	ctx, body, err = r.startStep(ctx, &ev, State(cur), body)
-	if err != nil {
-		return err
+	stepCtx, body, err := r.startStep(ctx, &ev, State(cur), body)
+	var raw json.RawMessage
+	if err == nil {
+		raw, err = r.Factory.Step(stepCtx, ev.WS, State(cur), body)
 	}
-	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
+	if errors.Is(err, errDispatchLost) {
+		// An irretrievable result, not a lost waiter. Commit a failure
+		// question for this event instead of redispatching its effects.
+		raw, err = r.uncertainStep(ctx, ev, State(cur))
+		if err != nil {
+			return err // keep the dispatch pinned until the question commits
+		}
+	}
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")

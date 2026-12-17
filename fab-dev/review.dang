@@ -14,6 +14,11 @@ let refusedScript: String! = '''
   tail -1 /args | grep -q -- '--max-time 5 '
   tail -1 /log | grep -q 'curl: (7)'
   echo 'Refused connection: backoff and timeouts bounded'
+  # A held Gate can outlive this budget while pinning its decisions.
+  curl() { if [ "$now" -gt 610 ]; then echo 200; else echo 000; return 7; fi; }
+  set -- gate-read 'http://fab:7070/v1/brief?fold=decisions&scope=test'
+  ( set +e; . /callback ) 2>/log
+  echo 'Gate decision read survived the ten-minute boundary'
 '''
 
 let checkCallbacks(svc: Service!): Void {

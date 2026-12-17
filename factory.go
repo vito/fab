@@ -532,6 +532,12 @@ func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event 
 		target = dispatch
 	}
 	err = target.Query(ctx, query(withProv), vars, &data)
+	if target != c {
+		var receipt GraphQLErrors
+		if errors.As(err, &receipt) {
+			return nil, errDispatchLost
+		}
+	}
 	if target == c && withProv && rejectsProvenance(err) {
 		// A factory from before step(provenance:), as a held session may
 		// have: step without it, and don't offer it in this session again.

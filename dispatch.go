@@ -67,7 +67,9 @@ func serveDispatch(ctx context.Context, c *Client, info *HolderInfo) (func(), er
 		if err != nil {
 			// Even a GraphQL error could follow a spawn. Don't let
 			// FailStep consume the event and a later tick redispatch it.
-			http.Error(w, "dispatch outcome uncertain; not replaying: "+err.Error(), 502)
+			// Distinguish a definitive error receipt from losing this
+			// HTTP response (in which case serve must still rejoin).
+			writeJSON(w, 200, map[string]any{"errors": GraphQLErrors{{Message: err.Error()}}})
 			return
 		}
 		writeJSON(w, 200, map[string]any{"data": data})
@@ -94,6 +96,22 @@ CREATE TRIGGER IF NOT EXISTS dispatch_deleted AFTER DELETE ON events BEGIN
 END;`
 
 type dispatchKey struct{}
+
+// Only the loss of the pinned session or a terminal receipt from that
+// session can retire a dispatch. Transport failures must keep joining it.
+var errDispatchLost = errors.New("dispatch outcome unknown")
+
+func (r *Runner) uncertainStep(ctx context.Context, ev Event, state State) (json.RawMessage, error) {
+	var holder string
+	if err := r.Store.db.QueryRowContext(ctx, `SELECT session FROM dispatches WHERE seq=?`, ev.Seq).Scan(&holder); err != nil {
+		return nil, err
+	}
+	// Never copy raw GraphQL diagnostics (which can contain private
+	// capabilities) into public state or the question.
+	msg := fmt.Sprintf("Event %d (%s), holder %.12s: %s. Inspect the journal, agent activity and remote first. Retry authorizes a new attempt and could repeat a send or write. Otherwise steer with the confirmed outcome or abandon.", ev.Seq, ev.Kind, holder, errDispatchLost)
+	body, _ := json.Marshal(map[string]string{"kind": "dispatch-lost", "error": msg})
+	return r.Factory.Step(ctx, ev.WS, state, body)
+}
 
 func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body json.RawMessage) (context.Context, json.RawMessage, error) {
 	h, ok := r.Sessions.(heldSessioner)
@@ -130,8 +148,11 @@ func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body jso
 	}
 	if info.DispatchPort == 0 {
 		var pending bool
-		if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dispatches WHERE seq=?)`, ev.Seq).Scan(&pending); err != nil || pending {
-			return ctx, nil, errors.New("cannot rejoin dispatch on legacy holder")
+		if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dispatches WHERE seq=?)`, ev.Seq).Scan(&pending); err != nil {
+			return ctx, nil, err
+		}
+		if pending {
+			return ctx, nil, errDispatchLost
 		}
 		return legacy()
 	}
@@ -145,7 +166,7 @@ func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body jso
 		return ctx, nil, err
 	}
 	if saved != id {
-		return ctx, nil, errors.New("dispatch session lost; not replaying an uncertain effect")
+		return ctx, nil, errDispatchLost
 	}
 	if pinnedBody == "" {
 		_, body, err = legacy()

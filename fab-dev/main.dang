@@ -137,6 +137,7 @@ type FabDev {
         probe(seq, q.Variables["state"].(string), "before")
         err := c.Query(ctx, q.Query, q.Variables, out)
         probe(seq, string(*out), "after")
+        if info.Name == "lost" && err == nil { return fmt.Errorf("simulated missing receipt") }
         return err''')
     let binary = goSource(source)
       .withNewFile("dispatch.go", instrumented)

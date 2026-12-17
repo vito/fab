@@ -23,9 +23,12 @@ patch('factory', 'self.writer = e.writer', '''self.writer = e.writer
       s.agents = [AgentRef(role: "builder", handle: h)]
       return JSON.encode(Step(state: s).move("build", "fixture").move("gate", "fixture").andTick)
     }
-    if (s.workstream.phase == "deliver") { return JSON.encode(Step(state: s).note("Delivered once")) }''')
+    ''')
+patch('factory', 'return observeDeliver(s, prov, false)', 'return Observed(notes: ["Delivered once"])')
+patch('factory', 'let d = decide(s, e, o)', '''if (o.notes.contains("Delivered once")) { return JSON.encode(Step(state: s).note("Delivered once")) }
+    let d = decide(s, e, o)''')
 patch('factory', 'l.head = lsRemote(slug, "refs/heads/" + l.branch)',
-      'l.head = "322af2b1bd70168d4f02790e80e902518eb307fc"')
+      'l.head = if (s.workstream.wsid.hasPrefix("drift") and s.round.gate > 0) { "new-head" } else { "322af2b1bd70168d4f02790e80e902518eb307fc" }')
 patch('factory', 'base: baseHead(snapshot)', 'base: "bde7479d46be481a5735e73c164b53064850cb3d"')
 
 # Build a recording from each role's exact system prompts and task. Only
@@ -43,10 +46,10 @@ patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
     if (size == 0) {
       recordFinding("Probe", "Test", Severity.NIT, "Fix", true, ["agents-dev/readonly.dang"], [56], ["# A builder can publish with Committer while Contributor stays read-only."])
     } else {
-      let severity = if (path.contains("/block/")) { Severity.IMPORTANT } else { Severity.NIT }
+      let severity = if (path.contains("block/")) { Severity.IMPORTANT } else { Severity.NIT }
       classifyFinding([1, 2], 1, severity, true, "One issue")
     }
-    let delay = if (path.contains("/block/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
+    let delay = if (path.contains("block/") or path.contains("/drift/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
     let wait = container.from("alpine:3.22").withEnvVariable("RUN", Random.string).withExec(["sleep", delay]).stdout
     completeReview
     "ok"

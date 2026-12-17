@@ -1175,6 +1175,12 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
   assert(message: body) { body.contains("gate round 1 [finder-general](https://dagger.cloud/vito/traces/t1?span=f1), [editor](https://dagger.cloud/vito/traces/t1?span=e1)") }
   assert(message: body) { body.contains("gate round 2 [session trace](https://dagger.cloud/vito/traces/t1)") }
+  # Earlier seats with the same round prefix are not verdict provenance.
+  let typed = nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{head: "h1", review: {{
+    run: "new", complete: true, answered: 1, findings: [], reviewers: [{{handle: "f1", name: "finder-general", failed: false}}],
+  }}}})))
+  let actual = deliverPlanOf(f, typed, prov)[0]!.body
+  assert(message: actual) { actual.contains("?span=f1") and !actual.contains("?span=e1") }
   assert(message: body) { body.contains("traces [reporter-typo](") }
   assert(message: body) { body.contains("<details><summary>Review gate round 1: BLOCK · 2 findings at h1</summary>") }
   assert(message: body) { body.contains("- IMPORTANT #1 `README.md:3` → **resolved or answered in round 2; latest: fixed in abc1234**") }
@@ -1897,7 +1903,14 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   assert { parsed(poll).waits.map { w => w.agent } == ["a"] and !parsed(poll).again }
   let last = stepOf(f, nextState(poll), JSON.encode({{kind: "agent-settled", handle: "a", state: "IDLE"}}), none)
   assert { parsed(last).waits.isEmpty and parsed(last).again }
-  let verdict = parsed(stepOf(f, nextState(last), ev("tick"), JSON.encode({{checkpointed: true, legacyVerdict: "BLOCK", head: "h1"}})))
+  let savedBlock = stepOf(f, nextState(last), ev("tick"), JSON.encode({{checkpointed: true, legacyVerdict: "BLOCK", head: "h1"}}))
+  let verdict = parsed(savedBlock)
+  let unknown = stepOf(f, nextState(savedBlock), JSON.encode({{kind: "dispatch-lost", error: "uncertain repair"}}), none)
+  let halted = parsed(unknown)
+  assert { halted.state.workstream.phase == "failed" and halted.questions[0]!.text.contains("uncertain repair") and halted.sends.isEmpty and !halted.again }
+  let resumed = stepOf(f, nextState(unknown), answerEv(halted.questions[0]!.id, "Retry"), none)
+  let repair = parsed(stepOf(f, nextState(resumed), ev("tick"), none))
+  assert { repair.sends.length == 1 and repair.state.round.kickbacks == 1 and repair.state.round.gate == 1 }
   assert { verdict.state.lastGate.verdict == "BLOCK" and verdict.again and verdict.sends.isEmpty and verdict.state.round.kickbacks == 0 }
 
   let o = stepOf(f, inGate(f), ev("tick"), gateSaid("h1", "INCOMPLETE · 0 important\nIncomplete: a finder did not answer"))
