@@ -165,7 +165,8 @@ type Factory {
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "repairGate": null, "planReminder": null, "gate": 0, "kickbacks": 0},
+       "round": {"build": 0, "assignment": 0, "repairGate": null, "planReminder": null, "gate": 0, "kickbacks": 0},
+       "resultEvidence": [],                  # pinned evidence on a direct finish
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": LastGate?,
@@ -221,10 +222,12 @@ type Factory {
     base, with editor, committer and read-only GitHub tools, and fab's
     Delivery tools; its task carries what is decided in the workstream's
     scope and above it (fab's decisions fold, when fab is tunneled in).
-    It works on fab/<ws>/1-<slug>, or on a stack of
-    branches fab/<ws>/<n>-<slug> when the brief asks for one, pushes them,
-    and hands fab its plan (planPullRequests: branches bottom-up, a title
-    and body each); -> build, waits on it.
+    -> build, waits on it. For PR delivery the builder pushes fab/<ws>/1-<slug>
+    or a stack of branches fab/<ws>/<n>-<slug> and hands fab its plan
+    (planPullRequests: branches bottom-up, a title and body each).
+    For an agreed result without a PR, it cites saved RESULT revisions and
+    submits its private report with the assignment ID in its instructions.
+    Build retries and steers advance round.assignment even within a round.
   - agent-settled or tick in build with an accepted finishWithResults:
     wait for the builder; idle or lost with no blockers -> done, publishing
     its final report. No branch lookup, gate, reporter or PR.

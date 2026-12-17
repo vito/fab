@@ -38,8 +38,17 @@ and digits joined by `-`, `_` or `.` within segments. Avoid segments like
 
 Start directly with a repo, base and brief, or start from a ready TASK to
 adopt it at the same path. Check the repo and model before starting. The
-workstream owns that TASK until completion; a merge of all layers marks it
-DONE with evidence. Abandoning marks it DROPPED. Steer to reopen work.
+workstream owns that TASK until completion. Abandoning marks it DROPPED.
+Steer to reopen work.
+
+- For a repository change, all PR layers must merge before the TASK is DONE.
+  If the builder forgets the plan, Fab asks once, then checks the default
+  work branch for a single PR. A missing push isn’t a successful outcome.
+- If the agreed deliverable is an investigation, design or supported no-change
+  conclusion, the builder can explicitly finish with a private report and
+  pinned RESULT revisions as evidence. An unblocked build then goes straight
+  to Done, without review or a PR. Saving a RESULT alone doesn’t finish the
+  TASK or unblock dependents. The builder must ask before switching deliverables.
 
 **Why isn't a TASK ready?** It must be open, unblocked, without a workstream
 or `pr:` label, and not an umbrella for other open work. A follow-up waiting

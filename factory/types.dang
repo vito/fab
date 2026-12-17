@@ -328,6 +328,8 @@ type State {
   """
   asked: Int! = 0
   lastBuild: LastBuild = null
+  # Evidence from the accepted direct finish, including pinned RESULTs.
+  # Cleared on reopen; the TASK and final report retain their history.
   resultEvidence: [String!]! = []
   lastGate: LastGate = null
   """

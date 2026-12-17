@@ -35,8 +35,8 @@ factory(fab: <Host.service tunnel>) {
 
 - **state**: the whole workstream state, owned by the factory's shapes
   (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
-  base, phase}`, `agents`, `prs`, `questions`, `round {build, gate,
-  kickbacks}`, `plan`, `answers` and `lastBuild`. The runner stores it
+  base, phase}`, `agents`, `prs`, `questions`, `round {build, assignment,
+  gate, kickbacks}`, `plan`, `answers`, `resultEvidence` and `lastBuild`. The runner stores it
   verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
   see §8): ids from before paths are one segment and kept as they were.
 - **event**: `created` | `agent-settled{handle}` | `answered{question,
@@ -53,7 +53,8 @@ factory(fab: <Host.service tunnel>) {
     (e.g. the gate's finders, named `r<N>/<name>`), for provenance.
 - `machine` publishes `{phases, transitions}`. The runner refuses a step whose
   transitions aren't listed. Phases: intake → build → gate → deliver → done,
-  plus `failed`. done → build reopens on a steer, and failed → build | gate |
+  or build → done for explicit results, plus `failed`. done → build reopens
+  on a steer, and failed → build | gate |
   deliver is a retry.
 - `preflight(state)` reports what a workstream would need (tools found, the
   GitHub identity builders get as `builderGithub`, branch heads) without a
@@ -65,8 +66,12 @@ How a phase reacts to an event:
   being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
-- **agent-settled** (builder, in build) reads its reply, plan and branches,
-  then goes to gate.
+- **agent-settled** (builder, in build) normally checks the plan and pushed
+  branches before going to gate. For an agreed outcome without a PR, the
+  builder can instead call `finishWithResults` with the assignment ID from
+  its instructions, pinned RESULT evidence and a private final report.
+  On settlement an unblocked, valid finish goes directly to done. A steer
+  or Retry supersedes the submission. A note or reply alone never suffices.
 - **tick in gate** runs the reviewer gate on base..head (later rounds review
   only the delta unless the merge base changed or the stack was rewritten),
   refreshing the same scoped decisions fold as the builder. IMPORTANT means
@@ -135,7 +140,7 @@ How a phase reacts to an event:
     them from the factory instead. The GitHub tools are contributor's
     **read-only** role, built with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
-  branch) and `delivery/` (`planPullRequests`, `answerFinding`).
+  branch) and `delivery/` (`planPullRequests`, `answerFinding`, `finishWithResults`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.
@@ -166,11 +171,14 @@ The sandbox permits inline styles and data images, not scripts or requests.
 
 ## 5. Delivery
 
-- The builder decides the PR shape and writes each title and body, handed to
+- For a direct finish the builder supplies the same private report instead
+  of a reporter. Publication and TASK completion commit together.
+- For PRs the builder decides the shape and writes each title and body, handed to
   fab with `planPullRequests(branches bottom-first, titles, bodies)`. The tool
   submits to fab.db. The latest accepted plan appears immediately on the
-  workstream, not just at settlement. With no plan after a reminder, fab
-  opens one PR. Missing or blank planned bodies get a neutral
+  workstream, not just at settlement. Without a finish or plan after one
+  reminder, fab checks the default work branch for a single PR; an unpushed
+  branch fails the build. Missing or blank planned bodies get a neutral
   placeholder; the builder's report stays private.
 - **Stack:** `fab/<ws>/N-<slug>`, each layer based on the one below. fab opens
   the PRs bottom-up and runs `gh stack link`; exit 9 means stacks are off, and
