@@ -598,6 +598,9 @@ let repairPreempted(s: State!): Boolean! {
 let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! {
   let err = o.error
   if (err != null) {
+    if (d.state.pendingKickback) {
+      return d.fail("gate", `Round ${d.state.round.gate} BLOCK saved. Retry resumes the repair handoff without repeating review. ${err}`)
+    }
     return d.fail("gate", err)
   }
   let r = d

@@ -179,6 +179,7 @@ try {
       const label = await cause.locator('span').first().innerText();
       assert(label);
       if (from === 'failed') assert.match(label, /Retry/);
+      if (from === 'failed' && p.to === 'gate') assert.match(label, /Retry review.*saved BLOCK.*repair/);
       if (p.to === 'build' && from !== 'intake') assert.match(label, /Steer/);
       edges.push(`${from}:${p.to}`);
     }

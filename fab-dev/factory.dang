@@ -697,6 +697,7 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let lookup = f.refreshWith(state: pending, event: ev("tick"), gh: down) rescue { err: Error! => JSON.encode({{error: err.message}}) }
   let failedLookup = stepOf(f, pending, ev("tick"), lookup)
   let saved = parsed(failedLookup).state
+  assert { parsed(failedLookup).questions[0]!.text.contains("Round 2 BLOCK saved. Retry resumes the repair handoff without repeating review.") }
   assert { saved.failure!.error.contains("offline") and saved.lastGate!.verdict == "BLOCK" and saved.lastGate!.head == "s3" and saved.round.gate == 2 }
   let retryLookup = nextState(stepOf(f, nextState(failedLookup), answerEv("Q-1", "Retry"), none))
   let views = lateMergeScript.replace("test -f /tmp/edited || exit 1; ", "")

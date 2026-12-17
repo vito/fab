@@ -722,7 +722,7 @@ edges =
     , Edge "deliver" "done" "M170 313 V367" "Fab sees every PR merged"
     , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task · even an answer routed here"
     , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
-    , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review"
+    , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair"
     , Edge "failed" "deliver" "M93 294 H119" "Retry delivery"
     ]
 
