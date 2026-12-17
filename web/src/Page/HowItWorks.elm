@@ -725,7 +725,7 @@ edges =
     , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair"
     , Edge "build" "abandoned" "M126 134 H18 Q4 134 4 150 V340 Q4 353 20 353 H55 V365" "Abandon while waiting on a blocking question"
     , Edge "gate" "abandoned" "M126 210 H20 Q4 210 4 226 V340 Q4 353 20 353 H55 V365" "Stop after third BLOCK"
-    , Edge "deliver" "abandoned" "M148 313 Q148 350 90 350 V365" "Abandon · close owned drafts first"
+    , Edge "deliver" "abandoned" "M148 313 Q148 350 90 350 V365" "Abandon · optionally close owned drafts"
     , Edge "failed" "abandoned" "M46 313 V365" "Abandon instead of Retry"
     , Edge "failed" "deliver" "M93 294 H119" "Retry delivery"
     ]

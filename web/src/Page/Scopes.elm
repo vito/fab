@@ -74,7 +74,7 @@ follow sel reviewed model =
     else
         let
             m =
-                { model | selected = sel, reviewed = reviewed, ready = [], move = Nothing, delete = Delete.dismiss model.delete }
+                { model | selected = sel, reviewed = reviewed, ready = [], move = Nothing, delete = Delete.dismiss model.delete, cards = Needs.dismissAbandon model.cards }
         in
         ( m, reload m )
 
@@ -136,12 +136,12 @@ update shared msg model =
 
         Select path ->
             if path == model.selected then
-                ( { model | move = Nothing, delete = Delete.dismiss model.delete }, reload model )
+                ( { model | move = Nothing, delete = Delete.dismiss model.delete, cards = Needs.dismissAbandon model.cards }, reload model )
 
             else
                 let
                     m =
-                        { model | selected = path, reviewed = "", ready = [], move = Nothing, delete = Delete.dismiss model.delete }
+                        { model | selected = path, reviewed = "", ready = [], move = Nothing, delete = Delete.dismiss model.delete, cards = Needs.dismissAbandon model.cards }
                 in
                 ( m, Cmd.batch [ Ui.replace shared.key (Api.scopeHref path), reload m ] )
 
@@ -249,7 +249,7 @@ view : Shared -> Model -> { title : String, body : List (Html Msg) }
 view shared model =
     { title = "Scopes · fab"
     , body =
-        [ div [ class "layout layout-wide-rail" ]
+        [ div [ class "layout layout-wide-rail", Needs.background model.delete model.cards ]
             [ div [ class "main" ]
                 [ div [ class "page-head" ] [ h1 [ class "page-title" ] [ text "Scopes" ] ]
                 , Ui.when (model.error /= "") (Ui.errorBanner model.error)
@@ -262,6 +262,7 @@ view shared model =
                 ]
             , Html.aside [ class "rail" ] (rail shared model)
             ]
+        , Html.map NeedsMsg (Needs.dialog model.cards)
         , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }

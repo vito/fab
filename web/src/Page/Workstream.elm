@@ -5,6 +5,7 @@ your pause, resume, stop and messages), what happened, what needs you, and what
 it delivered.
 -}
 
+import Abandon
 import Images
 import Api exposing (Agent, AgentDetail, FeedEntry, Need, Note, WorkstreamDetail)
 import Browser.Dom as Dom
@@ -37,7 +38,6 @@ type alias Model =
     , lastRead : Dict String Int
     , steerRequest : Int
     , steerEditedSinceSend : Bool
-    , abandon : Abandon
     , upgrade : Upgrade
     , upgradeRequest : Int
     , tickRequest : Int
@@ -70,14 +70,6 @@ type SteerStatus
     = Idle
     | Sending
     | Receipt String
-
-
-type Abandon
-    = Hidden
-    | LoadingPreview
-    | Preview Api.AbandonPreview
-    | Abandoning
-    | AbandonError String
 
 
 type Upgrade
@@ -124,11 +116,6 @@ type Msg
     | Tick
     | Ticked Int (Result Api.Error ())
     | OpenDelete
-    | OpenAbandon
-    | CancelAbandon
-    | GotPreview (Result Api.Error Api.AbandonPreview)
-    | ConfirmAbandon
-    | GotAbandon (Result Api.Error ())
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
     | NoOp
@@ -157,7 +144,6 @@ init _ wsId agent =
             , results = Results.init
             , findings = Findings.inline wsId
             , delete = Delete.init
-            , abandon = Hidden
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
             , messages = Dict.empty
@@ -253,6 +239,17 @@ hasTarget model =
     not model.gone && Maybe.map (\d -> d.ws.id) model.detail == Just model.id
 
 
+canAbandon : WorkstreamDetail -> Bool
+canAbandon d =
+    let
+        w =
+            d.ws
+    in
+    List.member w.phase [ "failed", "deliver" ]
+        || (w.phase == "build" && not (List.isEmpty w.waitingOn))
+        || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap" && q.answer == Nothing && q.closedAt == Nothing) d.questions)
+
+
 applyRead : Int -> Read -> Model -> ( Model, Cmd Msg )
 applyRead request response model =
     case response of
@@ -264,7 +261,18 @@ applyRead request response model =
                 ( { model | error = "Received a different workstream." }, Cmd.none )
 
             else
-                ( { model | detail = Just d, gone = False, error = "" }
+                ( { model
+                    | detail = Just d
+                    , gone = False
+                    , error = ""
+                    , cards =
+                        -- The rail can also hold questions from child workstreams.
+                        if Abandon.active model.cards.abandon == Just model.id && not (canAbandon d) then
+                            Needs.dismissAbandon model.cards
+
+                        else
+                            model.cards
+                  }
                 , Maybe.map .blockedOn d.task
                     |> Maybe.withDefault []
                     |> List.map (\b -> Api.getNote b (GotBlocker b))
@@ -275,7 +283,7 @@ applyRead request response model =
 
         GotDetail (Err e) ->
             if e.status == 404 then
-                ( { model | gone = True }, Cmd.none )
+                ( { model | gone = True, cards = Needs.dismissAbandon model.cards }, Cmd.none )
 
             else
                 ( { model | error = e.message }, Cmd.none )
@@ -504,36 +512,6 @@ update shared msg model =
                     Err e ->
                         ( { model | notice = e.message }, Cmd.none )
 
-        OpenAbandon ->
-            ( { model | menu = False, abandon = LoadingPreview }, Api.previewAbandon model.id GotPreview )
-
-        CancelAbandon ->
-            ( { model | abandon = Hidden }, Cmd.none )
-
-        GotPreview result ->
-            case result of
-                Ok preview ->
-                    ( { model | abandon = Preview preview }, Cmd.none )
-
-                Err e ->
-                    ( { model | abandon = AbandonError e.message }, Cmd.none )
-
-        ConfirmAbandon ->
-            case model.abandon of
-                Preview preview ->
-                    ( { model | abandon = Abandoning }, Api.abandon model.id preview "" "" GotAbandon )
-
-                _ ->
-                    ( model, Cmd.none )
-
-        GotAbandon result ->
-            case result of
-                Ok _ ->
-                    reload { model | abandon = Hidden }
-
-                Err e ->
-                    reload { model | abandon = AbandonError e.message }
-
         OpenDelete ->
             if hasTarget model then
                 handleOut shared (Needs.Delete "workstream" model.id) ( { model | menu = False }, Cmd.none )
@@ -694,6 +672,7 @@ view shared model =
 
                 Just d ->
                     page shared model d
+        , Html.map NeedsMsg (Needs.dialog model.cards)
         , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
@@ -707,8 +686,21 @@ page shared model d =
 
         ( results, context ) =
             Results.splitNotes model.id model.notes
+
+        needs =
+            -- Detail can settle before the separate Needs you response.
+            let
+                current need =
+                    case need.item of
+                        Api.NeedQuestion q ->
+                            q.ws /= model.id || not (List.member d.ws.phase [ "done", "abandoned" ])
+
+                        _ ->
+                            True
+            in
+            List.filter current model.needs
     in
-    div []
+    div [ Needs.background model.delete model.cards ]
         [ header shared model d st
         , div [ class "layout" ]
             [ div [ class "main" ]
@@ -719,8 +711,8 @@ page shared model d =
                 , activity shared model d
                 ]
             , Html.aside [ class "rail" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty needs then Nothing else Just (List.length needs), aside = [] }
+                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } needs model.cards) ]
                 , blockedBy d model
                 , taskEvidence d.task st.prs
                 , delivery d st
@@ -790,8 +782,8 @@ header shared model d st =
                 Nothing ->
                     Ui.none
             , span [ class "grow" ] []
-            , Ui.when (List.member w.phase [ "failed", "deliver" ] || (w.phase == "build" && not (List.isEmpty w.waitingOn)) || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap" && q.answer == Nothing && q.closedAt == Nothing) d.questions))
-                (Ui.btn "ghost" [ onClick OpenAbandon, disabled (model.abandon /= Hidden) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
+            , Ui.when (canAbandon d && not (Abandon.finished w.id model.cards.abandon))
+                (Ui.btn "ghost" [ onClick (NeedsMsg (Needs.openAbandon w.id)) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
             , Discuss.past w.id
             , Discuss.link "workstream" w.id
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
@@ -838,7 +830,6 @@ header shared model d st =
 
           else
             stepper w.phase st.round (st.resultEvidence /= [])
-        , abandonPanel model.abandon
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -1018,31 +1009,6 @@ stepper phase r withResults =
                     []
                )
         )
-
-
-abandonPanel : Abandon -> Html Msg
-abandonPanel state =
-    let
-        cancel = Ui.btn "ghost" [ onClick CancelAbandon ] [ text "Cancel" ]
-    in
-    case state of
-        Hidden ->
-            Ui.none
-
-        LoadingPreview ->
-            p [ class "muted" ] [ text "Checking delivery PRs…" ]
-
-        Abandoning ->
-            p [ class "muted" ] [ text "Rechecking and abandoning…" ]
-
-        AbandonError reason ->
-            div []
-                [ Ui.errorBanner reason
-                , div [ class "row" ] [ Ui.btn "ghost" [ onClick OpenAbandon ] [ text "Preview again" ], cancel ]
-                ]
-
-        Preview preview ->
-            Needs.abandonPreview preview CancelAbandon OpenAbandon ConfirmAbandon
 
 
 steerBox : Model -> Html Msg

@@ -1,4 +1,4 @@
-module Delete exposing (Model, Msg, Out(..), dismiss, impact, init, open, references, update, view)
+module Delete exposing (Model, Msg, Out(..), dismiss, impact, init, isOpen, open, references, update, view)
 
 {-| Deleting what should never have existed: a note, a workstream or a
 scope. The dialog shows the preview (DELETE …?preview=1): what goes, what
@@ -9,12 +9,12 @@ shows the new one.
 -}
 
 import Api
+import Cleanup
 import Dict
-import Html exposing (Html, a, b, div, h2, input, label, li, span, text, ul)
-import Html.Attributes exposing (attribute, checked, class, disabled, href, placeholder, rel, target, type_, value)
+import Html exposing (Html, b, div, input, li, span, text, ul)
+import Html.Attributes exposing (attribute, class, disabled, placeholder, value)
 import Html.Events exposing (onClick, onInput)
 import Icon
-import Json.Decode as D
 import Ui exposing (Tone(..))
 
 
@@ -66,6 +66,11 @@ type Out
 init : Model
 init =
     Model 0 Nothing
+
+
+isOpen : Model -> Bool
+isOpen (Model _ dialog) =
+    dialog /= Nothing
 
 
 dismiss : Model -> Model
@@ -183,24 +188,7 @@ view (Model generation dialog) =
 
 modal : Dialog -> Html Event
 modal model =
-    div [ class "modal-backdrop", onClick Close ]
-        [ div
-            [ class "modal"
-            , attribute "role" "dialog"
-            , attribute "aria-label" ("delete " ++ model.kind ++ " " ++ model.root)
-            , Html.Events.stopPropagationOn "click" (D.succeed ( Ignore, True ))
-            ]
-            [ div [ class "modal-head" ]
-                [ span [ class "modal-icon tone-red" ] [ Ui.icon Icon.trash2 ]
-                , div [ class "grow" ]
-                    [ h2 [] [ text ("Delete " ++ model.kind) ]
-                    , div [ class "mono muted" ] [ text model.root ]
-                    ]
-                , Ui.btn "ghost" [ class "btn-icon", onClick Close, attribute "aria-label" "close" ] [ Ui.icon Icon.x ]
-                ]
-            , div [ class "modal-body" ] (body model)
-            ]
-        ]
+    Cleanup.modal Icon.trash2 ("Delete " ++ model.kind) model.root Close Ignore (body model)
 
 
 body : Dialog -> List (Html Event)
@@ -245,13 +233,6 @@ body model =
             , Ui.when (r.errors /= []) (Ui.errorBanner (String.join "\n" r.errors))
             , div [ class "modal-actions" ] [ Ui.btn "primary" [ onClick Finish, attribute "data-deleted" "" ] [ text "Done" ] ]
             ]
-
-
--- Capture the choice before the modal's synchronous click handler redraws
--- the old checked value (the browser's change event comes afterwards).
-optionClick : (Bool -> Event) -> Html.Attribute Event
-optionClick toEvent =
-    Html.Events.stopPropagationOn "click" (D.map (\v -> ( toEvent v, True )) Html.Events.targetChecked)
 
 
 impact : Api.DeletePreview -> Html msg
@@ -344,31 +325,14 @@ preview model p busy =
             ]
         )
     , Ui.when (p.workstreams /= [])
-        (div [ class "delete-sec" ]
-            [ div [ class "delete-sec-title" ]
-                [ Ui.icon Icon.gitPullRequest
-                , text
-                    (if p.githubChecked then
-                        "On GitHub"
-
-                     else
-                        "On GitHub, as fab recorded it"
-                    )
-                ]
-            , Ui.when (p.githubError /= "") (div [ class "need-error" ] [ text p.githubError ])
+        (Cleanup.github p.githubChecked
+            [ Ui.when (p.githubError /= "") (div [ class "need-error" ] [ text p.githubError ])
             , if p.pulls == [] && p.branches == [] then
                 div [ class "muted" ] [ text "No branches or pull requests." ]
 
               else
                 div [ class "delete-list" ]
-                    (List.map
-                        (\x ->
-                            div [ class "row" ]
-                                [ if x.url /= "" then a [ href x.url, target "_blank", rel "noopener" ] [ text (x.repo ++ "#" ++ String.fromInt x.number) ] else text (x.repo ++ "#" ++ String.fromInt x.number)
-                                , Ui.pill (if x.state == "MERGED" then Purple else if x.state == "OPEN" then Green else Muted) [] [ text (String.toLower x.state ++ (if x.draft then " · draft" else "")) ]
-                                ]
-                        )
-                        p.pulls
+                    (List.map Cleanup.pull p.pulls
                         ++ List.map
                             (\br ->
                                 div [ class "row" ]
@@ -379,36 +343,34 @@ preview model p busy =
                             )
                             p.branches
                     )
-            , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.closePRs, optionClick ClosePRs, disabled (busy || not p.githubChecked || closable == []), attribute "data-opt" "closeDraftPRs" ] []
-                , text ("Close its open draft pull requests (" ++ String.fromInt (List.length closable) ++ ")")
-                ]
-            , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.deleteBranches, optionClick DeleteBranches, disabled (busy || not p.githubChecked || deletable == []), attribute "data-opt" "deleteBranches" ] []
-                , text ("Delete its fab/ branches (" ++ String.fromInt (List.length deletable) ++ ")")
-                ]
+            , Ui.cleanupOption "closeDraftPRs" model.closePRs (busy || not p.githubChecked || closable == []) ClosePRs
+                ("Close its open draft pull requests (" ++ String.fromInt (List.length closable) ++ ")")
+            , Ui.cleanupOption "deleteBranches" model.deleteBranches (busy || not p.githubChecked || deletable == []) DeleteBranches
+                ("Delete its fab/ branches (" ++ String.fromInt (List.length deletable) ++ ")")
             ]
         )
-    , div [ class "modal-actions" ]
-        [ if needsTyping then
-            input
-                [ class "input mono grow"
-                , disabled busy
-                , placeholder model.root
-                , value model.typed
-                , onInput Typed
-                , attribute "aria-label" "type the path to confirm"
-                , attribute "autocomplete" "off"
-                , attribute "spellcheck" "false"
-                , Html.Attributes.autofocus True
-                ]
-                []
+    , Cleanup.actions
+        (if needsTyping then
+            Just <|
+                input
+                    [ class "input mono grow"
+                    , disabled busy
+                    , placeholder model.root
+                    , value model.typed
+                    , onInput Typed
+                    , attribute "aria-label" "type the path to confirm"
+                    , attribute "autocomplete" "off"
+                    , attribute "spellcheck" "false"
+                    , Html.Attributes.autofocus True
+                    ]
+                    []
 
-          else
-            span [ class "grow" ] []
-        , Ui.btn "ghost" [ onClick Close ] [ text "Cancel" ]
-        , Ui.btn "danger" [ onClick (Confirm p.token), disabled (not ready), attribute "data-confirm-delete" "" ]
+         else
+            Nothing
+        )
+        Close
+        (Ui.btn "danger" [ onClick (Confirm p.token), disabled (not ready), attribute "data-confirm-delete" "" ]
             [ if busy then Ui.spinner else Ui.icon Icon.trash2, text ("Delete " ++ model.kind) ]
-        ]
+        )
     , Ui.when needsTyping (div [ class "hint" ] [ text "Type its path to confirm." ])
     ]

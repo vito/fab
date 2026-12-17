@@ -81,7 +81,7 @@ func TestAbandonStack(t *testing.T) {
 	if len(p.Pulls) < 2 || len(p.Pulls) != len(gh.pulls)-3 {
 		t.Fatalf("expected only the stack: %+v", p)
 	}
-	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 409, nil)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, DeleteBranches: true}, 409, nil)
 	call(t, srv, "POST", url, DeleteOptions{CloseDraftPRs: true}, 409, nil)
 	if len(gh.calls) != 0 {
 		t.Fatal(gh.calls)
@@ -108,6 +108,52 @@ func TestAbandonStack(t *testing.T) {
 	}
 }
 
+func TestAbandonKeepDrafts(t *testing.T) {
+	for _, stack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stack=%t", stack), func(t *testing.T) {
+			srv, _, gh := deliveredDrafts(t, stack)
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: false}, 200, nil)
+			var detail struct{ State demoState }
+			call(t, srv, "GET", wsURL(abandonWS), nil, 200, &detail)
+			if detail.State.Workstream.Phase != "abandoned" || len(gh.calls) != 0 || len(detail.State.PRs) != len(gh.pulls)-1 {
+				t.Fatal(detail.State, gh.calls)
+			}
+			for _, pr := range detail.State.PRs {
+				if pr["state"] != "OPEN" || pr["draft"] != true {
+					t.Fatal(pr)
+				}
+			}
+		})
+	}
+}
+
+// The owned draft becomes ready after POST validates the preview token.
+type lateReady struct{ *fakeGitHub }
+
+func (g lateReady) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
+	prs, err := g.fakeGitHub.Pulls(ctx, repo, branch)
+	for k, pr := range g.pulls {
+		pr.Draft = false
+		g.pulls[k] = pr
+	}
+	return prs, err
+}
+
+func TestAbandonKeepDraftLateReady(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	r.GitHub = lateReady{gh}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: false}, 409, nil)
+	if len(gh.calls) != 0 || phaseOf(t, r, abandonWS) != "deliver" {
+		t.Fatal(gh.calls)
+	}
+}
+
 func TestAbandonChanged(t *testing.T) {
 	for _, change := range []string{"closed", "ready", "fork", "unavailable"} {
 		t.Run(change, func(t *testing.T) {
@@ -128,6 +174,7 @@ func TestAbandonChanged(t *testing.T) {
 				gh.failPulls = true
 			}
 			gh.pulls[k] = pr
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: false}, 409, nil)
 			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
 			if change == "ready" || change == "closed" {
 				call(t, srv, "GET", url, nil, 200, &p)
@@ -137,6 +184,8 @@ func TestAbandonChanged(t *testing.T) {
 				want := 409
 				if change == "closed" {
 					want = 200
+				} else {
+					call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: false}, 409, nil)
 				}
 				call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, want, nil)
 			}
@@ -340,7 +389,6 @@ func TestAbandonRepoWhitespace(t *testing.T) {
 		if len(p.Pulls) != 1 || p.Pulls[0].Repo != "sample/shop" || !p.Pulls[0].Closable {
 			t.Fatal(p)
 		}
-		call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 409, nil)
 	}
 	var p abandonPreview
 	call(t, srv, "GET", url, nil, 200, &p)

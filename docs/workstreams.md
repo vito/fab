@@ -92,15 +92,16 @@ or final gate stop, or in Build while waiting for a blocking question.
 
 If a steer left a draft open and the builder waiting, don't answer the
 question to retire the work. Review the listed questions and delivery PRs.
-Confirm **Close owned draft PRs and abandon** to close the drafts and drop
-the TASK and its listed questions without sending a steer. Subtasks and
-their questions stay. Questions needed by other work stay in Needs you.
+**Abandon** closes the listed drafts by default. Uncheck the box to leave
+them open. Either way, it drops the TASK and its listed questions without
+sending a steer. Subtasks and their questions stay. Questions needed by
+other work stay in Needs you.
 Save session-only work first: abandonment ends the session. No branches
 are deleted. Cancel to keep working. If delivery failed without recording a
 PR number, check any ambiguous open PR on GitHub; it won’t be auto-closed.
 If a PR is ready for review, close it separately first. If the preview
-changes or a close fails, preview again: earlier closes stand, but the
-workstream isn't abandoned until all owned PRs are closed or merged.
+changes or a close fails, the workstream isn't abandoned. Earlier closes
+stand. Preview again to choose what to do with any remaining drafts.
 
 **Drop** a note or **abandon** a workstream to keep its history. Reserve
 deletion for mistakes. Preview dependencies and the entire removal set:

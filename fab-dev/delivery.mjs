@@ -270,6 +270,129 @@ try {
   await card('export').getByText('Gate: PASS', { exact: true }).waitFor();
   assert.equal(await card('export').locator('a.chip-draft').count(), 2);
 
+  // The real demo stack (not the merge replay). Cancelling discards the
+  // choice, but a live refresh must not reset it before confirmation.
+  await visit('/ws/atlas/export');
+  const open = page.getByRole('button', {name:'Abandon…', exact:true});
+  const preview = page.getByRole('dialog', {name:/^abandon workstream /});
+  const cleanup = preview.getByRole('checkbox');
+  const confirm = preview.getByRole('button', {name:'Abandon', exact:true});
+  const read = async path => (await page.request.get(path)).json();
+  await open.click();
+  await cleanup.waitFor();
+  assert.equal(await preview.locator('a').count(), 2);
+  assert(await cleanup.isChecked());
+  await cleanup.uncheck();
+  await preview.getByText('Cancel').click();
+  await preview.waitFor({state:'hidden'});
+  assert.equal((await read(stackPath)).workstream.phase, 'deliver');
+  await open.click();
+  assert(await cleanup.isChecked());
+  await cleanup.press('Space');
+  await Promise.all([page.waitForResponse('**' + stackPath), refresh()]);
+  await confirm.click();
+  await page.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
+  const kept = await read(stackPath);
+  assert.equal(kept.task.status, 'DROPPED');
+  assert.deepEqual(kept.state.prs.map(pr => pr.state), ['OPEN', 'OPEN']);
+  console.log('✔ Abandon cancels cleanly and can leave the entire stack open');
+
+  // A stopped builder after a steer has both a failed question and an
+  // open draft. Exercise the answer path against the demo ledger too.
+  const path = '/v1/workstreams/atlas%2Fsearch';
+  await post('/v1/workstreams', {path:'atlas/search', title:'Search orders', repo:'sample/atlas'});
+  await visit('/ws/atlas/search');
+  await page.locator('[data-q]').getByText('Rerun the gate', {exact:true}).click();
+  await page.locator('.main').getByText('Show final report').waitFor();
+  await post(path + '/steer', {text:'Revisit search'});
+  await page.locator('.page-title-row').getByText('Build', {exact:true}).waitFor();
+  await post('/v1/agents/' + encodeURIComponent((await read(path)).state.waiting) + '/stop', {});
+  await visit('/');
+  const failed = page.locator('[data-q^="atlas/search:"]');
+  await failed.getByText('Abandon', {exact:true}).click();
+  assert(await cleanup.isChecked());
+  await cleanup.uncheck();
+  // A newly obsolete question invalidates even an unchecked confirmation.
+  await post('/v1/notes', {id:'atlas/search/order', kind:'QUESTION', text:'Which order?'});
+  const [conflict] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/abandon') && r.request().method() === 'POST'),
+    confirm.click(),
+  ]);
+  assert.equal(conflict.request().postDataJSON().closeDraftPRs, false);
+  assert.equal(conflict.status(), 409);
+  await preview.getByText('Preview again').click();
+  await preview.getByText('atlas/search/order').waitFor();
+  assert(await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+
+  // Both entry points exist on the failed workstream. A late header
+  // preview must not replace the card's unchecked choice or its answer.
+  await visit('/ws/atlas/search');
+  const answer = failed.getByText('Abandon', {exact:true});
+  await answer.click();
+  assert(await cleanup.isChecked());
+  await cleanup.uncheck();
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  assert.equal(await page.locator('[data-opt="closeDraftPRs"]').count(), 1);
+  assert(await open.evaluate(el => !!el.closest('[inert]')));
+  await open.dispatchEvent('click'); // even a queued second trigger cannot replace it
+  assert(!await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+  const unchanged = await read(path);
+  assert.equal(unchanged.workstream.phase, 'failed');
+  assert.deepEqual(unchanged.state.prs.map(pr => pr.state), ['OPEN']);
+  const endpoint = '**' + path + '/abandon';
+  const {promise:delayed, resolve:hold} = Promise.withResolvers();
+  await page.route(endpoint, hold, {times:1});
+  await open.click();
+  const held = await delayed;
+  const original = await held.fetch();
+  await preview.getByLabel('close', {exact:true}).click();
+  await answer.click();
+  await cleanup.uncheck();
+  await held.fulfill({response:original});
+  await Promise.all([page.waitForResponse('**' + path), refresh()]);
+  assert(!await cleanup.isChecked());
+  await page.locator('.modal-backdrop').click({position:{x:5,y:5}});
+  await open.click();
+  assert(await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+
+  // A second tab must retire its header dialog on the terminal feed
+  // refresh, even though it did not submit the answer.
+  const other = await browser.newPage();
+  await other.goto(page.url());
+  await other.getByRole('button', {name:'Abandon…', exact:true}).click();
+  await other.getByRole('dialog').getByRole('checkbox').waitFor();
+  await answer.click();
+  assert(await cleanup.isChecked());
+  const [submitted] = await Promise.all([page.waitForResponse(endpoint), confirm.click()]);
+  assert.equal(submitted.status(), 200);
+  assert.equal(submitted.request().postDataJSON().answer, 'Abandon');
+  for (const tab of [page, other]) {
+    await tab.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
+    assert.equal(await tab.locator('.modal-backdrop').count(), 0);
+    assert.equal(await tab.getByRole('button', {name:/^Abandon/}).count(), 0);
+  }
+  await other.close();
+  const closed = await read(path);
+  assert.equal(closed.workstream.phase, 'abandoned');
+  assert.deepEqual(closed.state.prs.map(pr => pr.state), ['CLOSED']);
+  console.log('✔ one Abandon dialog; cancellation, delayed preview, confirmed answer and terminal refresh');
+
+  // A parked first build has questions to drop but no GitHub choice.
+  await post('/v1/notes', {id:'atlas/tax', kind:'TASK', text:'Calculate tax'});
+  await post('/v1/notes', {id:'atlas/tax/rate', kind:'QUESTION', blocking:true, text:'Which rate?'});
+  await post('/v1/workstreams', {path:'atlas/tax', title:'Calculate tax', repo:'sample/atlas'});
+  await visit('/ws/atlas/tax');
+  await open.click();
+  await preview.getByText('atlas/tax/rate').waitFor();
+  assert.equal(await cleanup.count(), 0);
+  await confirm.click();
+  await page.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
+  assert.equal((await read('/v1/workstreams/atlas%2Ftax')).task.status, 'DROPPED');
+  console.log('✔ no draft cleanup on a parked first build');
+
   // The demo can't return BLOCK. Replay board summaries for all three
   // deliveries, including an incomplete round after a prior PASS.
   await page.clock.setFixedTime(new Date('2026-12-15T14:00:00Z'));

@@ -1870,10 +1870,10 @@ previewAbandon id =
         (D.map4 AbandonPreview (D.field "token" D.string) (D.field "pulls" (D.list deletePullDecoder)) (strs "questions") (strs "shared"))
 
 
-abandon : String -> AbandonPreview -> String -> String -> (Result Error () -> msg) -> Cmd msg
-abandon id preview key answer =
+abandon : String -> AbandonPreview -> Bool -> String -> String -> (Result Error () -> msg) -> Cmd msg
+abandon id preview closeDraftPRs key answer =
     post ("/v1/workstreams/" ++ escape id ++ "/abandon")
-        (E.object [ ( "token", E.string preview.token ), ( "closeDraftPRs", E.bool (List.any .closable preview.pulls) ), ( "question", E.string key ), ( "answer", E.string answer ) ])
+        (E.object [ ( "token", E.string preview.token ), ( "closeDraftPRs", E.bool closeDraftPRs ), ( "question", E.string key ), ( "answer", E.string answer ) ])
         (D.succeed ())
 
 

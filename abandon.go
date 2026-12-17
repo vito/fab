@@ -394,7 +394,7 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 		return errPreviewAbandon
 	}
 	for _, pr := range p.Pulls {
-		if pr.State == "OPEN" && (!o.CloseDraftPRs || !pr.Closable) {
+		if pr.State == "OPEN" && !pr.Closable {
 			return fmt.Errorf("%s#%d is open; close it before abandoning", pr.Repo, pr.Number)
 		}
 	}
@@ -433,7 +433,7 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 	}()
 	// Recheck just before each close, including later layers of a stack.
 	for _, pr := range p.Pulls {
-		if !pr.Closable {
+		if !o.CloseDraftPRs || !pr.Closable {
 			continue
 		}
 		live, err := r.deliveryLookup(ctx, w).numbered(pr)
@@ -455,7 +455,11 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 		if err != nil {
 			return err
 		}
-		if live.State == "OPEN" {
+		// Without cleanup, only the exact drafts reviewed may remain open.
+		if !o.CloseDraftPRs && live != pr {
+			return errPreviewAbandon
+		}
+		if o.CloseDraftPRs && live.State == "OPEN" {
 			return fmt.Errorf("#%d is still open", pr.Number)
 		}
 		retired[i] = live

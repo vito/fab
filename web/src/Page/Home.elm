@@ -404,7 +404,7 @@ view : Shared -> Model -> { title : String, body : List (Html Msg) }
 view shared model =
     { title = "fab"
     , body =
-        [ div [ class "layout" ]
+        [ div [ class "layout", Needs.background model.delete model.cards ]
             [ div [ class "main" ]
                 [ a [ class "chief-link", href "/conversations" ] [ Ui.icon Icon.messageCircle, text "Talk to a chief", span [ class "muted" ] [ text "Start or continue a conversation" ], Ui.icon Icon.arrowRight ]
                 , viewComposer model.models model.composer
@@ -422,6 +422,7 @@ view shared model =
                     [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you. Enjoy it." } model.needs model.cards) ]
                 ]
             ]
+        , Html.map NeedsMsg (Needs.dialog model.cards)
         , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
