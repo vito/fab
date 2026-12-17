@@ -9,6 +9,7 @@ import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, checked, class, disabled, href, id, rows, selected, type_)
 import Html.Events exposing (onCheck, onClick, onInput)
 import Html.Keyed as Keyed
+import Related
 import Task
 import Ui
 
@@ -342,25 +343,38 @@ update serial thread proposals msg m =
                         ( m, Cmd.none )
 
 
+receiptLink : Bool -> String -> String -> Html msg
+receiptLink editing url label =
+    a (href url :: Related.protect editing) [ text label ]
+
+
+readinessLink : Bool -> Note -> Html msg
+readinessLink editing n =
+    receiptLink editing (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) "Check readiness →"
+
+
 startReceipt : Model -> Proposal -> Start -> Html Msg
 startReceipt m p status =
     let
         n =
             p.note
+
+        editing =
+            not (Dict.isEmpty m.edits)
     in
     presentation n p.version "Accepted"
         [ diff p.base n
         , div [ class "row", attribute "role" "status" ]
-            [ a [ href (Api.memoryHref [ ( "note", n.id ) ]) ] [ text "Accepted TASK" ]
+            [ receiptLink editing (Api.memoryHref [ ( "note", n.id ) ]) "Accepted TASK"
             , case status of
                 Started ->
-                    a [ href (Api.wsHref n.id) ] [ text "Workstream started →" ]
+                    receiptLink editing (Api.wsHref n.id) "Workstream started →"
 
                 Failed message ->
                     div []
                         [ problem message
                         , div [ class "row" ]
-                            [ a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ]
+                            [ readinessLink editing n
                             , Ui.btn "" [ class "proposal-retry", onClick (RetryStart p) ] [ text "Retry Start" ]
                             ]
                         ]
@@ -377,8 +391,8 @@ startReceipt m p status =
         ]
 
 
-reference : Proposal -> Html Msg
-reference p =
+reference : Bool -> Proposal -> Html Msg
+reference editing p =
     let
         n =
             p.note
@@ -407,12 +421,12 @@ reference p =
                     span [ class "proposal-ref small" ] [ text ("Deleted /" ++ n.id) ]
 
                 MoveNote to _ _ ->
-                    a [ class "proposal-ref small", href (Api.memoryHref [ ( "note", to ) ]) ] [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → /" ++ to) ]
+                    a ([ class "proposal-ref small", href (Api.memoryHref [ ( "note", to ) ]) ] ++ Related.protect editing) [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → /" ++ to) ]
 
                 Draft ->
                     span [ class "proposal-ref small" ]
-                        [ a [ href (Api.memoryHref [ ( "note", n.id ) ]) ] [ text ("Accepted " ++ label) ]
-                        , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
+                        [ receiptLink editing (Api.memoryHref [ ( "note", n.id ) ]) ("Accepted " ++ label)
+                        , Ui.when (n.kind == "TASK") (readinessLink editing n)
                         ]
 
         "withdrawn" ->

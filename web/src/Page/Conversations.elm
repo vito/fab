@@ -1625,7 +1625,7 @@ committed name messages proposals hit links editing =
         refs turn =
             proposals
                 |> List.filter (\p -> List.member turn p.turns)
-                |> List.map (Proposals.reference >> Html.map Review)
+                |> List.map (Proposals.reference editing >> Html.map Review)
 
         -- Anchor even when a tool result never made it to the transcript.
         append row ( turn, acc ) =

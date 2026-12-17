@@ -910,58 +910,40 @@ try {
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
   console.log('✔ lost acceptance needs explicit Start; late failure and retry follow the thread across navigation');
 
-  // A pending read can overtake a lost write. Leave the mouse over
-  // another card while the bottom of the scroll range changes.
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const pairURL = await probe(['first', 'second'].map(name => ({ ...startDraft, id: 'pair/' + name,
-    text: 'Review ' + name + '\n\nGroup by region.\n\nInclude archived orders.' })));
-  const pairDetail = '**' + pairURL.replace('/proposals', '');
-  const pairRead = await holdRequest(pairDetail);
+  // A pending read can overtake a lost write. A rewrite begun in that
+  // interval must survive the late receipt and following its links.
+  const lateURL = await probe([{ ...startDraft, id: 'orders/late' }]);
   const delayedAccept = await holdRequest('**/proposals/accept');
-  await acceptStart.last().click();
+  await acceptStart.click();
   const attempt = await delayedAccept.held;
   const body = attempt.request().postDataJSON();
   await attempt.abort();
-  await button('Refresh status').waitFor();
-  const bottom = () => panel.locator('.proposal-cards').evaluate(el => {
-    el.scrollTop = el.scrollHeight;
-    if (!el.scrollTop) throw new Error('expected multiple scrolling cards');
-  });
-  await bottom();
-  const dismissFirst = button('Dismiss').first();
-  await dismissFirst.hover();
-  const fixed = await dismissFirst.boundingBox();
-  await (await pairRead.held).continue();
   await panel.getByText(/Still pending/).waitFor();
-  assert.deepEqual(await dismissFirst.boundingBox(), fixed);
-  await page.mouse.down();
-  await page.mouse.up();
-  await panel.getByText('Dismissed', { exact: true }).waitFor();
-  const dispositions = async () => (await (await page.request.get(pairURL)).json()).map(p => p.state);
-  assert.deepEqual(await dispositions(), ['dismissed', 'pending']);
   await button('Edit').click();
-  await panel.getByLabel('Note text').fill('Unsaved rewrite');
-  const lateRead = await holdRequest(pairDetail);
-  await button('Refresh status').click();
-  await postJSON(pairURL + '/accept', body);
-  await bottom();
-  await button('Refresh status').hover();
-  await (await lateRead.held).continue();
+  const rewrite = 'Unsaved rewrite\n\nExclude closed orders.';
+  const rewriteField = panel.getByLabel('Note text');
+  await rewriteField.fill(rewrite);
+  await postJSON(lateURL + '/accept', body);
   await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
-  await page.waitForTimeout(650); // outside the separate double-click guard
-  await page.mouse.down();
-  await page.mouse.up();
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const followReceipt = async link => {
+    const originalURL = page.url();
+    const destination = new URL(await link.getAttribute('href'), originalURL).href;
+    const opened = page.context().waitForEvent('page', { timeout: 5000 });
+    await link.click();
+    const tab = await opened;
+    await tab.waitForURL(destination, { waitUntil: 'domcontentloaded' });
+    assert(await tab.evaluate(() => window.opener === null));
+    await tab.close();
+    assert.equal(page.url(), originalURL);
+    assert.equal(await rewriteField.inputValue(), rewrite);
+  };
+  await followReceipt(panel.getByText('Check readiness →'));
+  await followReceipt(panel.getByText('Accepted TASK'));
   assert.deepEqual(otherWrites, []);
-  assert.deepEqual(await dispositions(), ['dismissed', 'accepted']);
-  assert.equal((await page.request.get('/v1/workstreams/pair%2Fsecond')).status(), 404);
-  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved rewrite');
   await button('Retry Start').click();
-  await panel.getByText('Workstream started →').waitFor();
-  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved rewrite');
+  await followReceipt(panel.getByText('Workstream started →'));
   assert.deepEqual(otherWrites.splice(0), [startsURL]);
-  await page.setViewportSize({ width: 1280, height: 840 });
-  console.log('✔ stationary Dismiss stays Dismiss; late acceptance preserves edits and needs explicit Start');
+  console.log('✔ late acceptance preserves the typed rewrite through receipt links and explicit Start');
 
   const parentTask = { ...startDraft, id: 'orders/parent' };
   await postJSON('/v1/notes', parentTask);
@@ -992,6 +974,17 @@ try {
   // not cancel a newer acceptance of the very same version.
   await probe([{ ...startDraft, id: 'orders/old' }, { ...startDraft, id: 'orders/later' },
     { ...startDraft, id: 'orders/race' }]);
+  // Wheel the next Edit under the mouse and click without moving it.
+  const edits = button('Edit');
+  await edits.first().hover();
+  const firstEdit = await edits.first().boundingBox();
+  await page.mouse.wheel(0, (await edits.nth(1).boundingBox()).y - firstEdit.y);
+  await page.waitForFunction(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-path="orders/later"] button')?.textContent === 'Edit',
+    { x: firstEdit.x + firstEdit.width / 2, y: firstEdit.y + firstEdit.height / 2 });
+  await page.mouse.down();
+  await page.mouse.up();
+  await panel.locator('[data-path="orders/later"]').getByLabel('Note text').waitFor();
+  await button('Cancel').click();
   await button('Dismiss').first().click();
   await panel.getByText('Dismissed', { exact: true }).waitFor();
   const raceCard = panel.locator('[data-path="orders/race"]');
