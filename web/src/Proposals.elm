@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), diff, init, panel, panelTitle, presentation, recovery, reference, update)
+module Proposals exposing (Model, Msg(..), Starts, diff, init, panel, panelTitle, presentation, recovery, reference, resume, update)
 
 import Api exposing (Note, Operation(..), Proposal)
 import Delete
@@ -21,14 +21,30 @@ type alias Model =
     , errors : Dict String String
     , busy : Dict Int String
     , previews : Dict String Api.DeletePreview
-    , starts : Dict Int ( Proposal, Start )
+    , starts : Starts
     , readiness : Dict String String
     , cursor : String
     }
 
 
+type alias Starts =
+    Dict Int ( Proposal, Start )
+
+
+-- Only start receipts and outstanding accepts follow the conversation.
+-- Never restore seen versions, edits or deletion confirmations here.
+resume : Starts -> Model
+resume starts =
+    let
+        busy =
+            starts |> Dict.filter (\_ ( _, status ) -> status == Accepting) |> Dict.map (\_ ( p, _ ) -> p.version)
+    in
+    { init | starts = starts, busy = busy, open = List.any (Tuple.second >> (/=) Started) (Dict.values starts) }
+
+
 type Start
     = Accepting
+    | Unconfirmed
     | Starting
     | Failed String
     | Started
@@ -164,7 +180,7 @@ update thread proposals msg m =
                 token =
                     Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
             in
-            ( { m | busy = Dict.insert p.slot p.version m.busy, errors = Dict.remove p.note.id m.errors }
+            ( { m | busy = Dict.insert p.slot p.version m.busy, errors = Dict.remove p.note.id m.errors, starts = Dict.remove p.slot m.starts }
             , Api.reviewProposal thread action p token (Saved thread p False)
             )
 
@@ -208,14 +224,8 @@ update thread proposals msg m =
             in
             case result of
                 Ok saved ->
-                    if start && saved.state == "accepted" then
-                        -- An intervening navigation mustn't cancel the owner's Start
-                        -- or put the receipt in a different conversation.
-                        if current then
-                            update thread proposals (RetryStart { saved | slot = p.slot }) done
-
-                        else
-                            ( m, Api.startAccepted saved (StartResult owner saved) )
+                    if current && start && saved.state == "accepted" then
+                        update thread proposals (RetryStart { saved | slot = p.slot }) done
 
                     else if not current || saved.state /= "pending" then
                         -- Leave the controls disabled until detail refreshes.
@@ -230,7 +240,12 @@ update thread proposals msg m =
                         ( done, Cmd.none )
 
                 Err e ->
-                    if current then
+                    if current && start && (e.status < 400 || e.status >= 500) then
+                        -- Reconcile against the persisted acceptance, not just
+                        -- the path. A lost reply must never launch work.
+                        ( { done | starts = Dict.insert p.slot ( p, Unconfirmed ) m.starts }, Cmd.none )
+
+                    else if current then
                         ( { done | errors = Dict.insert p.note.id e.message m.errors, previews = Dict.remove p.version m.previews }, Cmd.none )
 
                     else
@@ -369,12 +384,21 @@ panel m proposals =
 
         render p =
             case Dict.get p.slot m.starts of
-                Just ( saved, status ) ->
-                    if status == Accepting then
-                        reviewCard m p
+                Just ( draft, Unconfirmed ) ->
+                    if p.state == "accepted" && p.acceptedFrom == draft.version then
+                        startReceipt p (Failed "Acceptance confirmed after a lost reply. Start was not sent.")
 
                     else
-                        startReceipt saved status
+                        div []
+                            [ reviewCard m p
+                            , problem "Could not confirm acceptance of the reviewed version. Start was not sent."
+                            ]
+
+                Just ( _, Accepting ) ->
+                    reviewCard m p
+
+                Just ( saved, status ) ->
+                    startReceipt saved status
 
                 Nothing ->
                     reviewCard m p

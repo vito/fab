@@ -31,7 +31,8 @@ type proposal struct {
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
 
-	StartCandidate bool `json:"startCandidate,omitempty"` // independent of live readiness
+	StartCandidate bool   `json:"startCandidate,omitempty"` // independent of live readiness
+	AcceptedFrom   string `json:"acceptedFrom,omitempty"`   // reviewed version, for lost receipts
 }
 
 // New results and new or reopened questions go under their intended TASK.
@@ -374,6 +375,9 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		if len(dependents) > 0 {
 			return p, ErrInvalidNote{"TASK /" + target + " is required; resolve dependent drafts first: " + strings.Join(dependents, ", ")}
 		}
+	}
+	if p.State == "accepted" {
+		p.AcceptedFrom = p.Version
 	}
 	p.Version = rand.Text()
 	data, err := json.Marshal(p)

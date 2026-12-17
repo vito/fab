@@ -859,11 +859,37 @@ try {
   assert.equal(acceptedDraft.state, 'accepted');
   await button('Close ×').click();
   await button('Review results').click();
+  await panel.getByText('Check readiness →').click();
+  await page.waitForURL('**/scopes?*');
+  await page.goBack();
+  await panel.getByText('Start failed: Try again shortly').waitFor();
   await button('Retry Start').click();
   await panel.getByText('Workstream started →').waitFor();
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
   assert.deepEqual(await (await page.request.get(retryURL)).json(), [acceptedDraft]);
   console.log('✔ accept and start checks readiness, fences stale versions and retries only the start');
+
+  await probe([{ ...startDraft, id: 'orders/receipt' }]);
+  await page.route('**/proposals/accept', async route => {
+    assert.equal((await route.fetch()).status(), 200);
+    await route.abort();
+  }, { times: 1 });
+  await acceptStart.click();
+  await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
+  assert.deepEqual(otherWrites, []);
+  // Let the explicit Start fail after navigating away from its thread.
+  const heldStart = new Promise(resolve => page.route('**/v1/workstreams', route => resolve(route), { times: 1 }));
+  await button('Retry Start').click();
+  const pendingStart = await heldStart;
+  await page.getByRole('link', { name: 'Scopes', exact: true }).click();
+  await page.waitForURL('**/scopes');
+  await pendingStart.fulfill({ status: 503, json: { error: 'Late start failure' } });
+  await page.goBack();
+  await panel.getByText('Start failed: Late start failure').waitFor();
+  await button('Retry Start').click();
+  await panel.getByText('Workstream started →').waitFor();
+  assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
+  console.log('✔ lost acceptance needs explicit Start; late failure and retry follow the thread across navigation');
 
   await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);
