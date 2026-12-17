@@ -65,7 +65,8 @@ try {
   assert.equal(loads, 0);
   await page.getByText('Show final report').click();
   const frame = page.frameLocator('.completion-report iframe');
-  await frame.locator('summary').click();
+  await frame.locator('summary').press('Enter');
+  assert.equal(await frame.locator('details[open]').count(), 1);
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
   assert(!((await page.content()).includes('Report only')));
   rows[2].text += ' Updated in place.';
