@@ -323,7 +323,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			}
 		}
 		n.Images = append([]ImageRef{}, p.Note.Images...) // an empty reviewed list clears
-		p.Note, err = recordNote(ctx, tx, in, n)
+		p.Note, err = r.Store.recordNote(ctx, tx, in, n)
 		if err != nil {
 			return p, err
 		}

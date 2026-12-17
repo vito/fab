@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -32,17 +35,25 @@ func TestRevisionFiles(t *testing.T) {
 		}
 		return saved.Note
 	}
-	chunks := func(want int) {
+	blobs := func(want int) {
 		t.Helper()
-		var count int
-		if err := s.db.QueryRow(`SELECT count(*) FROM private_file_chunks`).Scan(&count); err != nil || count != want {
-			t.Fatalf("chunks = %d, want %d: %v", count, want, err)
+		entries, err := os.ReadDir(s.blobs.dir)
+		if err != nil || len(entries) != want {
+			t.Fatalf("blobs = %v, want %d: %v", entries, want, err)
+		}
+		for _, e := range entries {
+			info, err := e.Info()
+			if err != nil || info.Mode().Perm() != 0600 || len(e.Name()) != 64 {
+				t.Fatal(e, info, err)
+			}
 		}
 	}
 	manifest := func(id, name string, size int, data []byte) []byte {
 		return fmt.Appendf(nil, `{"note":{"id":%q,"kind":"TASK","text":"Output"},"files":[{"size":%d,"name":%q,"caption":"first"}]}`+"\n%s", id, size, name, data)
 	}
 	for _, bad := range [][]byte{
+		[]byte(`{"note":{"id":"a","kind":"TASK","text":"missing"},"files":[{"name":"a"}]}` + "\n"),
+		[]byte(`{"note":{"id":"a","kind":"TASK","text":"null"},"files":[{"name":"a","size":null}]}` + "\n"),
 		manifest("a", "../name", 0, nil), manifest("a", "a\rb", 0, nil),
 		manifest("a", "a", 1, nil), manifest("a", "a", maxFileSize+1, nil),
 		manifest("a", "a", 0, []byte("extra")), manifest("INVALID", "a", 0, nil),
@@ -50,26 +61,32 @@ func TestRevisionFiles(t *testing.T) {
 	} {
 		upload("same", bad, 400)
 	}
-	chunks(0)
-	data := bytes.Repeat([]byte("\x00\xff"), chunkSize+1)
+	blobs(0)
+	data := bytes.Repeat([]byte("\x00\xff"), 1<<20+1)
 	name := `résumé "one".bin`
 	body := manifest("a", name, len(data), data)
-	// Storage failure after two chunks must not spend the nonce or publish anything.
-	if _, err := s.db.Exec(`CREATE TRIGGER fail_chunk BEFORE INSERT ON private_file_chunks WHEN new.part=2 BEGIN SELECT raise(ABORT,'full'); END`); err != nil {
+	// A failed directory sync after rename leaves only an orphan.
+	dir := s.blobs.dir
+	s.blobs.dir = filepath.Join(dir, "gone")
+	upload("same", body, 500)
+	upload("same", body, 500)
+	s.blobs.dir = dir
+	blobs(1)
+	if _, err := s.db.Exec(`CREATE TRIGGER fail_note BEFORE INSERT ON note_requests BEGIN SELECT raise(ABORT,"full"); END`); err != nil {
 		t.Fatal(err)
 	}
 	upload("same", body, 500)
-	chunks(0)
-	if _, err := s.db.Exec(`DROP TRIGGER fail_chunk`); err != nil {
+	blobs(1)
+	if _, err := s.db.Exec(`DROP TRIGGER fail_note`); err != nil {
 		t.Fatal(err)
 	}
 	first := upload("same", body, 201)
 	if first.Rev != 1 || len(first.Files) != 1 || first.Files[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) || first.Files[0].Caption != "first" {
 		t.Fatal(first)
 	}
-	chunks(3)
-	upload("other", manifest("b", "same.bin", len(data), data), 201)
-	chunks(3)
+	blobs(1)
+	upload("other", manifest("b", "report%20result.csv", len(data), data), 201)
+	blobs(1)
 	preserved, err := s.PutNote(ctx, NoteInput{ID: "a", Kind: "TASK", Text: "edit"})
 	if err != nil || !slices.Equal(first.Files, preserved.Files) {
 		t.Fatal(preserved, err)
@@ -80,7 +97,7 @@ func TestRevisionFiles(t *testing.T) {
 	if len(v3.Images) != 1 || v3.Images[0].Caption != "shot" || len(v3.Files) != 2 || !strings.HasPrefix(v3.Files[1].Type, "text/html") {
 		t.Fatal(v3)
 	}
-	chunks(5)
+	blobs(3)
 	cleared := upload("clear", []byte(`{"note":{"id":"a","kind":"TASK","text":"clear"},"files":[]}`+"\n"), 201)
 	if len(cleared.Files) != 0 || !slices.Equal(cleared.Images, v3.Images) {
 		t.Fatal(cleared)
@@ -110,6 +127,10 @@ func TestRevisionFiles(t *testing.T) {
 			}
 		}
 	}
+	if err := s.PruneNoteFiles(); err != nil {
+		t.Fatal(err)
+	}
+	blobs(3)
 	pin := hist[0].Citation + "/1"
 	get(pin, http.StatusOK, name, data)
 	get(hist[2].Citation+"/1", 200, name, nil)
@@ -125,17 +146,96 @@ func TestRevisionFiles(t *testing.T) {
 		if _, err := s.db.Exec(`DELETE FROM note_revisions WHERE id=?`, id); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.PruneNoteFiles(); err != nil {
+			t.Fatal(err)
+		}
 		if id == "a" {
-			chunks(3)
+			blobs(1)
 			b, _, err := s.Note(ctx, "b")
 			if err != nil {
 				t.Fatal(err)
 			}
-			get(b.Citation+"/1", 200, "same.bin", data)
+			get(b.Citation+"/1", 200, "report%20result.csv", data)
 		}
 	}
-	chunks(0)
+	blobs(0)
 	upload("same", body, 400)
 	upload("reused", manifest("a", name, 0, nil), 201)
 	get(pin, 404, "", nil)
+}
+
+func TestBlobFailureAndRestart(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "fab.db")
+	open := func() *Store {
+		t.Helper()
+		s, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	ctx := t.Context()
+	body := `{"note":{"id":"test","kind":"TASK","text":"two"},"files":[{"name":"a","size":1},{"name":"b","size":1}]}` + "\nab"
+	put := func() (Note, error) {
+		t.Helper()
+		f, err := os.CreateTemp(t.TempDir(), "spool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		in, err := readFileBatch(strings.NewReader(body), f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.nonce = "batch"
+		return s.PutNote(ctx, in)
+	}
+	first := filepath.Join(home, "blobs", fmt.Sprintf("%x", sha256.Sum256([]byte("a"))))
+	second := filepath.Join(home, "blobs", fmt.Sprintf("%x", sha256.Sum256([]byte("b"))))
+	// A corrupt orphan at the second key must not turn into a reference.
+	if err := os.WriteFile(second, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := put(); err == nil || !strings.Contains(err.Error(), "corrupt") {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(first); err != nil || string(data) != "a" {
+		t.Fatal(data, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash before another rename, too.
+	if err := os.WriteFile(first+".123abc.tmp", []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	if _, _, err := s.Note(ctx, "test"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := s.PruneNoteFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(s.blobs.dir); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+	if n, err := put(); err != nil || n.Rev != 1 {
+		t.Fatal(n, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	if err := s.PruneNoteFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := put(); err != nil || n.Rev != 1 || len(n.Files) != 2 {
+		t.Fatal(n, err)
+	}
+	if data, err := os.ReadFile(second); err != nil || string(data) != "b" {
+		t.Fatal(data, err)
+	}
 }

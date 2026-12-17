@@ -2,15 +2,14 @@ package fab
 
 import (
 	"bufio"
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -30,26 +29,7 @@ type FileRef struct {
 const (
 	maxFileSize  = 64 << 20
 	maxFileBatch = 128 << 20
-	chunkSize    = 256 << 10
 )
-
-// Keep chunks in the same transaction and backup as their only roots:
-// note revisions (including history). Moving a scope preserves those rows.
-const privateFileSchema = `
-CREATE TABLE IF NOT EXISTS private_file_chunks (
- sha256 TEXT NOT NULL,
- part INTEGER NOT NULL,
- data BLOB NOT NULL,
- PRIMARY KEY(sha256,part)
-) WITHOUT ROWID;
-CREATE TRIGGER IF NOT EXISTS collect_note_files AFTER DELETE ON note_revisions
-WHEN json_array_length(old.record,'$.files') > 0 BEGIN
- DELETE FROM private_file_chunks WHERE sha256 IN (
-   SELECT value ->> 'sha256' FROM json_each(old.record,'$.files')
-   EXCEPT SELECT f.value ->> 'sha256' FROM note_revisions n,json_each(n.record,'$.files') f
- );
-END;
-`
 
 type fileBatch struct {
 	data   *os.File
@@ -85,8 +65,11 @@ func (s *server) uploadNote(w http.ResponseWriter, r *http.Request) {
 
 func readFileBatch(body io.Reader, f *os.File) (NoteInput, error) {
 	var m struct {
-		Note     NoteInput
-		Files    []FileRef
+		Note  NoteInput
+		Files []struct {
+			Name, Caption string
+			Size          *int64
+		}
 		Previews []FileRef
 	}
 	h := sha256.New()
@@ -99,8 +82,16 @@ func readFileBatch(body io.Reader, f *os.File) (NoteInput, error) {
 		return NoteInput{}, errors.New("supply up to 16 files and 16 previews")
 	}
 	var total int64
-	for i := range m.Files {
-		ref := &m.Files[i]
+	var refs []FileRef
+	if m.Files != nil {
+		refs = make([]FileRef, len(m.Files))
+	}
+	for i, file := range m.Files {
+		if file.Size == nil {
+			return NoteInput{}, errors.New("file size required")
+		}
+		refs[i] = FileRef{Name: file.Name, Caption: file.Caption, Size: *file.Size}
+		ref := &refs[i]
 		name := ref.Name
 		if strings.TrimSpace(name) == "" || name == "." || name == ".." || len(name) > 255 || strings.ContainsAny(name, `/\`) || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(ref.Caption) > 512 {
 			return NoteInput{}, errors.New("invalid filename or caption")
@@ -136,39 +127,10 @@ func readFileBatch(body io.Reader, f *os.File) (NoteInput, error) {
 	if _, err := r.ReadByte(); err != io.EOF {
 		return NoteInput{}, errors.New("unexpected end or trailing upload data")
 	}
-	m.Note.batch = &fileBatch{data: f, refs: m.Files, digest: [sha256.Size]byte(h.Sum(nil))}
+	m.Note.batch = &fileBatch{data: f, refs: refs, digest: [sha256.Size]byte(h.Sum(nil))}
 	return m.Note, nil
 }
 
-func (b *fileBatch) store(ctx context.Context, tx *sql.Tx) ([]FileRef, error) {
-	var offset int64
-	buf := make([]byte, chunkSize)
-	for _, ref := range b.refs {
-		file := io.NewSectionReader(b.data, offset, ref.Size)
-		offset += ref.Size
-		var stored bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM private_file_chunks WHERE sha256=?)`, ref.SHA256).Scan(&stored); err != nil {
-			return nil, err
-		}
-		if stored {
-			continue
-		}
-		// Even an empty file has a first chunk.
-		for part, left := 0, ref.Size; part == 0 || left > 0; part++ {
-			chunk := buf[:min(left, chunkSize)]
-			if _, err := io.ReadFull(file, chunk); err != nil {
-				return nil, err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO private_file_chunks VALUES(?,?,?)`, ref.SHA256, part, chunk); err != nil {
-				return nil, err
-			}
-			left -= int64(len(chunk))
-		}
-	}
-	return b.refs, nil
-}
-
-// Resolve and stream in one SQLite snapshot, even if a deletion races us.
 func (s *server) noteFile(w http.ResponseWriter, r *http.Request) {
 	seq, link := parseCitation(r.PathValue("citation"))
 	index, err := strconv.Atoi(r.PathValue("index"))
@@ -176,41 +138,39 @@ func (s *server) noteFile(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, errors.New("expected a revision citation and one-based file number"))
 		return
 	}
-	rows, err := s.st.db.QueryContext(r.Context(), `SELECT json_extract(n.record,?1), c.data
-		FROM note_revisions n CROSS JOIN private_file_chunks c
-		WHERE n.seq=?2 AND n.rev=?3 AND c.sha256=json_extract(n.record,?1 || '.sha256')
-		ORDER BY c.sha256,c.part`, fmt.Sprintf("$.files[%d]", index-1), seq, link.Rev)
+	var meta []byte
+	err = s.st.db.QueryRowContext(r.Context(), `SELECT json_extract(record,?) FROM note_revisions WHERE seq=? AND rev=?`, fmt.Sprintf("$.files[%d]", index-1), seq, link.Rev).Scan(&meta)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && meta == nil) {
+		storeError(w, ErrNotFound)
+		return
+	}
 	if err != nil {
 		storeError(w, err)
 		return
 	}
-	defer rows.Close()
-	started := false
-	for rows.Next() {
-		var meta, chunk []byte
-		if err := rows.Scan(&meta, &chunk); err != nil {
-			panic(http.ErrAbortHandler)
-		}
-		if !started {
-			var ref FileRef
-			if err := json.Unmarshal(meta, &ref); err != nil {
-				storeError(w, err)
-				return
-			}
-			privateHeaders(w)
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Length", strconv.FormatInt(ref.Size, 10))
-			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ref.Name}))
-			started = true
-		}
-		if _, err := w.Write(chunk); err != nil {
-			return
-		}
+	var ref FileRef
+	if err := json.Unmarshal(meta, &ref); err != nil {
+		storeError(w, err)
+		return
 	}
-	if rows.Err() != nil {
+	data, err := s.st.blobs.bucket.NewReader(r.Context(), ref.SHA256, nil)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	defer data.Close()
+	if data.Size() != ref.Size {
+		storeError(w, errors.New("wrong private blob size"))
+		return
+	}
+	privateHeaders(w)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(ref.Size, 10))
+	// Always use RFC 5987: browsers may decode percent escapes even in a
+	// plain ASCII filename parameter. QueryEscape also escapes literal +.
+	name := strings.ReplaceAll(url.QueryEscape(ref.Name), "+", "%20")
+	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+name)
+	if _, err := io.CopyN(w, data, ref.Size); err != nil {
 		panic(http.ErrAbortHandler)
-	}
-	if !started {
-		storeError(w, ErrNotFound)
 	}
 }

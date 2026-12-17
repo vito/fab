@@ -321,7 +321,7 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 		return n, err
 	}
 	defer tx.Rollback()
-	n, err = recordNote(ctx, tx, in, n)
+	n, err = s.recordNote(ctx, tx, in, n)
 	if err != nil {
 		return n, err
 	}
@@ -329,7 +329,7 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 }
 
 // recordNote also runs inside the transaction consuming a reviewed proposal.
-func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, error) {
+func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, error) {
 	// The immediate transaction serializes retries with the original write.
 	// Return that revision, even if someone has since edited the note.
 	var digest [sha256.Size]byte
@@ -451,14 +451,18 @@ func recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, er
 		return n, err
 	}
 	if in.batch != nil {
-		n.Files, err = in.batch.store(ctx, tx)
-		if err != nil {
-			return n, err
-		}
+		n.Files = in.batch.refs
 	}
 	n, err = putNote(ctx, tx, n, "note.recorded")
 	if err != nil {
 		return n, err
+	}
+	// Finish validation before creating any objects. The new revision
+	// isn't visible until the transaction commits after publication.
+	if in.batch != nil {
+		if err := s.blobs.publish(ctx, in.batch); err != nil {
+			return n, err
+		}
 	}
 	if in.nonce != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO note_requests(nonce,digest,seq)

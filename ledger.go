@@ -116,7 +116,6 @@ var migrations = []string{
 	`ALTER TABLE conversation_turns ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`,
 	privateImageSchema,
 	`ALTER TABLE notes ADD COLUMN files TEXT NOT NULL DEFAULT 'null'`,
-	privateFileSchema,
 	`ALTER TABLE conversation_turns ADD COLUMN followups TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE conversation_turns ADD COLUMN failure TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,

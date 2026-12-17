@@ -3,15 +3,10 @@
 ## Restart without interrupting work
 
 Keep `$FAB_HOME` (default `~/.local/share/fab`) private. It holds `fab.db`
-(work, notes, private files, conversations and images), configuration,
-reports, PR attachments and `sessions/` (including live tokens). Preserve
-the whole home, not just the binary. Use a separate home for the demo.
-
-For a live database use SQLite's `.backup`, not a copy of the main file
-without its WAL. Private note files are included; there is no side directory
-or engine cache to back up. Allow temporary space for uploads and WAL growth.
-Replacing or clearing a file retains history. Deleting the last note whose
-history references the bytes frees their pages for reuse, not secure erasure.
+(work, notes, conversations and images), `blobs/` (private note files),
+configuration, reports, PR attachments and `sessions/` (including live
+tokens). Preserve the whole home, not just the binary. Use a separate
+home for the demo.
 
 1. Leave the Dagger engine and detached `fab hold` processes running.
    Stop `fab serve` with Ctrl+C or SIGTERM. Don't use `--stop-holders`
@@ -28,6 +23,39 @@ raise the wrapper timeout too, e.g. `dagger api with-session --cleanup-timeout
 Fab ends that workstream session and replays the pending event in a new
 one. A recorded failure still needs attention. A server restart is **not**
 an engine restart: losing a session can lose unpushed work.
+
+## Back up and restore private note files
+
+Keep `fab.db` and `blobs/` together. The ledger holds revision references
+and upload receipts, not the file contents. Stop serve as above and pause
+other writers (including `index`). Take the serve lock for the entire copy
+so a restart or prune cannot race it. For example, with a fresh absolute
+backup path outside the home, using `flock` and `sqlite3`:
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "$FAB_HOME"
+  flock -n 9 || exit 1
+  mkdir "$BACKUP"
+  sqlite3 fab.db ".backup '$BACKUP/fab.db'"
+  cp -a blobs "$BACKUP/"
+) 9>>"$FAB_HOME/serve.lock"
+```
+
+Use only a completed backup. `.backup` includes WAL changes; a plain copy
+requires a closed, checkpointed database with no pending WAL. With services
+stopped, restore both into an empty private home (preserve permissions,
+`blobs/` mode 0700), never mixing generations or reusing old WAL files.
+Restore the rest of the home as appropriate. Restart and verify a pinned
+download against its `files[].sha256`. No engine state is needed.
+
+Allow room for temporary uploads and immutable blobs. Clearing or replacing
+files keeps older revisions. After deleting notes, or after interrupted
+writes, pass `--prune-note-files` once to `fab serve` on a verified home
+to reclaim orphan blobs and abandoned upload temps. It checks all history
+before serving; this isn't secure erasure and doesn't affect backups.
 
 ## Pick up new tools
 

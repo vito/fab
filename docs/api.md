@@ -3,7 +3,7 @@
 The default base is `http://127.0.0.1:7070/v1`. **No authentication**:
 keep the service and its responses private. Set `Content-Type: application/json`
 on every POST and DELETE, **even without a body** (including previews and
-agent controls), or expect 415. Send JSON when a body is required.
+agent controls), or expect 415. The only exception is the [binary note upload](#private-note-files), which requires `application/octet-stream`.
 Encode a note or workstream path as **one** URL segment (`atlas%2Fexport`),
 unlike the UI route `/ws/atlas/export`. Examples below omit `/v1`.
 
