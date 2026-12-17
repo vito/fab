@@ -481,7 +481,7 @@ try {
   const checkSaved = async () => {
     await history.getByText(saved).waitFor();
     assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
-      saved, 'Reasoning', "I'll check both sources.", 'Worked through 2 tool calls', 'brief', 'events', 'Reasoning',
+      saved, 'Reasoning', "I'll check both sources.", 'Read 1 brief, 1 event page', 'brief', 'events', 'Reasoning',
     ]);
     for (const label of await history.locator('summary').all()) await label.click();
     assert.deepEqual(await history.locator('pre').allTextContents(), [
@@ -1049,6 +1049,58 @@ try {
   await readsRow.getByText('Turn 17', { exact: true }).click();
   await history.locator('.chat-source:focus').filter({ hasText: 'sample 17.' }).waitFor();
   console.log('✔ inline owner and chief paths; 36 turns grouped by outcome, mention and inspection');
+
+  // Stage just the in-flight snapshot. The next poll and the reload both
+  // use the stored reply, including the server's per-call recognition.
+  await postJSON('/v1/workstreams', { path: 'shipping/csv-2', title: 'Download CSV', brief: 'Export shipping rules', repo: 'sample/atlas' });
+  const shipping = (await (await page.request.get(api)).json()).conversations.find(item => item.title.startsWith('Review the shipping'));
+  const endpoint = `${api}/${shipping.id}`;
+  const pendingCalls = await (await page.request.get(endpoint)).json();
+  assert.doesNotMatch(JSON.stringify(pendingCalls), /private-key|private reply|private receipt/);
+  pendingCalls.conversation.state = pendingCalls.messages[0].turnState = 'running';
+  pendingCalls.messages.length = 3;
+  for (const block of pendingCalls.messages[2].blocks) delete block.activity;
+  await page.route(endpoint, route => route.fulfill({ json: pendingCalls }));
+  await visit(`/conversations/${shipping.id}`);
+  const actions = history.locator('.chat-action');
+  await history.getByText('Worked through 40 tool calls').waitFor();
+  assert.equal(await actions.count(), 0);
+  await page.unroute(endpoint);
+  const checkActions = async () => {
+    await history.getByText('Read 32 notes, 1 note list · 4 other tool calls · 1 error').waitFor();
+    assert.deepEqual(await actions.allInnerTexts(), [
+      'Wrote note · shipping/csv-2', 'Started workstream · shipping/csv-2', 'Answered prompt · shipping/csv-2',
+    ]);
+    assert.deepEqual(await actions.locator('a').evaluateAll(links => links.map(a => a.getAttribute('href'))),
+      ['/memory?note=shipping%2Fcsv-2', '/ws/shipping/csv-2', '/ws/shipping/csv-2']);
+    assert.equal(await history.locator('.chat-detail').count(), 40);
+    assert.equal(await history.locator('.chat-detail.errored summary').textContent(), 'writeNote · Error');
+    assert.equal(await history.getByText('No result recorded').count(), 1);
+    assert.equal(await history.locator('.chat-detail').filter({ hasText: 'startWorkstream' }).locator('pre').last().textContent(),
+      'started shipping/csv-2: Download CSV');
+    assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  };
+  await checkActions();
+  await shot('actions-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await reload();
+  await checkActions();
+  await shot('actions-dark');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await button('Proposals · 1').click();
+  await panel.getByText('Edit', { exact: true }).click();
+  await unsaved.fill('Keep my unsaved rule');
+  assert.equal(await actions.first().locator('a').getAttribute('target'), '_blank');
+  await reload();
+  await search.fill('noted shipping');
+  await page.getByText('No matches.', { exact: true }).waitFor();
+  await include.check();
+  await hits.getByText('Tool result').click();
+  await focused('.chat-detail[open] #chat-match');
+  assert.equal(await history.locator('.chat-detail[open] summary').innerText(), 'writeNote');
+  console.log('✔ per-call actions, private prompt, reads vs lists, errors and draft; poll, reload, search and safe links');
 
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({

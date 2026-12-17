@@ -189,7 +189,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-source:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .chat-related summary::before { content: ''; display: inline-block; border: 4px solid transparent; border-right: 0; border-left: 6px solid currentColor; margin: 0 7px 0 2px; }
 .chat-related[open] > summary::before, .chat-related details[open] > summary::before { transform: rotate(90deg); }
-.markdown a.chat-object, .chat-composer .chat-object {
+.markdown a.chat-object, .chat-composer .chat-object, .chat-action a {
   color: color-mix(in srgb, var(--green), var(--fg) 36%); text-decoration: underline; text-underline-offset: 2px;
 }
 .chat-related details { margin-top: 5px; }
@@ -263,8 +263,11 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-table :is(th, td) { padding: .7em 1em; overflow-wrap: normal; vertical-align: top; }
 .chat-table th { font-weight: 650; background: var(--sunken); border-bottom: 1px solid var(--border); }
 .chat-table tbody tr + tr { border-top: 1px solid var(--border-soft); }
+.chat-action { font-size: 14px; padding: 2px 0; overflow-wrap: anywhere; }
+.chat-action .icon { color: var(--green); margin-right: 6px; }
 .chat-activity { margin: 4px 0 12px; font-size: 14px; }
-.chat-activity > summary { padding: 5px 0; font-weight: 500; }
+.chat-activity > summary { padding: 5px 0; font-weight: 500; text-wrap: balance; }
+.chat-activity > summary .errored { white-space: nowrap; }
 .chat-detail { border-left: 2px solid var(--border); font: 13px/1.6 var(--mono); margin-top: 6px; overflow-wrap: anywhere; }
 .chat-activity .chat-detail { margin: 4px 0 0 8px; }
 .chat-detail summary { padding: 5px 8px; }

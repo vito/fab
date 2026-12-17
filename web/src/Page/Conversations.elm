@@ -1526,7 +1526,7 @@ collect selected ( i, item ) rows =
         rows
 
     else if List.isEmpty item.blocks then
-        add ( 0, Api.Block "TEXT" item.text "" "" "" False ) rows
+        add ( 0, Api.Block "TEXT" item.text "" "" "" False Nothing ) rows
 
     else
         List.foldr add rows (List.indexedMap Tuple.pair item.blocks)
@@ -1569,7 +1569,7 @@ reply name editing paths blocks =
             List.foldl pair ( Dict.empty, Dict.empty, [] ) (List.indexedMap Tuple.pair blocks)
 
         flush pending rows =
-            if List.isEmpty pending then rows else activity name pending ++ rows
+            if List.isEmpty pending then rows else activity name editing pending ++ rows
 
         render ( i, b ) ( pending, rows ) =
             if b.content.kind == "TEXT" then
@@ -1589,11 +1589,58 @@ count n noun =
     String.fromInt n ++ " " ++ noun ++ (if n == 1 then "" else "s")
 
 
-activity : String -> List Entry -> List (Html Msg)
-activity name entries =
+actionRow : Bool -> String -> String -> String -> Html Msg
+actionRow editing verb path target =
+    let
+        link destination =
+            a (href destination :: Related.protect editing) [ text path ]
+
+        object =
+            case target of
+                "note" -> link (Api.memoryHref [ ( "note", path ) ])
+                "workstream" -> link (Api.wsHref path)
+                _ -> text path
+    in
+    div [ class "chat-action" ] [ Ui.icon Icon.check, text (verb ++ " · "), object ]
+
+
+activity : String -> Bool -> List Entry -> List (Html Msg)
+activity name editing entries =
     let
         calls =
             List.filter (\entry -> entry.block.content.kind == "TOOL_CALL") entries
+
+        classify entry ( changes, counts, other ) =
+            case entry.block.content.activity of
+                Just (Api.Changed verb path target) ->
+                    ( actionRow editing verb path target :: changes, counts, other )
+
+                Just (Api.Read kind) ->
+                    ( changes, Dict.update kind (Maybe.withDefault 0 >> (+) 1 >> Just) counts, other )
+
+                Nothing ->
+                    ( changes, counts, other + 1 )
+
+        ( actions, reads, remaining ) =
+            List.foldr classify ( [], Dict.empty, 0 ) calls
+
+        summary =
+            if Dict.isEmpty reads && List.isEmpty actions then
+                "Worked through " ++ count remaining "tool call"
+
+            else if Dict.isEmpty reads && remaining == 0 then
+                "Tool details"
+
+            else
+                let
+                    byKind =
+                        Dict.toList reads |> List.map (\( kind, n ) -> count n kind)
+                in
+                [ if List.isEmpty byKind then "" else "Read " ++ String.join ", " byKind
+                , if remaining == 0 then "" else count remaining "other tool call"
+                ]
+                    |> List.filter ((/=) "")
+                    |> String.join " · "
 
         errors =
             entries
@@ -1608,15 +1655,16 @@ activity name entries =
         details
 
     else
-        [ Html.details [ class "chat-activity" ]
-            (Html.summary [ onClick (Reading name False) ]
-                [ Ui.icon Icon.chevronRight
-                , text ("Worked through " ++ count (List.length calls) "tool call")
-                , Ui.when (errors > 0) (span [ class "errored" ] [ text (" · " ++ count errors "error") ])
-                ]
-                :: details
-            )
-        ]
+        actions
+            ++ [ Html.details [ class "chat-activity" ]
+                    (Html.summary [ onClick (Reading name False) ]
+                        [ Ui.icon Icon.chevronRight
+                        , text summary
+                        , Ui.when (errors > 0) (span [ class "errored" ] [ text (" · " ++ count errors "error") ])
+                        ]
+                        :: details
+                    )
+               ]
 
 
 entryView : String -> Entry -> Html Msg
@@ -1656,13 +1704,14 @@ entryView name { block, results } =
             in
             detail (if failed then "errored" else "")
                 (if failed then tool ++ " · Error" else tool)
-                (div [] [ text "Arguments", literal block ]
-                    :: (if List.isEmpty results then
-                            [ div [] [ text "No result recorded" ] ]
+                (if tool == "answerPrompt" then
+                    [ div [] [ text (if List.isEmpty results then "No result recorded" else "Private prompt") ] ]
 
-                        else
-                            List.map output results
-                       )
+                 else if List.isEmpty results then
+                    [ div [] [ text "Arguments", literal block ], div [] [ text "No result recorded" ] ]
+
+                 else
+                    div [] [ text "Arguments", literal block ] :: List.map output results
                 )
 
         "TOOL_RESULT" ->

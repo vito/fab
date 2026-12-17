@@ -3,6 +3,7 @@ module Api exposing
     , AgentDetail
     , AlwaysAllowed
     , Block
+    , ToolActivity(..)
     , block
     , CatalogModel
     , Choice
@@ -765,6 +766,19 @@ tokenUsage =
     D.map4 TokenUsage (int "inputTokens") (int "outputTokens") (int "cachedTokenReads") (int "totalTokens")
 
 
+type ToolActivity
+    = Read String
+    | Changed String String String
+
+
+toolActivity : Decoder ToolActivity
+toolActivity =
+    D.oneOf
+        [ D.map Read (D.field "read" D.string)
+        , D.map3 Changed (D.field "verb" D.string) (D.field "path" D.string) (str "target")
+        ]
+
+
 type alias Block =
     { kind : String
     , text : String
@@ -772,12 +786,13 @@ type alias Block =
     , callId : String
     , arguments : String
     , errored : Bool
+    , activity : Maybe ToolActivity
     }
 
 
 block : Decoder Block
 block =
-    D.map6 Block
+    D.map7 Block
         (str "kind")
         (str "text")
         (str "toolName")
@@ -787,6 +802,7 @@ block =
             ""
         )
         (bool "errored")
+        (opt "activity" (D.map Just toolActivity) Nothing)
 
 
 type alias Transcript =

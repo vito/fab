@@ -3,6 +3,7 @@ package fab
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -77,6 +78,42 @@ func TestSeedConversation(t *testing.T) {
 	seed("Can we ship the export before imports?", "Yes. Use **existing orders** and keep private fields out. I've updated the proposed brief and drafted the privacy rule separately.",
 		NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders\n\nExport existing orders as CSV. Exclude private fields.", BlockedBy: []string{}},
 		NoteInput{ID: "atlas/export/privacy", Kind: "DECISION", Text: "Leave private fields out of the CSV so customers can share it."})
+
+	// One reply with parallel reads and several calls about the same task.
+	mixed, err := st.accept(ctx, "", "Review the shipping rules and start the CSV download.", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls, results []MessageBlock
+	add := func(tool, args, result string, failed bool) {
+		key := fmt.Sprint(len(calls))
+		calls = append(calls, MessageBlock{Kind: "TOOL_CALL", ToolName: tool, CallID: key, Arguments: json.RawMessage(args)})
+		if result != "" {
+			results = append(results, MessageBlock{Kind: "TOOL_RESULT", CallID: key, Text: result, Errored: failed})
+		}
+	}
+	add("notes", `{"limit":32}`, "32 shipping rules", false)
+	for i := range 32 {
+		add("readNote", fmt.Sprintf(`{"id":"shipping/rule-%d"}`, i), fmt.Sprintf("Shipping rule %d", i), false)
+	}
+	add("writeNote", `{"id":"shipping/csv-2"}`, "noted shipping/csv-2 (rev 1)", false)
+	add("startWorkstream", `{"path":"shipping/csv"}`, "started shipping/csv-2: Download CSV", false)
+	add("answerPrompt", `{"prompt":"shipping/csv-2:private-key","text":"private reply"}`, "private receipt", false)
+	add("lookup", `{}`, "See the regional restrictions", false)
+	add("writeNote", `{"id":"shipping/regions"}`, "Revision conflict", true)
+	add("answerNote", `{"id":"shipping/fallback"}`, "", false)
+	add("proposeNote", `{"id":"shipping/terms"}`, "Proposed a new rule", false)
+	slices.Reverse(results)
+	if _, err := (&Runner{Store: st}).changeProposal(ctx, mixed, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "shipping/terms", Kind: "DECISION", Text: "Check regional restrictions before shipping."}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.checkpoint(ctx, turn{threadSummary: threadSummary{ID: mixed, State: "idle"}, Number: 1, Output: []AgentMessage{
+		textMessage("ASSISTANT", "I’ll check the rules before starting the download."),
+		{Role: "ASSISTANT", Blocks: calls}, {Role: "USER", Blocks: results},
+		textMessage("ASSISTANT", "The download is underway. I couldn’t update the regional rules, so I’ve left a proposal for review."),
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	// A long thread with many more inspections than outcomes. A late
 	// action should promote the object without losing its earlier turns.
