@@ -18,14 +18,15 @@ type alias Model =
     , fetching : Bool
     , baseline : Bool
     , latest : String
-    , notices : List String -- visible key, then any waiting questions
+    , notices : List String -- current key, then any waiting questions
+    , validating : Bool -- hide the next link until its refresh completes
     , focused : Bool
     }
 
 
 init : Model
 init =
-    { entries = Nothing, generation = 0, fetching = False, baseline = True, latest = "", notices = [], focused = False }
+    { entries = Nothing, generation = 0, fetching = False, baseline = True, latest = "", notices = [], validating = False, focused = False }
 
 
 type Msg
@@ -51,7 +52,7 @@ update msg model =
         Connection False ->
             -- Also sent when the tab hides. Ignore outstanding reads, and
             -- treat the first snapshot on return as history, not news.
-            ( { model | generation = model.generation + 1, fetching = False, baseline = True, notices = [], focused = False }, Cmd.none )
+            ( { model | generation = model.generation + 1, fetching = False, baseline = True, notices = [], validating = False, focused = False }, Cmd.none )
 
         Connection True ->
             update Poll model
@@ -70,7 +71,7 @@ update msg model =
             else
                 case result of
                     Err _ ->
-                        ( { model | fetching = False, baseline = True, notices = [], focused = False }, Cmd.none )
+                        ( { model | fetching = False, baseline = True, notices = [], validating = False, focused = False }, Cmd.none )
 
                     Ok entries ->
                         let
@@ -88,6 +89,7 @@ update msg model =
                             , baseline = False
                             , latest = latest
                             , notices = queue
+                            , validating = False
                             , focused = model.focused && List.head queue == List.head model.notices
                           }
                         , Cmd.none
@@ -97,11 +99,23 @@ update msg model =
             ( { model | focused = focused }, Cmd.none )
 
         Faded key ->
-            if List.head model.notices == Just key then
-                ( { model | notices = List.drop 1 model.notices, focused = False }, Cmd.none )
+            if List.head model.notices /= Just key then
+                ( model, Cmd.none )
+
+            else if model.notices == [ key ] then
+                ( { model | notices = [], focused = False }, Cmd.none )
 
             else
-                ( model, Cmd.none )
+                -- Even an in-flight poll may predate an answer. Require a
+                -- new snapshot before exposing the next question.
+                update Poll
+                    { model
+                        | notices = List.drop 1 model.notices
+                        , focused = False
+                        , generation = model.generation + 1
+                        , fetching = False
+                        , validating = True
+                    }
 
 
 {-| Keep questions until their fade ends or they leave history. A routine
@@ -205,7 +219,7 @@ notice model =
     in
     Keyed.node "div" [ class "activity-slot" ]
         (Maybe.withDefault [] model.entries
-            |> List.filter (\e -> List.head model.notices == Just e.key)
+            |> List.filter (\e -> not model.validating && List.head model.notices == Just e.key)
             |> List.map item
         )
 

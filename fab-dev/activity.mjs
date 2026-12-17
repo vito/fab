@@ -86,10 +86,16 @@ try {
   snapshot = await activity();
   await notice.filter({ hasText: 'CSV export · Blocking question' }).waitFor();
   await notice.focus();
+  // Resolve the next question between polls. Hold the refresh to make
+  // sure no stale link is promoted even briefly at the fade boundary.
+  const refresh = Promise.withResolvers();
+  await page.route('**/v1/activity', route => refresh.resolve(route), { times: 1 });
   await post('notes', { ...withdrawn, status: 'DROPPED' });
   snapshot = await activity();
-  await rows.nth(snapshot.length).waitFor({ state: 'detached' });
   await notice.dispatchEvent('animationend');
+  const next = await refresh.promise;
+  await notice.waitFor({ state: 'detached', timeout: 1000 });
+  await next.fulfill({ json: snapshot });
   await notice.filter({ hasText: 'Builder asked' }).waitFor();
   assert.equal(await notice.getAttribute('href'), await rows.nth(1).getAttribute('href'));
   for (const width of [390, 721, 1104, 1280]) {
