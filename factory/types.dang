@@ -379,6 +379,10 @@ type State {
   the bottom says "Depends on #N"), or "" (not linked yet, or one PR).
   """
   stack: String! = ""
+  # Partial delivery can leave new drafts to link and branches where a
+  # create may have succeeded without returning its number.
+  stackPending: Boolean! = false
+  unresolvedOpens: [String!]! = []
   """
   The final report (report.html), once a reporter has been asked for it.
   """

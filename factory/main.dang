@@ -862,7 +862,7 @@ type Factory {
     let notes: [String!]! = []
     let failure = ""
     let pollError = ""
-    let opened = false
+    let opened = s.stackPending
     acts.each { planned =>
       if (pollError == "" and failure == "") {
         # A lower edit may have found a merge since Gate. Derive the
@@ -946,11 +946,22 @@ type Factory {
         # numbers are known.
         let marked = after
         marked.stack = "unsupported"
+        let rewriteError = ""
         layersOf(marked).filter { l => l.layer > 1 }.each { l =>
           let p = latestPull(marked, l.branch)
-          if (p != null and p.state == "OPEN") {
-            pulls += [pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)))]
+          if (p != null and p.state == "OPEN" and rewriteError == "") {
+            let updated = pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov))) rescue {
+              err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
+            }
+            if (updated.state == "ERROR") {
+              rewriteError = updated.url ?? "could not write stack dependency"
+            } else {
+              pulls += [updated]
+            }
           }
+        }
+        if (rewriteError != "") {
+          return Observed(error: rewriteError, pulls: pulls, stackLink: link)
         }
       }
       if (said == "linked") {

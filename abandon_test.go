@@ -140,6 +140,42 @@ func TestAbandonChanged(t *testing.T) {
 	}
 }
 
+func TestAbandonLostReplacement(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			srv, r, gh := deliveredDrafts(t, false)
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			old := p.Pulls[0]
+			key := fmt.Sprintf("sample/shop#%d", old.Number)
+			closed := gh.pulls[key]
+			closed.State = "CLOSED"
+			gh.pulls[key] = closed
+			// Open a new PR succeeded, but its view failed. Only the old
+			// number is recorded. A branch match must never authorize a close.
+			replacement := gh.pulls["sample/shop#401"]
+			delete(gh.pulls, "sample/shop#401")
+			if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=json_set(state,
+				'$.workstream.phase','failed','$.prs[0].state','CLOSED','$.failure',json_object('phase','deliver','error','view failed')) WHERE id=?`, abandonWS); err != nil {
+				t.Fatal(err)
+			}
+			if !legacy {
+				if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.unresolvedOpens',json_array(?)) WHERE id=?`, old.Branch, abandonWS); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call(t, srv, "GET", url, nil, 200, &p)
+			gh.pulls["sample/shop#401"] = replacement
+			call(t, srv, "GET", url, nil, 409, nil)
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+			if len(gh.calls) != 0 || phaseOf(t, r, abandonWS) != "failed" {
+				t.Fatal(gh.calls)
+			}
+		})
+	}
+}
+
 func TestAbandonUnresolvedLayer(t *testing.T) {
 	srv, r, gh := deliveredDrafts(t, true)
 	url := wsURL(abandonWS) + "/abandon"

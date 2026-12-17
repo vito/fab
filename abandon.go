@@ -61,10 +61,11 @@ func blockingIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 }
 
 type abandonPreview struct {
-	Shared    []string     `json:"shared"`
-	Token     string       `json:"token"`
-	Pulls     []DeletePull `json:"pulls"`
-	Questions []string     `json:"questions"`
+	Shared     []string     `json:"shared"`
+	Token      string       `json:"token"`
+	Pulls      []DeletePull `json:"pulls"`
+	Questions  []string     `json:"questions"`
+	unresolved []string
 }
 
 // Limit retirement to questions belonging directly to this TASK. In
@@ -133,8 +134,9 @@ func deliveryLayer(ws, branch string) bool {
 func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (abandonPreview, error) {
 	p := abandonPreview{Pulls: []DeletePull{}, Questions: []string{}}
 	var st struct {
-		PRs       []trackedPull  `json:"prs"`
-		Questions []QuestionSpec `json:"questions"`
+		PRs             []trackedPull  `json:"prs"`
+		UnresolvedOpens []string       `json:"unresolvedOpens"`
+		Questions       []QuestionSpec `json:"questions"`
 	}
 	if err := json.Unmarshal(state, &st); err != nil {
 		return p, err
@@ -156,25 +158,17 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		p.Questions = append(p.Questions, q.ID)
 	}
 	repo := repoName(w.Repo)
+	p.unresolved = slices.Clone(st.UnresolvedOpens)
 	for _, t := range st.PRs {
 		if !deliveryLayer(w.ID, t.Branch) || (t.Repo != "" && !strings.EqualFold(repoName(t.Repo), repo)) {
 			continue
 		}
+		// Older factories had no independent record of replacement
+		// attempts. A closed or merged receipt may predate a lost create.
+		if t.Number == nil || (st.UnresolvedOpens == nil && w.Phase == "failed" && (t.State == "CLOSED" || t.State == "MERGED")) {
+			p.unresolved = append(p.unresolved, t.Branch)
+		}
 		if t.Number == nil {
-			// An earlier factory may have failed after opening a layer,
-			// or GitHub accepted a write but the receipt never came back.
-			if r.GitHub == nil {
-				return p, errors.New("cannot verify unresolved delivery branches without GitHub")
-			}
-			matches, err := r.previewPulls(ctx, w.ID, repo, t.Branch)
-			if err != nil {
-				return p, err
-			}
-			for _, match := range matches {
-				if match.State != "CLOSED" && match.State != "MERGED" {
-					return p, fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, t.Branch)
-				}
-			}
 			continue
 		}
 		pr, err := r.readDeliveryPull(ctx, DeletePull{WS: w.ID, Repo: repo, Number: *t.Number, Branch: t.Branch})
@@ -183,8 +177,39 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		}
 		p.Pulls = append(p.Pulls, pr)
 	}
+	if err := r.checkUnresolved(ctx, w, p); err != nil {
+		return p, err
+	}
 	p.Token = abandonToken(w, state, p, qs)
 	return p, nil
+}
+
+// A branch alone never authorizes a close. Refuse an unaccounted-for
+// draft even if the branch already has a receipt for an earlier PR.
+func (r *Runner) checkUnresolved(ctx context.Context, w Workstream, p abandonPreview) error {
+	if len(p.unresolved) == 0 {
+		return nil
+	}
+	if r.GitHub == nil {
+		return errors.New("cannot verify unresolved delivery branches without GitHub")
+	}
+	repo := repoName(w.Repo)
+	for _, branch := range p.unresolved {
+		if !deliveryLayer(w.ID, branch) {
+			return fmt.Errorf("cannot verify unresolved delivery branch %s", branch)
+		}
+		matches, err := r.previewPulls(ctx, w.ID, repo, branch)
+		if err != nil {
+			return err
+		}
+		for _, match := range matches {
+			if match.State == "CLOSED" || match.State == "MERGED" || slices.Contains(p.Pulls, match) {
+				continue
+			}
+			return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, branch)
+		}
+	}
+	return nil
 }
 
 func abandonToken(w Workstream, state State, p abandonPreview, qs []Note) string {
@@ -324,6 +349,11 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 			return fmt.Errorf("#%d is still open", pr.Number)
 		}
 		retired[i] = live
+	}
+	final := p
+	final.Pulls = retired
+	if err := r.checkUnresolved(ctx, w, final); err != nil {
+		return err
 	}
 	body := map[string]any{"kind": "abandon", "retired": retired}
 	if o.Question != "" {

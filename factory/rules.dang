@@ -643,11 +643,32 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
 }
 
 let delivering(d: Step!, o: Observed!): Step! {
-  # A later layer can fail after earlier writes succeeded. Keep the
-  # receipts without marking the entire plan synced.
-  if ((o.error != null or o.pollError != null) and !o.pulls.isEmpty) {
-    d.state = withPulls(d.state, o.pulls)
-    d.state.prs = placeholders(d.state)
+  # Remember possible creates even on a branch with older receipts. A
+  # steer may replace the plan before the owner asks to retire it.
+  let before = d.state
+  let observedOpen = o.pulls.filter { p => p.number != null and p.state == "OPEN" }
+  let resolved = observedOpen.map { p => p.branch }
+  let uncertain = before.unresolvedOpens
+  if (o.error != null) {
+    uncertain += layersOf(before).filter { l =>
+      layerAction(before, l, false) == "open" or o.pulls.any { p => p.branch == l.branch and p.state == "MERGED" }
+    }.map { l => l.branch }
+  }
+  d.state.unresolvedOpens = uncertain.uniq.reject { branch => resolved.contains(branch) }
+
+  # Keep successful writes, not partial poll results. In particular CLOSED
+  # must reach the owner as a question before it can mean open a new PR.
+  if (o.error != null or o.pollError != null) {
+    let receipts = observedOpen.filter { p =>
+      let prior = tracked(before, p)
+      prior == null or prior.state != "OPEN"
+    }
+    if (!receipts.isEmpty) {
+      d.state = withPulls(d.state, receipts)
+      d.state.prs = placeholders(d.state)
+      d.state.stackPending = layersOf(before).length > 1
+    }
+    if (o.stackLink == "unsupported") { d.state.stack = "unsupported" }
   }
   let err = o.error
   if (err != null) {
@@ -692,6 +713,7 @@ let delivering(d: Step!, o: Observed!): Step! {
   }
   r.state.prs = placeholders(r.state)
   r.state.synced = r.state.round.gate
+  r.state.stackPending = false
   let link = o.stackLink
   if (link != null) {
     if (link == "linked" or link == "unsupported") {

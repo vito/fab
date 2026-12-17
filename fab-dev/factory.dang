@@ -458,6 +458,14 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let retired = parsed(stepOf(f, opened, retirement, none))
   assert { retired.state.prs[0]!.state == "CLOSED" }
   assert { retired.state.workstream.phase == "abandoned" and retired.waits.isEmpty }
+  # Missing receipt on a reused branch: the closed number isn't proof
+  # that there is no replacement. Remember this across Retry.
+  let lost = nextState(stepOf(f, asked, answerEv("Q-1", "Open a new PR"), JSON.encode({{error: "view after create failed"}})))
+  let pending: {{unresolvedOpens: [String!]!}}! = JSON.decode(lost)
+  assert { pending.unresolvedOpens == [branch1] }
+  let resumed = nextState(stepOf(f, lost, answerEv("Q-2", "Retry"), none))
+  let recovered: {{unresolvedOpens: [String!]!}}! = JSON.decode(nextState(stepOf(f, resumed, ev("tick"), prIn(9, "OPEN"))))
+  assert { recovered.unresolvedOpens.isEmpty }
   # Open a new PR: tracked beside the closed one, still delivering.
   let rn = parsed(stepOf(f, asked, answerEv("Q-1", "Open a new PR"), prIn(9, "OPEN")))
   assert { rn.transitions.isEmpty and rn.state.questions.isEmpty }
@@ -642,6 +650,24 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let after = deliverPlanOf(f, nextState(o2), "")
   assert { after.map { a => [a.action, toString(a.number ?? 0)] } == [["view", "11"], ["view", "12"]] }
   assert { !after[0]!.body.contains("Depends on") and after[1]!.body.hasPrefix("Depends on #11\n") }
+  # A failed second read cannot silently republish a closed first layer.
+  let incompletePoll = JSON.encode({{pulls: [{{repo: "vito/fab", branch: "fab/typo/1-core", number: 11, state: "CLOSED"}}], pollError: "#12 unavailable"}})
+  let checking = nextState(stepOf(f, nextState(o2), ev("tick"), incompletePoll))
+  assert { deliverPlanOf(f, checking, "").map { a => a.action } == ["view", "view"] }
+  let readAgain = parsed(stepOf(f, checking, ev("tick"), stackPulls("CLOSED", "OPEN", "")))
+  assert { readAgain.questions[0]!.kind == "pr-closed" }
+
+  # Both drafts exist, but the fallback edit failed. Even an edit-only
+  # retry must restore the dependency and finish linking.
+  let bodyFailure = stackPulls("OPEN", "OPEN", "unsupported").trimSuffix("}") + ",\"error\":\"body edit failed\"}"
+  let missed = nextState(stepOf(f, inDeliver, ev("tick"), bodyFailure))
+  let resume = nextState(stepOf(f, missed, answerEv("Q-1", "Retry"), none))
+  let pending: {{stackPending: Boolean!}}! = JSON.decode(resume)
+  let edits = deliverPlanOf(f, resume, "")
+  assert { pending.stackPending and edits.map { a => a.action } == ["edit", "edit"] and edits[1]!.body.hasPrefix("Depends on #11\n") }
+  let completed: {{stackPending: Boolean!}}! = JSON.decode(nextState(stepOf(f, resume, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported"))))
+  assert { !completed.stackPending }
+
   # Linked: noted, no "Depends on".
   let linked = parsed(stepOf(f, inDeliver, ev("tick"), stackPulls("OPEN", "OPEN", "linked")))
   assert { linked.state.stack == "linked" and linked.notes.any { n => n.contains("gh stack link") } }
