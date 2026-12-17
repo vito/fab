@@ -94,7 +94,8 @@ function inspect(series, initial) {
 
   // During a transition view is the destination, not what the user sees.
   function visibleView() {
-    if (!fit || !motion || motion.playState === 'finished') return view;
+    if (!fit) return null;
+    if (!motion || motion.playState === 'finished') return view;
     const rect = image.getBoundingClientRect();
     return { x: rect.left, y: rect.top, scale: rect.width / width };
   }
@@ -152,6 +153,7 @@ function inspect(series, initial) {
     image.hidden = true;
     const inspecting = dialog.classList.contains('inspecting');
     fit = null;
+    resetPinch();
     image.alt = text;
     image.onload = () => {
       if (closing) return;
@@ -242,7 +244,7 @@ function inspect(series, initial) {
     }
     event.preventDefault();
   };
-  gestures(dialog, {
+  const resetPinch = gestures(dialog, {
     wake,
     tap: event => event.target === image ? toggle(event) : dismiss(),
     swipe: dx => {
@@ -321,7 +323,7 @@ function gestures(dialog, { wake, tap, swipe, visibleView, adjust }) {
   function resetPinch() {
     if (pointers.size !== 2) return;
     const [a, b] = pointers.values();
-    pinch = { view: visibleView(), span: Math.max(1, distance(a, b)), center: midpoint(a, b) };
+    pinch = { span: Math.max(1, distance(a, b)), center: midpoint(a, b) };
   }
   dialog.onpointermove = event => {
     const last = pointers.get(event.pointerId);
@@ -329,6 +331,10 @@ function gestures(dialog, { wake, tap, swipe, visibleView, adjust }) {
     pointers.set(event.pointerId, event);
     if (pointers.size > 2) return;
     if (pointers.size === 2) {
+      // The image can load or keep animating between touchdown and motion.
+      // Sample it once, when the first move can actually change the view.
+      pinch.view ??= visibleView();
+      if (!pinch.view) return;
       const [a, b] = pointers.values();
       adjust(distance(a, b) / pinch.span, pinch.center, midpoint(a, b), pinch.view);
     } else if (pinched || dragged || distance(start, event) > 5) {
@@ -354,4 +360,5 @@ function gestures(dialog, { wake, tap, swipe, visibleView, adjust }) {
     if (pointers.delete(event.pointerId)) resetPinch();
     if (!pointers.size) dialog.classList.remove('dragging');
   };
+  return resetPinch;
 }

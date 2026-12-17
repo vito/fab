@@ -671,13 +671,29 @@ try {
   assert(after.width > before.width);
   near(after.x + (290 - before.x) * after.width / before.width, 290);
   near(after.y + (360 - before.y) * after.height / before.height, 360);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.keyboard.press('0');
-
   const cdp = await page.context().newCDPSession(page);
   const touch = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', {
     type, touchPoints: xs.map((x, id) => ({ x, y: 375, id })),
   });
+
+  // Touch down mid-zoom but don't spread until the transition finishes.
+  // Even a small spread must enlarge the currently visible screenshot.
+  await page.keyboard.press('0');
+  await image.evaluate(img => {
+    img.closest('dialog').querySelector('.viewer-zoom').click();
+    const [motion] = img.getAnimations();
+    motion.pause();
+    motion.currentTime = 45;
+  });
+  await touch('touchStart', 115, 215);
+  await image.evaluate(img => img.getAnimations()[0].finish());
+  const settled = await image.boundingBox();
+  await touch('touchMove', 110, 220);
+  await touch('touchEnd');
+  near((await image.boundingBox()).width, settled.width * 1.1);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.keyboard.press('0');
+
   // Translation while contracting must not add zoom at the fit limit,
   // regardless of which pointer's move is delivered first.
   for (const direction of [-1, 1]) {
@@ -704,11 +720,43 @@ try {
   await page.keyboard.press('Escape');
   await viewer.waitFor({state: 'detached'});
   assert(await thumb.evaluate(el => el === document.activeElement));
+
+  // Begin a pinch before the PNG arrives. Several moves must apply the
+  // total span ratio just once, including motion while loading.
+  const delayed = Promise.withResolvers();
+  await page.route('**/delayed-preview.png', async route => {
+    await delayed.promise;
+    await route.fulfill({contentType: 'image/png', body: Buffer.from(preview, 'base64')});
+  });
+  const thumbImage = thumb.locator('img');
+  const src = await thumbImage.evaluate(img => {
+    const src = img.src;
+    img.src = '/delayed-preview.png';
+    return src;
+  });
   await thumb.click();
+  await touch('touchStart', 115, 215);
+  await touch('touchMove', 113, 217);
+  assert(await image.evaluate(img => img.hidden));
+  delayed.resolve();
   await image.waitFor();
+  await thumbImage.evaluate((img, src) => img.src = src, src);
+  await page.unroute('**/delayed-preview.png');
+  for (let i = 2; i <= 6; i++) await touch('touchMove', 115 - 2 * i, 215 + 2 * i);
+  // Chromium may coalesce the last pointer moves until the next frame.
+  await page.waitForFunction(w => document.querySelector('.private-viewer img').getBoundingClientRect().width >= w - 1, fit.width * 1.24);
+  const spread = await image.boundingBox();
+  anchored(spread, 165, 375);
+  near(spread.width, fit.width * 1.24);
+
+  // Switching to a smaller crop under the same fingers starts a new baseline.
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
   await image.waitFor();
+  await touch('touchMove', 103, 258);
+  await touch('touchEnd');
+  near((await image.boundingBox()).width, 320 * 155 / 124);
+  await page.keyboard.press('0');
   await page.keyboard.press('+');
   assert((await image.boundingBox()).width > 320);
   await page.keyboard.press('1');
