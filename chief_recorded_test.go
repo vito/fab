@@ -64,7 +64,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/images/") || r.URL.Path == "/v1/brief" || (r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/proposals")) {
+		if strings.HasPrefix(r.URL.Path, "/v1/images/") || r.URL.Path == "/v1/brief" || strings.HasSuffix(r.URL.Path, "/proposals") || strings.HasSuffix(r.URL.Path, "/proposals/withdraw") {
 			st := drafts.Load()
 			Handler(st, &Runner{Store: st}).ServeHTTP(w, r)
 			return
@@ -165,6 +165,13 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-3","toolName":"prompts","arguments":"{\"workstream\":\"work\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-3","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"check-4","toolName":"readNote","arguments":"{\"id\":\"/work/oops\"}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"check-4","text":"result"}]}`))
 				msgs = append(msgs, json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"draft","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Export\",\"by\":\"USER\",\"imageIds\":[\"`+history[0].Images[0].ID+`\"],\"captions\":[\"Source screenshot\"]}"}]}`), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"draft","text":"result"}]}`))
+				old, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/csv", Kind: "TASK", Text: "Export CSV"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				msgs = append(msgs,
+					json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"withdraw","toolName":"withdrawNoteProposal","arguments":"{\"id\":\"/atlas/csv\",\"version\":\"%s\",\"reason\":\"Covered by atlas/export\"}"}]}`, old.Version)),
+					json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"withdraw","text":"result"}]}`))
 			} else {
 				raw, _ := json.Marshal(msgs)
 				var seed []engineMessage
@@ -172,7 +179,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 					t.Fatal(err)
 				}
 				replayed, err := publicOutput(seed, "list please")
-				if err != nil || len(replayed) != 11 {
+				if err != nil || len(replayed) != 13 {
 					t.Fatal("incomplete replay", err)
 				}
 				for _, m := range []AgentMessage{history[0].Output[0], replayed[0]} {
@@ -193,12 +200,15 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 					t.Fatal("lost note call or revision history")
 				}
 				ps, err := st.proposals(ctx, id)
-				if err != nil || len(ps) != 1 || ps[0].Note.ID != "atlas/export" || !strings.Contains(string(raw), ps[0].Version) {
+				if err != nil || len(ps) != 2 || ps[1].Note.ID != "atlas/export" || !strings.Contains(string(raw), ps[1].Version) {
 					t.Fatalf("proposal missing after restart: %v %v %s", ps, err, replayed[9].Blocks[0].Text)
 				}
+				msgs = append(msgs,
+					json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"list","toolName":"noteProposals","arguments":"{}"}]}`),
+					json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"list","text":"result"}]}`))
 				// A fresh chief refining the draft omits by. It must not overwrite
 				// the first turn's explicit owner attribution with a tool default.
-				msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"refine","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Revised\",\"version\":\"%s\"}"}]}`, ps[0].Version)), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"refine","text":"result"}]}`))
+				msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"refine","toolName":"proposeNote","arguments":"{\"id\":\"/atlas/export\",\"kind\":\"TASK\",\"text\":\"Revised\",\"version\":\"%s\"}"}]}`, ps[1].Version)), json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"refine","text":"result"}]}`))
 				putNotes(t, &Runner{Store: st}, NoteInput{ID: "atlas/old", Kind: "TASK", Text: "Rename"}, NoteInput{ID: "atlas/temp", Kind: "DECISION", Text: "Temporary"})
 				msgs = append(msgs,
 					json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"rename","toolName":"proposeNoteMove","arguments":"{\"id\":\"/atlas/old\",\"to\":\"/atlas/new\",\"reason\":\"Clearer\"}"}]}`),
@@ -226,7 +236,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 				if !strings.Contains(string(raw), "include events") || !strings.Contains(string(raw), "and prompts") {
 					t.Fatal("missing follow-ups in reconstructed seed")
 				}
-				if len(history[0].Output) != 13 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
+				if len(history[0].Output) != 15 || history[0].Output[1].Blocks[0].Errored || history[0].Output[1].Blocks[0].Text == "" {
 					t.Fatalf("tool exchange: %+v", history[0])
 				}
 			}
@@ -290,7 +300,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				frame, ok := info.display(ctx, "GET", h)
-				if ok && frame.Step == []int{6, 4}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
+				if ok && frame.Step == []int{7, 5}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
 					t.Logf("recorded display: %+v", frame)
 					break
 				}
@@ -307,12 +317,17 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			if i == 1 {
 				ps, err := st.proposals(ctx, id)
-				if err != nil || len(ps) != 3 || len(ps[0].Note.Images) != 1 || ps[0].Note.Text != "Revised" || ps[0].Note.By != "USER" ||
-					ps[1].Move == nil || ps[1].Move.To != "atlas/new" || ps[2].Operation != "deletion" || ps[2].Note.ID != "atlas/temp" {
+				if err != nil || len(ps) != 4 || len(ps[1].Note.Images) != 1 || ps[1].Note.Text != "Revised" || ps[1].Note.By != "USER" ||
+					ps[2].Move == nil || ps[2].Move.To != "atlas/new" || ps[3].Operation != "deletion" || ps[3].Note.ID != "atlas/temp" {
 					t.Fatalf("proposal refinement and operations: %v %v", ps, err)
 				}
-				if len(out) != 7 || len(out[6].Blocks) != 1 || out[6].Blocks[0].Kind != "TEXT" {
+				if len(out) != 9 || len(out[8].Blocks) != 1 || out[8].Blocks[0].Kind != "TEXT" {
 					t.Fatal("unexpected blocks on plain model reply")
+				}
+				var listed []proposal
+				if err := json.Unmarshal([]byte(out[1].Blocks[0].Text), &listed); err != nil || len(listed) != 2 || listed[0].State != "withdrawn" ||
+					listed[0].Withdrawal != "Covered by atlas/export" || listed[0].Note.Text != "Export CSV" || listed[1].State != "pending" {
+					t.Fatalf("next chief's noteProposals: %v %v", listed, err)
 				}
 			}
 			x := history.latest()
@@ -330,7 +345,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", proposalRequest{Version: ps[0].Version, Note: NoteInput{ID: "atlas/export"}}); err != nil {
+				if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "accept", proposalRequest{Version: ps[1].Version, Note: NoteInput{ID: "atlas/export"}}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := st.db.Exec(`DELETE FROM conversation_proposals; DELETE FROM conversation_turns;`); err != nil {

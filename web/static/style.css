@@ -255,6 +255,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
 .proposal-ref, .btn.proposal-ref { display: flex; gap: 10px; flex-wrap: wrap; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; margin-bottom: 6px; }
 .btn.proposal-ref { height: auto; padding-block: 6px; color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }
+.withdrawal { margin-bottom: 10px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.withdrawal summary { width: fit-content; color: var(--accent); cursor: pointer; list-style: disclosure-closed inside; }
+.withdrawal [open] summary { list-style-type: disclosure-open; }
+.withdrawal .proposal { margin-top: 6px; color: var(--fg); }
 .proposal-panel { display: flex; flex-direction: column; min-height: 0; gap: 8px; border-left: 1px solid var(--border); padding-left: 16px; }
 .proposal-panel h2 { font-size: 17px; }
 .proposal-cards { overflow: auto; overscroll-behavior: contain; padding: 4px; }

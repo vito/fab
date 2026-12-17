@@ -10,8 +10,10 @@ gets scoped decisions, not your chat history.
 
 Ask for proposals if you want to review changes first. Accepting a TASK
 records work; it **doesn't start it**. Accept the TASK before its questions.
-If the underlying note changed, dismiss the stale proposal and ask for a
-new one. You can also explicitly ask the chief to write or start directly.
+The chief can withdraw a superseded draft in the same conversation. The
+draft and reason stay in the chat; nothing changes in Memory. You can
+also dismiss a stale proposal and ask for a new one, or explicitly ask
+the chief to write or start directly.
 
 Treat conversations, including tool inputs and results, as durable. Don't
 paste secrets. Attach images at the start of a turn, not as follow-ups.

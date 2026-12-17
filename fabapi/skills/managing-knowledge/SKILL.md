@@ -39,7 +39,10 @@ existing notes and `noteProposals()` for edits and outcomes. Refine the same pat
 with the latest proposal version and full revised text. Keep discussing
 without waiting for approval. The owner reviews drafts independently; a new
 enclosing TASK must be accepted before its QUESTION. Don't assume acceptance,
-override edits or retry a dismissal on your own.
+override edits or retry a dismissal on your own. If later work makes a pending
+proposal obsolete in this conversation, use `withdrawNoteProposal` with its
+current version and a short reason. It leaves the draft in history and does
+not undo a write. If the proposal changed, reread before deciding what to do.
 
 For a move or rename use `proposeNoteMove` with both full paths. It includes
 all notes below the source. `proposeNoteDeletion` concerns one note and all
@@ -102,8 +105,11 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
 
 **Before `answerNote`**, check `noteProposals()` in Conversations. If the
 owner answers while the QUESTION is only a draft, use `proposeNote` to fold
-the answer into the pending TASK at its latest version. Suggest that the
-owner dismiss the obsolete QUESTION rather than accept it.
+the answer into the pending TASK at its latest version. Once that succeeds,
+use `withdrawNoteProposal` on the obsolete QUESTION with its current version
+and a short reason (e.g. “CSV is now in the export brief”). If either draft
+changed, reread `noteProposals()` and respect the owner's edits or decision;
+don't automatically retry with a newer version.
 
 Use `answerNote` only for a recorded, open QUESTION. First use `readNote`
 and `scopes()` to find enclosing and waiting workstreams. Check each with

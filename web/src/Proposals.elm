@@ -154,6 +154,9 @@ reference p =
         n =
             p.note
 
+        operationDraft scope =
+            [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+
         label =
             case p.operation of
                 Draft ->
@@ -183,8 +186,41 @@ reference p =
                         , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
                         ]
 
+        "withdrawn" ->
+            div [ class "withdrawal small" ]
+                [ Html.strong [] [ text ("Withdrawn by chief · " ++ label) ]
+                , div [] [ text p.withdrawal ]
+                , Html.details []
+                    [ Html.summary [] [ text "View draft" ]
+                    , div [ class "proposal card" ]
+                        (case p.operation of
+                            Draft ->
+                                [ diff p.base n ]
+
+                            MoveNote to notes refs ->
+                                operationDraft (moveScope n.id to notes refs)
+
+                            DeleteNoteProposal ->
+                                operationDraft Ui.none
+                        )
+                    ]
+                ]
+
         _ ->
             span [ class "proposal-ref small muted" ] [ text ("Dismissed " ++ label) ]
+
+
+outcome : Proposal -> String
+outcome p =
+    case p.state of
+        "accepted" ->
+            "Accepted"
+
+        "withdrawn" ->
+            "Withdrawn by chief: " ++ p.withdrawal
+
+        _ ->
+            "Dismissed"
 
 
 recovery : Model -> List Proposal -> Maybe Proposal
@@ -233,6 +269,20 @@ moveVerb from to =
     if parent from == parent to then "Rename" else "Move"
 
 
+moveScope : String -> String -> List String -> List String -> Html msg
+moveScope from to notes refs =
+    let
+        path source =
+            div [ class "mono" ] [ text ("/" ++ source ++ " → /" ++ to ++ String.dropLeft (String.length from) source) ]
+    in
+    div []
+        [ Ui.when (List.length notes > 1)
+            (div [] (text "Also moves:" :: List.map path (List.drop 1 notes)))
+        , Ui.when (refs /= [])
+            (div [] [ text "Updates references in ", Ui.mono (String.join ", " (List.map ((++) "/") refs)) ])
+        ]
+
+
 reviewCard : Model -> Proposal -> Html Msg
 reviewCard m p =
     let
@@ -249,7 +299,7 @@ reviewCard m p =
                 , Html.details [ class "small" ]
                     [ Html.summary [] [ text "Source note" ], diff Nothing n ]
                 , if p.state /= "pending" then
-                    Html.strong [] [ text (if p.state == "accepted" then "Accepted" else "Dismissed") ]
+                    Html.strong [] [ text (outcome p) ]
 
                   else if Dict.get n.id m.seen /= Just p.version then
                     Ui.btn "" [ onClick (Open p.version) ] [ text "Review update ↑" ]
@@ -272,17 +322,11 @@ reviewCard m p =
             let
                 verb =
                     moveVerb n.id to
-
-                path source =
-                    div [ class "mono" ] [ text ("/" ++ source ++ " → /" ++ to ++ String.dropLeft (String.length n.id) source) ]
             in
             action verb
                 (div [ class "proposal-diff" ]
                     [ Html.ins [ class "mono" ] [ text ("→ /" ++ to) ]
-                    , Ui.when (List.length notes > 1)
-                        (div [] (text "Also moves:" :: List.map path (List.drop 1 notes)))
-                    , Ui.when (refs /= [])
-                        (div [] [ text "Updates references in ", Ui.mono (String.join ", " (List.map ((++) "/") refs)) ])
+                    , moveScope n.id to notes refs
                     , Ui.moveHint
                     ]
                 )
@@ -365,7 +409,10 @@ card m p =
 
             ( _, Just draft ) ->
                 div []
-                    [ problem "This proposal was reviewed elsewhere. Copy any unsaved edits before discarding them."
+                    [ problem
+                        ((if p.state == "withdrawn" then outcome p else "This proposal was reviewed elsewhere.")
+                            ++ " Copy any unsaved edits before discarding them."
+                        )
                     , editor busy draft
                     , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
                     ]
@@ -373,7 +420,7 @@ card m p =
             _ ->
                 div [ class "proposal-receipt" ]
                     [ diff p.base n
-                    , Html.strong [ class "row" ] [ text (if p.state == "accepted" then "Accepted" else "Dismissed") ]
+                    , Html.strong [ class "row" ] [ text (outcome p) ]
                     ]
         , Ui.when (p.state == "pending") (Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
         ]

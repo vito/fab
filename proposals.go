@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Independent of the agent transcript: the callback can commit before the
@@ -26,8 +27,9 @@ type proposal struct {
 	Note         Note         `json:"note"`
 	Operation    string       `json:"operation,omitempty"` // empty for note drafts
 	Reason       string       `json:"reason,omitempty"`
+	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
-	Prerequisite string       `json:"prerequisite,omitempty"` // derived only for display
+	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
 }
 
 // New results and new or reopened questions go under their intended TASK.
@@ -36,7 +38,7 @@ func (p proposal) needsParent() bool {
 	if p.Note.Kind == "RESULT" {
 		return p.Base == nil
 	}
-	return p.Note.NeedsAnswer() && (p.Base == nil || !p.Base.NeedsAnswer())
+	return p.Note.newOrReopenedQuestion(p.Base)
 }
 
 type proposalRequest struct {
@@ -52,12 +54,21 @@ type proposalRequest struct {
 }
 
 var (
-	errProposalChanged = errors.New("proposal changed or already reviewed; check the latest version")
-	errBaseChanged     = errors.New("note changed since proposal; dismiss and propose again against the current note")
+	errProposalChanged = errors.New("proposal changed or no longer pending; check the latest version")
+	errBaseChanged     = errors.New("note changed since proposal; dismiss or withdraw and propose again against the current note")
 )
 
 func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=? ORDER BY seq`, id)
+	return readProposals(ctx, s.db, id, "")
+}
+
+// When checking a proposed TASK's dependents, resolve only pending descendants.
+func readProposals(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id, pendingUnder string) ([]proposal, error) {
+	rows, err := db.QueryContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=?1
+		AND (?2='' OR (pending AND target GLOB ?2 || '/*')) ORDER BY seq`, id, pendingUnder)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +90,7 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 	}
 	for i, p := range out {
 		if p.State == "pending" && p.needsParent() {
-			out[i].Prerequisite, err = proposedParent(ctx, s.db, id, p.Note.ID)
+			out[i].Prerequisite, err = proposedParent(ctx, db, id, p.Note.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -216,7 +227,9 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	if req.Version != p.Version || fresh && action != "propose" {
 		return p, errProposalChanged
 	}
-	if action != "dismiss" {
+	// Retiring a draft doesn't depend on the note or finding still being current.
+	retire := action == "dismiss" || action == "withdraw"
+	if !retire {
 		var base *Note
 		n, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, target))
 		if err == nil {
@@ -244,7 +257,7 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		p.Finding = req.Finding
 	}
 	var source *findingRow
-	if p.Finding != "" && action != "dismiss" {
+	if p.Finding != "" && !retire {
 		if p.Base != nil {
 			return p, ErrInvalidNote{"link existing work from Findings instead"}
 		}
@@ -256,18 +269,25 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			return p, err
 		}
 	}
-	switch action {
-	case "propose", "edit":
-		if action == "propose" {
-			if req.Turn != turn || !(threadSummary{State: state}).active() {
-				return p, errBusy
-			}
-			if !slices.Contains(p.Turns, turn) {
-				p.Turns = append(p.Turns, turn)
-			}
+	if action == "propose" || action == "withdraw" {
+		if req.Turn != turn || !(threadSummary{State: state}).active() {
+			return p, errBusy
 		}
+		if !slices.Contains(p.Turns, turn) {
+			p.Turns = append(p.Turns, turn)
+		}
+	}
+	wasTask := !fresh && p.Operation == "" && p.Note.Kind == "TASK"
+	switch action {
+	case "withdraw":
+		p.Withdrawal = strings.TrimSpace(req.Reason)
+		if p.Withdrawal == "" || utf8.RuneCountInString(p.Withdrawal) > 240 {
+			return p, ErrInvalidNote{"give a withdrawal reason of 1–240 characters"}
+		}
+		p.State = "withdrawn"
+	case "propose", "edit":
 		if !fresh && req.Operation != p.Operation || action == "edit" && p.Operation != "" {
-			return p, ErrInvalidNote{"cannot change proposal type; dismiss first"}
+			return p, ErrInvalidNote{"cannot change proposal type; dismiss or withdraw first"}
 		}
 		if req.Operation != "" {
 			if p.Base == nil {
@@ -336,6 +356,23 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	default:
 		return p, ErrNotFound
 	}
+	// Check before replacing the stored TASK: a chief must not orphan a
+	// draft or silently change which TASK it will block on acceptance.
+	if wasTask && (action == "withdraw" || action == "propose" && p.Note.Kind != "TASK") {
+		drafts, err := readProposals(ctx, tx, id, target)
+		if err != nil {
+			return p, err
+		}
+		var dependents []string
+		for _, draft := range drafts {
+			if draft.Prerequisite == target {
+				dependents = append(dependents, draft.Note.Kind+" /"+draft.Note.ID)
+			}
+		}
+		if len(dependents) > 0 {
+			return p, ErrInvalidNote{"TASK /" + target + " is required; resolve dependent drafts first: " + strings.Join(dependents, ", ")}
+		}
+	}
 	p.Version = rand.Text()
 	data, err := json.Marshal(p)
 	if err != nil {
@@ -373,6 +410,14 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) propose(w http.ResponseWriter, r *http.Request) {
 	s.changeProposal(w, r, "propose")
+}
+
+func (s *server) withdrawProposal(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Fab-Client") != "chief" || r.Header.Get("X-Fab-Persistent") != "1" {
+		httpError(w, 403, errors.New("only a conversation chief can withdraw a proposal"))
+		return
+	}
+	s.changeProposal(w, r, "withdraw")
 }
 
 func (s *server) reviewProposal(w http.ResponseWriter, r *http.Request) {

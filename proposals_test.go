@@ -71,6 +71,197 @@ func TestConversationProposal(t *testing.T) {
 	}
 }
 
+func TestWithdrawProposal(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	r := &Runner{Store: s}
+	id, err := s.accept(ctx, "", "Revise export", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(s, r))
+	defer srv.Close()
+	path := chats + "/" + id + "/proposals"
+	n := NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Original"}
+	putNotes(t, r, n)
+	n.Text = "Draft revision"
+	var draft, other proposal
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: n}, 200, &draft)
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/import", Kind: "TASK", Text: "Import"}}, 200, &other)
+	req := proposalRequest{Turn: 1, Note: NoteInput{ID: n.ID}, Version: draft.Version, Reason: "Superseded"}
+	call(t, srv, "POST", path+"/withdraw", req, 403, nil)
+	withdraw := func(want error) {
+		t.Helper()
+		_, err := r.changeProposal(ctx, id, "withdraw", req)
+		if !errors.Is(err, want) {
+			t.Fatalf("withdraw: %v, want %v", err, want)
+		}
+	}
+	if err := s.checkpoint(ctx, turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	withdraw(errBusy)
+	if _, err := s.accept(ctx, id, "Already handled", "", false); err != nil {
+		t.Fatal(err)
+	}
+	withdraw(errBusy) // old turn
+	req.Turn = 2
+	for _, reason := range []string{" \n", strings.Repeat("a", 241)} {
+		req.Reason = reason
+		var bad ErrInvalidNote
+		if _, err := r.changeProposal(ctx, id, "withdraw", req); !errors.As(err, &bad) {
+			t.Fatal(err)
+		}
+	}
+	n.Text = "Shipped instead"
+	putNotes(t, r, n) // the base is stale, not the proposal
+	req.Reason = " Already shipped "
+	withdraw(nil)
+	withdraw(errProposalChanged)
+	for _, suffix := range []string{"", "/accept", "/dismiss", "/edit"} {
+		call(t, srv, "POST", path+suffix, req, 409, nil)
+	}
+	var d threadDetail
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
+	if d.Conversation.Pending != 1 || len(d.Proposals) != 2 || d.Proposals[1].Version != other.Version || d.Proposals[1].State != "pending" {
+		t.Fatal(d)
+	}
+	p := d.Proposals[0]
+	if p.State != "withdrawn" || p.Withdrawal != "Already shipped" || p.Version == draft.Version || !slices.Equal(p.Turns, []int{1, 2}) ||
+		p.Note.Text != draft.Note.Text || p.Base == nil || p.Base.Text != "Original" {
+		t.Fatal(p)
+	}
+	if current, hist, err := s.Note(ctx, n.ID); err != nil || current.Text != n.Text || len(hist) != 2 {
+		t.Fatal(current, hist, err)
+	}
+	req.Version = p.Version
+	withdraw(errProposalChanged) // even at the current version, settled is final
+	call(t, srv, "POST", path+"/dismiss", req, 409, nil)
+}
+
+func TestWithdrawRequiredTask(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	putNotes(t, r, NoteInput{ID: "atlas", Kind: "TASK", Text: "Atlas"})
+	id, err := r.Store.accept(ctx, "", "Export", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := func(n NoteInput) proposalRequest {
+		t.Helper()
+		p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proposalRequest{Turn: 1, Version: p.Version, Note: n, Reason: "Superseded"}
+	}
+	task := draft(NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export"})
+	blocking := true
+	q := draft(NoteInput{ID: "atlas/export/format", Kind: "QUESTION", Text: "Format?", Blocking: &blocking})
+	result := draft(NoteInput{ID: "atlas/export/tests/csv", Kind: "RESULT", Text: "Passed"})
+	// This result needs a nearer draft, not the TASK being withdrawn.
+	nested := draft(NoteInput{ID: "atlas/export/pdf", Kind: "TASK", Text: "PDF"})
+	other := draft(NoteInput{ID: "atlas/export/pdf/test", Kind: "RESULT", Text: "Passed"})
+
+	for i, child := range []proposalRequest{q, result} {
+		_, err := r.changeProposal(ctx, id, "withdraw", task)
+		var bad ErrInvalidNote
+		if !errors.As(err, &bad) || !strings.Contains(err.Error(), result.Note.ID) ||
+			strings.Contains(err.Error(), q.Note.ID) != (i == 0) || strings.Contains(err.Error(), other.Note.ID) {
+			t.Fatalf("wrong dependent drafts: %v", err)
+		}
+		ps, err := r.Store.proposals(ctx, id)
+		if err != nil || len(ps) != 5 || ps[0].State != "pending" || ps[0].Version != task.Version ||
+			ps[i+1].Prerequisite != task.Note.ID || ps[i+1].Version != child.Version {
+			t.Fatal(ps, err)
+		}
+		if _, err := r.changeProposal(ctx, id, "accept", child); err == nil {
+			t.Fatal("attached draft to umbrella TASK")
+		}
+		if _, err := r.changeProposal(ctx, id, "withdraw", child); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.changeProposal(ctx, id, "withdraw", task); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := r.Store.proposals(ctx, id)
+	if err != nil || len(ps) != 5 || ps[0].State != "withdrawn" || ps[4].Prerequisite != nested.Note.ID || ps[4].Version != other.Version {
+		t.Fatal(ps, err)
+	}
+}
+
+func TestWithdrawOnlyTaskForDroppedQuestion(t *testing.T) {
+	ctx := t.Context()
+	r := &Runner{Store: openTestStore(t)}
+	id, err := r.Store.accept(ctx, "", "Export", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export"}, Reason: "Superseded"}
+	q := proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas/export/format", Kind: "QUESTION", Text: "Format?"}}
+	for _, req := range []*proposalRequest{&task, &q} {
+		p, err := r.changeProposal(ctx, id, "propose", *req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Version = p.Version
+	}
+	// The owner wants to record the question as dropped, not dismiss the draft.
+	q.Note.Status = "DROPPED"
+	edited, err := r.changeProposal(ctx, id, "edit", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Version = edited.Version
+	var bad ErrInvalidNote
+	_, err = r.changeProposal(ctx, id, "withdraw", task)
+	if !errors.As(err, &bad) || !strings.Contains(bad.Reason, q.Note.ID) {
+		t.Fatalf("expected withdrawal to name the dropped question, got %v", err)
+	}
+	ps, err := r.Store.proposals(ctx, id)
+	if err != nil || len(ps) != 2 || ps[1].Prerequisite != task.Note.ID {
+		t.Fatal(ps, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", task); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := r.changeProposal(ctx, id, "accept", q); err != nil || p.Note.Status != "DROPPED" {
+		t.Fatal(p, err)
+	}
+}
+
+func TestOwnerReviewBeforeWithdrawal(t *testing.T) {
+	for _, action := range []string{"edit", "accept", "dismiss"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			r := &Runner{Store: openTestStore(t)}
+			id, err := r.Store.accept(ctx, "", "Explore", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := proposalRequest{Turn: 1, Note: NoteInput{ID: "atlas", Kind: "TASK", Text: "Draft"}}
+			draft, err := r.changeProposal(ctx, id, "propose", req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Version, req.Note.Text = draft.Version, "Owner edit"
+			owner, err := r.changeProposal(ctx, id, action, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Reason = "Obsolete"
+			if _, err := r.changeProposal(ctx, id, "withdraw", req); !errors.Is(err, errProposalChanged) {
+				t.Fatal(err)
+			}
+			ps, err := r.Store.proposals(ctx, id)
+			if err != nil || len(ps) != 1 || ps[0].Version != owner.Version || ps[0].State != owner.State || ps[0].Note.Text != owner.Note.Text || ps[0].Withdrawal != "" {
+				t.Fatal(ps, err)
+			}
+		})
+	}
+}
+
 func TestProposedResult(t *testing.T) {
 	ctx := t.Context()
 	r := &Runner{Store: openTestStore(t)}
@@ -166,6 +357,15 @@ func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	if err != nil || ps[0].Prerequisite != task.Note.ID {
 		t.Fatal(ps, err)
 	}
+	// A chief refinement must not let the already-reviewed question fall
+	// back to the umbrella TASK without changing the question's version.
+	decision := task
+	decision.Turn, decision.Note.Kind = 1, "DECISION"
+	var bad ErrInvalidNote
+	_, err = (&Runner{Store: s}).changeProposal(ctx, id, "propose", decision)
+	if !errors.As(err, &bad) || !strings.Contains(bad.Reason, q.Note.ID) {
+		t.Fatalf("expected refinement to name the blocking question, got %v", err)
+	}
 	if _, err := (&Runner{Store: s}).changeProposal(ctx, id, "accept", q); err == nil {
 		t.Fatal("attached question to umbrella task")
 	}
@@ -216,6 +416,12 @@ func TestProposalsRaceAcrossConversations(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids[i], versions[i] = id, p.Version
+	}
+	// Even the same target and turn cannot withdraw another thread's draft.
+	if _, err := (&Runner{Store: s}).changeProposal(ctx, ids[0], "withdraw", proposalRequest{
+		Turn: 1, Version: versions[1], Reason: "Duplicate", Note: NoteInput{ID: path},
+	}); !errors.Is(err, errProposalChanged) {
+		t.Fatal(err)
 	}
 	accept := func(i, j int) error {
 		_, err := (&Runner{Store: s}).changeProposal(ctx, ids[i], "accept", proposalRequest{Version: versions[j], Note: NoteInput{ID: path}})

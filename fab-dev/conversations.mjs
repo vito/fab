@@ -897,6 +897,41 @@ try {
   assert.equal(await search.inputValue(), 'Another look');
   console.log('✔ navigation retires pending jumps; phrase replaces turn URL without exposing search');
 
+  const drafts = await probe([
+    { id: 'probe/csv', kind: 'TASK', text: 'Export CSV only' },
+    { id: 'probe/export', kind: 'TASK', text: 'Support both formats' },
+  ]);
+  const [csv] = await (await page.request.get(drafts)).json();
+  await panel.locator('.proposal').first().getByText('Edit', { exact: true }).click();
+  await panel.getByLabel('Note text').fill('Unsaved words');
+  const withdraw = async (path, { note, version }, reason) => {
+    const res = await page.request.post(path + '/withdraw', {
+      headers: { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' },
+      data: { turn: 1, note: { id: note.id }, version, reason },
+    });
+    assert(res.ok(), await res.text());
+  };
+  await withdraw(drafts, csv, 'Covered by the combined export.');
+  await panel.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
+  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved words');
+  assert.equal(await button('Save draft').count(), 0);
+  await button('Discard local edits').click();
+  const receipt = panel.locator('[data-path="probe/csv"]');
+  await receipt.locator('.proposal-receipt').getByText(/Withdrawn by chief: Covered by/).waitFor();
+  assert.equal(await receipt.locator('button').count(), 0);
+  await page.reload();
+  await button('Proposals · 1').waitFor();
+  const withdrawn = history.locator('.withdrawal');
+  await withdrawn.getByText('Withdrawn by chief · TASK · /probe/csv').waitFor();
+  await withdrawn.getByText('Covered by the combined export.').waitFor();
+  await withdrawn.getByText('View draft').click();
+  await withdrawn.getByText('Export CSV only').waitFor();
+  assert.equal(await withdrawn.locator('button').count(), 0);
+  await button('Proposals · 1').click();
+  await panel.getByText('Support both formats').waitFor();
+  assert.equal(await panel.locator('.proposal').count(), 1);
+  console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
+
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
@@ -1015,6 +1050,24 @@ try {
   await related.getByText('TASK /reports/orders').waitFor({ state: 'attached' });
   assert.equal(await related.getByText('TASK /orders/draft').count(), 0);
   console.log('✔ subtree move and owner-confirmed single-note deletion');
+
+  await postJSON('/v1/notes', { id: 'reports/ship', kind: 'TASK', text: 'Publish reports', blockedBy: ['reports/orders'] });
+  const renameDraft = await postJSON(ops + '/proposals', {
+    turn: 1, note: { id: 'reports/orders' }, operation: 'move', to: 'reports/sales', reason: 'Use the sales team name.',
+  });
+  await withdraw(ops + '/proposals', renameDraft, 'Keep the original report name.');
+  // Both paths have changed by the time the owner opens the saved preview.
+  await postJSON('/v1/scopes/reports%2Forders%2Fprivacy/move', { to: 'reports/orders/redaction' });
+  await postJSON('/v1/scopes/reports%2Fship/move', { to: 'reports/publish' });
+  await page.reload();
+  await withdrawn.getByText('Keep the original report name.').waitFor();
+  await withdrawn.getByText('View draft').click();
+  await withdrawn.getByText('Use the sales team name.').waitFor();
+  await withdrawn.getByText('/reports/orders/privacy → /reports/sales/privacy').waitFor();
+  await withdrawn.getByText('/reports/ship', { exact: true }).waitFor();
+  assert.doesNotMatch(await withdrawn.innerText(), /redaction|publish/);
+  assert.equal(await withdrawn.locator('button').count(), 0);
+  console.log('✔ withdrawn rename retains the original subtree and references after changes and reload');
 
   await page.locator('.chat-link').getByText('How long should we keep archived requests?').click();
   const longThread = history.locator('.chat-source');

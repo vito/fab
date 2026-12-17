@@ -90,7 +90,10 @@ let chiefContinuation: String! = """
 
   Check notes, briefs and noteProposals first. Skip progress recaps and
   duplicates. Refine drafts at the same id with the latest version; respect
-  owner edits and don't revive dismissals on your own.
+  owner edits and don't revive dismissals on your own. When later work
+  supersedes a pending proposal here, use withdrawNoteProposal with its
+  current version and why, not an owner dismissal. On conflict, reread
+  noteProposals and reassess; never blindly retry with a newer version.
   For a move or rename use proposeNoteMove; for deletion proposeNoteDeletion.
   Never simulate these by copying or dropping a note. Drafts aren't facts.
   Only the owner can confirm in the UI; acceptance isn't permission to start.
