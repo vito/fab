@@ -273,8 +273,9 @@ type Factory {
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
   - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
-    builder that is gone or stopped spawns a new one on the top of the
-    stack, with the gate's report in its task.
+    builder that is gone or stopped spawns a replacement on the stack
+    tip. After full merger an explicit repair starts on base with fresh
+    branches. Retry preserves the assigned round and owner guidance.
   - tick in build: re-reads the builder (respawning it on the branch if its
     session is gone). Ticks do nothing while a question is open.
   - steer: text added to the brief (the gate reads it) and sent together
@@ -432,7 +433,7 @@ type Factory {
     if (!kickback and !(s.failure.steers ?? []).isEmpty) {
       return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
     }
-    builderTask(s, resuming, guidance, "", kickback)
+    builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback)
   }
 
   """Preview Retry to a replacement when a canned kick-back step's send failed."""
@@ -440,6 +441,14 @@ type Factory {
     let d: Step! = JSON.decode(step)
     let s = sendFailed(d, "builder unreachable", d.sends, []).state
     builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
+  }
+
+  """Preview the prior findings and author context passed to review."""
+  reviewTask(state: String!): String! {
+    let s: State! = JSON.decode(state)
+    let g = rechecks(s, s.lastGate)
+    let previous = if (g == null) { "" } else { priorContext(g) }
+    previous + "\n" + gateBriefing(s)
   }
 
   """Preview the reporter's private assignment for the delivery checks."""
@@ -562,7 +571,7 @@ type Factory {
     }
     if (w == "kickback") {
       if (repairPreempted(s)) { return Observed() }
-      return liveBuilderFor(s, Observed(), guidanceOf(s, e))
+      return liveBuilderFor(s, Observed(), s.ownerRepair.guidance ?? guidanceOf(s, e))
     }
     if (w == "deliver") {
       return observeDeliver(s, prov, false)
@@ -613,15 +622,13 @@ type Factory {
     Observed(builderState: st)
   }
 
-  # Before a kick-back: if the builder is gone (its session ended: released,
-  # or fab restarted) or stopped, spawn a new one on the branch head with
-  # `guidance`, and record it in o.spawned.
+  # The replacement receives the assignment at spawn, not via step.sends.
   let liveBuilderFor(s: State!, o: Observed!, guidance: String!): Observed! {
     let r = o
     let b = builderOf(s)
     if (b == null) {
       r.spawned = spawnBuilder(s, guidance, true)
-      r.notes = r.notes + [`no builder to kick back to: spawned one on ${branchOf(s)}`]
+      r.notes = r.notes + ["no builder to kick back to: spawned a replacement"]
       return r
     }
     let h = b.handle
@@ -630,7 +637,7 @@ type Factory {
     }
     if (st.hasPrefix("gone") or st == "STOPPED") {
       r.spawned = spawnBuilder(s, guidance, true)
-      r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a new one on ${branchOf(s)} for the kick-back`]
+      r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a replacement for the kick-back`]
     }
     r
   }
@@ -815,7 +822,7 @@ type Factory {
       head: tip,
       base: repo.ref(base),
       decisions: scopeDecisions(s),
-      briefing: gateBriefing(s) + fixes.map { a => `\nFix ${reference(a.round, a.finding)} in ${a.commit}` }.join(""),
+      briefing: gateBriefing(s),
       finders: gateFinders,
       since: since,
       previous: previous,

@@ -387,7 +387,7 @@ let ticked(d: Step!, e: Event!, o: Observed!): Step! {
   }
   if (w == "kickback") {
     let g = d.state.lastGate!
-    return kickBack(d, o, "", `gate round ${g.round} blocked ${short(g.head)}: kicked back to the builder`)
+    return kickBack(d, o, `gate round ${g.round} blocked ${short(g.head)}: kicked back to the builder`)
   }
   if (w == "deliver") {
     return delivering(d, o)
@@ -544,6 +544,7 @@ let gating(d: Step!, o: Observed!): Step! {
   if (verdict == "PASS" or verdict == "BLOCK") {
     r.state.gates = gatesOf(d.state).reject { x => x.round == n } + [g]
     r.state.lastGate = g
+    r.state.ownerRepair = null
   } else if (review != null) {
     r.state.incomplete = r.state.incomplete + [g]
     if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
@@ -559,7 +560,7 @@ let gating(d: Step!, o: Observed!): Step! {
         r.state.pendingKickback = true
         return r.andTick
       }
-      return kickBack(r, o, "", `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
+      return kickBack(r, o, `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
     let checked = g.review
     let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
@@ -589,13 +590,11 @@ let refreshBeforeRepair(s: State!): Boolean! {
 # Only the automatic handoff can be overtaken by the last merge. An
 # explicit kick-back still assigns the repair, on a fresh plan if needed.
 let repairPreempted(s: State!): Boolean! {
-  s.pendingKickback and completedStack(s)
+  s.pendingKickback and s.ownerRepair == null and completedStack(s)
 }
 
-# Back to the builder with the last gate report (and the owner's guidance).
-# When the builder was gone (its session ended), observe spawned a new one
-# on the branch head with the report in its task, so nothing is sent.
-let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! {
+# A replacement already received the report at spawn.
+let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
   let err = o.error
   if (err != null) {
     if (d.state.pendingKickback) {
@@ -616,13 +615,13 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
   let spawned = o.spawned
   if (spawned != null) {
     r = r.withBuilder(spawned)
-    return r.move("build", `${reason} (builder ${spawned} spawned on ${branchOf(r.state)})`).waitOn(spawned)
+    return r.move("build", `${reason} (builder ${spawned} spawned)`).waitOn(spawned)
   }
   let b = builderOf(d.state)
   if (b == null) {
     return d.fail("gate", "there is no builder to kick back to")
   }
-  r.send(b.handle, kickBackMessage(r.state, guidance)).move("build", reason).waitOn(b.handle)
+  r.send(b.handle, kickBackMessage(r.state, r.state.ownerRepair.guidance ?? "")).move("build", reason).waitOn(b.handle)
 }
 
 let delivering(d: Step!, o: Observed!): Step! {
@@ -936,7 +935,9 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
     if (i == 2) {
       return r.stop("gate", "stopped by the owner")
     }
-    return kickBack(r, o, guidanceOf(d.state, e), "the owner kicked it back once more")
+    r.state.ownerRepair = OwnerRepair(round: r.state.round.gate, guidance: guidanceOf(d.state, e))
+    r.state.pendingKickback = true
+    return kickBack(r, o, "the owner kicked it back once more")
   }
   if (q.kind == "pr-closed") {
     if (i == 2) {
@@ -970,6 +971,12 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   }
   let where = if (f != null) { f.phase } else { "build" }
   if (where == "gate" or where == "deliver") {
+    let repair = d.state.ownerRepair
+    if (d.state.pendingKickback and repair != null and guidance != "") {
+      repair.guidance = (repair.guidance + "\n\n" + guidance).trimSpace
+      d.state.ownerRepair = repair
+      return d.move(where, "the owner asked to retry the repair handoff").andTick
+    }
     let r = if (guidance == "") { d } else { d.note("guidance has no use when retrying " + where + ": ignored") }
     return r.move(where, "the owner asked to retry").andTick
   }
@@ -1001,6 +1008,7 @@ let forSteer(s: State!): State! {
   s.mergedBefore = ""
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
+    s.ownerRepair = null
     s.round.build += 1
   }
   s.round.assignment += 1
@@ -1412,7 +1420,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     # Retry may already carry this round's kick-back, with owner guidance
     # inserted before the report. Match its unquoted heading, not the body.
     if (!guidance.split("\n").contains(kickBackHeading(s, toString(g.round)))) {
-      parts += ["", kickBackMessage(s, "")]
+      parts += ["", kickBackMessage(s, s.ownerRepair.guidance ?? "")]
     }
   } else if (!kickback and resuming and g != null) {
     parts += [
@@ -1528,7 +1536,7 @@ let gateBriefing(s: State!): String! {
   let parts = [s.workstream.title, "", s.workstream.brief]
   let ls = activeLayers(s)
   if (!mergedPrefix(s).isEmpty) {
-    parts += ["", `Review only the remaining change from ${s.workstream.base} to ${branchOf(s)}. Lower PRs already merged; their findings are historical, not requests to review merged code.`]
+    parts += ["", `Review only the remaining change from ${s.workstream.base} to ${branchOf(s)}. Lower PRs already merged; verify assigned fixes in the remaining change, not by reviewing merged code.`]
   }
   if (ls.length > 1) {
     parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
@@ -1552,6 +1560,12 @@ let gateBriefing(s: State!): String! {
       parts += ["", `The author's answers to round ${toString(g.round)}'s findings:`] + mine.map { a => `- #${toString(a.finding)}: ${answerText(a)}` }
     }
   }
+  let repair = s.ownerRepair
+  if (repair != null) {
+    parts += ["", `Verify the assigned repair from round ${repair.round} in this change, even if its original PR has merged.`]
+    if (repair.guidance != "") { parts += ["Guidance from the owner:", quoted(repair.guidance)] }
+  }
+  parts += previousFixes(s).map { a => `Fix ${reference(a.round, a.finding)} in ${a.commit}` }
   parts.join("\n").trimSpace
 }
 
@@ -1808,11 +1822,10 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   let current = gatesOf(s).find { g => g.round == s.round.gate }
   let outcome = `Delivery gate round ${s.round.gate}: `
   if (s.mergedBefore == "review") {
+    parts += ["", "The stack merged before review of this build."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
     if (attempt != null) {
-      parts += ["", `The stack merged before the rerun. Gate round ${attempt.round} at ${attempt.head} was incomplete.` + incompleteDetails(attempt)]
-    } else {
-      parts += ["", "The stack merged before review of this build."]
+      parts += [`Earlier gate round ${attempt.round} at ${attempt.head} was incomplete.` + incompleteDetails(attempt)]
     }
     parts += ["No new verdict was reached. Earlier verdicts are historical, not approval of this build."]
   } else if (s.mergedBefore == "repair") {

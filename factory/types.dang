@@ -126,6 +126,11 @@ type Question {
   design: Boolean! = false
 }
 
+type OwnerRepair {
+  round: Int!
+  guidance: String!
+}
+
 """
 Round counters.
 """
@@ -332,8 +337,11 @@ type State {
   # Cleared on reopen; the TASK and final report retain their history.
   resultEvidence: [String!]! = []
   lastGate: LastGate = null
-  # A completed stack review awaiting fresh PR state before automatic repair.
+  # A saved BLOCK awaiting handoff. An owner assignment survives the
+  # handoff and Build until the next verdict, unlike the write grant
+  # (round.repairGate) which ends at settlement.
   pendingKickback: Boolean! = false
+  ownerRepair: OwnerRepair = null
   # An already-merged stack can bypass review or repair without an owner
   # delivery decision. Empty for ordinary delivery.
   mergedBefore: String! = ""
