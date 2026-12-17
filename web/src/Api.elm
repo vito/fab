@@ -649,7 +649,7 @@ type alias Report =
     , at : Int
     , final : Bool
     , previous : Bool
-    , result : Maybe String
+    , result : Maybe Note
     }
 
 
@@ -658,7 +658,7 @@ report =
     D.map6 Report (str "name") (str "url") (time "at")
         (D.field "final" D.bool)
         (D.field "previous" D.bool)
-        (D.maybe (D.at [ "result", "id" ] D.string))
+        (D.maybe (D.field "result" note))
 
 
 {-| FeedEntry is one change, as /v1/events streams it; data is kept as

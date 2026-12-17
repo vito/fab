@@ -16,6 +16,7 @@ import Html.Attributes exposing (attribute, class, classList, disabled, href, id
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
+import Page.Completed as Completed
 import Page.Findings as Findings
 import Json.Decode as D
 import Json.Encode as E
@@ -35,6 +36,7 @@ type alias Model =
     , lastRead : Dict String Int
     , steerRequest : Int
     , steerEditedSinceSend : Bool
+    , revealSteer : Bool
     , upgrade : Upgrade
     , upgradeRequest : Int
     , tickRequest : Int
@@ -46,6 +48,7 @@ type alias Model =
     , queues : List Api.Queue
     , blockers : Dict String Note
     , cards : Needs.Model
+    , completed : Completed.Model
     , findings : Findings.Model
     , delete : Delete.Model
     , open : Set String
@@ -89,6 +92,7 @@ type Read
 
 type Msg
     = Loaded Int Read
+    | Completion Completed.Msg
     | Review Findings.Msg
     | CheckedUpgrade Int (Result Api.Error String)
     | UpgradeSession
@@ -125,6 +129,7 @@ init _ wsId agent =
             , lastRead = Dict.empty
             , steerRequest = 0
             , steerEditedSinceSend = False
+            , revealSteer = False
             , upgrade = Checking
             , upgradeRequest = 0
             , tickRequest = 0
@@ -136,6 +141,7 @@ init _ wsId agent =
             , queues = []
             , blockers = Dict.empty
             , cards = Needs.init
+            , completed = Completed.init
             , findings = Findings.inline wsId
             , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
@@ -165,6 +171,30 @@ scrollTo handle =
         |> Task.andThen (\_ -> Dom.getElement ("agent-" ++ handle))
         |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
         |> Task.attempt (\_ -> NoOp)
+
+
+-- Wait for the local POST to succeed and the form to move out of Done,
+-- in either order. A failed handoff can skip straight to Failed.
+revealContinuation : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+revealContinuation ( model, cmd ) =
+    if not model.revealSteer || model.steerStatus == Sending then
+        ( model, cmd )
+
+    else
+        case Maybe.map (\d -> d.ws.phase) model.detail of
+            Just "done" ->
+                ( model, cmd )
+
+            Nothing ->
+                ( model, cmd )
+
+            Just _ ->
+                ( { model | revealSteer = False }, cmd )
+                    |> withCmd
+                        (Dom.getElement "steer"
+                            |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
+                            |> Task.attempt (\_ -> NoOp)
+                        )
 
 
 reload : Model -> ( Model, Cmd Msg )
@@ -252,6 +282,7 @@ applyRead request response model =
                     |> Cmd.batch
                     |> Cmd.map (Loaded request)
                 )
+                    |> revealContinuation
 
         GotDetail (Err e) ->
             if e.status == 404 then
@@ -303,6 +334,9 @@ update shared msg model =
 
             else
                 ( model, Cmd.none )
+
+        Completion sub ->
+            ( { model | completed = Completed.update sub model.completed }, Cmd.none )
 
         Review sub ->
             let
@@ -389,7 +423,7 @@ update shared msg model =
             ( { model | steer = s, steerEditedSinceSend = True }, Cmd.none )
 
         DismissSteerStatus ->
-            ( { model | steerStatus = Idle }, Cmd.none )
+            ( { model | steerStatus = Idle, revealSteer = False }, Cmd.none )
 
         SendSteer ->
             if not (hasTarget model) || String.trim model.steer == "" then
@@ -400,7 +434,12 @@ update shared msg model =
                     next =
                         model.steerRequest + 1
                 in
-                ( { model | steerStatus = Sending, steerRequest = next, steerEditedSinceSend = False }
+                ( { model
+                    | steerStatus = Sending
+                    , steerRequest = next
+                    , steerEditedSinceSend = False
+                    , revealSteer = Maybe.map (\d -> d.ws.phase) model.detail == Just "done"
+                  }
                 , Api.steer model.id (String.trim model.steer) (Steered next)
                 )
 
@@ -416,9 +455,10 @@ update shared msg model =
                                 | steer = if model.steerEditedSinceSend then model.steer else ""
                                 , steerStatus = Receipt "Sent to the factory."
                             }
+                            |> revealContinuation
 
                     Err e ->
-                        ( { model | steerStatus = Receipt e.message }, Cmd.none )
+                        ( { model | steerStatus = Receipt e.message, revealSteer = False }, Cmd.none )
 
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
@@ -651,21 +691,48 @@ page shared model d =
     let
         st =
             withSubmissions d.delivery (stateOf d.state)
+
+        done =
+            d.ws.phase == "done"
+
+        ( results, context ) =
+            if done then Completed.splitNotes model.id model.notes else ( [], model.notes )
+
+        work =
+            div [ class "main" ]
+                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                , if done then
+                    details [ class "continue-work card" ]
+                        [ summary [] [ Ui.icon Icon.chevronRight, b [] [ text "Continue with a steer" ], span [ class "muted small" ] [ text "Reopens build" ] ]
+                        , steerBox model
+                        ]
+
+                  else
+                    steerBox model
+                , Ui.when (not done || d.agents /= []) (agentsSection shared model d)
+                , if done then
+                    details [ class "past-activity card" ]
+                        [ summary [] [ Ui.icon Icon.chevronRight, b [] [ text "Activity" ] ]
+                        , activity shared model d
+                        ]
+
+                  else
+                    activity shared model d
+                ]
     in
-    div []
+    div [ classList [ ( "completed", done ) ] ]
         [ header shared model d st
         , div [ class "layout" ]
-            [ div [ class "main" ]
-                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
-                , steerBox model
-                , agentsSection shared model d
-                , activity shared model d
-                ]
+            [ if done then Html.map Completion (Completed.outcomes model.completed d st results) else work
             , Html.aside [ class "rail" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                [ Ui.when done (Completed.evidence d.task st.prs)
+                , Ui.when done (instructions d)
+                , Ui.when (not done || model.needs /= [])
+                    (Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
+                        [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+                    )
                 , blockedBy d model
-                , delivery shared d st
+                , Ui.when (not done) (delivery shared d st)
                 , gates model.findings d st
                 , case List.filter (\g -> g.round == st.round.gate && g.attention /= "") st.gates of
                     g :: _ ->
@@ -685,9 +752,11 @@ page shared model d =
 
                     [] ->
                         Ui.none
-                , notesSection model
+                , Ui.when done (Completed.pullHistory d.task st.prs)
+                , notesSection { model | notes = context }
                 , detailsSection shared model d
                 ]
+            , Ui.when done work
             ]
         ]
 
@@ -771,10 +840,10 @@ header shared model d st =
                     [] ->
                         Ui.none
                 ]
-                ++ List.map Ui.prChip st.prs
+                ++ (if w.phase == "done" then [] else List.map Ui.prChip st.prs)
             )
         , stepper w.phase st.round (st.resultEvidence /= [])
-        , instructions d
+        , Ui.when (w.phase /= "done") (instructions d)
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
             Upgrading ->
@@ -1764,8 +1833,8 @@ delivery shared d st =
                                 div [ class "list-item" ]
                                     [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text (if r.previous then "Previous report" else "Final report") ]
                                     , case r.result of
-                                        Just id ->
-                                            a [ href (Api.readHref id) ] [ text "Result note" ]
+                                        Just result ->
+                                            a [ href (Api.readHref result.id) ] [ text "Result note" ]
 
                                         Nothing ->
                                             Ui.none

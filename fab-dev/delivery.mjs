@@ -26,14 +26,87 @@ try {
   direct.workstream.phase = direct.state.workstream.phase = 'done';
   direct.state.resultEvidence = ['note:9@2'];
   direct.state.report = {round: 0, status: 'done'};
+  const result = (name, text) => ({ id: 'orders/' + name, kind: 'RESULT', rev: 2, text });
+  const lead = result('published', '**Gross sales** match the CSV.\n\nCheck the ledger for refunds.');
+  const rows = [lead, result('one', 'First check\n\n**March** matches.'), result('two', 'Second check\n\nApril matches.'),
+    {id:'orders/child',kind:'TASK'}, result('child/output','Another task')];
+  rows[1].images = [{id:'demo',caption:'CSV totals'}];
+  direct.task = {id:'orders',kind:'TASK', evidence:['note:9@2'], links:[{id:rows[1].id,ref:'note:9@2',rev:2}]};
   direct.reports = [{name: 'report.html', url: '/report.html', at: direct.workstream.updatedAt,
-    final: true, previous: false, result: {id: 'orders/final-report'}}];
+    final: true, previous: false, result: lead}];
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url) { super(url); window.feed = this; }
+    };
+  });
+  let loads = 0;
+  await page.route('**/report.html', route => {
+    loads++;
+    return route.fulfill({contentType:'text/html',body:'<details><summary>Figures</summary>Report only</details>'});
+  });
+  await page.route('**/v1/images/demo', route => route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'}));
+  await page.route('**/v1/notes?scope=orders', route => route.fulfill({json:{notes:rows}}));
   await page.route('**/v1/workstreams/orders', route => route.fulfill({json:direct}));
   await visit('/ws/orders');
-  await page.getByRole('link', {name:'Final report'}).waitFor();
+  assert.equal(await page.getByRole('link', {name:'Final report · open in new tab'}).getAttribute('href'), '/report.html');
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
   assert.equal(await page.locator('.planned, .rounds, a[href*="/pull/"]').count(), 0);
-  console.log('✔ saved results without PRs or gate rounds');
+  await page.locator('.completion-proof').getByText('orders/one · rev 2').waitFor();
+  await page.locator('.result-toggle').nth(1).waitFor();
+  assert.equal(await page.locator('.result-toggle').count(), 2);
+  assert.equal(await page.locator('.expanded-result, iframe, .result-row img').count(), 0);
+  await page.getByText('Read full note').click();
+  await page.getByText('Check the ledger for refunds.').waitFor();
+  await page.getByText('Expand all notes').click();
+  await page.locator('.expanded-result strong').getByText('March').waitFor();
+  await page.locator('.expanded-result').getByText(/CSV totals/).waitFor();
+  await page.getByText('Collapse all notes').click();
+  for (const row of await page.locator('.result-toggle').all()) await row.click();
+  assert.equal(loads, 0);
+  await page.getByText('Show final report').click();
+  const frame = page.frameLocator('.completion-report iframe');
+  await frame.locator('summary').press('Enter');
+  assert.equal(await frame.locator('details[open]').count(), 1);
+  assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
+  assert(!((await page.content()).includes('Report only')));
+  rows[2].text += ' Updated in place.';
+  await page.evaluate(() => window.feed.dispatchEvent(new Event('note.recorded')));
+  await page.locator('.expanded-result').getByText(/Updated in place/).waitFor();
+  assert.equal(await page.locator('.expanded-result').count(), 2);
+  assert.equal(await frame.locator('details[open]').count(), 1);
+  assert.equal(loads, 1);
+  await page.getByText('Hide final report').click();
+  await page.locator('.continue-work summary').click();
+  await page.locator('.steer-input').fill('Check May');
+  await page.locator('.past-activity > summary').click();
+  await page.locator('#raw-toggle').click();
+  assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
+  console.log('✔ private results, note comparison and open report through refresh');
+
+  await page.setViewportSize({width:375,height:780});
+  const paragraph = 'March sales match the export, excluding refunds. '.repeat(12).trim();
+  rows[1].text = paragraph + '\n\nWithdrawn after checking April.';
+  rows[1].status = 'DROPPED';
+  rows[2].text = '## ' + paragraph + '\n\nStill current.';
+  rows.push(result('three', 'Title\n===\n\nResults.'), result('four', paragraph + '\n---\n\nMore results.'));
+  await page.reload({waitUntil:'domcontentloaded'});
+  const withdrawn = page.locator('.result-row').first();
+  const toggle = withdrawn.locator('.result-toggle');
+  await toggle.getByText('Dropped').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  assert.equal(await toggle.locator('strong').innerText(), 'orders/one');
+  assert.match(await toggle.locator('.result-excerpt').innerText(), /March sales/);
+  assert((await toggle.boundingBox()).height < 130);
+  const headings = page.locator('.result-toggle strong');
+  const excerpts = page.locator('.result-toggle .result-excerpt');
+  assert.deepEqual((await headings.allTextContents()).slice(1), [paragraph, 'Title', paragraph]);
+  assert.deepEqual((await excerpts.allTextContents()).slice(1), ['Still current.', 'Results.', 'More results.']);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await toggle.click();
+  await withdrawn.getByText('Withdrawn after checking April.').waitFor();
+  assert(await toggle.getByText('Dropped').isVisible());
+  await page.setViewportSize({width:1320,height:960});
+  console.log('✔ dropped status, compact prose and explicit headings at 375px');
 
   // Real callbacks into a seeded, unsettled build. No navigation or reload.
   await visit('/ws/typo');
@@ -51,8 +124,9 @@ try {
   await page.locator('.answer').getByText('Missing default').waitFor();
   await page.locator('.answer').getByText('Updated the default').waitFor();
   await visit('/ws/sample');
+  await page.locator('.completion-status').getByText(/writing the final report/).waitFor();
   await submit('sample', { html: '<html>PRIVATE REPORT</html>' });
-  await page.locator('.rail').getByText('Private report submitted').waitFor();
+  await page.locator('.completion-status').getByText('Private report submitted').waitFor();
   assert(!(await page.content()).includes('PRIVATE REPORT'));
   console.log('✔ live revision, answer and private report');
 
@@ -84,6 +158,57 @@ try {
   await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
   console.log('✔ planned stack through two opened drafts');
 
+  // Replay merge using this stack's actual report publication and revision URL.
+  const stackPath = '/v1/workstreams/atlas%2Fexport';
+  const stack = await (await page.request.get(stackPath)).json();
+  stack.workstream.phase = stack.state.workstream.phase = 'done';
+  for (const pr of stack.state.prs) pr.state = 'MERGED';
+  stack.task.evidence = stack.state.prs.map(pr => pr.url);
+  await page.route('**' + stackPath, route => route.fulfill({ json: stack }));
+  await visit('/ws/atlas/export');
+  await page.getByText('Merged stack').waitFor();
+  assert.equal(await page.locator('.completion-proof a').count(), 2);
+  assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Gate','Deliver','Done']);
+  await page.getByText('Show final report').click();
+  await frame.getByText('Export orders', {exact:true}).waitFor();
+  assert.equal(await page.frames()[1].evaluate(() => self.origin), 'null');
+  await page.setViewportSize({width:375,height:800});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  stack.workstream.title = 'Verify refunds for ' + 'an-unusually-long-order-identifier'.repeat(5);
+  stack.reports[0].previous = true;
+  stack.state.report = {status:'failed'};
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.getByText('No final report was published.').waitFor();
+  await page.getByText('Show previous report').waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // A replacement is not another layer, and the closed PR isn't evidence.
+  const [first, replacement] = stack.state.prs;
+  stack.state.plan = {layers: [{branch:first.branch}]};
+  Object.assign(replacement, {branch:first.branch, layer:1});
+  first.state = 'CLOSED';
+  stack.task.evidence = ['Unit tests passed', replacement.url, 'Smoke check passed'];
+  await page.reload({waitUntil:'domcontentloaded'});
+  const single = page.getByText('Merged pull request', {exact:true});
+  await single.waitFor();
+  const proofs = page.locator('.completion-proof');
+  assert.equal(await proofs.count(), 3);
+  assert.equal(await proofs.nth(0).innerText(), 'Unit tests passed');
+  assert.equal(await proofs.nth(1).locator('a.chip-merged').getAttribute('href'), replacement.url);
+  assert.equal(await proofs.nth(2).innerText(), 'Smoke check passed');
+  assert.equal(await page.locator('.completion-pull a.chip-closed').getAttribute('href'), first.url);
+
+  // A steer can also leave two *merged* PRs on a single branch.
+  first.state = 'MERGED';
+  stack.task.evidence = [replacement.url, first.url];
+  await page.reload({waitUntil:'domcontentloaded'});
+  await single.waitFor();
+  assert.deepEqual(await proofs.locator('a.chip-merged').evaluateAll(links => links.map(a => a.href)), stack.task.evidence);
+  assert.equal(await page.locator('.completion-pull').count(), 0);
+  await page.setViewportSize({width:1320,height:960});
+  await page.unroute('**' + stackPath);
+  console.log('✔ merged stack, sandboxed publication and mobile layout');
+
   await visit('/');
   const column = page.locator('.column[data-phase="deliver"]');
   const card = id => column.locator(`[data-ws="atlas/${id}"]`);
@@ -93,11 +218,6 @@ try {
   // The demo can't return BLOCK. Replay board summaries for all three
   // deliveries, including an incomplete round after a prior PASS.
   await page.clock.setFixedTime(new Date('2026-12-15T14:00:00Z'));
-  await page.addInitScript(() => {
-    window.EventSource = class extends EventSource {
-      constructor(url) { super(url); window.feed = this; }
-    };
-  });
   const summary = (id, title, number, createdAt, gates, draft = true) => ({
     id: `atlas/${id}`, title, phase: 'deliver', repo: 'sample/atlas', createdAt, updatedAt: createdAt,
     round: { gate: 3 }, gates,

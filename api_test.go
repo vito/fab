@@ -168,7 +168,7 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	}
 	resp.Body.Close()
 	csp := resp.Header.Get("Content-Security-Policy")
-	for _, directive := range []string{"sandbox", "default-src 'none'", "script-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "base-uri 'none'", "style-src 'unsafe-inline'", "img-src data:"} {
+	for _, directive := range []string{"sandbox", "default-src 'none'", "script-src 'none'", "form-action 'none'", "frame-ancestors 'self'", "base-uri 'none'", "style-src 'unsafe-inline'", "img-src data:"} {
 		if !strings.Contains("; "+csp+";", "; "+directive+";") {
 			t.Errorf("report CSP %q missing %q", csp, directive)
 		}

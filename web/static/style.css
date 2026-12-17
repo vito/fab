@@ -565,6 +565,59 @@ pre.code {
 
 .page-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 4px; }
 .page-head + .layout { margin-top: 22px; }
+
+/* Completed work: put the reading column and evidence before the controls
+   in source order too. The rail spans both rows only on wide screens. */
+.completed { overflow-wrap: anywhere; }
+.completed .layout { row-gap: 22px; }
+@media (min-width: 1101px) {
+  .completed .rail { grid-area: 1 / 2 / 3 / 3; }
+}
+.completed .instructions summary { margin-right: 0; }
+.completed .instructions .task-link { position: static; border-top: 1px solid var(--border-soft); }
+.completed .stepper { flex-wrap: wrap; gap: 5px 10px; padding: 0; margin: 0; border: none; background: none; }
+.completed .step { flex: none; min-width: 0; gap: 5px; }
+.completed .step-dot { display: none; }
+.completed .step:not(:last-child)::after { content: '→'; margin: 0 0 0 5px; height: auto; background: none; }
+.completed .step-round { color: var(--fg-muted); }
+.completion-proof, .completion-pull, .continue-work summary, .past-activity > summary, .result-toggle, .report-tools, .report-note-tools {
+  display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+}
+.completion-proof + .completion-proof, .completion-pull + .completion-pull, .result-row + .result-row, .report-note + .report-tools, .completion-status + .completion-report { border-top: 1px solid var(--border-soft); }
+:is(.completion-proof, .completion-pull) > :not(.chip) { min-width: 0; overflow-wrap: anywhere; }
+.completed :is(.completion-proof, .completion-results) a:not(.chip), .completed .report-tools .link-btn, .completed .step {
+  color: color-mix(in srgb, var(--green), var(--fg) 28%);
+}
+:root[data-variant="dark"] .completed :is(.completion-proof a:not(.chip), .completion-results a, .report-tools .link-btn, .step) { color: var(--accent); }
+.completion-status, .report-note { padding: 18px 20px; }
+.report-note { font-size: 16px; line-height: 1.6; }
+.report-note-tools, .report-tools { flex-wrap: wrap; justify-content: space-between; font-size: 13px; }
+.report-note-tools { padding: 12px 0 0; font-size: 12px; }
+.report-tools .link-btn { color: var(--green); font-weight: 600; }
+.completion-report iframe { display: block; width: 100%; height: min(65vh, 760px); border: none; border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.result-toggle { width: 100%; align-items: baseline; padding: 16px 20px; text-align: left; border: none; background: none; cursor: pointer; font-size: 15px; }
+.result-toggle:hover { background: var(--hover); }
+.result-toggle .grow { min-width: 0; overflow-wrap: anywhere; }
+.result-toggle .small { flex: none; }
+.result-excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--fg-muted); margin-top: 5px; font-size: 14px; }
+.expanded-result { padding: 0 22px 18px 44px; }
+.expanded-result .note-body { margin-bottom: 12px; }
+.completion-results .private-gallery { display: grid; gap: 16px; }
+.completion-results .private-thumb { width: 100%; padding: 8px; }
+.completion-results .private-thumb img { width: 100%; height: auto; max-height: 50vh; }
+.completion-results .private-thumb span { white-space: normal; text-align: left; font-size: 13px; }
+.completed button[aria-expanded=true]:is(.result-toggle, .link-btn) > .icon,
+.completed details[open]:is(.continue-work, .past-activity) > summary .icon { transform: rotate(90deg); }
+.continue-work summary, .past-activity > summary { flex-wrap: wrap; }
+.continue-work summary .small { margin-left: auto; }
+.past-activity > .section { padding: 12px; }
+@media (max-width: 600px) {
+  .completed .step-round { display: none; }
+  .completed .stepper { gap: 4px; }
+  .completed .step { font-size: 12px; }
+  .result-toggle, .report-note, .report-tools { padding: 14px; }
+  .expanded-result { padding: 0 14px 14px; }
+}
 .instructions { position: relative; margin-top: 6px; font-size: 14px; }
 .instructions summary, .task-link { display: flex; gap: 8px; align-items: center; min-height: 46px; padding: 10px 15px; }
 .instructions summary { margin-right: 165px; flex-wrap: wrap; }
