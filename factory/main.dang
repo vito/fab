@@ -918,6 +918,10 @@ type Factory {
     if (pollError != "") {
       return Observed(pollError: pollError)
     }
+    # Check before linking or starting a reporter: a refused delivery
+    # cannot register the reporter's handle, grant or wait.
+    let moved = deliveryHeadError(s, pulls)
+    if (moved != null) { return Observed(error: moved) }
     if (fakeGh != null) { return Observed(pulls: pulls, notes: notes) }
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
@@ -937,6 +941,9 @@ type Factory {
             pulls += [pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)))]
           }
         }
+        # The dependency rewrites also read back the head.
+        let changed = deliveryHeadError(s, pulls)
+        if (changed != null) { return Observed(error: changed) }
       }
       if (said == "linked") {
         link = "linked"

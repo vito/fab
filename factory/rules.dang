@@ -624,6 +624,18 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
   r.send(b.handle, kickBackMessage(r.state, r.state.ownerRepair.guidance ?? "")).move("build", reason).waitOn(b.handle)
 }
 
+# A ref can still race a write. Do not mark a different OPEN head
+# synced to this verdict. Later merge polls are observations only.
+let deliveryHeadError(s: State!, pulls: [Pull!]!): String {
+  if (s.synced < s.round.gate) {
+    let moved = activeLayers(s).find { l => pulls.any { p => p.branch == l.branch and p.state == "OPEN" and p.head != "" and p.head != l.head } }
+    if (moved != null) {
+      return moved.branch + " moved after review. Restore the reviewed head or steer for a new review."
+    }
+  }
+  null
+}
+
 let delivering(d: Step!, o: Observed!): Step! {
   let err = o.error
   if (err != null) {
@@ -643,14 +655,8 @@ let delivering(d: Step!, o: Observed!): Step! {
     return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
   }
   let pulled = o.pulls
-  # A ref can still race a write. Do not mark a different OPEN head
-  # synced to this verdict. Later merge polls are observations only.
-  if (d.state.synced < d.state.round.gate) {
-    let moved = activeLayers(d.state).find { l => pulled.any { p => p.branch == l.branch and p.state == "OPEN" and p.head != "" and p.head != l.head } }
-    if (moved != null) {
-      return d.fail("deliver", moved.branch + " moved after review. Restore the reviewed head or steer for a new review.")
-    }
-  }
+  let moved = deliveryHeadError(d.state, pulled)
+  if (moved != null) { return d.fail("deliver", moved) }
   if (pulled.isEmpty and !allMerged(d.state)) {
     return d.fail("deliver", "no pull request was opened")
   }

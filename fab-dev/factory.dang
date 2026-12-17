@@ -1380,6 +1380,13 @@ let checkFactoryGhEdits(source: Workspace!): String! {
   let passed = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
   let movedTip = stepOf(f, passed, ev("tick"), JSON.encode({{pulls: [{{repo: "vito/fab", number: 1, branch: branch1, state: "OPEN", head: "h2"}}]}}))
   assert(message: movedTip) { parsed(movedTip).state.failure!.error.contains("moved after review") }
+  # The pre-write read passes, but the draft comes back at another head.
+  # The observer itself must refuse before linking or spawning a reporter.
+  let raced = directory.withNewFile("gh", "#!/bin/sh\nCUR=main\n" + fakeGhScript.replace("true\\th1", "true\\th2")).file("gh")
+  let observed = f.deliverWith(state: passed, gh: raced)
+  let refusal: {{error: String}}! = JSON.decode(observed)
+  assert(message: observed) { (refusal.error ?? "").contains("moved after review") }
+  assert { phaseOf(nextState(stepOf(f, passed, ev("tick"), observed))) == "failed" }
   # Same base, in a stack: no --base at all; title and body rewritten.
   let same = ghEdited(f, edit, fakeGh("runner", true, ""))
   assert(message: same.url) { same.base == "runner" and !same.url.contains("--base") and same.url.contains("pr edit 3 --repo vito/fab --title t") }
