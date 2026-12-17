@@ -1049,6 +1049,12 @@ let checkFactoryTools(source: Workspace!): String! {
   let d = Dagger.delivery(workstream: "typo", fab: svc, writer: "test-typo")
   let ok = d.planPullRequests(ws: source, branches: ["fab/typo/1-core", "fab/typo/2-docs"], titles: ["core: x", "docs: y"], bodies: ["x, with a [link](https://example.com) and ![a remote image](https://example.com/a.png)", "y"])
   assert(message: ok) { ok.contains("a stack of 2 pull requests") and !ok.contains("image") }
+  ["0-core", "9-docs"].each { name =>
+    let problem = d.planPullRequests(ws: source, branches: ["fab/typo/" + name], titles: ["a"], bodies: ["x"]) rescue { e: Error! => e.message }
+    assert(message: problem) { problem.contains("layer " + name.split("-")[0]! + ": layer numbers must be in 1–8") and !problem.contains("pull requests: at most") }
+  }
+  let overflow = d.planPullRequests(ws: source, branches: ["fab/typo/8-a", "fab/typo/9-b"], titles: ["a", "b"], bodies: ["x", "y"]) rescue { e: Error! => e.message }
+  assert(message: overflow) { overflow.contains("layers 8–9: layer numbers must be in 1–8") }
   let refused = [
     d.planPullRequests(ws: source, branches: ["fab/typo/2-core"], titles: ["a"], bodies: ["x"]) rescue { e: Error! => "refused: " + e.message },
     d.planPullRequests(ws: source, branches: ["fab/typo/1-a", "fab/typo/2-b"], titles: ["a"], bodies: ["x", "y"]) rescue { e: Error! => "refused: " + e.message },

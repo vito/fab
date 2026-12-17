@@ -343,8 +343,11 @@ let problemsOf(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: 
   if (branches.isEmpty) {
     out += ["no pull requests"]
   }
-  if (first < 1 or first > maxLayers - branches.length + 1) {
+  if (branches.length > maxLayers) {
     out += [`${toString(branches.length)} pull requests: at most ${toString(maxLayers)}`]
+  } else if (!branches.isEmpty and (first < 1 or first > maxLayers - branches.length + 1)) {
+    let range = if (branches.length == 1) { `layer ${first}` } else { `layers ${first}–${first + branches.length - 1}` }
+    out += [`${range}: layer numbers must be in 1–${maxLayers}`]
   }
   if (byBuilder and (titles.length != branches.length or bodies.length != branches.length)) {
     out += [`${toString(branches.length)} branches, ${toString(titles.length)} titles and ${toString(bodies.length)} bodies: give one of each per pull request`]
