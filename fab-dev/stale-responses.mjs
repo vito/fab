@@ -10,7 +10,7 @@ const now = new Date().toISOString();
 const detail = (id, heading = title(id)) => ({
   workstream: { id, title: heading, phase: 'deliver', repo: 'sample/atlas', base: 'main', createdAt: now },
   state: { prs: [{ title: heading, repo: 'sample/atlas', number: id === A ? 11 : 22, url: pr(id), state: 'OPEN', draft: true }] },
-  reports: [{ name: 'report.html', url: report(id), at: now }],
+  reports: [{ name: 'report.html', url: report(id), at: now, final: true, previous: false }],
 });
 const notes = id => ({ notes: [{ id: `${id}/format`, text: `Format for ${id}`, kind: 'DECISION' }] });
 const preview = (root, token, count, kind = 'workstream') => ({ preview: {
@@ -242,6 +242,40 @@ try {
   await checkB();
   await shot('workstream-light');
   console.log('✔ latest live refresh wins, wrong payload rejected, new edit survives and Tick reloads');
+
+  // Done puts the form below the evidence; Build puts it above Activity.
+  // Exercise both response orders, then scroll away with the receipt still up.
+  await phone(375);
+  const finished = detail(B);
+  finished.workstream.phase = 'done';
+  finished.task = { id: B, evidence: Array.from({length: 20}, (_, i) => `Check ${i}`) };
+  const build = detail(B);
+  build.workstream.phase = 'build';
+  build.log = finished.task.evidence.map((reason, seq) => ({
+    seq, type: 'transition', at: now, data: { to: 'build', reason },
+  }));
+  const feedDetail = async data => (await hold(`GET ${path(B)}`, refresh))(data);
+  for (const feedFirst of [false, true]) {
+    await feedDetail(finished);
+    await page.locator('.continue-work summary').click();
+    const continueWork = await submit('Check refunds');
+    assert(await page.evaluate(() => scrollY > innerHeight));
+    if (feedFirst) await feedDetail(build);
+    const reload = await hold(`GET ${path(B)}`, () => continueWork({}));
+    await reload(feedFirst ? build : finished);
+    if (!feedFirst) await feedDetail(build);
+    await page.waitForFunction(() => {
+      const box = document.querySelector('#steer [role=status]')?.getBoundingClientRect();
+      return box && box.top >= 60 && box.bottom <= innerHeight;
+    });
+    assert.equal(await receipt.innerText(), 'Sent to the factory.');
+    const away = await page.evaluate(() => { scrollTo(0, document.body.scrollHeight); return scrollY; });
+    assert((await receipt.boundingBox()).y < 0);
+    await feedDetail(build);
+    assert.equal(await page.evaluate(() => scrollY), away);
+  }
+  await page.setViewportSize(desktop);
+  console.log('✔ local Done → Build reveals the receipt once, regardless of response order');
 
   // Keep one more refresh outstanding at every paint, including initial load.
   // The rail and the transcript can lag behind detail independently.

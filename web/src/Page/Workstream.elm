@@ -36,6 +36,7 @@ type alias Model =
     , lastRead : Dict String Int
     , steerRequest : Int
     , steerEditedSinceSend : Bool
+    , revealSteer : Bool
     , upgrade : Upgrade
     , upgradeRequest : Int
     , tickRequest : Int
@@ -128,6 +129,7 @@ init _ wsId agent =
             , lastRead = Dict.empty
             , steerRequest = 0
             , steerEditedSinceSend = False
+            , revealSteer = False
             , upgrade = Checking
             , upgradeRequest = 0
             , tickRequest = 0
@@ -169,6 +171,30 @@ scrollTo handle =
         |> Task.andThen (\_ -> Dom.getElement ("agent-" ++ handle))
         |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
         |> Task.attempt (\_ -> NoOp)
+
+
+-- The feed can show Build before the POST returns, or the POST can
+-- succeed while detail still says Done. Wait for both, then scroll once.
+revealContinuation : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+revealContinuation ( model, cmd ) =
+    if not model.revealSteer || model.steerStatus == Sending then
+        ( model, cmd )
+
+    else
+        case Maybe.map (\d -> d.ws.phase) model.detail of
+            Just "done" ->
+                ( model, cmd )
+
+            Just "build" ->
+                ( { model | revealSteer = False }, cmd )
+                    |> withCmd
+                        (Dom.getElement "steer"
+                            |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
+                            |> Task.attempt (\_ -> NoOp)
+                        )
+
+            _ ->
+                ( { model | revealSteer = False }, cmd )
 
 
 reload : Model -> ( Model, Cmd Msg )
@@ -256,6 +282,7 @@ applyRead request response model =
                     |> Cmd.batch
                     |> Cmd.map (Loaded request)
                 )
+                    |> revealContinuation
 
         GotDetail (Err e) ->
             if e.status == 404 then
@@ -396,7 +423,7 @@ update shared msg model =
             ( { model | steer = s, steerEditedSinceSend = True }, Cmd.none )
 
         DismissSteerStatus ->
-            ( { model | steerStatus = Idle }, Cmd.none )
+            ( { model | steerStatus = Idle, revealSteer = False }, Cmd.none )
 
         SendSteer ->
             if not (hasTarget model) || String.trim model.steer == "" then
@@ -407,7 +434,12 @@ update shared msg model =
                     next =
                         model.steerRequest + 1
                 in
-                ( { model | steerStatus = Sending, steerRequest = next, steerEditedSinceSend = False }
+                ( { model
+                    | steerStatus = Sending
+                    , steerRequest = next
+                    , steerEditedSinceSend = False
+                    , revealSteer = Maybe.map (\d -> d.ws.phase) model.detail == Just "done"
+                  }
                 , Api.steer model.id (String.trim model.steer) (Steered next)
                 )
 
@@ -423,9 +455,10 @@ update shared msg model =
                                 | steer = if model.steerEditedSinceSend then model.steer else ""
                                 , steerStatus = Receipt "Sent to the factory."
                             }
+                            |> revealContinuation
 
                     Err e ->
-                        ( { model | steerStatus = Receipt e.message }, Cmd.none )
+                        ( { model | steerStatus = Receipt e.message, revealSteer = False }, Cmd.none )
 
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
