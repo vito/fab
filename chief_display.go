@@ -15,9 +15,10 @@ import (
 // an event history. Step is one-based, for comparison to committed assistant
 // messages in this turn. No Dagger identifiers cross the browser boundary.
 type displayFrame struct {
-	Step   int            `json:"step"`
-	Blocks []displayBlock `json:"blocks"`
-	Tools  int            `json:"tools"`
+	Generation string         `json:"generation,omitempty"`
+	Step       int            `json:"step"`
+	Blocks     []displayBlock `json:"blocks"`
+	Tools      int            `json:"tools"`
 }
 
 type displayBlock struct {
@@ -53,6 +54,8 @@ type displayChunk struct {
 type chiefDisplay struct {
 	mu                  sync.Mutex
 	handle, trace, loop string
+	generation          string
+	since               uint64
 	step                int
 	end                 uint64
 	phases              []*displayPhase
@@ -117,7 +120,19 @@ func (d *chiefDisplay) ingest(signal string, data []byte) {
 	}
 }
 
+// Called under mu. OTLP can still deliver the previous loop's start,
+// exception and chunks after a reset. Only bind a loop begun since failure.
+func (d *chiefDisplay) retry(generation string, since uint64, next int) {
+	d.generation, d.since, d.step = generation, since, next
+	d.trace, d.loop, d.end = "", "", 0
+	d.phases, d.deltas, d.size = nil, nil, 0
+	d.pending, d.pendingBytes = nil, 0
+}
+
 func (d *chiefDisplay) span(s *trace.Span) {
+	if s.StartTimeUnixNano < d.since {
+		return
+	}
 	a := s.Attributes
 	if d.handle == "" || attr(a, "gen_ai.agent.id").GetStringValue() != d.handle || len(s.TraceId) != 16 || len(s.SpanId) != 8 || s.StartTimeUnixNano == 0 {
 		return
@@ -210,7 +225,7 @@ func (d *chiefDisplay) log(l *logs.LogRecord) {
 	a := l.Attributes
 	text := l.Body.GetStringValue()
 	if d.handle == "" || len(l.TraceId) != 16 || len(l.SpanId) != 8 || (d.trace != "" && d.trace != string(l.TraceId)) ||
-		text == "" || l.TimeUnixNano < d.phasesStart() || attr(a, "dagger.io/content.type").GetStringValue() != "text/markdown" ||
+		text == "" || l.TimeUnixNano < max(d.since, d.phasesStart()) || attr(a, "dagger.io/content.type").GetStringValue() != "text/markdown" ||
 		attr(a, "dagger.io/logs.verbose").GetBoolValue() || attr(a, "dagger.io/logs.global").GetBoolValue() {
 		return
 	}
@@ -248,7 +263,7 @@ func (d *chiefDisplay) append(p *displayPhase, c displayChunk) {
 func (d *chiefDisplay) snapshot() displayFrame {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	f := displayFrame{Step: d.step, Blocks: []displayBlock{}}
+	f := displayFrame{Generation: d.generation, Step: d.step, Blocks: []displayBlock{}}
 	for _, p := range d.phases {
 		if p.kind == "tool" {
 			f.Tools++

@@ -1257,7 +1257,8 @@ try {
       return reply(created, 202);
     }
     if (hold) await hold.promise;
-    assert(['messages', 'pause', 'resume'].includes(action));
+    assert(['messages', 'pause', 'resume', 'retry'].includes(action));
+    if (action === 'retry') delete item.error;
     if (id === 'new-42' && action === 'messages') {
       item.messages.push({ ...msg('USER', body.text), sendState: 'pending', ref: `#${item.messages.length}` });
     } else {
@@ -1790,11 +1791,30 @@ try {
   assert(await send.isDisabled());
   offline = false;
   a.conversation.state = 'failed';
-  a.error = 'Model unavailable';
-  await page.getByText('Model unavailable').waitFor();
+  a.error = 'stream error: stream ID 39; INTERNAL_ERROR; received from peer\n<provider> connection reset';
+  const retry = button('Retry');
+  const raw = page.locator('.chat-progress .chat-warning');
+  await retry.waitFor();
+  assert.equal(await raw.textContent(), a.error);
   assert.equal(await box.inputValue(), 'Check progress first');
   assert.equal(writes.length, 8);
-  console.log('✔ busy, late receipt, background refresh, interrupted, uncertain delivery, reconnect and failure');
+  hold = Promise.withResolvers();
+  const failedAt = a.conversation.updatedAt;
+  const retrying = page.waitForRequest(r => r.url().endsWith('/a-1/retry'));
+  await retry.click();
+  assert.deepEqual((await retrying).postDataJSON(), { failedAt });
+  await page.locator('.chat-composer textarea:disabled').waitFor();
+  assert(await retry.isDisabled() && await send.isDisabled());
+  hold.resolve();
+  await page.getByText(/Chief is working/).waitFor();
+  assert.equal(await retry.count(), 0);
+  assert.equal(await raw.count(), 0);
+  a.conversation.state = 'idle';
+  a.messages.push(msg('ASSISTANT', 'The export includes totals.'));
+  await history.getByText('The export includes totals.').waitFor();
+  assert.equal(await box.inputValue(), 'Check progress first');
+  assert.equal(await retry.count(), 0);
+  console.log('✔ interrupted, uncertain delivery, reconnect, raw failure and retry without sending the draft');
 
   // Don't move a reader inspecting earlier tool results. Latest opts back in.
   await history.locator('.chat-activity > summary').click();
@@ -1856,7 +1876,7 @@ try {
   await page.locator('#composer-repo').fill('sample/atlas');
   await page.locator('#composer-start').click();
   await page.locator('.composer-status').getByText(/Started/).waitFor();
-  assert.equal(writes.length, 8);
+  assert.equal(writes.length, 9);
 
   // The first document's send must not clear a newer edit to the same key.
   await visit('/conversations/a-1?first');
@@ -1879,7 +1899,7 @@ try {
   assert.equal(await box.inputValue(), 'Unsent after submit');
   await reload();
   assert.equal(await box.inputValue(), 'Unsent after submit');
-  assert.equal(writes.length, 9);
+  assert.equal(writes.length, 10);
   console.log('✔ delayed receipt preserves the next draft across Back, Forward and reload');
   assert.deepEqual(errors, []);
   console.log('✔ pending prompt link, missing conversation, alternate scheme, real demo Start');

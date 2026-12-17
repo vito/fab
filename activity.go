@@ -16,7 +16,8 @@ type activityEntry struct {
 
 // One snapshot across both histories. Limit each indexed scan before merging;
 // read current titles and paths, but identify changes by immutable feed seq
-// or turn so a move or rename isn't a new notification.
+// or turn completion so a move or rename isn't a new notification. Retrying
+// a failed turn in place can produce a new completion on the same turn.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.st.db.QueryContext(r.Context(), `WITH stages AS (
 		SELECT 'step:' || f.seq AS key, f.at, f.ws AS id, w.title,
@@ -25,7 +26,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		WHERE f.type='transition' AND src <> dst
 		ORDER BY f.at DESC, f.seq DESC LIMIT ?1
 	), turns AS (
-		SELECT t.id || ':' || t.turn, t.completed_at, t.id,
+		SELECT t.id || ':' || t.turn || ':' || t.completed_at, t.completed_at, t.id,
 			(SELECT title FROM conversation_turns WHERE id=t.id ORDER BY turn DESC LIMIT 1),
 			'', '', t.state, t.turn
 		FROM conversation_turns t

@@ -188,6 +188,7 @@ type Msg
     | Uploads Target (List String)
     | Send Target
     | Control ConversationAction
+    | RetryFailed String String
     | Receipt Target String (Result Api.Error ConversationDetail)
     | Reading String Bool
     | Review Proposals.Msg
@@ -567,6 +568,18 @@ update shared msg m =
 
                     _ ->
                         submit target (Create draft.body draft.model) m
+
+        RetryFailed name revision ->
+            case m.detail of
+                Just d ->
+                    if m.active == Just (Thread name) && d.conversation.id == name && d.conversation.state == "failed" && d.revision == revision && m.detailError == "" then
+                        submit (Thread name) (Retry name revision) m
+
+                    else
+                        stay
+
+                Nothing ->
+                    stay
 
         Control action ->
             case m.active of
@@ -1314,7 +1327,7 @@ threadView target m =
                 , Lazy.lazy7 history c.id d.messages d.proposals (visiblePreview d m) hit d.related (not (Dict.isEmpty m.review.edits))
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
-                    , progress d
+                    , progress (Dict.member (url target) m.sending || m.detailError /= "") d
                     , composer target m
                     ]
                 ]
@@ -1325,8 +1338,8 @@ related name links editing =
     Related.view (url (Thread name)) (RelatedOpened name) editing links
 
 
-progress : ConversationDetail -> Html Msg
-progress d =
+progress : Bool -> ConversationDetail -> Html Msg
+progress busy d =
     div [ class "chat-progress", attribute "role" "status" ]
         [ case d.conversation.state of
             "running" ->
@@ -1342,11 +1355,17 @@ progress d =
                 text "Turn interrupted. Check what finished before sending further instructions."
 
             "failed" ->
-                text "Turn failed. Check for partial work before continuing."
+                div [ class "chat-failure" ]
+                    [ div [ class "chat-warning mono" ] [ text d.error ]
+                    , div [ class "row" ]
+                        [ Ui.btn "" [ disabled busy, onClick (RetryFailed d.conversation.id d.revision) ] [ text "Retry" ]
+                        , text "Resumes the failed step or continues in a new turn if the session ended."
+                        ]
+                    ]
 
             _ ->
                 Ui.none
-        , Ui.when (d.error /= "") (warning d.error)
+        , Ui.when (d.conversation.state /= "failed" && d.error /= "") (warning d.error)
         ]
 
 

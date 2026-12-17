@@ -975,18 +975,20 @@ related =
 
 
 type alias ConversationDetail =
-    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal, related : List Related }
+    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal, related : List Related, revision : String }
 
 
 conversationDetail : Decoder ConversationDetail
 conversationDetail =
-    D.map5 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+    D.map6 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
         -- Append-only history: a slot stays with the proposal through
         -- revisions and settlement, even if the path is proposed again.
         (opt "proposals" (D.list proposal) []
             |> D.map (List.indexedMap (\i p -> { p | slot = i }))
         )
         (opt "related" (D.list related) [])
+        -- Retry must target the exact failure, without rounding the timestamp.
+        (D.at [ "conversation", "updatedAt" ] D.string)
 
 
 conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
@@ -1068,6 +1070,7 @@ type ConversationAction
     | Continue String String (Maybe Int)
     | Pause String
     | Resume String
+    | Retry String String
 
 
 actOnConversation : List String -> ConversationAction -> (Result Error ConversationDetail -> msg) -> Cmd msg
@@ -1102,6 +1105,9 @@ actOnConversation uploads action =
 
         Resume id ->
             send ("/" ++ escape id ++ "/resume") []
+
+        Retry id failedAt ->
+            send ("/" ++ escape id ++ "/retry") [ ( "failedAt", E.string failedAt ) ]
 
 
 -- AGENT DETAIL

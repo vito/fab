@@ -67,6 +67,31 @@ func TestRecentActivity(t *testing.T) {
 		entries[2].From != "build" || entries[2].To != "gate" || entries[3].State != "idle" || entries[3].ID != id || entries[3].Title != "Layouts" {
 		t.Fatal(entries)
 	}
+	// A retry with a live holder reuses the turn number. Even if both
+	// completions fall between polls, the new reply must get its own key.
+	retryID := turnState("", "failed", false)
+	failed := read()[0]
+	h, err := st.thread(ctx, retryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := h.latest()
+	if failed.State != "failed" || failed.At != x.LastFailedAt {
+		t.Fatal(failed)
+	}
+	if err := st.retryTurn(ctx, x, true); err != nil {
+		t.Fatal(err)
+	}
+	if entries := read(); len(entries) != 4 {
+		t.Fatal(entries)
+	}
+	x.State = "idle"
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if reply := read()[0]; reply.ID != retryID || reply.State != "idle" || reply.Key == failed.Key {
+		t.Fatal(reply)
+	}
 	for range activityLimit {
 		add("transition", "gate", "build")
 	}

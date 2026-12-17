@@ -25,7 +25,6 @@ type engineTurn struct {
 	client              *Client
 	store               *Store
 	name, handle, input string
-	fresh               bool
 	parked              string
 	parkedOutput        []AgentMessage
 	priorInputs         int // earlier seed prompts identical to this turn's input
@@ -37,7 +36,7 @@ func (e EngineChief) canStart() bool { return e.Factory.FabPort != 0 }
 func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
 	x := t.latest()
 	f := e.Factory
-	c := &engineTurn{store: e.Store, name: x.session(), input: x.Input, handle: x.Handle, fresh: !attach}
+	c := &engineTurn{store: e.Store, name: x.session(), input: x.Input, handle: x.Handle}
 	for _, prior := range t[:len(t)-1] {
 		if prior.Input == x.Input {
 			c.priorInputs++
@@ -130,33 +129,12 @@ func (t thread) replay() []AgentMessage {
 	return history
 }
 
-// Errors may include prompts, tool arguments or credentials. Only store
-// a fixed category and the stage, never engine prose.
-func chiefFailure(stage, reason string) string {
-	s := strings.ToLower(reason)
-	switch {
-	case strings.Contains(s, "cannot query field"), strings.Contains(s, "module"):
-		return stage + ": check the configured module and its chief entry point."
-	case strings.Contains(s, "unauthorized"), strings.Contains(s, "authentication"), strings.Contains(s, "api key"), strings.Contains(s, "401"):
-		return stage + ": check provider authentication."
-	case strings.Contains(s, "rate limit"), strings.Contains(s, "429"):
-		return stage + ": provider rate limit reached."
-	case strings.Contains(s, "context length"), strings.Contains(s, "context window"):
-		return stage + ": model context exhausted."
-	case strings.Contains(s, "model"), strings.Contains(s, "provider"):
-		return stage + ": check the model and provider configuration."
-	case strings.Contains(s, "session"), strings.Contains(s, "connect"), strings.Contains(s, "timeout"):
-		return stage + ": check the engine session and connectivity."
-	}
-	return stage + "."
-}
-
 func (c *engineTurn) failure(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var d struct{ Agent struct{ Error string } }
 	_ = c.client.Query(ctx, `query($h:String!){agent(handle:$h){ error }}`, map[string]any{"h": c.handle}, &d)
-	return chiefFailure("Chief turn failed", d.Agent.Error)
+	return d.Agent.Error
 }
 
 func (c *engineTurn) state(ctx context.Context) (string, error) {
@@ -165,19 +143,26 @@ func (c *engineTurn) state(ctx context.Context) (string, error) {
 	return d.Agent.State, err
 }
 
-func (c *engineTurn) control(ctx context.Context, pause bool) error {
+func (c *engineTurn) control(ctx context.Context, action chiefAction) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	query := resumeQuery
-	if pause {
+	if action == pauseChief {
 		query = pauseQuery
-	} else if !c.fresh {
-		if state, err := c.state(ctx); err != nil || state != "PAUSED" {
+	} else if action != startChief {
+		want := "PAUSED"
+		if action == retryStep {
+			want = "FAILED"
+		}
+		state, err := c.state(ctx)
+		if err != nil {
+			return err
+		}
+		if state != want {
 			return errBusy
 		}
 	}
 	c.parked = ""
-	c.fresh = false
 	return c.client.Query(ctx, query, map[string]any{"h": c.handle}, nil)
 }
 
