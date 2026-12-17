@@ -291,6 +291,11 @@ func TestBlobFailureAndRestart(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate an incomplete restore. A matching receipt alone isn't
+	// enough: replay must make the original download usable again.
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
 	s = open()
 	defer s.Close()
 	if err := s.PruneNoteFiles(); err != nil {
@@ -299,7 +304,13 @@ func TestBlobFailureAndRestart(t *testing.T) {
 	if n, err := put(); err != nil || n.Rev != 1 || len(n.Files) != 2 {
 		t.Fatal(n, err)
 	}
-	if data, err := os.ReadFile(second); err != nil || string(data) != "b" {
-		t.Fatal(data, err)
+	n, hist, err := s.Note(ctx, "test")
+	if err != nil || len(hist) != 1 {
+		t.Fatal(hist, err)
+	}
+	w := httptest.NewRecorder()
+	Handler(s, &Runner{Store: s}).ServeHTTP(w, httptest.NewRequest("GET", "/v1/note-files/"+n.Citation+"/2", nil))
+	if w.Code != 200 || w.Body.String() != "b" {
+		t.Fatal(w.Code, w.Body)
 	}
 }

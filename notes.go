@@ -354,6 +354,11 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 		default:
 			var saved Note
 			err := json.Unmarshal(record, &saved)
+			if err == nil && in.batch != nil {
+				// A receipt proves the revision exists, not that every
+				// blob survived a restore. Recheck or replace missing bytes.
+				err = s.blobs.publish(ctx, in.batch)
+			}
 			return saved, err
 		}
 	}
