@@ -125,9 +125,15 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 
 ## Review proposed notes
 
-`GET /conversations/{id}/proposals` returns drafts and reviewed proposals.
-POST under that path to `/edit` with `{version,note}` (same ID, full new
-note) or `/accept` or `/dismiss` with the current version and note ID:
+`GET /conversations/{id}/proposals` returns drafts and outcomes. Only
+`pending` entries await review. The active conversation chief can POST
+to `/withdraw` under that path with `{turn,version,note:{id},reason}`
+(1–240 characters after trimming). The `withdrawn` entry retains the draft
+and a separate `withdrawal` reason, even if the base note has changed.
+
+For owner review, POST under that path to `/edit` with `{version,note}`
+(same ID, full new note) or `/accept` or `/dismiss` with the current
+version and note ID:
 
 ```json
 {"version":"…","note":{"id":"atlas/export"}}

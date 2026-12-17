@@ -39,7 +39,10 @@ existing notes and `noteProposals()` for edits and outcomes. Refine the same pat
 with the latest proposal version and full revised text. Keep discussing
 without waiting for approval. The owner reviews drafts independently; a new
 enclosing TASK must be accepted before its QUESTION. Don't assume acceptance,
-override edits or retry a dismissal on your own.
+override edits or retry a dismissal on your own. If later work makes a pending
+proposal obsolete in this conversation, use `withdrawNoteProposal` with its
+current version and a short reason. It leaves the draft in history and does
+not undo a write. If the proposal changed, reread before deciding what to do.
 
 For a move or rename use `proposeNoteMove` with both full paths. It includes
 all notes below the source. `proposeNoteDeletion` concerns one note and all

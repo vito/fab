@@ -75,7 +75,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
+    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden).withSystemPrompt(guide)
       .withSkills(directory: currentModule.source.directory("skills"))
     let configured = token
@@ -466,6 +466,19 @@ type Fab {
   noteProposals: String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
     get(proposalPath)
+  }
+
+  """
+  Withdraw an obsolete pending proposal in this conversation. Use the exact
+  version from noteProposals and explain what superseded it (240 characters
+  max). Keeps the draft and reason in history; never changes a real note.
+  On conflict, reread and respect owner edits and decisions. Don't auto-retry.
+  """
+  withdrawNoteProposal(id: String!, version: String!, reason: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let body = JSON.encode({{turn: turnNumber, version: version, note: {{id: clean(id)}}, reason: reason}})
+    let saved = decode(post(proposalPath + "/withdraw", body))
+    "Withdrawn " + clean(id) + ": " + str(saved, "withdrawal") + " · version " + str(saved, "version")
   }
 
   """
