@@ -67,6 +67,32 @@ again; the upgrade isn't queued. If reopening fails, Git and the ledger
 remain and the next step can open a session. Upgrading doesn't answer a
 pending factory question or retry a failed gate.
 
+### Finish a parked investigation or design
+
+A held builder won’t gain `finishWithResults` on a server restart. **Upgrade
+session** deliberately refuses parked builds and unpushed work. Before
+turnover, use Message if needed to have the old builder save session-only
+outputs as RESULT notes with attachments. Check the notes, workspace and
+history. If anything is running, queued or only in the checkout, leave the
+holder alone until the work is safe.
+
+If the old holder is still present and safe to retire, stop serve as above.
+Verify the name, PID and start time in its private session JSON against the
+running `fab hold` process (`sessions/atlas~export.json` for `atlas/export`).
+Send SIGTERM only to that verified holder and wait for it to exit. Don’t
+use `--stop-holders` or restart the engine. Restart serve on the updated
+checkout. The next builder will have the new tools, not the old workspace.
+
+Answer remaining blocking questions, including your choice and where to
+stop. Otherwise **Steer** the builder (or **Retry** a failed
+build with guidance), for example: “The walkthrough is enough. Save the
+chosen design, cite the result and my decision, and use finishWithResults.
+No PR.” A message alone doesn’t reopen a build.
+
+Only a fresh submission can finish this way. Saving a note or upgrading
+won’t close a task, reinterpret a failure or restart abandoned work. An
+existing PR plan or review repair still follows the PR path.
+
 ## Diagnose a failure
 
 Run the [probes](../README.md#run-live) from the Fab checkout as the service

@@ -361,7 +361,7 @@ type EngineFactory struct {
 	FabHost string
 
 	mu       sync.Mutex
-	machines map[string]Machine
+	machines map[string]cachedMachine
 	fabIDs   map[string]string // session URL -> fab Service ID in it
 	oldStep  map[string]bool   // session URLs whose factory's step takes no provenance
 }
@@ -412,26 +412,37 @@ func (f *EngineFactory) forgetSession(ws string, c *Client) {
 	delete(f.oldStep, c.BaseURL)
 }
 
+type cachedMachine struct {
+	client  *Client
+	machine Machine
+}
+
 func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error) {
-	f.mu.Lock()
-	m, ok := f.machines[ws]
-	f.mu.Unlock()
-	if ok {
-		return m, nil
-	}
+	// A holder can die without an explicit upgrade. Resolve the session
+	// first; even a replacement on the same port gets a new client.
 	c, err := f.Sessions.Session(ctx, ws)
 	if err != nil {
-		return m, err
+		return Machine{}, err
 	}
-	m, err = f.sessionMachine(ctx, c)
+	f.mu.Lock()
+	cached, ok := f.machines[ws]
+	if ok && cached.client.BaseURL == c.BaseURL && cached.client.Token != c.Token {
+		delete(f.fabIDs, c.BaseURL)
+		delete(f.oldStep, c.BaseURL)
+	}
+	f.mu.Unlock()
+	if ok && cached.client == c {
+		return cached.machine, nil
+	}
+	m, err := f.sessionMachine(ctx, c)
 	if err != nil {
 		return m, err
 	}
 	f.mu.Lock()
 	if f.machines == nil {
-		f.machines = map[string]Machine{}
+		f.machines = map[string]cachedMachine{}
 	}
-	f.machines[ws] = m
+	f.machines[ws] = cachedMachine{client: c, machine: m}
 	f.mu.Unlock()
 	return m, nil
 }

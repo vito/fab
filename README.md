@@ -1,7 +1,8 @@
 # fab 💅
 
 Fab is a private, Dagger-native software factory. Give it a GitHub repo and
-a brief. A builder works on a branch, independent agents review the change,
+a brief. An investigation or design can finish with saved results and a
+private report. For code changes, a builder pushes a branch, agents review it,
 and Fab opens a draft pull request. You answer questions, steer the work
 and decide whether to merge. **Fab never merges.**
 

@@ -8,7 +8,8 @@
 # (Query.agent) and reads their replies for context.
 #
 # Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
-# done, with "failed" beside it. `machine` publishes the phases and every
+# done, or build -> done with finishWithResults (the builder supplies
+# the private final report and evidence), with "failed" beside it. `machine` publishes the phases and every
 # transition a step may emit; the runner refuses a step whose transitions
 # are not all listed. The exact shapes are the types in types.dang and the
 # docs on `step`.
@@ -164,7 +165,8 @@ type Factory {
        "plan": {"layers": [{"layer", "branch", "title", "body", "head"}], "byBuilder"}?,
        "answers": [{"round", "finding", "status", "commit", "note"}],
        "questions": [Question...],             # open ones
-       "round": {"build": 0, "repairGate": null, "planReminder": null, "gate": 0, "kickbacks": 0},
+       "round": {"build": 0, "assignment": 0, "repairGate": null, "planReminder": null, "gate": 0, "kickbacks": 0},
+       "resultEvidence": [],                  # pinned evidence on a direct finish
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": LastGate?,
@@ -220,11 +222,16 @@ type Factory {
     base, with editor, committer and read-only GitHub tools, and fab's
     Delivery tools; its task carries what is decided in the workstream's
     scope and above it (fab's decisions fold, when fab is tunneled in).
-    It works on fab/<ws>/1-<slug>, or on a stack of
-    branches fab/<ws>/<n>-<slug> when the brief asks for one, pushes them,
-    and hands fab its plan (planPullRequests: branches bottom-up, a title
-    and body each); -> build, waits on it.
-  - agent-settled (the builder, in build): reads its reply, its plan and
+    -> build, waits on it. For PR delivery the builder pushes fab/<ws>/1-<slug>
+    or a stack of branches fab/<ws>/<n>-<slug> and hands fab its plan
+    (planPullRequests: branches bottom-up, a title and body each).
+    For an agreed result without a PR, it cites saved RESULT revisions and
+    submits its private report with the assignment ID in its instructions.
+    Build retries and steers advance round.assignment even within a round.
+  - agent-settled or tick in build with an accepted finishWithResults:
+    wait for the builder; idle or lost with no blockers -> done, publishing
+    its final report. No branch lookup, gate, reporter or PR.
+  - agent-settled (the builder, in build): otherwise reads its reply, its plan and
     answers (from the delivery journal) and every planned branch's head; -> gate
     with again. Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. Unless waiting on a blocking note,
@@ -313,7 +320,7 @@ type Factory {
       # Discover once on intake, or on resuming a pre-existing workstream.
       # Don't make a PR poll or an idle tick depend on a new Git request.
       let w = workFor(s, e)
-      if (token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
+      if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
       observe(s, e, prov)
@@ -415,6 +422,9 @@ type Factory {
   """
   replacementTask(state: String!, kickback: Boolean!, guidance: String! = ""): String! {
     let s: State! = JSON.decode(state)
+    if (!kickback and !(s.failure.steers ?? []).isEmpty) {
+      return builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
+    }
     builderTask(s, true, guidance, "", kickback)
   }
 
@@ -457,9 +467,22 @@ type Factory {
     if (w == "builder") {
       # A retry may replace a stopped builder; anything else leaves a
       # stopped builder stopped (someone stopped it).
+      let finish = submitted.finish
+      let b = builderOf(s)
+      if (finish != null and b != null and s.workstream.phase == "build") {
+        # A failed lookup on a tick alone doesn't establish session loss.
+        # Wait for settlement, including LOST, rather than racing the watcher.
+        let st = toString(Dagger.agent(handle: b.handle).state) rescue {
+          err: Error! => if (e.kind == "agent-settled") { "GONE" } else { "RUNNING" }
+        }
+        let why = if (st == "FAILED" and finish.diagnostic == "") {
+          Dagger.agent(handle: b.handle).error rescue { err: Error! => "" }
+        } else { "" }
+        return Observed(builderState: st, builderError: why, finish: finish, plan: submitted.plan)
+      }
       let retry = e.kind == "answered"
-      let guidance = if (retry) { retryGuidance(s, guidanceOf(s, e)) } else { "" }
-      return observeBuilder(if (retry) { beforeBatch(s) } else { s }, guidance, retry)
+      let guidance = if (retry) { retryGuidance(s, guidanceOf(s, e), true) } else { "" }
+      return observeBuilder(if (retry) { forRetry(beforeBatch(s)) } else { s }, guidance, retry)
     }
     if (w == "gate") {
       # A retry can follow a restack with no intervening builder settle.

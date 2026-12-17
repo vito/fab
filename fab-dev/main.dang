@@ -285,6 +285,11 @@ type FabDev {
     null
   }
 
+  factoryResults(source: Workspace!): Void @check {
+    print(checkFactoryResults(factory(ws: source)))
+    null
+  }
+
   factoryWaiting(source: Workspace!): Void @check {
     print(checkFactoryWaiting(factory(ws: source)))
     null

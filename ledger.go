@@ -447,7 +447,7 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 }
 
 // workstreamTaskStatus is what a workstream's TASK note says of it in
-// phase: DONE, with the pull requests as evidence, once it is done;
+// phase: DONE, with results or pull requests as evidence, once it is done;
 // DROPPED once it failed with nothing asked (abandoned, or stopped by the
 // owner: nothing waiting on it will be unblocked by it); OPEN otherwise.
 func workstreamTaskStatus(ws, phase string, state State) (string, []string) {
@@ -480,17 +480,21 @@ func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state
 	return err
 }
 
-// workstreamEvidence is what shows a workstream done: its merged pull
-// requests' URLs (state.prs), or any it opened, or else fab's word for it.
+// workstreamEvidence is the builder's pinned evidence for a direct finish,
+// otherwise the merged PRs (falling back to open PRs or the phase itself).
 func workstreamEvidence(ws string, state State) []string {
 	var f struct {
-		PRs []struct {
+		ResultEvidence []string `json:"resultEvidence"`
+		PRs            []struct {
 			URL    string `json:"url"`
 			State  string `json:"state"`
 			Merged bool   `json:"merged"`
 		} `json:"prs"`
 	}
 	json.Unmarshal(state, &f)
+	if len(f.ResultEvidence) != 0 {
+		return f.ResultEvidence
+	}
 	var merged, any []string
 	for _, p := range f.PRs {
 		if p.URL == "" || slices.Contains(any, p.URL) {
@@ -791,6 +795,14 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		phase, string(res.State), t, ev.WS); err != nil {
 		return err
 	}
+	// A direct finish publishes the builder's report in this transaction.
+	// Check it before closing the TASK (blockers derive from open tasks).
+	direct := phase == "done" && State(prev).Phase() == "build"
+	if direct || len(res.Reports) > 0 {
+		if err := s.publishReport(ctx, tx, ev, prev, res); err != nil {
+			return err
+		}
+	}
 	if err := syncWorkstreamTask(ctx, tx, ev.WS, phase, res.State); err != nil {
 		return err
 	}
@@ -896,11 +908,6 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 	}
 	for _, s := range res.Sends {
 		if err := addFeed(ctx, tx, ev.WS, "agent.sent", map[string]any{"handle": s.Agent, "text": s.Message, "delivery": s.Delivery, "resume": s.Resume, "by": "factory"}); err != nil {
-			return err
-		}
-	}
-	if len(res.Reports) > 0 {
-		if err := s.publishReport(ctx, tx, ev, prev, res); err != nil {
 			return err
 		}
 	}
@@ -1017,6 +1024,12 @@ func (s *Store) WaitingAgents(ctx context.Context) ([]AgentRow, error) {
 // SetAgentState records an agent's observed state, with a feed entry when it
 // changed.
 func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string) (changed bool, err error) {
+	return s.setAgentState(ctx, handle, state, errMsg, "")
+}
+
+// A poll pins the attempt before contacting the engine. A delayed result
+// must neither change the new assignment's agent row nor veto its finish.
+func (s *Store) setAgentState(ctx context.Context, handle, state, errMsg, attempt string) (changed bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -1029,8 +1042,25 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 		}
 		return false, err
 	}
+	terminal := state == "FAILED" || state == "STOPPED"
+	if attempt != "" || terminal {
+		current, err := readAttempt(ctx, tx, ws)
+		if err != nil || attempt != "" && current != attempt {
+			return false, err
+		}
+		attempt = current
+	}
 	if cur == state && curErr == errMsg {
-		return false, nil
+		if !terminal {
+			return false, nil
+		}
+		// Two successive assignments may fail with identical diagnostics.
+		var recorded bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed WHERE ws=? AND type='agent.state'
+			AND json_extract(data,'$.handle')=? AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.state')=?)`, ws, handle, attempt, state).Scan(&recorded)
+		if err != nil || recorded {
+			return false, err
+		}
 	}
 	if cur == "RELEASED" && state != "RELEASED" {
 		// Its session ended: nothing observed later (a poll that raced the
@@ -1041,7 +1071,7 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 		return false, err
 	}
 	// It happened in the agent's session.
-	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg}); err != nil {
+	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg, "attempt": attempt}); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -1074,10 +1104,24 @@ func (s *Store) StoredConversation(ctx context.Context, handle string) (*Convers
 	return &conv, parseT(at.String), nil
 }
 
-// AgentSettled records that an agent settled. If a step is still waiting on
+func (s *Store) currentAttempt(ctx context.Context, ws string) (string, error) {
+	return readAttempt(ctx, s.db, ws)
+}
+
+func readAttempt(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, ws string) (string, error) {
+	var cur deliveryState
+	err := db.QueryRowContext(ctx, `SELECT coalesce(json_extract(state,'$.round.build'),0),
+		coalesce(json_extract(state,'$.round.gate'),0),coalesce(json_extract(state,'$.round.assignment'),0)
+		FROM workstreams WHERE id=?`, ws).Scan(&cur.Round.Build, &cur.Round.Gate, &cur.Round.Assignment)
+	return cur.attempt(), err
+}
+
+// agentSettled records that an agent settled. If a step is still waiting on
 // it, it appends the agent-settled event for its workstream's next step and
 // returns ok; an agent dropped from the wait set just has its state noted.
-func (s *Store) AgentSettled(ctx context.Context, handle, state, errMsg string) (ev Event, ok bool, err error) {
+func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt string) (ev Event, ok bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Event{}, false, err
@@ -1088,11 +1132,16 @@ func (s *Store) AgentSettled(ctx context.Context, handle, state, errMsg string) 
 	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting, trace_id, span_id FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting, &trace, &span); err != nil {
 		return Event{}, false, err
 	}
+	// The same handle can already be working on a newer assignment. A
+	// delayed Wait must not clear its wait or record a failure against it.
+	if current, err := readAttempt(ctx, tx, ws); err != nil || current != attempt {
+		return Event{}, false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agents SET state = ?, error = ?, waiting = 0, updated_at = ? WHERE handle = ?`,
 		state, errMsg, now(), handle); err != nil {
 		return Event{}, false, err
 	}
-	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg}); err != nil {
+	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg, "attempt": attempt}); err != nil {
 		return Event{}, false, err
 	}
 	if waiting {

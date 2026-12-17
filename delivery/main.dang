@@ -1,5 +1,6 @@
 # delivery: the tools fab gives its agents to hand it their work. A builder
-# gets planPullRequests and answerFinding, a reporter submitReport. Success
+# gets planPullRequests, answerFinding and finishWithResults; a reporter
+# gets submitReport. Success
 # means the runner committed the submission, not just that a tool ran.
 #
 # A module of its own, like notes/, and on purpose: an agent's tools are
@@ -82,6 +83,29 @@ type Delivery {
   """
   attachable(body: String!): [String!]! {
     imagesIn(body).filter { x => imageProblem(x) == "" }
+  }
+
+  """
+  Finish the agreed objective without a PR. Only for an agreed outcome such
+  as an investigation, design choice or supported no-change conclusion.
+  Ask before changing the deliverable. Never replace a PR plan or repair.
+  Save the outputs with writeNote first. Include at least one exact RESULT
+  citation under this TASK from readNote (note:42@3), plus relevant decision
+  citations, checks or other evidence (1–32 entries, up to 2 KiB each).
+  Explain the conclusion and verification in standalone Markdown (8 KiB).
+  Design the private final report around the question, evidence, limitations
+  and answer. One accessible, self-contained HTML page (400000 characters);
+  inline CSS, SVG and data images, native interactions, in-page links only;
+  no scripts, submissions, frames or network. Then reply briefly and stop.
+  """
+  finishWithResults(
+    """Copy the assignment ID from the latest builder instructions. Never guess or update it on a rejected submission."""
+    assignment: String!, html: String!, description: String!, evidence: [String!]!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (!evidence.any { item => item.containsMatch(`^note:[1-9][0-9]*@[1-9][0-9]*$`) }) {
+      raise "finishWithResults: cite a saved RESULT revision from readNote"
+    }
+    sendReport(fabSvc, workstream, writer, html, description, evidence, assignment)
   }
 
   """
@@ -231,17 +255,23 @@ type Reporting {
   1–32 evidence items (PRs, commits, checks or spans, up to 2 KiB each).
   """
   submitReport(html: String!, description: String!, evidence: [String!]!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let problems = reportProblems(html)
-    if (description.trimSpace == "" or evidence.isEmpty or evidence.any { item => item.trimSpace == "" }) {
-      raise "submitReport: supply a Markdown description and evidence"
-    }
-    if (!problems.isEmpty) {
-      raise "submitReport: " + problems.join("; ")
-    }
-    let attempt = pin(fabSvc, workstream, writer)
-    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html, description: description, evidence: evidence}}))
-    `fab keeps this report for ${workstream} (${toString(html.length)} characters).`
+    sendReport(fabSvc, workstream, writer, html, description, evidence, null)
   }
+}
+
+let sendReport(fab: Service, ws: String!, writer: String!, html: String!, description: String!, evidence: [String!]!, assignment: String): String! {
+  let finish = assignment != null
+  let op = if (finish) { "finishWithResults" } else { "submitReport" }
+  let problems = reportProblems(html)
+  if (description.trimSpace == "" or evidence.isEmpty or evidence.any { item => item.trimSpace == "" }) {
+    raise op + ": supply a Markdown description and evidence"
+  }
+  if (!problems.isEmpty) { raise op + ": " + problems.join("; ") }
+  # A builder may be reused while this callback is in flight. Only the
+  # single-purpose reporter may discover its attempt at submission time.
+  let attempt = assignment ?? pin(fab, ws, writer)
+  let receipt = submit(fab, ws, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html, description: description, evidence: evidence, finish: finish}}))
+  if (finish) { `Finish submitted for ${ws}. End your turn now.` } else { `fab keeps this report for ${ws} (${toString(html.length)} characters).` }
 }
 
 let reportProblems(html: String!): [String!]! {
@@ -268,7 +298,10 @@ let reportProblems(html: String!): [String!]! {
 }
 
 let deliveryGuide: String! = """
-  You have fab's delivery tools. Before your final reply, call
+  Finish the agreed objective. Ask the owner with a blocking QUESTION before
+  changing the deliverable. For an agreed result without a PR, save RESULT
+  notes then call finishWithResults with citations and your private report.
+  Do not push or plan a PR for that outcome. For repository changes, call
   planPullRequests with the branches you pushed (bottom first) and a title
   and body for each pull request. On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not

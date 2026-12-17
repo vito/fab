@@ -1,8 +1,9 @@
 # fab
 
 fab is a Dagger-native software factory. You hand it work, and it runs a
-builder agent through intake → build → gate (review) → deliver (draft pull
-requests) → done, asking its owner (Alex, @vito) only what it must. fab
+builder through intake → build. From there, agreed private results go to
+done; repository changes go through gate (review) → deliver (draft pull
+requests) → done. It asks its owner (Alex, @vito) only what it must. fab
 builds fab: the agent reading this is probably working on fab from inside
 fab.
 
@@ -29,9 +30,12 @@ machine or tailnet, unauthenticated.
   - **Builders** are bound to an engine-side checkout of the target repo.
     Their tools: editor, committer, read-only GitHub (the factory's token),
     notes, and the delivery tools `planPullRequests` / `answerFinding`.
+    For agreed outcomes without a PR, builders use `finishWithResults`
+    with pinned RESULT citations and the private final report (Build → Done).
+    Ask before changing the deliverable. Recording a RESULT alone never finishes work.
   - **The gate** is `reviewer/` (fab's copy), which spawns finders and an
     editor.
-  - **A reporter** writes the final report.
+  - **A reporter** writes the final report for PR delivery.
 - **Prompts** (git-push approvals, agents' questions) wait in the session's
   prompt queue. fab answers them from `[[prompts.rules]]` and remembered
   "forever" grants; anything else becomes a card for the owner.
@@ -162,7 +166,7 @@ severity. See [gate outcomes](docs/review.md) and the
 - Commits: `scope: summary`, at most 50 characters (scopes like `runner:`,
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
-- Push your branch when you're done, not after every commit. Hand fab the
+- For PR delivery, push when you're done, not after every commit. Hand fab the
   PR plan with `planPullRequests`. On a kick-back, use `answerFinding` for
   that round, not historical reports. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer

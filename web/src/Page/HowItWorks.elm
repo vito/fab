@@ -712,6 +712,7 @@ edges =
     [ Edge "intake" "build" "M170 77 V115" "Launch builder"
     , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
     , Edge "build" "gate" "M170 153 V191" "Valid push at turn end · even if blocked"
+    , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Agreed answer or design · builder finishes with cited results and a private report"
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · bad plan · missing push without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Kick back once more · Steer"
     , Edge "gate" "deliver" "M170 229 V275" "PASS · Accept risk and deliver a draft · Deliver anyway as a draft"
@@ -730,10 +731,10 @@ stay : String -> String
 stay here =
     case here of
         "intake" -> "Steer adds to the brief"
-        "build" -> "No push + own blocking question: wait. Steers queue until last answer."
+        "build" -> "Saving a result alone doesn’t finish the task. No push + own blocking question: wait. Steers queue until last answer."
         "gate" -> "Third BLOCK: owner decides. No verdict: Rerun the gate."
         "deliver" -> "Owner merges · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
-        "done" -> "Reporter may still be writing"
+        "done" -> "After a merge the reporter may still be writing"
         _ -> "Abandon → DROPPED · no retry after Stop or Abandon"
 
 

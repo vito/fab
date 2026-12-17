@@ -134,6 +134,9 @@ type Rounds {
   Build rounds started: 1 for the first build, +1 per kick-back or new steer outside build.
   """
   build: Int! = 0
+  # Retry and in-build steers reuse the round and possibly the handle,
+  # but never the previous assignment's finish or terminal settlement.
+  assignment: Int! = 0
   """
   Gate round assigned to this build for repair, through retries and builder replacement.
   """
@@ -325,6 +328,9 @@ type State {
   """
   asked: Int! = 0
   lastBuild: LastBuild = null
+  # Evidence from the accepted direct finish, including pinned RESULTs.
+  # Cleared on reopen; the TASK and final report retain their history.
+  resultEvidence: [String!]! = []
   lastGate: LastGate = null
   """
   Every gate round that reached a verdict, oldest first: the pull requests'
@@ -383,7 +389,16 @@ type Event {
   images: [PrivateImage!]! = []
 }
 
+type Finish {
+  submission: String!
+  evidence: [String!]!
+  terminal: String! = ""
+  diagnostic: String! = ""
+  problem: String! = ""
+}
+
 type Submissions {
+  finish: Finish = null
   plan: Plan = null
   answers: [Answer!]! = []
   submission: String! = ""
@@ -499,6 +514,7 @@ testable without a model or GitHub. `step(observed:)` takes this as JSON
 and runs no effect at all.
 """
 type Observed {
+  finish: Finish = null
   """
   The handle of a builder spawned by this step.
   """

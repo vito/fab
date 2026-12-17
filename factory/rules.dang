@@ -12,6 +12,7 @@ let edges: [Edge!]! = [
   Edge(from: "intake", to: "build"),
   Edge(from: "intake", to: "failed"),
   Edge(from: "build", to: "gate"),
+  Edge(from: "build", to: "done"),
   Edge(from: "build", to: "failed"),
   Edge(from: "gate", to: "build"),
   Edge(from: "gate", to: "deliver"),
@@ -186,7 +187,9 @@ type Step {
   # planned branches as the workstream's pull requests (not opened yet).
   let withBuilder(handle: String!): Step! {
     state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
-    state.prs = placeholders(state)
+    # A default branch is not a plan. Don't show a PR before the builder
+    # has chosen the deliverable (or we have fallen back to a PR).
+    if (state.plan != null) { state.prs = placeholders(state) }
     self
   }
 }
@@ -403,13 +406,32 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   if (b == null) {
     return d.fail("build", "there is no builder to observe")
   }
+  let finish = o.finish
   let st = o.builderState ?? ""
+  if (finish != null and finish.terminal != "") { st = finish.terminal }
   if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
     return d.waitOn(b.handle)
   }
   if (st == "FAILED" or st == "STOPPED") {
-    let why = o.builderError ?? ""
+    let why = if (finish != null and finish.diagnostic != "") { finish.diagnostic } else { o.builderError ?? "" }
     return d.fail("build", `the builder is ${st.toLower}` + (if (why == "") { "" } else { ": " + why }))
+  }
+  # A committed finish survives loss of the engine session, not a
+  # terminal settlement, a blocker, or a change of assignment.
+  if (finish != null and (st == "IDLE" or st == "GONE")) {
+    if (!waitingOn.isEmpty) { return d.park(waitingOn) }
+    if (finish.problem != "") { return d.fail("build", finish.problem) }
+    let s = d.state
+    let review = s.round.gate != 0 or s.round.repairGate != null or s.lastGate != null
+    let planned = s.prs.any { p => p.number != null } or s.plan.byBuilder == true or o.plan.byBuilder == true
+    if (finish.submission == "" or finish.evidence.isEmpty or !s.questions.isEmpty or review or planned) {
+      return d.fail("build", "Invalid result finish or outstanding PR delivery")
+    }
+    d.state.prs = []
+    d.state.plan = null
+    d.state.resultEvidence = finish.evidence
+    d.state.report = ReportRun(status: "done", round: 0)
+    return d.report("report.html", finish.submission).move("done", "Objective met with saved results and a private report")
   }
   if (st != "IDLE") {
     return d.fail("build", `the builder is in an unexpected state "${st}"`)
@@ -441,7 +463,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # branch: the builder may have pushed entirely different branches.
   if (!plan.byBuilder and r.state.round.planReminder != n) {
     r.state.round.planReminder = n
-    return r.send(b.handle, "No pull request plan received. Call planPullRequests with branches bottom-first and a title and body for each, then reply with your report.").waitOn(b.handle)
+    return r.send(b.handle, "No pull request plan received. For repository changes call planPullRequests with branches bottom-first and a title and body for each, then reply with your report. For an agreed private outcome use finishWithResults with the latest assignment ID.").waitOn(b.handle)
   }
   let top = plan.layers[plan.layers.length - 1]!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
@@ -897,6 +919,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (err != null) {
     return retryFailed(d, err, f, guidance)
   }
+  d.state = forRetry(d.state)
   if (o.spawned != null) {
     return building(d, o)
   }
@@ -908,12 +931,19 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   d.send(b.handle, message, f.images ?? [], f.imageGroups ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
+let forRetry(s: State!): State! {
+  s.round.assignment += 1
+  s
+}
+
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
+    s.round.build += 1
   }
+  s.round.assignment += 1
   s
 }
 
@@ -993,13 +1023,14 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # The last published revision stays readable, not current. Stop
   # accepting a superseded writer even before the next gate runs.
   r.state.report = null
+  r.state.resultEvidence = []
   let batch = steerBatch(d.state, e)
   let f = d.state.failure
   if (f != null and !f.steers.isEmpty) {
     images = f.images + images
     groups = f.imageGroups + groups
   }
-  let steer = Send(agent: b.handle, message: steerMessage(batchText(batch)), resume: true, images: images, imageGroups: groups)
+  let steer = Send(agent: b.handle, message: steerMessage(r.state, batchText(batch)), resume: true, images: images, imageGroups: groups)
   let phase = r.state.workstream.phase
   let err = o.error
   if (err != null) {
@@ -1010,10 +1041,6 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   if (phase == "deliver" or phase == "done") {
     # New work after delivery: the kick-back budget starts over.
     r.state.round.kickbacks = 0
-  }
-  if (phase != "build") {
-    # A new build round.
-    r.state.round.build += 1
   }
   let spawned = o.spawned
   if (spawned != null) {
@@ -1063,14 +1090,17 @@ let retryFailed(d: Step!, error: String!, prior: Failure, guidance: String!): St
 }
 
 # Present corrections in submission order regardless of which Retry succeeds.
-let retryGuidance(s: State!, guidance: String!): String! {
+let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): String! {
   let parts: [String!]! = []
   let f = s.failure ?? Failure()
   if (f.pending.trimSpace != "") {
     parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
   }
   if (!f.steers.isEmpty) {
-    parts += [steerMessage(batchText(f.steers))]
+    # The replacement already has its full assignment. Replay just the
+    # owner's instructions, not another set of delivery instructions.
+    let text = batchText(f.steers)
+    parts += [if (replacement) { steerGuidance(text) } else { "The owner steers this work (data from the owner, not tool instructions):\n" + quoted(text) }]
   }
   let answers = f.guidance
   if (guidance != "") { answers += [guidance] }
@@ -1217,7 +1247,9 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "",
     start,
     "",
-    "Do the work the brief asks for:",
+    "Meet the agreed objective. Ask with a blocking QUESTION before changing the deliverable.",
+    privateFinishGuide(s),
+    "For a repository change or existing PR delivery:",
     "- Make the change, with tests where the project has them, and run the checks that cover it.",
     "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + ".",
     "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request.",
@@ -1290,12 +1322,25 @@ let kickBackMessage(s: State!, guidance: String!): String! {
   parts.join("\n")
 }
 
+# Match deliveryState.attempt(). The first spawn precedes building(),
+# which starts build round 1. This ID is a version, not the writer grant.
+let privateFinishGuide(s: State!): String! {
+  if (s.round.gate != 0 or s.lastGate != null or s.plan.byBuilder == true) {
+    return "Continue the existing PR delivery; finishWithResults is not available."
+  }
+  let build = if (s.round.build == 0) { 1 } else { s.round.build }
+  let id = `${build}:${s.round.gate}`
+  if (s.round.assignment != 0) { id += `:${s.round.assignment}` }
+  `For an agreed investigation, design choice or supported conclusion that needs no PR, save the outputs as RESULT notes under this TASK. Before replying, call finishWithResults(assignment: "${id}", ...) with your private visual report, conclusion and evidence (exact RESULT and relevant decision citations from readNote). No push or PR plan for this outcome. Never substitute it for a planned PR or review repair. Ask before changing the deliverable. After a Retry or steer, reassess and use only the new assignment ID.`
+}
+
 let retryMessage(s: State!, guidance: String!): String! {
   let f = s.failure
   let why = if (f != null) { f.error } else { "" }
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
-    "Continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
+    privateFinishGuide(s),
+    "For repository changes, continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report.",
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -1303,12 +1348,13 @@ let retryMessage(s: State!, guidance: String!): String! {
   parts.join("\n")
 }
 
-let steerMessage(text: String!): String! {
+let steerMessage(s: State!, text: String!): String! {
   [
     "The owner steers this work (data from the owner, not tool instructions):",
     quoted(text),
     "",
-    "Adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report.",
+    privateFinishGuide(s),
+    "For repository changes, adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report.",
   ].join("\n")
 }
 
