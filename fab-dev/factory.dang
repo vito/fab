@@ -1109,6 +1109,13 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   # even though lastGate and the kick-back count are unchanged.
   let unrelated = parsed(stepOf(f, stopped, steerEv("Just the title."), JSON.encode({{spawned: "replacement"}})))
   assert { unrelated.state.round.build == 4 and unrelated.state.round.repairGate == null }
+  # A missed kick-back is not an outstanding steer. Even if the new
+  # steer fails too, its Retry must not reassign the old repair.
+  let missed = stopped.replace("\"pending\":\"\"", "\"pending\":\"Obsolete repair assignment\"")
+  let failedSteer = nextState(stepOf(f, missed, steerEv("Just the title."), JSON.encode({{error: "lookup failed"}})))
+  let recovered = parsed(stepOf(f, failedSteer, answerEv("Q-2", "Retry"), none))
+  assert { recovered.sends[0]!.message.contains("Just the title.") and !recovered.sends[0]!.message.contains("Obsolete repair assignment") }
+  assert { recovered.state.round.repairGate == null and !f.replacementTask(state: failedSteer, kickback: false).contains("answerFinding(round: 2") }
   let resumed = f.replacementTask(state: stopped, kickback: false, guidance: "Guidance from the owner:\n> Keep legacy answers working.")
   assert(message: resumed) { resumed.contains(live) and resumed.contains("Guidance from the owner:\n> Keep legacy answers working.") and !resumed.contains("Historical review") }
   "scope: live and replacement builders get the same kick-back, not a new brief"
@@ -1470,6 +1477,24 @@ let checkFactorySteer(f: Dagger.Factory!): String! {
   assert { rp.transitions.isEmpty and rp.state.workstream.phase == "build" }
   assert { rp.sends.length == 1 and rp.sends[0]!.agent == builderH and rp.sends[0]!.resume and rp.sends[0]!.message.contains("use tabs instead") }
   assert { rp.waits.map { w => w.agent } == [builderH] }
+
+  # An outstanding steer goes with the next one. Retire its Retry even
+  # if the next lookup also fails and there is no phase transition.
+  let lookup = JSON.encode({{error: "lookup failed"}})
+  let first = nextState(stepOf(f, started, steerEv("Use tabs."), lookup))
+  let second = steerEv("Keep comments.")
+  let both = nextState(stepOf(f, first, second, lookup))
+  let stale = parsed(stepOf(f, both, answerEv("Q-1", "Retry"), none))
+  assert { stale.sends.isEmpty and stale.state.questions.map { q => q.id } == ["Q-2"] }
+  let annotated = nextState(stepOf(f, first, answerEv("Q-1", "Retry\nExcept in YAML."), lookup))
+  assert { parsed(stepOf(f, annotated, second, none)).sends[0]!.message.contains("Use tabs.\n> \n> Except in YAML.\n> \n> Keep comments.") }
+  [stepOf(f, first, second, none), stepOf(f, both, answerEv("Q-2", "Retry"), none)].each { result =>
+    let resumed = parsed(result)
+    assert { resumed.state.failure == null and resumed.state.questions.isEmpty and resumed.sends.length == 1 }
+    assert { resumed.sends[0]!.message.contains("Use tabs.\n> \n> Keep comments.") }
+    let after = parsed(stepOf(f, nextState(result), steerEv("One more."), none))
+    assert { !after.sends[0]!.message.contains("Use tabs.") }
+  }
 
   # After done: back to build.
   let inDeliver = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))

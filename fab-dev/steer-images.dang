@@ -93,9 +93,33 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   assert { parsed(again).sends.isEmpty and parsed(again).questions[0]!.id == "Q-2" }
   let light = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry\nuse light", delivery: {{}}}})
   let later = stepOf(f, nextState(again), light, lookup)
+  let missedRetry = offline.step(state: nextState(again), event: light)
+  assert { parsed(missedRetry).state.failure!.error.contains("no tunnel") }
   let plain = JSON.encode({{kind: "answered", question: "Q-3", answer: "Retry", delivery: {{}}}})
   let corrections = "Guidance from the owner:\n> use dark\n\nLatest guidance from the owner:\n> use light"
-  [{{state: nextState(again), event: light}}, {{state: nextState(later), event: plain}}].each { recovery, i =>
+  # Independent, unblocked steers A and B: fail A during delivery and B
+  # before delivery. Even a queued answer to A must not Retry B's batch.
+  let ready = JSON.encode({{
+    privateRepo: false, agents: [{{role: "builder", handle: probe}}],
+    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", model: "recording/W10=", images: [task]}},
+  }})
+  let a = JSON.encode({{kind: "steer", text: first, images: [body.images[0]!]}})
+  let b = JSON.encode({{kind: "steer", text: second, images: [body.images[1]!, body.images[2]!]}})
+  let missed = offline.step(state: ready, event: a)
+  assert { parsed(missed).sends.isEmpty and parsed(missed).state.failure!.error.contains("no tunnel") }
+  let both = stepOf(f, nextState(missed), b, lookup)
+  assert { parsed(both).state.questions.map { q => q.id } == ["Q-2"] }
+  let stale = f.step(state: nextState(both), event: answerEv("Q-1", "Retry"))
+  assert { parsed(stale).sends.isEmpty and parsed(stale).state.questions.map { q => q.id } == ["Q-2"] }
+  let retry = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry", delivery: {{}}}})
+  let cases = [
+    {{state: nextState(again), event: light, groups: grouped, instructions: [first, second, text, corrections]}},
+    {{state: nextState(later), event: plain, groups: grouped, instructions: [first, second, text, corrections]}},
+    {{state: nextState(missedRetry), event: plain, groups: grouped, instructions: [first, second, text, corrections]}},
+    {{state: nextState(stale), event: retry, groups: grouped.takeFirst(2), instructions: [first, second]}},
+    {{state: nextState(missed), event: b, groups: grouped.takeFirst(2), instructions: [first, second]}},
+  ]
+  cases.each { recovery, i =>
     [false, true].each { released =>
       let state = recovery.state
       if (released) { state = state.replace(probe, "gone-" + Random.string) }
@@ -104,7 +128,8 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
       assert(message: result) { step.state.failure == null and step.waits.length == 1 }
       let target = step.waits[0]!.agent
       assert { if (released) { target != probe and step.sends.isEmpty } else { target == probe and step.sends.length == 1 } }
-      checkSteerBlocks(target, if (released) { 1 } else { 2 + i }, if (released) { opening } else { grouped }, ids, captions, pngs, [first, second, text, corrections])
+      let groups = if (released) { opening.takeFirst(1) + recovery.groups } else { recovery.groups }
+      checkSteerBlocks(target, if (released) { 1 } else { 2 + i }, groups, ids, captions, pngs, recovery.instructions)
     }
   }
   null
@@ -115,7 +140,13 @@ let checkSteerBlocks(target: String!, turns: Int!, groups: [{{heading: String!, 
   let user = messages.filter { m => toString(m.role) == "USER" and m.content[0]!.kind == LLMContentBlockKind.TEXT }
   assert { user.length == turns }
   let blocks = user.takeLast[0]!.content
-  assert { guidance.all { text => blocks[0]!.text.contains(text) } }
+  # Exactly once, in order, in the assignment itself. The media headers
+  # below intentionally identify the steer a second time beside its images.
+  let remaining = blocks[0]!.text
+  guidance.each { text =>
+    assert { blocks[0]!.text.split(text).length == 2 and remaining.contains(text) }
+    remaining = remaining.split(text)[1]!
+  }
   let pos = 1
   groups.each { group =>
     assert { blocks[pos]!.kind == LLMContentBlockKind.TEXT and blocks[pos]!.text.contains(group.heading) }

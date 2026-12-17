@@ -268,6 +268,12 @@ type ImageGroup {
   count: Int!
 }
 
+type PendingSteer {
+  text: String!
+  # Retry answers between the previous undelivered steer and this one.
+  before: [String!]! = []
+}
+
 """
 Why the workstream is in phase "failed", and the phase a retry returns to.
 """
@@ -278,6 +284,8 @@ type Failure {
   Messages for the builder that never reached it; a retry delivers them.
   """
   pending: String! = ""
+  # Owner steers, distinct from pending factory messages (e.g. repairs).
+  steers: [PendingSteer!]! = []
   # Free-text Retry answers, oldest first, not rendered retry prompts.
   guidance: [String!]! = []
   images: [PrivateImage!]! = []

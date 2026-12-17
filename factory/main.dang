@@ -172,7 +172,7 @@ type Factory {
        "incomplete": [LastGate...],  # no verdict, never a comparison head
        "synced": 0, "stack": "" | "linked" | "unsupported",
        "report": {"handle", "round", "status"}?,
-       "failure": {"phase", "error", "pending"}?}
+       "failure": {"phase", "error", "pending", "steers", "guidance", "images", "imageGroups"}?}
 
   A new workstream needs only {"workstream": {"id", "title", "brief",
   "repo", "base"}}; the rest defaults. Its agents (builders, the gate's
@@ -282,8 +282,9 @@ type Factory {
     Abandon -> failed, without a question.
   - Errors in any effect -> failed, with a "failed" question. A message
     that could not reach the builder fails the step too, and is kept in
-    failure.pending with its image groups until a retry can deliver it,
-    even if observing the builder fails again. A reporter that fails, or
+    failure.pending until a retry can deliver it. Keep owner steers and
+    their image groups separately in failure so another steer can deliver
+    them too, without reviving a repair assignment. A reporter that fails, or
     cannot be spawned, is noted; the delivery goes on without a report.
   - An event that changes nothing still returns the waits in force.
 
@@ -343,7 +344,8 @@ type Factory {
       if (e.kind == "answered" and retriesBuilder(s, e)) {
         d = retryFailed(d, error, s.failure, guidanceOf(s, e))
       } else {
-        d = sendFailed(d, error, undelivered)
+        let steers = if (e.kind == "steer") { steerBatch(s, e) } else { [] }
+        d = sendFailed(d, error, undelivered, steers)
       }
     }
     JSON.encode(d)
@@ -457,7 +459,7 @@ type Factory {
       # stopped builder stopped (someone stopped it).
       let retry = e.kind == "answered"
       let guidance = if (retry) { retryGuidance(s, guidanceOf(s, e)) } else { "" }
-      return observeBuilder(s, guidance, retry)
+      return observeBuilder(if (retry) { beforeBatch(s) } else { s }, guidance, retry)
     }
     if (w == "gate") {
       # A retry can follow a restack with no intervening builder settle.
@@ -511,6 +513,10 @@ type Factory {
     # alongside the task's and earlier steers' in its one opening message.
     s.workstream = withSteerImages(s.workstream, e)
     let guidance = steerGuidance(e.text ?? "")
+    if (s.failure != null and !s.failure!.steers.isEmpty) {
+      guidance = steerGuidance(batchText(steerBatch(s, e)))
+      s = beforeBatch(s)
+    }
     let st = toString(Dagger.agent(handle: h).state) rescue {
       err: Error! => return Observed(
         spawned: spawnBuilder(s, guidance),

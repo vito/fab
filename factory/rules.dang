@@ -173,6 +173,9 @@ type Step {
   # Into "failed" without a question (the owner chose it).
   let stop(where: String!, error: String!): Step! {
     let d = if (current == "failed") { self } else { move("failed", error) }
+    # A new failure supersedes the old Retry even on failed -> failed,
+    # where there is no phase transition to retire the previous question.
+    d.state.questions = []
     d.state.failure = Failure(phase: where, error: error)
     d.waits = []
     d.again = false
@@ -925,6 +928,34 @@ let withSteerImages(w: Workstream!, e: Event!): Workstream! {
   w
 }
 
+# A steer starts new work outside build. Carry undelivered owner input,
+# never an old factory assignment or the wrapper of a failed Retry.
+let steerBatch(s: State!, e: Event!): [PendingSteer!]! {
+  let f = s.failure ?? Failure()
+  let queued = s.pendingSteers.map { t => PendingSteer(text: t) }
+  let before = if (f.steers.isEmpty) { [] } else { f.guidance }
+  f.steers + queued + [PendingSteer(text: (e.text ?? "").trimSpace, before: before)]
+}
+
+let batchText(steers: [PendingSteer!]!): String! {
+  steers.flatMap { t => t.before + [t.text] }.join("\n\n")
+}
+
+let steerEntry(text: String!): String! {
+  "Steer from the owner: " + text
+}
+
+# A replacement gets the outstanding batch in its instructions. Omit that
+# exact suffix from the opening brief only, not the persistent history.
+let beforeBatch(s: State!): State! {
+  let steers = s.failure.steers ?? []
+  if (!steers.isEmpty) {
+    let suffix = steers.map { t => steerEntry(t.text) }.join("\n\n")
+    s.workstream.brief = s.workstream.brief.trimSuffix(suffix).trimSpace
+  }
+  s
+}
+
 let steered(d: Step!, e: Event!, o: Observed!): Step! {
   let text = (e.text ?? "").trimSpace
   if (text == "") {
@@ -933,7 +964,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # Into the brief either way: the gate reads the brief, and a builder
   # spawned later starts from it.
   let r = d
-  r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
+  r.state.workstream.brief = (r.state.workstream.brief + "\n\n" + steerEntry(text)).trimSpace
   r.state.workstream = withSteerImages(r.state.workstream, e)
   let images = r.state.pendingImages + e.images
   let groups = r.state.pendingGroups + imageGroup(e)
@@ -945,7 +976,6 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
       r.state.pendingGroups = groups
       return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
     }
-    text = (r.state.pendingSteers + [text]).join("\n\n")
     r.state.pendingSteers = []
     r.state.pendingImages = []
     r.state.pendingGroups = []
@@ -955,13 +985,19 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     return r.note("no builder yet: the steer was added to the brief")
   }
   r.state = forSteer(r.state)
-  let steer = Send(agent: b.handle, message: steerMessage(text), resume: true, images: images, imageGroups: groups)
+  let batch = steerBatch(d.state, e)
+  let f = d.state.failure
+  if (f != null and !f.steers.isEmpty) {
+    images = f.images + images
+    groups = f.imageGroups + groups
+  }
+  let steer = Send(agent: b.handle, message: steerMessage(batchText(batch)), resume: true, images: images, imageGroups: groups)
   let phase = r.state.workstream.phase
   let err = o.error
   if (err != null) {
     # Through build, as a failed send is: done -> failed is no transition.
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
-    return sendFailed(moved, err, [steer])
+    return sendFailed(moved, err, [steer], batch)
   }
   if (phase == "deliver" or phase == "done") {
     # New work after delivery: the kick-back budget starts over.
@@ -995,13 +1031,14 @@ let steerGuidance(text: String!): String! {
 
 # Sends failed to reach the builder: the step fails instead, keeping the
 # undelivered messages for the retry to deliver.
-let sendFailed(d: Step!, error: String!, undelivered: [Send!]!): Step! {
+let sendFailed(d: Step!, error: String!, undelivered: [Send!]!, steers: [PendingSteer!]!): Step! {
   let r = d.fail("build", error)
   r.state.failure = Failure(
     phase: "build", error: error,
     images: undelivered.flatMap { m => m.images },
     imageGroups: undelivered.flatMap { m => m.imageGroups },
-    pending: undelivered.map { m => m.message }.join("\n\n---\n\n"),
+    steers: steers,
+    pending: if (steers.isEmpty) { undelivered.map { m => m.message }.join("\n\n---\n\n") } else { "" },
   )
   r
 }
@@ -1023,6 +1060,9 @@ let retryGuidance(s: State!, guidance: String!): String! {
   let f = s.failure ?? Failure()
   if (f.pending.trimSpace != "") {
     parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
+  }
+  if (!f.steers.isEmpty) {
+    parts += [steerMessage(batchText(f.steers))]
   }
   let answers = f.guidance
   if (guidance != "") { answers += [guidance] }
