@@ -137,7 +137,7 @@ cardKey nd =
 
 noteKey : Note -> String
 noteKey n =
-    "n:" ++ n.id ++ "@" ++ String.fromInt n.createdAt ++ ":" ++ String.fromInt n.rev
+    "n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":" ++ String.fromInt n.rev
 
 
 {-| sync forgets what was sent for cards no longer waiting, so one asked
@@ -249,7 +249,7 @@ update msg model =
                 ( model, Cmd.none, [] )
 
             else
-                ( sending (noteKey n) answer model, Api.answerNote n.id answer (NoteAnswered n answer), [] )
+                ( sending (noteKey n) answer model, Api.answerNote n answer (NoteAnswered n answer), [] )
 
         AnswerPrompt pr answer what ->
             let

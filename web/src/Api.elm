@@ -1386,6 +1386,7 @@ type alias Note =
     , labels : List String
     , agent : String
     , blocking : Bool
+    , createdAtRaw : String
     , createdAt : Int
     , updatedAt : Int
     , scope : String
@@ -1419,6 +1420,7 @@ note =
         |> andMap (strs "labels")
         |> andMap (str "agent")
         |> andMap (bool "blocking")
+        |> andMap (str "createdAt")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
         |> andMap (str "scope")
@@ -1496,10 +1498,14 @@ type alias NoteAnswered =
     }
 
 
-answerNote : String -> String -> (Result Error NoteAnswered -> msg) -> Cmd msg
-answerNote id answer =
-    post ("/v1/notes/" ++ escape id ++ "/answer")
-        (E.object [ ( "answer", E.string answer ) ])
+answerNote : Note -> String -> (Result Error NoteAnswered -> msg) -> Cmd msg
+answerNote n answer =
+    post ("/v1/notes/" ++ escape n.id ++ "/answer")
+        (E.object
+            [ ( "answer", E.string answer )
+            , ( "expected", E.object [ ( "rev", E.int n.rev ), ( "createdAt", E.string n.createdAtRaw ) ] )
+            ]
+        )
         (D.map4 NoteAnswered (strs "steered") (strs "unblocked") (strs "ready") (strs "sentTo"))
 
 

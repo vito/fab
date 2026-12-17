@@ -144,7 +144,7 @@ export : Note
 export =
     { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
     , rev = 1, by = "AGENT", agent = "", images = [], files = [], answeredQuestion = "", labels = [], citation = "", links = [], evidence = [], options = [], recommended = ""
-    , createdAt = 60000, updatedAt = 60000, design = False, workstream = False
+    , createdAtRaw = "", createdAt = 60000, updatedAt = 60000, design = False, workstream = False
     , blocking = False, blocked = False, blockedOn = [], blockedBy = [], blocks = [], leverage = 0
     }
 

@@ -1006,6 +1006,10 @@ type NoteRelay struct {
 // that is ready to start now is announced in the feed (note.ready). A
 // question outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
+	return r.answerNote(ctx, id, answer, nil)
+}
+
+func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *questionVersion) (Note, NoteRelay, error) {
 	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, Ready: []string{}, SentTo: []string{}}
 	// Keep the paths the index names valid until the steers are recorded.
 	r.deleteMu.RLock()
@@ -1015,7 +1019,7 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	if err != nil {
 		return Note{}, relay, err
 	}
-	q, d, err := r.Store.AnswerNote(ctx, id, answer)
+	q, d, err := r.Store.answerNote(ctx, id, answer, expected)
 	if err != nil {
 		return d, relay, err
 	}

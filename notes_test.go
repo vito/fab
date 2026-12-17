@@ -603,6 +603,26 @@ func TestNotesAPI(t *testing.T) {
 	}
 }
 
+func TestAnswerExpectedQuestion(t *testing.T) {
+	srv, r := apiServer(t)
+	putNotes(t, r, NoteInput{ID: "atlas", Kind: "TASK", Text: "Atlas"})
+	ask := func(text string) questionVersion {
+		n, err := r.Store.PutNote(t.Context(), NoteInput{ID: "atlas/q", Kind: "QUESTION", Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return questionVersion{n.Rev, n.CreatedAt}
+	}
+	answer := func(expected questionVersion, status int) {
+		call(t, srv, "POST", "/v1/notes/atlas%2Fq/answer", map[string]any{"answer": "Yes", "expected": expected}, status, nil)
+	}
+	old := ask("Include dates?")
+	current := ask("Include times?")
+	answer(old, 409)
+	answer(questionVersion{current.Rev, current.CreatedAt.Add(-1)}, 409)
+	answer(current, 200)
+}
+
 func TestQuestionOwnership(t *testing.T) {
 	srv, r := apiServer(t)
 	ctx := t.Context()
