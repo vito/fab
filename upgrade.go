@@ -58,13 +58,27 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 	if err != nil {
 		return nil, err
 	}
+	sessions, err := r.Store.WSSessions(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	// Ordinary release leaves STOPPED and LOST rows in the ledger. Only
+	// a unique trace of an ended workstream session proves a handle is
+	// historical. Housekeeping shares a trace; the holder outranks the
+	// ledger even if its generation was mistakenly marked ended.
+	ended := make(map[string]bool)
+	for _, s := range sessions {
+		_, seen := ended[s.TraceID]
+		current := s.TraceID == info.TraceID || (s.PID == info.PID && s.StartedAt.Equal(info.Started))
+		ended[s.TraceID] = !seen && s.TraceID != "" && !s.Housekeeping && s.EndedAt != nil && !current
+	}
 	t := &upgradeTarget{client: c, info: info}
 	var builders []string
 	for _, a := range agents {
 		if a.Waiting {
 			return nil, fmt.Errorf("waiting for %s %s to settle", a.Role, a.Handle)
 		}
-		if a.State == "RELEASED" {
+		if a.State == "RELEASED" || ended[a.TraceID] {
 			continue
 		}
 		t.agents = append(t.agents, a)

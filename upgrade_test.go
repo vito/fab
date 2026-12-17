@@ -51,6 +51,15 @@ func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure, lowerState
 	if err != nil {
 		t.Fatal(err)
 	}
+	res := upgradePlanResult(builder, head, failure, lowerState, lowerHead)
+	raw, _ := json.Marshal(res)
+	if err := r.Store.ApplyStep(WithTrace(ctx, r.noteSession(ctx, upgradeWS), ""), ev, raw, res, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.GitHub = &pushedBranch{head: head}
+}
+
+func upgradePlanResult(builder, head, failure, lowerState, lowerHead string) StepResult {
 	q := QuestionSpec{ID: "Q-2", Kind: "failed", Text: "step failed", Options: []string{"Retry", "Abandon"}, Recommended: "Retry"}
 	prs, lower, tip, layer := `[]`, "", upgradeBranch, 1
 	if lowerState != "" {
@@ -65,12 +74,174 @@ func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure, lowerState
 		"plan":{"layers":[%s{"layer":%d,"branch":%q,"head":%q,"title":"Anchors","body":"![example](tmp/example.png)"}],"byBuilder":true,"images":"keep"},
 		"lastBuild":{"round":1,"head":%q,"reply":"pushed"},"failure":%s,
 		"questions":[{"id":"Q-2","kind":"failed","text":"step failed","options":["Retry","Abandon"],"recommended":"Retry"}]}`, upgradeWS, builder, prs, lower, layer, tip, head, head, failure)
-	res := StepResult{State: State(state), Questions: []QuestionSpec{q}}
-	raw, _ := json.Marshal(res)
-	if err := r.Store.ApplyStep(WithTrace(ctx, r.noteSession(ctx, upgradeWS), ""), ev, raw, res, nil); err != nil {
+	return StepResult{State: State(state), Questions: []QuestionSpec{q}}
+}
+
+func TestUpgradeAfterReleaseAndSteer(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	e := newFakeGQL(t, scriptFactory{
+		"created": func(s map[string]any) StepResult {
+			s["workstream"].(map[string]any)["phase"] = "deliver"
+			s["prs"] = []map[string]any{{"number": 11, "state": "OPEN"}}
+			return StepResult{
+				Transitions: []Transition{{From: "intake", To: "build"}, {From: "build", To: "gate"}, {From: "gate", To: "deliver"}},
+				Agents:      []StepAgent{{Role: "gate", Handle: "editor"}, {Role: "gate", Handle: "finder"}},
+			}
+		},
+		"steer": func(map[string]any) StepResult {
+			res := upgradePlanResult("builder", head, `{"phase":"build"}`, "MERGED", "")
+			res.Transitions = []Transition{{From: "deliver", To: "build"}, {From: "build", To: "failed"}}
+			res.Agents = []StepAgent{{Role: "gate", Handle: "recent"}}
+			return res
+		},
+	})
+	r, ctx := newTestRunner(t, e)
+	if _, _, err := r.Store.CreateWorkstream(ctx, Workstream{ID: upgradeWS, Repo: "dagger/cloud", Base: "main", Title: "Anchors"}); err != nil {
 		t.Fatal(err)
 	}
-	r.GitHub = &pushedBranch{head: head}
+	if err := r.Drain(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	_, first, _ := e.HeldSession(upgradeWS)
+	for h, state := range map[string]string{"editor": "STOPPED", "finder": "LOST"} {
+		if _, err := r.Store.SetAgentState(ctx, h, state, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Store.SaveConversation(ctx, h, Conversation{LastReply: h}); err != nil {
+			t.Fatal(err)
+		}
+		e.lose(h)
+	}
+	history, err := r.Store.Agents(ctx, upgradeWS)
+	if err != nil || len(history) != 2 {
+		t.Fatalf("reviewers: %+v, %v", history, err)
+	}
+	r.releaseIfIdle(ctx, upgradeWS)
+	if e.Held(upgradeWS) {
+		t.Fatal("delivery did not release its session")
+	}
+	if _, err := r.Steer(ctx, upgradeWS, "update the upper layer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	_, current, held := e.HeldSession(upgradeWS)
+	w, before, err := r.Store.Workstream(ctx, upgradeWS)
+	if err != nil || w.Phase != "failed" || !held || current.TraceID == first.TraceID {
+		t.Fatalf("expected failed build in new holder: %s, %v", before, err)
+	}
+	// Only the upper ref still exists. A current gate agent is stopped too.
+	r.GitHub = &pushedBranch{head: head, branch: upperBranch}
+	e.builderHead = head
+	e.agents["builder"] = "IDLE"
+	e.agents["recent"] = "STOPPED"
+	if _, err := r.Store.SetAgentState(ctx, "recent", "STOPPED", ""); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	defer srv.Close()
+	path := "/v1/workstreams/" + url.PathEscape(upgradeWS) + "/upgrade"
+	var preview map[string]string
+	call(t, srv, "GET", path, nil, 200, &preview)
+	refuse := func(why string) {
+		t.Helper()
+		var body map[string]string
+		call(t, srv, "POST", path, preview, 409, &body)
+		if !strings.Contains(body["error"], why) || e.count(&e.released, upgradeWS) != 1 {
+			t.Fatalf("expected refusal (%s) without release: %v", why, body)
+		}
+	}
+	e.agents["recent"] = "RUNNING"
+	refuse("recent is not idle (RUNNING)")
+	e.agents["recent"] = "STOPPED"
+	e.builderHead = "unpushed"
+	refuse("local changes")
+	e.builderHead = head
+
+	var result map[string]string
+	call(t, srv, "POST", path, preview, 200, &result)
+	_, next, held := e.HeldSession(upgradeWS)
+	if !held || next.TraceID == current.TraceID || result["traceId"] != next.TraceID {
+		t.Fatal("expected a fresh holder")
+	}
+	for _, old := range history {
+		a, err := r.Store.Agent(ctx, old.Handle)
+		if err != nil || a != old || a.TraceID != first.TraceID {
+			t.Fatalf("reviewer changed: %+v → %+v, %v", old, a, err)
+		}
+		conv, _, err := r.Store.StoredConversation(ctx, old.Handle)
+		if err != nil || conv == nil || conv.LastReply != old.Handle {
+			t.Fatalf("reviewer transcript: %+v, %v", conv, err)
+		}
+	}
+	for _, h := range []string{"builder", "recent"} {
+		a, err := r.Store.Agent(ctx, h)
+		if err != nil || a.State != "RELEASED" || a.TraceID != current.TraceID {
+			t.Fatalf("current agent: %+v, %v", a, err)
+		}
+		conv, _, err := r.Store.StoredConversation(ctx, h)
+		if err != nil || conv == nil || len(conv.Messages) == 0 {
+			t.Fatalf("current transcript: %+v, %v", conv, err)
+		}
+	}
+	w, after, err := r.Store.Workstream(ctx, upgradeWS)
+	if err != nil || w.Phase != "failed" || string(before) != string(after) {
+		t.Fatalf("changed failure: %s, %v", after, err)
+	}
+	qs, err := r.Store.Questions(ctx, upgradeWS, true)
+	if err != nil || len(qs) != 1 || qs[0].Key != "Q-2" {
+		t.Fatalf("open questions: %+v, %v", qs, err)
+	}
+	pending, err := r.Store.PendingEvents(ctx, upgradeWS)
+	if err != nil || len(pending) != 0 || e.callsTo(upgradeWS, "step(") != 2 {
+		t.Fatalf("unexpected retry: %+v, %v", pending, err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, c := range e.calls {
+		if c.Vars["h"] == "editor" || c.Vars["h"] == "finder" {
+			t.Fatalf("queried historical handle: %+v", c)
+		}
+	}
+}
+
+func TestUpgradeRequiresProofOfEndedSession(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	if _, err := e.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	_, current, _ := e.HeldSession(upgradeWS)
+	old := HolderInfo{Name: upgradeWS, PID: current.PID - 1, TraceID: "old"}
+	if err := r.Store.NoteSession(ctx, upgradeWS, old); err != nil {
+		t.Fatal(err)
+	}
+	failedGate(t, r, "builder", strings.Repeat("a", 40))
+	e.lose("builder")
+	// Even a stale end marker must not override the live holder.
+	if err := r.Store.EndSessions(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(trace string, waiting bool, reason string) {
+		t.Helper()
+		if _, err := r.Store.db.ExecContext(ctx, `UPDATE agents SET state = 'LOST', trace_id = ?, waiting = ? WHERE handle = 'builder'`, trace, waiting); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.upgradeSession(ctx, upgradeWS, generation(current))
+		if err == nil || !strings.Contains(err.Error(), reason) || !e.Held(upgradeWS) {
+			t.Fatalf("trace %q: wanted refusal (%s), got %v", trace, reason, err)
+		}
+	}
+	refuse(old.TraceID, true, "waiting for builder")
+	refuse("", false, "no live agent")
+	refuse("unknown", false, "no live agent")
+	refuse(current.TraceID, false, "no live agent")
+	// No Cloud link: PID and start time still identify this generation.
+	info := current
+	info.TraceID = ""
+	e.infos[upgradeWS] = info
+	refuse(current.TraceID, false, "no live agent")
 }
 
 func TestUpgradePartialStack(t *testing.T) {
