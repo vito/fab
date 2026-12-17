@@ -694,7 +694,10 @@ type Factory {
     # the waiting-on-questions check.
     let s = prior
     let proposed = submitted.plan
-    if (proposed != null) { s.plan = continuedPlan(prior, proposed) }
+    if (proposed != null) {
+      let candidate = continuedPlan(prior, proposed)
+      if (planConflict(prior, candidate) == "") { s.plan = candidate }
+    }
     let slug = repoSlug(s.workstream.repo)
     let head = if (completedStack(s)) { "" } else { branchHead(s) }
     let start = if (head != "") { head } else { baseHead(s) }

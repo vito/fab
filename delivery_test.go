@@ -87,6 +87,19 @@ func TestDeliveryJournal(t *testing.T) {
 	newer.Nonce = rand.Text()
 	post("submit", newer, 200)
 	post("submit", input, 200)
+	// A merge invalidated this proposal at settlement. Neither Retry nor
+	// replacement should see it, even after a transport replay. A new
+	// submission (including one with the same text) supersedes the rejection.
+	rejected := State(`{"rejectedPlan":"` + newer.Nonce + `"}`)
+	post("submit", newer, 200)
+	if d, err := st.delivery(ctx, ws, rejected, true); err != nil || d.Plan != nil {
+		t.Fatalf("rejected proposal returned: %s, %v", d.Plan, err)
+	}
+	newer.Nonce = rand.Text()
+	post("submit", newer, 200)
+	if d, err := st.delivery(ctx, ws, rejected, true); err != nil || !strings.Contains(string(d.Plan), newer.Nonce) {
+		t.Fatalf("missing replacement: %s, %v", d.Plan, err)
+	}
 	newer.Nonce = rand.Text()
 	newer.Layers[0].Title = ""
 	post("submit", newer, 400)
@@ -158,7 +171,7 @@ func TestDeliveryJournal(t *testing.T) {
 		}
 	}
 	var count int
-	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 5 {
+	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 6 {
 		t.Fatal(count, err)
 	}
 	exec(`DROP TABLE submissions`)

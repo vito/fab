@@ -723,6 +723,21 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let onlyUpper = parsed(stepOf(f, resumed, settledEv(builderH), stackPlan("", "s3")))
   assert { onlyUpper.state.workstream.phase == "gate" and onlyUpper.state.prs.map { p => p.state } == ["MERGED", "OPEN"] }
 
+  # A plan accepted while both were open conflicts with a merge found
+  # at settlement. Retry without the rejected journal entry: the saved
+  # plan still carries the screenshot revision and the surviving PR.
+  let illustrated = live.replace(`"images":""`, `"images":"saved-shots"`)
+  let proposal = JSON.encode({{builderState: "IDLE", plan: {{byBuilder: true, images: "rejected-shots", layers: [{{layer: 1, branch: "fab/typo/1-other", title: "Other", head: "s4"}}]}}}})
+  let checkedPlan = f.refreshWith(state: illustrated, event: settledEv(builderH), gh: lowerGh)
+  let conflict = stepOf(f, checkedPlan, settledEv(builderH), proposal)
+  let rejection: {{rejectedPlan: String!, plan: {{images: String!}}!}}! = JSON.decode(nextState(conflict))
+  assert { parsed(conflict).state.failure!.error.contains("retain the surviving") and rejection.rejectedPlan == "rejected-shots" and rejection.plan.images == "saved-shots" }
+  let retryPlan = nextState(stepOf(f, nextState(conflict), answerEv("Q-1", "Retry"), JSON.encode({{builderState: "IDLE"}})))
+  let replacementPlan = f.replacementTask(state: retryPlan, kickback: false)
+  assert { replacementPlan.contains("head of fab/typo/2-docs") and !replacementPlan.contains("1-other") }
+  let reusedShots = stepOf(f, retryPlan, settledEv(builderH), noPlan("verified", "s3"))
+  assert { parsed(reusedShots).state.workstream.phase == "gate" and nextState(reusedShots).contains("saved-shots") }
+
   # Half merged, then a steer's round changes layer 2: it is rewritten onto
   # the base, as GitHub moved it when the layer below merged.
   let halfState = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "OPEN", "")))

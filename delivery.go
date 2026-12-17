@@ -73,7 +73,11 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		}
 		switch slot {
 		case "plan":
-			out.Plan = payload
+			// A rejected revision is still journaled for exact replay. Leave
+			// the factory's settled plan in force until the next submission.
+			if nonce != cur.RejectedPlan {
+				out.Plan = payload
+			}
 		case "finish":
 			if private && cur.allows(h, "builder", nil) && attempt == cur.attempt() {
 				var doc reportSubmission
@@ -205,6 +209,7 @@ type deliveryState struct {
 	Agents         []StateAgent
 	Round          struct{ Build, Gate, RepairGate, Assignment int }
 	Plan           planHeads
+	RejectedPlan   string
 	PRs            []trackedPull
 	Questions      []json.RawMessage
 	ResultEvidence []string

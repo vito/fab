@@ -449,13 +449,12 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # With no survivors the carried journal is history, not a proposal.
   # A builder asking a question need not have started the new plan yet.
   if (complete and !changed and !waitingOn.isEmpty) { return d.park(waitingOn) }
-  if (changed and !complete and !mergedPrefix(r.state).isEmpty) {
-    return r.fail("build", "the plan must retain the surviving branches of the stack in order")
-  }
-  # Check against the old plan before replacing it: a reused branch
-  # must not become a retired lower layer in a different stack.
-  if ((changed or complete) and plan.layers.any { l => latestPull(r.state, l.branch).state == "MERGED" }) {
-    return r.fail("build", "start a fresh plan at layer 1 without reusing merged branch names")
+  let conflict = planConflict(r.state, plan)
+  if (conflict != "") {
+    # Every journaled plan has its submission nonce as the attachment
+    # revision, even without images. Reject this proposal, not its base.
+    if (changed) { r.state.rejectedPlan = plan.images }
+    return r.fail("build", conflict)
   }
   # The plan rules are the delivery tools' (delivery/), so the tool refuses
   # what this would.
@@ -1179,6 +1178,20 @@ let activeLayers(s: State!): [Layer!]! {
 
 let sameBranches(s: State!, plan: Plan!): Boolean! {
   plan.layers.map { l => l.branch } == layersOf(s).map { l => l.branch }
+}
+
+# Check against the prior plan before choosing a replacement checkout or
+# accepting a settle: branch reuse cannot confer a push exemption.
+let planConflict(s: State!, plan: Plan!): String! {
+  let changed = !sameBranches(s, plan)
+  let complete = completedStack(s)
+  if (changed and !complete and !mergedPrefix(s).isEmpty) {
+    return "the plan must retain the surviving branches of the stack in order"
+  }
+  if ((changed or complete) and plan.layers.any { l => latestPull(s, l.branch).state == "MERGED" }) {
+    return "start a fresh plan at layer 1 without reusing merged branch names"
+  }
+  ""
 }
 
 # Only a continuation inherits the old plan's merged prefix. Layer numbers

@@ -343,6 +343,9 @@ type State {
   The builder's delivery plan, as of its last settle.
   """
   plan: Plan = null
+  # A merge discovered at settlement can invalidate a journal submission.
+  # Keep the last settled plan instead until the builder submits a new one.
+  rejectedPlan: String! = ""
   """
   The builder's answers to gate findings; the latest per round and finding.
   """
