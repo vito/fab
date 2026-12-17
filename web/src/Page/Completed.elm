@@ -302,15 +302,21 @@ preview source =
             source
 
 
--- Include the next line for underlined Markdown headings.
-explicitHeading : String -> List String -> Bool
-explicitHeading first rest =
+-- A hash heading ends on the first line. If it takes two lines to
+-- parse a heading, the second is its underline, not part of the excerpt.
+headingBody : String -> List String -> Maybe (List String)
+headingBody first rest =
     case Markdown.Parser.parse (String.join "\n" (first :: List.take 1 rest)) of
         Ok (Block.Heading _ _ :: _) ->
-            True
+            case Markdown.Parser.parse first of
+                Ok (Block.Heading _ _ :: _) ->
+                    Just rest
+
+                _ ->
+                    Just (List.drop 1 rest)
 
         _ ->
-            False
+            Nothing
 
 
 resultRow : Model -> Note -> ( String, Html Msg )
@@ -324,11 +330,15 @@ resultBody open n =
         ( heading, excerpt ) =
             case String.lines (String.trim n.text) of
                 first :: rest ->
-                    if String.trim first == "" || (String.length first > 150 && not (explicitHeading first rest)) then
+                    let
+                        body =
+                            headingBody first rest
+                    in
+                    if String.trim first == "" || (String.length first > 150 && body == Nothing) then
                         ( n.id, preview (String.left 400 n.text) )
 
                     else
-                        ( preview first, String.join "\n" rest |> String.trim |> String.left 400 |> preview )
+                        ( preview first, Maybe.withDefault rest body |> String.join "\n" |> String.trim |> String.left 400 |> preview )
 
                 _ ->
                     ( n.id, "" )

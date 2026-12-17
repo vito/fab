@@ -88,6 +88,7 @@ try {
   rows[1].text = paragraph + '\n\nWithdrawn after checking April.';
   rows[1].status = 'DROPPED';
   rows[2].text = '## ' + paragraph + '\n\nStill current.';
+  rows.push(result('three', 'Title\n===\n\nResults.'), result('four', paragraph + '\n---\n\nMore results.'));
   await page.reload({waitUntil:'domcontentloaded'});
   const withdrawn = page.locator('.result-row').first();
   const toggle = withdrawn.locator('.result-toggle');
@@ -96,7 +97,10 @@ try {
   assert.equal(await toggle.locator('strong').innerText(), 'orders/one');
   assert.match(await toggle.locator('.result-excerpt').innerText(), /March sales/);
   assert((await toggle.boundingBox()).height < 130);
-  assert.equal(await page.locator('.result-toggle strong').nth(1).innerText(), paragraph);
+  const headings = page.locator('.result-toggle strong');
+  const excerpts = page.locator('.result-toggle .result-excerpt');
+  assert.deepEqual((await headings.allTextContents()).slice(1), [paragraph, 'Title', paragraph]);
+  assert.deepEqual((await excerpts.allTextContents()).slice(1), ['Still current.', 'Results.', 'More results.']);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await toggle.click();
   await withdrawn.getByText('Withdrawn after checking April.').waitFor();
