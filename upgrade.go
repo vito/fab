@@ -180,7 +180,8 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			latest.State = status
 		}
 	}
-	for _, layer := range layers[state.Plan.mergedPrefix(state.PRs):] {
+	active := layers[state.Plan.mergedPrefix(state.PRs):]
+	for _, layer := range active {
 		if !planBranch.MatchString(layer.Branch) || layer.Head == "" {
 			return fmt.Errorf("no pushed head for %s", layer.Branch)
 		}
@@ -189,6 +190,24 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			return errors.New("cannot verify pushed heads without gh")
 		}
 		head, err := gh.BranchHead(ctx, repoName(w.Repo), layer.Branch)
+		// After the final merge, the deleted tip still needs proof of
+		// the exact push. Never substitute a cached PR head or relax the
+		// workspace check below. A moved ref still fails as before.
+		if (err != nil || head == "") && len(active) == 1 && len(layers) > 1 {
+			pr := latestPull(state.PRs, layer.Branch)
+			reader, ok := r.Pulls.(interface {
+				MergedHead(context.Context, string, int, string) (string, error)
+			})
+			if ok && pr != nil && (pr.State == "OPEN" || pr.State == "MERGED") {
+				merged, lookupErr := reader.MergedHead(ctx, repoName(w.Repo), *pr.Number, layer.Branch)
+				if lookupErr != nil {
+					return fmt.Errorf("cannot verify PR #%d: %w", *pr.Number, lookupErr)
+				}
+				if merged == layer.Head {
+					continue
+				}
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("cannot verify %s: %w", layer.Branch, err)
 		}

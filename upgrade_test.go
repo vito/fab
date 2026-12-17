@@ -99,6 +99,25 @@ func TestUpgradePartialStack(t *testing.T) {
 	e.dirty = false
 	remote.head = ""
 	check(raw, "no longer points")
+	// The last merge can also precede the next poll. Only accept a
+	// deleted tip at the recorded push, confirmed on the numbered PR.
+	proof := func(status, branch, head string) {
+		r.Pulls = GHPulls{Command: []string{"sh", "-c", `
+			test "$*" = "pr view 12 --repo dagger/cloud --json state,headRefName,headRefOid" || exit 1
+			echo '` + fmt.Sprintf(`{"state":%q,"headRefName":%q,"headRefOid":%q}`, status, branch, head) + `'`, "gh"}}
+	}
+	proof("OPEN", upperBranch, e.builderHead)
+	check(raw, "no longer points")
+	proof("MERGED", upgradeBranch, e.builderHead)
+	check(raw, "no longer points")
+	proof("MERGED", upperBranch, "previous")
+	check(raw, "no longer points")
+	proof("MERGED", upperBranch, e.builderHead)
+	check(raw, "")
+	e.dirty = true
+	check(raw, "local changes")
+	e.dirty = false
+	r.Pulls = nil
 	remote.head = e.builderHead
 	stale := []byte(strings.Replace(string(raw), "MERGED", "OPEN", 1))
 	check(stale, "no pushed head")

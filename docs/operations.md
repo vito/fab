@@ -103,14 +103,19 @@ without renumbering. For verification alone, don't resubmit the plan. If
 revising text from a fresh checkout, retain published screenshot URLs rather
 than referencing missing temporary files. Never push the merged branch to
 satisfy an old failure. Once the entire stack merges, a new steer can start
-a fresh plan at layer 1 with new branch names.
+a fresh plan at layer 1 with new branch names. Steer and failed-build
+Retry check tracked PRs before choosing branches, so there's no need to
+wait for a merge poll or restore a deleted tip. If the builder asks a
+blocking question before starting the new plan, answer it to resume.
 
 1. Deploy the runner and factory together. Check the lower PR is merged and
    the upper PR is open on the expected base and pushed commit.
 2. Before answering anything, use **Upgrade session** if an old session is
    held. If the last poll still says open, Upgrade checks the numbered
    lower PR for merger even when a pre-merge SHA is recorded. It doesn't
-   rewrite the ledger; the factory refreshes the PR on resumption.
+   rewrite the ledger; the factory refreshes the PR on resumption. If the
+   *entire* stack merged and the tip is gone, Upgrade needs the numbered
+   tip PR to confirm the exact saved push and a clean builder at that SHA.
    Confirm the new session loaded. A failure or refusal is a stop
    signal: check pending messages, dirty files, local commits and remote
    heads. Don't force release. A released session already opens fresh.
