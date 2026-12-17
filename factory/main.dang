@@ -472,7 +472,10 @@ type Factory {
         let st = toString(Dagger.agent(handle: b.handle).state) rescue {
           err: Error! => if (e.kind == "agent-settled") { "GONE" } else { "RUNNING" }
         }
-        return Observed(builderState: st, finish: finish, plan: submitted.plan)
+        let why = if (st == "FAILED" and finish.diagnostic == "") {
+          Dagger.agent(handle: b.handle).error rescue { err: Error! => "" }
+        } else { "" }
+        return Observed(builderState: st, builderError: why, finish: finish, plan: submitted.plan)
       }
       let retry = e.kind == "answered"
       let guidance = if (retry) { retryGuidance(s, guidanceOf(s, e), true) } else { "" }

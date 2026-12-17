@@ -21,7 +21,7 @@ func (lostBuilder) State(context.Context, string) (string, error) {
 }
 
 func TestFinishWithResults(t *testing.T) {
-	for _, journey := range []string{"investigation", "design", "stop", "failure", "plan", "steer"} {
+	for _, journey := range []string{"investigation", "design", "stop", "failure", "poll", "plan", "steer"} {
 		t.Run(journey, func(t *testing.T) {
 			ctx := t.Context()
 			const ws = "shop/orders"
@@ -161,6 +161,11 @@ func TestFinishWithResults(t *testing.T) {
 				in.Evidence = append(in.Evidence, decision.Citation)
 				in.Description = "Use the gross sales layout"
 				submit(in, 200)
+				changed, err := st.setAgentState(ctx, "B", "FAILED", "old poll", "1:0")
+				must(err)
+				if changed || snapshot().Terminal != "" {
+					t.Fatal("old poll won")
+				}
 				_, waited, err := st.agentSettled(ctx, "B", "FAILED", "old failure", "1:0")
 				must(err)
 				if waited || snapshot().Terminal != "" {
@@ -168,7 +173,7 @@ func TestFinishWithResults(t *testing.T) {
 				}
 			}
 			// Race the settlement with a pending tick in the failure cases.
-			terminal := journey == "stop" || journey == "failure"
+			terminal := journey == "stop" || journey == "failure" || journey == "poll"
 			if terminal {
 				queue("tick")
 				must(st.StepStarted(ctx, ev.Seq))
@@ -176,6 +181,13 @@ func TestFinishWithResults(t *testing.T) {
 			if journey == "stop" {
 				_, err := r.StopAgent(ctx, "B")
 				must(err)
+			}
+			if journey == "poll" {
+				attempt, err := st.currentAttempt(ctx, ws)
+				must(err)
+				_, err = st.setAgentState(ctx, "B", "FAILED", "model unavailable", attempt)
+				must(err)
+				reopen() // poll persisted, watcher hadn't committed before loss
 			}
 			settlement := "LOST"
 			if journey == "failure" {
@@ -193,6 +205,9 @@ func TestFinishWithResults(t *testing.T) {
 			reopen()
 			f := snapshot()
 			if f == nil || f.Submission != in.Nonce {
+				t.Fatal(f)
+			}
+			if journey == "poll" && (f.Terminal != "FAILED" || f.Diagnostic != "model unavailable") {
 				t.Fatal(f)
 			}
 			if terminal {

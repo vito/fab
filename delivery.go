@@ -35,6 +35,7 @@ type finishSnapshot struct {
 	Submission string   `json:"submission"`
 	Evidence   []string `json:"evidence"`
 	Terminal   string   `json:"terminal,omitempty"`
+	Diagnostic string   `json:"diagnostic,omitempty"`
 	Problem    string   `json:"problem,omitempty"`
 }
 

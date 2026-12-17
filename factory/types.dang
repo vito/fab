@@ -391,6 +391,7 @@ type Finish {
   submission: String!
   evidence: [String!]!
   terminal: String! = ""
+  diagnostic: String! = ""
   problem: String! = ""
 }
 

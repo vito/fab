@@ -875,6 +875,10 @@ func (r *Runner) poll() {
 			if a.State == "STOPPED" || a.State == "LOST" || a.State == "RELEASED" {
 				continue
 			}
+			attempt, err := r.Store.currentAttempt(r.ctx, a.WS)
+			if err != nil {
+				continue
+			}
 			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 			state, err := r.Agents.State(ctx, a.Handle)
 			cancel()
@@ -893,7 +897,7 @@ func (r *Runner) poll() {
 					errMsg = r.agentError(a.Handle)
 				}
 			}
-			if c, _ := r.Store.SetAgentState(r.ctx, a.Handle, state, errMsg); c {
+			if c, _ := r.Store.setAgentState(r.ctx, a.Handle, state, errMsg, attempt); c {
 				changed = true
 			}
 		}
@@ -1222,13 +1226,11 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, verb func(context.Context, string) error) (string, error) {
 	handle := a.Handle
 	info := map[string]any{"handle": handle, "by": "you"}
-	if feedType == "agent.stopped" {
-		attempt, err := r.Store.currentAttempt(ctx, a.WS)
-		if err != nil {
-			return "", err
-		}
-		info["attempt"] = attempt
+	attempt, err := r.Store.currentAttempt(ctx, a.WS)
+	if err != nil {
+		return "", err
 	}
+	info["attempt"] = attempt
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
@@ -1244,7 +1246,7 @@ func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, 
 		if state == "FAILED" {
 			errMsg = a.Error
 		}
-		r.Store.SetAgentState(ctx, handle, state, errMsg)
+		r.Store.setAgentState(ctx, handle, state, errMsg, attempt)
 	}
 	return state, nil
 }

@@ -32,10 +32,10 @@ func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, 
 			builder = a.Handle
 		}
 	}
-	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN type='agent.stopped' THEN 'STOPPED' ELSE json_extract(data,'$.state') END
-		FROM feed WHERE ws=? AND type IN ('agent.state','agent.stopped') AND json_extract(data,'$.handle')=?
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN type='agent.stopped' THEN 'STOPPED' ELSE json_extract(data,'$.state') END,
+		coalesce(json_extract(data,'$.error'),'') AS diagnostic FROM feed WHERE ws=? AND type IN ('agent.state','agent.stopped') AND json_extract(data,'$.handle')=?
 		AND json_extract(data,'$.attempt')=? AND (type='agent.stopped' OR json_extract(data,'$.state') IN ('STOPPED','FAILED'))
-		ORDER BY seq DESC LIMIT 1`, ws, builder, cur.attempt()).Scan(&f.Terminal)
+		ORDER BY type='agent.stopped' DESC, diagnostic<>'' DESC, seq DESC LIMIT 1`, ws, builder, cur.attempt()).Scan(&f.Terminal, &f.Diagnostic)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

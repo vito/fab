@@ -1024,6 +1024,12 @@ func (s *Store) WaitingAgents(ctx context.Context) ([]AgentRow, error) {
 // SetAgentState records an agent's observed state, with a feed entry when it
 // changed.
 func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string) (changed bool, err error) {
+	return s.setAgentState(ctx, handle, state, errMsg, "")
+}
+
+// A poll pins the attempt before contacting the engine. A delayed result
+// must neither change the new assignment's agent row nor veto its finish.
+func (s *Store) setAgentState(ctx context.Context, handle, state, errMsg, attempt string) (changed bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -1036,8 +1042,25 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 		}
 		return false, err
 	}
+	terminal := state == "FAILED" || state == "STOPPED"
+	if attempt != "" || terminal {
+		current, err := readAttempt(ctx, tx, ws)
+		if err != nil || attempt != "" && current != attempt {
+			return false, err
+		}
+		attempt = current
+	}
 	if cur == state && curErr == errMsg {
-		return false, nil
+		if !terminal {
+			return false, nil
+		}
+		// Two successive assignments may fail with identical diagnostics.
+		var recorded bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed WHERE ws=? AND type='agent.state'
+			AND json_extract(data,'$.handle')=? AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.state')=?)`, ws, handle, attempt, state).Scan(&recorded)
+		if err != nil || recorded {
+			return false, err
+		}
 	}
 	if cur == "RELEASED" && state != "RELEASED" {
 		// Its session ended: nothing observed later (a poll that raced the
@@ -1048,7 +1071,7 @@ func (s *Store) SetAgentState(ctx context.Context, handle, state, errMsg string)
 		return false, err
 	}
 	// It happened in the agent's session.
-	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg}); err != nil {
+	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg, "attempt": attempt}); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -1082,15 +1105,17 @@ func (s *Store) StoredConversation(ctx context.Context, handle string) (*Convers
 }
 
 func (s *Store) currentAttempt(ctx context.Context, ws string) (string, error) {
-	_, state, err := s.Workstream(ctx, ws)
-	if err != nil {
-		return "", err
-	}
+	return readAttempt(ctx, s.db, ws)
+}
+
+func readAttempt(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, ws string) (string, error) {
 	var cur deliveryState
-	if err := json.Unmarshal(state, &cur); err != nil {
-		return "", err
-	}
-	return cur.attempt(), nil
+	err := db.QueryRowContext(ctx, `SELECT coalesce(json_extract(state,'$.round.build'),0),
+		coalesce(json_extract(state,'$.round.gate'),0),coalesce(json_extract(state,'$.round.assignment'),0)
+		FROM workstreams WHERE id=?`, ws).Scan(&cur.Round.Build, &cur.Round.Gate, &cur.Round.Assignment)
+	return cur.attempt(), err
 }
 
 // agentSettled records that an agent settled. If a step is still waiting on
@@ -1109,12 +1134,7 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 	}
 	// The same handle can already be working on a newer assignment. A
 	// delayed Wait must not clear its wait or record a failure against it.
-	var raw []byte
-	var cur deliveryState
-	if err := tx.QueryRowContext(ctx, `SELECT state FROM workstreams WHERE id=?`, ws).Scan(&raw); err != nil {
-		return Event{}, false, err
-	}
-	if err := json.Unmarshal(raw, &cur); err != nil || cur.attempt() != attempt {
+	if current, err := readAttempt(ctx, tx, ws); err != nil || current != attempt {
 		return Event{}, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agents SET state = ?, error = ?, waiting = 0, updated_at = ? WHERE handle = ?`,

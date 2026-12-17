@@ -364,6 +364,11 @@ let checkFactoryResults(f: Dagger.Factory!): String! {
   assert { parsed(tick).waits.length == 1 and parsed(tick).reports.isEmpty }
   let lost = f.step(state: start, event: JSON.encode({{kind: "agent-settled", handle: builderH, delivery: {{finish: finish}}}}))
   assert(message: lost) { parsed(lost).state.workstream.phase == "done" }
+  let polled = {{submission: "private-report", evidence: ["note:9@2"], terminal: "FAILED", diagnostic: "model unavailable"}}
+  let lostFailure = f.step(state: start, event: JSON.encode({{kind: "agent-settled", handle: builderH, delivery: {{finish: polled}}}}))
+  assert { parsed(lostFailure).questions[0]!.text.contains("model unavailable") }
+  let liveFailure = stepOf(f, start, ev("tick"), JSON.encode({{builderState: "FAILED", builderError: "quota exceeded", finish: finish}}))
+  assert { parsed(liveFailure).questions[0]!.text.contains("quota exceeded") }
   let stopped = stepOf(f, start, ev("tick"), JSON.encode({{builderState: "GONE", finish: {{submission: "private-report", evidence: ["note:9@2"], terminal: "STOPPED"}}}}))
   assert { parsed(stopped).state.workstream.phase == "failed" and parsed(stopped).reports.isEmpty }
   let retried = nextState(stepOf(f, nextState(stopped), answerEv("Q-1", "Retry"), JSON.encode({{spawned: "fresh"}})))

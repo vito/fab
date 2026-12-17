@@ -413,7 +413,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     return d.waitOn(b.handle)
   }
   if (st == "FAILED" or st == "STOPPED") {
-    let why = o.builderError ?? ""
+    let why = if (finish != null and finish.diagnostic != "") { finish.diagnostic } else { o.builderError ?? "" }
     return d.fail("build", `the builder is ${st.toLower}` + (if (why == "") { "" } else { ": " + why }))
   }
   # A committed finish survives loss of the engine session, not a
