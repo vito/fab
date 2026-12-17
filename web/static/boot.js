@@ -10,61 +10,7 @@ customElements.define('note-reader', class extends HTMLElement {
   }
 });
 
-// Full-size previews live outside the Elm tree. Snapshot the series when
-// opened so polling can't replace the reviewed revision mid-browse.
-document.addEventListener('click', event => {
-  const button = event.target.closest('.private-thumb');
-  if (!button || button.closest('.chat-composer')) return;
-  event.preventDefault();
-  const thumbnails = Array.from(button.parentElement.querySelectorAll('img'));
-  const initial = thumbnails.indexOf(button.querySelector('img'));
-  const series = thumbnails.map(({src, alt}) => ({src, alt}));
-  const viewer = document.createElement('dialog');
-  viewer.className = 'private-viewer';
-  viewer.setAttribute('aria-label', 'Image viewer');
-  const frame = document.createElement('div');
-  const image = new Image();
-  frame.append(image);
-  const caption = document.createElement('p');
-  caption.setAttribute('aria-live', 'polite');
-  const nav = document.createElement('nav');
-  function control(label, action) {
-    const b = document.createElement('button');
-    b.textContent = label;
-    b.onclick = action;
-    nav.append(b);
-    return b;
-  }
-  let index;
-  const zoom = control('Actual size', () => {
-    zoom.textContent = image.classList.toggle('actual') ? 'Fit' : 'Actual size';
-  });
-  control('Previous', () => show(index - 1));
-  control('Next', () => show(index + 1));
-  const close = control('Close', () => viewer.close());
-  function show(i) {
-    index = (i + series.length) % series.length;
-    image.src = series[index].src;
-    image.alt = series[index].alt;
-    frame.scrollTo(0, 0);
-    caption.textContent = `${index + 1} / ${series.length}  ${image.alt}`;
-  }
-  viewer.onkeydown = e => {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      e.preventDefault();
-      show(index + (e.key === 'ArrowRight' ? 1 : -1));
-    }
-  };
-  viewer.onclose = () => {
-    viewer.remove();
-    button.focus({preventScroll:true});
-  };
-  viewer.append(frame, caption, nav);
-  document.body.append(viewer);
-  show(initial);
-  viewer.showModal();
-  close.focus();
-});
+import './viewer.js';
 
 // Only the in-memory draft sees file contents, never session storage.
 async function attachImages(input, files) {

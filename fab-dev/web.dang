@@ -30,7 +30,7 @@ let webBuildScript: String! = '''
   npx esbuild static/style.css --bundle --minify --log-level=warning \
     --loader:.woff2=file --loader:.woff=file \
     --asset-names='fonts/[name]-[hash]' --public-path=/static --outfile=dist/app.css
-  npx esbuild static/boot.js --minify --log-level=warning --outfile=dist/boot.js
+  npx esbuild static/boot.js --bundle --minify --log-level=warning --outfile=dist/boot.js
   node build/themes.mjs /schemes dist/themes.js
   cp static/index.html dist/index.html
   ls -la dist

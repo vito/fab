@@ -591,9 +591,9 @@ try {
   assert.deepEqual(errors, []);
   console.log('✔ waiting in Build → Needs you from board and workstream → answer → Gate');
 
+  const preview = (await page.screenshot()).toString('base64');
   const uploads = Array.from({length: 16}, (_, i) => ({
-    type: 'image/png', caption: `Preview ${i + 1}`,
-    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    type: 'image/png', caption: `Preview ${i + 1}`, data: preview,
   }));
   await note({ id: 'gallery', kind: 'TASK', text: 'Review screenshots' });
   await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
@@ -611,12 +611,70 @@ try {
   });
   await page.keyboard.press('ArrowLeft');
   const viewer = page.locator('dialog.private-viewer');
-  await viewer.locator('img').evaluate(img => img.decode());
-  assert.equal(await viewer.locator('img').evaluate(img => img.src), originalSrc);
-  assert.match(await viewer.innerText(), /16 \/ 16\s+Preview 16/);
-  await viewer.getByText('Next', {exact: true}).click();
+  const image = viewer.locator('img');
+  await image.waitFor();
+  assert.equal(await image.evaluate(img => img.src), originalSrc);
+  assert.match(await viewer.innerText(), /16 \/ 16/);
+  assert.equal(await viewer.locator('p').innerText(), 'Preview 16');
+  await viewer.getByRole('button', { name: 'Next' }).click();
+  await image.waitFor();
+  assert.equal(await viewer.locator('p').innerText(), 'Preview 1');
+
+  // In reduced motion the rendered bounds are the final bounds. Check
+  // the source pixel under an off-centre pointer, not just the zoom label.
+  const fit = await image.boundingBox();
+  const near = (actual, expected) => assert(Math.abs(actual - expected) < 1, `${actual} ≈ ${expected}`);
+  const anchored = (box, x, y) => {
+    assert(box.width > fit.width);
+    near(box.x + (x - fit.x) * box.width / fit.width, x);
+    near(box.y + (y - fit.y) * box.height / fit.height, y);
+  };
+  await page.mouse.click(128, 420);
+  anchored(await image.boundingBox(), 128, 420);
+  await page.mouse.click(128, 420);
+  near((await image.boundingBox()).width, fit.width);
+  await page.mouse.wheel(0, -160);
+  await page.waitForFunction(w => document.querySelector('.private-viewer img').getBoundingClientRect().width > w, fit.width);
+  const zoomed = await image.boundingBox();
+  anchored(zoomed, 128, 420);
+  await page.mouse.down();
+  await page.mouse.move(200, 390, {steps: 4});
+  await page.mouse.up();
+  const crop = await image.boundingBox();
+  near(crop.x, zoomed.x + 72);
+  near(crop.y, zoomed.y - 30);
+  assert.equal(await viewer.locator('p').innerText(), 'Preview 1');
+  await page.keyboard.press('ArrowRight');
+  await image.waitFor();
+  assert.equal(await viewer.locator('p').innerText(), 'Preview 2');
+  assert.deepEqual(await image.boundingBox(), crop, 'compare the same region');
+  await page.keyboard.press('0');
+
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: xs.map((x, id) => ({ x, y: 375, id })),
+  });
+  await touch('touchStart', 115, 215);
+  await touch('touchMove', 65, 265);
+  await touch('touchEnd');
+  const pinch = await image.boundingBox();
+  anchored(pinch, 165, 375);
+  near(pinch.width, 2 * fit.width);
+  await touch('touchStart', 160);
+  await touch('touchEnd');
+  near((await image.boundingBox()).width, fit.width);
+  await touch('touchStart', 80);
+  await touch('touchMove', 270);
+  await touch('touchEnd');
+  await cdp.detach();
+  assert.equal(await viewer.locator('p').innerText(), 'Preview 1');
   await page.keyboard.press('Escape');
+  await viewer.waitFor({state: 'detached'});
   assert(await thumb.evaluate(el => el === document.activeElement));
+  await thumb.click();
+  await image.waitFor();
+  await page.mouse.click(30, 120);
+  await viewer.waitFor({state: 'detached'});
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith('/answer') && r.ok()),
     gallery.getByText('Last layout', {exact: true}).click(),
@@ -659,6 +717,12 @@ try {
   assert.match(await reader.innerText(), /Image #2 · Preview 2/);
   assert.doesNotMatch(await reader.innerText(), /Replacement|Preview 1|Preview 3/);
   assert.equal(await reader.locator('.private-thumb').count(), 1);
+  await reader.locator('.private-thumb').click();
+  await image.waitFor();
+  assert.equal(await viewer.getByRole('button', { name: 'Next' }).count(), 0);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state: 'detached'});
+  assert(await reader.isVisible());
   await reader.getByText('View full revision').click();
   await reader.getByText('1 · Preview 1', {exact: true}).waitFor();
   assert.equal(await reader.locator('.private-thumb').count(), 2);
