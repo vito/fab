@@ -75,6 +75,8 @@ type turn struct {
 	Failure       string
 	Output        []AgentMessage
 	Followups     []followup
+	// Only for replay. nil means the input and output suffice.
+	ModelContext []AgentMessage `json:"-"`
 }
 
 // A send intent is durable before calling the mailbox. An empty ref means
@@ -84,6 +86,7 @@ type followup struct {
 	Ref       string `json:"ref"`
 	After     int    `json:"after,omitempty"`     // number already confirmed before dispatch
 	Interrupt string `json:"interrupt,omitempty"` // requested or interrupted
+	Header    string `json:"header,omitempty"`    // separate content block; absent on legacy sends
 }
 
 // Only mark sends absent from Dagger's committed dialogue. A send can be
@@ -227,7 +230,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
-		COALESCE(pinned,0),COALESCE(archived,0)
+		COALESCE(pinned,0),COALESCE(archived,0),model_context
 		FROM conversation_turns LEFT JOIN conversation_settings USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
@@ -238,8 +241,14 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw, sends, images string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
+		var snapshot []byte
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived, &snapshot); err != nil {
 			return nil, err
+		}
+		if snapshot != nil {
+			if err := json.Unmarshal(snapshot, &x.ModelContext); err != nil {
+				return nil, err
+			}
 		}
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
 			return nil, err
@@ -369,8 +378,16 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if !x.active() {
 		completed = &at
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?,completed_at=?
-		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, x.LastFailedAt, string(sends), at, completed, x.ID, x.Number)
+	var snapshot *string
+	if x.State == "idle" && x.ModelContext != nil {
+		b, err := json.Marshal(x.ModelContext)
+		if err != nil {
+			return err
+		}
+		snapshot = new(string(b))
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?,completed_at=?,model_context=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, x.LastFailedAt, string(sends), at, completed, snapshot, x.ID, x.Number)
 	if err != nil {
 		return err
 	}

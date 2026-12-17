@@ -123,6 +123,7 @@ var migrations = []string{
 	`ALTER TABLE conversation_turns ADD COLUMN last_failed_at TEXT NOT NULL DEFAULT ''`,
 	// Before completion times were recorded, the last update is our best estimate.
 	`ALTER TABLE conversation_turns ADD COLUMN completed_at TEXT`,
+	`ALTER TABLE conversation_turns ADD COLUMN model_context TEXT`,
 	`UPDATE conversation_turns SET completed_at=updated_at WHERE completed_at IS NULL AND state IN ('idle','failed','interrupted')`,
 	`CREATE INDEX IF NOT EXISTS conversation_completed ON conversation_turns(completed_at DESC, id, turn DESC) WHERE completed_at IS NOT NULL`,
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,

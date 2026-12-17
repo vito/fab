@@ -21,7 +21,8 @@ type chiefRuntime interface {
 type chiefTurn interface {
 	observe(context.Context, ...followup) (state string, output []AgentMessage, err error)
 	control(ctx context.Context, action chiefAction) error
-	send(ctx context.Context, text string) (ref string)
+	send(ctx context.Context, f followup) (ref string)
+	replacement() []AgentMessage
 }
 
 type chiefCommand struct {
@@ -240,6 +241,9 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 			// Never erase already checkpointed dialogue on reattachment.
 			state, out = "interrupted", x.Output
 		}
+		if state == "idle" {
+			x.ModelContext = c.replacement()
+		}
 		if state == "failed" {
 			if reporter, ok := c.(interface{ failure(context.Context) string }); ok {
 				x.Failure = reporter.failure(ctx)
@@ -293,11 +297,12 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 				// Serialize with observation and retirement. From here on only
 				// the runner's context matters, not the HTTP connection.
 				after := len(x.Followups) - len(x.outstanding())
-				x.Followups = append(x.Followups, followup{Text: req.text, After: after})
+				f := newFollowup(x, req.text, after)
+				x.Followups = append(x.Followups, f)
 				if !save() {
 					return
 				}
-				x.Followups[len(x.Followups)-1].Ref = c.send(ctx, req.text)
+				x.Followups[len(x.Followups)-1].Ref = c.send(ctx, f)
 				if !save() {
 					return
 				}
@@ -484,8 +489,9 @@ func (d *demoTurn) control(_ context.Context, action chiefAction) error {
 	d.paused = action == pauseChief
 	return nil
 }
-func (d *demoTurn) send(_ context.Context, text string) string {
-	m := textMessage("USER", text)
+func (d *demoTurn) replacement() []AgentMessage { return nil }
+func (d *demoTurn) send(_ context.Context, f followup) string {
+	m := textMessage("USER", f.Text)
 	m.SendIndex = len(d.inbox) + 1
 	m.Ref, m.SendState = fmt.Sprintf("#%d", m.SendIndex), "confirmed"
 	d.inbox = append(d.inbox, m)

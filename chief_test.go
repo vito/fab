@@ -352,7 +352,7 @@ func TestChiefSendAtCompletion(t *testing.T) {
 				msgs += `,{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"first reply"}]}`
 			}
 			if idle.Load() >= 2 {
-				msgs += `,{"role":"USER","content":[{"kind":"TEXT","text":"repeat"}]},{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"next reply"}]}`
+				msgs += `,{"role":"USER","content":[{"kind":"TEXT","text":"Owner follow-up 1.1:\n"},{"kind":"TEXT","text":"repeat"}]},{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"next reply"}]}`
 			}
 			fmt.Fprintf(w, `{"data":{"agent":{"messages":[%s]}}}`, msgs)
 		case strings.Contains(q.Query, "send(message:") && q.Variables.H == "live" && q.Variables.M == "repeat":
@@ -425,7 +425,7 @@ func TestChiefQueueRestoreAndWaitingReads(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"prompts": []Prompt{p}})
 	}))
 	defer engine.Close()
-	c := &engineTurn{client: &Client{BaseURL: engine.URL}, store: st, name: ws, input: "check"}
+	c := &engineTurn{client: &Client{BaseURL: engine.URL}, store: st, name: ws, seed: []AgentMessage{textMessage("USER", "check")}}
 	r := &Runner{Store: st, Prompts: DemoPrompts{}}
 	done := make(chan struct{})
 	go func() { defer close(done); r.followPromptQueue(ctx, ws, c.client, HolderInfo{}) }()
@@ -478,13 +478,13 @@ func TestChiefParkedReads(t *testing.T) {
 		fmt.Fprintf(w, `{"data":{"agent":{"state":%q}}}`, state)
 	}))
 	defer engine.Close()
-	c := &engineTurn{client: &Client{BaseURL: engine.URL}, input: "check"}
+	c := &engineTurn{client: &Client{BaseURL: engine.URL}, seed: []AgentMessage{textMessage("USER", "check")}}
 	if state, _, err := c.observe(t.Context()); err != nil || state != "paused" {
 		t.Fatal(state, err)
 	}
 	var queued []followup
 	for i := range 3 {
-		ref := c.send(t.Context(), "wait")
+		ref := c.send(t.Context(), newFollowup(turn{}, "wait", 0))
 		if ref != fmt.Sprintf("#%d", i+1) {
 			t.Fatal(ref)
 		}
@@ -523,6 +523,15 @@ func TestChiefModule(t *testing.T) {
 	}
 }
 
+// The recordings start with a single input, sometimes with images.
+func publicOutput(messages []engineMessage, input string) ([]AgentMessage, error) {
+	model, _ := modelMessages(messages, nil)
+	if len(model) == 0 || model[0].Blocks[0].Text != input {
+		return nil, fmt.Errorf("wrong recording opener")
+	}
+	return (&engineTurn{seed: model[:1]}).project(messages, nil)
+}
+
 func TestChiefToolData(t *testing.T) {
 	var messages []engineMessage
 	if err := json.Unmarshal([]byte(`[
@@ -558,7 +567,7 @@ func TestChiefInterruptReceipts(t *testing.T) {
  ]`), &messages); err != nil {
 		t.Fatal(err)
 	}
-	c := engineTurn{input: x.Input}
+	c := engineTurn{seed: []AgentMessage{textMessage("USER", x.Input)}}
 	var err error
 	x.Output, err = c.project(messages[:2], x.Followups)
 	if err != nil {
@@ -591,7 +600,7 @@ func TestChiefMissingAttemptAndIdenticalRetry(t *testing.T) {
 	x := turn{threadSummary: threadSummary{State: "idle"}, Input: "start", Followups: []followup{
 		{Text: "include totals"}, {Text: "include totals", Ref: "#1"}, {Text: "exclude tests", Ref: "#2"},
 	}}
-	c := engineTurn{input: x.Input}
+	c := engineTurn{seed: []AgentMessage{textMessage("USER", x.Input)}}
 	var err error
 	x.Output, err = c.project(messages, x.Followups)
 	if err != nil {
@@ -631,8 +640,8 @@ func TestChiefFollowupProjection(t *testing.T) {
  ]`), &messages); err != nil {
 		t.Fatal(err)
 	}
-	c := engineTurn{input: "same", priorInputs: 1}
-	x := turn{threadSummary: threadSummary{State: "idle"}, Input: c.input, Followups: []followup{
+	c := engineTurn{seed: []AgentMessage{textMessage("USER", "same"), textMessage("ASSISTANT", "earlier"), textMessage("USER", "same")}}
+	x := turn{threadSummary: threadSummary{State: "idle"}, Input: "same", Followups: []followup{
 		{Text: "same"}, {Text: "same", Ref: "#2"}, {Text: "same", Ref: "#3"},
 	}}
 	out, err := c.project(messages, x.Followups)
