@@ -1265,8 +1265,11 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let g = s.lastGate
   # A replacement inherits the build's assignment, even after partial answers.
   if (!kickback and g != null and s.round.repairGate == g.round) {
-    let assignment = kickBackMessage(s, "")
-    if (!guidance.contains(assignment)) { parts += ["", assignment] }
+    # Retry may already carry this round's kick-back, with owner guidance
+    # inserted before the report. Match its unquoted heading, not the body.
+    if (!guidance.split("\n").contains(kickBackHeading(s, toString(g.round)))) {
+      parts += ["", kickBackMessage(s, "")]
+    }
   } else if (!kickback and resuming and g != null) {
     parts += [
       "",
@@ -1288,6 +1291,10 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   parts.join("\n")
 }
 
+let kickBackHeading(s: State!, round: String!): String! {
+  `fab's review gate blocked ${branchOf(s)} (gate round ${round}). Answer each finding in this round with answerFinding(round: ${round}, finding: <its #number>, ...). The next gate reads your answers.`
+}
+
 # The same assignment for a live builder and one spawned for this kick-back.
 let kickBackMessage(s: State!, guidance: String!): String! {
   let w = s.workstream
@@ -1297,7 +1304,7 @@ let kickBackMessage(s: State!, guidance: String!): String! {
   let fork = if (g != null and g.review != null) { g.review!.forkSha } else { "" }
   let base = if (fork != "") { fork } else { `with ${w.base}` }
   let parts = [
-    `fab's review gate blocked ${branchOf(s)} (gate round ${round}). Answer each finding in this round with answerFinding(round: ${round}, finding: <its #number>, ...). The next gate reads your answers.`,
+    kickBackHeading(s, round),
     `IMPORTANT describes impact, not scope. Compare the branch with its merge base ${base}, not today's base tip. Check earlier fixes too. A BLOCK need not mean a code change.`,
     "- Fix missed requirements and material regressions introduced or worsened by this work, including earlier gate fixes. Back out an optional change if safer. Test, commit and push; answer FIXED with the pushed SHA.",
     "  Fix the rule, not just the example. For a confirmed defect, identify the invariant the counterexample exposed. Check the nearest alternate path or ordering that could violate it and a case that must remain unaffected. Keep the repair within the brief.",

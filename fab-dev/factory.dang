@@ -1191,7 +1191,8 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     }
   }
   # Retry can already carry the full assignment as pending guidance.
-  let replay = f.replacementTask(state: stopped, kickback: false, guidance: live)
+  let replay = f.retryTaskAfterMissedKickBack(step: again)
+  assert { replay.contains(live) and replay.split("answerFinding(round: 2,").length == 2 }
   [live, fresh, guided, resumed, replay].each { repair =>
     assert(message: repair) { repair.split("Fix the rule, not just the example").length == 2 }
     assert { repair.contains("invariant") and repair.contains("alternate path or ordering") and repair.contains("must remain unaffected") }
@@ -1322,9 +1323,17 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
   assert { og.sends.length == 1 and og.sends[0]!.message.contains("Ignore #1; just fix the heading.") }
   assert { og.state.round.build == 4 }
   # An option with a note after it: the option, with the note as guidance.
-  let on = parsed(stepOf(f, asked, answerEv("Q-1", "A\n\nOnly the heading, please."), none))
+  let note = "Only the heading, please."
+  let guided = stepOf(f, asked, answerEv("Q-1", "A\n\n" + note), none)
+  let on = parsed(guided)
   assert { on.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] }
-  assert { on.sends.length == 1 and on.sends[0]!.message.contains("Only the heading, please.") }
+  assert { on.sends.length == 1 and on.sends[0]!.message.contains(note) }
+  # The missed assignment already includes the owner's note before the report.
+  let later = "Keep the existing wording."
+  let replay = f.retryTaskAfterMissedKickBack(step: guided, guidance: later)
+  let counts = ["answerFinding(round: 3,", "BLOCK · private report", note, later].map { part => replay.split(part).length - 1 }
+  assert(message: "assignment, report, note, retry: " + JSON.encode(counts)) { counts == [1, 1, 1, 1] }
+  assert { replay.contains(on.sends[0]!.message) and replay.hasSuffix("> " + later) }
   let nextGate = nextState(stepOf(f, nextState(stepOf(f, asked, answerEv("Q-1", "A"), none)), settledEv(builderH), idle("another try", "h4")))
   let again = parsed(stepOf(f, nextGate, ev("tick"), gateSaid("h4", blockReport)))
   assert { again.questions[0]!.kind == "gate-cap" and again.state.round.gate == 4 and !again.again and again.sends.isEmpty }

@@ -428,6 +428,13 @@ type Factory {
     builderTask(s, resuming, guidance, "", kickback)
   }
 
+  """Preview Retry to a replacement when a canned kick-back step's send failed."""
+  retryTaskAfterMissedKickBack(step: String!, guidance: String! = ""): String! {
+    let d: Step! = JSON.decode(step)
+    let s = sendFailed(d, "builder unreachable", d.sends, []).state
+    builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
+  }
+
   """Preview the reporter's private assignment for the delivery checks."""
   reportTask(state: String!): String! {
     let s: State! = JSON.decode(state)
