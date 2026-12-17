@@ -137,9 +137,8 @@ type branchReader interface {
 // left behind. Even an idle builder can have later local edits or commits.
 func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *Client, builders []string) error {
 	var state struct {
-		Plan struct {
-			Layers []struct{ Branch, Head string }
-		}
+		Plan      planHeads
+		PRs       []trackedPull
 		LastBuild struct{ Head string }
 		Failure   struct {
 			Pending  string
@@ -159,7 +158,28 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 	if len(layers) == 0 && (len(builders) > 0 || state.LastBuild.Head != "") {
 		return errors.New("no pushed plan to resume from")
 	}
-	for _, layer := range layers {
+	// Old failed builds can record an empty head for a deleted, merged
+	// lower branch. The tip and every other active ref still need proof.
+	// A steer can also beat the delivery poll. For an empty lower
+	// head, accept fresh proof of merger of that exact PR, never a
+	// missing branch by itself. Retry refreshes the factory's copy.
+	if r.Pulls != nil {
+		for i := state.Plan.mergedPrefix(state.PRs); i < len(layers)-1 && layers[i].Head == ""; i++ {
+			latest := latestPull(state.PRs, layers[i].Branch)
+			if latest == nil || latest.State != "OPEN" {
+				break
+			}
+			status, err := r.Pulls.PullState(ctx, repoName(w.Repo), *latest.Number)
+			if err != nil {
+				return fmt.Errorf("cannot verify PR #%d: %w", *latest.Number, err)
+			}
+			if status != "MERGED" {
+				break
+			}
+			latest.State = status
+		}
+	}
+	for _, layer := range layers[state.Plan.mergedPrefix(state.PRs):] {
 		if !planBranch.MatchString(layer.Branch) || layer.Head == "" {
 			return fmt.Errorf("no pushed head for %s", layer.Branch)
 		}

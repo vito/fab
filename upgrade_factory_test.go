@@ -42,7 +42,15 @@ func TestUpgradeFactory(t *testing.T) {
 	git("init", "--bare", "-q", "/remote")
 	git("-C", "/old", "push", "/remote", "HEAD:refs/heads/"+upgradeBranch)
 	head := git("--git-dir=/remote", "rev-parse", upgradeBranch)
+	git("-C", "/old", "push", "/remote", "HEAD:refs/heads/"+upperBranch)
 	t.Setenv("FAB_TEST_CHILD", "1")
+	t.Run("failed gate", func(t *testing.T) { exerciseUpgrade(t, head, false) })
+	git("--git-dir=/remote", "branch", "-D", upgradeBranch)
+	t.Run("failed build after merge", func(t *testing.T) { exerciseUpgrade(t, head, true) })
+}
+
+func exerciseUpgrade(t *testing.T, head string, partial bool) {
+	ctx := t.Context()
 	h := &Holder{StateDir: t.TempDir(), Dir: "/old", StartTimeout: 90 * time.Second}
 	defer h.Close()
 	defer func() {
@@ -62,9 +70,15 @@ func TestUpgradeFactory(t *testing.T) {
 	if err := c.Query(ctx, `{ factory { idle } }`, nil, &d); err != nil {
 		t.Fatal(err)
 	}
-	failedGate(t, r, d.Factory.Idle, head)
+	branch := upgradeBranch
+	if partial {
+		branch = upperBranch
+		seedUpgradePlan(t, r, d.Factory.Idle, head, `{"phase":"build","error":"without pushing to lower"}`, true)
+	} else {
+		failedGate(t, r, d.Factory.Idle, head)
+	}
 	// Use the production ref check against the sandbox's local remote.
-	r.GitHub = GHPulls{Command: []string{"sh", "-c", `test "$2" = "repos/dagger/cloud/git/ref/heads/` + upgradeBranch + `" && git --git-dir=/remote rev-parse ` + upgradeBranch, "gh"}}
+	r.GitHub = GHPulls{Command: []string{"sh", "-c", `test "$2" = "repos/dagger/cloud/git/ref/heads/` + branch + `" && git --git-dir=/remote rev-parse ` + branch, "gh"}}
 	h.Dir = "/fab"
 	_, before, _ := r.Store.Workstream(ctx, upgradeWS)
 	if _, err := r.upgradeSession(ctx, upgradeWS, generation(first)); err != nil {
@@ -72,9 +86,38 @@ func TestUpgradeFactory(t *testing.T) {
 	}
 	_, after, _ := r.Store.Workstream(ctx, upgradeWS)
 	qs, _ := r.Store.Questions(ctx, upgradeWS, true)
-	_, next, held := h.HeldSession(upgradeWS)
+	fresh, next, held := h.HeldSession(upgradeWS)
 	if !held || next.PID == first.PID || string(before) != string(after) || len(qs) != 1 || qs[0].Key != "Q-2" {
-		t.Fatal("expected a new session and unchanged failed gate")
+		t.Fatal("expected a new session and unchanged failure")
+	}
+	if partial {
+		// Exercise the replacement factory with the actual saved state.
+		// Simulate the new builder rather than spawning a model on GitHub.
+		step := func(state, event, observed string) StepResult {
+			t.Helper()
+			var data struct{ Factory struct{ Step string } }
+			const q = `query($s:String!, $e:String!, $o:String!) { factory { step(state:$s,event:$e,observed:$o) } }`
+			if err := fresh.Query(ctx, q, map[string]any{"s": state, "e": event, "o": observed}, &data); err != nil {
+				t.Fatal(err)
+			}
+			var res StepResult
+			if err := json.Unmarshal([]byte(data.Factory.Step), &res); err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		for _, event := range []string{`{"kind":"answered","question":"Q-2","answer":"Retry"}`, `{"kind":"steer","text":"The owner answered the delivery note"}`} {
+			build := step(string(after), event, `{"spawned":"new"}`)
+			if len(build.State.QuestionIDs()) > 0 || len(build.Waits) != 1 {
+				t.Fatalf("recovery: %s", build.State)
+			}
+			gate := step(string(build.State), `{"kind":"agent-settled","handle":"new"}`, `{"builderState":"IDLE","head":"`+head+`"}`)
+			if !strings.Contains(string(gate.State), `"phase":"gate"`) || !strings.Contains(string(gate.State), `"images":"keep"`) {
+				t.Fatalf("settled: %s", gate.State)
+			}
+		}
+		t.Logf("holders %d → %d; failed Build recovered on %s with lower ref deleted", first.PID, next.PID, head)
+		return
 	}
 	if _, err := r.Answer(ctx, qs[0].ID, "Retry"); err != nil {
 		t.Fatal(err)
