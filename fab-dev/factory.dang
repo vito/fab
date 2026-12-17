@@ -94,7 +94,7 @@ let parsed(out: String!): {{
   transitions: [{{from: String!, to: String!, reason: String!}}!]!,
   waits: [{{agent: String!}}!]!,
   questions: [{{id: String!, kind: String!, text: String!, options: [String!]!, recommended: String!, design: Boolean!}}!]!,
-  reports: [{{name: String!, html: String!}}!]!,
+  reports: [{{name: String!, submission: String!}}!]!,
   agents: [{{handle: String!, name: String!, role: String!}}!]!,
   notes: [String!]!,
   sends: [{{agent: String!, message: String!, resume: Boolean!}}!]!,
@@ -331,11 +331,11 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r5.waits.map { w => w.agent } == [reporterH] }
 
   # The reporter settles with its report: report.html, nothing to wait on.
-  let html = "<!doctype html><title>typo</title><details><summary>Diff</summary>fabb → fab</details>"
-  let o6 = stepOf(f, nextState(o5), settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportHtml: html}}))
+  let submission = "accepted-report-id"
+  let o6 = stepOf(f, nextState(o5), settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportSubmission: submission}}))
   let r6 = parsed(o6)
   assert { r6.transitions.isEmpty and r6.waits.isEmpty }
-  assert { r6.reports.map { p => [p.name, p.html] } == [["report.html", html]] }
+  assert { r6.reports.map { p => [p.name, p.submission] } == [["report.html", submission]] }
   assert { r6.state.report!.status == "done" }
 
   # Done: ticks do nothing.
@@ -761,9 +761,9 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
   assert(message: task) {
     task.contains(briefText) and task.contains(branch1) and task.contains("#7")
       and task.contains(passReport) and task.contains("Delivery gate round 1: PASS")
-      and task.contains("Do not change or push") and task.contains("submitReport(html)")
+      and task.contains("Do not change or push") and task.contains("submitReport(html, description, evidence)")
       and task.contains("don’t issue a second merge recommendation")
-      and !task.toLower.containsMatch("composer|scroll|markdown|pipeline|record across boundaries")
+      and !task.toLower.containsMatch("composer|scroll|pipeline|record across boundaries")
       and !task.containsMatch("advise holding merge|disagree with the gate|permits draft delivery")
   }
   let attempt = nextState(stepOf(f, inGate(f), ev("tick"), JSON.encode({{
@@ -778,17 +778,21 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
   let running = parsed(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "RUNNING"}})))
   assert { running.waits.map { w => w.agent } == [reporterH] and running.reports.isEmpty }
   # None submitted: noted, no report, not retried this round.
-  let empty = parsed(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportHtml: ""}})))
+  let empty = parsed(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportSubmission: ""}})))
   assert { empty.reports.isEmpty and empty.waits.isEmpty and empty.state.report!.status == "failed" }
   assert { empty.notes.any { n => n.contains("wrote no final report") } }
   let gone = parsed(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "GONE", error: "reporter is gone: no such agent"}})))
   assert { gone.state.report!.status == "failed" and gone.notes.any { n => n.contains("no such agent") } }
+  # A steer supersedes even a writer that submitted before the steer.
+  let reopened = nextState(stepOf(f, writing, steerEv("More work"), none))
+  let late = parsed(stepOf(f, reopened, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportSubmission: "old-id"}})))
+  assert { late.reports.isEmpty and late.state.report == null and late.waits.map { w => w.agent } == [builderH] }
   # Written.
-  let done = parsed(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportHtml: "<html>ok</html>"}})))
+  let done = parsed(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportSubmission: "accepted-report-id"}})))
   assert { done.reports.map { r => r.name } == ["report.html"] and done.state.report!.status == "done" and done.transitions.isEmpty }
   # A steer reopens build: the report is for round 1, so round 2 gets a new
   # one (the deliver step after the gate spawns it).
-  let doneState = nextState(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportHtml: "<html>ok</html>"}})))
+  let doneState = nextState(stepOf(f, writing, settledEv(reporterH), JSON.encode({{reporterState: "IDLE", reportSubmission: "accepted-report-id"}})))
   let steered = nextState(stepOf(f, doneState, steerEv("Also the footer."), none))
   let rebuilt = nextState(stepOf(f, steered, settledEv(builderH), idle("footer", "h2")))
   let redeliver = nextState(stepOf(f, rebuilt, ev("tick"), gateSaid("h2", passReport)))
@@ -827,17 +831,17 @@ let checkFactoryTools(source: Workspace!): String! {
   assert { !d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: true).isEmpty }
   assert { d.attachable(body: "![a](tmp/a.png) ![b](../b.png) ![c](https://x/c.png) ![d](notes.md) ![a](tmp/a.png)") == ["tmp/a.png"] }
   let r = Dagger.delivery(workstream: "sample", fab: svc, writer: "test-sample").reportTools
-  let kept = r.submitReport(html: "<!doctype html><title>t</title><p>ok</p>")
+  let kept = r.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: "<!doctype html><title>t</title><p>ok</p>")
   assert(message: kept) { kept.contains("sample") }
-  let script = r.submitReport(html: "<html><script>alert(1)</script></html>") rescue { e: Error! => "refused: " + e.message }
+  let script = r.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: "<html><script>alert(1)</script></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: script) { script.contains("no scripts") }
-  let remote = r.submitReport(html: "<html><img src=\"https://x/y.png\"></html>") rescue { e: Error! => "refused: " + e.message }
+  let remote = r.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: "<html><img src=\"https://x/y.png\"></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: remote) { remote.contains("no external resources") }
-  let link = r.submitReport(html: "<html><a href='/v1/events'>events</a></html>") rescue { e: Error! => "refused: " + e.message }
+  let link = r.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: "<html><a href='/v1/events'>events</a></html>") rescue { e: Error! => "refused: " + e.message }
   assert(message: link) { link.contains("only in-page") }
-  let local = r.submitReport(html: "<html><a href='#map'>Map</a><details id='map'><summary>Explore</summary><input type=radio></details></html>")
+  let local = r.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: "<html><a href='#map'>Map</a><details id='map'><summary>Explore</summary><input type=radio></details></html>")
   assert(message: local) { local.contains("sample") }
-  let text = r.submitReport(html: "just text") rescue { e: Error! => "refused: " + e.message }
+  let text = r.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: "just text") rescue { e: Error! => "refused: " + e.message }
   assert(message: text) { text.contains("not an HTML document") }
   # Only the narrow tools, no grants or plumbing.
   let dt = d.agent(base: llm).tools
@@ -991,11 +995,11 @@ let checkFactoryHandoff(source: Workspace!): String! {
   let view: {{delivery: {{plan: {{layers: [{{title: String!}}!]!}}!, answers: [{{note: String!}}!]!}}!}}! = JSON.decode(callback.request(fab: svc, path: "/v1/workstreams/typo").contents)
   assert { view.delivery.plan.layers.map { l => l.title } == ["core", "docs"] and view.delivery.answers[0]!.note == "not applicable" }
   let html = "<!doctype html><p>private</p>"
-  let receipt = Dagger.delivery(workstream: "sample", fab: svc, writer: "test-sample").reportTools.submitReport(html: html)
+  let receipt = Dagger.delivery(workstream: "sample", fab: svc, writer: "test-sample").reportTools.submitReport(description: "Verified the typo fix.", evidence: ["README.md"], html: html)
   let report = callback.request(fab: svc, path: "/v1/workstreams/sample").contents
   assert { report.contains("\"submitted\":true") and !report.contains("<p>private") }
-  let state = JSON.encode({{workstream: {{id: "sample", repo: "vito/fab", phase: "deliver"}}, report: {{round: 1, handle: "gone", status: "writing"}}}})
-  let result = factory(ws: source).step(state: state, event: JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{html: html}}}}))
+  let state = JSON.encode({{workstream: {{id: "sample", repo: "vito/fab", phase: "deliver"}}, round: {{gate: 1}}, report: {{round: 1, handle: "gone", status: "writing"}}}})
+  let result = factory(ws: source).step(state: state, event: JSON.encode({{kind: "agent-settled", handle: "gone", delivery: {{submission: "private-id"}}}}))
   assert(message: result) { result.contains("report.html") and result.contains("private") }
   "accepted revisions, finding and private report without agent messages"
 }

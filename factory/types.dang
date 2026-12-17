@@ -386,7 +386,7 @@ type Event {
 type Submissions {
   plan: Plan = null
   answers: [Answer!]! = []
-  html: String! = ""
+  submission: String! = ""
 }
 
 """
@@ -471,12 +471,9 @@ type AgentLink {
 An HTML report for the runner to keep, e.g. at /r/<ws>/<name>.
 """
 type Report {
-  """
-  A file name, e.g. "gate-r1.html". A later report of the same name
-  replaces it.
-  """
   name: String!
-  html: String!
+  # The exact accepted report, scoped to this reporter and attempt.
+  submission: String!
 }
 
 """
@@ -576,7 +573,7 @@ type Observed {
   submitted none).
   """
   reporterState: String = null
-  reportHtml: String = null
+  reportSubmission: String = null
   """
   An effect failed: what went wrong.
   """

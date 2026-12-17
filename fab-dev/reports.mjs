@@ -19,7 +19,15 @@ try {
         await post(`/v1/questions/${encodeURIComponent(d.questions[0].id)}/answer`, { answer: 'A' });
         answered = true;
       }
-      if (d.reports?.length) return d.reports[0].url;
+      const report = d.reports?.find(r => r.final);
+      if (report) {
+        assert.equal(report.previous, false);
+        assert.equal(report.result.kind, 'RESULT');
+        const download = await page.request.get(`/v1/note-files/${report.result.citation}/1`);
+        assert.match(download.headers()['content-disposition'], /^attachment/);
+        assert.deepEqual(await download.body(), await (await page.request.get(report.url)).body());
+        return report.url;
+      }
       await sleep(150);
     }
     assert.fail(`No report for ${title}`);

@@ -395,7 +395,12 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   }
   let reports = objs(top, "reports")
   let rLines = if (reports.isEmpty) { [] } else {
-    ["REPORTS (on fab)"] + reports.map { r => `  ${str(r, "name")} · ${when(str(r, "at"))} · ${str(r, "url")}` }
+    ["REPORTS (on fab)"] + reports.map { r =>
+      let role = if (flag(r, "previous")) { "previous " } else if (flag(r, "final")) { "final " } else { "" }
+      let result = obj(r, "result")
+      let path = if (result != null) { " · RESULT /" + str(result, "id") } else { "" }
+      `  ${role}${str(r, "name")} · ${when(str(r, "at"))} · ${str(r, "url")}${path}`
+    }
   }
   let sessions = objs(top, "sessions")
   let traces = sessions.map { s =>

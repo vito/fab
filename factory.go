@@ -127,10 +127,11 @@ type QuestionSpec struct {
 	Design      bool     `json:"design"`
 }
 
-// ReportSpec is a report a step rendered.
+// ReportSpec pins a final publication to an accepted submission.
 type ReportSpec struct {
-	Name string `json:"name"`
-	HTML string `json:"html"`
+	Name       string `json:"name"`
+	Submission string `json:"submission,omitempty"`
+	HTML       string `json:"html,omitempty"` // held factories only
 }
 
 // SendSpec is a message a step delivered to an agent.

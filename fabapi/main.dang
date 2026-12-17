@@ -341,13 +341,21 @@ type Fab {
     if (status != "" and status != "done") {
       return `Final report for ${id}: ${status} (round ${num(run, "round")}).`
     }
-    if (!objs(detail, "reports").any { r => str(r, "name") == "report.html" }) {
+    let final = objs(detail, "reports").find { r => flag(r, "final") }
+    if (final == null) {
       return `No final report for ${id}.`
     }
+    let note = obj(final, "result")
+    let label = if (flag(final, "previous")) { "PREVIOUS REPORT" } else { "FINAL REPORT" }
+    if (note != null) {
+      return [`${label} ${id}`, str(note, "text"), "Evidence: " + strs(note, "evidence").join(" · "),
+        "RESULT /" + str(note, "id") + " · " + str(note, "citation") + " · file 1"].join("\n")
+    }
+    # Only legacy disk reports have no note.
     # Never follow a URL supplied by a workstream or the HTML itself.
     let html = response(api, "GET", "/r/" + esc(id) + "/report.html", "").sync rescue { err: Error! => null }
     if (html == null) { return `Final report unavailable for ${id}.` }
-    `FINAL REPORT ${id}` + "\n" + reportText(html)
+    `${label} ${id}` + "\n" + reportText(html)
   }
 
   """

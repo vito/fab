@@ -66,6 +66,13 @@ func (r *Runner) planMove(ctx context.Context, tx *sql.Tx, from, to string) ([]s
 	if taken {
 		return nil, fmt.Errorf("%w: %s already exists", errMoveConflict, to)
 	}
+	var detached bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM final_reports f JOIN note_revisions n ON n.seq=f.seq WHERE n.id=?)`, from).Scan(&detached); err != nil {
+		return nil, err
+	}
+	if detached {
+		return nil, fmt.Errorf("%w: move the final report with its workstream", errMoveConflict)
+	}
 	wss, err := r.movableWorkstreams(ctx, tx, from, to)
 	if err != nil {
 		return nil, err
@@ -165,14 +172,14 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 		`UPDATE workstreams SET id = ?2, state = json_set(state, '$.workstream.id', ?2) WHERE id = ?1`,
 		`UPDATE ws_sessions SET original = coalesce(nullif(original,''),ws), ws = ?2 WHERE ws = ?1`,
 		`UPDATE feed SET data = json_set(data, '$.ws', ?2) WHERE ws = ?1 AND type IN ('event','report.added')`,
-		`UPDATE feed SET data = json_set(data, '$.url', '/r/' || ?2 || '/' || json_extract(data, '$.name')) WHERE ws = ?1 AND type = 'report.added'`,
+		`UPDATE feed SET data = json_set(data, '$.url', '/r/' || ?2 || substr(json_extract(data, '$.url'), length(?1)+4)) WHERE ws = ?1 AND type = 'report.added'`,
 		`UPDATE feed SET data = json_set(data, '$.id', ?2 || ':' || json_extract(data, '$.key')) WHERE ws = ?1 AND type GLOB 'question.*'`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {
 			return err
 		}
 	}
-	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "finding_links", "delivery_grants", "submissions"} {
+	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "finding_links", "delivery_grants", "submissions", "final_reports"} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET ws = ? WHERE ws = ?`, to, from); err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}

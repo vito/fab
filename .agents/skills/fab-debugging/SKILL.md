@@ -10,7 +10,8 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 - **`$FAB_HOME`** (default `~/.local/share/fab`):
   - `fab.db`: ledger, notes, prompts, session index.
   - `fab.toml`: prompt rules and `[cloud]` settings.
-  - `reports/<ws>/report.html`, `attachments/<ws>/`.
+  - `attachments/<ws>/` holds PR attachments. `reports/<ws>/report.html`
+    is legacy only: it may be absent or describe an earlier delivery.
   - `sessions/<ws>.json`: the held session's `port`, `session_token` and
     holder pid.
   - `sessions/<ws>.log`: the holder's and `dagger session`'s output.
@@ -22,6 +23,11 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
   escaped: `GET /v1/workstreams/fab%2Fnotes%2Fdogfood` (`jq -r @uri`, or
   `url.PathEscape`). Pages use the real path: `/ws/fab/notes/dogfood`,
   `/r/fab/notes/dogfood/report.html`.
+- **Final report**: in `GET /v1/workstreams/<ws>`, select `reports[]` with
+  `final: true` and check `previous` before relying on it. Read `result` for
+  the Markdown and evidence; download its HTML attachment with
+  `GET /v1/note-files/<result.citation>/1`. For legacy reports without
+  `result`, use the returned `url`. See `docs/api.md` → Read the final report.
 - **The workstream page** links its session trace in Dagger Cloud ("View in
   Dagger Cloud"), and every event-log entry links where it happened. In the
   Cloud UI, step out of the "Conversation" view to see spans and logs.

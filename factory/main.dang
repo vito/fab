@@ -209,7 +209,7 @@ type Factory {
        "transitions": [{"from", "to", "reason"}],   # chain from old to new phase
        "waits": [{"agent": "<handle>"}],            # the whole set to wait on now
        "questions": [{"id", "kind", "text", "options", "recommended", "design"}],
-       "reports": [{"name": "report.html", "html"}],
+       "reports": [{"name": "report.html", "submission"}],
        "agents": [{"handle", "name", "role", "unit"}], # ran, not waited on
        "notes": ["..."],                            # history lines
        "sends": [{"agent", "message", "resume", "delivery"}], # delivery empty with observed
@@ -940,12 +940,12 @@ type Factory {
     let h = rep.handle
     let a = Dagger.agent(handle: h)
     let st = toString(a.state) rescue {
-      err: Error! => return Observed(reporterState: "GONE", reportHtml: submitted.html, error: `reporter ${h} is gone: ${plain(err.message)}`)
+      err: Error! => return Observed(reporterState: "GONE", reportSubmission: submitted.submission, error: `reporter ${h} is gone: ${plain(err.message)}`)
     }
     if (st == "RUNNING" or st == "WAITING_INPUT" or st == "PAUSED") {
       return Observed(reporterState: st)
     }
-    Observed(reporterState: st, reportHtml: submitted.html)
+    Observed(reporterState: st, reportSubmission: submitted.submission)
   }
 
   let workstreamRepo(s: State!): GitRepository! {

@@ -1337,5 +1337,36 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-DNS-Prefetch-Control", "off")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	q := r.URL.Query()
+	if file == finalName && !q.Has("legacy") {
+		rep, err := s.st.finalReport(r.Context(), ws, q.Get("revision"))
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		if rep != nil {
+			ref := rep.Result.Files[0]
+			data, err := s.st.blobs.bucket.NewReader(r.Context(), ref.SHA256, nil)
+			if err != nil {
+				storeError(w, err)
+				return
+			}
+			defer data.Close()
+			if data.Size() != ref.Size {
+				storeError(w, errors.New("wrong report size"))
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Length", strconv.FormatInt(ref.Size, 10))
+			if _, err := io.CopyN(w, data, ref.Size); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			return
+		}
+	}
+	if q.Has("revision") {
+		http.NotFound(w, r)
+		return
+	}
 	http.ServeFile(w, r, filepath.Join(s.r.ReportsDir, wsFile(stream.filesID()), file))
 }

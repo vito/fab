@@ -17,6 +17,9 @@ import (
 // A grant is installed atomically with the step that spawned the agent.
 // Neither it nor report HTML belongs in a public event or a workstream view.
 const deliverySchema = `
+CREATE TABLE IF NOT EXISTS final_reports (
+ ws TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, build INTEGER NOT NULL, gate INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS delivery_grants (
  ws TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
  PRIMARY KEY(ws,handle)
@@ -29,10 +32,11 @@ CREATE TABLE IF NOT EXISTS submissions (
 CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);`
 
 type deliverySnapshot struct {
-	Plan      json.RawMessage   `json:"plan,omitempty"`
-	Answers   []json.RawMessage `json:"answers"`
-	Submitted bool              `json:"submitted"`
-	HTML      string            `json:"html,omitempty"`
+	Plan       json.RawMessage   `json:"plan,omitempty"`
+	Answers    []json.RawMessage `json:"answers"`
+	Submitted  bool              `json:"submitted"`
+	Submission string            `json:"submission,omitempty"`
+	HTML       string            `json:"html,omitempty"` // for already-held factories
 }
 
 // Plans and dispositions carry forward across builder replacements. Reports
@@ -43,16 +47,16 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 	if err := json.Unmarshal(state, &cur); err != nil {
 		return out, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT slot,handle,payload FROM submissions WHERE seq IN
+	rows, err := s.db.QueryContext(ctx, `SELECT slot,handle,attempt,nonce,payload FROM submissions WHERE seq IN
  (SELECT max(seq) FROM submissions WHERE ws=? GROUP BY slot) ORDER BY seq`, ws)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var slot, h string
+		var slot, h, attempt, nonce string
 		var payload []byte
-		if err := rows.Scan(&slot, &h, &payload); err != nil {
+		if err := rows.Scan(&slot, &h, &attempt, &nonce, &payload); err != nil {
 			return out, err
 		}
 		if !json.Valid(payload) {
@@ -62,11 +66,14 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		case "plan":
 			out.Plan = payload
 		case "report":
-			if cur.Report != nil && h == cur.Report.Handle && cur.Report.Status == "writing" && cur.Report.Round == cur.Round.Gate {
+			if cur.allows(h, "report", nil) && attempt == cur.attempt() {
 				out.Submitted = true
 				if private {
-					if err := json.Unmarshal(payload, &out.HTML); err != nil {
-						return out, err
+					out.Submission = nonce
+					if payload[0] == '"' {
+						if err := json.Unmarshal(payload, &out.HTML); err != nil {
+							return out, err
+						}
 					}
 				}
 			}
@@ -126,12 +133,14 @@ type disposition struct {
 	Note    string `json:"note"`
 }
 type deliveryInput struct {
-	Token   string          `json:"token"`
-	Attempt string          `json:"attempt"`
-	Nonce   string          `json:"nonce"`
-	Layers  []proposedLayer `json:"layers"`
-	Answer  *disposition    `json:"answer"`
-	HTML    string          `json:"html"`
+	Token       string          `json:"token"`
+	Attempt     string          `json:"attempt"`
+	Nonce       string          `json:"nonce"`
+	Layers      []proposedLayer `json:"layers"`
+	Answer      *disposition    `json:"answer"`
+	HTML        string          `json:"html"`
+	Description string          `json:"description,omitempty"`
+	Evidence    []string        `json:"evidence,omitempty"`
 }
 
 var (
@@ -145,6 +154,9 @@ var (
 
 func (in deliveryInput) value(ws string) (string, any, error) {
 	bad := errors.New("invalid delivery submission")
+	if (in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Answer != nil) {
+		return "", nil, bad
+	}
 	switch {
 	case in.Layers != nil && in.Answer == nil && in.HTML == "":
 		if len(in.Layers) == 0 || len(in.Layers) > 8 {
@@ -191,9 +203,24 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 		if (!strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype")) || unsafeReport.MatchString(in.HTML) || utf8.RuneCountInString(in.HTML) > 400000 {
 			return "", nil, bad
 		}
-		return "report", in.HTML, nil
+		if in.Description == "" && in.Evidence == nil {
+			return "report", in.HTML, nil // held tools; keep exact replay of their journal entries
+		}
+		if strings.TrimSpace(in.Description) == "" || len(in.Description) > 8192 || len(in.Evidence) == 0 || len(in.Evidence) > 32 {
+			return "", nil, bad
+		}
+		for _, item := range in.Evidence {
+			if seq, _ := parseCitation(item); seq != 0 || strings.TrimSpace(item) == "" || len(item) > 2048 {
+				return "", nil, bad
+			}
+		}
+		return "report", reportSubmission{in.HTML, in.Description, in.Evidence}, nil
 	}
 	return "", nil, bad
+}
+
+func (cur deliveryState) attempt() string {
+	return fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
 }
 
 func (cur deliveryState) allows(h, role string, a *disposition) bool {
@@ -302,7 +329,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 409, conflict)
 		return
 	}
-	attempt := fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
+	attempt := cur.attempt()
 	if pin {
 		writeJSON(w, 200, attempt)
 		return

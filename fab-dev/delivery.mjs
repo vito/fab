@@ -65,6 +65,8 @@ try {
   assert.equal(await drafts.count(), 2);
   assert.equal(await cards.count(), 0);
   await shots('drafts');
+  await page.getByRole('link', {name: 'Result note'}).click();
+  await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
   console.log('✔ planned stack through two opened drafts');
 
   await visit('/');

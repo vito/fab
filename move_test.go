@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -41,8 +42,9 @@ func TestMoveLegacyScope(t *testing.T) {
 	w, ev, err := st.CreateWorkstream(ctx, Workstream{ID: old, Title: "Improve the UI", Repo: "vito/fab"})
 	must(err)
 	state := State(`{"schema":1,"workstream":{"id":"` + old + `","phase":"done"},"prs":[{"number":3,"branch":"` + branch + `","url":"` + pr + `","state":"MERGED"}],"agents":[{"handle":"builder"}]}`)
-	reports, err := r.writeReports(w, []ReportSpec{{Name: "report.html", HTML: "original report"}})
-	must(err)
+	must(os.Mkdir(filepath.Join(r.ReportsDir, old), 0700))
+	must(os.WriteFile(filepath.Join(r.ReportsDir, old, finalName), []byte("original report"), 0600))
+	reports := []Report{{WS: w.ID, Name: finalName, URL: reportURL(old, finalName)}}
 	must(st.ApplyStep(ctx, ev, state, StepResult{State: state}, reports))
 	_, err = r.PutAttachment(ctx, old, "after.png", []byte("\x89PNG\r\n\x1a\n"))
 	must(err)
