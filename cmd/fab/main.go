@@ -260,7 +260,7 @@ func serve(ctx context.Context, args []string) error {
 		// observation, owner controls and cleanup without it.
 		r.Chief = fab.EngineChief{Factory: ef, Store: st}
 		r.Factory = ef
-		r.Agents = &fab.EngineAgents{Sessions: sessions}
+		r.Agents = &fab.EngineAgents{Sessions: sessions, Store: st}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
 			r.Pulls = fab.GHPulls{Command: gh}
 			// A deleted workstream's pull requests and branches: listed,

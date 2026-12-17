@@ -294,6 +294,7 @@ func SessionEnv(env []string) []string {
 // the token opens the session): its pid as it starts, then its session's
 // port and token once the session is up.
 type HolderInfo struct {
+	DispatchPort int       `json:"dispatchPort,omitempty"`
 	Name         string    `json:"name"`
 	Port         int       `json:"port"` // 0 while the session starts
 	SessionToken string    `json:"session_token"`
@@ -481,6 +482,15 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	}
 	cancel()
 	log.Printf("hold %s: trace %q (%s)", o.Name, info.TraceID, info.CloudURL)
+	if o.Name != "control" && !strings.HasPrefix(o.Name, chiefPrefix) {
+		stop, err := serveDispatch(ctx, held.Client, &info)
+		if err != nil {
+			removeHolderInfo(o.StateDir, o.Name, pid)
+			held.Close()
+			return err
+		}
+		defer stop()
+	}
 	info.Started = time.Now().UTC()
 	if err := writeHolderInfo(o.StateDir, info); err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)

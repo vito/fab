@@ -627,7 +627,8 @@ func (s *Store) StepStarted(ctx context.Context, seq int64) error {
 // say) went unrecorded.
 func (s *Store) InterruptedSteps(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
-		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq)
+		AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.seq = e.seq) ORDER BY ws`)
 }
 
 func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {
@@ -859,6 +860,18 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 			return err
 		}
 		if known > 0 {
+			// Reviewer handles are single-use. A peer can have settled
+			// during this step, with its event still in the queue. Don't
+			// re-arm it from the factory's older snapshot.
+			if a.Role == "gate" && waits[a.Handle] {
+				var active bool
+				if err := tx.QueryRowContext(ctx, `SELECT waiting FROM agents WHERE handle=? AND ws=?`, a.Handle, ev.WS).Scan(&active); err != nil {
+					return err
+				}
+				if !active {
+					delete(waits, a.Handle)
+				}
+			}
 			// Named now, perhaps, if it wasn't before.
 			if _, err := tx.ExecContext(ctx, `UPDATE agents SET name = ? WHERE handle = ? AND name = '' AND ? <> ''`, a.Name, a.Handle, a.Name); err != nil {
 				return err

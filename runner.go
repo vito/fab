@@ -410,12 +410,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
-		return err
-	}
-	body, err = r.Store.deliveryEvent(ctx, &ev, State(cur), body)
+	ctx, body, err = r.startStep(ctx, &ev, State(cur), body)
 	if err != nil {
-		return fmt.Errorf("read delivery submissions: %w", err)
+		return err
 	}
 	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
 	// What the step did happened in the session it ran in.
@@ -466,6 +463,11 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	r.unwatch(ev.WS, keep)
 	for h := range keep {
+		if phase := res.State.Phase(); phase == "gate" {
+			if a, err := r.Store.Agent(ctx, h); err == nil && !a.Waiting {
+				continue // settlement already queued while stepping a peer
+			}
+		}
 		r.watch(ev.WS, h, next.attempt())
 	}
 	phase := res.State.Phase()
