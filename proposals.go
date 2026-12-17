@@ -30,6 +30,9 @@ type proposal struct {
 	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
+
+	StartCandidate bool   `json:"startCandidate,omitempty"` // independent of live readiness
+	AcceptedFrom   string `json:"acceptedFrom,omitempty"`   // reviewed version, for lost receipts
 }
 
 // New results and new or reopened questions go under their intended TASK.
@@ -373,6 +376,9 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 			return p, ErrInvalidNote{"TASK /" + target + " is required; resolve dependent drafts first: " + strings.Join(dependents, ", ")}
 		}
 	}
+	if p.State == "accepted" {
+		p.AcceptedFrom = p.Version
+	}
 	p.Version = rand.Text()
 	data, err := json.Marshal(p)
 	if err != nil {
@@ -398,6 +404,10 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.r.ownsThread(id) {
 		storeError(w, ErrNotFound)
+		return
+	}
+	if r.URL.Query().Has("readiness") {
+		s.proposalReadiness(w, r, id)
 		return
 	}
 	ps, err := s.st.proposals(r.Context(), id)

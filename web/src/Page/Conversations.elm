@@ -117,6 +117,8 @@ type alias Model =
     , preview : Maybe Preview
     , outgoing : Maybe Preview
     , review : Proposals.Model
+    , reviewSerial : Int
+    , parkedStarts : Dict String Proposals.Starts
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -146,7 +148,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
+    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -244,9 +246,32 @@ leave m =
         ( m, Cmd.none )
 
 
+park : String -> Proposals.Starts -> Model -> Model
+park name starts m =
+    if Dict.isEmpty starts then
+        { m | parkedStarts = Dict.remove name m.parkedStarts }
+
+    else
+        { m | parkedStarts = Dict.insert name starts m.parkedStarts }
+
+
+resumeReview : String -> Model -> Proposals.Model
+resumeReview name m =
+    Dict.get name m.parkedStarts |> Maybe.withDefault Dict.empty |> Proposals.resume
+
+
 reset : Model -> Model
 reset m =
-    invalidate { m | active = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+    let
+        cleared =
+            invalidate { m | active = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+    in
+    case m.active of
+        Just (Thread name) ->
+            park name m.review.starts cleared
+
+        _ ->
+            cleared
 
 
 enter : Target -> Int -> String -> Model -> ( Model, Cmd Msg )
@@ -310,7 +335,7 @@ openTarget target turn old =
         load =
             case target of
                 Thread name ->
-                    fetch name { m | active = Just target, pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing }
+                    fetch name { m | active = Just target, review = resumeReview name m, parkedStarts = Dict.remove name m.parkedStarts, pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing }
 
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
@@ -349,7 +374,13 @@ update shared msg m =
     in
     case msg of
         Refresh ->
-            refresh stay
+            -- A changed detail refreshes readiness itself. For unchanged or
+            -- failed reads, the next tick picks up the invalidated cursor.
+            if m.loadingDetail then
+                refresh stay
+
+            else
+                refresh (update shared (Review Proposals.PollReadiness) m)
 
         GotThreads gen result ->
             if gen /= m.generation then
@@ -372,7 +403,7 @@ update shared msg m =
                                 List.filter (\c -> c.id == name) (Maybe.withDefault [] next.threads) |> List.head
                         in
                         -- Avoid downloading a long, idle transcript on every tick.
-                        if next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
+                        if next.listError /= "" || m.detailError /= "" || Proposals.uncertain m.review || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
                             fetch name next
 
                         else
@@ -428,7 +459,7 @@ update shared msg m =
                 case result of
                     Ok d ->
                         if d.conversation.id == name then
-                            show d { m | loadingDetail = False }
+                            show d { m | loadingDetail = False, review = Proposals.reconcile d.proposals m.review }
 
                         else
                             ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
@@ -611,21 +642,52 @@ update shared msg m =
         Review action ->
             let
                 thread =
-                    Maybe.map (.conversation >> .id) m.detail |> Maybe.withDefault ""
+                    case m.active of
+                        Just (Thread name) ->
+                            name
 
-                ( review, cmd ) =
-                    Proposals.update thread (Maybe.map .proposals m.detail |> Maybe.withDefault []) action m.review
+                        _ ->
+                            ""
 
-                next =
-                    { m | review = review }
-            in
-            case action of
-                Proposals.Saved owner _ _ ->
-                    if thread == owner then
-                        refresh (fetch thread (invalidateReads next))
+                serial =
+                    m.reviewSerial + 1
+
+                owner =
+                    case action of
+                        Proposals.Saved name _ _ True _ ->
+                            name
+
+                        Proposals.StartResult name _ _ ->
+                            name
+
+                        _ ->
+                            thread
+
+                -- A late receipt can advance its own Start, never the
+                -- review currently on screen (even at the same slot).
+                ( next, cmd ) =
+                    if owner == thread then
+                        Proposals.update serial thread (Maybe.map .proposals m.detail |> Maybe.withDefault []) action m.review
+                            |> Tuple.mapFirst (\review -> { m | review = review, reviewSerial = serial })
 
                     else
-                        refresh stay
+                        Proposals.update serial owner [] action (resumeReview owner m)
+                            |> Tuple.mapFirst (\review -> park owner review.starts { m | reviewSerial = serial })
+            in
+            case action of
+                Proposals.CheckAcceptance ->
+                    fetch thread next
+
+                Proposals.Saved name _ _ _ _ ->
+                    -- Fence the old projection immediately. The fresh detail
+                    -- requests readiness for its versions, not the old list.
+                    (if thread == name then
+                        refresh (fetch thread (invalidateReads { next | review = Proposals.invalidate next.review }))
+
+                     else
+                        refresh (update shared (Review Proposals.RefreshReadiness) next)
+                    )
+                        |> withCmd (Cmd.map Review cmd)
 
                 _ ->
                     ( next, Cmd.map Review cmd )
@@ -787,12 +849,24 @@ show d m =
         ( { m | detailError = "", outgoing = Nothing }, watch )
 
     else
+        let
+            serial =
+                m.reviewSerial + 1
+
+            ( review, poll ) =
+                if d.conversation.pending == 0 && Dict.isEmpty m.review.edits && Dict.isEmpty m.review.starts then
+                    ( Proposals.init, Cmd.none )
+
+                else
+                    Proposals.detail serial d.conversation.id (Maybe.map .proposals m.detail) d.proposals m.review
+        in
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
-              , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits then Proposals.init else m.review
+              , review = review, reviewSerial = serial
               , pendingTurn = if jump then 0 else m.pendingTurn
           }
         , Cmd.batch
             [ watch
+            , Cmd.map Review poll
             , if jump then
                 focusTurn d.conversation.id m.pendingTurn
 
@@ -1299,10 +1373,10 @@ threadView target m =
                 [ div [ class "chat-heading" ]
                     [ div [ class "row" ]
                         [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
-                        , case List.filter (\p -> p.state == "pending") d.proposals |> List.head of
+                        , case List.filter (\p -> p.state == "pending" || Dict.member p.slot m.review.starts) d.proposals |> List.head of
                             Just first ->
                                 Ui.btn "" [ id "proposal-toggle", attribute "aria-expanded" (if m.review.open then "true" else "false"), onClick (Review (if m.review.open then Proposals.Close else Proposals.Open first.version)) ]
-                                    [ text ("Proposals · " ++ String.fromInt c.pending) ]
+                                    [ text (Proposals.panelTitle c.pending) ]
 
                             Nothing ->
                                 Ui.none
@@ -1570,7 +1644,7 @@ committed name messages proposals hit links editing =
         refs turn =
             proposals
                 |> List.filter (\p -> List.member turn p.turns)
-                |> List.map (Proposals.reference >> Html.map Review)
+                |> List.map (Proposals.reference editing >> Html.map Review)
 
         -- Anchor even when a tool result never made it to the transcript.
         append row ( turn, acc ) =

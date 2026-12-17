@@ -525,8 +525,7 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 		if !InScope(id, scope) && !slices.ContainsFunc(waiting, func(m string) bool { return InScope(m, scope) }) {
 			continue
 		}
-		_, rest, _ := strings.Cut(strings.TrimSpace(n.Text), "\n")
-		r := ReadyTask{ID: id, Scope: ScopeOf(id), Rev: n.Rev, UpdatedAt: n.UpdatedAt, Title: firstLine(n.Text), Brief: strings.TrimSpace(rest),
+		r := ReadyTask{ID: id, Scope: ScopeOf(id), Rev: n.Rev, UpdatedAt: n.UpdatedAt, Title: firstLine(n.Text), Brief: taskBrief(n.Text),
 			Repos: repoLabels(n.Labels), Unblocks: x.Blocks(id), Waiting: len(waiting), Leverage: x.Leverage(id), At: n.CreatedAt}
 		out = append(out, r)
 	}
@@ -756,6 +755,11 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 	}
 	_, err = db.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, scopesVersion))
 	return err
+}
+
+func taskBrief(s string) string {
+	_, rest, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(rest)
 }
 
 func firstLine(s string) string {

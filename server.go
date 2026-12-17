@@ -431,6 +431,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title, Brief, Repo, Base, Path string
+		AcceptedVersion                string // with path: adopt the accepted TASK as-is
 		Unique                         bool
 		BlockedBy                      []string
 		Model, Provider                string
@@ -439,7 +440,12 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
-	if in.Title == "" {
+	if in.AcceptedVersion != "" {
+		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Title != "" || in.Brief != "" || in.Repo != "" {
+			httpError(w, http.StatusBadRequest, errors.New("acceptedVersion requires an exact path and no TASK overrides"))
+			return
+		}
+	} else if in.Title == "" {
 		httpError(w, http.StatusBadRequest, errors.New("title is required"))
 		return
 	}
@@ -452,7 +458,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy,
-		Model: in.Model, Provider: in.Provider}
+		Model: in.Model, Provider: in.Provider, acceptedVersion: in.AcceptedVersion}
 	ws, err := s.r.Create(r.Context(), w0)
 	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
 		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)
@@ -463,7 +469,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &bad):
 		httpError(w, http.StatusBadRequest, err)
 		return
-	case errors.Is(err, ErrExists):
+	case errors.Is(err, ErrExists), errors.Is(err, errAcceptedTask):
 		httpError(w, http.StatusConflict, err)
 		return
 	case err != nil:

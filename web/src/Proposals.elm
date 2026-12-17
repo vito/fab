@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), diff, init, panel, presentation, recovery, reference, update)
+module Proposals exposing (Model, Msg(..), Starts, detail, diff, init, invalidate, panel, panelTitle, presentation, reconcile, recovery, reference, resume, uncertain, update)
 
 import Api exposing (Note, Operation(..), Proposal)
 import Delete
@@ -9,6 +9,7 @@ import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, checked, class, disabled, href, id, rows, selected, type_)
 import Html.Events exposing (onCheck, onClick, onInput)
 import Html.Keyed as Keyed
+import Related
 import Task
 import Ui
 
@@ -19,14 +20,48 @@ type alias Model =
     , seen : Dict String String
     , edits : Dict Int Proposal
     , errors : Dict String String
-    , busy : Dict Int String
+    , busy : Dict Int Int -- slot to request, not proposal version
     , previews : Dict String Api.DeletePreview
+    , starts : Starts
+    , readiness : Dict String String
+    , cursor : String
+    , polling : Maybe Int
     }
+
+
+type alias Starts =
+    Dict Int ( Proposal, Start )
+
+
+-- Only start receipts and outstanding accepts follow the conversation.
+-- Never restore seen versions, edits or deletion confirmations here.
+resume : Starts -> Model
+resume starts =
+    let
+        restore slot ( _, status ) busy =
+            case status of
+                Accepting attempt ->
+                    Dict.insert slot attempt busy
+
+                _ ->
+                    busy
+    in
+    { init | starts = starts, busy = Dict.foldl restore Dict.empty starts }
+
+
+type Start
+    = Accepting Int
+    | Unconfirmed
+    | Watching
+    | NotAccepted
+    | Starting
+    | Failed String
+    | Started
 
 
 init : Model
 init =
-    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty
+    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
 
 
 type Msg
@@ -35,15 +70,99 @@ type Msg
     | Edit Proposal
     | Cancel Proposal
     | Preview Proposal
-    | Previewed String Proposal (Result Api.Error Api.DeletePreview)
+    | Previewed String Int Proposal (Result Api.Error Api.DeletePreview)
     | Submit String Proposal
-    | Saved String Proposal (Result Api.Error Proposal)
+    | AcceptAndStart Proposal
+    | Saved String Int Proposal Bool (Result Api.Error Proposal)
+    | RetryStart Proposal
+    | StartResult String Proposal (Result Api.Error Api.Workstream)
+    | PollReadiness
+    | RefreshReadiness
+    | Readiness Int (Result Api.Error (Maybe ( String, Dict String String )))
+    | CheckAcceptance
     | Focused
 
 
-update : String -> List Proposal -> Msg -> Model -> ( Model, Cmd Msg )
-update thread proposals msg m =
+uncertain : Model -> Bool
+uncertain m =
+    List.any (Tuple.second >> (==) Unconfirmed) (Dict.values m.starts)
+
+
+-- Only a GET fenced after the lost reply can unlock the draft. A send
+-- receipt, cached detail or readiness response isn't confirmation.
+reconcile : List Proposal -> Model -> Model
+reconcile proposals m =
+    let
+        resolve p acc =
+            case Dict.get p.slot acc.starts of
+                Just ( draft, status ) ->
+                    if status /= Unconfirmed && status /= Watching then
+                        acc
+
+                    else if p.state == "accepted" && p.acceptedFrom == draft.version then
+                        { acc | starts = Dict.insert p.slot ( p, Failed "Acceptance confirmed after a lost reply. Start was not sent." ) acc.starts }
+
+                    else if p.state == "pending" && p.version == draft.version then
+                        -- A GET may overtake the lost POST. Unlock this draft,
+                        -- but remember which acceptance would need a Start.
+                        { acc | starts = Dict.insert p.slot ( draft, Watching ) acc.starts }
+
+                    else if p.state == "pending" then
+                        { acc | starts = Dict.remove p.slot acc.starts, errors = Dict.insert p.note.id "Draft changed. Start was not sent." acc.errors }
+
+                    else
+                        { acc | starts = Dict.insert p.slot ( p, NotAccepted ) acc.starts }
+
+                _ ->
+                    acc
+    in
+    List.foldl resolve m proposals
+
+
+-- A resumed review opens against the first detail, never cached history.
+-- Later changes to the proposals can also change another TASK's readiness.
+detail : Int -> String -> Maybe (List Proposal) -> List Proposal -> Model -> ( Model, Cmd Msg )
+detail serial thread previous proposals m =
+    let
+        outstanding p =
+            case Dict.get p.slot m.starts of
+                Just ( _, status ) ->
+                    status /= Started
+
+                Nothing ->
+                    False
+    in
+    case previous of
+        Nothing ->
+            case List.filter outstanding proposals |> List.head of
+                Just p ->
+                    update serial thread proposals (Open p.version) m
+
+                Nothing ->
+                    ( m, Cmd.none )
+
+        Just old ->
+            if List.map .version old /= List.map .version proposals then
+                update serial thread proposals RefreshReadiness m
+
+            else
+                ( m, Cmd.none )
+
+
+invalidate : Model -> Model
+invalidate m =
+    { m | polling = Nothing, cursor = "", readiness = Dict.empty }
+
+
+-- Request IDs belong to the page, not a review session: even the same
+-- version in the same slot can have a different request after Back.
+update : Int -> String -> List Proposal -> Msg -> Model -> ( Model, Cmd Msg )
+update serial thread proposals msg m =
     case msg of
+        CheckAcceptance ->
+            -- The parent fetches fresh detail without issuing a write.
+            ( m, Cmd.none )
+
         Open version ->
             let
                 -- Don't silently swap the version behind an Accept button
@@ -66,11 +185,46 @@ update thread proposals msg m =
 
                     else
                         List.filter (\p -> p.state /= "pending") proposals |> List.map .version
+
+                ( next, poll ) =
+                    update serial thread proposals PollReadiness { m | open = True, seen = seen, previous = previous }
             in
-            ( { m | open = True, seen = seen, previous = previous }, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) )
+            ( next, Cmd.batch [ poll, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) ] )
+
+        RefreshReadiness ->
+            update serial thread proposals PollReadiness (invalidate m)
+
+        PollReadiness ->
+            let
+                candidates =
+                    List.filter .startCandidate proposals
+
+                cursor =
+                    if List.all (\p -> Dict.member p.version m.readiness) candidates then m.cursor else ""
+            in
+            if m.open && m.polling == Nothing && not (List.isEmpty candidates) then
+                ( { m | polling = Just serial }, Api.proposalReadiness thread cursor (Readiness serial) )
+
+            else
+                ( m, Cmd.none )
+
+        Readiness request result ->
+            if m.polling /= Just request then
+                ( m, Cmd.none )
+
+            else
+                case result of
+                    Ok (Just ( seq, reasons )) ->
+                        ( { m | readiness = reasons, cursor = seq, polling = Nothing }, Cmd.none )
+
+                    Ok Nothing ->
+                        ( { m | polling = Nothing }, Cmd.none )
+
+                    Err _ ->
+                        ( invalidate m, Cmd.none )
 
         Close ->
-            ( { m | open = False, previews = Dict.empty }, Dom.focus "proposal-toggle" |> Task.attempt (always Focused) )
+            ( invalidate { m | open = False, previews = Dict.empty }, Dom.focus "proposal-toggle" |> Task.attempt (always Focused) )
 
         Focused ->
             ( m, Cmd.none )
@@ -82,11 +236,11 @@ update thread proposals msg m =
             ( { m | edits = Dict.remove p.slot m.edits, errors = Dict.remove p.note.id m.errors }, Cmd.none )
 
         Preview p ->
-            ( { m | busy = Dict.insert p.slot p.version m.busy, errors = Dict.remove p.note.id m.errors }
-            , Api.deletePreview "note" p.note.id (Previewed thread p)
+            ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.note.id m.errors }
+            , Api.deletePreview "note" p.note.id (Previewed thread serial p)
             )
 
-        Previewed owner p result ->
+        Previewed owner attempt p result ->
             let
                 done =
                     { m | busy = Dict.remove p.slot m.busy }
@@ -94,7 +248,7 @@ update thread proposals msg m =
                 failed message =
                     ( { done | errors = Dict.insert p.note.id message m.errors }, Cmd.none )
             in
-            if owner /= thread || Dict.get p.slot m.busy /= Just p.version then
+            if owner /= thread || Dict.get p.slot m.busy /= Just attempt then
                 ( m, Cmd.none )
 
             else if not m.open then
@@ -117,39 +271,128 @@ update thread proposals msg m =
                 token =
                     Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
             in
-            ( { m | busy = Dict.insert p.slot p.version m.busy, errors = Dict.remove p.note.id m.errors }
-            , Api.reviewProposal thread action p token (Saved thread p)
+            ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.note.id m.errors, starts = Dict.remove p.slot m.starts }
+            , Api.reviewProposal thread action p token (Saved thread serial p False)
             )
 
-        Saved owner p result ->
+        AcceptAndStart p ->
+            ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.note.id m.errors, starts = Dict.insert p.slot ( p, Accepting serial ) m.starts }
+            , Api.reviewProposal thread "accept" p "" (Saved thread serial p True)
+            )
+
+        RetryStart p ->
+            ( { m | starts = Dict.insert p.slot ( p, Starting ) m.starts }
+            , Api.startAccepted p (StartResult thread p)
+            )
+
+        StartResult owner p result ->
             let
-                done =
-                    { m | busy = Dict.remove p.slot m.busy }
+                status =
+                    case result of
+                        Ok _ ->
+                            Started
+
+                        Err e ->
+                            if e.status == 0 || e.status == 201 then
+                                Failed ("Start not confirmed: " ++ e.message)
+
+                            else
+                                Failed ("Start failed: " ++ e.message)
             in
-            if thread /= owner || Dict.get p.slot m.busy /= Just p.version then
-                ( m, Cmd.none )
+            if thread == owner && Dict.get p.slot m.starts == Just ( p, Starting ) then
+                ( { m | starts = Dict.insert p.slot ( p, status ) m.starts }, Cmd.none )
 
             else
-                case result of
-                    Ok saved ->
-                        if saved.state /= "pending" then
-                            -- Leave the controls disabled in place until detail
-                            -- refreshes. Don't move a second Accept into reach.
-                            ( m, Cmd.none )
+                ( m, Cmd.none )
 
-                        else if Dict.get p.slot done.edits == Just p then
-                            update thread proposals (Cancel p) { done | seen = Dict.insert p.note.id saved.version done.seen }
+        Saved owner attempt p start result ->
+            let
+                done =
+                    { m | busy = Dict.remove p.slot m.busy, starts = Dict.remove p.slot m.starts }
 
-                        else
-                            -- Only the submitted edit was acknowledged.
-                            ( done, Cmd.none )
+                current =
+                    thread == owner && Dict.get p.slot m.busy == Just attempt
+            in
+            case result of
+                Ok saved ->
+                    if current && start && saved.state == "accepted" then
+                        update serial thread proposals (RetryStart { saved | slot = p.slot }) done
 
-                    Err e ->
+                    else if not current || saved.state /= "pending" then
+                        -- Leave the controls disabled until detail refreshes.
+                        -- Don't move a second Accept into reach.
+                        ( m, Cmd.none )
+
+                    else if Dict.get p.slot done.edits == Just p then
+                        update serial thread proposals (Cancel p) { done | seen = Dict.insert p.note.id saved.version done.seen }
+
+                    else
+                        -- Only the submitted edit was acknowledged.
+                        ( done, Cmd.none )
+
+                Err e ->
+                    if current && start && (e.status < 400 || e.status >= 500) then
+                        -- Reconcile against the persisted acceptance, not just
+                        -- the path. A lost reply must never launch work.
+                        ( { done | starts = Dict.insert p.slot ( p, Unconfirmed ) m.starts }, Cmd.none )
+
+                    else if current then
                         ( { done | errors = Dict.insert p.note.id e.message m.errors, previews = Dict.remove p.version m.previews }, Cmd.none )
 
+                    else
+                        ( m, Cmd.none )
 
-reference : Proposal -> Html Msg
-reference p =
+
+receiptLink : Bool -> String -> String -> Html msg
+receiptLink editing url label =
+    a (href url :: Related.protect editing) [ text label ]
+
+
+readinessLink : Bool -> Note -> Html msg
+readinessLink editing n =
+    receiptLink editing (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) "Check readiness →"
+
+
+startReceipt : Model -> Proposal -> Start -> Html Msg
+startReceipt m p status =
+    let
+        n =
+            p.note
+
+        editing =
+            not (Dict.isEmpty m.edits)
+    in
+    presentation n p.version "Accepted"
+        [ diff p.base n
+        , div [ class "row", attribute "role" "status" ]
+            [ receiptLink editing (Api.memoryHref [ ( "note", n.id ) ]) "Accepted TASK"
+            , case status of
+                Started ->
+                    receiptLink editing (Api.wsHref n.id) "Workstream started →"
+
+                Failed message ->
+                    div []
+                        [ problem message
+                        , div [ class "row" ]
+                            [ readinessLink editing n
+                            , Ui.btn "" [ class "proposal-retry", onClick (RetryStart p) ] [ text "Retry Start" ]
+                            ]
+                        ]
+
+                _ ->
+                    text "Starting workstream…"
+            ]
+        , case Dict.get p.slot m.edits of
+            Just draft ->
+                recoverDraft False p draft
+
+            Nothing ->
+                Ui.none
+        ]
+
+
+reference : Bool -> Proposal -> Html Msg
+reference editing p =
     let
         n =
             p.note
@@ -178,12 +421,12 @@ reference p =
                     span [ class "proposal-ref small" ] [ text ("Deleted /" ++ n.id) ]
 
                 MoveNote to _ _ ->
-                    a [ class "proposal-ref small", href (Api.memoryHref [ ( "note", to ) ]) ] [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → /" ++ to) ]
+                    a ([ class "proposal-ref small", href (Api.memoryHref [ ( "note", to ) ]) ] ++ Related.protect editing) [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → /" ++ to) ]
 
                 Draft ->
                     span [ class "proposal-ref small" ]
-                        [ a [ href (Api.memoryHref [ ( "note", n.id ) ]) ] [ text ("Accepted " ++ label) ]
-                        , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
+                        [ receiptLink editing (Api.memoryHref [ ( "note", n.id ) ]) ("Accepted " ++ label)
+                        , Ui.when (n.kind == "TASK") (readinessLink editing n)
                         ]
 
         "withdrawn" ->
@@ -230,6 +473,15 @@ recovery m proposals =
         |> List.head
 
 
+panelTitle : Int -> String
+panelTitle count =
+    if count == 0 then
+        "Review results"
+
+    else
+        "Proposals · " ++ String.fromInt count
+
+
 panel : Model -> List Proposal -> Html Msg
 panel m proposals =
     let
@@ -238,15 +490,46 @@ panel m proposals =
 
         -- Keep receipts in their original slots for this review session.
         visible =
-            List.filter (\p -> Dict.member p.slot m.edits || not (List.member p.version m.previous)) proposals
+            List.filter (\p -> Dict.member p.slot m.starts || Dict.member p.slot m.edits || not (List.member p.version m.previous)) proposals
+
+        -- Keep this row through a pending read. Shrinking a bottom-scrolled
+        -- list would move the controls on every card above it.
+        pendingReceipt p message =
+            div []
+                [ reviewCard m p
+                , div [ class "proposal-recovery" ]
+                    [ problem message
+                    , Ui.btn "" [ onClick CheckAcceptance ] [ text "Refresh status" ]
+                    ]
+                ]
+
+        render p =
+            case Dict.get p.slot m.starts of
+                Just ( _, Unconfirmed ) ->
+                    pendingReceipt p "Acceptance unconfirmed. Start was not sent."
+
+                Just ( _, Watching ) ->
+                    pendingReceipt p "Still pending. Start was not sent."
+
+                Just ( _, NotAccepted ) ->
+                    div [] [ reviewCard m p, problem "The reviewed version was not accepted. Start was not sent." ]
+
+                Just ( _, Accepting _ ) ->
+                    reviewCard m p
+
+                Just ( saved, status ) ->
+                    startReceipt m saved status
+
+                Nothing ->
+                    reviewCard m p
     in
-    if not m.open || (List.isEmpty pending && Dict.isEmpty m.edits) then
+    if not m.open || (List.isEmpty pending && Dict.isEmpty m.edits && Dict.isEmpty m.starts) then
         Ui.none
 
     else
-        Html.aside [ class "proposal-panel", attribute "aria-label" "Pending proposals" ]
+        Html.aside [ class "proposal-panel", attribute "aria-label" "Proposal review" ]
             [ div [ class "row" ]
-                [ Html.h2 [ class "grow" ] [ text ("Proposals · " ++ String.fromInt (List.length pending)) ]
+                [ Html.h2 [ class "grow" ] [ text (panelTitle (List.length pending)) ]
                 , case recovery m proposals of
                     Just p ->
                         Ui.btn "" [ onClick (Open p.version) ] [ text "Unsaved edits" ]
@@ -255,8 +538,9 @@ panel m proposals =
                         Ui.none
                 , Ui.btn "ghost" [ onClick Close ] [ text "Close ×" ]
                 ]
-            , div [ class "small muted" ] [ text "Review each change separately. Accepting never starts work." ]
-            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( String.fromInt p.slot, reviewCard m p )) visible)
+            , Ui.when (not (List.isEmpty pending))
+                (div [ class "small muted" ] [ text "Accept saves the change without starting work. Choose Accept and start to also launch a workstream on main." ])
+            , Keyed.node "div" [ class "proposal-cards" ] (List.map (\p -> ( String.fromInt p.slot, render p )) visible)
             ]
 
 
@@ -362,9 +646,12 @@ card m p =
         additions =
             List.filter (\l -> not (List.member l (inheritedLabels p))) n.labels
 
-        -- A detail refresh can show the new version before Save replies.
+        reason =
+            Dict.get p.version m.readiness |> Maybe.withDefault "Checking readiness…"
+
+        -- Keep a lost acceptance locked until a fresh detail resolves it.
         busy =
-            Dict.member p.slot m.busy
+            Dict.member p.slot m.busy || (Dict.get p.slot m.starts |> Maybe.map Tuple.second) == Just Unconfirmed
 
         badge =
             case p.base of
@@ -402,20 +689,18 @@ card m p =
                       else
                         div [ class "row" ]
                             [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text (if List.isEmpty p.suggested then "Accept" else "Reject matches and accept separate TASK") ]
+                            , Ui.when p.startCandidate
+                                (Ui.btn "" [ disabled (busy || reason /= ""), onClick (AcceptAndStart p) ]
+                                    [ text (if List.isEmpty p.suggested then "Accept and start" else "Reject matches, accept and start separate TASK") ])
                             , Ui.btn "" [ disabled busy, onClick (Edit (editable { p | note = { n | labels = additions } })) ] [ text "Edit" ]
                             , Ui.btn "ghost" [ disabled busy, onClick (Submit "dismiss" p) ] [ text "Dismiss" ]
                             ]
+                    , Ui.when p.startCandidate
+                        (div [ class "small muted ellipsis" ] [ text (if reason == "" then "Ready on main" else reason) ])
                     ]
 
             ( _, Just draft ) ->
-                div []
-                    [ problem
-                        ((if p.state == "withdrawn" then outcome p else "This proposal was reviewed elsewhere.")
-                            ++ " Copy any unsaved edits before discarding them."
-                        )
-                    , editor busy draft
-                    , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
-                    ]
+                recoverDraft busy p draft
 
             _ ->
                 div [ class "proposal-receipt" ]
@@ -423,6 +708,18 @@ card m p =
                     , Html.strong [ class "row" ] [ text (outcome p) ]
                     ]
         , Ui.when (p.state == "pending") (Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
+        ]
+
+
+recoverDraft : Bool -> Proposal -> Proposal -> Html Msg
+recoverDraft busy p draft =
+    div []
+        [ problem
+            ((if p.state == "withdrawn" then outcome p else "This proposal was reviewed elsewhere.")
+                ++ " Copy any unsaved edits before discarding them."
+            )
+        , editor busy draft
+        , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
         ]
 
 

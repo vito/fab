@@ -786,7 +786,15 @@ type NoteQuery struct {
 
 // Notes lists the latest revision of each matching note, oldest first.
 func (s *Store) Notes(ctx context.Context, q NoteQuery) ([]Note, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+noteCols+` FROM notes
+	return readNotes(ctx, s.db, q)
+}
+
+type rowQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readNotes(ctx context.Context, db rowQueryer, q NoteQuery) ([]Note, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+noteCols+` FROM notes
 		WHERE (?1 = '' OR kind = ?1) AND (?2 = '' OR status = ?2) ORDER BY created_at, id`,
 		strings.ToUpper(q.Kind), strings.ToUpper(q.Status))
 	if err != nil {

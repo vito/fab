@@ -71,6 +71,71 @@ func TestConversationProposal(t *testing.T) {
 	}
 }
 
+func TestStartAcceptedTask(t *testing.T) {
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	id, err := r.Store.accept(ctx, "", "explore", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "POST", "/v1/notes", NoteInput{ID: "atlas/import", Kind: "TASK", Text: "Import"}, 201, nil)
+	path := chats + "/" + id + "/proposals"
+	const brief = "Keep the totals.\n\nInclude closed orders."
+	task := NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export\n" + brief, Labels: []string{"repo:sample/atlas"}, BlockedBy: []string{"atlas/import"}, Evidence: []string{"example"}}
+	var p proposal
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: task}, 200, &p)
+	checkReady := func(want bool) {
+		t.Helper()
+		var result struct{ Reasons map[string]string }
+		call(t, srv, "GET", path+"?readiness", nil, 200, &result)
+		if reason, ok := result.Reasons[p.Version]; !ok || (reason == "") != want {
+			t.Fatalf("want ready=%v: %+v", want, result)
+		}
+	}
+	checkReady(false)
+	resolve := NoteInput{ID: "atlas/import", Kind: "TASK", Text: "Import", Status: "DONE", Evidence: []string{"done"}}
+	call(t, srv, "POST", "/v1/notes", resolve, 201, nil)
+	checkReady(true)
+	start := map[string]string{"path": task.ID, "acceptedVersion": p.Version}
+	call(t, srv, "POST", "/v1/workstreams", start, 409, nil)
+	call(t, srv, "POST", path+"/accept", proposalRequest{Version: p.Version, Note: task}, 200, &p)
+	start["acceptedVersion"] = p.Version
+	// Readiness can change even if the accepted TASK itself hasn't.
+	resolve.Status = "OPEN"
+	call(t, srv, "POST", "/v1/notes", resolve, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", start, 400, nil)
+	resolve.Status = "DONE"
+	call(t, srv, "POST", "/v1/notes", resolve, 201, nil)
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", start, 201, &created)
+	if w := created.Workstream; w.ID != task.ID || w.Title != "Export" || w.Brief != brief || w.Repo != "sample/atlas" || w.Base != "main" {
+		t.Fatal(w)
+	}
+	call(t, srv, "POST", "/v1/workstreams", start, 409, nil)
+	n, _, err := r.Store.Note(ctx, task.ID)
+	if err != nil || n.Rev != p.Note.Rev || n.Text != task.Text || !slices.Equal(n.Evidence, task.Evidence) {
+		t.Fatal(n, err)
+	}
+
+	// An old retry cannot overwrite a later revision, even if it is ready.
+	task.ID = "atlas/report"
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: task}, 200, &p)
+	call(t, srv, "POST", path+"/accept", proposalRequest{Version: p.Version, Note: task}, 200, &p)
+	task.Text = "A different report"
+	call(t, srv, "POST", "/v1/notes", task, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"path": task.ID, "acceptedVersion": p.Version}, 409, nil)
+	x, err := r.Store.NoteIndex(ctx)
+	if err != nil || !x.Ready(task.ID) || x.Notes[task.ID].Text != task.Text {
+		t.Fatal(x, err)
+	}
+
+	// A workstream can claim the path while the proposal is pending.
+	task.ID = "atlas/archive"
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: task}, 200, &p)
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"path": task.ID, "title": "Archive"}, 201, nil)
+	checkReady(false)
+}
+
 func TestWithdrawProposal(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
