@@ -702,6 +702,37 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   # Half merged, then a steer's round changes layer 2: it is rewritten onto
   # the base, as GitHub moved it when the layer below merged.
   let halfState = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "OPEN", "")))
+  # The owner merges and deletes the tip between polls. The same fresh
+  # snapshot must drive live guidance, a replacement and failed Build Retry.
+  let mergedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 12 '*headRefOid*) printf '12\tu12\tMERGED\tfalse\ts2\tmain\n' ;;
+      'pr view 7 '*headRefOid*) printf '7\tu7\tMERGED\tfalse\th1\tmain\n' ;;
+      *) exit 1 ;;
+    esac
+  ''').file("gh")
+  let steer = steerEv("One more change")
+  let observed = f.refreshWith(state: halfState, event: steer, gh: mergedGh)
+  let reopened = stepOf(f, observed, steer, none)
+  assert { parsed(reopened).sends[0]!.message.contains("fresh plan") }
+  let afterMerge = nextState(reopened)
+  assert { f.replacementTask(state: afterMerge, kickback: false).contains("head of main") }
+  let blockedOn = JSON.encode({{kind: "agent-settled", handle: builderH, waitingOn: ["typo/scope"]}})
+  let parked = parsed(stepOf(f, afterMerge, blockedOn, noPlan("Scope?", "")))
+  assert { parked.state.waitingOn == ["typo/scope"] and parked.state.lastBuild!.head == "s2" }
+  let pushed = parsed(stepOf(f, afterMerge, blockedOn, idle("fresh", "s4")))
+  assert { pushed.state.workstream.phase == "gate" and pushed.state.lastBuild!.head == "s4" }
+  let partly = parsed(stepOf(f, afterMerge, blockedOn, stackPlan("s4", "").replace("1-core", "1-new").replace("2-docs", "2-new")))
+  assert { partly.state.failure!.error.contains("without pushing to fab/typo/2-new") }
+  let staleBuild = nextState(stepOf(f, halfState, steer, none))
+  let stuck = nextState(stepOf(f, staleBuild, settledEv(builderH), stackPlan("", "")))
+  let retryBuild = answerEv("Q-1", "Retry")
+  let discovered = f.refreshWith(state: stuck, event: retryBuild, gh: mergedGh)
+  let recovered = stepOf(f, discovered, retryBuild, JSON.encode({{builderState: "IDLE"}}))
+  assert { parsed(recovered).sends[0]!.message.contains("fresh plan") }
+  assert { parsed(stepOf(f, nextState(recovered), settledEv(builderH), idle("fresh", "s4"))).state.workstream.phase == "gate" }
+
   let resume = stepOf(f, halfState, steerEv("Tweak the docs."), none)
   let msg = parsed(resume).sends[0]!.message
   assert { msg.contains("fab/typo/2-docs") and !msg.contains("1-core") }
@@ -745,7 +776,15 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   # A steer turns the single pull request into a stack: the new layers
   # open, then the old one is closed, and done needs only the new ones.
   let single = nextState(stepOf(f, nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport))), ev("tick"), prIn(7, "OPEN")))
-  let restacked = nextState(stepOf(f, nextState(stepOf(f, single, steerEv("Make it a stack."), none)), settledEv(builderH), stackPlan("s1", "s2")))
+  let fromSingle = nextState(stepOf(f, single, steerEv("Make it a stack."), none))
+  # The former single PR merged after steer, before a new proposal reused
+  # its name. Discover it by number before the new bottom can be retired.
+  let reusedPlan = stackPlan("other", "s4").replace("fab/typo/1-core", branch1)
+  let settlement = JSON.encode({{kind: "agent-settled", handle: builderH, delivery: JSON.decode(reusedPlan)}})
+  let checked = f.refreshWith(state: fromSingle, event: settlement, gh: mergedGh)
+  let rejected = parsed(stepOf(f, checked, settlement, reusedPlan))
+  assert { rejected.state.failure!.error.contains("reusing merged") and rejected.state.plan!.layers.length == 1 }
+  let restacked = nextState(stepOf(f, fromSingle, settledEv(builderH), stackPlan("s1", "s2")))
   let toStack = nextState(stepOf(f, restacked, ev("tick"), gateSaid("s2", passReport)))
   let ta = deliverPlanOf(f, toStack, "")
   assert(message: toString(ta.map { a => [a.branch, a.action] })) { ta.map { a => [a.branch, a.action, toString(a.number ?? 0)] } == [["fab/typo/1-core", "open", "0"], ["fab/typo/2-docs", "open", "0"], [branch1, "close", "7"]] }

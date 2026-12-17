@@ -444,14 +444,17 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # (canned observations, or a builder that planned nothing) the state's
   # plan with `head` as its top layer's head.
   let plan = continuedPlan(r.state, o.plan ?? planAt(r.state, o.head ?? ""))
-  let changed = plan.layers.map { l => l.branch } != layersOf(r.state).map { l => l.branch }
-  let fresh = completedStack(r.state)
-  if (changed and !fresh and !mergedPrefix(r.state).isEmpty) {
+  let changed = !sameBranches(r.state, plan)
+  let complete = completedStack(r.state)
+  # With no survivors the carried journal is history, not a proposal.
+  # A builder asking a question need not have started the new plan yet.
+  if (complete and !changed and !waitingOn.isEmpty) { return d.park(waitingOn) }
+  if (changed and !complete and !mergedPrefix(r.state).isEmpty) {
     return r.fail("build", "the plan must retain the surviving branches of the stack in order")
   }
   # Check against the old plan before replacing it: a reused branch
   # must not become a retired lower layer in a different stack.
-  if ((changed or fresh) and plan.layers.any { l => latestPull(r.state, l.branch).state == "MERGED" }) {
+  if ((changed or complete) and plan.layers.any { l => latestPull(r.state, l.branch).state == "MERGED" }) {
     return r.fail("build", "start a fresh plan at layer 1 without reusing merged branch names")
   }
   # The plan rules are the delivery tools' (delivery/), so the tool refuses
@@ -467,8 +470,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # active for a replacement builder. A partial push still needs checking.
   if (!waitingOn.isEmpty) {
     let previous = activeLayers(d.state)
-    let nMerged = mergedPrefix(d.state).length
-    let proposed = plan.layers.filter { l => l.layer > nMerged }
+    let proposed = proposedWork(d.state, plan)
     let unchanged = proposed.length == previous.length and proposed.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
     if (unchanged or proposed.all { l => l.head == "" }) {
       return d.park(waitingOn)
@@ -1165,6 +1167,19 @@ let activeLayers(s: State!): [Layer!]! {
   layersOf(s).filter { l => l.layer > n }
 }
 
+let sameBranches(s: State!, plan: Plan!): Boolean! {
+  plan.layers.map { l => l.branch } == layersOf(s).map { l => l.branch }
+}
+
+# Only a continuation inherits the old plan's merged prefix. Layer numbers
+# alone say nothing about which heads belong to a replacement plan.
+let proposedWork(s: State!, plan: Plan!): [Layer!]! {
+  if (!sameBranches(s, plan)) { return plan.layers }
+  if (completedStack(s)) { return [] }
+  let n = mergedPrefix(s).length
+  plan.layers.filter { l => l.layer > n }
+}
+
 # The last journal submission may be the whole stack or a surviving
 # suffix (possibly before another merge). Restore the original slots and
 # freeze merged heads from PR history, not from mutable/deleted refs.
@@ -1418,7 +1433,7 @@ let retryMessage(s: State!, guidance: String!): String! {
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
-    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "Continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches (" + layersOf(s).map { l => l.branch }.join(", ") + ", or the ones your plan names), call planPullRequests if the plan changed, then reply with your report." },
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -1432,7 +1447,7 @@ let steerMessage(s: State!, text: String!): String! {
     quoted(text),
     "",
     privateFinishGuide(s),
-    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "Adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches, call planPullRequests again if the pull requests should change (their shape or text), then reply with your report." },
   ].join("\n")
 }
 

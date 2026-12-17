@@ -325,18 +325,7 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
-      # A steer can beat the next delivery poll. Confirm outstanding lower
-      # merges before instructing a builder or depending on those refs.
-      if (w == "liveness" or w == "builder" or w == "gate" or w == "kickback") {
-        let ls = layersOf(s)
-        ls.filter { l => l.layer < ls.length }.each { l =>
-          let p = latestPull(s, l.branch)
-          if (p != null and p.state == "OPEN") {
-            let now = pullAction(s, LayerAction(layer: l.layer, branch: l.branch, base: p.base, title: p.title, number: p.number, action: "view"))
-            if (now.state == "MERGED") { s = withPulls(s, [now]) }
-          }
-        }
-      }
+      s = refreshMerges(s, w, submitted.plan)
       observe(s, e, prov)
     } rescue {
       err: Error! => {
@@ -488,6 +477,32 @@ type Factory {
   deliverWith(state: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
     JSON.encode(observeDeliver(s, Provenance(), false, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
+  }
+
+  """Exercise pre-observation merge discovery with fake gh, before a canned step."""
+  refreshWith(state: String!, event: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s: State! = JSON.decode(state)
+    let e: Event! = JSON.decode(event)
+    JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, gh))
+  }
+
+  # A steer or Retry can beat the poll, including the very last merge.
+  # Check the numbered PRs of both plans before choosing a checkout or
+  # installing new layers: yesterday's single tip can be today's bottom.
+  let refreshMerges(s: State!, work: String!, proposed: Plan, gh: File = null): State! {
+    if (!["liveness", "builder", "gate", "kickback"].contains(work)) { return s }
+    let current = layersOf(s)
+    let incoming = proposed.layers ?? []
+    if (current.length < 2 and incoming.length < 2) { return s }
+    let branches = (current + incoming).map { l => l.branch }.uniq
+    branches.each { branch =>
+      let p = latestPull(s, branch)
+      if (p != null and p.state == "OPEN") {
+        let now = pullAction(s, LayerAction(layer: p.layer, branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
+        if (now.state == "MERGED") { s = withPulls(s, [now]) }
+      }
+    }
+    s
   }
 
   # ---------------------------------------------------------------- observe
@@ -652,9 +667,9 @@ type Factory {
   let refreshHeads(s: State!, planned: Plan!): Plan! {
     let slug = repoSlug(s.workstream.repo)
     let plan = continuedPlan(s, planned)
-    let history = mergedPrefix(s).map { l => l.branch }
+    let work = proposedWork(s, plan).map { l => l.branch }
     plan.layers = plan.layers.map { l =>
-      if (!history.contains(l.branch)) { l.head = lsRemote(slug, "refs/heads/" + l.branch) }
+      if (work.contains(l.branch)) { l.head = lsRemote(slug, "refs/heads/" + l.branch) }
       l
     }
     plan
