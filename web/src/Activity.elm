@@ -115,39 +115,50 @@ link entry =
         "/conversations/" ++ Api.escape entry.id
 
 
-change : Activity -> String
+change : Activity -> { label : String, icon : Icon.Icon, tone : Ui.Tone }
 change entry =
     case entry.state of
         "" ->
-            Ui.phaseLabel entry.from ++ " → " ++ Ui.phaseLabel entry.to
+            { label = Ui.phaseLabel entry.from ++ " → " ++ Ui.phaseLabel entry.to
+            , icon = Ui.phaseIcon entry.to
+            , tone = Ui.toneOfPhase entry.to
+            }
 
         "idle" ->
-            "Reply ready"
+            { label = "Reply ready", icon = Icon.messageCircle, tone = Ui.Green }
 
         "failed" ->
-            "Turn failed"
+            { label = "Turn failed", icon = Icon.circleAlert, tone = Ui.Red }
 
         "interrupted" ->
-            "Turn interrupted"
+            { label = "Turn interrupted", icon = Icon.circleStop, tone = Ui.Orange }
 
         other ->
-            other
+            { label = other, icon = Icon.messageCircle, tone = Ui.Muted }
 
 
 notice : Model -> Html Msg
 notice model =
     let
         item e =
+            let
+                outcome =
+                    change e
+            in
             ( e.key
             , a
                 [ class "activity-notice"
+                , class (Ui.toneClass outcome.tone)
                 , href (link e)
-                , title (e.title ++ " · " ++ change e)
+                , title (e.title ++ " · " ++ outcome.label)
                 , onFocus (Focused True)
                 , onBlur (Focused False)
                 , on "animationend" (D.succeed (Faded e.key))
                 ]
-                [ span [ class "ellipsis" ] [ text e.title ], text (" · " ++ change e) ]
+                [ Ui.icon outcome.icon
+                , span [ class "ellipsis" ] [ text e.title ]
+                , text (" · " ++ outcome.label)
+                ]
             )
     in
     Keyed.node "div" [ class "activity-slot" ]
@@ -161,12 +172,16 @@ history : When.Clock -> Model -> Html msg
 history clock model =
     let
         row e =
+            let
+                outcome =
+                    change e
+            in
             ( e.key
             , a [ class "activity-row", href (link e), title e.title ]
-                [ Ui.icon (if e.state == "" then Ui.phaseIcon e.to else Icon.messageCircle)
+                [ span [ class "event-icon", class (Ui.toneClass outcome.tone) ] [ Ui.icon outcome.icon ]
                 , div [ class "grow" ]
                     [ div [ class "ellipsis" ] [ text e.title ]
-                    , div [ class "muted small" ] [ text (change e) ]
+                    , div [ class "muted small" ] [ text outcome.label ]
                     ]
                 , Ui.timeAgo clock e.at
                 ]

@@ -2085,6 +2085,8 @@ async function liveTabs(browser) {
     await live.press('Enter');
     await rows.last().waitFor();
     assert.deepEqual(await rows.evaluateAll(as => as.map(a => a.pathname)), ['/conversations/stream', '/ws/other/path']);
+    assert.equal(await rows.first().locator('.event-icon.tone-green').count(), 1);
+    assert.equal(await rows.last().locator('.event-icon.tone-purple').count(), 1);
     assert.equal(await notice.count(), 0);
     await tab.keyboard.press('Tab');
     assert(await rows.first().evaluate(a => a === document.activeElement));
@@ -2093,6 +2095,8 @@ async function liveTabs(browser) {
     activity.unshift({ ...activity[0], key: 'stream:2', at: new Date().toISOString(), state: 'failed' });
     await notice.waitFor();
     assert.match(await notice.innerText(), /Turn failed/);
+    assert.equal(await notice.locator('.icon').evaluate(icon => getComputedStyle(icon).color),
+      await rows.first().locator('.event-icon.tone-red').evaluate(icon => getComputedStyle(icon).color));
     assert.equal(await notice.getAttribute('href'), '/conversations/stream');
     assert(await live.evaluate(b => b === document.activeElement));
     await tab.keyboard.press('Shift+Tab');

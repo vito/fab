@@ -195,7 +195,8 @@ details > summary::-webkit-details-marker { display: none; }
   display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px; white-space: nowrap;
   font-size: 12px; color: var(--fg-muted); outline-offset: -2px; animation: activity-fade 7s forwards;
 }
-.activity-notice span { color: var(--fg); }
+.activity-notice > .icon { font-size: 14px; color: var(--tone); }
+.activity-notice .ellipsis { color: var(--fg); font-weight: 550; }
 .activity-notice:is(:focus-visible, :hover) { animation-play-state: paused; opacity: 1 !important; }
 @keyframes activity-fade { 90% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .activity-notice { animation-timing-function: step-end; } }
@@ -214,7 +215,7 @@ details > summary::-webkit-details-marker { display: none; }
 .activity-row .grow { min-width: 0; }
 .activity-row .time, .activity-row .muted, .activity-notice { color: color-mix(in srgb, var(--fg-muted), var(--fg) 35%); }
 .activity-row .ellipsis { font-weight: 550; }
-.activity-row > .icon { font-size: 16px; color: var(--fg-muted); }
+.activity-row .event-icon { flex: none; }
 
 .page { margin: 0 auto; padding: 24px 28px 64px; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 32px; align-items: start; }
