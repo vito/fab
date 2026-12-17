@@ -869,12 +869,25 @@ try {
   assert.deepEqual(await (await page.request.get(retryURL)).json(), [acceptedDraft]);
   console.log('✔ accept and start checks readiness, fences stale versions and retries only the start');
 
-  await probe([{ ...startDraft, id: 'orders/receipt' }]);
+  const lostPath = (await probe([{ ...startDraft, id: 'orders/receipt' }])).replace('/proposals', '');
+  const holdRequest = async pattern => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(pattern, route => release(route), { times: 1 });
+    return { held };
+  };
+  const reconcile = await holdRequest('**' + lostPath);
   await page.route('**/proposals/accept', async route => {
     assert.equal((await route.fetch()).status(), 200);
     await route.abort();
   }, { times: 1 });
   await acceptStart.click();
+  await panel.getByText(/Acceptance unconfirmed/).waitFor();
+  for (const name of ['Edit', 'Accept', 'Accept and start', 'Dismiss']) assert(await button(name).isDisabled());
+  await (await reconcile.held).fulfill({ status: 503, json: { error: 'Refresh unavailable' } });
+  await page.getByText(/Showing last update.*Refresh unavailable/).waitFor();
+  assert(await acceptStart.isDisabled());
+  await button('Refresh status').click();
   await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
   assert.deepEqual(otherWrites, []);
   // Let the explicit Start fail after navigating away from its thread.
@@ -890,6 +903,67 @@ try {
   await panel.getByText('Workstream started →').waitFor();
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
   console.log('✔ lost acceptance needs explicit Start; late failure and retry follow the thread across navigation');
+
+  const parentTask = { ...startDraft, id: 'orders/parent' };
+  await postJSON('/v1/notes', parentTask);
+  await probe([{ ...parentTask, text: 'Updated summary' },
+    { id: 'orders/parent/date', kind: 'QUESTION', text: 'Which date?', blocking: true }]);
+  await panel.getByText('Ready on main').waitFor();
+  // A projection from before the write must not re-enable the parent.
+  const olderPoll = await holdRequest('**/proposals?readiness=*');
+  const pollRoute = await olderPoll.held;
+  const oldProjection = await (await page.request.get(pollRoute.request().url().split('?')[0] + '?readiness')).json();
+  await button('Accept').last().click();
+  await panel.getByText('Accepted', { exact: true }).waitFor();
+  assert(await acceptStart.isDisabled());
+  await panel.getByText('Blocked by dependencies').waitFor();
+  await pollRoute.fulfill({ json: oldProjection });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert(await acceptStart.isDisabled());
+  console.log('✔ accepting a blocking question invalidates readiness and fences the older projection');
+
+  // Back starts a fresh review. A conflict from the previous visit must
+  // not cancel a newer acceptance of the very same version.
+  await probe([{ ...startDraft, id: 'orders/old' }, { ...startDraft, id: 'orders/later' },
+    { ...startDraft, id: 'orders/race' }]);
+  await button('Dismiss').first().click();
+  await panel.getByText('Dismissed', { exact: true }).waitFor();
+  const raceCard = panel.locator('[data-path="orders/race"]');
+  // Keep request interception active while both one-shot routes are held.
+  const keepInterception = route => route.continue();
+  await page.route('**/proposals/accept', keepInterception);
+  const plain = await holdRequest('**/proposals/accept');
+  await raceCard.getByText('Accept', { exact: true }).click();
+  const oldAccept = await plain.held;
+  await page.getByRole('link', { name: 'Scopes', exact: true }).click();
+  await page.waitForURL('**/scopes');
+  await page.goBack();
+  await button('Proposals · 2').click();
+  const newer = await holdRequest('**/proposals/accept');
+  await raceCard.getByText('Accept and start').click();
+  const newAccept = await newer.held;
+  const committedAccept = await newAccept.fetch();
+  assert.equal(committedAccept.status(), 200);
+  const conflict = await oldAccept.fetch();
+  assert.equal(conflict.status(), 409);
+  await oldAccept.fulfill({ response: conflict });
+  await raceCard.getByText('Accepted', { exact: true }).waitFor();
+  await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await newAccept.fulfill({ response: committedAccept });
+  await raceCard.getByText('Start failed: Busy').waitFor();
+  await page.unroute('**/proposals/accept', keepInterception);
+  await raceCard.getByText('Check readiness →').click();
+  await page.waitForURL('**/scopes?*');
+  await page.goBack();
+  await raceCard.getByText('Retry Start').waitFor();
+  assert.equal(await panel.locator('.proposal').count(), 2);
+  assert.equal(await button('Review update ↑').count(), 0);
+  await button('Accept').waitFor();
+  await raceCard.locator('[tabindex="-1"]:focus').waitFor();
+  await button('Retry Start').click();
+  await raceCard.getByText('Workstream started →').waitFor();
+  assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
+  console.log('✔ old conflict cannot swallow a newer Start; Back restores only pending drafts and the focused receipt');
 
   await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);

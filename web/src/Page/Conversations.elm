@@ -117,6 +117,7 @@ type alias Model =
     , preview : Maybe Preview
     , outgoing : Maybe Preview
     , review : Proposals.Model
+    , reviewSerial : Int
     , parkedStarts : Dict String Proposals.Starts
     , detail : Maybe ConversationDetail
     , detailError : String
@@ -147,7 +148,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
-    , review = Proposals.init, parkedStarts = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
+    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -395,7 +396,7 @@ update shared msg m =
                                 List.filter (\c -> c.id == name) (Maybe.withDefault [] next.threads) |> List.head
                         in
                         -- Avoid downloading a long, idle transcript on every tick.
-                        if next.listError /= "" || m.detailError /= "" || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
+                        if next.listError /= "" || m.detailError /= "" || Proposals.uncertain m.review || summary == Nothing || summary /= Maybe.map .conversation m.detail || List.member (Maybe.map .state summary) [ Just "running", Just "waiting" ] then
                             fetch name next
 
                         else
@@ -451,7 +452,7 @@ update shared msg m =
                 case result of
                     Ok d ->
                         if d.conversation.id == name then
-                            show d { m | loadingDetail = False }
+                            show d { m | loadingDetail = False, review = Proposals.reconcile d.proposals m.review }
 
                         else
                             ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
@@ -629,9 +630,12 @@ update shared msg m =
                         _ ->
                             ""
 
+                serial =
+                    m.reviewSerial + 1
+
                 owner =
                     case action of
-                        Proposals.Saved name _ True _ ->
+                        Proposals.Saved name _ _ True _ ->
                             name
 
                         Proposals.StartResult name _ _ ->
@@ -644,22 +648,31 @@ update shared msg m =
                 -- review currently on screen (even at the same slot).
                 ( next, cmd ) =
                     if owner == thread then
-                        Proposals.update thread (Maybe.map .proposals m.detail |> Maybe.withDefault []) action m.review
-                            |> Tuple.mapFirst (\review -> { m | review = review })
+                        Proposals.update serial thread (Maybe.map .proposals m.detail |> Maybe.withDefault []) action m.review
+                            |> Tuple.mapFirst (\review -> { m | review = review, reviewSerial = serial })
 
                     else
-                        Proposals.update owner [] action (resumeReview owner m)
-                            |> Tuple.mapFirst (\review -> park owner review.starts m)
+                        Proposals.update serial owner [] action (resumeReview owner m)
+                            |> Tuple.mapFirst (\review -> park owner review.starts { m | reviewSerial = serial })
             in
             case action of
-                Proposals.Saved name _ _ _ ->
+                Proposals.CheckAcceptance ->
+                    fetch thread next
+
+                Proposals.Saved name _ _ _ _ ->
+                    let
+                        -- A write may change another draft's dependencies.
+                        -- Fence older projections before showing its receipt.
+                        ( checked, poll ) =
+                            update shared (Review Proposals.RefreshReadiness) next
+                    in
                     (if thread == name then
-                        refresh (fetch thread (invalidateReads next))
+                        refresh (fetch thread (invalidateReads checked))
 
                      else
-                        refresh ( next, Cmd.none )
+                        refresh ( checked, Cmd.none )
                     )
-                        |> withCmd (Cmd.map Review cmd)
+                        |> withCmd (Cmd.batch [ poll, Cmd.map Review cmd ])
 
                 _ ->
                     ( next, Cmd.map Review cmd )
@@ -821,12 +834,24 @@ show d m =
         ( { m | detailError = "", outgoing = Nothing }, watch )
 
     else
+        let
+            serial =
+                m.reviewSerial + 1
+
+            ( review, poll ) =
+                if d.conversation.pending == 0 && Dict.isEmpty m.review.edits && Dict.isEmpty m.review.starts then
+                    ( Proposals.init, Cmd.none )
+
+                else
+                    Proposals.detail serial d.conversation.id (Maybe.map .proposals m.detail) d.proposals m.review
+        in
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
-              , review = if d.conversation.pending == 0 && Dict.isEmpty m.review.edits && Dict.isEmpty m.review.starts then Proposals.init else m.review
+              , review = review, reviewSerial = serial
               , pendingTurn = if jump then 0 else m.pendingTurn
           }
         , Cmd.batch
             [ watch
+            , Cmd.map Review poll
             , if jump then
                 focusTurn d.conversation.id m.pendingTurn
 
