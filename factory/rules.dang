@@ -1074,6 +1074,9 @@ let forRetry(s: State!): State! {
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
+  # Reopen resumes a poll, not a new assignment. Even surviving branches
+  # need the next plan's base, title and body, which reopen doesn't write.
+  s.pendingReopens = []
   s.pendingKickback = false
   s.mergedBefore = ""
   if (s.workstream.phase != "build") {

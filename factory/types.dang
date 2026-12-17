@@ -633,8 +633,10 @@ What a tick in deliver does with gh for one layer of the stack, decided
 from the state alone: "open" a pull request (or find the branch's open one,
 or one for commits past a merged head), "edit" the open one `number` (a
 later round: its title and body are rewritten, and its base when it differs;
-a stacked one keeps its base), "view" it (a merge poll), or nothing
-("merged": the layer's pull request merged at its head).
+a stacked one keeps its base), "view" it (a merge poll), "reopen" the
+closed `number` (explicitly requested or saved after an interrupted poll
+in this delivery), or nothing ("merged": the layer's pull request merged
+at its head).
 """
 type LayerAction {
   layer: Int!

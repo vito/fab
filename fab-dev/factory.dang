@@ -812,6 +812,41 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { deliverPlanOf(f, tryAgain, "").map { a => a.action } == ["view", "reopen"] }
   let newInstead = nextState(stepOf(f, upperClosed, answerEv("Q-1", "Open a new PR"), earlyError))
   assert { deliverPlanOf(f, newInstead, "").map { a => a.action } == ["view", "open"] }
+  # A steer supersedes the interrupted delivery, even when the upper
+  # branch survives. Reopen alone would write neither the new base nor text.
+  let afterInterruptedReopen = nextState(stepOf(f, stillClosed, steerEv("Revise the stack"), none))
+  let newText = stackPlan("s3", "s4").replace("Fixes README.", "Revised docs.")
+  let sameBuild = nextState(stepOf(f, afterInterruptedReopen, settledEv(builderH), newText))
+  let sameRound = nextState(stepOf(f, sameBuild, ev("tick"), gateSaid("s4", passReport)))
+  let sameUpper = deliverPlanOf(f, sameRound, "")[1]!
+  assert { sameUpper.action == "open" and sameUpper.body.contains("Revised docs.") }
+  let changedBuild = nextState(stepOf(f, afterInterruptedReopen, settledEv(builderH), newText.replace("1-core", "1-revised")))
+  let changedRound = nextState(stepOf(f, changedBuild, ev("tick"), gateSaid("s4", passReport)))
+  let revisedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr list '*) ;;
+      'pr create '*--base\ main*) echo u13 ;;
+      'pr create '*--base\ fab/typo/1-revised*)
+        grep -q 'Revised docs.' /tmp/body.md || exit 1
+        echo u14 ;;
+      'pr view u13 '*) echo 13 ;;
+      'pr view u14 '*) echo 14 ;;
+      'pr view 13 '*) printf '13\tu13\tOPEN\ttrue\ts3\tmain\n' ;;
+      'pr view 14 '*) printf '14\tu14\tOPEN\ttrue\ts4\tfab/typo/1-revised\n' ;;
+      'pr edit 14 '*) grep -q 'Depends on #13' /tmp/body.md ;;
+      'pr view 11 '*headRefOid*) printf '11\tu11\tCLOSED\ttrue\ts1\tmain\n' ;;
+      'pr view 11 '*) echo OPEN ;;
+      'pr close 11 '*) ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let redelivered = stepOf(f, changedRound, ev("tick"), f.deliverWith(state: changedRound, gh: revisedGh))
+  let ledger = parsed(redelivered).state
+  assert(message: ledger.failure.error ?? "wrong receipts") { ledger.synced == 2 and ledger.prs.map { p => p.state } == ["CLOSED", "CLOSED", "OPEN", "OPEN"] }
+  assert { ledger.prs[3]!.base == "fab/typo/1-revised" }
+  assert { deliverPlanOf(f, nextState(redelivered), "").map { a => a.number ?? 0 } == [13, 14] }
+
   # Reopen succeeded but #12 could not be read. A retry is only a poll;
   # even a fallback body rewrite would overwrite the owner's edits.
   let pollScript = '''

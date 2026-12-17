@@ -470,10 +470,11 @@ type Factory {
   """
   What a tick in deliver would do with gh, decided from the state alone (no
   effects): for each layer of the stack, bottom first, the action ("open",
-  "edit", "view" or "merged"; "reopen" with `reopen`), the pull request's
-  number, base, and the title and body gh would write (with `provenance`'s
-  trace links in the footer). JSON: [LayerAction...]. For the runner's
-  diagnostics and fab-dev's checks.
+  "edit", "view", "reopen" or "merged"), the pull request's number, base,
+  and the title and body gh would write (with `provenance`'s trace links in
+  the footer). Pass `reopen: true` to preview a Reopen answer. An ordinary
+  tick also honors Reopen choices saved across an interrupted poll in this
+  delivery. JSON: [LayerAction...]. For diagnostics and fab-dev's checks.
   """
   deliverPlan(state: String!, provenance: String = null, reopen: Boolean! = false): String! {
     let s: State! = JSON.decode(state)
