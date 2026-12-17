@@ -872,8 +872,14 @@ try {
   const lostPath = (await probe([{ ...startDraft, id: 'orders/receipt' }])).replace('/proposals', '');
   const holdRequest = async pattern => {
     let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route(pattern, route => release(route), { times: 1 });
+    const held = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${pattern}`)), 10000);
+      release = route => {
+        clearTimeout(timer);
+        resolve(route);
+      };
+    });
+    await page.route(pattern, release, { times: 1 });
     return { held };
   };
   const reconcile = await holdRequest('**' + lostPath);
@@ -891,9 +897,9 @@ try {
   await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
   assert.deepEqual(otherWrites, []);
   // Let the explicit Start fail after navigating away from its thread.
-  const heldStart = new Promise(resolve => page.route('**/v1/workstreams', route => resolve(route), { times: 1 }));
+  const heldStart = await holdRequest('**/v1/workstreams');
   await button('Retry Start').click();
-  const pendingStart = await heldStart;
+  const pendingStart = await heldStart.held;
   await page.getByRole('link', { name: 'Scopes', exact: true }).click();
   await page.waitForURL('**/scopes');
   await pendingStart.fulfill({ status: 503, json: { error: 'Late start failure' } });
@@ -904,6 +910,59 @@ try {
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
   console.log('✔ lost acceptance needs explicit Start; late failure and retry follow the thread across navigation');
 
+  // A pending read can overtake a lost write. Leave the mouse over
+  // another card while the bottom of the scroll range changes.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const pairURL = await probe(['first', 'second'].map(name => ({ ...startDraft, id: 'pair/' + name,
+    text: 'Review ' + name + '\n\nGroup by region.\n\nInclude archived orders.' })));
+  const pairDetail = '**' + pairURL.replace('/proposals', '');
+  const pairRead = await holdRequest(pairDetail);
+  const delayedAccept = await holdRequest('**/proposals/accept');
+  await acceptStart.last().click();
+  const attempt = await delayedAccept.held;
+  const body = attempt.request().postDataJSON();
+  await attempt.abort();
+  await button('Refresh status').waitFor();
+  const bottom = () => panel.locator('.proposal-cards').evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    if (!el.scrollTop) throw new Error('expected multiple scrolling cards');
+  });
+  await bottom();
+  const dismissFirst = button('Dismiss').first();
+  await dismissFirst.hover();
+  const fixed = await dismissFirst.boundingBox();
+  await (await pairRead.held).continue();
+  await panel.getByText(/Still pending/).waitFor();
+  assert.deepEqual(await dismissFirst.boundingBox(), fixed);
+  await page.mouse.down();
+  await page.mouse.up();
+  await panel.getByText('Dismissed', { exact: true }).waitFor();
+  const dispositions = async () => (await (await page.request.get(pairURL)).json()).map(p => p.state);
+  assert.deepEqual(await dispositions(), ['dismissed', 'pending']);
+  await button('Edit').click();
+  await panel.getByLabel('Note text').fill('Unsaved rewrite');
+  const lateRead = await holdRequest(pairDetail);
+  await button('Refresh status').click();
+  await postJSON(pairURL + '/accept', body);
+  await bottom();
+  await button('Refresh status').hover();
+  await (await lateRead.held).continue();
+  await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
+  await page.waitForTimeout(650); // outside the separate double-click guard
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(otherWrites, []);
+  assert.deepEqual(await dispositions(), ['dismissed', 'accepted']);
+  assert.equal((await page.request.get('/v1/workstreams/pair%2Fsecond')).status(), 404);
+  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved rewrite');
+  await button('Retry Start').click();
+  await panel.getByText('Workstream started →').waitFor();
+  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved rewrite');
+  assert.deepEqual(otherWrites.splice(0), [startsURL]);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  console.log('✔ stationary Dismiss stays Dismiss; late acceptance preserves edits and needs explicit Start');
+
   const parentTask = { ...startDraft, id: 'orders/parent' };
   await postJSON('/v1/notes', parentTask);
   await probe([{ ...parentTask, text: 'Updated summary' },
@@ -913,6 +972,11 @@ try {
   const olderPoll = await holdRequest('**/proposals?readiness=*');
   const pollRoute = await olderPoll.held;
   const oldProjection = await (await page.request.get(pollRoute.request().url().split('?')[0] + '?readiness')).json();
+  const projections = [];
+  const countProjection = req => {
+    if (req.url().endsWith('/proposals?readiness=')) projections.push(req.url());
+  };
+  page.on('request', countProjection);
   await button('Accept').last().click();
   await panel.getByText('Accepted', { exact: true }).waitFor();
   assert(await acceptStart.isDisabled());
@@ -920,7 +984,9 @@ try {
   await pollRoute.fulfill({ json: oldProjection });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert(await acceptStart.isDisabled());
-  console.log('✔ accepting a blocking question invalidates readiness and fences the older projection');
+  page.off('request', countProjection);
+  assert.equal(projections.length, 1);
+  console.log('✔ accepting a blocking question refreshes readiness once and fences the older projection');
 
   // Back starts a fresh review. A conflict from the previous visit must
   // not cancel a newer acceptance of the very same version.

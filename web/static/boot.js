@@ -240,6 +240,35 @@ document.addEventListener('keydown', e => {
 
   window.fab = {
     start: function () {
+      // A live update can change the scroll range or replace a button
+      // without any mouse movement. Never transfer a stationary click to
+      // a different review action. Elm can reuse a node for a new action,
+      // so remember its label and proposal version too. Boundary events
+      // (pointerover/enter) fire on reflow and are not evidence of aim.
+      let aim;
+      function reviewTarget(target) {
+        const control = target.closest?.("button, a, input, select, summary, label, textarea");
+        if (!control?.closest(".proposal-panel")) return null;
+        const version = control.closest(".proposal")?.querySelector("[id^='proposal-']")?.id;
+        return { control, version, label: control.textContent };
+      }
+      document.addEventListener("pointermove", e => {
+        if (e.pointerType !== "mouse" || e.buttons) return;
+        const x = Math.floor(e.clientX), y = Math.floor(e.clientY);
+        if (aim?.x !== x || aim.y !== y) aim = { x, y, target: reviewTarget(e.target) };
+      }, true);
+      function guardReview(e) {
+        if (!aim || (e.type === "click" && !e.detail) || (e.pointerType && e.pointerType !== "mouse")) return;
+        if (aim.x !== Math.floor(e.clientX) || aim.y !== Math.floor(e.clientY)) return;
+        const now = reviewTarget(e.target);
+        if (now && (aim.target?.control !== now.control || aim.target.version !== now.version || aim.target.label !== now.label)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }
+      document.addEventListener("pointerdown", guardReview, true);
+      document.addEventListener("click", guardReview, true);
+
       // Review controls can move between the clicks of one double-click
       // (Save collapses an editor, Review update reveals Accept). Browsers
       // can reset click.detail when the target changes. Also check position

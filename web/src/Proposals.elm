@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), Starts, detail, diff, init, panel, panelTitle, presentation, reconcile, recovery, reference, resume, uncertain, update)
+module Proposals exposing (Model, Msg(..), Starts, detail, diff, init, invalidate, panel, panelTitle, presentation, reconcile, recovery, reference, resume, uncertain, update)
 
 import Api exposing (Note, Operation(..), Proposal)
 import Delete
@@ -51,6 +51,7 @@ resume starts =
 type Start
     = Accepting Int
     | Unconfirmed
+    | Watching
     | NotAccepted
     | Starting
     | Failed String
@@ -93,12 +94,20 @@ reconcile proposals m =
     let
         resolve p acc =
             case Dict.get p.slot acc.starts of
-                Just ( draft, Unconfirmed ) ->
-                    if p.state == "accepted" && p.acceptedFrom == draft.version then
+                Just ( draft, status ) ->
+                    if status /= Unconfirmed && status /= Watching then
+                        acc
+
+                    else if p.state == "accepted" && p.acceptedFrom == draft.version then
                         { acc | starts = Dict.insert p.slot ( p, Failed "Acceptance confirmed after a lost reply. Start was not sent." ) acc.starts }
 
+                    else if p.state == "pending" && p.version == draft.version then
+                        -- A GET may overtake the lost POST. Unlock this draft,
+                        -- but remember which acceptance would need a Start.
+                        { acc | starts = Dict.insert p.slot ( draft, Watching ) acc.starts }
+
                     else if p.state == "pending" then
-                        { acc | starts = Dict.remove p.slot acc.starts, errors = Dict.insert p.note.id "Still pending. Start was not sent." acc.errors }
+                        { acc | starts = Dict.remove p.slot acc.starts, errors = Dict.insert p.note.id "Draft changed. Start was not sent." acc.errors }
 
                     else
                         { acc | starts = Dict.insert p.slot ( p, NotAccepted ) acc.starts }
@@ -333,8 +342,8 @@ update serial thread proposals msg m =
                         ( m, Cmd.none )
 
 
-startReceipt : Proposal -> Start -> Html Msg
-startReceipt p status =
+startReceipt : Model -> Proposal -> Start -> Html Msg
+startReceipt m p status =
     let
         n =
             p.note
@@ -351,14 +360,20 @@ startReceipt p status =
                     div []
                         [ problem message
                         , div [ class "row" ]
-                            [ Ui.btn "" [ onClick (RetryStart p) ] [ text "Retry Start" ]
-                            , a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ]
+                            [ a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ]
+                            , Ui.btn "" [ class "proposal-retry", onClick (RetryStart p) ] [ text "Retry Start" ]
                             ]
                         ]
 
                 _ ->
                     text "Starting workstream…"
             ]
+        , case Dict.get p.slot m.edits of
+            Just draft ->
+                recoverDraft False p draft
+
+            Nothing ->
+                Ui.none
         ]
 
 
@@ -463,14 +478,24 @@ panel m proposals =
         visible =
             List.filter (\p -> Dict.member p.slot m.starts || Dict.member p.slot m.edits || not (List.member p.version m.previous)) proposals
 
+        -- Keep this row through a pending read. Shrinking a bottom-scrolled
+        -- list would move the controls on every card above it.
+        pendingReceipt p message =
+            div []
+                [ reviewCard m p
+                , div [ class "proposal-recovery" ]
+                    [ problem message
+                    , Ui.btn "" [ onClick CheckAcceptance ] [ text "Refresh status" ]
+                    ]
+                ]
+
         render p =
             case Dict.get p.slot m.starts of
                 Just ( _, Unconfirmed ) ->
-                    div []
-                        [ reviewCard m p
-                        , problem "Acceptance unconfirmed. Start was not sent."
-                        , Ui.btn "" [ onClick CheckAcceptance ] [ text "Refresh status" ]
-                        ]
+                    pendingReceipt p "Acceptance unconfirmed. Start was not sent."
+
+                Just ( _, Watching ) ->
+                    pendingReceipt p "Still pending. Start was not sent."
 
                 Just ( _, NotAccepted ) ->
                     div [] [ reviewCard m p, problem "The reviewed version was not accepted. Start was not sent." ]
@@ -479,7 +504,7 @@ panel m proposals =
                     reviewCard m p
 
                 Just ( saved, status ) ->
-                    startReceipt saved status
+                    startReceipt m saved status
 
                 Nothing ->
                     reviewCard m p
@@ -612,7 +637,7 @@ card m p =
 
         -- Keep a lost acceptance locked until a fresh detail resolves it.
         busy =
-            Dict.member p.slot m.busy || Dict.member p.slot m.starts
+            Dict.member p.slot m.busy || (Dict.get p.slot m.starts |> Maybe.map Tuple.second) == Just Unconfirmed
 
         badge =
             case p.base of
@@ -661,14 +686,7 @@ card m p =
                     ]
 
             ( _, Just draft ) ->
-                div []
-                    [ problem
-                        ((if p.state == "withdrawn" then outcome p else "This proposal was reviewed elsewhere.")
-                            ++ " Copy any unsaved edits before discarding them."
-                        )
-                    , editor busy draft
-                    , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
-                    ]
+                recoverDraft busy p draft
 
             _ ->
                 div [ class "proposal-receipt" ]
@@ -676,6 +694,18 @@ card m p =
                     , Html.strong [ class "row" ] [ text (outcome p) ]
                     ]
         , Ui.when (p.state == "pending") (Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
+        ]
+
+
+recoverDraft : Bool -> Proposal -> Proposal -> Html Msg
+recoverDraft busy p draft =
+    div []
+        [ problem
+            ((if p.state == "withdrawn" then outcome p else "This proposal was reviewed elsewhere.")
+                ++ " Copy any unsaved edits before discarding them."
+            )
+        , editor busy draft
+        , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
         ]
 
 

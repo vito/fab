@@ -373,7 +373,13 @@ update shared msg m =
     in
     case msg of
         Refresh ->
-            refresh (update shared (Review Proposals.PollReadiness) m)
+            -- A changed detail refreshes readiness itself. For unchanged or
+            -- failed reads, the next tick picks up the invalidated cursor.
+            if m.loadingDetail then
+                refresh stay
+
+            else
+                refresh (update shared (Review Proposals.PollReadiness) m)
 
         GotThreads gen result ->
             if gen /= m.generation then
@@ -660,19 +666,15 @@ update shared msg m =
                     fetch thread next
 
                 Proposals.Saved name _ _ _ _ ->
-                    let
-                        -- A write may change another draft's dependencies.
-                        -- Fence older projections before showing its receipt.
-                        ( checked, poll ) =
-                            update shared (Review Proposals.RefreshReadiness) next
-                    in
+                    -- Fence the old projection immediately. The fresh detail
+                    -- requests readiness for its versions, not the old list.
                     (if thread == name then
-                        refresh (fetch thread (invalidateReads checked))
+                        refresh (fetch thread (invalidateReads { next | review = Proposals.invalidate next.review }))
 
                      else
-                        refresh ( checked, Cmd.none )
+                        refresh (update shared (Review Proposals.RefreshReadiness) next)
                     )
-                        |> withCmd (Cmd.batch [ poll, Cmd.map Review cmd ])
+                        |> withCmd (Cmd.map Review cmd)
 
                 _ ->
                     ( next, Cmd.map Review cmd )
