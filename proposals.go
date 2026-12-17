@@ -30,6 +30,7 @@ type proposal struct {
 	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
+	CanStart     bool         `json:"canStart,omitempty"`     // projected for review only
 }
 
 // New results and new or reopened questions go under their intended TASK.

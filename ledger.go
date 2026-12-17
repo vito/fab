@@ -162,6 +162,8 @@ type Workstream struct {
 	// these notes, distinct from a TASK being blocked while work runs.
 	WaitingOn []string `json:"waitingOn,omitempty"`
 	original  string   // before a move; files stay there
+
+	acceptedVersion string // creation only: adopt this exact accepted proposal
 }
 
 func (w Workstream) filesID() string {
@@ -369,6 +371,11 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return w, Event{}, err
 	}
+	if w.acceptedVersion != "" {
+		if err := w.adoptAccepted(ctx, tx, task); err != nil {
+			return w, Event{}, err
+		}
+	}
 	w.Images = task.Images
 	state, err := json.Marshal(InitialState(w))
 	if err != nil {
@@ -381,12 +388,14 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err := addFeed(ctx, tx, w.ID, "workstream.created", w); err != nil {
 		return w, Event{}, err
 	}
-	if err := putWorkstreamTask(ctx, tx, w, "OPEN", nil); err != nil {
-		var invalid ErrInvalidNote
-		if errors.As(err, &invalid) {
-			return w, Event{}, ErrInvalidWorkstream{invalid.Reason}
+	if w.acceptedVersion == "" {
+		if err := putWorkstreamTask(ctx, tx, w, "OPEN", nil); err != nil {
+			var invalid ErrInvalidNote
+			if errors.As(err, &invalid) {
+				return w, Event{}, ErrInvalidWorkstream{invalid.Reason}
+			}
+			return w, Event{}, err
 		}
-		return w, Event{}, err
 	}
 	ev, err := appendEvent(ctx, tx, w.ID, map[string]any{"kind": "created"})
 	if err != nil {
@@ -651,7 +660,11 @@ func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error
 
 // Workstreams lists every workstream, newest first.
 func (s *Store) Workstreams(ctx context.Context) ([]Workstream, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+wsCols+` FROM workstreams ORDER BY created_at DESC, id`)
+	return readWorkstreams(ctx, s.db)
+}
+
+func readWorkstreams(ctx context.Context, db rowQueryer) ([]Workstream, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+wsCols+` FROM workstreams ORDER BY created_at DESC, id`)
 	if err != nil {
 		return nil, err
 	}
