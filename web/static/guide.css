@@ -162,8 +162,9 @@
 .guide .at-done { --y: 386px; }
 .guide .at-abandoned { --y: 386px; }
 .guide .at-failed { --y: 294px; }
-.guide .at-failed::before { width: 356px; height: 16px; border: 1px solid var(--accent); border-radius: 0 0 0 10px; border-width: 0 0 1px 1px; background: none; top: calc(50% + 21px); }
-.guide .at-failed::after { top: calc(50% + 33px); }
+.guide .at-abandoned::before, .guide .at-failed::before { width: 356px; height: 16px; border: 1px solid var(--accent); border-radius: 0 0 0 10px; border-width: 0 0 1px 1px; background: none; top: calc(50% + 21px); }
+.guide .at-abandoned::before { width: 344px; }
+.guide .at-abandoned::after, .guide .at-failed::after { top: calc(50% + 33px); }
 .guide .inspecting .pointer { --y: 210px; }
 .guide .inspecting .pointer::before, .guide .inspecting .pointer::after { display: none; }
 .guide .activity-card { gap: 16px; font-size: 16px; }
