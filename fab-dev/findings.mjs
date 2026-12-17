@@ -148,6 +148,47 @@ try {
   await page.goto('/findings');
   await expired.getByText('Linked TASK · /atlas/expiry').waitFor();
   console.log('✔ finding proposal → Related → Discussions and restricted recall');
+
+  await page.goto('/ws/atlas/export');
+  const partial = groups.filter({ hasText: 'Incomplete review observations (10)' });
+  const latest = page.locator('.round > summary').first();
+  await partial.waitFor();
+  assert.match(await latest.innerText(), /Latest\s*Round 5\s*PASS/);
+  assert.equal(await page.locator('.rail .finding:visible').count(), 1);
+  assert.match(await active.innerText(), /NIT.*From R5.*sentence case/s);
+  assert.deepEqual(await groups.locator(':scope > summary').evaluateAll(nodes => nodes.map(n => n.firstChild.textContent)),
+    ['Incomplete review observations (10)', 'Fixed (3)', 'Resolved or answered (6)']);
+  assert.match(await partial.locator(':scope > summary').innerText(), /R1, R3 · Limited coverage.*overlap later findings or be outdated/);
+  assert.equal(await partial.locator('.finding:visible').count(), 0);
+  const coverage = page.locator('.review-history > details');
+  await coverage.locator('summary').click();
+  assert.match(await coverage.innerText(), /Round 1 · INCOMPLETE.*behavior.*Round 3 · INCOMPLETE.*editor/s);
+  await coverage.locator('summary').click();
+  await partial.locator(':scope > summary').click();
+  assert.equal(await partial.locator('.finding:visible').filter({ hasText: 'From R1' }).count(), 7);
+  assert.equal(await partial.locator('.finding:visible').filter({ hasText: 'From R3' }).count(), 3);
+  const legend = partial.locator('.finding').filter({ hasText: 'Legend disappears' });
+  await legend.locator('summary').first().click();
+  await legend.getByText('Evidence and round history').click();
+  assert.match(await legend.innerText(), /Round 1 #1 · INCOMPLETE.*legend.go:18.*panoramic chart/s);
+  await legend.getByText('Discuss').waitFor();
+  await legend.getByText('Link existing').waitFor();
+  await legend.getByText('Promote to TASK').click();
+  await legend.locator('input').fill('atlas/legend');
+  await legend.getByText('Create TASK', { exact: true }).click();
+  await legend.getByText('Linked TASK · /atlas/legend').waitFor();
+  await page.goto('/findings?scope=atlas%2Fexport&q=panoramic');
+  await page.getByText('1 matching').waitFor();
+  await rows.getByText('Linked TASK · /atlas/legend').waitFor();
+  assert.match(await rows.innerText(), /Partial observation/);
+
+  await page.goto('/ws/atlas/retry');
+  await partial.waitFor();
+  assert.match(await latest.innerText(), /Latest\s*Round 6\s*INCOMPLETE · no verdict/);
+  assert.match(await active.innerText(), /NIT.*From R5.*sentence case/s);
+  await active.locator('summary').first().click();
+  assert.match(await active.innerText(), /Round 6 #1 · INCOMPLETE.*last verdict: Round 5 #1 · PASS/);
+  console.log('✔ incomplete rounds, distinct partial observations, search, promotion and latest attempt');
 } finally {
   await browser.close();
 }

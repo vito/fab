@@ -1782,10 +1782,9 @@ gates findings d st =
     let
         rounds =
             List.reverse (List.range 1 st.round.gate)
-    in
-    Ui.when (not (List.isEmpty rounds))
-        (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [ Findings.link d.ws.id ] }
-            [ div [ class "rounds" ]
+
+        history ns =
+            div [ class "rounds" ]
                 (List.map
                     (\n ->
                         let
@@ -1800,10 +1799,15 @@ gates findings d st =
                         in
                         details [ class "round" ]
                             [ summary []
-                                [ b [] [ text ("Round " ++ String.fromInt n) ]
+                                [ Ui.when (n == st.round.gate) (span [ class "muted" ] [ text "Latest" ])
+                                , b [] [ text ("Round " ++ String.fromInt n) ]
                                 , case g of
                                     Just x ->
-                                        Ui.verdict x.verdict
+                                        if List.member x.verdict [ "PASS", "BLOCK" ] then
+                                            Ui.verdict x.verdict
+
+                                        else
+                                            Ui.pill Yellow [] [ text (x.verdict ++ " · no verdict") ]
 
                                     Nothing ->
                                         Ui.pill Muted [] [ text "no verdict" ]
@@ -1843,9 +1847,14 @@ gates findings d st =
                                     Ui.none
                             ]
                     )
-                    rounds
+                    ns
                 )
+    in
+    Ui.when (not (List.isEmpty rounds))
+        (Ui.section { icon = Icon.shieldCheck, title = "Gate rounds", count = Nothing, aside = [ Findings.link d.ws.id ] }
+            [ history (List.take 1 rounds)
             , Html.map Review (Findings.review True findings)
+            , Ui.when (List.length rounds > 1) (history (List.drop 1 rounds))
             ]
         )
 

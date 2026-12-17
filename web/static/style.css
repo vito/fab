@@ -794,6 +794,7 @@ pre.brief { max-height: 560px; }
 .finding.compact { padding: 0; font-size: 13px; }
 .finding-group > summary { font-size: 13px; font-weight: 550; }
 .finding-group > div { padding-left: 16px; }
+.finding-caution { display: block; margin-top: 2px; font-weight: 400; }
 .compact > summary { padding: 7px 4px 7px 20px; position: relative; }
 .compact > summary::before { content: '▸'; position: absolute; left: 3px; color: var(--fg-muted); }
 .compact[open] > summary::before { content: '▾'; }
