@@ -93,6 +93,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/agents/{handle}/resume", s.needRunner(s.agentVerb((*Runner).ResumeAgent)))
 	mux.HandleFunc("POST /v1/agents/{handle}/stop", s.needRunner(s.agentVerb((*Runner).StopAgent)))
 	mux.HandleFunc("GET /v1/events", s.needRunner(s.events))
+	mux.HandleFunc("GET /v1/activity", s.activity)
 	mux.HandleFunc("GET /r/{rest...}", s.needRunner(s.report))
 
 	// Note and workstream ids are paths ("fab/notes/dogfood"): in the API,

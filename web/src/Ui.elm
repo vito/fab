@@ -34,6 +34,7 @@ module Ui exposing
     , spinner
     , textLines
     , timeAgo
+    , toneClass
     , toneOfPhase
     , tooltip
     , when

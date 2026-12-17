@@ -1916,6 +1916,7 @@ async function liveTabs(browser) {
   const conversation = { id: 'stream', title: 'Timing', state: 'running', model: 'fixture', updatedAt: new Date().toISOString() };
   const input = { role: 'USER', text: 'Check timings', turnState: 'running' };
   const messages = [input];
+  const activity = [];
   const feeds = new Set(), replies = new Set();
   const pauses = [];
   let delay = false, subscriptions = 0;
@@ -1931,6 +1932,11 @@ async function liveTabs(browser) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write(': held open\n\n');
       if (streams === replies) push(res, frame(`Preview ${++subscriptions}`));
+      return;
+    }
+    if (path === '/v1/activity') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(activity));
       return;
     }
     if (path === `/v1/workstreams/${encodeURIComponent(workstream.id)}`) {
@@ -2055,6 +2061,9 @@ async function liveTabs(browser) {
     assert.equal(replies.size, 0);
     workstream.title = 'Updated while hidden';
     conversation.state = 'idle';
+    const at = new Date().toISOString();
+    activity.push({ key: 'stream:1', at, id: 'stream', title: 'Timing', state: 'idle' },
+      { key: 'step:1', at, id: 'other/path', title: 'Import', from: 'build', to: 'gate' });
     await hide(tab, false);
     await heading(workstream.title);
     await dot.waitFor({ state: 'detached' });
@@ -2066,6 +2075,44 @@ async function liveTabs(browser) {
     feed.write('event: transition\ndata: {}\n\n');
     await heading(workstream.title);
     console.log('✔ hidden navigation, missed workstream and chief activity, live updates after return');
+
+    // The scoped feed never saw these changes. The first snapshot is silent;
+    // only a new completion gets a temporary link, even across another poll.
+    const live = tab.getByRole('button', { name: 'Live · Recent activity' });
+    const notice = tab.locator('.activity-notice');
+    const rows = tab.locator('.activity-row');
+    await tab.setViewportSize({ width: 320, height: 600 });
+    await live.press('Enter');
+    await rows.last().waitFor();
+    assert.deepEqual(await rows.evaluateAll(as => as.map(a => a.pathname)), ['/conversations/stream', '/ws/other/path']);
+    assert.equal(await rows.first().locator('.event-icon.tone-green').count(), 1);
+    assert.equal(await rows.last().locator('.event-icon.tone-purple').count(), 1);
+    assert.equal(await notice.count(), 0);
+    await tab.keyboard.press('Tab');
+    assert(await rows.first().evaluate(a => a === document.activeElement));
+    await tab.keyboard.press('Escape');
+    assert(await live.evaluate(b => b === document.activeElement));
+    activity.unshift({ ...activity[0], key: 'stream:2', at: new Date().toISOString(), state: 'failed' });
+    await notice.waitFor();
+    assert.match(await notice.innerText(), /Turn failed/);
+    assert.equal(await notice.locator('.icon').evaluate(icon => getComputedStyle(icon).color),
+      await rows.first().locator('.event-icon.tone-red').evaluate(icon => getComputedStyle(icon).color));
+    assert.equal(await notice.getAttribute('href'), '/conversations/stream');
+    assert(await live.evaluate(b => b === document.activeElement));
+    await tab.keyboard.press('Shift+Tab');
+    activity.unshift({ ...activity[2], key: 'step:2', at: new Date().toISOString(), from: 'gate', to: 'deliver' });
+    await rows.nth(3).waitFor({ state: 'attached' });
+    assert(await notice.evaluate(a => a === document.activeElement));
+    assert.equal(await notice.getAttribute('href'), '/conversations/stream');
+    await tab.keyboard.press('Tab');
+    await notice.waitFor({ state: 'detached', timeout: 9000 });
+    await live.click();
+    assert.equal(await rows.count(), 4);
+    assert(await rows.first().evaluate(a => a.getBoundingClientRect().right <= innerWidth));
+    await rows.last().click();
+    await tab.waitForURL('**/ws/other/path');
+    await tab.locator('#recent-activity').waitFor({ state: 'hidden' });
+    console.log('✔ quiet activity catch-up, linked failure, expiry and keyboard access on a narrow screen');
   } finally {
     await context.close();
     server.close();

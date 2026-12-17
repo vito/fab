@@ -12,6 +12,19 @@ customElements.define('note-reader', class extends HTMLElement {
 
 import './viewer.js';
 
+// Native popovers handle Escape and outside clicks. Also dismiss on SPA
+// navigation and when tabbing out into the page underneath the history.
+function closeActivity() {
+  document.getElementById('recent-activity')?.hidePopover?.();
+}
+window.addEventListener('popstate', closeActivity);
+document.addEventListener('click', e => {
+  if (e.target.closest('#recent-activity a')) closeActivity();
+});
+document.addEventListener('focusin', e => {
+  if (!e.target.closest('#recent-activity, .live')) closeActivity();
+});
+
 // Only the in-memory draft sees file contents, never session storage.
 async function attachImages(input, files) {
   const draft = input.dataset.draft;

@@ -5,6 +5,7 @@ are Home, Conversations, a workstream, Scopes, Memory, Sessions and How it works
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
+import Activity
 import Api
 import Browser
 import Browser.Dom as Dom
@@ -112,6 +113,7 @@ type alias Model =
     , visit : Int
     , chats : Chats.Model
     , stream : Maybe String
+    , activity : Activity.Model
     , live : Bool
     , reconnecting : Bool
     , gen : Int
@@ -136,6 +138,7 @@ type Msg
     | Feed String
     | Debounced Int
     | Live Bool
+    | ActivityMsg Activity.Msg
     | SystemDark Bool
     | ThemeChanged String
     | TogglePicker
@@ -181,7 +184,7 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, url = url, reading = Nothing, request = 0, pushedReader = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, pushedReader = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -566,18 +569,23 @@ update msg model =
             else
                 ( model, Cmd.none )
 
+        ActivityMsg event ->
+            Activity.update event model.activity
+                |> Tuple.mapBoth (\a -> { model | activity = a }) (Cmd.map ActivityMsg)
+
         Live up ->
             let
-                next =
-                    { model | live = up, reconnecting = not up }
+                ( next, activityCmd ) =
+                    update (ActivityMsg (Activity.Connection up)) { model | live = up, reconnecting = not up }
             in
             -- Startup already reads the index. Retry a failure or catch up
             -- after a disconnect, not on the first healthy connection.
             if up && (model.reconnecting || model.chats.listError /= "") then
                 update (ChatMsg Chats.Refresh) next
+                    |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, activityCmd ])
 
             else
-                ( next, Cmd.none )
+                ( next, activityCmd )
 
         SystemDark d ->
             ( { model | dark = d }, Cmd.none )
@@ -639,6 +647,7 @@ subscriptions model =
         [ Sub.map ChatMsg (Chats.subscriptions model.chats)
         , feed Feed
         , live Live
+        , Sub.map ActivityMsg (Activity.subscriptions model.live)
         , systemDark SystemDark
         , themeChanged ThemeChanged
         , Time.every 10000 Tick
@@ -726,17 +735,14 @@ topbar model =
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
             , link Icon.circleQuestionMark "How it works" "/how-it-works" (isGuide model.page)
             ]
-        , span [ class "grow" ] []
-        , span
+        , Html.map ActivityMsg (Activity.notice model.activity)
+        , button
             [ class "live"
             , classList [ ( "up", model.live ) ]
-            , title
-                (if model.live then
-                    "Live: updates as they happen"
-
-                 else
-                    "Reconnecting to fab's feed…"
-                )
+            , type_ "button"
+            , attribute "popovertarget" "recent-activity"
+            , attribute "aria-label" (if model.live then "Live · Recent activity" else "Reconnecting · Recent activity")
+            , title "Recent activity"
             ]
             [ Ui.liveDot
                 (if model.live then
@@ -746,8 +752,10 @@ topbar model =
                     Ui.Yellow
                 )
                 model.live
-            , span [] [ text (if model.live then "Live" else "Reconnecting") ]
+            , span [ class "live-label" ] [ text (if model.live then "Live" else "Reconnecting") ]
+            , Ui.icon Icon.chevronDown
             ]
+        , Activity.history model.shared.clock model.activity
         , div [ class "menu-wrap" ]
             [ button [ type_ "button", class "btn btn-ghost btn-icon", onClick TogglePicker, title "Colour scheme", attribute "aria-label" "colour scheme" ] [ Ui.icon Icon.palette ]
             , Ui.when model.picker (div [ class "menu-backdrop", onClick TogglePicker ] [])

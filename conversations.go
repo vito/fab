@@ -326,7 +326,7 @@ func (s *Store) renameThread(ctx context.Context, id, title string) error {
 // or received corrections, never put the opener after them again.
 func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
 	args := []any{now()}
-	query := `UPDATE conversation_turns SET updated_at=?,state='running',failure=''`
+	query := `UPDATE conversation_turns SET updated_at=?,state='running',failure='',completed_at=NULL`
 	if !resume {
 		input := x.Input
 		if len(x.Output) > 0 {
@@ -364,8 +364,13 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if x.State == "failed" {
 		x.LastFailedAt = at
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?
-		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, x.LastFailedAt, string(sends), at, x.ID, x.Number)
+	// Reviewing a proposal can advance updated_at long after a reply.
+	var completed *string
+	if !x.active() {
+		completed = &at
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?,completed_at=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, x.LastFailedAt, string(sends), at, completed, x.ID, x.Number)
 	if err != nil {
 		return err
 	}
