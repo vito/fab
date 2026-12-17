@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -166,6 +169,63 @@ func TestRevisionFiles(t *testing.T) {
 	upload("same", body, 400)
 	upload("reused", manifest("a", name, 0, nil), 201)
 	get(pin, 404, "", nil)
+}
+
+func TestFinalBlobWriteFailure(t *testing.T) {
+	// The file limit and signal disposition are process-wide.
+	if os.Getenv("FAB_TEST_FSIZE") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestFinalBlobWriteFailure$")
+		cmd.Env = append(os.Environ(), "FAB_TEST_FSIZE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return
+	}
+	s := openTestStore(t)
+	ctx := t.Context()
+	f, err := os.CreateTemp(t.TempDir(), "spool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	data := strings.Repeat("x", 2<<20)
+	body := `{"note":{"id":"limit","kind":"TASK","text":"output"},"files":[{"name":"large","size":2097152}]}` + "\n" + data
+	in, err := readFileBatch(strings.NewReader(body), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.nonce = "limit"
+	// Fail on the last 1 MiB buffer, after the whole input was read.
+	signal.Ignore(syscall.SIGXFSZ)
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+	limit := old
+	limit.Cur = 1 << 20
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := s.PutNote(ctx, in)
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(writeErr, syscall.EFBIG) {
+		t.Fatalf("expected file size limit error, got %v", writeErr)
+	}
+	if _, _, err := s.Note(ctx, "limit"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(s.blobs.dir); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+	n, err := s.PutNote(ctx, in)
+	if err != nil || n.Rev != 1 || len(n.Files) != 1 {
+		t.Fatal(n, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(s.blobs.dir, n.Files[0].SHA256)); err != nil || string(got) != data {
+		t.Fatal(len(got), err)
+	}
 }
 
 func TestBlobFailureAndRestart(t *testing.T) {

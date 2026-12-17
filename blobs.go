@@ -110,9 +110,15 @@ func (b *privateBlobs) write(ctx context.Context, ref FileRef, data io.Reader) e
 	if err != nil {
 		return err
 	}
+	// Hide blob.Writer.ReadFrom: it counts bytes read even if the last
+	// write failed. Count writes and check the error independently.
+	n, err := io.Copy(struct{ io.Writer }{w}, io.LimitReader(data, ref.Size))
+	if err == nil && n != ref.Size {
+		err = io.ErrUnexpectedEOF
+	}
 	// Content detection is disabled so even empty writes have a temp
 	// file and no data is buffered until Close. Sync *before* rename.
-	if _, err = io.CopyN(w, data, ref.Size); err == nil {
+	if err == nil {
 		err = temp.Sync()
 	}
 	if err != nil {
