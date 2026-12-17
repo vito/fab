@@ -561,7 +561,7 @@ type Factory {
       return o
     }
     if (w == "kickback") {
-      if (completedStack(s)) { return Observed() }
+      if (repairPreempted(s)) { return Observed() }
       return liveBuilderFor(s, Observed(), guidanceOf(s, e))
     }
     if (w == "deliver") {

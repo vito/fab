@@ -586,6 +586,12 @@ let refreshBeforeRepair(s: State!): Boolean! {
   layersOf(s).length > 1 and !currentPulls(s).isEmpty
 }
 
+# Only the automatic handoff can be overtaken by the last merge. An
+# explicit kick-back still assigns the repair, on a fresh plan if needed.
+let repairPreempted(s: State!): Boolean! {
+  s.pendingKickback and completedStack(s)
+}
+
 # Back to the builder with the last gate report (and the owner's guidance).
 # When the builder was gone (its session ended), observe spawned a new one
 # on the branch head with the report in its task, so nothing is sent.
@@ -595,8 +601,9 @@ let kickBack(d: Step!, o: Observed!, guidance: String!, reason: String!): Step! 
     return d.fail("gate", err)
   }
   let r = d
+  let preempted = repairPreempted(r.state)
   r.state.pendingKickback = false
-  if (completedStack(r.state)) {
+  if (preempted) {
     r.state.mergedBefore = "repair"
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }

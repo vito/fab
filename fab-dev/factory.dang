@@ -809,6 +809,32 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { opening.contains("Never recreate") and !opening.contains("1-core") and !opening.contains("Push every layer") }
   # The old submission still has both layers. The first ref is gone.
   let rebuilt = nextState(stepOf(f, resteered, settledEv(builderH), stackPlan("", "s3")))
+  # After two automatic repairs, the owner explicitly requests another.
+  # A final merge changes its checkout, not the decision to repair.
+  let atGate = rebuilt
+  [["s3", "s4"], ["s4", "s5"]].each { heads =>
+    let queued = nextState(stepOf(f, atGate, ev("tick"), gateSaid(heads[0]!, blockReport)))
+    let repairing = nextState(stepOf(f, queued, ev("tick"), none))
+    atGate = nextState(stepOf(f, repairing, settledEv(builderH), stackPlan("", heads[1]!)))
+  }
+  let cap = nextState(stepOf(f, atGate, ev("tick"), gateSaid("s5", blockReport)))
+  let guidance = "Fix the remaining blocker."
+  let explicit = answerEv("Q-1", "Kick back once more\n" + guidance)
+  [false, true].each { merged =>
+    let ready = f.refreshWith(state: cap, event: explicit, gh: if (merged) { mergedGh } else { lowerGh })
+    let liveRepair = parsed(stepOf(f, ready, explicit, none))
+    let replaced = parsed(stepOf(f, ready, explicit, JSON.encode({{spawned: "replacement"}})))
+    [liveRepair, replaced].each { r =>
+      assert { r.state.workstream.phase == "build" and r.state.round.repairGate == 4 and !r.again }
+    }
+    assert { liveRepair.waits[0]!.agent == builderH and replaced.waits[0]!.agent == "replacement" and replaced.sends.isEmpty }
+    let opening = f.replacementTask(state: ready, kickback: true, guidance: guidance)
+    [liveRepair.sends[0]!.message, opening].each { msg =>
+      assert { msg.contains(guidance) and msg.contains("gate round 4") and msg.contains("Never recreate") }
+      assert { msg.contains("fresh plan") == merged and msg.contains("Continue only on fab/typo/2-docs") != merged }
+    }
+    assert { opening.contains("head of main") == merged }
+  }
   let missing = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "")))
   assert { missing.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
   let onBase = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "b0")))
