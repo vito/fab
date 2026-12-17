@@ -105,8 +105,15 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
 let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"skills"}]}]`
   let f = Dagger.factory(ws: source, fab: svc)
-  let web = agent(f.chief(history: history, model: "recording/W10=")).seed
+  # Bind a conversation turn so the web chief gets the proposal tools.
+  let web = agent(f.chief(history: history, model: "recording/W10=", conversation: "skills", turn: 1)).seed
   assert { web.workspace.directory("/").entries.isEmpty }
+  let prompt = web.messages.{{role, content.{{text}}}}
+    .filter { m => m.role == LLMMessageRole.SYSTEM }
+    .flatMap { m => m.content }.map { b => b.text }.join("\n")
+  assert { prompt.contains("exact wording, examples or repro steps") and prompt.contains("direct handoff or steer") }
+  let docs = web.tools
+  assert { docs.contains("Give a fresh builder the findings") and docs.contains("label recommendations") }
 
   # Keep CLI discovery (and its tool prefixes), but bind the disposable
   # service and drop the host login before resolving any expertise.
@@ -135,6 +142,7 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   assert { !web.skills.{{name}}.any { s => dev.contains(s.name) } }
 
   let skill = source.file("fabapi/skills/managing-knowledge/SKILL.md").contents
+  assert { skill.contains("Improve the retry warning") and skill.contains("Saved on this device. Retry to sync.") }
   let calls = [
     {{kind: "TOOL_CALL", callId: "list", toolName: "ListSkills", arguments: "{}"}},
     {{kind: "TOOL_CALL", callId: "read", toolName: "ReadSkill", arguments: JSON.encode({{name: "managing-knowledge"}})}},

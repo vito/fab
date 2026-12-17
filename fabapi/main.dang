@@ -494,8 +494,10 @@ type Fab {
   after review; omit version only the first time at this id. Supply the full
   proposed text. Omitted metadata inherits from the draft or current note.
   As with writeNote, USER only for the owner's words or decisions. Keep a
-  TASK title on line one; file questions and each independent RESULT under
-  the TASK. Never answer here.
+  TASK title on line one. Give a fresh builder the findings, why they matter
+  and the proposed solution without needing the chat. Include decisive wording
+  or examples; distinguish suggestions from requirements. File questions and
+  each independent RESULT under the TASK. Never answer here.
   """
   proposeNote(
     id: String!, kind: Kind!, text: String!, version: String = null,
@@ -669,7 +671,8 @@ type Fab {
     id: String!,
     kind: Kind!,
     """
-    Short Markdown; a TASK's first line is its title.
+    Short Markdown. For a TASK, put the title on line one. Include key
+    findings and label recommendations so a builder can act without the chat.
     """
     text: String!,
     """
