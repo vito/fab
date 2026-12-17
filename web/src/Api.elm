@@ -833,7 +833,7 @@ type Operation
 
 type alias Proposal =
     { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
-    , operation : Operation, reason : String, suggested : List String, snapshot : String
+    , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String
     }
 
 
@@ -862,6 +862,7 @@ proposal =
     D.map8 (Proposal -1) (D.field "version" D.string) (D.field "state" D.string)
         (D.field "turns" (D.list D.int)) (D.field "base" (D.nullable note)) (D.field "note" note) (str "prerequisite")
         operation (str "reason")
+        |> andMap (str "withdrawal")
         |> andMap (D.oneOf [ D.field "suggested" (D.list D.string), D.succeed [] ])
         |> andMap (str "snapshot")
 

@@ -897,6 +897,38 @@ try {
   assert.equal(await search.inputValue(), 'Another look');
   console.log('✔ navigation retires pending jumps; phrase replaces turn URL without exposing search');
 
+  const drafts = await probe([
+    { id: 'probe/csv', kind: 'TASK', text: 'Export CSV only' },
+    { id: 'probe/export', kind: 'TASK', text: 'Support both formats' },
+  ]);
+  const [csv] = await (await page.request.get(drafts)).json();
+  await panel.locator('.proposal').first().getByText('Edit', { exact: true }).click();
+  await panel.getByLabel('Note text').fill('Unsaved words');
+  const withdraw = await page.request.post(drafts + '/withdraw', {
+    headers: { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' },
+    data: { turn: 1, note: { id: csv.note.id }, version: csv.version, reason: 'Covered by the combined export.' },
+  });
+  assert(withdraw.ok(), await withdraw.text());
+  await panel.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
+  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved words');
+  assert.equal(await button('Save draft').count(), 0);
+  await button('Discard local edits').click();
+  const receipt = panel.locator('[data-path="probe/csv"]');
+  await receipt.locator('.proposal-receipt').getByText(/Withdrawn by chief: Covered by/).waitFor();
+  assert.equal(await receipt.locator('button').count(), 0);
+  await page.reload();
+  await button('Proposals · 1').waitFor();
+  const withdrawn = history.locator('.withdrawal');
+  await withdrawn.getByText('Withdrawn by chief · TASK · /probe/csv').waitFor();
+  await withdrawn.getByText('Covered by the combined export.').waitFor();
+  await withdrawn.getByText('View draft').click();
+  await withdrawn.getByText('Export CSV only').waitFor();
+  assert.equal(await withdrawn.locator('button').count(), 0);
+  await button('Proposals · 1').click();
+  await panel.getByText('Support both formats').waitFor();
+  assert.equal(await panel.locator('.proposal').count(), 1);
+  console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
+
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },

@@ -183,8 +183,38 @@ reference p =
                         , Ui.when (n.kind == "TASK") (a [ href (Api.scopeHref n.id ++ "&reviewed=" ++ Api.revisionKey n) ] [ text "Check readiness →" ])
                         ]
 
+        "withdrawn" ->
+            div [ class "withdrawal small" ]
+                [ Html.strong [] [ text ("Withdrawn by chief · " ++ label) ]
+                , div [] [ text p.withdrawal ]
+                , Html.details []
+                    [ Html.summary [] [ text "View draft" ]
+                    , div [ class "proposal card" ]
+                        (case p.operation of
+                            Draft ->
+                                [ diff p.base n ]
+
+                            _ ->
+                                [ div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+                        )
+                    ]
+                ]
+
         _ ->
             span [ class "proposal-ref small muted" ] [ text ("Dismissed " ++ label) ]
+
+
+outcome : Proposal -> String
+outcome p =
+    case p.state of
+        "accepted" ->
+            "Accepted"
+
+        "withdrawn" ->
+            "Withdrawn by chief: " ++ p.withdrawal
+
+        _ ->
+            "Dismissed"
 
 
 recovery : Model -> List Proposal -> Maybe Proposal
@@ -249,7 +279,7 @@ reviewCard m p =
                 , Html.details [ class "small" ]
                     [ Html.summary [] [ text "Source note" ], diff Nothing n ]
                 , if p.state /= "pending" then
-                    Html.strong [] [ text (if p.state == "accepted" then "Accepted" else "Dismissed") ]
+                    Html.strong [] [ text (outcome p) ]
 
                   else if Dict.get n.id m.seen /= Just p.version then
                     Ui.btn "" [ onClick (Open p.version) ] [ text "Review update ↑" ]
@@ -365,7 +395,10 @@ card m p =
 
             ( _, Just draft ) ->
                 div []
-                    [ problem "This proposal was reviewed elsewhere. Copy any unsaved edits before discarding them."
+                    [ problem
+                        ((if p.state == "withdrawn" then outcome p else "This proposal was reviewed elsewhere.")
+                            ++ " Copy any unsaved edits before discarding them."
+                        )
                     , editor busy draft
                     , Ui.btn "" [ disabled busy, onClick (Cancel p) ] [ text "Discard local edits" ]
                     ]
@@ -373,7 +406,7 @@ card m p =
             _ ->
                 div [ class "proposal-receipt" ]
                     [ diff p.base n
-                    , Html.strong [ class "row" ] [ text (if p.state == "accepted" then "Accepted" else "Dismissed") ]
+                    , Html.strong [ class "row" ] [ text (outcome p) ]
                     ]
         , Ui.when (p.state == "pending") (Dict.get n.id m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
         ]
