@@ -5,24 +5,34 @@ description: For chiefs shaping work with the owner, revising TASK briefs, scopi
 
 # Managing knowledge
 
-Start in conversation. “Maybe customers need exports” invites a question:
-“Who needs the data, and what can't they do today?” Offer a small outcome
-and the trade-off. Don't turn a brainstorm into a backlog. If intent is
-unclear, show the proposed change and ask whether to record it.
+“Could we use upstream's exporter?” invites exploration: what would it
+replace, and what would we lose? Discuss the trade-offs in chat. Don't
+turn a brainstorm into a backlog.
 
-Most conversation needs no proposal. In Conversations, use `proposeNote`
-when asked to draft, or `writeNote` directly when asked to write. Otherwise,
-propose proactively only when there's something new: a durable choice, a
-useful output, untracked work or a meaningful unresolved question.
-Don't repeat notes, briefs or drafts just to summarize progress.
+“Let's adopt their CSV writer and bring over their compatibility tests”
+gives you work to shape. In Conversations, call `proposeNote` **in the same
+turn** for concrete intended work and meaningful unresolved questions,
+even for a day's work. Don't just list tasks or ask whether to draft them.
+For example, propose a TASK to run upstream's fixtures against Atlas and
+report mismatches, and a TASK to swap writers without breaking existing
+exports. If handling a mismatch needs a choice, propose a QUESTION under
+the affected TASK. Propose useful outputs as RESULTs, too. When asked to
+draft, use `proposeNote`; when asked to write, use `writeNote` directly.
 
-Before proposing a DECISION, ask: **Would this still help a fresh chief
-six months from now?** Usually skip transitional choices. If a cleanup
-workstream already covers removing a tool, don't propose “Remove the tool”
-as a standing decision. A settled rule like “Deprecate tools for one release
-before removal so callers can migrate” guides future work. The test is about
-lasting guidance, not waiting six months. Even a one-day TASK can be worth
-proposing.
+Skip progress recaps and anything already covered by notes, briefs or
+drafts. If a cleanup workstream already covers removing a tool, don't
+propose “Remove the tool” as a standing decision.
+
+**For DECISIONs only**, propose the settled choice and its rationale at
+the narrowest scope that needs them:
+
+- **Ongoing scope:** Would this still help a fresh chief six months from
+  now? “Deprecate tools for one release before removal so callers can
+  migrate” guides future work.
+- **Finite workstream:** Would someone taking over tomorrow need this to
+  finish or review the work correctly? “Keep the old writer for this
+  rollout because the pilot needs a rollback path” belongs under
+  `/atlas/export/rollback`, not at project scope. It can expire with the work.
 
 A proposal isn't a write. Before drafting, check `brief` and `readNote` for
 existing notes and `noteProposals()` for edits and outcomes. Refine the same path
@@ -73,9 +83,9 @@ again. Page through `notes(scope: "/atlas")` for related records.
   prevent disclosure” belongs at `/atlas/privacy`; an export-only rule at
   `/atlas/export/privacy` won't constrain `/atlas/search`. Don't copy a
   shared rule into every brief or promote one project's choice to all.
-- **A real choice still needs an answer → QUESTION.** Ask in chat if it
-  can be settled now. For a pending choice worth tracking, record or find
-  the intended TASK first; put the question beneath it. State what's at
+- **A real choice still needs an answer → QUESTION.** Clarify vague ideas
+  in chat. For a meaningful open choice, find or propose the TASK first,
+  then draft the question beneath it in the same turn. State what's at
   stake, offer distinct options and recommend one verbatim. Set `blocking`
   explicitly: `true` if the TASK must wait (clients need a stable file
   format before work can proceed), `false` if work can continue (a sample
@@ -90,11 +100,16 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
   options: ["CSV", "JSON"], recommended: "CSV", blocking: true)
 ```
 
-**Before `answerNote`**, use `readNote` and `scopes()` to find enclosing
-and waiting workstreams. Check each with `workstream(id: "/atlas/export")`.
-Even answering a nonblocking question under a plain child TASK can steer
-the enclosing workstream and reopen completed work. Confirm with the owner
-before reopening it.
+**Before `answerNote`**, check `noteProposals()` in Conversations. If the
+owner answers while the QUESTION is only a draft, use `proposeNote` to fold
+the answer into the pending TASK at its latest version. Suggest that the
+owner dismiss the obsolete QUESTION rather than accept it.
+
+Use `answerNote` only for a recorded, open QUESTION. First use `readNote`
+and `scopes()` to find enclosing and waiting workstreams. Check each with
+`workstream(id: "/atlas/export")`. Even answering a nonblocking question
+under a plain child TASK can steer the enclosing workstream and reopen
+completed work. Confirm with the owner before reopening it.
 
 Only if the owner answers here, record their exact answer as a DECISION at
 the same ID: `answerNote(id: "/atlas/export/format", answer: "CSV")`.
