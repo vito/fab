@@ -174,6 +174,7 @@ func (info HolderInfo) cancelSelection(ctx context.Context) error {
 }
 
 var errUnknownStep = errors.New("held step outcome unknown")
+var errSelectionClosed = fmt.Errorf("%w: holder closed to new steps", errUnknownStep)
 var errAwaitConfirmation = errors.New("held step awaiting owner confirmation")
 
 // Keep the original event first in the queue. Neither a queued tick nor
@@ -248,7 +249,10 @@ func (s *Store) joinStep(ctx context.Context, ev *Event, info HolderInfo, factor
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode == http.StatusGone {
+		return nil, errSelectionClosed
+	}
+	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("join held step %d: %s", ev.Seq, resp.Status)
 	}
 	var receipt stepReceipt

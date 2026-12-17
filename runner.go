@@ -479,6 +479,12 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		return errAwaitConfirmation
 	}
 	if errors.Is(err, errUnknownStep) {
+		if errors.Is(err, errSelectionClosed) {
+			// Deletion closed admission but didn't finish releasing the
+			// holder. Retire it, not the assignment: replay still needs
+			// confirmation, even across another restart during release.
+			r.release(ctx, ev.WS)
+		}
 		return refuse(err.Error())
 	}
 	if err != nil {
@@ -491,15 +497,15 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	var res StepResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return refuse("step returned invalid JSON: "+err.Error())
+		return refuse("step returned invalid JSON: " + err.Error())
 	}
 	if err := Validate(State(cur), res, m); err != nil {
-		return refuse("refused: "+err.Error())
+		return refuse("refused: " + err.Error())
 	}
 	var next deliveryState
 	if len(res.Waits) > 0 {
 		if err := json.Unmarshal(res.State, &next); err != nil {
-			return refuse("invalid wait assignment: "+err.Error())
+			return refuse("invalid wait assignment: " + err.Error())
 		}
 	}
 	if w.Phase == "build" && res.State.Phase() == "done" {

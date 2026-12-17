@@ -157,6 +157,71 @@ func TestHeldUnknownOutcome(t *testing.T) {
 	}
 }
 
+// The deleting server died after closing admission but before release.
+// Even a completed call may have effects we never committed.
+func TestHeldInterruptedDelete(t *testing.T) {
+	for _, phase := range []string{"gate", "deliver"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTestStore(t)
+			e := newFakeGQL(t, DemoFactory{Reporter: true})
+			dir := t.TempDir()
+			w, created, err := st.CreateWorkstream(ctx, Workstream{ID: "probe", Title: "Probe"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := State(fmt.Sprintf(`{"workstream":{"id":"probe","phase":%q,"repo":"o/r"},"round":{"gate":1}}`, phase))
+			if err := st.ApplyStep(ctx, created, nil, StepResult{State: state}, nil); err != nil {
+				t.Fatal(err)
+			}
+			h := testHolder(t, e, dir)
+			if _, err := h.Session(ctx, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, info, _ := h.HeldSession(w.ID)
+			ev, err := st.AppendEvent(ctx, w.ID, map[string]any{"kind": "tick"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.reserveStep(ctx, ev, info); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.StepStarted(ctx, ev.Seq); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.joinStep(ctx, &ev, info, &EngineFactory{}, state, json.RawMessage(`{"kind":"tick","writer":"first"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if err := info.cancelSelection(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var r *Runner
+			for range 2 {
+				r = holderRunner(t, e, st, testHolder(t, e, dir), t.TempDir())
+				if err := r.Drain(ctx, w.ID); !errors.Is(err, errAwaitConfirmation) {
+					t.Fatal(err)
+				}
+				if h.Held(w.ID) || e.stepsIn(w.ID, "tick") != 1 {
+					t.Fatal("closed holder survived or tick replayed")
+				}
+			}
+			qs, err := st.Questions(ctx, w.ID, true)
+			if err != nil || len(qs) != 1 || qs[0].Kind != "held-retry" {
+				t.Fatal(qs, err)
+			}
+			if _, _, err := st.AnswerQuestion(ctx, qs[0].ID, "Retry original step"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Drain(ctx, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			if pending, err := st.PendingEvents(ctx, w.ID); err != nil || len(pending) != 0 || e.stepsIn(w.ID, "tick") != 2 {
+				t.Fatal("expected one confirmed retry", pending, err)
+			}
+		})
+	}
+}
+
 func TestHeldDeleteCancelsSelection(t *testing.T) {
 	ctx := t.Context()
 	started, stopped := make(chan struct{}), make(chan struct{})
