@@ -29,10 +29,9 @@ type Recorder {
 
   """
   Record one problem immediately. IMPORTANT means advise against merging:
-  reproduced or near-certain from code AND material in realistic use. Even
-  a narrow case can defeat the promised outcome, break an invariant or
-  silently do the wrong thing. Claim what breaks; say in worth who relies
-  on the correct outcome and why another repair round is needed.
+  reproduced or near-certain from code AND material in realistic use.
+  In claim, show why the full sequence is plausible and what breaks.
+  In worth, say who relies on the promised outcome and why repair is needed.
   Keep lesser issues as CONCERN or NIT even if reproduced. Cite one to five
   locations at head in parallel arrays (line numbers from 1 and exact code).
   For no clear fix give the reason in fix and choose FOUNDATIONAL or DECISION.
@@ -69,11 +68,13 @@ type Recorder {
   both directions. IMPORTANT requires reproduction or near-certainty from
   code AND material impact in realistic use. Promote an understated CONCERN
   when both warrant repair, even if all finders agree on CONCERN. Downgrade
-  immaterial findings to CONCERN or NIT. Explain the ruling in "why". If
-  a demonstrated failure of the promised outcome stays at CONCERN or NIT,
-  say why merging is acceptable. When merging decisions and defects,
-  supply explicit decision text to record a decision, or choose a defect as
-  lead and leave decision empty to keep the defect.
+  immaterial findings to CONCERN or NIT. Explain the ruling in "why". On
+  borderline calls, weigh the full sequence and its impact: why block
+  despite a narrow trigger, or why ship despite a demonstrated failure
+  of the promised outcome?
+  When merging decisions and defects, supply explicit decision text to
+  record a decision, or choose a defect as lead and leave decision empty
+  to keep the defect.
   """
   classifyFinding(findings: [Int!]!, lead: Int!, severity: Severity!, causedByChange: Boolean!, why: String!, decision: String! = ""): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (!findings.contains(lead) or findings.any { n => n < 1 or n > size } or why.trimSpace == "") { raise "give valid members, lead and reason" }
