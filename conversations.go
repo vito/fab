@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
 CREATE UNIQUE INDEX IF NOT EXISTS conversation_busy ON conversation_turns(id)
 	WHERE state IN ('running','waiting','paused');
 CREATE INDEX IF NOT EXISTS conversation_recent ON conversation_turns(updated_at DESC,id,turn DESC);
+CREATE TABLE IF NOT EXISTS conversation_settings (
+	id       TEXT PRIMARY KEY,
+	pinned   INTEGER NOT NULL,
+	archived INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS conversation_proposals (
 	seq INTEGER PRIMARY KEY,
 	conversation TEXT NOT NULL,
@@ -42,7 +47,13 @@ CREATE INDEX IF NOT EXISTS proposal_history ON conversation_proposals(conversati
 
 var errBusy = errors.New("conversation is busy or not in the requested state")
 
+type threadSettings struct {
+	Pinned   bool `json:"pinned"`
+	Archived bool `json:"archived"`
+}
+
 type threadSummary struct {
+	threadSettings
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	Model     string `json:"model"`
@@ -178,9 +189,26 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 	return d
 }
 
+// Keep organization independent of checkpoints and new turns. A missing
+// field leaves that choice alone, including when another tab just changed it.
+func (s *Store) organizeThread(ctx context.Context, id string, pinned, archived *bool) (threadSettings, error) {
+	var out threadSettings
+	err := s.db.QueryRowContext(ctx, `INSERT INTO conversation_settings (id,pinned,archived)
+		SELECT ?1,COALESCE(?2,0),COALESCE(?3,0) WHERE EXISTS (SELECT 1 FROM conversation_turns WHERE id=?1)
+		ON CONFLICT(id) DO UPDATE SET pinned=COALESCE(?2,pinned), archived=COALESCE(?3,archived)
+		RETURNING pinned,archived`, id, pinned, archived).Scan(&out.Pinned, &out.Archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return out, err
+}
+
+// Search and worker recovery need the full activity order, including archives.
 func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at,
-		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending) FROM conversation_turns AS t
+		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending),
+		COALESCE(pinned,0),COALESCE(archived,0)
+		FROM conversation_turns AS t LEFT JOIN conversation_settings USING(id)
 		WHERE turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=t.id) ORDER BY updated_at DESC,id`)
 	if err != nil {
 		return nil, err
@@ -189,7 +217,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	list := []threadSummary{}
 	for rows.Next() {
 		var c threadSummary
-		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt, &c.Pending); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt, &c.Pending, &c.Pinned, &c.Archived); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
@@ -198,7 +226,9 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,followups,images FROM conversation_turns WHERE id=? ORDER BY turn`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,followups,images,
+		COALESCE(pinned,0),COALESCE(archived,0)
+		FROM conversation_turns LEFT JOIN conversation_settings USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +238,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw, sends, images string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &sends, &images); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &sends, &images, &x.Pinned, &x.Archived); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
