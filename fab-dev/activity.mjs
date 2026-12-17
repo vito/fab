@@ -41,6 +41,7 @@ try {
   snapshot = entries;
   await notice.filter({ hasText: 'CSV export · Fab asked a question' }).click();
   await focused(ws + ':Q-1');
+  await notice.dispatchEvent('animationend');
 
   await page.goBack();
   await post('notes', note);
@@ -72,6 +73,34 @@ try {
     await notice.click();
     await focused(ask.id);
   }
+
+  // Each blocker in a single poll gets the slot once. History keeps its
+  // order, and a queued question that disappears must not be shown.
+  snapshot = [intake];
+  await page.goto('/memory');
+  await rows.first().waitFor({ state: 'attached' });
+  const extra = { ...note, id: ws + '/name', by: 'USER', text: 'File name?' };
+  const withdrawn = { ...note, id: ws + '/delimiter', text: 'Delimiter?' };
+  await post('notes', withdrawn);
+  await post('notes', extra);
+  snapshot = await activity();
+  await notice.filter({ hasText: 'CSV export · Blocking question' }).waitFor();
+  await notice.focus();
+  await post('notes', { ...withdrawn, status: 'DROPPED' });
+  snapshot = await activity();
+  await rows.nth(snapshot.length).waitFor({ state: 'detached' });
+  await notice.dispatchEvent('animationend');
+  await notice.filter({ hasText: 'Builder asked' }).waitFor();
+  assert.equal(await notice.getAttribute('href'), await rows.nth(1).getAttribute('href'));
+  for (const width of [390, 721, 1104, 1280]) {
+    await page.setViewportSize({ width, height: 700 });
+    assert.ok(await notice.locator('.ellipsis').evaluate(el => el.clientWidth >= el.scrollWidth), `title clipped at ${width}px`);
+  }
+  await notice.dispatchEvent('animationend');
+  await notice.filter({ hasText: 'Fab asked' }).waitFor();
+  assert.equal(await notice.getAttribute('href'), await rows.nth(2).getAttribute('href'));
+  await notice.dispatchEvent('animationend');
+  await notice.waitFor({ state: 'detached' });
 
   // A hidden tab catches up silently. Removing the newest question can
   // bring an older one back into the history window; it's not fresh.

@@ -438,7 +438,9 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
   .live { padding: 0 5px; gap: 4px; }
   .page { padding: 18px 16px 48px; }
 }
-@media (max-width: 720px) {
+/* Use a second line when the controls leave too little room for the
+   work title. Navigation labels reappear above 1100px. */
+@media (max-width: 840px), (1100px < width <= 1250px) {
   .topbar:has(.activity-notice) { padding-bottom: 18px; }
   .activity-notice { position: absolute; inset: auto 10px 0; padding: 0 2px 2px; justify-content: end; }
 }

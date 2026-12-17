@@ -18,14 +18,14 @@ type alias Model =
     , fetching : Bool
     , baseline : Bool
     , latest : String
-    , notice : Maybe String
+    , notices : List String -- visible key, then any waiting questions
     , focused : Bool
     }
 
 
 init : Model
 init =
-    { entries = Nothing, generation = 0, fetching = False, baseline = True, latest = "", notice = Nothing, focused = False }
+    { entries = Nothing, generation = 0, fetching = False, baseline = True, latest = "", notices = [], focused = False }
 
 
 type Msg
@@ -51,7 +51,7 @@ update msg model =
         Connection False ->
             -- Also sent when the tab hides. Ignore outstanding reads, and
             -- treat the first snapshot on return as history, not news.
-            ( { model | generation = model.generation + 1, fetching = False, baseline = True, notice = Nothing, focused = False }, Cmd.none )
+            ( { model | generation = model.generation + 1, fetching = False, baseline = True, notices = [], focused = False }, Cmd.none )
 
         Connection True ->
             update Poll model
@@ -70,7 +70,7 @@ update msg model =
             else
                 case result of
                     Err _ ->
-                        ( { model | fetching = False, baseline = True }, Cmd.none )
+                        ( { model | fetching = False, baseline = True, notices = [], focused = False }, Cmd.none )
 
                     Ok entries ->
                         let
@@ -79,39 +79,58 @@ update msg model =
                             latest =
                                 List.foldl (\e -> max e.at) model.latest entries
 
-                            fresh =
-                                if model.baseline || model.focused then
-                                    []
-
-                                else
-                                    List.filter
-                                        (\e -> e.at >= model.latest && not (List.any (\old -> old.key == e.key) (Maybe.withDefault [] model.entries)))
-                                        entries
-
-                            -- Prefer a question in a burst without reordering history.
-                            show =
-                                case List.filter (\e -> e.question /= "") fresh ++ fresh of
-                                    e :: _ ->
-                                        Just e.key
-
-                                    [] ->
-                                        if List.any (\e -> Just e.key == model.notice) entries then
-                                            model.notice
-
-                                        else
-                                            Nothing
+                            queue =
+                                noticesFor model entries
                         in
-                        ( { model | entries = Just entries, fetching = False, baseline = False, latest = latest, notice = show, focused = model.focused && show /= Nothing }, Cmd.none )
+                        ( { model
+                            | entries = Just entries
+                            , fetching = False
+                            , baseline = False
+                            , latest = latest
+                            , notices = queue
+                            , focused = model.focused && List.head queue == List.head model.notices
+                          }
+                        , Cmd.none
+                        )
 
         Focused focused ->
             ( { model | focused = focused }, Cmd.none )
 
         Faded key ->
-            if model.notice == Just key then
-                ( { model | notice = Nothing, focused = False }, Cmd.none )
+            if List.head model.notices == Just key then
+                ( { model | notices = List.drop 1 model.notices, focused = False }, Cmd.none )
 
             else
                 ( model, Cmd.none )
+
+
+{-| Keep questions until their fade ends or they leave history. A routine
+notice can be replaced unless it has keyboard focus. Never queue routine
+updates behind questions.
+-}
+noticesFor : Model -> List Activity -> List String
+noticesFor model entries =
+    let
+        seen =
+            List.map .key (Maybe.withDefault [] model.entries)
+
+        fresh =
+            List.filter (\e -> e.at >= model.latest && not (List.member e.key seen)) entries
+
+        keep key =
+            List.any (\e -> e.key == key && (model.focused || e.question /= "" || List.isEmpty fresh)) entries
+
+        queue =
+            List.filter keep model.notices ++ List.map .key (List.filter (\e -> e.question /= "") fresh)
+    in
+    if model.baseline then
+        []
+
+    else if List.isEmpty queue then
+        List.map .key (List.take 1 fresh)
+
+    else
+        queue
 
 
 link : Activity -> String
@@ -186,7 +205,7 @@ notice model =
     in
     Keyed.node "div" [ class "activity-slot" ]
         (Maybe.withDefault [] model.entries
-            |> List.filter (\e -> model.notice == Just e.key)
+            |> List.filter (\e -> List.head model.notices == Just e.key)
             |> List.map item
         )
 
