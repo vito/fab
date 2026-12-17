@@ -558,7 +558,7 @@ parentOf id =
 
 
 type alias Gate =
-    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String }
+    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String, run : String }
 
 
 type alias FindingAnswer =
@@ -605,7 +605,8 @@ stateOf v =
                 ]
 
         gate =
-            D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
+            D.map7 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
+                (D.oneOf [ D.field "review" (str "run"), D.succeed "" ])
 
         dec =
             D.map6 State
@@ -1824,8 +1825,15 @@ gates findings d st =
                             mine =
                                 List.filter (\x -> x.round == n) st.answers
 
+                            belongs ag =
+                                if ag.reviewRun /= "" then
+                                    Maybe.map .run g == Just ag.reviewRun
+
+                                else
+                                    String.startsWith ("r" ++ String.fromInt n ++ "/") ag.name
+
                             finders =
-                                List.filter (\ag -> ag.role == "gate" && String.startsWith ("r" ++ String.fromInt n ++ "/") ag.name) d.agents
+                                List.filter (\ag -> ag.role == "gate" && belongs ag) d.agents
                         in
                         details [ class "round" ]
                             [ summary []

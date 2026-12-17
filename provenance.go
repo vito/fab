@@ -35,12 +35,13 @@ type ProvenanceTrace struct {
 // (its loop span) is left out while the engine can't say it; URL is then
 // its trace's link.
 type ProvenanceAgent struct {
-	Handle  string `json:"handle"`
-	Name    string `json:"name"`
-	Role    string `json:"role"`
-	TraceID string `json:"traceId"`
-	SpanID  string `json:"spanId,omitempty"`
-	URL     string `json:"url"`
+	ReviewRun string `json:"reviewRun,omitempty"`
+	Handle    string `json:"handle"`
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	TraceID   string `json:"traceId"`
+	SpanID    string `json:"spanId,omitempty"`
+	URL       string `json:"url"`
 }
 
 // provenanceRoles are the roles Provenance names; anything else is other.
@@ -80,7 +81,7 @@ func (r *Runner) Provenance(ctx context.Context, ws string) (Provenance, error) 
 		if name == "" {
 			name = a.Role
 		}
-		p.Agents = append(p.Agents, ProvenanceAgent{Handle: a.Handle, Name: name, Role: role, TraceID: a.TraceID, SpanID: a.SpanID, URL: links.Trace(a.TraceID, a.SpanID)})
+		p.Agents = append(p.Agents, ProvenanceAgent{ReviewRun: a.ReviewRun, Handle: a.Handle, Name: name, Role: role, TraceID: a.TraceID, SpanID: a.SpanID, URL: links.Trace(a.TraceID, a.SpanID)})
 	}
 	return p, nil
 }

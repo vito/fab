@@ -496,6 +496,7 @@ type TraceLink {
 An agent of the workstream, with its trace in Dagger Cloud.
 """
 type AgentLink {
+  reviewRun: String! = ""
   handle: String! = ""
   name: String! = ""
   role: String! = ""

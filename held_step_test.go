@@ -164,7 +164,7 @@ func TestHeldReviewerRegistration(t *testing.T) {
 	register(g.Coordinator, "finder-general", "H", 200)
 	register(g.Coordinator, "finder-general", "bad", 409)
 	a, err := st.Agent(ctx, "H")
-	if err != nil || !a.Waiting || a.Name != "r1/finder-general" || a.TraceID != "trace" || a.State != "RUNNING" {
+	if err != nil || !a.Waiting || a.Name != "r1/finder-general" || a.ReviewRun != g.Run || a.TraceID != "trace" || a.State != "RUNNING" {
 		t.Fatal(a, err)
 	}
 	attempt, err := st.currentAttempt(ctx, "gate")

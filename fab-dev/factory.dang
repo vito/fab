@@ -568,6 +568,10 @@ let stackPulls(s1: String!, s2: String!, link: String!): String! {
 }
 
 let lateMergeScript: String! = '''
+  if [ "$1" = api ]; then
+    # The merged lower branch no longer exists.
+    case "$2" in */2-docs) echo s3; exit 0 ;; *) exit 1 ;; esac
+  fi
   case "$*" in
     'pr view 11 '*headRefOid*) printf '11\tu11\tMERGED\tfalse\ts1\tmain\n' ;;
     'pr view 11 '*) echo MERGED false main ;;
@@ -1048,6 +1052,12 @@ let checkFactoryFooter(f: Dagger.Factory!): String! {
       {{handle: "x1", name: "other", role: "other", traceId: "t1", spanId: "x1", url: "https://fab.example/ws/typo"}},
     ],
   }})
+  let retried = nextState(stepOf(f, inGate(f), ev("tick"), '''
+    {"head":"h1","review":{"run":"retry","complete":true,"answered":1,"findings":[],"reviewers":[{"name":"finder-general","handle":"f1","failed":false}]}}
+  '''))
+  let attempts = prov.replace("\"handle\":\"f1\"", "\"handle\":\"f1\",\"reviewRun\":\"retry\"").replace("\"handle\":\"e1\"", "\"handle\":\"e1\",\"reviewRun\":\"previous\"")
+  let retryBody = deliverPlanOf(f, retried, attempts)[0]!.body
+  assert(message: retryBody) { retryBody.contains("span=f1") and !retryBody.contains("span=e1") }
   let body = deliverPlanOf(f, delivering, prov)[0]!.body
   assert(message: body) { body.hasPrefix("Fixes README.\n") }
   assert(message: body) { body.contains("Traces: builder [builder-typo](https://dagger.cloud/vito/traces/t1?span=b1)") }
@@ -1169,7 +1179,7 @@ let checkStackFooters(f: Dagger.Factory!): String! {
     let got = ghEdited(f, JSON.encode(a), fakeGh(a.base, true, ""))
     assert(message: got.url) { got.url.contains(a.body.replace("\n", ";")) }
   }
-  let unsupported = nextState(stepOf(f, ready, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported")))
+  let unsupported = nextState(stepOf(f, ready, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported").replace("\"s2\"", "\"s3\"")))
   assert { deliverPlanOf(f, unsupported, prov)[1]!.body == "Depends on #11\n\n" + upper }
   let changed = nextState(stepOf(f, blocked, settledEv(builderH), stackPlan("s3", "s4").replace("1-core", "1-new")))
   let replaced = deliverPlanOf(f, changed, prov)
@@ -1316,6 +1326,7 @@ let fakeGhScript: String! = '''
   [ -f /tmp/fakegh.base ] || echo "$CUR" > /tmp/fakegh.base
   echo "$*" >> /tmp/fakegh.log
   case "$1 $2" in
+  "api "*) echo h1 ;;
   "pr list") echo 3 ;;
   "pr view")
     case "$*" in
@@ -1359,6 +1370,16 @@ let ghEdited(f: Dagger.Factory!, action: String!, gh: File!): {{base: String!, u
 let checkFactoryGhEdits(source: Workspace!): String! {
   let f = factory(ws: source, githubToken: setSecret(name: "fab-dev-fake-gh-token", plaintext: "ghp_fake"))
   let edit = JSON.encode({{layer: 1, branch: branch1, base: "runner", action: "edit", number: 3, title: "t", body: "b"}})
+  # A changed lower head invalidates a write even with the same tip.
+  let changed = JSON.encode({{workstream: {{id: "typo", repo: "vito/fab", phase: "deliver"}}, round: {{gate: 1}},
+    plan: {{layers: [{{layer: 1, branch: "lower", head: "old"}}, {{layer: 2, branch: branch1, head: "h1"}}]}}}})
+  ["open", "edit", "reopen", "body"].each { action =>
+    let refusal = f.pullWith(state: changed, action: edit.replace("edit", action), gh: fakeGh("runner", false, "unexpected edit"))
+    assert(message: refusal) { refusal.contains("lower moved after review") }
+  }
+  let passed = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
+  let movedTip = stepOf(f, passed, ev("tick"), JSON.encode({{pulls: [{{repo: "vito/fab", number: 1, branch: branch1, state: "OPEN", head: "h2"}}]}}))
+  assert(message: movedTip) { parsed(movedTip).state.failure!.error.contains("moved after review") }
   # Same base, in a stack: no --base at all; title and body rewritten.
   let same = ghEdited(f, edit, fakeGh("runner", true, ""))
   assert(message: same.url) { same.base == "runner" and !same.url.contains("--base") and same.url.contains("pr edit 3 --repo vito/fab --title t") }

@@ -159,8 +159,11 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 
 ## Avoid repeating a write
 
-Some callbacks, including review submissions and builder note writes, can
-retry a brief outage for up to ten minutes. This doesn't cover model calls,
+Ordinary replay-safe callbacks, including builder note writes and non-held
+review submissions, retry outages for up to ten minutes. Held Gate decision
+reads and journal writes retry transport outages until success, a nonretryable
+failure or cancellation. Restore the same listener to let them finish.
+This doesn't cover model calls,
 GitHub or chief actions like starts and steers. After a lost response or
 interrupted turn, check the ledger, transcript and external results before
 asking again. A saved transcript may lack the last action.

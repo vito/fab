@@ -13,6 +13,11 @@ let refusedScript: String! = '''
   head -1 /args | grep -q -- '--connect-timeout 5 --max-time 30 '
   tail -1 /args | grep -q -- '--max-time 5 '
   tail -1 /log | grep -q 'curl: (7)'
+  # Held requests still retry beyond that deadline. HTTP 409 is final.
+  curl() { if [ "$now" -lt 700 ]; then echo 000; return 7; fi; echo 409; }
+  set -- held http://127.0.0.1:1/
+  ( set +e; . /callback ) 2>/held-log && exit 1 || test "$?" = 22
+  tail -1 /held-log | grep -q 'HTTP 409'
   echo 'Refused connection: backoff and timeouts bounded'
 '''
 

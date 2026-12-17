@@ -129,6 +129,7 @@ var migrations = []string{
 	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,
 	// Provenance: where an agent lives, and where a feed entry happened.
 	`ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE agents ADD COLUMN review_run TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE feed ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
@@ -199,6 +200,7 @@ type AgentRow struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	Name      string    `json:"name,omitempty"`
+	ReviewRun string    `json:"reviewRun,omitempty"`
 	// TraceID is the trace of the session it was spawned in, where it
 	// lives; SpanID its loop span, if known (the engine doesn't say yet).
 	TraceID string `json:"traceId,omitempty"`
@@ -972,12 +974,12 @@ func parseQuestionID(id string) (ws, key string, ok bool) {
 	return ws, key, ok && ws != "" && key != ""
 }
 
-const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at, name, trace_id, span_id`
+const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at, name, trace_id, span_id, review_run`
 
 func scanAgent(sc interface{ Scan(...any) error }) (AgentRow, error) {
 	var a AgentRow
 	var c, u string
-	err := sc.Scan(&a.Handle, &a.WS, &a.Role, &a.Unit, &a.State, &a.Error, &a.Waiting, &c, &u, &a.Name, &a.TraceID, &a.SpanID)
+	err := sc.Scan(&a.Handle, &a.WS, &a.Role, &a.Unit, &a.State, &a.Error, &a.Waiting, &c, &u, &a.Name, &a.TraceID, &a.SpanID, &a.ReviewRun)
 	a.CreatedAt, a.UpdatedAt = parseT(c), parseT(u)
 	return a, err
 }

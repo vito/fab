@@ -54,7 +54,7 @@ type Callback {
     let method = if (body == null) { "GET" } else { "POST" }
     # A held, replay-safe journal write can outlive a server rebuild.
     # Its holder (or cancellation of the turn) bounds the retry loop.
-    let mode = if (held and replay) { "held" } else if (body == null or replay) { "retry" } else { "once" }
+    let mode = if (held and (body == null or replay)) { "held" } else if (body == null or replay) { "retry" } else { "once" }
     let c = client.withServiceBinding("fab", fab)
       .withEnvVariable("NONCE", Random.string)
     let args = ["sh", "/callback", mode, `http://fab:${port}${path}`]

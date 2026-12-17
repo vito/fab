@@ -643,6 +643,14 @@ let delivering(d: Step!, o: Observed!): Step! {
     return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
   }
   let pulled = o.pulls
+  # A ref can still race a write. Do not mark a different OPEN head
+  # synced to this verdict. Later merge polls are observations only.
+  if (d.state.synced < d.state.round.gate) {
+    let moved = activeLayers(d.state).find { l => pulled.any { p => p.branch == l.branch and p.state == "OPEN" and p.head != "" and p.head != l.head } }
+    if (moved != null) {
+      return d.fail("deliver", moved.branch + " moved after review. Restore the reviewed head or steer for a new review.")
+    }
+  }
   if (pulled.isEmpty and !allMerged(d.state)) {
     return d.fail("deliver", "no pull request was opened")
   }
@@ -1740,9 +1748,16 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   let gateNames: [String!]! = []
   rounds.each { n =>
     let prefix = `r${toString(n)}/`
-    let mine = linked.filter { a => a.role == "gate" and a.name.hasPrefix(prefix) }
+    # Retry can reuse a round number. Join provenance by the handles
+    # sealed in this run, not by a display label shared with failed runs.
+    let review = gatesOf(s).find { g => g.round == n }.review
+    let candidates = linked.filter { a => a.role == "gate" and a.name.hasPrefix(prefix) }
+    gateNames += candidates.map { a => a.handle }
+    let mine = candidates.filter { a =>
+      if (a.reviewRun != "") { review != null and review.run == a.reviewRun }
+      else { review == null or review.reviewers.isEmpty or review.reviewers.any { x => x.handle == a.handle } }
+    }
     if (!mine.isEmpty) {
-      gateNames += mine.map { a => a.handle }
       parts += [`gate round ${toString(n)} ` + mine.map { a => link(a.name.trimPrefix(prefix), a.url) }.join(", ")]
     } else if (sessionTrace != null) {
       usedSession = true

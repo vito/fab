@@ -760,12 +760,15 @@ type Factory {
   # for the builder's opening task and refreshed for each gate attempt.
   # "" without fab, when nothing is decided, or when fab can't be reached:
   # the builder still has brief().
-  let scopeDecisions(s: State!): String! {
+  let scopeDecisions(s: State!, held: Boolean! = false): String! {
     let f = fabSvc
     if (f == null) {
       return ""
     }
     let path = `/v1/brief?fold=decisions&scope=${s.workstream.wsid}`
+    # A held Gate may wait through a rebuild. Never turn an outage or
+    # rejected read into permission to review without the constraints.
+    if (held) { return callback.request(fab: f, path: path, held: true).contents.trimSpace }
     callback.request(fab: f, path: path).contents.trimSpace rescue {
       err: Error! => logged(`could not read ${s.workstream.wsid}'s decisions from fab; proceeding without them: ${plain(err.message)}`)
     }
@@ -842,7 +845,7 @@ type Factory {
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),
-      decisions: scopeDecisions(s),
+      decisions: scopeDecisions(s, nonce != ""),
       briefing: gateBriefing(s),
       finders: gateFinders,
       since: since,
@@ -904,7 +907,7 @@ type Factory {
           if (current != "" and current != pr.head) {
             let rest = a
             rest.action = "open"
-            let fresh = pullAction(s, rest)
+            let fresh = pullAction(after, rest)
             pulls += [fresh]
             after = withPulls(after, [fresh])
             opened = true
@@ -989,7 +992,12 @@ type Factory {
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
     let g = s.lastGate
     let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and (writes or a.action == "reopen")
+    # Use the pinned plan, not a fresh snapshot on rejoin. Check all
+    # surviving heads immediately before each write, after any attachment
+    # downloads. The lower PR may already have merged and lost its ref.
+    let refs = if (s.round.gate > 0) { activeLayers(s).map { l => l.branch + " " + l.head } } else { [] }
     let ctr = withGh
+      .withEnvVariable("REVIEWED", refs.join("\n"))
       .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("NUM", toString(a.number ?? 0))
@@ -1299,6 +1307,18 @@ let pullScript: String! = """
   for p in $ATTACH; do
     set -- "$@" --attach "$p"
   done
+  check_heads() {
+    while read -r branch expected; do
+      [ -n "$branch" ] || continue
+      actual=$(gh api "repos/$REPO/git/ref/heads/$branch" --jq '.object.sha') || exit 1
+      if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+        echo "$branch moved after review ($expected to $actual). Restore the reviewed head or steer for a new review." >&2
+        exit 1
+      fi
+    done <<EOF
+  $REVIEWED
+  EOF
+  }
   check_draft() {
     if [ "$DRAFT_ONLY" = 1 ] && [ "$2" != true ]; then
       if [ "$ACTION" = reopen ]; then
@@ -1322,6 +1342,7 @@ let pullScript: String! = """
   EOF
     [ "$state" = OPEN ] || return 0
     check_draft "$n" "$draft"
+    check_heads
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1337,6 +1358,7 @@ let pullScript: String! = """
   open)
     num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
     if [ -z "$num" ]; then
+      check_heads
       url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
@@ -1351,6 +1373,7 @@ let pullScript: String! = """
       draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
       check_draft "$num" "$draft"
     fi
+    check_heads
     if [ "$ACTION" = body ]; then
       gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
     else

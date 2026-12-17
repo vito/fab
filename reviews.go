@@ -241,8 +241,8 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 		j.Handles[in.Name] = in.Handle
 		a := StepAgent{Handle: in.Handle, Name: fmt.Sprintf("r%d/%s", j.Round, in.Name), Role: "gate"}
 		t := now()
-		_, err = tx.ExecContext(ctx, `INSERT INTO agents(handle,ws,role,name,state,waiting,trace_id,created_at,updated_at)
-			VALUES(?,?,?,?,?,1,?,?,?)`, a.Handle, ws, a.Role, a.Name, in.State, trace.String, t, t)
+		_, err = tx.ExecContext(ctx, `INSERT INTO agents(handle,ws,role,name,state,waiting,trace_id,created_at,updated_at,review_run)
+			VALUES(?,?,?,?,?,1,?,?,?,?)`, a.Handle, ws, a.Role, a.Name, in.State, trace.String, t, t, j.Run)
 		if err == nil {
 			err = addFeed(WithTrace(ctx, trace.String, ""), tx, ws, "agent.added", a)
 		}
