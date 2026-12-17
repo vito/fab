@@ -1179,6 +1179,23 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   assert { recovered.state.round.repairGate == null and !f.replacementTask(state: failedSteer, kickback: false).contains("answerFinding(round: 2") }
   let resumed = f.replacementTask(state: stopped, kickback: false, guidance: "Guidance from the owner:\n> Keep legacy answers working.")
   assert(message: resumed) { resumed.contains(live) and resumed.contains("Guidance from the owner:\n> Keep legacy answers working.") and !resumed.contains("Historical review") }
+
+  let initial = f.replacementTask(state: start, kickback: false, resuming: false)
+  assert { initial.contains("head of main (detached HEAD)") and resumed.contains("where an earlier builder left off") }
+  assert { !initial.contains("Fix the rule") }
+  [initial, fresh, resumed].each { opening =>
+    ["main observable guarantee", "most plausible nearby case", "where the caller or user consumes it",
+     "Would this check fail", "preview, mock or intermediate success", "failure before and success after",
+     "expected vs observed", "verification limits"].each { phrase =>
+      assert(message: `missing ${phrase} in:\n${opening}`) { opening.contains(phrase) }
+    }
+  }
+  # Retry can already carry the full assignment as pending guidance.
+  let replay = f.replacementTask(state: stopped, kickback: false, guidance: live)
+  [live, fresh, guided, resumed, replay].each { repair =>
+    assert(message: repair) { repair.split("Fix the rule, not just the example").length == 2 }
+    assert { repair.contains("invariant") and repair.contains("alternate path or ordering") and repair.contains("must remain unaffected") }
+  }
   "scope: live and replacement builders get the same kick-back, not a new brief"
 }
 
@@ -1325,7 +1342,11 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
   let rr = parsed(reopened)
   assert { rr.transitions.map { t => [t.from, t.to] } == [["done", "build"]] and rr.state.round.kickbacks == 0 }
   let history = f.replacementTask(state: nextState(reopened), kickback: false)
-  assert(message: history) { history.contains("Context only") and history.contains("BLOCK · private report") and !history.contains("answerFinding") }
+  assert(message: history) { history.contains("main observable guarantee") and history.contains("Context only") and history.contains("BLOCK · private report") }
+  assert { rr.state.round.repairGate == null and rr.sends[0]!.message.contains("Also the footer.") }
+  [rr.sends[0]!.message, history].each { message =>
+    assert(message: message) { !message.contains("answerFinding") and !message.contains("Fix the rule") }
+  }
   let regated = nextState(stepOf(f, nextState(reopened), settledEv(builderH), idle("footer fixed", "h9")))
   let rb = parsed(stepOf(f, regated, ev("tick"), gateSaid("h9", blockReport)))
   assert { rb.transitions.map { t => [t.from, t.to] } == [["gate", "build"]] and rb.questions.isEmpty }
