@@ -236,6 +236,49 @@ func parkedDraft(t *testing.T) (*httptest.Server, *Runner, *fakeGitHub) {
 	return srv, r, gh
 }
 
+func TestAbandonReleasedBuilder(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.builderHead = strings.Repeat("a", 40)
+	e.agents["builder"] = "IDLE"
+	r, ctx := newTestRunner(t, e)
+	if _, err := e.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	failedGate(t, r, "builder", e.builderHead)
+	_, info, _ := e.HeldSession(upgradeWS)
+	if _, err := r.upgradeSession(ctx, upgradeWS, generation(info)); err != nil {
+		t.Fatal(err)
+	}
+	e.lose("builder")
+	w, state, _ := r.Store.Workstream(ctx, upgradeWS)
+	p, err := r.planAbandon(ctx, w, State(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.abandon(ctx, upgradeWS, abandonOptions{DeleteOptions: DeleteOptions{Token: p.Token}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAbandonStoppedBuilder(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	_, raw, _ := r.Store.Workstream(t.Context(), abandonWS)
+	for _, a := range State(raw).Agents() {
+		if a.Role == "builder" {
+			if _, err := r.StopAgent(t.Context(), a.Handle); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if len(gh.calls) != 1 || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
 func TestAbandonBusyBuilder(t *testing.T) {
 	srv, r, gh := parkedDraft(t)
 	url := wsURL(abandonWS) + "/abandon"
@@ -256,6 +299,30 @@ func TestAbandonBusyBuilder(t *testing.T) {
 	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
 	if len(gh.calls) != 0 || !r.SessionHeld(t.Context(), abandonWS) {
 		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonQuestionChain(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			srv, r, _ := parkedDraft(t)
+			url := wsURL(abandonWS) + "/abandon"
+			const first, second = abandonWS + "/which", abandonWS + "/more"
+			call(t, srv, "POST", "/v1/notes", map[string]any{"id": second, "kind": "QUESTION", "text": "What else?", "blockedBy": []string{first}}, 201, nil)
+			if shared {
+				call(t, srv, "POST", "/v1/notes", map[string]any{"id": "sample/other", "kind": "TASK", "text": "Other", "blockedBy": []string{second}}, 201, nil)
+			}
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			if shared && len(p.Shared) != 2 || !shared && !slices.Equal(p.Questions, []string{second, first}) {
+				t.Fatal(p)
+			}
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+			x, err := r.Store.NoteIndex(t.Context())
+			if err != nil || x.Notes[first].NeedsAnswer() != shared || x.Notes[second].NeedsAnswer() != shared {
+				t.Fatal("unexpected question status", err)
+			}
+		})
 	}
 }
 

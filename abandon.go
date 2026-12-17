@@ -75,11 +75,33 @@ func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string, shared *[]stri
 	if err != nil {
 		return nil, err
 	}
+	owned := map[string]bool{}
 	var ids []string
 	for id, n := range x.Notes {
 		if n.NeedsAnswer() {
 			if task, ok := x.EnclosingTask(id); ok && task.ID == ws {
+				owned[id] = true
 				ids = append(ids, id)
+			}
+		}
+	}
+	// A chain of obsolete questions should retire together. Seed only
+	// from surviving dependents and keep their full prerequisite chains.
+	keep := map[string]bool{}
+	var preserve func(string)
+	preserve = func(id string) {
+		if !owned[id] || keep[id] {
+			return
+		}
+		keep[id] = true
+		for _, prerequisite := range x.Blockers(id) {
+			preserve(prerequisite)
+		}
+	}
+	for _, id := range ids {
+		for _, other := range x.Blocks(id) {
+			if other != ws && !owned[other] {
+				preserve(id)
 			}
 		}
 	}
@@ -87,8 +109,10 @@ func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string, shared *[]stri
 	*shared = []string{}
 	var notes []Note
 	for _, id := range ids {
-		dependents := slices.DeleteFunc(slices.Clone(x.Blocks(id)), func(other string) bool { return other == ws })
-		if len(dependents) > 0 {
+		if keep[id] {
+			dependents := slices.DeleteFunc(slices.Clone(x.Blocks(id)), func(other string) bool {
+				return other == ws || owned[other] && !keep[other]
+			})
 			*shared = append(*shared, id+" → "+strings.Join(dependents, ", "))
 			continue
 		}
@@ -257,11 +281,20 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 			if agent.Role != "builder" {
 				continue
 			}
+			// Upgrading a session retains the old handle for history, not
+			// a live agent in the replacement holder. Unknown is not released.
+			row, err := r.Store.Agent(ctx, agent.Handle)
+			if err != nil {
+				return fmt.Errorf("cannot verify builder record: %w", err)
+			}
+			if row.State == "RELEASED" {
+				continue
+			}
 			live, err := r.Agents.State(ctx, agent.Handle)
 			if err != nil {
 				return fmt.Errorf("cannot check builder: %w", err)
 			}
-			if live != "IDLE" && !(w.Phase == "failed" && (live == "STOPPED" || live == "FAILED")) {
+			if live != "IDLE" && live != "STOPPED" && !(w.Phase == "failed" && live == "FAILED") {
 				return fmt.Errorf("builder is %s; wait for an empty mailbox and idle builder before abandoning", live)
 			}
 		}
