@@ -140,14 +140,19 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 		Plan struct {
 			Layers []struct{ Branch, Head string }
 		}
-		LastBuild     struct{ Head string }
-		Failure       struct{ Pending string }
+		LastBuild struct{ Head string }
+		Failure   struct {
+			Pending  string
+			Steers   []struct{}
+			Guidance []string
+		}
 		PendingSteers []string
 	}
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return err
 	}
-	if len(state.PendingSteers) > 0 || state.Failure.Pending != "" {
+	f := state.Failure
+	if len(state.PendingSteers) > 0 || f.Pending != "" || len(f.Steers) > 0 || len(f.Guidance) > 0 {
 		return errors.New("messages pending for the builder")
 	}
 	layers := state.Plan.Layers

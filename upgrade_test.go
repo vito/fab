@@ -29,23 +29,52 @@ func (p *pushedBranch) BranchHead(_ context.Context, repo, branch string) (strin
 // resume this gate, and only in response to a subsequent owner answer.
 func failedGate(t *testing.T, r *Runner, builder, head string) {
 	t.Helper()
+	seedUpgradeFailure(t, r, builder, head, `{"phase":"gate","error":"fixture"}`)
+}
+
+func seedUpgradeFailure(t *testing.T, r *Runner, builder, head, failure string) {
+	t.Helper()
 	ctx := t.Context()
 	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: upgradeWS, Repo: "dagger/cloud", Base: "main", Title: "Anchors", Brief: "link spans"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := QuestionSpec{ID: "Q-2", Kind: "failed", Text: "gate failed", Options: []string{"Retry", "Abandon"}, Recommended: "Retry"}
+	q := QuestionSpec{ID: "Q-2", Kind: "failed", Text: "step failed", Options: []string{"Retry", "Abandon"}, Recommended: "Retry"}
 	state := fmt.Sprintf(`{"schema":1,"workstream":{"id":%q,"title":"Anchors","brief":"link spans","repo":"dagger/cloud","base":"main","phase":"failed"},
 		"agents":[{"role":"builder","handle":%q,"unit":"U1"}],"round":{"build":1,"gate":1},
 		"plan":{"layers":[{"layer":1,"branch":%q,"head":%q,"title":"Anchors","body":"![example](tmp/example.png)"}],"byBuilder":true,"images":"keep"},
-		"lastBuild":{"round":1,"head":%q,"reply":"pushed"},"failure":{"phase":"gate","error":"fixture"},
-		"questions":[{"id":"Q-2","kind":"failed","text":"gate failed","options":["Retry","Abandon"],"recommended":"Retry"}]}`, upgradeWS, builder, upgradeBranch, head, head)
+		"lastBuild":{"round":1,"head":%q,"reply":"pushed"},"failure":%s,
+		"questions":[{"id":"Q-2","kind":"failed","text":"step failed","options":["Retry","Abandon"],"recommended":"Retry"}]}`, upgradeWS, builder, upgradeBranch, head, head, failure)
 	res := StepResult{State: State(state), Questions: []QuestionSpec{q}}
 	raw, _ := json.Marshal(res)
 	if err := r.Store.ApplyStep(WithTrace(ctx, r.noteSession(ctx, upgradeWS), ""), ev, raw, res, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.GitHub = &pushedBranch{head: head}
+}
+
+func TestUpgradeRefusesUndeliveredMessages(t *testing.T) {
+	for name, field := range map[string]string{
+		"pending":  `"pending":"Resume the build."`,
+		"steer":    `"steers":[{"text":"Use the first image."}]`,
+		"guidance": `"guidance":["Keep the title."]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFakeGQL(t, DemoFactory{})
+			e.builderHead = strings.Repeat("a", 40)
+			e.agents["builder"] = "IDLE"
+			r, ctx := newTestRunner(t, e)
+			if _, err := e.Session(ctx, upgradeWS); err != nil {
+				t.Fatal(err)
+			}
+			seedUpgradeFailure(t, r, "builder", e.builderHead, `{"phase":"build","error":"lookup failed",`+field+`}`)
+			_, info, _ := e.HeldSession(upgradeWS)
+			_, err := r.upgradeSession(ctx, upgradeWS, generation(info))
+			if err == nil || !strings.Contains(err.Error(), "messages pending for the builder") || e.count(&e.released, upgradeWS) != 0 {
+				t.Fatalf("wanted refusal without releasing the session, got %v", err)
+			}
+		})
+	}
 }
 
 func TestUpgradeRefusesPendingAndRunningStep(t *testing.T) {

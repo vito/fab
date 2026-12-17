@@ -24,7 +24,7 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let thread: {{conversation: {{id: String!}}!, messages: [{{images: [{{id: String!}}!]}}!]!}}! = JSON.decode(sent)
   let ids = [3, 2, 1, 0].map { i => thread.messages[0]!.images![i]!.id }
   let bound = fab(fab: svc, persistent: true, conversation: thread.conversation.id, turn: 1)
-  let text = "Compare the four views."
+  let text = "Compare the first image with the other three views."
   let outside = chief.steer(workstream: "shots", text: text, imageIds: ids) rescue { e: Error! => e.message }
   assert { outside.contains("current conversation") }
   let mismatch = bound.steer(workstream: "shots", text: text, imageIds: ids, captions: ["oops"]) rescue { e: Error! => e.message }
@@ -49,13 +49,28 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let opened = agent(probe).send("Start").ref
   let prefix = JSON.encode(agent(probe).wait.messages.{{role, origin.{{kind, agentName, ref, replyTo}}, content.{{kind, text}}}})
   let recording = prefix.trimSuffix("]") + `,{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"a","toolName":"contents","arguments":"{}"}]}]`
+  # Distinguish the TASK, two queued steers and the steer that unblocks
+  # them. The latter reuses images, but numbering still starts over.
+  let task = body.images[3]!
+  let first = "Use the first image for the collapsed trace."
+  let second = "Use the first image here for the expanded trace."
+  let grouped = [{{heading: first, indices: [0]}}, {{heading: second, indices: [1, 2]}}, {{heading: text, indices: [0, 1, 2, 3]}}]
+  let opening = [{{heading: "TASK", indices: [3]}}] + grouped
   let live = seed.withModel("recording/" + recording.toBase64).spawn(name: "steer-check").handle
+  let pending = JSON.encode({{
+    privateRepo: false, waitingOn: ["shots/layout"], agents: [{{role: "builder", handle: live}}],
+    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", model: "recording/W10=", images: [task]}},
+  }})
+  grouped.takeFirst(2).each { group =>
+    let event = JSON.encode({{kind: "steer", text: group.heading, images: group.indices.map { i => body.images[i]! }, waitingOn: ["shots/layout"]}})
+    let saved = f.step(state: pending, event: event)
+    assert { parsed(saved).sends.isEmpty and parsed(saved).waits.isEmpty }
+    pending = nextState(saved)
+  }
   let running = agent(live).send("Start").ref
   [false, true].each { released =>
     let handle = if (released) { "gone-" + Random.string } else { live }
-    let phase = if (released) { "done" } else { "build" }
-    let state = JSON.encode({{privateRepo: false, workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: phase, model: "recording/W10="}}, agents: [{{role: "builder", handle: handle}}]}})
-    let result = f.step(state: state, event: JSON.encode(body))
+    let result = f.step(state: pending.replace(live, handle), event: JSON.encode(body))
     let step = parsed(result)
     assert(message: result) { step.state.workstream.phase == "build" and step.waits.length == 1 }
     let target = step.waits[0]!.agent
@@ -64,17 +79,105 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
       let sent: {{sends: [{{delivery: String!}}!]!}}! = JSON.decode(result)
       assert(message: result) { sent.sends[0]!.delivery == "STEERED" }
     }
-    let messages = agent(target).wait.messages.{{role, content.{{kind, text, mimeType, data}}}}
-    let user = messages.filter { m => toString(m.role) == "USER" and m.content[0]!.kind == LLMContentBlockKind.TEXT }
-    assert { if (released) { user.length == 1 } else { user.length == 2 } }
-    let blocks = user.takeLast[0]!.content
-    assert { blocks.length == 9 and blocks[0]!.text.contains(text) }
-    captions.each { caption, i =>
-      let label = blocks[1 + 2 * i]!
-      let img = blocks[2 + 2 * i]!
-      assert { label.text.contains(caption) and label.text.contains(ids[i]!) }
-      assert { img.kind == LLMContentBlockKind.IMAGE and img.mimeType == "image/png" and toString(img.data) == pngs[i] }
+    checkSteerBlocks(target, if (released) { 1 } else { 2 }, if (released) { opening } else { grouped }, ids, captions, pngs, [first, second, text])
+  }
+
+  # Use the settled recording as the live builder. Without a tunnel the
+  # send fails after observation. The first Retry then fails *in* observation.
+  let offline = factory(ws: source)
+  let failed = offline.step(state: pending.replace(live, probe), event: JSON.encode(body))
+  let failure = parsed(failed)
+  assert(message: failed) { failure.sends.isEmpty and failure.state.failure!.error.contains("no tunnel") }
+  let lookup = JSON.encode({{error: "branch head unavailable"}})
+  let again = stepOf(f, nextState(failed), answerEv("Q-1", "Retry\nuse dark"), lookup)
+  assert { parsed(again).sends.isEmpty and parsed(again).questions[0]!.id == "Q-2" }
+  let light = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry\nuse light", delivery: {{}}}})
+  let later = stepOf(f, nextState(again), light, lookup)
+  let missedRetry = offline.step(state: nextState(again), event: light)
+  assert { parsed(missedRetry).state.failure!.error.contains("no tunnel") }
+  let plain = JSON.encode({{kind: "answered", question: "Q-3", answer: "Retry", delivery: {{}}}})
+  let corrections = "Guidance from the owner:\n> use dark\n\nLatest guidance from the owner:\n> use light"
+  # Independent, unblocked steers A and B: fail A during delivery and B
+  # before delivery. Even a queued answer to A must not Retry B's batch.
+  let ready = JSON.encode({{
+    privateRepo: false, agents: [{{role: "builder", handle: probe}}],
+    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", model: "recording/W10=", images: [task]}},
+  }})
+  let a = JSON.encode({{kind: "steer", text: first, images: [body.images[0]!]}})
+  let b = JSON.encode({{kind: "steer", text: second, images: [body.images[1]!, body.images[2]!]}})
+  let missed = offline.step(state: ready, event: a)
+  assert { parsed(missed).sends.isEmpty and parsed(missed).state.failure!.error.contains("no tunnel") }
+  let both = stepOf(f, nextState(missed), b, lookup)
+  assert { parsed(both).state.questions.map { q => q.id } == ["Q-2"] }
+  let stale = f.step(state: nextState(both), event: answerEv("Q-1", "Retry"))
+  assert { parsed(stale).sends.isEmpty and parsed(stale).state.questions.map { q => q.id } == ["Q-2"] }
+  let retry = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry", delivery: {{}}}})
+  # Reopening after Abandon: a replacement gets the old steers and
+  # images as history, not as part of its newest instruction.
+  let abandoned = nextState(stepOf(f, nextState(again), answerEv("Q-2", "Abandon"), none))
+  let retired: {{failure: {{steers: [Decoded!]!, guidance: [String!]!, images: [Decoded!]!, imageGroups: [Decoded!]!}}!}}! = JSON.decode(abandoned)
+  assert { retired.failure.steers.isEmpty and retired.failure.guidance.isEmpty and retired.failure.images.isEmpty and retired.failure.imageGroups.isEmpty }
+  let reopened = parsed(f.step(state: abandoned.replace(probe, "gone-" + Random.string), event: steerEv("Just rename it.")))
+  let replacement = reopened.waits[0]!.agent
+  checkSteerBlocks(replacement, 1, opening, ids, captions, pngs, [first, second, text, "it is why you were started:\n> Just rename it."])
+
+  # Retry guidance can be the only outstanding input before a new steer.
+  let buildError = nextState(stepOf(f, ready, ev("tick"), lookup))
+  let advice = "Leave the links alone."
+  let advised = nextState(stepOf(f, buildError, answerEv("Q-1", "Retry\n" + advice), lookup))
+  # In a repair round the same annotation belongs to the superseded
+  # assignment. A replacement must get just the new steer instead.
+  let repairing = advised.replace("\"repairGate\":null", "\"repairGate\":1").replace(probe, "gone-" + Random.string)
+  let unrelated = parsed(f.step(state: repairing, event: b))
+  checkSteerBlocks(unrelated.waits[0]!.agent, 1, [opening[0]!, grouped[1]!], ids, captions, pngs, ["it is why you were started:\n> " + second])
+  let cases = [
+    {{state: advised, event: b, groups: [grouped[1]!], instructions: [advice, second]}},
+    {{state: nextState(again), event: light, groups: grouped, instructions: [first, second, text, corrections]}},
+    {{state: nextState(later), event: plain, groups: grouped, instructions: [first, second, text, corrections]}},
+    {{state: nextState(missedRetry), event: plain, groups: grouped, instructions: [first, second, text, corrections]}},
+    {{state: nextState(stale), event: retry, groups: grouped.takeFirst(2), instructions: [first, second]}},
+    {{state: nextState(missed), event: b, groups: grouped.takeFirst(2), instructions: [first, second]}},
+  ]
+  cases.each { recovery, i =>
+    [false, true].each { released =>
+      let state = recovery.state
+      if (released) { state = state.replace(probe, "gone-" + Random.string) }
+      let result = f.step(state: state, event: recovery.event)
+      let step = parsed(result)
+      assert(message: result) { step.state.failure == null and step.waits.length == 1 }
+      let target = step.waits[0]!.agent
+      assert { if (released) { target != probe and step.sends.isEmpty } else { target == probe and step.sends.length == 1 } }
+      let groups = if (released) { opening.takeFirst(1) + recovery.groups } else { recovery.groups }
+      checkSteerBlocks(target, if (released) { 1 } else { 2 + i }, groups, ids, captions, pngs, recovery.instructions)
     }
   }
+  null
+}
+
+let checkSteerBlocks(target: String!, turns: Int!, groups: [{{heading: String!, indices: [Int!]!}}!]!, ids: [String!]!, captions: [String!]!, pngs: [String!]!, guidance: [String!]!): Void {
+  let messages = agent(target).wait.messages.{{role, content.{{kind, text, mimeType, data}}}}
+  let user = messages.filter { m => toString(m.role) == "USER" and m.content[0]!.kind == LLMContentBlockKind.TEXT }
+  assert { user.length == turns }
+  let blocks = user.takeLast[0]!.content
+  # Exactly once, in order, in the assignment itself. The media headers
+  # below intentionally identify the steer a second time beside its images.
+  let remaining = blocks[0]!.text
+  guidance.each { text =>
+    assert { blocks[0]!.text.split(text).length == 2 and remaining.contains(text) }
+    remaining = remaining.split(text)[1]!
+  }
+  let pos = 1
+  groups.each { group =>
+    assert { blocks[pos]!.kind == LLMContentBlockKind.TEXT and blocks[pos]!.text.contains(group.heading) }
+    pos += 1
+    group.indices.each { i, local =>
+      let label = blocks[pos]!
+      let img = blocks[pos + 1]!
+      assert { label.text == `Private image ${local + 1} (${ids[i]!}; do not publish): ${captions[i]!}` }
+      assert { img.kind == LLMContentBlockKind.IMAGE and img.mimeType == "image/png" and toString(img.data) == pngs[i] }
+      pos += 2
+    }
+  }
+  assert { blocks.length == pos }
   null
 }

@@ -134,8 +134,8 @@ type Step {
     self
   }
 
-  let send(handle: String!, message: String!, images: [PrivateImage!]! = []): Step! {
-    sends += [Send(agent: handle, message: message, resume: true, images: images)]
+  let send(handle: String!, message: String!, images: [PrivateImage!]! = [], groups: [ImageGroup!]! = []): Step! {
+    sends += [Send(agent: handle, message: message, resume: true, images: images, imageGroups: groups)]
     self
   }
 
@@ -173,6 +173,9 @@ type Step {
   # Into "failed" without a question (the owner chose it).
   let stop(where: String!, error: String!): Step! {
     let d = if (current == "failed") { self } else { move("failed", error) }
+    # A new failure supersedes the old Retry even on failed -> failed,
+    # where there is no phase transition to retire the previous question.
+    d.state.questions = []
     d.state.failure = Failure(phase: where, error: error)
     d.waits = []
     d.again = false
@@ -844,7 +847,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed") {
-    return retrying(r, o, i, retryGuidance(d.state, e))
+    return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
     if (i == 1) {
@@ -879,10 +882,12 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
 }
 
 let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
+  let f = d.state.failure
   if (i == 1) {
+    # Retire the delivery batch, not the diagnostic or workstream history.
+    if (f != null) { d.state.failure = Failure(phase: f.phase, error: f.error) }
     return d.note("the owner abandoned the workstream")
   }
-  let f = d.state.failure
   let where = if (f != null) { f.phase } else { "build" }
   if (where == "gate" or where == "deliver") {
     let r = if (guidance == "") { d } else { d.note("guidance has no use when retrying " + where + ": ignored") }
@@ -890,7 +895,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   }
   let err = o.error
   if (err != null) {
-    return d.fail("build", err)
+    return retryFailed(d, err, f, guidance)
   }
   if (o.spawned != null) {
     return building(d, o)
@@ -899,7 +904,8 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (b == null) {
     return d.move("build", "the owner asked to retry").andTick
   }
-  d.send(b.handle, retryMessage(d.state, guidance), f.images ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
+  let message = retryMessage(d.state, retryGuidance(d.state, guidance))
+  d.send(b.handle, message, f.images ?? [], f.imageGroups ?? []).move("build", "the owner asked to retry").waitOn(b.handle)
 }
 
 # A steer outside build starts new work, even from failed (unlike Retry).
@@ -907,6 +913,50 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
 let forSteer(s: State!): State! {
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
+  }
+  s
+}
+
+let imageGroup(e: Event!): [ImageGroup!]! {
+  if (e.images.isEmpty) { return [] }
+  [ImageGroup(text: (e.text ?? "").trimSpace, count: e.images.length)]
+}
+
+# Observation (immediate replacement) and decision (later replacements)
+# must extend the same history, even while the builder is parked.
+let withSteerImages(w: Workstream!, e: Event!): Workstream! {
+  w.images += e.images
+  w.imageGroups += imageGroup(e)
+  w
+}
+
+# A steer starts new work outside build. Carry undelivered owner input,
+# never an old factory assignment or the wrapper of a failed Retry.
+let steerBatch(s: State!, e: Event!): [PendingSteer!]! {
+  let f = s.failure ?? Failure()
+  let queued = s.pendingSteers.map { t => PendingSteer(text: t) }
+  # An annotated Retry may be the first missed owner input. Leave it
+  # behind only if it belonged to a repair rather than a steer.
+  let repair = s.round.repairGate != null and f.steers.isEmpty
+  let before = if (repair) { [] } else { f.guidance }
+  f.steers + queued + [PendingSteer(text: (e.text ?? "").trimSpace, before: before)]
+}
+
+let batchText(steers: [PendingSteer!]!): String! {
+  steers.flatMap { t => t.before + [t.text] }.join("\n\n")
+}
+
+let steerEntry(text: String!): String! {
+  "Steer from the owner: " + text
+}
+
+# A replacement gets the outstanding batch in its instructions. Omit that
+# exact suffix from the opening brief only, not the persistent history.
+let beforeBatch(s: State!): State! {
+  let steers = s.failure.steers ?? []
+  if (!steers.isEmpty) {
+    let suffix = steers.map { t => steerEntry(t.text) }.join("\n\n")
+    s.workstream.brief = s.workstream.brief.trimSuffix(suffix).trimSpace
   }
   s
 }
@@ -919,31 +969,40 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   # Into the brief either way: the gate reads the brief, and a builder
   # spawned later starts from it.
   let r = d
-  r.state.workstream.brief = (r.state.workstream.brief + "\n\nSteer from the owner: " + text).trimSpace
-  r.state.workstream.images += e.images
+  r.state.workstream.brief = (r.state.workstream.brief + "\n\n" + steerEntry(text)).trimSpace
+  r.state.workstream = withSteerImages(r.state.workstream, e)
   let images = r.state.pendingImages + e.images
+  let groups = r.state.pendingGroups + imageGroup(e)
   if (!r.state.waitingOn.isEmpty) {
     r.state.waitingOn = e.waitingOn
     if (!e.waitingOn.isEmpty) {
       r.state.pendingSteers += [text]
       r.state.pendingImages = images
+      r.state.pendingGroups = groups
       return r.note("steer saved; still waiting on you: " + e.waitingOn.join(", "))
     }
-    text = (r.state.pendingSteers + [text]).join("\n\n")
     r.state.pendingSteers = []
     r.state.pendingImages = []
+    r.state.pendingGroups = []
   }
   let b = builderOf(r.state)
   if (b == null) {
     return r.note("no builder yet: the steer was added to the brief")
   }
   r.state = forSteer(r.state)
+  let batch = steerBatch(d.state, e)
+  let f = d.state.failure
+  if (f != null and !f.steers.isEmpty) {
+    images = f.images + images
+    groups = f.imageGroups + groups
+  }
+  let steer = Send(agent: b.handle, message: steerMessage(batchText(batch)), resume: true, images: images, imageGroups: groups)
   let phase = r.state.workstream.phase
   let err = o.error
   if (err != null) {
     # Through build, as a failed send is: done -> failed is no transition.
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
-    return moved.fail("build", err)
+    return sendFailed(moved, err, [steer], batch)
   }
   if (phase == "deliver" or phase == "done") {
     # New work after delivery: the kick-back budget starts over.
@@ -963,7 +1022,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.waitOn(spawned)
   }
-  r = r.send(b.handle, steerMessage(text), images)
+  r.sends += [steer]
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
@@ -977,33 +1036,45 @@ let steerGuidance(text: String!): String! {
 
 # Sends failed to reach the builder: the step fails instead, keeping the
 # undelivered messages for the retry to deliver.
-let sendFailed(d: Step!, failures: [String!]!, undelivered: [Send!]!): Step! {
-  let error = "could not reach the builder: " + failures.join("; ")
+let sendFailed(d: Step!, error: String!, undelivered: [Send!]!, steers: [PendingSteer!]!): Step! {
   let r = d.fail("build", error)
   r.state.failure = Failure(
     phase: "build", error: error,
     images: undelivered.flatMap { m => m.images },
-    pending: undelivered.map { m => m.message }.join("\n\n---\n\n"),
+    imageGroups: undelivered.flatMap { m => m.imageGroups },
+    steers: steers,
+    pending: if (steers.isEmpty) { undelivered.map { m => m.message }.join("\n\n---\n\n") } else { "" },
   )
   r
 }
 
-# What a retry tells the builder beyond the failure: the owner's free-text
-# answer and the messages that never reached it.
-let retryGuidance(s: State!, e: Event!): String! {
-  if (e.kind != "answered") {
-    return ""
-  }
+# Neither a failed lookup nor a failed send delivers the retry. Keep the
+# original payload, not the rendered retry with its now stale diagnostic.
+let retryFailed(d: Step!, error: String!, prior: Failure, guidance: String!): Step! {
+  let r = d.fail("build", error)
+  let next = prior ?? Failure(phase: "build")
+  next.error = error
+  if (guidance != "") { next.guidance += [guidance] }
+  r.state.failure = next
+  r
+}
+
+# Present corrections in submission order regardless of which Retry succeeds.
+let retryGuidance(s: State!, guidance: String!): String! {
   let parts: [String!]! = []
-  let g = guidanceOf(s, e)
-  if (g != "") {
-    parts += ["Guidance from the owner:\n" + quoted(g)]
+  let f = s.failure ?? Failure()
+  if (f.pending.trimSpace != "") {
+    parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
   }
-  let f = s.failure
-  if (f != null) {
-    if (f.pending.trimSpace != "") {
-      parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
-    }
+  if (!f.steers.isEmpty) {
+    parts += [steerMessage(batchText(f.steers))]
+  }
+  let answers = f.guidance
+  if (guidance != "") { answers += [guidance] }
+  answers.each { text, i =>
+    let latest = i > 0 and i == answers.length - 1
+    let label = if (latest) { "Latest guidance from the owner:" } else { "Guidance from the owner:" }
+    parts += [label + "\n" + quoted(text)]
   }
   parts.join("\n\n")
 }

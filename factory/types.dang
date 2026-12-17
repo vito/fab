@@ -13,6 +13,7 @@ type Workstream {
   """
   wsid: String! @JSON.field(name: "id")
   images: [PrivateImage!]! = []
+  imageGroups: [ImageGroup!]! = []
   title: String! = ""
   """
   What to build, in the owner's words (plus any steers given before a builder
@@ -259,6 +260,20 @@ type ReportRun {
   status: String! = ""
 }
 
+# Image-bearing steers partition the tail of a flat list of private refs.
+# Keep the list intact: the runner uses workstream.images for retention.
+# Any prefix is the TASK's images (or ungrouped refs from older sessions).
+type ImageGroup {
+  text: String!
+  count: Int!
+}
+
+type PendingSteer {
+  text: String!
+  # Retry answers between the previous undelivered steer and this one.
+  before: [String!]! = []
+}
+
 """
 Why the workstream is in phase "failed", and the phase a retry returns to.
 """
@@ -269,7 +284,12 @@ type Failure {
   Messages for the builder that never reached it; a retry delivers them.
   """
   pending: String! = ""
+  # Owner steers, distinct from pending factory messages (e.g. repairs).
+  steers: [PendingSteer!]! = []
+  # Free-text Retry answers, oldest first, not rendered retry prompts.
+  guidance: [String!]! = []
   images: [PrivateImage!]! = []
+  imageGroups: [ImageGroup!]! = []
 }
 
 """
@@ -298,6 +318,7 @@ type State {
   """
   pendingSteers: [String!]! = []
   pendingImages: [PrivateImage!]! = []
+  pendingGroups: [ImageGroup!]! = []
   round: Rounds! = Rounds(build: 0, gate: 0)
   """
   How many questions were ever asked; numbers the next one.
@@ -465,6 +486,7 @@ have sent).
 type Send {
   agent: String!
   images: [PrivateImage!]! = []
+  imageGroups: [ImageGroup!]! = []
   message: String!
   """
   Resume the agent after sending, so a failed or paused one picks it up.
