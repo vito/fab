@@ -464,13 +464,12 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 
 // workstreamTaskStatus is what a workstream's TASK note says of it in
 // phase: DONE, with results or pull requests as evidence, once it is done;
-// DROPPED once it failed with nothing asked (abandoned, or stopped by the
-// owner: nothing waiting on it will be unblocked by it); OPEN otherwise.
+// DROPPED on abandonment (also legacy failed without a retry); OPEN otherwise.
 func workstreamTaskStatus(ws, phase string, state State) (string, []string) {
 	switch {
 	case phase == "done":
 		return "DONE", workstreamEvidence(ws, state)
-	case phase == "failed" && len(state.QuestionIDs()) == 0:
+	case phase == "abandoned" || phase == "failed" && len(state.QuestionIDs()) == 0:
 		return "DROPPED", []string{}
 	}
 	return "OPEN", []string{}
@@ -546,12 +545,15 @@ func (s *Store) queueEvent(ctx context.Context, ws string, body map[string]any, 
 			return Event{}, err
 		}
 	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workstreams WHERE id = ?`, ws).Scan(&n); err != nil {
+	var phase string
+	err = tx.QueryRowContext(ctx, `SELECT phase FROM workstreams WHERE id = ?`, ws).Scan(&phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, ErrNotFound
+	} else if err != nil {
 		return Event{}, err
 	}
-	if n == 0 {
-		return Event{}, ErrNotFound
+	if phase == "abandoned" {
+		return Event{}, errAbandoned
 	}
 	ev, err := appendEvent(ctx, tx, ws, body)
 	if err != nil {
@@ -794,6 +796,10 @@ func (s *Store) ApplyStep(ctx context.Context, ev Event, raw []byte, res StepRes
 		return err
 	}
 	defer tx.Rollback()
+	return s.applyStep(ctx, tx, ev, raw, res, reports)
+}
+
+func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte, res StepResult, reports []Report) error {
 	t := now()
 	phase := res.State.Phase()
 	var prev, prevErr string
@@ -1232,6 +1238,14 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 		return Question{}, Event{}, err
 	}
 	defer tx.Rollback()
+	q, ev, err := answerQuestion(ctx, tx, ws, key, answer, nil)
+	if err != nil {
+		return q, ev, err
+	}
+	return q, ev, tx.Commit()
+}
+
+func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, retirement map[string]any) (Question, Event, error) {
 	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, Event{}, ErrNotFound
@@ -1240,6 +1254,9 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 	}
 	if !q.Open() {
 		return q, Event{}, ErrAnswered
+	}
+	if abandons(q, answer) != (retirement != nil) {
+		return q, Event{}, errPreviewAbandon
 	}
 	t := now()
 	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ? WHERE ws = ? AND key = ?`, answer, t, ws, key); err != nil {
@@ -1251,11 +1268,15 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
 		return q, Event{}, err
 	}
-	ev, err := appendEvent(ctx, tx, q.WS, map[string]any{"kind": "answered", "question": q.Key, "answer": answer})
+	body := retirement
+	if body == nil {
+		body = map[string]any{"kind": "answered", "question": q.Key, "answer": answer}
+	}
+	ev, err := appendEvent(ctx, tx, q.WS, body)
 	if err != nil {
 		return q, Event{}, err
 	}
-	return q, ev, tx.Commit()
+	return q, ev, nil
 }
 
 // Reports lists ws's reports, oldest first.

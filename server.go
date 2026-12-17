@@ -71,6 +71,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// send just the text (the original endpoint ignores extra JSON fields).
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer/images", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/upgrade", s.needRunner(s.upgrade))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
@@ -272,7 +274,7 @@ func storeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
-	case errors.Is(err, ErrAnswered):
+	case errors.Is(err, ErrAnswered), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
 		httpError(w, http.StatusConflict, err)
 	default:
 		log.Printf("api: %v", err)
@@ -1235,7 +1237,7 @@ func agentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		storeError(w, err)
-	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading):
+	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading), errors.Is(err, errAbandoned):
 		httpError(w, http.StatusConflict, err)
 	default:
 		httpError(w, http.StatusBadGateway, err)

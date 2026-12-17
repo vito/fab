@@ -51,11 +51,11 @@ var demoMachine = Machine{
 	Phases: Phases,
 	Next: map[string][]string{
 		"intake":  {"build", "failed"},
-		"build":   {"gate", "done", "failed"},
-		"gate":    {"build", "deliver", "failed"},
-		"deliver": {"done", "build", "failed"},
+		"build":   {"gate", "done", "failed", "abandoned"},
+		"gate":    {"build", "deliver", "failed", "abandoned"},
+		"deliver": {"done", "build", "failed", "abandoned"},
 		"done":    {"build"},
-		"failed":  {"build", "gate", "deliver"},
+		"failed":  {"build", "gate", "deliver", "abandoned"},
 	},
 }
 
@@ -154,6 +154,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	}
 	var ev struct {
 		Kind, Handle, State, Question, Answer, Text string
+		Retired                                     []DeletePull
 		WaitingOn                                   []string
 		Images                                      []ImageRef
 	}
@@ -246,7 +247,23 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	if ev.Kind == "tick" && s.Workstream.Phase == "intake" && len(s.Questions) == 0 {
 		ev.Kind = "created" // a tick in intake retries the spawn
 	}
+	if s.Workstream.Phase == "abandoned" {
+		ev.Kind = ""
+	}
 	switch ev.Kind {
+	case "abandon":
+		if s.Workstream.Phase == "build" && len(s.WaitingOn) == 0 || !demoMachine.Allows(s.Workstream.Phase, "abandoned") {
+			break
+		}
+		s.Waiting, s.WaitingOn = "", nil
+		for _, p := range s.PRs {
+			for _, pr := range ev.Retired {
+				if p["number"] == float64(pr.Number) && p["branch"] == pr.Branch {
+					p["state"], p["draft"] = pr.State, pr.Draft
+				}
+			}
+		}
+		move("abandoned", "abandoned by the owner")
 	case "created":
 		move("build", "trivial lane: the brief names one unit")
 		s.Round.Build = 1
@@ -286,7 +303,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 					if l.Layer > 1 {
 						base = s.Plan.Layers[l.Layer-2].Branch
 					}
-					s.PRs = append(s.PRs, map[string]any{"repo": s.Workstream.Repo, "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title})
+					s.PRs = append(s.PRs, map[string]any{"repo": deliveryRepo(s.Workstream.Repo), "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title})
 				}
 			}
 			what := top()
@@ -352,12 +369,13 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 						if l.Layer > 1 {
 							base = layers()[l.Layer-2].Branch
 						}
-						pr = map[string]any{"repo": s.Workstream.Repo, "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title}
+						pr = map[string]any{"branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title}
 						s.PRs = append(s.PRs, pr)
 					}
 					n := 1000 + 10*len(ws) + countNumbered(s.PRs) + 1
 					pr["number"] = n
-					pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", s.Workstream.Repo, n)
+					pr["repo"] = deliveryRepo(s.Workstream.Repo)
+					pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", pr["repo"], n)
 					pr["state"], pr["draft"], pr["head"] = "OPEN", true, l.Head
 					pr["openedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 					opened = append(opened, fmt.Sprintf("#%d", n))
@@ -419,8 +437,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			spawn("gate", "")
 		case "failed":
 			if picked(1, "Retry", "Abandon") {
-				s.Questions = nil
-				note("you abandoned it")
+				move("abandoned", "abandoned by the owner")
 				break
 			}
 			if s.Failure != nil {
@@ -475,6 +492,9 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			move("build", "steered: "+ev.Text)
 		}
 		spawnBuilder(ev.Text)
+	}
+	if s.Workstream.Phase == "abandoned" && s.Report != nil && s.Report.Status == "writing" {
+		s.Report.Handle, s.Report.Status = "", "failed"
 	}
 	if f.Agents != nil {
 		for i, m := range res.Sends {

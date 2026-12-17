@@ -37,6 +37,7 @@ type alias Model =
     , lastRead : Dict String Int
     , steerRequest : Int
     , steerEditedSinceSend : Bool
+    , abandon : Abandon
     , upgrade : Upgrade
     , upgradeRequest : Int
     , tickRequest : Int
@@ -69,6 +70,14 @@ type SteerStatus
     = Idle
     | Sending
     | Receipt String
+
+
+type Abandon
+    = Hidden
+    | LoadingPreview
+    | Preview Api.AbandonPreview
+    | Abandoning
+    | AbandonError String
 
 
 type Upgrade
@@ -115,6 +124,11 @@ type Msg
     | Tick
     | Ticked Int (Result Api.Error ())
     | OpenDelete
+    | OpenAbandon
+    | CancelAbandon
+    | GotPreview (Result Api.Error Api.AbandonPreview)
+    | ConfirmAbandon
+    | GotAbandon (Result Api.Error ())
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
     | NoOp
@@ -143,6 +157,7 @@ init _ wsId agent =
             , results = Results.init
             , findings = Findings.inline wsId
             , delete = Delete.init
+            , abandon = Hidden
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
             , messages = Dict.empty
@@ -489,6 +504,36 @@ update shared msg model =
                     Err e ->
                         ( { model | notice = e.message }, Cmd.none )
 
+        OpenAbandon ->
+            ( { model | menu = False, abandon = LoadingPreview }, Api.previewAbandon model.id GotPreview )
+
+        CancelAbandon ->
+            ( { model | abandon = Hidden }, Cmd.none )
+
+        GotPreview result ->
+            case result of
+                Ok preview ->
+                    ( { model | abandon = Preview preview }, Cmd.none )
+
+                Err e ->
+                    ( { model | abandon = AbandonError e.message }, Cmd.none )
+
+        ConfirmAbandon ->
+            case model.abandon of
+                Preview preview ->
+                    ( { model | abandon = Abandoning }, Api.abandon model.id preview "" "" GotAbandon )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotAbandon result ->
+            case result of
+                Ok _ ->
+                    reload { model | abandon = Hidden }
+
+                Err e ->
+                    reload { model | abandon = AbandonError e.message }
+
         OpenDelete ->
             if hasTarget model then
                 handleOut shared (Needs.Delete "workstream" model.id) ( { model | menu = False }, Cmd.none )
@@ -668,7 +713,7 @@ page shared model d =
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
-                , steerBox model
+                , Ui.when (d.ws.phase /= "abandoned") (steerBox model)
                 , Html.map ResultMsg (Results.view model.results d st.report results)
                 , agentsSection shared model d
                 , activity shared model d
@@ -712,7 +757,7 @@ header shared model d st =
             d.ws
 
         ended =
-            w.phase == "done" || w.phase == "failed"
+            List.member w.phase [ "done", "failed", "abandoned" ]
 
         elapsed =
             When.duration ((if ended then w.updatedAt else shared.clock.now) - w.createdAt)
@@ -745,6 +790,8 @@ header shared model d st =
                 Nothing ->
                     Ui.none
             , span [ class "grow" ] []
+            , Ui.when (List.member w.phase [ "failed", "deliver" ] || (w.phase == "build" && not (List.isEmpty w.waitingOn)) || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap" && q.answer == Nothing && q.closedAt == Nothing) d.questions))
+                (Ui.btn "ghost" [ onClick OpenAbandon, disabled (model.abandon /= Hidden) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
             , Discuss.past w.id
             , Discuss.link "workstream" w.id
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
@@ -758,7 +805,7 @@ header shared model d st =
                 , Ui.when model.menu (div [ class "menu-backdrop", onClick ToggleMenu ] [])
                 , Ui.when model.menu
                     (div [ class "menu" ]
-                        [ button [ type_ "button", class "menu-item", onClick Tick, id "tick", title "Step the factory now, as the ticker would" ] [ Ui.icon Icon.refreshCw, text "Tick" ]
+                        [ Ui.when (w.phase /= "abandoned") (button [ type_ "button", class "menu-item", onClick Tick, id "tick", title "Step the factory now, as the ticker would" ] [ Ui.icon Icon.refreshCw, text "Tick" ])
                         , a [ class "menu-item", href (Api.scopeHref w.id) ] [ Ui.icon Icon.folderTree, text "Scope" ]
                         , a [ class "menu-item", href (Api.memoryHref [ ( "scope", w.id ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
                         , button [ type_ "button", class "menu-item danger", onClick OpenDelete, id "delete" ] [ Ui.icon Icon.trash2, text "Delete…" ]
@@ -786,7 +833,12 @@ header shared model d st =
                 ]
                 ++ List.map Ui.prChip st.prs
             )
-        , stepper w.phase st.round (st.resultEvidence /= [])
+        , if w.phase == "abandoned" then
+            p [ class "muted" ] [ text "Task dropped. This workstream cannot be restarted." ]
+
+          else
+            stepper w.phase st.round (st.resultEvidence /= [])
+        , abandonPanel model.abandon
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -966,6 +1018,31 @@ stepper phase r withResults =
                     []
                )
         )
+
+
+abandonPanel : Abandon -> Html Msg
+abandonPanel state =
+    let
+        cancel = Ui.btn "ghost" [ onClick CancelAbandon ] [ text "Cancel" ]
+    in
+    case state of
+        Hidden ->
+            Ui.none
+
+        LoadingPreview ->
+            p [ class "muted" ] [ text "Checking delivery PRs…" ]
+
+        Abandoning ->
+            p [ class "muted" ] [ text "Rechecking and abandoning…" ]
+
+        AbandonError reason ->
+            div []
+                [ Ui.errorBanner reason
+                , div [ class "row" ] [ Ui.btn "ghost" [ onClick OpenAbandon ] [ text "Preview again" ], cancel ]
+                ]
+
+        Preview preview ->
+            Needs.abandonPreview preview CancelAbandon OpenAbandon ConfirmAbandon
 
 
 steerBox : Model -> Html Msg

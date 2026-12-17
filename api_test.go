@@ -258,6 +258,7 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 func TestAPISessionHeld(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{NoToken: true})
 	r, ctx := newTestRunner(t, e)
+	r.GitHub = &fakeGitHub{}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -274,10 +275,18 @@ func TestAPISessionHeld(t *testing.T) {
 	if d.Session != "held" {
 		t.Errorf("failed asking to retry: session %q, want held", d.Session)
 	}
-	call(t, srv, "POST", "/v1/questions/"+d.Questions[0].ID+"/answer", map[string]string{"answer": "B"}, 200, nil)
+	call(t, srv, "POST", "/v1/questions/"+d.Questions[0].ID+"/answer", map[string]string{"answer": "B"}, 409, nil)
+	var p abandonPreview
+	url := wsURL(id) + "/abandon"
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, map[string]string{"token": p.Token, "question": d.Questions[0].Key, "answer": "B\n\nobsolete"}, 200, nil)
+	qs, _ := r.Store.Questions(ctx, id, false)
+	if len(qs) != 1 || qs[0].Answer == nil || *qs[0].Answer != "B\n\nobsolete" {
+		t.Fatal(qs)
+	}
 	eventually(t, "abandoned, released", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
-		return d.Session == "released"
+		return d.Session == "released" && d.Workstream.Phase == "abandoned"
 	})
 }
 

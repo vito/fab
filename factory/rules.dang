@@ -4,7 +4,7 @@
 # the plan rules are the delivery module's (Delivery.planProblems), so the
 # builder's tool and these rules refuse the same plans, canned ones included.
 
-let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed"]
+let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed", "abandoned"]
 
 # Every transition decide can emit. fab-dev's factory checks assert that
 # each canned scenario's transitions are listed here.
@@ -24,6 +24,10 @@ let edges: [Edge!]! = [
   Edge(from: "failed", to: "build"),
   Edge(from: "failed", to: "gate"),
   Edge(from: "failed", to: "deliver"),
+  Edge(from: "failed", to: "abandoned"),
+  Edge(from: "deliver", to: "abandoned"),
+  Edge(from: "gate", to: "abandoned"),
+  Edge(from: "build", to: "abandoned"),
 ]
 
 # Automatic kick-backs before a completed BLOCK waits for the owner.
@@ -171,7 +175,7 @@ type Step {
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
   }
 
-  # Into "failed" without a question (the owner chose it).
+  # Record the diagnostic before asking about retry.
   let stop(where: String!, error: String!): Step! {
     let d = if (current == "failed") { self } else { move("failed", error) }
     # A new failure supersedes the old Retry even on failed -> failed,
@@ -203,6 +207,7 @@ type Step {
 # "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
+  if (phase == "abandoned" or e.kind == "abandon") { return "" }
   # The builder has already settled. Only a steer (normally the answer
   # to the last blocking note) needs a live builder again.
   if (!s.waitingOn.isEmpty and (e.kind != "steer" or !e.waitingOn.isEmpty)) {
@@ -335,6 +340,19 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     s.rejectedPlan = replacementState(s, e.delivery.plan).rejectedPlan
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
+  let phase = s.workstream.phase
+  if (phase == "abandoned") { return d }
+  if (e.kind == "abandon" and (phase == "deliver" or phase == "failed" or (phase == "build" and !s.waitingOn.isEmpty) or (phase == "gate" and s.questions.any { q => q.kind == "gate-cap" }))) {
+    d.state.prs = s.prs.map { p =>
+      let update = e.retired.find { x => x.number == p.number and x.branch == p.branch }
+      if (update != null) {
+        p.state = update.state
+        p.draft = update.draft
+      }
+      p
+    }
+    return abandon(d)
+  }
   if (!s.waitingOn.isEmpty and e.kind != "steer") {
     return d
   }
@@ -625,8 +643,45 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
 }
 
 let delivering(d: Step!, o: Observed!): Step! {
+  # Remember possible creates even on a branch with older receipts. A
+  # steer may replace the plan before the owner asks to retire it.
+  let before = d.state
+  let observedOpen = o.pulls.filter { p => p.number != null and p.state == "OPEN" }
+  let resolved = observedOpen.map { p => p.branch }
+  let uncertain = before.unresolvedOpens
+  if (o.error != null) {
+    uncertain += layersOf(before).filter { l =>
+      layerAction(before, l, false) == "open" or o.pulls.any { p => p.branch == l.branch and p.state == "MERGED" }
+    }.map { l => l.branch }
+  }
+  d.state.unresolvedOpens = uncertain.uniq.reject { branch => resolved.contains(branch) }
+
+  # Keep successful writes, not partial poll results. In particular CLOSED
+  # must reach the owner as a question before it can mean open a new PR.
+  if (o.error != null or o.pollError != null) {
+    let receipts = observedOpen.filter { p =>
+      let prior = tracked(before, p)
+      prior == null or prior.state != "OPEN"
+    }
+    if (!receipts.isEmpty) {
+      # Once a replacement takes over, latestPull won't poll its predecessor
+      # again. Keep the paired merge, not unrelated partial reads.
+      let predecessors = o.pulls.filter { old =>
+        old.state == "MERGED" and old.number != null and receipts.any { p => p.branch == old.branch and p.number != old.number }
+      }
+      d.state = withPulls(d.state, predecessors + receipts)
+      d.state.prs = placeholders(d.state)
+      # Reopening a known number doesn't change the stack. Only a new
+      # receipt can make a later poll responsible for linking or rewriting.
+      if (receipts.any { p => tracked(before, p) == null } and layersOf(before).length > 1) {
+        d.state.stackPending = true
+      }
+    }
+    if (o.stackLink == "unsupported") { d.state.stack = "unsupported" }
+  }
   let err = o.error
   if (err != null) {
+    d.state.pendingReopens = []
     return d.fail("deliver", err)
   }
   let pe = o.pollError
@@ -668,6 +723,8 @@ let delivering(d: Step!, o: Observed!): Step! {
   }
   r.state.prs = placeholders(r.state)
   r.state.synced = r.state.round.gate
+  r.state.stackPending = false
+  r.state.pendingReopens = []
   let link = o.stackLink
   if (link != null) {
     if (link == "linked" or link == "unsupported") {
@@ -805,7 +862,7 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
     return if (p.head != "" and l.head == p.head) { "merged" } else { "open" }
   }
   if (p.state == "CLOSED") {
-    return if (reopen) { "reopen" } else { "open" }
+    return if (reopen or s.pendingReopens.contains(p.number!)) { "reopen" } else { "open" }
   }
   if (s.synced < s.round.gate) { "edit" } else { "view" }
 }
@@ -915,6 +972,19 @@ let placeholders(s: State!): [Pull!]! {
   } + missing.map { l => Pull(repo: slug, branch: l.branch, base: layerBase(s, l.layer), layer: l.layer) }
 }
 
+let abandon(d: Step!): Step! {
+  let f = d.state.failure
+  let r = d.move("abandoned", "abandoned by the owner")
+  if (f != null) { r.state.failure = Failure(phase: f.phase, error: f.error) }
+  r.state.waitingOn = []
+  r.state.pendingSteers = []
+  let rep = r.state.report
+  if (rep != null and rep.status == "writing") {
+    r.state.report = ReportRun(round: rep.round, status: "failed")
+  }
+  r
+}
+
 let answered(d: Step!, e: Event!, o: Observed!): Step! {
   let id = e.question ?? ""
   let q = questionOf(d.state, id)
@@ -933,7 +1003,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
       return r.move("deliver", "the owner chose to deliver despite the gate").andTick
     }
     if (i == 2) {
-      return r.stop("gate", "stopped by the owner")
+      return abandon(r)
     }
     r.state.ownerRepair = OwnerRepair(round: r.state.round.gate, guidance: guidanceOf(d.state, e), briefLength: r.state.workstream.brief.length)
     r.state.pendingKickback = true
@@ -941,13 +1011,15 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   }
   if (q.kind == "pr-closed") {
     if (i == 2) {
-      return r.stop("deliver", "abandoned by the owner after its pull request was closed")
+      return abandon(r)
     }
-    let err = o.error
-    if (err != null) {
-      return r.fail("deliver", err)
+    # A poll may stop before reaching the closed PRs. Preserve Reopen
+    # through automatic ticks and a poll-limit Retry. An actual failed
+    # mutation still follows the existing failed-delivery decision.
+    if (i != 1 and o.pollError != null) {
+      r.state.pendingReopens = currentPulls(r.state).filter { p => p.state == "CLOSED" }.map { p => p.number! }
     }
-    if (o.pulls.isEmpty) {
+    if (o.error == null and o.pollError == null and o.pulls.isEmpty) {
       return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })
     }
     return delivering(r, o)
@@ -965,9 +1037,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
 let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   let f = d.state.failure
   if (i == 1) {
-    # Retire the delivery batch, not the diagnostic or workstream history.
-    if (f != null) { d.state.failure = Failure(phase: f.phase, error: f.error) }
-    return d.note("the owner abandoned the workstream")
+    return abandon(d)
   }
   let where = if (f != null) { f.phase } else { "build" }
   if (d.state.pendingKickback and d.state.ownerRepair != null) {
@@ -1004,6 +1074,9 @@ let forRetry(s: State!): State! {
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
+  # Reopen resumes a poll, not a new assignment. Even surviving branches
+  # need the next plan's base, title and body, which reopen doesn't write.
+  s.pendingReopens = []
   s.pendingKickback = false
   s.mergedBefore = ""
   if (s.workstream.phase != "build") {

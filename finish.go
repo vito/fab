@@ -3,7 +3,6 @@ package fab
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -39,29 +38,10 @@ func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// Read only the fields needed for ownership and blocking, inside the
-	// caller's transaction (including explicit dependencies outside ws).
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,status,blocking,blocked_by FROM notes WHERE kind IN ('TASK','QUESTION')`)
+	x, err := blockingIndex(ctx, tx)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var notes []Note
-	for rows.Next() {
-		var n Note
-		var deps []byte
-		if err := rows.Scan(&n.ID, &n.Kind, &n.Status, &n.Blocking, &deps); err != nil {
-			return err
-		}
-		if err := json.Unmarshal(deps, &n.BlockedBy); err != nil {
-			return err
-		}
-		notes = append(notes, n)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	x := BuildNoteIndex(notes, nil, nil)
 	if task := x.Notes[ws]; task.Kind != "TASK" || !task.open() || x.Blocked(ws) {
 		f.Problem = "finish needs an open, unblocked TASK: " + strings.Join(x.Blockers(ws), ", ")
 		return nil

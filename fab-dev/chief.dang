@@ -354,6 +354,8 @@ let checkChief(fabSvc: Service!): String! {
   }
   let status = f.agentStatus(handle: "DEMO-fab/chief/later-builder-1")
   assert(message: status) { status.contains("workstream fab/chief/later") and status.contains("now IDLE") and status.contains(" messages") and status.contains("Done: one commit pushed") }
+  let retirement = f.answerQuestion(id: qid, answer: "Abandon") rescue { err: Error! => err.message }
+  assert(message: retirement) { retirement.contains("UI only") and retirement.contains("confirm Abandon") }
   let rejected = f.answerQuestion(id: qid, answer: "ship") rescue { err: Error! => err.message }
   assert(message: rejected) { rejected.contains("Use an offered option") }
   let qualified = f.answerQuestion(id: qid, answer: "Deliver anyway\nOnly after tests pass") rescue { err: Error! => err.message }

@@ -9,7 +9,7 @@
 #
 # Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
 # done, or build -> done with finishWithResults (the builder supplies
-# the private final report and evidence), with "failed" beside it. `machine` publishes the phases and every
+# the private final report and evidence), with "failed" and terminal "abandoned" beside it. `machine` publishes the phases and every
 # transition a step may emit; the runner refuses a step whose transitions
 # are not all listed. The exact shapes are the types in types.dang and the
 # docs on `step`.
@@ -37,7 +37,7 @@
 fab's rules. Stores nothing: the runner holds each workstream's state and
 calls `step` in the workstream's own engine session, where the agents a step
 spawns live. Contract v0: the trivial lane (intake, build, gate, deliver,
-done, and failed).
+done, failed and abandoned).
 """
 type Factory {
   let token: Secret = null
@@ -141,7 +141,7 @@ type Factory {
   """
   The state machine, as JSON:
 
-      {"phases": ["intake", "build", "gate", "deliver", "done", "failed"],
+      {"phases": ["intake", "build", "gate", "deliver", "done", "failed", "abandoned"],
        "transitions": [{"from": "intake", "to": "build"}, ...]}
 
   Every transition `step` can emit is listed. The runner refuses a step
@@ -188,6 +188,7 @@ type Factory {
       {"kind": "created"}
       {"kind": "agent-settled", "handle": "<agent handle>"}
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
+      {"kind": "abandon", "retired": [{"repo": "org/project", "branch": "fab/example/1-fix", "number": 7, "state": "CLOSED", "draft": true}]}
       {"kind": "steer", "text": "...", "images": [{"id": "...", "caption": "...", "type": "image/png"}]}
       {"kind": "tick"}
 
@@ -280,20 +281,23 @@ type Factory {
     session is gone). Ticks do nothing while a question is open.
   - steer: text added to the brief (the gate reads it) and sent together
     with any private images to the builder. Retain the images for future
-    builders. Any phase but build moves back to build (a new build
+    builders. Except for abandoned, a non-build phase returns to build (a new build
     round), and reopening deliver or done resets the kick-back count. If
     the builder is gone (its session released) or stopped, a new one
     starts on the top of the stack with the brief, the steer, its earlier
     plan and the last gate report, so the runner may release the sessions
     of done and failed workstreams.
   - answered: "failed" Retry returns to the failed phase (resuming the
-    builder, or respawning it if it is gone or stopped); Abandon stays
-    failed. "gate-cap": kick back (free text: kick back with it as
+    builder, or respawning it if it is gone or stopped); Abandon retires it.
+    "gate-cap": kick back (free text: kick back with it as
     guidance), accept risk and deliver a draft with BLOCK intact, or stop.
     "gate-incomplete": rerun or deliver anyway. "pr-closed": Reopen
     (also any free text) reopens the closed
     ones with gh; "Open a new PR" opens new ones for their branches;
-    Abandon -> failed, without a question.
+    Abandon and gate Stop -> abandoned, without a question.
+  - abandon: owner-confirmed retirement in deliver, parked build, failed
+    or gate-cap. The runner verifies recorded PRs before committing it.
+    Abandoned is terminal: even steers have no effect.
   - Errors in any effect -> failed, with a "failed" question. A message
     that could not reach the builder fails the step too, and is kept in
     failure.pending until a retry can deliver it. Keep owner steers and
@@ -466,10 +470,11 @@ type Factory {
   """
   What a tick in deliver would do with gh, decided from the state alone (no
   effects): for each layer of the stack, bottom first, the action ("open",
-  "edit", "view" or "merged"; "reopen" with `reopen`), the pull request's
-  number, base, and the title and body gh would write (with `provenance`'s
-  trace links in the footer). JSON: [LayerAction...]. For the runner's
-  diagnostics and fab-dev's checks.
+  "edit", "view", "reopen" or "merged"), the pull request's number, base,
+  and the title and body gh would write (with `provenance`'s trace links in
+  the footer). Pass `reopen: true` to preview a Reopen answer. An ordinary
+  tick also honors Reopen choices saved across an interrupted poll in this
+  delivery. JSON: [LayerAction...]. For diagnostics and fab-dev's checks.
   """
   deliverPlan(state: String!, provenance: String = null, reopen: Boolean! = false): String! {
     let s: State! = JSON.decode(state)
@@ -493,9 +498,9 @@ type Factory {
   Exercise bottom-up delivery against fake gh, without linking or spawning
   a reporter. Returns an observation for a canned step, like pullWith.
   """
-  deliverWith(state: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  deliverWith(state: String!, gh: File!, reopen: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s: State! = JSON.decode(state)
-    JSON.encode(observeDeliver(s, Provenance(), false, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
+    JSON.encode(observeDeliver(s, Provenance(), reopen, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
   }
 
   """Exercise pre-observation merge discovery with fake gh, before a canned step."""
@@ -856,10 +861,11 @@ type Factory {
     let after = s
     let pulls: [Pull!]! = []
     let notes: [String!]! = []
+    let failure = ""
     let pollError = ""
-    let opened = false
+    let opened = s.stackPending
     acts.each { planned =>
-      if (pollError == "") {
+      if (pollError == "" and failure == "") {
         # A lower edit may have found a merge since Gate. Derive the
         # next base and dependency line from what GitHub just returned,
         # including when retrying with an old ledger snapshot.
@@ -875,9 +881,10 @@ type Factory {
           # A failed read is not a failed delivery: noted, and retried by
           # the next tick (deliver fails after maxPollErrors in a row).
           if (a.action != "view") {
-            raise `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+            failure = `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+          } else {
+            pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
           }
-          pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
         } else {
           if (a.action == "open") {
             opened = true
@@ -896,23 +903,38 @@ type Factory {
           # merging.
           let later = s.synced < s.round.gate
           after = withPulls(after, [pr])
-          let checkTip = fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
-          let current = if (checkTip) { lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) } else { "" }
-          if (current != "" and current != pr.head) {
-            let rest = a
-            rest.action = "open"
-            let fresh = pullAction(s, rest)
-            pulls += [fresh]
-            after = withPulls(after, [fresh])
-            opened = true
+          if (fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != "") {
+            let extra = {
+              let rest = a
+              rest.action = "open"
+              let current = lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch)
+              if (current != "" and current != pr.head) {
+                pullAction(s, rest)
+              } else { null }
+            } rescue { err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message)) }
+            if (extra != null) {
+              if (extra.state == "ERROR") {
+                failure = extra.url ?? "could not open a replacement draft"
+              } else {
+                pulls += [extra]
+                after = withPulls(after, [extra])
+                opened = true
+              }
+            }
           }
         }
       }
     }
-    if (pollError != "") {
-      return Observed(pollError: pollError)
+    if (failure != "") { return Observed(pulls: pulls, error: failure) }
+    if (pollError != "") { return Observed(pulls: pulls, pollError: pollError) }
+    finishDelivery(s, prov, pulls, opened, notes, fakeGh) rescue {
+      err: Error! => Observed(pulls: pulls, error: plain(err.message))
     }
-    if (fakeGh != null) { return Observed(pulls: pulls, notes: notes) }
+  }
+
+  let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!, fakeGh: File): Observed! {
+    if (fakeGh != null and s.stack != "unsupported") { return Observed(pulls: pulls, notes: notes) }
+    let after = withPulls(s, pulls)
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
     if (opened and open.length > 1) {
@@ -925,11 +947,22 @@ type Factory {
         # numbers are known.
         let marked = after
         marked.stack = "unsupported"
+        let rewriteError = ""
         layersOf(marked).filter { l => l.layer > 1 }.each { l =>
           let p = latestPull(marked, l.branch)
-          if (p != null and p.state == "OPEN") {
-            pulls += [pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)))]
+          if (p != null and p.state == "OPEN" and rewriteError == "") {
+            let updated = pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)), fakeGh) rescue {
+              err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
+            }
+            if (updated.state == "ERROR") {
+              rewriteError = updated.url ?? "could not write stack dependency"
+            } else {
+              pulls += [updated]
+            }
           }
+        }
+        if (rewriteError != "") {
+          return Observed(error: rewriteError, pulls: pulls, stackLink: link)
         }
       }
       if (said == "linked") {
@@ -939,7 +972,7 @@ type Factory {
     let o = Observed(pulls: pulls, stackLink: link, notes: notes)
     # The final report, once the pull requests are open (or merged), for a
     # round that has none; a failed spawn is noted, never a failed delivery.
-    if (needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
+    if (fakeGh == null and needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
       let h = spawnReporter(after, pulls) rescue { err: Error! => "FAILED: " + plain(err.message) }
       if (h.hasPrefix("FAILED: ")) {
         o.reporterError = h.trimPrefix("FAILED: ")

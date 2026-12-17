@@ -176,7 +176,8 @@ type Fab {
   }
 
   """
-  Workstreams by phase (intake, build, gate, deliver, failed, done): repo,
+  Workstreams by phase (intake, build, gate, deliver, failed, done,
+  abandoned): failed awaits a retry decision; abandoned is terminal. Repo,
   live agents, pull requests, open questions and prompts, what blocks them.
   """
   workstreams(
@@ -778,7 +779,9 @@ type Fab {
 
   """
   Answer a factory question only when the owner asked in this conversation.
-  Never decide for him. Use the offered option verbatim as the first line.
+  Never decide for him. Abandon and gate Stop are UI only: direct the owner
+  to the workstream's Abandon preview to review and confirm. For other
+  choices use the offered option verbatim as the first line.
   Only a gate-cap kick-back or failed build retry takes builder guidance on
   subsequent lines. Unmatched text could otherwise trigger a rerun, retry
   or reopen instead of the intended action.
@@ -797,6 +800,9 @@ type Fab {
     }
     let options = strs(asked, "options")
     let first = answer.trimSpace.split("\n")[0]!.trimSpace
+    if (first == "Abandon" or (str(asked, "kind") == "gate-cap" and first == "Stop")) {
+      raise "UI only: ask the owner to review and confirm Abandon on the workstream."
+    }
     if (!options.contains(first)) {
       raise "Use an offered option verbatim on line one: " + options.join(" | ")
     }

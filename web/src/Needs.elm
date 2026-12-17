@@ -10,6 +10,7 @@ module Needs exposing
     , viewNoteCard
     , questionNote
     , answeredLabel
+    , abandonPreview
     , optionButtons
     , waitingOn
     )
@@ -43,6 +44,7 @@ type alias Model =
     , sent : Dict String String
     , errors : Dict String String
     , answered : List AnsweredNote
+    , retirement : Dict String ( String, Api.AbandonPreview )
     , rules : Dict String RuleBox
     , ready : Dict String String
     }
@@ -71,6 +73,7 @@ init =
     , sent = Dict.empty
     , errors = Dict.empty
     , answered = []
+    , retirement = Dict.empty
     , rules = Dict.empty
     , ready = Dict.empty
     }
@@ -88,6 +91,9 @@ type Msg
     = Draft String String
     | NoteDraft String String
     | AnswerQuestion Question String
+    | PreviewReady String String (Result Api.Error Api.AbandonPreview)
+    | CancelRetirement String
+    | ConfirmRetirement Question String Api.AbandonPreview
     | AnswerNote Note String
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
@@ -150,6 +156,7 @@ sync needs model =
     { model
         | sent = Dict.filter (\k _ -> Set.member k keys) model.sent
         , answered = List.filter (\receipt -> not (List.any (supersedes receipt) needs)) model.answered
+        , retirement = Dict.filter (\k _ -> Set.member k keys) model.retirement
     }
 
 
@@ -192,8 +199,34 @@ update msg model =
             if String.trim answer == "" then
                 ( model, Cmd.none, [] )
 
+            else if retires q answer then
+                ( { model | sending = Set.insert key model.sending, errors = Dict.remove key model.errors, retirement = Dict.remove key model.retirement }
+                , Api.previewAbandon q.ws (PreviewReady key answer)
+                , []
+                )
+
             else
                 ( sending key answer model, Api.answerQuestion q.id answer (Answered key answer), [] )
+
+        PreviewReady key answer result ->
+            case result of
+                Err e ->
+                    ( { model | sending = Set.remove key model.sending, errors = Dict.insert key e.message model.errors }, Cmd.none, [] )
+
+                Ok preview ->
+                    ( { model | sending = Set.remove key model.sending, retirement = Dict.insert key ( answer, preview ) model.retirement }, Cmd.none, [] )
+
+        CancelRetirement key ->
+            ( { model | retirement = Dict.remove key model.retirement }, Cmd.none, [] )
+
+        ConfirmRetirement q answer preview ->
+            let
+                key = "q:" ++ q.id
+            in
+            ( sending key answer { model | retirement = Dict.remove key model.retirement }
+            , Api.abandon q.ws preview q.key answer (Answered key answer)
+            , []
+            )
 
         AnswerNote n answer ->
             if String.trim answer == "" then
@@ -506,6 +539,54 @@ freeText key hint model send =
         ]
 
 
+abandonPreview : Api.AbandonPreview -> msg -> msg -> msg -> Html msg
+abandonPreview preview dismiss refresh confirm =
+    let
+        cancel = Ui.btn "ghost" [ onClick dismiss ] [ text "Cancel" ]
+
+        pull pr =
+            div [ class "row" ]
+                [ Ui.pill (if pr.closable then Orange else Muted) []
+                    [ text (if pr.closable then "Close draft" else if pr.state == "OPEN" then "Ready for review" else pr.state) ]
+                , a [ href pr.url, target "_blank", rel "noopener" ] [ text (pr.repo ++ "#" ++ String.fromInt pr.number) ]
+                , Ui.mono pr.branch
+                ]
+
+        blocked = List.any (\pr -> pr.state == "OPEN" && not pr.closable) preview.pulls
+        close = List.any .closable preview.pulls
+    in
+    Ui.section { icon = Icon.circleStop, title = "Abandon this workstream?", count = Nothing, aside = [] }
+        [ p [] [ text "This drops the task permanently. History, findings, results and branches stay. Unsaved work in the session will be lost. You won’t be able to retry or steer it." ]
+        , Ui.when (not (List.isEmpty preview.questions))
+            (p [] [ text "Drop without answering: ", Ui.mono (String.join ", " preview.questions) ])
+        , Ui.when (not (List.isEmpty preview.shared))
+            (p [] [ text "Keep open for other work: ", Ui.mono (String.join ", " preview.shared) ])
+        , div [] (List.map pull preview.pulls)
+        , Ui.when blocked (Ui.errorBanner "Close ready PRs on GitHub first, then preview again. No drafts will close yet.")
+        , div [ class "row" ]
+            [ cancel
+            , if blocked then
+                Ui.btn "ghost" [ onClick refresh ] [ text "Preview again" ]
+
+              else
+                Ui.btn "danger" [ onClick confirm, Html.Attributes.style "white-space" "normal" ]
+                    [ text (if close then "Close owned draft PRs and abandon" else "Abandon workstream") ]
+            ]
+        ]
+
+
+retires : Question -> String -> Bool
+retires q answer =
+    let
+        option = String.trim answer |> String.lines |> List.head |> Maybe.withDefault "" |> String.trim |> String.toLower
+    in
+    case q.kind of
+        "failed" -> List.member option [ "b", "abandon" ]
+        "pr-closed" -> List.member option [ "c", "abandon" ]
+        "gate-cap" -> List.member option [ "c", "stop" ]
+        _ -> False
+
+
 questionCard : Clock -> Bool -> Model -> Need -> Question -> Html Msg
 questionCard clock showWs model nd q =
     let
@@ -527,10 +608,22 @@ questionCard clock showWs model nd q =
                 sentView ("You answered “" ++ what ++ "”")
 
             Nothing ->
-                div [ class "need-actions" ]
-                    [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
-                    , freeText key "Or answer in your own words…" model (AnswerQuestion q)
-                    ]
+                case Dict.get key model.retirement of
+                    Just ( answer, preview ) ->
+                        div []
+                            [ p [] [ text answer ]
+                            , abandonPreview preview (CancelRetirement key) (AnswerQuestion q answer) (ConfirmRetirement q answer preview)
+                            ]
+
+                    Nothing ->
+                        if busy then
+                            Ui.none
+
+                        else
+                            div [ class "need-actions" ]
+                                [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
+                                , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                                ]
         , status key model
         ]
 

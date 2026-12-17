@@ -1,0 +1,632 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	urlpkg "net/url"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const abandonWS = "sample/export"
+
+// Deliver through the demo API and wait for all draft receipts.
+func demoDrafts(t *testing.T, repo string, stack bool) (*httptest.Server, *Runner, demoState) {
+	t.Helper()
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	title := "Export"
+	if stack {
+		title = "Export stack"
+	}
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": title, "path": abandonWS, "repo": repo, "brief": title}, 201, nil)
+	eventually(t, "gate", func() bool { qs, _ := r.Store.Questions(ctx, abandonWS, true); return len(qs) == 1 })
+	if _, err := r.Answer(ctx, abandonWS+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	var state demoState
+	eventually(t, "drafts", func() bool {
+		_, raw, _ := r.Store.Workstream(ctx, abandonWS)
+		state = demoState{}
+		return json.Unmarshal(raw, &state) == nil && len(state.PRs) > 0 && state.PRs[0]["state"] == "OPEN" && !r.SessionHeld(ctx, abandonWS)
+	})
+	return srv, r, state
+}
+
+// Neither the inferred branch namespace nor other PRs on a delivery
+// branch confer ownership.
+func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fakeGitHub) {
+	t.Helper()
+	srv, r, state := demoDrafts(t, "sample/shop", stack)
+	gh := &fakeGitHub{pulls: map[string]GitHubPull{}}
+	for _, pr := range state.PRs {
+		n := int(pr["number"].(float64))
+		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = GitHubPull{Number: n, Branch: pr["branch"].(string), State: "OPEN", Draft: true}
+	}
+	gh.pulls["sample/shop#401"] = GitHubPull{Number: 401, Branch: state.PRs[0]["branch"].(string), State: "OPEN", Draft: true}
+	r.GitHub = gh
+	return srv, r, gh
+}
+
+type partialGitHub struct {
+	*fakeGitHub
+	fail int
+}
+
+func (g partialGitHub) ClosePull(ctx context.Context, repo string, n int) error {
+	if n == g.fail {
+		return errors.New("permission denied")
+	}
+	return g.fakeGitHub.ClosePull(ctx, repo, n)
+}
+
+func TestAbandonStack(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	// Another owner's PR in the same repo, and a PR from a nested workstream.
+	for i, b := range []string{"someone/feature", "fab/" + ws + "/other/1-feature"} {
+		n := 500 + i
+		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = GitHubPull{Number: n, Branch: b, State: "OPEN", Draft: true}
+		if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_insert(state,'$.prs[#]',json_object('number',?,'branch',?,'repo','sample/shop','draft',json('true'),'state','OPEN')) WHERE id=?`, n, b, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) < 2 || len(p.Pulls) != len(gh.pulls)-3 {
+		t.Fatalf("expected only the stack: %+v", p)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 409, nil)
+	call(t, srv, "POST", url, DeleteOptions{CloseDraftPRs: true}, 409, nil)
+	if len(gh.calls) != 0 {
+		t.Fatal(gh.calls)
+	}
+	r.GitHub = partialGitHub{gh, p.Pulls[1].Number}
+	var problem struct{ Error string }
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
+	if phaseOf(t, r, ws) != "deliver" || len(gh.calls) != 1 || !strings.Contains(problem.Error, "permission denied") || !strings.Contains(problem.Error, "closed #") {
+		t.Fatal(problem, gh.calls)
+	}
+	r.GitHub = gh
+	call(t, srv, "GET", url, nil, 200, &p)
+	if p.Pulls[0].Closable {
+		t.Fatal(p)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	for i, pr := range p.Pulls {
+		if gh.calls[i] != fmt.Sprintf("close sample/shop#%d", pr.Number) {
+			t.Fatal(gh.calls)
+		}
+	}
+	if len(gh.calls) != len(p.Pulls) || phaseOf(t, r, ws) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonChanged(t *testing.T) {
+	for _, change := range []string{"closed", "ready", "fork", "unavailable"} {
+		t.Run(change, func(t *testing.T) {
+			srv, r, gh := deliveredDrafts(t, false)
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			k := fmt.Sprintf("sample/shop#%d", p.Pulls[0].Number)
+			pr := gh.pulls[k]
+			switch change {
+			case "closed":
+				pr.State = "CLOSED"
+			case "ready":
+				pr.Draft = false
+			case "fork":
+				pr.Fork = true
+			case "unavailable":
+				gh.failPulls = true
+			}
+			gh.pulls[k] = pr
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+			if change == "ready" || change == "closed" {
+				call(t, srv, "GET", url, nil, 200, &p)
+				if p.Pulls[0].Closable {
+					t.Fatal(p)
+				}
+				want := 409
+				if change == "closed" {
+					want = 200
+				}
+				call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, want, nil)
+			}
+			if len(gh.calls) != 0 || change != "closed" && phaseOf(t, r, abandonWS) != "deliver" {
+				t.Fatal(gh.calls)
+			}
+		})
+	}
+}
+
+func TestAbandonLostReplacement(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			srv, r, gh := deliveredDrafts(t, false)
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			old := p.Pulls[0]
+			key := fmt.Sprintf("sample/shop#%d", old.Number)
+			closed := gh.pulls[key]
+			closed.State = "CLOSED"
+			gh.pulls[key] = closed
+			// Open a new PR succeeded, but its view failed. Only the old
+			// number is recorded. A branch match must never authorize a close.
+			replacement := gh.pulls["sample/shop#401"]
+			delete(gh.pulls, "sample/shop#401")
+			if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=json_set(state,
+				'$.workstream.phase','failed','$.prs[0].state','CLOSED','$.failure',json_object('phase','deliver','error','view failed')) WHERE id=?`, abandonWS); err != nil {
+				t.Fatal(err)
+			}
+			if !legacy {
+				if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.unresolvedOpens',json_array(?)) WHERE id=?`, old.Branch, abandonWS); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call(t, srv, "GET", url, nil, 200, &p)
+			gh.pulls["sample/shop#401"] = replacement
+			call(t, srv, "GET", url, nil, 409, nil)
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+			if len(gh.calls) != 0 || phaseOf(t, r, abandonWS) != "failed" {
+				t.Fatal(gh.calls)
+			}
+		})
+	}
+}
+
+// The replacement only becomes visible after a different layer closes.
+type delayedReplacement struct {
+	*fakeGitHub
+	replacement GitHubPull
+}
+
+func (g delayedReplacement) ClosePull(ctx context.Context, repo string, n int) error {
+	if err := g.fakeGitHub.ClosePull(ctx, repo, n); err != nil {
+		return err
+	}
+	g.pulls[repo+"#401"] = g.replacement
+	return nil
+}
+
+func TestAbandonLegacyLateMerge(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	// A held factory saw the merge and opened #401 during a steer, but
+	// failed reading it. Its last saved receipt still says OPEN.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=json_set(state,
+		'$.workstream.phase','failed','$.failure',json_object('phase','deliver','error','view failed')) WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("sample/shop#%d", p.Pulls[0].Number)
+	old := gh.pulls[key]
+	old.State = "MERGED"
+	gh.pulls[key] = old
+	replacement := gh.pulls["sample/shop#401"]
+	delete(gh.pulls, "sample/shop#401")
+	call(t, srv, "GET", url, nil, 200, &p)
+	gh.pulls["sample/shop#401"] = replacement
+	var problem struct{ Error string }
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
+	if !strings.Contains(problem.Error, "#401") || phaseOf(t, r, abandonWS) != "failed" || len(gh.calls) != 0 {
+		t.Fatal(problem, gh.calls)
+	}
+	call(t, srv, "GET", url, nil, 409, nil)
+
+	// The post-close recheck must not use the pre-close listing. The
+	// other layers stay closed and a fresh preview can finish retirement
+	// once the unknown draft is resolved outside the workstream.
+	delete(gh.pulls, "sample/shop#401")
+	r.GitHub = delayedReplacement{gh, replacement}
+	before := gh.reads
+	call(t, srv, "GET", url, nil, 200, &p)
+	if gh.reads-before != len(p.Pulls) {
+		t.Fatal("expected one listing per layer, including the stale receipt")
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
+	if !strings.Contains(problem.Error, "closed #") || !strings.Contains(problem.Error, "#401") || phaseOf(t, r, abandonWS) != "failed" {
+		t.Fatal(problem, gh.calls)
+	}
+	replacement.State = "CLOSED"
+	gh.pulls["sample/shop#401"] = replacement
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+	if len(gh.calls) != len(p.Pulls)-1 || slices.Contains(gh.calls, "close sample/shop#401") || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonAfterLegacyFailure(t *testing.T) {
+	for _, next := range []string{"tick", "steer and park"} {
+		t.Run(next, func(t *testing.T) {
+			srv, r, gh := deliveredDrafts(t, false)
+			ctx := t.Context()
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			key := fmt.Sprintf("sample/shop#%d", p.Pulls[0].Number)
+			old := gh.pulls[key]
+			old.State = "MERGED"
+			gh.pulls[key] = old
+			// Model the last delivery step of an old holder. The next
+			// factory may know unresolvedOpens but can't recover its value.
+			if _, err := r.Store.db.Exec(`UPDATE steps SET result=json_set(result,
+				'$.state.workstream.phase','failed','$.state.failure',json_object('phase','deliver','error','view failed'))
+				WHERE seq=(SELECT max(seq) FROM steps WHERE ws=?)`, abandonWS); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=(SELECT json_extract(result,'$.state') FROM steps WHERE ws=? ORDER BY seq DESC LIMIT 1) WHERE id=?`, abandonWS, abandonWS); err != nil {
+				t.Fatal(err)
+			}
+			if next == "tick" {
+				if _, err := r.Tick(ctx, abandonWS); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, "tick", func() bool { es, _ := r.Store.PendingEvents(ctx, abandonWS); return len(es) == 0 })
+				if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.unresolvedOpens',json_array()) WHERE id=?`, abandonWS); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				call(t, srv, "POST", "/v1/notes", map[string]any{"id": abandonWS + "/which", "kind": "QUESTION", "blocking": true, "text": "Which?"}, 201, nil)
+				if _, err := r.Steer(ctx, abandonWS, "Revisit"); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, "parked", func() bool {
+					w, _, _ := r.Store.Workstream(ctx, abandonWS)
+					return w.Phase == "build" && len(w.WaitingOn) > 0
+				})
+			}
+			var problem struct{ Error string }
+			call(t, srv, "GET", url, nil, 409, &problem)
+			if !strings.Contains(problem.Error, "#401") || len(gh.calls) != 0 {
+				t.Fatal(problem, gh.calls)
+			}
+			delete(gh.pulls, "sample/shop#401")
+			call(t, srv, "GET", url, nil, 200, &p)
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+		})
+	}
+}
+
+func TestAbandonDemoRepoWhitespace(t *testing.T) {
+	const repo = "sample/shop "
+	srv, r, state := demoDrafts(t, repo, true)
+	gh := &DemoGitHub{Store: r.Store}
+	r.GitHub = gh
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) != 2 {
+		t.Fatal(p)
+	}
+	for i, pr := range p.Pulls {
+		if !pr.Closable || state.PRs[i]["repo"] != "sample/shop" || pr.URL != fmt.Sprintf("https://github.com/sample/shop/pull/%d", pr.Number) {
+			t.Fatal(pr, state.PRs[i])
+		}
+	}
+	// A saved demo receipt from before normalization must also resolve.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs[0].repo',?) WHERE id=?`, repo, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	for _, pr := range p.Pulls {
+		pulls, err := gh.Pulls(t.Context(), "sample/shop", pr.Branch)
+		if err != nil || len(pulls) != 1 || pulls[0].State != "CLOSED" {
+			t.Fatal(pulls, err)
+		}
+	}
+}
+
+func TestAbandonRepoWhitespace(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	url := wsURL(abandonWS) + "/abandon"
+	for _, receipt := range []string{"sample/shop", " sample/shop.git "} {
+		if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo=' https://github.com/sample/shop.git/ ',state=json_set(state,'$.prs[0].repo',?) WHERE id=?`, receipt, abandonWS); err != nil {
+			t.Fatal(err)
+		}
+		var p abandonPreview
+		call(t, srv, "GET", url, nil, 200, &p)
+		if len(p.Pulls) != 1 || p.Pulls[0].Repo != "sample/shop" || !p.Pulls[0].Closable {
+			t.Fatal(p)
+		}
+		call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 409, nil)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if !slices.Equal(gh.calls, []string{fmt.Sprintf("close sample/shop#%d", p.Pulls[0].Number)}) {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonUnresolvedReads(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	url := wsURL(abandonWS) + "/abandon"
+	// The failed create left both a placeholder and an unresolved marker.
+	clear(gh.pulls)
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed',state=json_set(json_remove(state,'$.prs[0].number'),
+		'$.workstream.phase','failed','$.unresolvedOpens',json_array(json_extract(state,'$.prs[0].branch'))) WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if gh.reads != 1 {
+		t.Errorf("preview read the branch %d times, want once", gh.reads)
+	}
+	before := gh.reads
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+	if n := gh.reads - before; n != 2 {
+		t.Errorf("confirmation read the branch %d times, want once before and once after cleanup", n)
+	}
+}
+
+func TestAbandonUnresolvedLayer(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	delete(gh.pulls, "sample/shop#401")
+	delete(gh.pulls, fmt.Sprintf("sample/shop#%d", p.Pulls[1].Number))
+	// Old failed delivery: first draft opened but neither receipt persisted.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed', state=json_remove(json_set(state,'$.workstream.phase','failed'),'$.prs[0].number','$.prs[1].number') WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 409, nil)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+	if phaseOf(t, r, abandonWS) != "failed" || len(gh.calls) != 0 {
+		t.Fatal(gh.calls)
+	}
+	// With the receipt we can retire it, even on a nested delivery slug.
+	first := p.Pulls[0]
+	first.Branch += "/refactor"
+	gh.pulls[fmt.Sprintf("sample/shop#%d", first.Number)] = GitHubPull{Number: first.Number, Branch: first.Branch, State: "OPEN", Draft: true}
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs[0].number',?,'$.prs[0].branch',?) WHERE id=?`, first.Number, first.Branch, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) != 1 || p.Pulls[0].Branch != first.Branch {
+		t.Fatal(p)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if !slices.Equal(gh.calls, []string{fmt.Sprintf("close sample/shop#%d", first.Number)}) {
+		t.Fatal(gh.calls)
+	}
+}
+
+type oldHeldFactory struct{ Factory }
+
+func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {
+	if ws == abandonWS {
+		return Machine{}, nil // old machine lacks the abandonment edge
+	}
+	return f.Factory.Machine(ctx, ws)
+}
+
+func parkedDraft(t *testing.T) (*httptest.Server, *Runner, *fakeGitHub) {
+	t.Helper()
+	srv, r, gh := deliveredDrafts(t, false)
+	ctx := t.Context()
+	const ws = abandonWS
+	const id = ws + "/which"
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": id, "kind": "QUESTION", "blocking": true, "text": "Which format?"}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/data", "kind": "RESULT", "text": "Prior investigation"}, 201, nil)
+	if _, err := r.Steer(ctx, ws, "Revisit format"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "parked", func() bool {
+		w, _, _ := r.Store.Workstream(ctx, ws)
+		return w.Phase == "build" && slices.Equal(w.WaitingOn, []string{id})
+	})
+	return srv, r, gh
+}
+
+func TestAbandonReleasedBuilder(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.builderHead = strings.Repeat("a", 40)
+	e.agents["builder"] = "IDLE"
+	r, ctx := newTestRunner(t, e)
+	if _, err := e.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	failedGate(t, r, "builder", e.builderHead)
+	_, info, _ := e.HeldSession(upgradeWS)
+	if _, err := r.upgradeSession(ctx, upgradeWS, generation(info)); err != nil {
+		t.Fatal(err)
+	}
+	e.lose("builder")
+	w, state, _ := r.Store.Workstream(ctx, upgradeWS)
+	p, err := r.planAbandon(ctx, w, State(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.abandon(ctx, upgradeWS, abandonOptions{DeleteOptions: DeleteOptions{Token: p.Token}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAbandonParkedAfterSessionLoss(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	ctx := t.Context()
+	e := r.Sessions.(*fakeGQL)
+	_, old, held := e.HeldSession(abandonWS)
+	if !held || old.Housekeeping {
+		t.Fatal(old)
+	}
+	_, raw, _ := r.Store.Workstream(ctx, abandonWS)
+	for _, a := range State(raw).Agents() {
+		if a.Role == "builder" {
+			e.lose(a.Handle)
+		}
+	}
+	e.Release(abandonWS)
+	if err := r.Store.EndSessions(ctx, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "replacement holder", func() bool { return e.Held(abandonWS) })
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	for _, trace := range []string{"unknown", old.TraceID} {
+		if _, err := r.Store.db.Exec(`UPDATE agents SET state='LOST',trace_id=? WHERE ws=? AND role='builder'`, trace, abandonWS); err != nil {
+			t.Fatal(err)
+		}
+		want := 409
+		if trace == old.TraceID {
+			want = 200
+		}
+		call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, want, nil)
+	}
+	if len(gh.calls) != 1 || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonStoppedBuilder(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	_, raw, _ := r.Store.Workstream(t.Context(), abandonWS)
+	for _, a := range State(raw).Agents() {
+		if a.Role == "builder" {
+			if _, err := r.StopAgent(t.Context(), a.Handle); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if len(gh.calls) != 1 || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonBusyBuilder(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	e := r.Sessions.(*fakeGQL)
+	e.mu.Lock()
+	e.afterSend = "RUNNING"
+	e.mu.Unlock()
+	_, raw, _ := r.Store.Workstream(t.Context(), abandonWS)
+	for _, a := range State(raw).Agents() {
+		if a.Role == "builder" {
+			if _, err := r.Send(t.Context(), a.Handle, "save the work first", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+	if len(gh.calls) != 0 || !r.SessionHeld(t.Context(), abandonWS) {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonQuestionChain(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			srv, r, _ := parkedDraft(t)
+			url := wsURL(abandonWS) + "/abandon"
+			const first, second = abandonWS + "/which", abandonWS + "/more"
+			call(t, srv, "POST", "/v1/notes", map[string]any{"id": second, "kind": "QUESTION", "text": "What else?", "blockedBy": []string{first}}, 201, nil)
+			if shared {
+				call(t, srv, "POST", "/v1/notes", map[string]any{"id": "sample/other", "kind": "TASK", "text": "Other", "blockedBy": []string{second}}, 201, nil)
+			}
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			if shared && len(p.Shared) != 2 || !shared && !slices.Equal(p.Questions, []string{second, first}) {
+				t.Fatal(p)
+			}
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+			x, err := r.Store.NoteIndex(t.Context())
+			if err != nil || x.Notes[first].NeedsAnswer() != shared || x.Notes[second].NeedsAnswer() != shared {
+				t.Fatal("unexpected question status", err)
+			}
+		})
+	}
+}
+
+func TestAbandonSharedQuestion(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "sample/other", "kind": "TASK", "text": "Other", "blockedBy": p.Questions}, 201, nil)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(gh.calls) != 0 || len(p.Questions) != 0 || len(p.Shared) != 1 {
+		t.Fatal(p, gh.calls)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	x, err := r.Store.NoteIndex(t.Context())
+	if err != nil || !x.Blocked("sample/other") || !x.Notes[abandonWS+"/which"].NeedsAnswer() {
+		t.Fatal("lost shared decision", err)
+	}
+}
+
+func TestAbandonParkedAfterSteer(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	ctx := t.Context()
+	const ws = abandonWS
+	const id = ws + "/which"
+	url := wsURL(ws) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if !slices.Equal(p.Questions, []string{id}) || len(p.Pulls) != 1 || !p.Pulls[0].Closable {
+		t.Fatal(p)
+	}
+	before, _ := r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws)
+	r.Factory = oldHeldFactory{r.Factory}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	eventually(t, "released", func() bool { return !r.SessionHeld(ctx, ws) })
+	w, _, _ := r.Store.Workstream(ctx, ws)
+	if w.Phase != "abandoned" || len(w.WaitingOn) != 0 || len(gh.calls) != 1 {
+		t.Fatal(w, gh.calls)
+	}
+	for _, n := range []string{id, ws} {
+		note, _, err := r.Store.Note(ctx, n)
+		if err != nil || note.Status != "DROPPED" || note.Rev != 2 {
+			t.Fatal(note, err)
+		}
+	}
+	if n, _, _ := r.Store.Note(ctx, ws+"/data"); n.Text != "Prior investigation" {
+		t.Fatal(n)
+	}
+	var needs struct{ Needs []Need }
+	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
+	if len(needs.Needs) > 0 {
+		t.Fatal(needs)
+	}
+	if _, err := r.Steer(ctx, ws, "Restart"); !errors.Is(err, errAbandoned) {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, ws); !errors.Is(err, errAbandoned) {
+		t.Fatal(err)
+	}
+	agents, _ := r.Store.Agents(ctx, ws)
+	for _, a := range agents {
+		if a.Role == "builder" {
+			call(t, srv, "POST", "/v1/agents/"+urlpkg.PathEscape(a.Handle)+"/send", map[string]string{"text": "restart"}, 409, nil)
+			call(t, srv, "POST", "/v1/agents/"+urlpkg.PathEscape(a.Handle)+"/resume", nil, 409, nil)
+		}
+	}
+	after, _ := r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws)
+	if before != after {
+		t.Fatal("steer after abandon")
+	}
+}

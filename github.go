@@ -33,6 +33,7 @@ type GitHubPull struct {
 	State  string `json:"state"` // OPEN, CLOSED or MERGED
 	Draft  bool   `json:"isDraft"`
 	Branch string `json:"headRefName"`
+	Fork   bool   `json:"isCrossRepository"`
 }
 
 // gh runs the host's gh, with what gh said on stderr in its error.
@@ -101,7 +102,7 @@ func (g GHPulls) MergedHead(ctx context.Context, repo string, number int, branch
 
 func (g GHPulls) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
 	out, err := g.gh(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-		"--json", "number,url,state,isDraft,headRefName", "--limit", "100")
+		"--json", "number,url,state,isDraft,headRefName,isCrossRepository", "--limit", "100")
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +154,7 @@ func (d *DemoGitHub) demoPRs(ctx context.Context) ([]trackedPull, error) {
 			if p.Repo == "" {
 				p.Repo = f.Workstream.Repo
 			}
-			p.Repo = repoName(p.Repo)
+			p.Repo = deliveryRepo(p.Repo)
 			out = append(out, p)
 		}
 	}
@@ -161,6 +162,7 @@ func (d *DemoGitHub) demoPRs(ctx context.Context) ([]trackedPull, error) {
 }
 
 func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]string, error) {
+	repo = deliveryRepo(repo)
 	prs, err := d.demoPRs(ctx)
 	if err != nil {
 		return nil, err
@@ -178,6 +180,7 @@ func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]strin
 }
 
 func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
+	repo = deliveryRepo(repo)
 	prs, err := d.demoPRs(ctx)
 	if err != nil {
 		return nil, err
@@ -204,7 +207,7 @@ func (d *DemoGitHub) ClosePull(_ context.Context, repo string, number int) error
 	if d.closed == nil {
 		d.closed = map[string]bool{}
 	}
-	d.closed[fmt.Sprintf("%s#%d", repo, number)] = true
+	d.closed[fmt.Sprintf("%s#%d", deliveryRepo(repo), number)] = true
 	return nil
 }
 
@@ -214,6 +217,6 @@ func (d *DemoGitHub) DeleteBranch(_ context.Context, repo, branch string) error 
 	if d.deleted == nil {
 		d.deleted = map[string]bool{}
 	}
-	d.deleted[repo+":"+branch] = true
+	d.deleted[deliveryRepo(repo)+":"+branch] = true
 	return nil
 }

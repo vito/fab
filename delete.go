@@ -648,6 +648,29 @@ func (r *Runner) workstreamFiles(ws string) []string {
 	return files
 }
 
+// Both previews inspect the actual head, never another repository's
+// same-named branch. Abandon also requires an exact delivery record.
+func (r *Runner) previewPulls(ctx context.Context, ws, repo, branch string) ([]DeletePull, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	prs, err := r.GitHub.Pulls(ctx, repo, branch)
+	var pulls []DeletePull
+	for _, pr := range prs {
+		if pr.Fork || pr.Branch != branch {
+			continue
+		}
+		pulls = append(pulls, DeletePull{WS: ws, Repo: repo, Number: pr.Number, URL: pr.URL, Branch: branch,
+			State: strings.ToUpper(pr.State), Draft: pr.Draft, Closable: strings.EqualFold(pr.State, "OPEN") && pr.Draft})
+	}
+	return pulls, err
+}
+
+func (r *Runner) closeDraft(ctx context.Context, pr DeletePull) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return r.GitHub.ClosePull(ctx, pr.Repo, pr.Number)
+}
+
 // githubOf is what GitHub has of wss: their fab/<path>/... branches and the
 // pull requests from them (and any their states name), read now if fab can
 // read GitHub, else as the states recorded them.
@@ -697,16 +720,10 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 			var pulls []DeletePull
 			unread := false // its pull requests couldn't be read
 			if r.GitHub != nil {
-				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				prs, err := r.GitHub.Pulls(gctx, k.repo, k.branch)
-				cancel()
+				pulls, err = r.previewPulls(ctx, w.ID, k.repo, k.branch)
 				if err != nil {
 					errs = append(errs, err.Error())
 					unread = true
-				}
-				for _, pr := range prs {
-					pulls = append(pulls, DeletePull{WS: w.ID, Repo: k.repo, Number: pr.Number, URL: pr.URL, Branch: k.branch,
-						State: strings.ToUpper(pr.State), Draft: pr.Draft, Closable: strings.EqualFold(pr.State, "OPEN") && pr.Draft})
 				}
 			} else {
 				for _, pr := range st.PRs {
@@ -933,9 +950,7 @@ func (r *Runner) deleteOnGitHub(ctx context.Context, g DeleteGitHub, o DeleteOpt
 			if !pr.Closable {
 				continue
 			}
-			gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := r.GitHub.ClosePull(gctx, pr.Repo, pr.Number)
-			cancel()
+			err := r.closeDraft(ctx, pr)
 			if err != nil {
 				res.Errors = append(res.Errors, err.Error())
 				continue

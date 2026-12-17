@@ -691,7 +691,7 @@ phase step =
         Done -> "done"
         Reopened -> "build"
         Failed -> "failed"
-        Abandoned -> "failed"
+        Abandoned -> "abandoned"
         Waiting -> "build"
         Resumed _ -> "build"
         Capped -> "gate"
@@ -716,13 +716,17 @@ edges =
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · bad plan · missing push without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Kick back once more · Steer"
     , Edge "gate" "deliver" "M170 229 V275" "PASS · Accept risk and deliver a draft · Deliver anyway as a draft"
-    , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails · Stop drops task"
-    , Edge "deliver" "failed" "M119 294 H93" "Delivery fails · Abandon closed PR"
+    , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails"
+    , Edge "deliver" "failed" "M119 294 H93" "Delivery fails"
     , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
     , Edge "deliver" "done" "M170 313 V367" "Fab sees every PR merged"
     , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task · even an answer routed here"
     , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
     , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair"
+    , Edge "build" "abandoned" "M126 134 H18 Q4 134 4 150 V340 Q4 353 20 353 H55 V365" "Abandon while waiting on a blocking question"
+    , Edge "gate" "abandoned" "M126 210 H20 Q4 210 4 226 V340 Q4 353 20 353 H55 V365" "Stop after third BLOCK"
+    , Edge "deliver" "abandoned" "M148 313 Q148 350 90 350 V365" "Abandon · close owned drafts first"
+    , Edge "failed" "abandoned" "M46 313 V365" "Abandon instead of Retry"
     , Edge "failed" "deliver" "M93 294 H119" "Retry delivery"
     ]
 
@@ -735,7 +739,8 @@ stay here =
         "gate" -> "Third BLOCK: owner decides. No verdict: Rerun the gate."
         "deliver" -> "Owner merges · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
         "done" -> "After a merge the reporter may still be writing"
-        _ -> "Abandon → DROPPED · no retry after Stop or Abandon"
+        "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
+        _ -> "Awaiting Retry or Abandon · TASK still open"
 
 
 -- Scenario shortcuts enter partway through the same illustration. Fill in
@@ -772,6 +777,7 @@ pathLabel transition =
     in
     case transition of
         ( Capped, Abandoned ) -> label "stop" "Stop"
+        ( Failed, Abandoned ) -> label "abandon" "Abandon"
         ( Closed, Abandoned ) -> label "abandon" "Abandon"
         ( _, Failed ) -> label "failure" "Build failed"
         ( Failed, CleanBuild ) -> label "loop" "Retry"
@@ -824,7 +830,8 @@ graph m step =
                 , node "gate" "170px" "210px"
                 , node "deliver" "170px" "294px"
                 , node "done" "170px" "386px"
-                , Ui.when (failed || retry || inspecting) (node "failed" "46px" "294px")
+                , Ui.when (here == "abandoned" || inspecting) (node "abandoned" "58px" "386px")
+                , Ui.when (failed || retry || inspecting || List.member ( Failed, Abandoned ) history) (node "failed" "46px" "294px")
                 , span [ class "path-label start" ] [ text "Start" ]
                 ] ++ labels)
             , div [ class ("pointer at-" ++ here) ]

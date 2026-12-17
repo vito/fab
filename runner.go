@@ -536,7 +536,7 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 }
 
 // idlePhase reports whether a workstream needs no session: it is done;
-// failed with no question open (abandoned, or stopped by the owner); or
+// abandoned (or legacy failed with no question open); or
 // delivered, waiting on the owner to merge its open pull requests, with no
 // question open (merge polls read GitHub and need no builder, and a steer
 // respawns one on the branch head).
@@ -545,7 +545,7 @@ func idlePhase(phase string, s State) bool {
 		return false
 	}
 	switch phase {
-	case "done", "failed":
+	case "done", "failed", "abandoned":
 		return true
 	case "deliver":
 		var f struct {
@@ -832,7 +832,7 @@ func (r *Runner) ticker() {
 		}
 		now := time.Now()
 		for _, w := range wss {
-			if w.Phase == "done" || w.Phase == "failed" || len(w.WaitingOn) > 0 || busy[w.ID] {
+			if w.Phase == "done" || w.Phase == "failed" || w.Phase == "abandoned" || len(w.WaitingOn) > 0 || busy[w.ID] {
 				continue
 			}
 			every := r.tickEvery(w.Phase)
@@ -1022,6 +1022,9 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	type target struct{ ws, msg string }
 	var targets []target
 	add := func(ws, msg string) {
+		if x.WS[ws].Phase == "abandoned" {
+			return
+		}
 		for _, t := range targets {
 			if t.ws == ws {
 				return
@@ -1057,6 +1060,10 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	if q.Agent != "" {
 		// A note outside the tree can still address a workstream agent.
 		if a, err := r.Store.Agent(ctx, q.Agent); err == nil {
+			if x.WS[a.WS].Phase == "abandoned" {
+				r.publish()
+				return d, relay, nil
+			}
 			use := r.sessionLock(a.WS)
 			use.RLock()
 			defer use.RUnlock()
@@ -1131,6 +1138,9 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 		return result, errUpgrading
 	}
 	defer use.RUnlock()
+	if w, _, err := r.Store.Workstream(ctx, a.WS); err == nil && w.Phase == "abandoned" {
+		return result, errAbandoned
+	}
 	if resume {
 		if _, busy := r.controls.LoadOrStore(handle, true); busy {
 			return result, errAgentBusy
@@ -1214,6 +1224,9 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 		return "", errUpgrading
 	}
 	defer use.RUnlock()
+	if w, _, err := r.Store.Workstream(ctx, a.WS); err == nil && w.Phase == "abandoned" {
+		return "", errAbandoned
+	}
 	if _, busy := r.controls.LoadOrStore(handle, true); busy {
 		return "", errAgentBusy
 	}

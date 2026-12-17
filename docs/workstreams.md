@@ -41,7 +41,7 @@ and digits joined by `-`, `_` or `.` within segments. Avoid segments like
 Start directly with a repo, base and brief, or start from a ready TASK to
 adopt it at the same path. Check the repo and model before starting. The
 workstream owns that TASK until completion. Abandoning marks it DROPPED.
-Steer to reopen work.
+Steer can reopen completed work, but not abandoned work.
 
 - For a repository change, all PR layers must merge before the TASK is DONE.
   If the builder forgets the plan, Fab asks once, then checks the default
@@ -84,6 +84,23 @@ finding links follow the move. Explicit note citations in evidence still
 open the same revision and optional image, even from another scope. Prose,
 bare paths, other evidence and Git branches aren't rewritten. Update path
 bookmarks: former IDs are reserved, not redirects.
+
+**Failed** waits for a retry decision. **Abandoned** is permanent and hidden
+from the board. The workstream, findings and results stay accessible at the
+same path. Use **Abandon…** on the workstream during delivery, at a failure
+or final gate stop, or in Build while waiting for a blocking question.
+
+If a steer left a draft open and the builder waiting, don't answer the
+question to retire the work. Review the listed questions and delivery PRs.
+Confirm **Close owned draft PRs and abandon** to close the drafts and drop
+the TASK and its listed questions without sending a steer. Subtasks and
+their questions stay. Questions needed by other work stay in Needs you.
+Save session-only work first: abandonment ends the session. No branches
+are deleted. Cancel to keep working. If delivery failed without recording a
+PR number, check any ambiguous open PR on GitHub; it won’t be auto-closed.
+If a PR is ready for review, close it separately first. If the preview
+changes or a close fails, preview again: earlier closes stand, but the
+workstream isn't abandoned until all owned PRs are closed or merged.
 
 **Drop** a note or **abandon** a workstream to keep its history. Reserve
 deletion for mistakes. Preview dependencies and the entire removal set:

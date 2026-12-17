@@ -220,6 +220,7 @@ func TestDemoStackAndReport(t *testing.T) {
 func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{NoToken: true})
 	r, ctx := newTestRunner(t, e)
+	r.GitHub = &fakeGitHub{}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -280,8 +281,13 @@ func TestFailedKeepsSessionUntilAbandoned(t *testing.T) {
 	}
 
 	// Abandon, with a note after the option (as the web sends a clicked
-	// option and what you wrote): stays failed, released.
-	if _, err := r.Answer(ctx, w.ID+":Q-2", "Abandon\n\nnot worth it"); err != nil {
+	// option and what you wrote): terminal, released.
+	current, state, _ := r.Store.Workstream(ctx, w.ID)
+	p, err := r.planAbandon(ctx, current, State(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.abandon(ctx, w.ID, abandonOptions{DeleteOptions: DeleteOptions{Token: p.Token}, Question: "Q-2", Answer: "Abandon\n\nnot worth it"}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "abandoned and released", func() bool {

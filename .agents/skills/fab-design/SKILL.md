@@ -40,7 +40,7 @@ factory(fab: <Host.service tunnel>) {
   verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
   see §8): ids from before paths are one segment and kept as they were.
 - **event**: `created` | `agent-settled{handle}` | `answered{question,
-  answer}` | `steer{text}` | `tick`.
+  answer}` | `steer{text}` | `tick` | `abandon{retired}`.
 - **provenance** (optional; an old factory refuses it and the runner falls
   back): `{cloud: {org, url}|null, fabUrl: null, traces: [...], agents:
   [{handle, name, role, traceId, url}]}`. `fabUrl` is always null: fab is
@@ -53,7 +53,7 @@ factory(fab: <Host.service tunnel>) {
     (e.g. the gate's finders, named `r<N>/<name>`), for provenance.
 - `machine` publishes `{phases, transitions}`. The runner refuses a step whose
   transitions aren't listed. Phases: intake → build → gate → deliver → done,
-  or build → done for explicit results, plus `failed`. done → build reopens
+  or build → done for explicit results, plus `failed` and terminal `abandoned`. done → build reopens
   on a steer, and failed → build | gate |
   deliver is a retry.
 - `preflight(state)` reports what a workstream would need (tools found, the
@@ -91,7 +91,9 @@ How a phase reacts to an event:
   - Closed unmerged → a question.
 - **steer** appends to the brief (the gate and the reporter read it), sends
   it to the builder (or respawns one on the branch head with the brief,
-  steers and last gate report), and reopens build.
+  steers and last gate report), and reopens build unless abandoned.
+- **abandon** drops the TASK after owner confirmation. `retired` carries the
+  verified outcomes of recorded delivery PRs. Nothing reopens this phase.
 - **Errors** in any effect → failed, with a question: Retry or Abandon.
 - **Ticks**: the runner ticks idle active workstreams (`--tick` 10m), and
   deliver more often (`--tick-deliver` 2m), using the host's `gh` so open PRs

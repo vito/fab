@@ -18,7 +18,7 @@ import (
 // stores, and waits.
 
 // Phases a workstream moves through, in order.
-var Phases = []string{"intake", "build", "gate", "deliver", "done", "failed"}
+var Phases = []string{"intake", "build", "gate", "deliver", "done", "failed", "abandoned"}
 
 // State is the factory's state JSON for a workstream, opaque to the runner
 // but for the few fields it reads.

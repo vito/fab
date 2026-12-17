@@ -379,6 +379,12 @@ type State {
   the bottom says "Depends on #N"), or "" (not linked yet, or one PR).
   """
   stack: String! = ""
+  # Partial delivery can leave new drafts to link and branches where a
+  # create may have succeeded without returning its number.
+  stackPending: Boolean! = false
+  unresolvedOpens: [String!]! = []
+  # Reopen is consent for these numbers, never for a replacement.
+  pendingReopens: [Int!]! = []
   """
   The final report (report.html), once a reporter has been asked for it.
   """
@@ -393,9 +399,13 @@ type State {
 
 """
 What happened. kind is "created", "agent-settled" (handle), "answered"
-(question, answer), "steer" (text and optional private images) or "tick".
+(question, answer), "steer" (text and optional private images), "tick", or
+"abandon" (retired: verified delivery PR outcomes, plus question and answer
+when initiated on a question card). Abandoned ignores every event.
 """
 type Event {
+  # Runner-verified outcomes for recorded delivery PRs at abandonment.
+  retired: [Pull!]! = []
   kind: String!
   # Private step inputs, never part of State or the stored event.
   writer: String! = ""
@@ -623,8 +633,10 @@ What a tick in deliver does with gh for one layer of the stack, decided
 from the state alone: "open" a pull request (or find the branch's open one,
 or one for commits past a merged head), "edit" the open one `number` (a
 later round: its title and body are rewritten, and its base when it differs;
-a stacked one keeps its base), "view" it (a merge poll), or nothing
-("merged": the layer's pull request merged at its head).
+a stacked one keeps its base), "view" it (a merge poll), "reopen" the
+closed `number` (explicitly requested or saved after an interrupted poll
+in this delivery), or nothing ("merged": the layer's pull request merged
+at its head).
 """
 type LayerAction {
   layer: Int!
