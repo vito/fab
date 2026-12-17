@@ -65,7 +65,7 @@ func TestChiefReattach(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer st.Close()
-			var resumed atomic.Bool
+			var resumed, refused atomic.Bool
 			var reads atomic.Int32
 			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var q struct {
@@ -105,6 +105,8 @@ func TestChiefReattach(t *testing.T) {
 					fmt.Fprintf(w, `{"data":{"agent":{"messages":[{"role":"USER","content":[{"kind":"TEXT","text":"check"}]}%s]}}}`, reply)
 				case strings.Contains(q.Query, " error "):
 					fmt.Fprint(w, `{"data":{"agent":{"error":"stream error: stream ID 39; INTERNAL_ERROR; received from peer\nprovider details"}}}`)
+				case q.Query == resumeQuery && mode == "failed" && !refused.Swap(true):
+					fmt.Fprint(w, `{"errors":[{"message":"acquire resumed agent client scope: refused"}]}`)
 				case q.Query == resumeQuery && (mode == "live" || mode == "failed") && !resumed.Swap(true):
 					fmt.Fprint(w, `{"data":{}}`)
 				default:
@@ -145,6 +147,13 @@ func TestChiefReattach(t *testing.T) {
 				}
 				call(t, srv, "POST", url+"/retry", map[string]string{"failedAt": "stale"}, 409, nil)
 				retry := map[string]string{"failedAt": d.Conversation.UpdatedAt}
+				call(t, srv, "POST", url+"/retry", retry, 202, nil)
+				denied := chatState(t, srv, url, "failed")
+				if !strings.Contains(denied.Error, "acquire resumed agent client scope: refused") || !strings.HasSuffix(denied.Error, d.Error) || resumed.Load() {
+					t.Fatal(denied)
+				}
+				call(t, srv, "POST", url+"/retry", retry, 409, nil)
+				retry["failedAt"] = denied.Conversation.UpdatedAt
 				call(t, srv, "POST", url+"/retry", retry, 202, nil)
 				call(t, srv, "POST", url+"/retry", retry, 409, nil)
 				if d := chatState(t, srv, url, "idle"); d.Error != "" || len(d.Messages) != 4 || d.Messages[2].Blocks[0].Text != "saved" || d.Messages[3].Text != "done" {
@@ -203,8 +212,29 @@ func (c launchFailure) open(ctx context.Context, t thread, attach bool) (chiefTu
 	return c.DemoChief.open(ctx, t, attach)
 }
 
+type stalledRelease struct {
+	NoSessions
+	started, unblock chan struct{}
+}
+
+func (s stalledRelease) Release(name string) {
+	if strings.HasSuffix(name, "-1") {
+		close(s.started)
+		<-s.unblock
+	}
+}
+
 func TestChiefRetryLaunch(t *testing.T) {
-	srv, _ := chatServer(t, filepath.Join(t.TempDir(), "fab.db"), launchFailure{})
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sessions := stalledRelease{started: make(chan struct{}), unblock: make(chan struct{})}
+	defer close(sessions.unblock)
+	r := &Runner{Store: st, Chief: launchFailure{}, Sessions: sessions, ctx: t.Context()}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
 	var accepted threadDetail
 	call(t, srv, "POST", chats, map[string]any{"text": "check", "model": "example", "uploads": []ImageUpload{screenshot(t, 3)}}, 202, &accepted)
 	url := chats + "/" + accepted.Conversation.ID
@@ -212,6 +242,14 @@ func TestChiefRetryLaunch(t *testing.T) {
 	if failed.Error != "cannot query field <chief> on module" {
 		t.Fatal(failed)
 	}
+	eventually(t, "launch holder releasing", func() bool {
+		select {
+		case <-sessions.started:
+			return true
+		default:
+			return false
+		}
+	})
 	retry := map[string]string{"failedAt": failed.Conversation.UpdatedAt}
 	call(t, srv, "POST", url+"/retry", retry, 202, nil)
 	d := chatState(t, srv, url, "idle")

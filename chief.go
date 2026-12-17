@@ -180,6 +180,11 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 				if x.State == "failed" && x.Handle != "" {
 					r.keepFailedChief(x.ID, x.Number, time.Now())
 				} else if !x.active() {
+					if x.State == "failed" {
+						// A launch failure has no agent. Retry can start the next
+						// turn in its own session while this holder shuts down.
+						r.chiefs.CompareAndDelete(x.ID, w)
+					}
 					retire()
 				}
 				return true
@@ -211,12 +216,13 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 		save()
 		return
 	}
+	var resumeErr error
 	if mode != recoverChief {
 		if !attach && !save() {
 			return
 		}
 		// A lost response is ambiguous. Observe, don't retry the resume.
-		_ = c.control(ctx, mode)
+		resumeErr = c.control(ctx, mode)
 	}
 	var cmd *chiefCommand
 	for ctx.Err() == nil {
@@ -229,7 +235,11 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 			if reporter, ok := c.(interface{ failure(context.Context) string }); ok {
 				x.Failure = reporter.failure(ctx)
 			}
+			if resumeErr != nil {
+				x.Failure = "Resume: " + resumeErr.Error() + "\n" + x.Failure
+			}
 		}
+		resumeErr = nil // only relevant if the first observation is still FAILED
 		changed := state != x.State || !reflect.DeepEqual(out, x.Output)
 		x.State, x.Output = state, out
 		// Dagger clears the mailbox synchronously, even if the step is

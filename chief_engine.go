@@ -154,7 +154,11 @@ func (c *engineTurn) control(ctx context.Context, action chiefAction) error {
 		if action == retryStep {
 			want = "FAILED"
 		}
-		if state, err := c.state(ctx); err != nil || state != want {
+		state, err := c.state(ctx)
+		if err != nil {
+			return err
+		}
+		if state != want {
 			return errBusy
 		}
 	}
