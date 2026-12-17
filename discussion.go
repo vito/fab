@@ -222,8 +222,10 @@ type toolActivity struct {
 }
 
 type toolCall struct {
-	block   *MessageBlock
-	results []*MessageBlock
+	block     *MessageBlock
+	results   []*MessageBlock
+	ambiguous bool
+	private   bool
 	toolActivity
 }
 
@@ -237,7 +239,13 @@ func (x turn) calls(paths formerPaths) []*toolCall {
 			b := &msg.Blocks[i]
 			switch {
 			case msg.Role == "ASSISTANT" && b.Kind == "TOOL_CALL":
-				c := &toolCall{block: b}
+				c := &toolCall{block: b, private: b.ToolName == "answerPrompt"}
+				if prev := latest[b.CallID]; prev != nil && len(prev.results) == 0 {
+					// Two outstanding calls share a key. A receipt could
+					// belong to either, including a private prompt.
+					c.ambiguous = true
+					c.private = c.private || prev.private
+				}
 				calls = append(calls, c)
 				latest[b.CallID] = c
 			case msg.Role == "USER" && b.Kind == "TOOL_RESULT":
@@ -248,7 +256,7 @@ func (x turn) calls(paths formerPaths) []*toolCall {
 		}
 	}
 	for _, c := range calls {
-		if c.block.CallID == "" || len(c.results) != 1 || c.results[0].Errored {
+		if c.ambiguous || c.block.CallID == "" || len(c.results) != 1 || c.results[0].Errored {
 			continue
 		}
 		c.toolActivity = c.block.reference(c.results[0].Text)
@@ -259,7 +267,7 @@ func (x turn) calls(paths formerPaths) []*toolCall {
 
 // Called only on the display copy. Activity search uses this same copy.
 func (c *toolCall) display(objects map[string]discussionLink) {
-	if c.block.ToolName == "answerPrompt" {
+	if c.private {
 		c.block.Arguments = nil
 		for _, result := range c.results {
 			result.Text = ""

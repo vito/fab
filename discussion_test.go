@@ -34,11 +34,14 @@ func TestConversationActivity(t *testing.T) {
 		call("draft", "proposeNote", `{"id":"atlas/export-2"}`),
 		call("unknown", "other", `{}`),
 		call("", "writeNote", `{"id":"atlas/export-2"}`),
+		call("shared", "answerPrompt", `{"prompt":"atlas/export-2:private-key"}`),
+		call("shared", "writeNote", `{"id":"atlas/export-2"}`),
 	}
 	results := []MessageBlock{result("start", "started atlas/export-2: Export"), result("write", "ok"),
 		result("question", "ok"), result("answer", "ok"), result("tick", "ok"), result("steer", "ok"),
 		result("prompt", "private receipt"), result("read", "note"), result("list", "32 notes"),
-		result("gone", "ok"), failed, result("bad", "not started"), result("draft", "ok"), result("unknown", "ok"), result("", "ok")}
+		result("gone", "ok"), failed, result("bad", "not started"), result("draft", "ok"), result("unknown", "ok"), result("", "ok"),
+		result("shared", "private receipt")}
 	history := thread{
 		{Number: 1, Output: []AgentMessage{{Role: "ASSISTANT", Blocks: calls}, {Role: "USER", Blocks: results}}},
 		{Number: 2, Output: []AgentMessage{{Role: "USER", Blocks: []MessageBlock{result("missing", "ok")}}}},
