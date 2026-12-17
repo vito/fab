@@ -37,8 +37,11 @@ private notes. Each layer of a stack gets its own
 findings; unattributed ones appear on top. If reusing a ready PR after a
 BLOCK, convert it back to draft on GitHub first.
 
-Read the private final report in Fab's sandboxed viewer, not from raw HTML
-on disk. Compare evidence and limitations with the actual diff, gate and
+**Result note** opens the private summary, evidence and revision history.
+Use **Final report** for the full page in Fab's sandboxed viewer, not raw
+HTML on disk. After a steer, **Previous report** describes the earlier
+delivery until a new report is published. A missing report doesn't hold up
+a merge. Compare evidence and limitations with the actual diff, gate and
 repository checks. **Only you decide to merge.** A draft isn't approval.
 Fab waits for every layer to merge; closing without merging prompts a choice.
 

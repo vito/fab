@@ -7,6 +7,16 @@ agent controls), or expect 415. The only exception is the [binary note upload](#
 Encode a note or workstream path as **one** URL segment (`atlas%2Fexport`),
 unlike the UI route `/ws/atlas/export`. Examples below omit `/v1`.
 
+## Read the final report
+
+In `GET /workstreams/{id}`, select the entry in `reports` with `final: true`.
+Check `previous` before treating it as current. `result` is its private RESULT
+note, including Markdown, evidence and file metadata. Read the note path for
+history or download file 1 using its revision citation. Only the standalone
+viewer at `/r/<workstream path>/report.html` serves that attachment inline;
+add `?revision=<citation>` to pin a published revision. Older disk reports
+have a viewer URL but no note. Use the returned URL for those.
+
 ## Find and start work
 
 ```sh

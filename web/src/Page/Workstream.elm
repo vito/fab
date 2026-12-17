@@ -1736,7 +1736,7 @@ delivery shared d st =
             plannedPulls d st
 
         final =
-            List.filter (\r -> r.name == "report.html") d.reports |> List.reverse |> List.head
+            List.filter .final d.reports |> List.head
     in
     Ui.when (planned /= [] || st.prs /= [] || final /= Nothing || st.report /= "")
         (Ui.section { icon = Icon.packageCheck, title = "Delivery", count = Nothing, aside = [] }
@@ -1753,7 +1753,13 @@ delivery shared d st =
                     ++ [ case final of
                             Just r ->
                                 div [ class "list-item" ]
-                                    [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text "Final report" ]
+                                    [ a [ class "chip chip-open", href r.url, target "_blank" ] [ Ui.icon Icon.fileText, text (if r.previous then "Previous report" else "Final report") ]
+                                    , case r.result of
+                                        Just id ->
+                                            a [ href (Api.readHref id) ] [ text "Result note" ]
+
+                                        Nothing ->
+                                            Ui.none
                                     , Ui.timeAgo shared.clock r.at
                                     ]
 
