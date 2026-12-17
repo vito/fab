@@ -49,6 +49,53 @@ func (e *fakeGQL) stepProvenances(t *testing.T, ws string) []map[string]any {
 // reopened), agents live in the trace of the session that spawned them,
 // feed entries say where they happened, and each step gets the provenance
 // as the agreed JSON.
+func TestOwnerActionSession(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := provenanceRunner(t, e)
+	sessions := &ControlSessions{Control: e.client("server"), Sessions: e}
+	r.Sessions = sessions
+	r.Factory = &EngineFactory{Sessions: sessions}
+	r.Agents = &EngineAgents{Sessions: sessions, Store: r.Store}
+	w, err := r.Create(ctx, Workstream{ID: "control", Title: "Control", Repo: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	agents, err := r.Store.Agents(ctx, w.ID)
+	if err != nil || len(agents) == 0 || !e.Held(w.ID) {
+		t.Fatal(agents, err)
+	}
+	a := agents[0]
+	for _, trace := range []string{a.TraceID, r.ControlTrace} {
+		if _, err := r.Send(ctx, a.Handle, "message", false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.PauseAgent(ctx, a.Handle); err != nil {
+			t.Fatal(err)
+		}
+		entries, _ := r.Store.Feed(ctx, w.ID, 0, 1000)
+		for _, typ := range []string{"agent.sent", "agent.paused"} {
+			got := ""
+			for _, entry := range entries {
+				if entry.Type == typ {
+					got = entry.TraceID
+				}
+			}
+			if got != trace || trace == "" {
+				t.Fatalf("%s in %q not %q", typ, got, trace)
+			}
+		}
+		e.Release(w.ID)
+	}
+	for _, session := range []string{"control", "server"} {
+		if e.callsTo(session, "pause(") != 1 {
+			t.Errorf("wrong pause route: %s", session)
+		}
+	}
+}
+
 func TestProvenance(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := provenanceRunner(t, e)

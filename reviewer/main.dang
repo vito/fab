@@ -256,6 +256,10 @@ type ReviewRun {
   name: String!
   task: String!
   bound: LLM!
+  let fab: Service!
+  let endpoint: String!
+  let coordinator: String!
+  let held: Boolean!
   """
   The run, with the handle and name of the agent that did it, so a caller
   can say which agents a gate round spawned (fab links their traces).
@@ -268,7 +272,18 @@ type ReviewRun {
     }
     let child = Dagger.agent(handle: h)
     let waitForReply(): String! {
-      let answer = child.send(task).response rescue { e: Error! => return "response: " + failureReason(e.message) }
+      # Publish only after signal-with-start: a Stop on a visible
+      # reviewer must never be undone by the initial send. Re-address
+      # the pinned message, never re-evaluate the send to read its reply.
+      let ref = child.send(task).ref rescue { e: Error! => return "send: " + failureReason(e.message) }
+      if (held) {
+        let control = Dagger.recorder(fab: fab, endpoint: endpoint, token: coordinator, held: true)
+        let registered = control.request(body: JSON.encode({{kind: "register", token: coordinator,
+          name: name, handle: h, state: toString(child.state)}})) rescue {
+          e: Error! => return "review registration failed"
+        }
+      }
+      let answer = child.message(ref: ref).response rescue { e: Error! => return "response: " + failureReason(e.message) }
       ""
     }
     let reason = waitForReply()
@@ -518,6 +533,7 @@ type Reviewer {
   """
   gateRun(
     source: Workspace!, head: GitRef!, base: GitRef!, fab: Service!, workstream: String!,
+    nonce: String! = "", boundaries: [String!]! = [], branches: [String!]! = [],
     round: Int!, priorRound: Int!, previousNumbers: [Int!]!, fixed: [String!]!, preexistingNumbers: [Int!]! = [],
     briefing: String! = "", finders: Int! = 2, tools: [String!]! = [],
     since: GitRef = null, previous: String! = "", maxRounds: Int! = 3,
@@ -553,8 +569,9 @@ type Reviewer {
     let exp = if (empty) { [] :: [Expertise!]! } else { gateExpertise(source, "finder", tools, includeGithub: project == null) }
     let key = jevKey
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
-    let start = Dagger.recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
-      nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
+    let start = Dagger.recorder(fab: fab, endpoint: path, token: "", held: nonce != "").request(body: JSON.encode({{
+      nonce: if (nonce == "") { Random.string } else { nonce }, boundaries, branches,
+      round: round, head: s.headSha, labels: labels, emptyRange: empty,
       base: base.commitSha, since: if (comparison == null) { "" } else { comparison.commitSha },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
       policy: 1, previousBlockers: previousBlockers, previousFork: previousFork, previousAdvisories: previousAdvisories,
@@ -562,12 +579,12 @@ type Reviewer {
     }}))
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
     let endpoint = path + "/" + seats.run
-    let control = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.coordinator)
+    let control = Dagger.recorder(fab: fab, endpoint: endpoint, held: nonce != "", token: seats.coordinator)
     let reviewerBase = project ?? conversation(model, provider).withWorkspace(s.tip.asWorkspace)
     let ran = runReviewRuns(labels.map { l, i =>
-      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
+      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, held: nonce != "", token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
       ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), task),
-        bound: seat.bind(base: reviewerBase))
+        bound: seat.bind(base: reviewerBase), fab: fab, endpoint: endpoint, coordinator: seats.coordinator, held: nonce != "")
     })
     let frozen: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "freeze", token: seats.coordinator}})))
     let screened = screen(s, frozen, ran)
@@ -576,10 +593,10 @@ type Reviewer {
     if (mode == "editor") {
       let editorExp = gateExpertise(source, "editor", tools, includeGithub: project == null)
       composed += editorExp.map { e => e.artifact.uri }
-      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
+      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, held: nonce != "", token: seats.editor, count: screened.kept.length,
         lineage: screened.kept.map { f => if (f.previous > 0) { "old" } else if (!f.regressions.isEmpty) { "regression" } else { "" } })
       ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(task, screened.kept),
-        bound: seat.bind(base: reviewerBase))])
+        bound: seat.bind(base: reviewerBase), fab: fab, endpoint: endpoint, coordinator: seats.coordinator, held: nonce != "")])
     }
     let judgments = if (mode == "jev" and key != null) {
       triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send) rescue {
@@ -588,6 +605,13 @@ type Reviewer {
     } else { Triage() }
     let snapshot = Outcome(agents: ran, judgments: judgments, composed: composed.uniq)
     let sealed: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "seal", token: seats.coordinator, outcome: snapshot}})))
+    # A response from a different assignment must not decide this step.
+    if (!sealed.sealed or sealed.run != seats.run or sealed.round != round or sealed.head != s.headSha
+      or sealed.base != base.commitSha or sealed.since != (if (comparison == null) { "" } else { comparison.commitSha })
+      or sealed.labels != labels or sealed.branches != branches or sealed.boundaries != boundaries
+      or sealed.outcome.agents != ran) {
+      raise "review: seal does not match assignment"
+    }
     GateRun(review: finishReview(s, sealed, screened), agents: ran.filter { a => a.handle != "" })
   }
 
@@ -1024,6 +1048,8 @@ type Journal {
   round: Int!
   head: String!
   base: String!
+  branches: [String!]! = []
+  boundaries: [String!]! = []
   since: String! = ""
   priorRound: Int! = 0
   maxRounds: Int! = 3

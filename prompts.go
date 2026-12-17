@@ -152,9 +152,6 @@ func (r *Runner) syncPromptWatches(ps heldSessionLister) {
 	held := map[string]bool{}
 	for _, ref := range ps.HeldSessions() {
 		name, c, info := ref.Name, ref.Client, ref.Info
-		if name == "control" {
-			continue
-		}
 		held[name] = true
 		r.prompts.mu.Lock()
 		w := r.prompts.watches[name]

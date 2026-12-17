@@ -558,7 +558,7 @@ parentOf id =
 
 
 type alias Gate =
-    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String }
+    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String, run : String }
 
 
 type alias FindingAnswer =
@@ -605,7 +605,8 @@ stateOf v =
                 ]
 
         gate =
-            D.map6 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
+            D.map7 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
+                (D.oneOf [ D.field "review" (str "run"), D.succeed "" ])
 
         dec =
             D.map6 State
@@ -786,7 +787,7 @@ header shared model d st =
                 ]
                 ++ List.map Ui.prChip st.prs
             )
-        , stepper w.phase st.round (st.resultEvidence /= [])
+        , stepper w.phase st.round (st.resultEvidence /= []) d.agents
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -904,9 +905,13 @@ upgradeMenu upgrade =
         )
 
 
-stepper : String -> Api.Rounds -> Bool -> Html msg
-stepper phase r withResults =
+stepper : String -> Api.Rounds -> Bool -> List Agent -> Html msg
+stepper phase r withResults agents =
     let
+        -- The ledger announces the round before the verdict advances r.gate.
+        reviewing =
+            phase == "gate" && List.any (\a -> a.role == "gate" && String.startsWith ("r" ++ String.fromInt (r.gate + 1) ++ "/") a.name) agents
+
         order =
             if withResults then
                 [ "intake", "build", "done" ]
@@ -920,6 +925,9 @@ stepper phase r withResults =
         roundOf p =
             if p == "build" && r.build > 0 then
                 "round " ++ String.fromInt r.build
+
+            else if p == "gate" && reviewing then
+                "round " ++ String.fromInt (r.gate + 1)
 
             else if p == "gate" && r.gate > 0 then
                 "round " ++ String.fromInt r.gate
@@ -1157,7 +1165,8 @@ transcriptView shared model ag =
             Dict.get ag.handle model.messages |> Maybe.withDefault ""
     in
     div [ class "transcript", attribute "data-transcript-for" ag.handle ]
-        [ case Dict.get ag.handle model.transcripts of
+        [ span [ class "mono small faint" ] [ text ag.handle ]
+        , case Dict.get ag.handle model.transcripts of
             Nothing ->
                 Ui.loading
 
@@ -1816,8 +1825,15 @@ gates findings d st =
                             mine =
                                 List.filter (\x -> x.round == n) st.answers
 
+                            belongs ag =
+                                if ag.reviewRun /= "" then
+                                    Maybe.map .run g == Just ag.reviewRun
+
+                                else
+                                    String.startsWith ("r" ++ String.fromInt n ++ "/") ag.name
+
                             finders =
-                                List.filter (\ag -> ag.role == "gate" && String.startsWith ("r" ++ String.fromInt n ++ "/") ag.name) d.agents
+                                List.filter (\ag -> ag.role == "gate" && belongs ag) d.agents
                         in
                         details [ class "round" ]
                             [ summary []

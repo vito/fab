@@ -17,7 +17,15 @@ home for the demo.
    with the same home, user and engine. It waits for the previous server's
    home lock, reattaches to holders and continues from the ledger.
 
-During shutdown, in-flight steps have 8 seconds to finish. For more time
+Keep the same listen address and port for callbacks. With updated holders,
+Gate and delivery steps run in the holder: restarting serve disconnects
+only the waiter. The next server joins the same step, including a paused
+review or an outstanding handoff. Check **Agents** for `r<N>/finder-…`
+and `r<N>/editor`; expand a row for the handle. Reviewers report through
+the journal while they work. A partial journal isn't a verdict.
+
+Older holders keep the old behavior until released and reopened.
+During shutdown, other in-flight steps have 8 seconds to finish. For more time
 raise the wrapper timeout too, e.g. `dagger api with-session --cleanup-timeout
 70s fab serve --grace 1m`. An interrupted step can leave unrecorded agents;
 Fab ends that workstream session and replays the pending event in a new
@@ -151,11 +159,20 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 
 ## Avoid repeating a write
 
-Some callbacks, including review submissions and builder note writes, can
-retry a brief outage for up to ten minutes. This doesn't cover model calls,
+Ordinary replay-safe callbacks, including builder note writes and non-held
+review submissions, retry outages for up to ten minutes. Held Gate decision
+reads and journal writes retry transport outages until success, a nonretryable
+failure or cancellation. Restore the same listener to let them finish.
+This doesn't cover model calls,
 GitHub or chief actions like starts and steers. After a lost response or
 interrupted turn, check the ledger, transcript and external results before
 asking again. A saved transcript may lack the last action.
+
+If the holder itself loses the engine reply, the event and later work stay
+paused, even across restarts. Check for completed effects before choosing
+**Retry original step**: this explicitly authorizes repeating the operation.
+An unanswered retry keeps the queue paused. A disconnected server alone
+does not require a retry.
 
 If a message was accepted but resuming failed, resume the paused agent
 without resending. If a waited-on builder was stopped, Retry starts a new

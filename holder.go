@@ -297,6 +297,8 @@ type HolderInfo struct {
 	Name         string    `json:"name"`
 	Port         int       `json:"port"` // 0 while the session starts
 	SessionToken string    `json:"session_token"`
+	StepPort     int       `json:"stepPort,omitempty"`
+	StepKey      string    `json:"stepKey,omitempty"`
 	DisplayPort  int       `json:"displayPort,omitempty"`
 	DisplayKey   string    `json:"displayKey,omitempty"`
 	PID          int       `json:"pid"` // the holder's, not its session child's
@@ -481,6 +483,15 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 	}
 	cancel()
 	log.Printf("hold %s: trace %q (%s)", o.Name, info.TraceID, info.CloudURL)
+	if !strings.HasPrefix(o.Name, chiefPrefix) {
+		closeSteps, err := serveSteps(ctx, &info, held.Client)
+		if err != nil {
+			removeHolderInfo(o.StateDir, o.Name, pid)
+			held.Close()
+			return err
+		}
+		defer closeSteps()
+	}
 	info.Started = time.Now().UTC()
 	if err := writeHolderInfo(o.StateDir, info); err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)
@@ -519,7 +530,7 @@ func probePromptQueue(ctx context.Context, c *Client, flagged bool) string {
 }
 
 // Sessions gives the runner engine sessions by name: one per workstream, and
-// "control" for the runner's own watchers.
+// with the runner's own client separate in ControlSessions.
 type Sessions interface {
 	Session(ctx context.Context, name string) (*Client, error)
 	Release(name string)
@@ -960,19 +971,11 @@ func processArgs(pid int) (args []string, ok bool) {
 	}
 }
 
-// ControlSessions serves the "control" session from Control (the session
-// fab itself runs in, `dagger api with-session fab serve`) and every other
-// from Sessions.
+// ControlSessions keeps the server's own client outside the workstream
+// namespace. Even a workstream named "control" gets its own holder.
 type ControlSessions struct {
 	Control *Client
 	Sessions
-}
-
-func (s *ControlSessions) Session(ctx context.Context, name string) (*Client, error) {
-	if name == "control" && s.Control != nil {
-		return s.Control, nil
-	}
-	return s.Sessions.Session(ctx, name)
 }
 
 // Held passes through to Sessions, if it can tell.

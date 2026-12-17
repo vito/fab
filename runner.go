@@ -101,6 +101,7 @@ type Runner struct {
 	stepCtx     context.Context
 	cancelSteps context.CancelFunc
 	stepping    map[string]bool // workstreams with a step in flight (under mu)
+	joining     map[string]bool // detached calls: cancel the join, never release on shutdown
 	// stepCancel cancels a workstream's step in flight (under mu), and
 	// deleting marks workstreams being deleted, which no step starts for.
 	stepCancel map[string]context.CancelFunc
@@ -137,7 +138,7 @@ func (r *Runner) Start(ctx context.Context) error {
 			return err
 		}
 		for _, name := range hn.HeldNames() {
-			if name == "control" || strings.HasPrefix(name, chiefPrefix) {
+			if strings.HasPrefix(name, chiefPrefix) {
 				continue
 			}
 			if _, _, err := r.Store.Workstream(ctx, name); errors.Is(err, ErrNotFound) {
@@ -206,28 +207,38 @@ func (r *Runner) Stop(grace time.Duration) (cancelled []string) {
 	if r.cancelSteps == nil {
 		return nil
 	}
-	busy := func() []string {
+	busy := func(includeJoins bool) []string {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		var wss []string
 		for ws := range r.stepping {
-			wss = append(wss, ws)
+			if includeJoins || !r.joining[ws] {
+				wss = append(wss, ws)
+			}
 		}
 		slices.Sort(wss)
 		return wss
 	}
 	deadline := time.Now().Add(grace)
-	for len(busy()) > 0 && time.Now().Before(deadline) {
+	for len(busy(false)) > 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	cancelled = busy()
+	cancelled = busy(false)
 	if len(cancelled) > 0 {
 		log.Printf("stop: cancelling steps still running after %s: %s", grace, strings.Join(cancelled, ", "))
 	}
 	r.cancelSteps()
 	// Let them return, so nothing steps once Stop has.
-	for deadline := time.Now().Add(time.Second); len(busy()) > 0 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(time.Second); len(busy(true)) > 0 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
+	}
+	// During (re)attachment shutdown can race the machine lookup,
+	// before joining is set. The durable marker, not timing, decides
+	// whether this session may contain untracked side effects.
+	if len(cancelled) > 0 {
+		if unsafe, err := r.Store.InterruptedSteps(context.Background()); err == nil {
+			cancelled = slices.DeleteFunc(cancelled, func(ws string) bool { return !slices.Contains(unsafe, ws) })
+		}
 	}
 	return cancelled
 }
@@ -280,7 +291,7 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 				// from anywhere else could end a session a step is using.
 				r.releaseIfIdle(r.ctx, ws)
 			}
-			if err == nil || r.ctx.Err() != nil || r.isDeleting(ws) {
+			if err == nil || errors.Is(err, errAwaitConfirmation) || r.ctx.Err() != nil || r.isDeleting(ws) {
 				backoff = delay
 				break
 			}
@@ -314,6 +325,13 @@ func (r *Runner) drain(ctx, stop context.Context, ws string) error {
 		if len(evs) == 0 {
 			return nil
 		}
+		var paused bool
+		if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM questions WHERE ws=? AND kind='held-retry' AND answer IS NULL AND closed_at IS NULL)`, ws).Scan(&paused); err != nil {
+			return err
+		}
+		if paused {
+			return errAwaitConfirmation
+		}
 		for _, ev := range evs {
 			if err := stop.Err(); err != nil {
 				return err
@@ -342,6 +360,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	if r.stepping == nil {
 		r.stepping = map[string]bool{}
+		r.joining = map[string]bool{}
 		r.stepCancel = map[string]context.CancelFunc{}
 	}
 	r.stepping[ev.WS] = true
@@ -353,6 +372,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		cancel()
 		r.mu.Lock()
 		delete(r.stepping, ev.WS)
+		delete(r.joining, ev.WS)
 		delete(r.stepCancel, ev.WS)
 		r.mu.Unlock()
 	}()
@@ -410,6 +430,25 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			return err
 		}
 	}
+	// Protect the review, including its BLOCK send, and the next
+	// delivery selection. Old holders without the join protocol retain
+	// the old cancel-and-release semantics.
+	factory, engine := r.Factory.(*EngineFactory)
+	var held HolderInfo
+	if hs, ok := r.Sessions.(heldSessioner); ok && engine && (w.Phase == "gate" || w.Phase == "deliver") {
+		_, held, ok = hs.HeldSession(ev.WS)
+		if !ok {
+			return errors.New("session ended before step")
+		}
+		if held.StepPort != 0 {
+			r.mu.Lock()
+			r.joining[ev.WS] = true
+			r.mu.Unlock()
+			if err := r.Store.reserveStep(ctx, ev, held); err != nil {
+				return err
+			}
+		}
+	}
 	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
 		return err
 	}
@@ -417,10 +456,30 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		return fmt.Errorf("read delivery submissions: %w", err)
 	}
-	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
+	var raw json.RawMessage
+	if held.StepPort != 0 {
+		raw, err = r.Store.joinStep(ctx, &ev, held, factory, State(cur), body)
+	} else {
+		raw, err = r.Factory.Step(ctx, ev.WS, State(cur), body)
+	}
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")
+	}
+	// Refusing a malformed result must not release the replay fence
+	// either: even an invalid selection may already have sent a message.
+	refuse := func(reason string) error {
+		if held.StepPort == 0 {
+			return r.refuse(ctx, ev, raw, reason)
+		}
+		if err := r.Store.pauseSelection(ctx, ev, w.Phase, reason); err != nil {
+			return err
+		}
+		r.publish()
+		return errAwaitConfirmation
+	}
+	if errors.Is(err, errUnknownStep) {
+		return refuse(err.Error())
 	}
 	if err != nil {
 		var gqlErr GraphQLErrors
@@ -432,15 +491,15 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	var res StepResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return r.refuse(ctx, ev, raw, "step returned invalid JSON: "+err.Error())
+		return refuse("step returned invalid JSON: "+err.Error())
 	}
 	if err := Validate(State(cur), res, m); err != nil {
-		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
+		return refuse("refused: "+err.Error())
 	}
 	var next deliveryState
 	if len(res.Waits) > 0 {
 		if err := json.Unmarshal(res.State, &next); err != nil {
-			return r.refuse(ctx, ev, raw, "invalid wait assignment: "+err.Error())
+			return refuse("invalid wait assignment: "+err.Error())
 		}
 	}
 	if w.Phase == "build" && res.State.Phase() == "done" {
@@ -676,8 +735,8 @@ type watcher struct {
 	cancel  context.CancelFunc
 }
 
-// watch waits on an agent from the control session and records its
-// settling as an agent-settled event.
+// watch records a settlement, waking the factory unless the holder
+// already owns the wait inside its step.
 func (r *Runner) watch(ws, handle, attempt string) {
 	if r.ctx == nil {
 		return
@@ -1061,9 +1120,10 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 			use.RLock()
 			defer use.RUnlock()
 		}
+		ctx := r.actionCtx(ctx, q.Agent)
 		receipt, err := r.Agents.Send(ctx, q.Agent, msg)
 		if err != nil {
-			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
 			r.recordSend(ctx, q.WS(), q.Agent, msg, "fab", receipt)
@@ -1113,7 +1173,7 @@ type SendResult struct {
 }
 
 func (r *Runner) recordSend(ctx context.Context, ws, handle, text, by string, receipt MessageReceipt) {
-	r.Store.AddFeed(r.controlCtx(ctx), ws, "agent.sent", map[string]any{
+	r.Store.AddFeed(ctx, ws, "agent.sent", map[string]any{
 		"handle": handle, "ref": receipt.Ref, "delivery": receipt.Delivery, "text": text, "by": by,
 	})
 }
@@ -1140,6 +1200,7 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 			return result, err
 		}
 	}
+	ctx = r.actionCtx(ctx, handle)
 	result.MessageReceipt, err = r.Agents.Send(ctx, handle, text)
 	if err != nil {
 		return result, err
@@ -1148,7 +1209,7 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 	if resume {
 		if _, err := r.applyControl(ctx, a, "agent.resumed", r.resumePaused); err != nil {
 			result.ResumeError = "Message accepted, but resume failed. If still paused, retry Resume without sending again. " + err.Error()
-			r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.resume-failed", map[string]string{
+			r.Store.AddFeed(ctx, a.WS, "agent.resume-failed", map[string]string{
 				"handle": handle, "ref": result.Ref, "by": "you", "error": result.ResumeError,
 			})
 		} else {
@@ -1218,7 +1279,7 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 		return "", errAgentBusy
 	}
 	defer r.controls.Delete(handle)
-	state, err := r.applyControl(ctx, a, feedType, verb)
+	state, err := r.applyControl(r.actionCtx(ctx, handle), a, feedType, verb)
 	r.publish()
 	return state, err
 }
@@ -1234,7 +1295,7 @@ func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, 
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
-	if err := r.Store.AddFeed(r.controlCtx(context.WithoutCancel(ctx)), a.WS, feedType, info); err != nil {
+	if err := r.Store.AddFeed(context.WithoutCancel(ctx), a.WS, feedType, info); err != nil {
 		return "", err
 	}
 	state, err := r.Agents.State(ctx, handle)

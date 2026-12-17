@@ -529,7 +529,7 @@ questionCard clock showWs model nd q =
             Nothing ->
                 div [ class "need-actions" ]
                     [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
-                    , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                    , Ui.when (q.kind /= "held-retry") (freeText key "Or answer in your own words…" model (AnswerQuestion q))
                     ]
         , status key model
         ]

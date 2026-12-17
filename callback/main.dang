@@ -46,13 +46,15 @@ type Callback {
   replay-safe body and path. Files keep images and transcripts off stdout.
   """
   request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
-    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false, held: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
     # Host.service.ports only works while bound. The tunnel lands on
     # localhost; send that Host to pass the DNS-rebinding guard.
     let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
     let port = endpoint.split(":").takeLast[0] ?? "7070"
     let method = if (body == null) { "GET" } else { "POST" }
-    let mode = if (body == null or replay) { "retry" } else { "once" }
+    # A held, replay-safe journal write can outlive a server rebuild.
+    # Its holder (or cancellation of the turn) bounds the retry loop.
+    let mode = if (held and (body == null or replay)) { "held" } else if (body == null or replay) { "retry" } else { "once" }
     let c = client.withServiceBinding("fab", fab)
       .withEnvVariable("NONCE", Random.string)
     let args = ["sh", "/callback", mode, `http://fab:${port}${path}`]
@@ -94,6 +96,7 @@ let script: String! = '''
   deadline=$(( $(date +%s) + 600 ))
   delay=1
   while :; do
+    [ "$mode" != held ] || deadline=$(( $(date +%s) + 600 ))
     remaining=$(( deadline - $(date +%s) ))
     [ "$remaining" -gt 0 ] || break
     timeout=30
@@ -108,7 +111,7 @@ let script: String! = '''
       *) code=22 ;;
     esac
     why="HTTP $status $(tail -n1 /err)"
-    [ "$mode" = retry ] || break
+    [ "$mode" != once ] || break
     case "$code:$status" in
       22:408|22:429|22:502|22:503|22:504|6:*|7:*|18:*|28:*|52:*|55:*|56:*) ;;
       *) break ;;

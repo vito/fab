@@ -6,12 +6,14 @@ type Recorder {
   let api: Service!
   let path: String!
   let grant: String!
+  let held: Boolean!
   let prior: [Int!]!
   let fixes: [String!]!
   let size: Int!
   let origins: [String!]!
 
-  new(fab: Service!, endpoint: String!, token: String!, previous: [Int!]! = [], fixed: [String!]! = [], count: Int! = 0, lineage: [String!]! = []) {
+  new(fab: Service!, endpoint: String!, token: String!, previous: [Int!]! = [], fixed: [String!]! = [], count: Int! = 0, lineage: [String!]! = [], held: Boolean! = false) {
+    self.held = held
     self.api = fab
     self.path = endpoint
     self.grant = token
@@ -59,7 +61,7 @@ type Recorder {
       causedByChange, reproduction, previous, regression, layer,
       locations: paths.map { p, i => {{path: p, line: lines[i]!, evidence: evidence[i]!}} },
     }}
-    post(api, path, JSON.encode({{token: grant, kind: "finding", finding: f}}))
+    post(api, path, held, JSON.encode({{token: grant, kind: "finding", finding: f}}))
   }
 
   """
@@ -83,7 +85,7 @@ type Recorder {
       raise "Keep restatements and regressions separate or dismiss the mistaken one with a reason"
     }
     let r = {{findings: findings.uniq, lead, severity: toString(severity), causedByChange, why, decision}}
-    post(api, path, JSON.encode({{token: grant, kind: "ruling", ruling: r}}))
+    post(api, path, held, JSON.encode({{token: grant, kind: "ruling", ruling: r}}))
   }
 
   """
@@ -91,7 +93,7 @@ type Recorder {
   """
   dismissFinding(finding: Int!, why: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (finding < 1 or finding > size or why.trimSpace == "") { raise "give a valid number and reason" }
-    post(api, path, JSON.encode({{token: grant, kind: "ruling", ruling: {{findings: [finding], lead: 0, why}}}}))
+    post(api, path, held, JSON.encode({{token: grant, kind: "ruling", ruling: {{findings: [finding], lead: 0, why}}}}))
   }
 
   """
@@ -99,21 +101,21 @@ type Recorder {
   No submissions can follow this. Do not call if unable to finish.
   """
   completeReview: String! @cache(policy: FunctionCachePolicy.NEVER) {
-    post(api, path, JSON.encode({{token: grant, kind: "complete"}}))
+    post(api, path, held, JSON.encode({{token: grant, kind: "complete"}}))
   }
 
   # Coordinator only, never a tool.
   request(body: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    post(api, path, body)
+    post(api, path, held, body)
   }
 }
 
-let post(api: Service!, path: String!, body: String!): String! {
+let post(api: Service!, path: String!, held: Boolean!, body: String!): String! {
   # Registration has a nonce; subsequent writes have a run and actor.
   # Never replay unrelated writes (e.g. a check creating a workstream).
   let review = path.containsMatch(`^/v1/workstreams/[^/]+/reviews(/[^/]+)?$`)
   let payload = directory.withNewFile("body", body).file("body")
-  callback.request(fab: api, path: path, body: payload, replay: review).contents.trimSpace rescue {
+  callback.request(fab: api, path: path, body: payload, replay: review, held: held).contents.trimSpace rescue {
     err: Error! => raise "review submission failed: " + err.message
   }
 }

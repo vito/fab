@@ -130,6 +130,7 @@ var migrations = []string{
 	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,
 	// Provenance: where an agent lives, and where a feed entry happened.
 	`ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE agents ADD COLUMN review_run TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE feed ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
@@ -202,6 +203,7 @@ type AgentRow struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	Name      string    `json:"name,omitempty"`
+	ReviewRun string    `json:"reviewRun,omitempty"`
 	// TraceID is the trace of the session it was spawned in, where it
 	// lives; SpanID its loop span, if known (the engine doesn't say yet).
 	TraceID string `json:"traceId,omitempty"`
@@ -619,12 +621,12 @@ func (s *Store) StepStarted(ctx context.Context, seq int64) error {
 	return err
 }
 
-// InterruptedSteps lists workstreams with an event whose step began but
-// recorded nothing: fab went mid-step, and whatever the step did (a spawn,
-// say) went unrecorded.
+// InterruptedSteps lists unfinished steps without a resumable assignment.
+// Their effects (a spawn, say) may be unrecorded.
 func (s *Store) InterruptedSteps(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
-		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq)
+		AND NOT EXISTS (SELECT 1 FROM held_steps h WHERE h.seq=e.seq) ORDER BY ws`)
 }
 
 func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {
@@ -986,12 +988,12 @@ func parseQuestionID(id string) (ws, key string, ok bool) {
 	return ws, key, ok && ws != "" && key != ""
 }
 
-const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at, name, trace_id, span_id`
+const agentCols = `handle, ws, role, unit, state, error, waiting, created_at, updated_at, name, trace_id, span_id, review_run`
 
 func scanAgent(sc interface{ Scan(...any) error }) (AgentRow, error) {
 	var a AgentRow
 	var c, u string
-	err := sc.Scan(&a.Handle, &a.WS, &a.Role, &a.Unit, &a.State, &a.Error, &a.Waiting, &c, &u, &a.Name, &a.TraceID, &a.SpanID)
+	err := sc.Scan(&a.Handle, &a.WS, &a.Role, &a.Unit, &a.State, &a.Error, &a.Waiting, &c, &u, &a.Name, &a.TraceID, &a.SpanID, &a.ReviewRun)
 	a.CreatedAt, a.UpdatedAt = parseT(c), parseT(u)
 	return a, err
 }
@@ -1147,9 +1149,9 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 		return Event{}, false, err
 	}
 	defer tx.Rollback()
-	var ws, trace, span string
+	var ws, trace, span, role string
 	var waiting bool
-	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting, trace_id, span_id FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting, &trace, &span); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT ws, waiting, trace_id, span_id, role FROM agents WHERE handle = ?`, handle).Scan(&ws, &waiting, &trace, &span, &role); err != nil {
 		return Event{}, false, err
 	}
 	// The same handle can already be working on a newer assignment. A
@@ -1163,6 +1165,17 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 	}
 	if err := addFeed(WithTrace(ctx, trace, span), tx, ws, "agent.state", map[string]string{"handle": handle, "state": state, "error": errMsg, "attempt": attempt}); err != nil {
 		return Event{}, false, err
+	}
+	// The holder is already waiting for these replies in the original
+	// event. A second settlement event could wake a new assignment.
+	if role == "gate" {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM held_steps WHERE ws=?)`, ws).Scan(&held); err != nil {
+			return Event{}, false, err
+		}
+		if held {
+			return Event{}, false, tx.Commit()
+		}
 	}
 	if waiting {
 		body := map[string]any{"kind": "agent-settled", "handle": handle, "state": state}
@@ -1250,6 +1263,21 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 	q.AnsweredAt = &at
 	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
 		return q, Event{}, err
+	}
+	if q.Kind == "held-retry" {
+		if answer != "Retry original step" {
+			return q, Event{}, ErrInvalidNote{"choose Retry original step to authorize repeating an uncertain operation"}
+		}
+		// Keep event order, including steers queued meanwhile. Rotate the
+		// assignment and revoke the old journal only on explicit retry.
+		var seq int64
+		if err := tx.QueryRowContext(ctx, `DELETE FROM held_steps WHERE ws=? RETURNING seq`, ws).Scan(&seq); err != nil {
+			return q, Event{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE events SET step_started_at=NULL WHERE seq=?`, seq); err != nil {
+			return q, Event{}, err
+		}
+		return q, Event{WS: ws, Seq: seq}, tx.Commit()
 	}
 	ev, err := appendEvent(ctx, tx, q.WS, map[string]any{"kind": "answered", "question": q.Key, "answer": answer})
 	if err != nil {

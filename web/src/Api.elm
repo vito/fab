@@ -438,6 +438,7 @@ type alias Agent =
     , state : String
     , error : String
     , waiting : Bool
+    , reviewRun : String
     , name : String
     , traceId : String
     , spanId : String
@@ -456,6 +457,7 @@ agent =
         |> andMap (str "state")
         |> andMap (str "error")
         |> andMap (bool "waiting")
+        |> andMap (str "reviewRun")
         |> andMap (str "name")
         |> andMap (str "traceId")
         |> andMap (str "spanId")
