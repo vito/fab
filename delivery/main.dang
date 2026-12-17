@@ -158,7 +158,7 @@ type Delivery {
     let layers = branches.map { b, i => {{layer: i + first, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
     let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, layers: layers}}))
     let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
-    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; push every branch before you finish."
+    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; verify all listed branches are pushed; push only changes."
   }
 
   # Upload each image the bodies reference to fab, so delivery can attach
@@ -308,9 +308,15 @@ let deliveryGuide: String! = """
   Finish the agreed objective. Ask the owner with a blocking QUESTION before
   changing the deliverable. For an agreed result without a PR, save RESULT
   notes then call finishWithResults with citations and your private report.
-  Do not push or plan a PR for that outcome. For repository changes, call
-  planPullRequests with the branches you pushed (bottom first) and a title
-  and body for each pull request. On a kick-back, use answerFinding for
+  Do not push or plan a PR for that outcome.
+  For a new or revised plan, call planPullRequests before your final reply
+  with the pushed branches (bottom first) and a title and body for each PR.
+  Reuse an existing plan and screenshots without resubmitting if unchanged.
+  After lower PRs merge, push only changes to surviving branches. If revising
+  PR text, preserve published screenshot URLs from gh pr view --json body
+  when temporary files are absent; don't copy the generated footer. If the
+  images aren't available, keep the existing plan and report the limitation.
+  On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
   assignments. These tools submit directly to fab. Wait for a successful
   receipt; neither a transcript nor your final reply is a submission.

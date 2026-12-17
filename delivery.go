@@ -165,8 +165,27 @@ func (plan planHeads) mergedPrefix(prs []trackedPull) int {
 func (cur deliveryState) acceptsPlan(layers []proposedLayer) bool {
 	prior := cur.Plan.Layers
 	n := cur.Plan.mergedPrefix(cur.PRs)
-	if n == 0 {
-		return layers[0].Layer == 1
+	// Once the entire stack merges, a steer can start over. Don't let
+	// a new layer inherit retirement merely by reusing a branch name.
+	// An unchanged single-PR plan still checks and reviews its tip.
+	complete := false
+	if n > 0 && n == len(prior)-1 {
+		p := latestPull(cur.PRs, prior[n].Branch)
+		complete = p != nil && p.State == "MERGED"
+	}
+	if n == 0 || complete {
+		if layers[0].Layer != 1 {
+			return false
+		}
+		if len(layers) == 1 && len(prior) == 1 && layers[0].Branch == prior[0].Branch {
+			return true
+		}
+		for _, l := range layers {
+			if p := latestPull(cur.PRs, l.Branch); p != nil && p.State == "MERGED" {
+				return false
+			}
+		}
+		return true
 	}
 	if layers[0].Layer != 1 {
 		prior = prior[n:]
@@ -417,7 +436,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if slot == "plan" && !cur.acceptsPlan(in.Layers) {
-		httpError(w, 400, errors.New("start a new stack at 1 or list the surviving branches of the existing stack in order"))
+		httpError(w, 400, errors.New("start a new plan at 1 with fresh names, or retain the surviving branches of the existing stack in order"))
 		return
 	}
 	if busy {

@@ -659,7 +659,7 @@ type Factory {
     let proposed = submitted.plan
     if (proposed != null) { s.plan = continuedPlan(prior, proposed) }
     let slug = repoSlug(s.workstream.repo)
-    let head = branchHead(s)
+    let head = if (completedStack(s)) { "" } else { branchHead(s) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${slug}`

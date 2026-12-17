@@ -9,6 +9,28 @@ import (
 	"testing"
 )
 
+func TestStackContinuation(t *testing.T) {
+	var cur deliveryState
+	if err := json.Unmarshal([]byte(`{"plan":{"layers":[{"branch":"1-a"},{"branch":"2-b"}]},"prs":[
+		{"branch":"1-a","number":1,"state":"MERGED"},{"branch":"2-b","number":2,"state":"OPEN"}]}`), &cur); err != nil {
+		t.Fatal(err)
+	}
+	upper := []proposedLayer{{Layer: 2, Branch: "2-b"}}
+	fresh := []proposedLayer{{Layer: 1, Branch: "1-new"}}
+	if !cur.acceptsPlan(upper) || cur.acceptsPlan(fresh) {
+		t.Fatal("must continue the surviving stack")
+	}
+	cur.PRs[1].State = "MERGED"
+	if cur.acceptsPlan(upper) || !cur.acceptsPlan(fresh) {
+		t.Fatal("no survivors: start at 1")
+	}
+	cur.Plan.Layers = cur.Plan.Layers[:1]
+	reused := []proposedLayer{{Layer: 1, Branch: "1-a"}, {Layer: 2, Branch: "2-new"}}
+	if cur.acceptsPlan(reused) || !cur.acceptsPlan(reused[:1]) {
+		t.Fatal("a merged single PR cannot become the retired base of a new stack")
+	}
+}
+
 func TestDeliveryJournal(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "fab.db")

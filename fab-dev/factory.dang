@@ -633,6 +633,25 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let all = parsed(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "MERGED", "")))
   assert { all.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] }
   assert(message: all.transitions[0]!.reason) { all.transitions[0]!.reason == "pull requests #11, #12 merged" }
+  # A steer after completion has no surviving PRs. Start over at 1,
+  # retaining the old PR numbers and reviews but not their push exemptions.
+  let completed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("MERGED", "MERGED", "")))
+  let followUp = stepOf(f, completed, steerEv("One more change"), none)
+  let followState = nextState(followUp)
+  assert { parsed(followUp).sends[0]!.message.contains("fresh plan") }
+  let replacement = f.replacementTask(state: followState, kickback: false)
+  assert { replacement.contains("fresh plan") and !replacement.contains("Reuse the existing plan") }
+  let newBuild = nextState(stepOf(f, followState, settledEv(builderH), idle("fresh", "s4")))
+  let newRound = stepOf(f, newBuild, ev("tick"), gateSaid("s4", passReport))
+  assert { parsed(newRound).state.prs.map { p => p.number ?? 0 } == [11, 12, 0] }
+  assert { deliverPlanOf(f, nextState(newRound), "").map { a => [a.action, a.base] } == [["open", "main"]] }
+  let oldSingle = nextState(stepOf(f, nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport))), ev("tick"), prIn(7, "MERGED")))
+  let again = nextState(stepOf(f, oldSingle, steerEv("Stack it"), none))
+  ["", "new"].each { head =>
+    let reused = stackPlan(head, "s4").replace("fab/typo/1-core", branch1)
+    assert { parsed(stepOf(f, again, settledEv(builderH), reused)).state.failure!.error.contains("reusing merged") }
+  }
+  assert { parsed(stepOf(f, again, settledEv(builderH), stackPlan("", "s4"))).state.failure!.error.contains("without pushing") }
   # One closed: the question names it.
   let cl = parsed(stepOf(f, nextState(o2), ev("tick"), stackPulls("OPEN", "CLOSED", "")))
   assert { cl.questions.length == 1 and cl.questions[0]!.kind == "pr-closed" and cl.questions[0]!.text.contains("#12") and !cl.questions[0]!.text.contains("#11") }
@@ -682,7 +701,11 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let suffix = JSON.encode({{builderState: "IDLE", baseHead: "b0", plan: {{byBuilder: true, images: "shots", layers: [{{layer: 2, branch: "fab/typo/2-docs", head: "s3", title: "Revised", body: "![shot](tmp/shot.png)"}}]}}}})
   let revised = stepOf(f, resteered, settledEv(builderH), suffix)
   assert { parsed(revised).state.plan!.layers.map { l => l.head } == ["s1", "s3"] }
-  let delivered = nextState(stepOf(f, nextState(revised), ev("tick"), gateSaid("s3", passReport)))
+  let recover = nextState(stepOf(f, nextState(revised), steerEv("Just verify"), none))
+  let guide = f.replacementTask(state: recover, kickback: false)
+  assert { guide.contains("without resubmitting") and guide.contains("published image URLs") and guide.contains("Revised") }
+  let verified = nextState(stepOf(f, recover, settledEv(builderH), noPlan("verified", "s3")))
+  let delivered = nextState(stepOf(f, verified, ev("tick"), gateSaid("s3", passReport)))
   let edit = deliverPlanOf(f, delivered, "")[1]!
   assert { delivered.contains("shots") and edit.title == "Revised" and edit.body.contains("tmp/shot.png") and edit.number == 12 }
   assert { parsed(stepOf(f, started, settledEv(builderH), suffix)).state.workstream.phase == "failed" }
@@ -1068,7 +1091,7 @@ let checkFactoryHandoff(source: Workspace!): String! {
   let d = Dagger.delivery(workstream: "typo", fab: svc, writer: "test-typo")
   let partial = Dagger.delivery(workstream: "partial", fab: svc, writer: "test-partial")
   let remaining = partial.planPullRequests(ws: source, branches: ["fab/partial/2-docs"], titles: ["docs"], bodies: ["updated"])
-  assert { remaining.contains("2-docs") }
+  assert { remaining.contains("2-docs") and remaining.contains("push only changes") }
   let invalid = partial.planPullRequests(ws: source, branches: ["fab/partial/2-other"], titles: ["docs"], bodies: ["updated"]) rescue { err: Error! => "refused" }
   assert { invalid == "refused" }
   let first = d.planPullRequests(ws: source, branches: ["fab/typo/1-x"], titles: ["first"], bodies: ["x"])
