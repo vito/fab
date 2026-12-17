@@ -692,12 +692,7 @@ type Factory {
     # A builder may have submitted a new stack before losing its session.
     # Resume on that stack without changing the last settled heads used by
     # the waiting-on-questions check.
-    let s = prior
-    let proposed = submitted.plan
-    if (proposed != null) {
-      let candidate = continuedPlan(prior, proposed)
-      if (planConflict(prior, candidate) == "") { s.plan = candidate }
-    }
+    let s = replacementState(prior, submitted.plan)
     let slug = repoSlug(s.workstream.repo)
     let head = if (completedStack(s)) { "" } else { branchHead(s) }
     let start = if (head != "") { head } else { baseHead(s) }

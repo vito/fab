@@ -328,6 +328,11 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
       waiting += [Wait(agent: rep.handle)]
     }
   }
+  # Commit the replacement's rejection alongside its handle. Do not move
+  # the settled heads until the builder actually finishes.
+  if (o.spawned != null) {
+    s.rejectedPlan = replacementState(s, e.delivery.plan).rejectedPlan
+  }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   if (!s.waitingOn.isEmpty and e.kind != "steer") {
     return d
@@ -1192,6 +1197,19 @@ let planConflict(s: State!, plan: Plan!): String! {
     return "start a fresh plan at layer 1 without reusing merged branch names"
   }
   ""
+}
+
+# Choose the checkout and the journal revision to suppress together. A
+# skipped proposal must not become eligible again after the next merge.
+let replacementState(s: State!, proposed: Plan): State! {
+  if (proposed == null) { return s }
+  let candidate = continuedPlan(s, proposed)
+  if (planConflict(s, candidate) == "") {
+    s.plan = candidate
+  } else if (!sameBranches(s, candidate)) {
+    s.rejectedPlan = proposed.images
+  }
+  s
 }
 
 # Only a continuation inherits the old plan's merged prefix. Layer numbers

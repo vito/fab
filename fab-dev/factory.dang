@@ -751,6 +751,20 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
       *) exit 1 ;;
     esac
   ''').file("gh")
+  # Session loss after submission but before settlement: respawn on #12
+  # and retire the skipped revision before another merge can legitimize it.
+  let lost = JSON.encode({{kind: "tick", delivery: JSON.decode(proposal)}})
+  let respawn = stepOf(f, f.refreshWith(state: illustrated, event: lost, gh: lowerGh), lost, JSON.encode({{spawned: "new-builder"}}))
+  let assigned = nextState(respawn)
+  let skipped: {{rejectedPlan: String!, plan: {{images: String!}}!}}! = JSON.decode(assigned)
+  assert { skipped.rejectedPlan == "rejected-shots" and skipped.plan.images == "saved-shots" }
+  assert { f.replacementTask(state: assigned, kickback: false).contains("head of fab/typo/2-docs") }
+  let verifiedUpper = parsed(stepOf(f, assigned, settledEv("new-builder"), noPlan("verified", "s3")))
+  assert { verifiedUpper.state.workstream.phase == "gate" and verifiedUpper.state.plan!.layers[1]!.branch == "fab/typo/2-docs" }
+  let bothMerged = f.refreshWith(state: assigned, event: settledEv("new-builder"), gh: mergedGh)
+  let noOther = parsed(stepOf(f, bothMerged, settledEv("new-builder"), noPlan("verified", "")))
+  assert { noOther.state.failure!.error.contains("fresh plan") and noOther.state.plan!.layers.length == 2 }
+
   let steer = steerEv("One more change")
   let observed = f.refreshWith(state: halfState, event: steer, gh: mergedGh)
   let reopened = stepOf(f, observed, steer, none)
