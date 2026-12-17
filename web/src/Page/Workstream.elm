@@ -719,6 +719,7 @@ page shared model d =
 
                     [] ->
                         Ui.none
+                , Ui.when done (Completed.pullHistory d.task st.prs)
                 , notesSection { model | notes = context }
                 , detailsSection shared model d
                 ]

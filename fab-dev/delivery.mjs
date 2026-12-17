@@ -82,6 +82,27 @@ try {
   assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
   console.log('✔ private results, note comparison and open report through refresh');
 
+  await page.setViewportSize({width:375,height:780});
+  const paragraph = 'March sales match the export, excluding refunds. '.repeat(12).trim();
+  rows[1].text = paragraph + '\n\nWithdrawn after checking April.';
+  rows[1].status = 'DROPPED';
+  rows[2].text = '## ' + paragraph + '\n\nStill current.';
+  await page.reload({waitUntil:'domcontentloaded'});
+  const withdrawn = page.locator('.result-row').first();
+  const toggle = withdrawn.locator('.result-toggle');
+  await toggle.getByText('Dropped').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  assert.equal(await toggle.locator('strong').innerText(), 'orders/one');
+  assert.match(await toggle.locator('.result-excerpt').innerText(), /March sales/);
+  assert((await toggle.boundingBox()).height < 130);
+  assert.equal(await page.locator('.result-toggle strong').nth(1).innerText(), paragraph);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await toggle.click();
+  await withdrawn.getByText('Withdrawn after checking April.').waitFor();
+  assert(await toggle.getByText('Dropped').isVisible());
+  await page.setViewportSize({width:1320,height:960});
+  console.log('✔ dropped status, compact prose and explicit headings at 375px');
+
   // Real callbacks into a seeded, unsettled build. No navigation or reload.
   await visit('/ws/typo');
   await page.getByRole('heading', { name: 'Delivery', exact: true }).waitFor({state:'hidden'});
@@ -156,6 +177,29 @@ try {
   await page.getByText('Show previous report').waitFor();
   assert.equal(await page.locator('iframe').count(), 0);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // A replacement is not another layer, and the closed PR isn't evidence.
+  const [first, replacement] = stack.state.prs;
+  stack.state.plan = {layers: [{branch:first.branch}]};
+  Object.assign(replacement, {branch:first.branch, layer:1});
+  first.state = 'CLOSED';
+  stack.task.evidence = ['Unit tests passed', replacement.url, 'Smoke check passed'];
+  await page.reload({waitUntil:'domcontentloaded'});
+  const single = page.getByText('Merged pull request', {exact:true});
+  await single.waitFor();
+  const proofs = page.locator('.completion-proof');
+  assert.equal(await proofs.count(), 3);
+  assert.equal(await proofs.nth(0).innerText(), 'Unit tests passed');
+  assert.equal(await proofs.nth(1).locator('a.chip-merged').getAttribute('href'), replacement.url);
+  assert.equal(await proofs.nth(2).innerText(), 'Smoke check passed');
+  assert.equal(await page.locator('.completion-pull a.chip-closed').getAttribute('href'), first.url);
+
+  // A steer can also leave two *merged* PRs on a single branch.
+  first.state = 'MERGED';
+  stack.task.evidence = [replacement.url, first.url];
+  await page.reload({waitUntil:'domcontentloaded'});
+  await single.waitFor();
+  assert.deepEqual(await proofs.locator('a.chip-merged').evaluateAll(links => links.map(a => a.href)), stack.task.evidence);
+  assert.equal(await page.locator('.completion-pull').count(), 0);
   await page.setViewportSize({width:1320,height:960});
   await page.unroute('**' + stackPath);
   console.log('✔ merged stack, sandboxed publication and mobile layout');

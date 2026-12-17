@@ -1,16 +1,18 @@
-module Page.Completed exposing (Model, Msg, evidence, init, outcomes, splitNotes, update)
+module Page.Completed exposing (Model, Msg, evidence, init, outcomes, pullHistory, splitNotes, update)
 
 {-| Presentation state only. Notes come from the scope and the published
 report comes from workstream detail, independently of the recent activity log.
 -}
 
 import Api exposing (Note, WorkstreamDetail)
+import Dict
 import Html exposing (Html, a, button, div, span, text)
 import Html.Attributes exposing (attribute, class, href, rel, src, target, title, type_)
 import Html.Events exposing (onClick)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
+import Json.Decode as D
 import Markdown.Block as Block
 import Markdown.Parser
 import Page.Memory as Memory
@@ -56,27 +58,71 @@ splitNotes ws notes =
         notes
 
 
+pullRow : Api.Pull -> List (Html msg)
+pullRow pr =
+    [ Ui.prChip pr, span [] [ text (if pr.title == "" then pr.branch else pr.title) ] ]
+
+
 evidence : Maybe Note -> List Api.Pull -> Html msg
 evidence task pulls =
     let
-        row content =
-            div [ class "completion-proof" ] content
+        item n ref =
+            div [ class "completion-proof" ] <|
+                case List.filter (\pr -> pr.url == ref) pulls |> List.head of
+                    Just pr ->
+                        pullRow pr
 
-        pull pr =
-            row [ Ui.prChip pr, span [] [ text (if pr.title == "" then pr.branch else pr.title) ] ]
-
-        extra n =
-            n.evidence
-                |> List.filter (\ev -> not (List.any (\pr -> pr.url == ev) pulls))
-                |> List.map (\ev -> row [ Memory.evidence n ev ])
+                    Nothing ->
+                        [ Memory.evidence n ref ]
 
         items =
-            List.map pull pulls ++ (Maybe.map extra task |> Maybe.withDefault [])
+            Maybe.map (\n -> List.map (item n) n.evidence) task |> Maybe.withDefault []
     in
     Ui.when (items /= [])
         (Ui.section { icon = Icon.listTodo, title = "Task evidence", count = Nothing, aside = [] }
             [ div [ class "card" ] items ]
         )
+
+
+pullHistory : Maybe Note -> List Api.Pull -> Html msg
+pullHistory task pulls =
+    let
+        cited =
+            Maybe.map .evidence task |> Maybe.withDefault []
+
+        other =
+            List.filter (\pr -> not (List.member pr.url cited)) pulls
+    in
+    Ui.when (other /= [])
+        (Ui.section { icon = Icon.gitPullRequest, title = "Other pull requests", count = Nothing, aside = [] }
+            [ div [ class "card" ] (List.map (div [ class "completion-pull" ] << pullRow) other) ]
+        )
+
+
+-- A branch can have several PRs after a replacement or a steer. Only
+-- its last PR represents the layer in the delivered plan.
+mergedLayers : D.Value -> List Api.Pull -> Int
+mergedLayers state pulls =
+    let
+        merged pr =
+            String.toUpper pr.state == "MERGED"
+
+        latest key =
+            List.foldl (\pr -> Dict.insert (key pr) pr) Dict.empty pulls
+
+        branches =
+            D.decodeValue (D.at [ "plan", "layers" ] (D.list (D.field "branch" D.string))) state
+                |> Result.withDefault []
+    in
+    if List.isEmpty branches then
+        Dict.values (latest .layer) |> List.filter merged |> List.length
+
+    else
+        let
+            byBranch =
+                latest .branch
+        in
+        branches |> List.filterMap (\branch -> Dict.get branch byBranch) |> List.filter merged |> List.length
 
 
 toggle : Bool -> Msg -> String -> List (Html Msg) -> Html Msg
@@ -110,11 +156,11 @@ outcomes model d state results =
             if state.resultEvidence /= [] then
                 "Private result · no pull request"
 
-            else if state.prs /= [] && List.all (\pr -> String.toUpper pr.state == "MERGED") state.prs then
-                if List.length state.prs == 1 then "Merged pull request" else "Merged stack"
-
             else
-                "Completed work"
+                case mergedLayers d.state state.prs of
+                    0 -> "Completed work"
+                    1 -> "Merged pull request"
+                    _ -> "Merged stack"
 
         current =
             case final of
@@ -202,6 +248,12 @@ reportCard model report =
         ]
 
 
+droppedBadge : Note -> Html msg
+droppedBadge n =
+    Ui.when (n.status == "DROPPED")
+        (Ui.pill Ui.Red [] [ Ui.icon Icon.circleX, text "Dropped" ])
+
+
 reportNote : Model -> Bool -> Note -> Html Msg
 reportNote model previous n =
     let
@@ -215,7 +267,8 @@ reportNote model previous n =
             if previous then "Previous report note" else "Final report note"
     in
     div [ class "report-note" ]
-        [ if open then
+        [ droppedBadge n
+        , if open then
             Memory.noteBody 0 False n
 
           else if previous then
@@ -249,6 +302,17 @@ preview source =
             source
 
 
+-- Include the next line for underlined Markdown headings.
+explicitHeading : String -> List String -> Bool
+explicitHeading first rest =
+    case Markdown.Parser.parse (String.join "\n" (first :: List.take 1 rest)) of
+        Ok (Block.Heading _ _ :: _) ->
+            True
+
+        _ ->
+            False
+
+
 resultRow : Model -> Note -> ( String, Html Msg )
 resultRow model n =
     ( n.id, Lazy.lazy2 resultBody (Set.member n.id model.expanded) n )
@@ -260,7 +324,7 @@ resultBody open n =
         ( heading, excerpt ) =
             case String.lines (String.trim n.text) of
                 first :: rest ->
-                    if (List.isEmpty rest && String.length first > 150) || String.trim first == "" then
+                    if String.trim first == "" || (String.length first > 150 && not (explicitHeading first rest)) then
                         ( n.id, preview (String.left 400 n.text) )
 
                     else
@@ -275,6 +339,7 @@ resultBody open n =
                 [ Html.strong [] [ text (if open then n.id else heading) ]
                 , Ui.when (not open && String.trim excerpt /= "") (span [ class "result-excerpt" ] [ text excerpt ])
                 ]
+            , droppedBadge n
             , span [ class "muted small" ] [ text ("r" ++ String.fromInt n.rev) ]
             ]
         , if open then

@@ -573,11 +573,11 @@ pre.code {
 .completed .step-dot { display: none; }
 .completed .step:not(:last-child)::after { content: '→'; margin: 0 0 0 5px; height: auto; background: none; }
 .completed .step-round { color: var(--fg-muted); }
-.completion-proof, .continue-work summary, .past-activity > summary, .result-toggle, .report-tools, .report-note-tools {
+.completion-proof, .completion-pull, .continue-work summary, .past-activity > summary, .result-toggle, .report-tools, .report-note-tools {
   display: flex; align-items: center; gap: 10px; padding: 14px 18px;
 }
-.completion-proof + .completion-proof, .result-row + .result-row, .report-note + .report-tools, .completion-status + .completion-report { border-top: 1px solid var(--border-soft); }
-.completion-proof > :not(.chip) { min-width: 0; }
+.completion-proof + .completion-proof, .completion-pull + .completion-pull, .result-row + .result-row, .report-note + .report-tools, .completion-status + .completion-report { border-top: 1px solid var(--border-soft); }
+:is(.completion-proof, .completion-pull) > :not(.chip) { min-width: 0; overflow-wrap: anywhere; }
 .completed :is(.completion-proof, .completion-results) a:not(.chip), .completed .report-tools .link-btn, .completed .step {
   color: color-mix(in srgb, var(--green), var(--fg) 28%);
 }
