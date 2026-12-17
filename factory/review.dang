@@ -95,6 +95,21 @@ type Verification {
   restatedAs: [Int!]!
 }
 
+# Layer numbers belong to the reviewed round, not today's suffix. Keep
+# shared and unknown findings; omit only branches known to have merged
+# outside this review. Never renumber findings or modify the stored gate.
+let rechecks(s: State!, gate: LastGate): LastGate {
+  if (gate == null) { return null }
+  let review = gate.review
+  if (review == null) { return gate }
+  let active = activeLayers(s).map { l => l.branch }
+  let retired = gate.branches.filter { b => !active.contains(b) and latestPull(s, b).state == "MERGED" }
+  if (retired.isEmpty) { return gate }
+  review.findings = review.findings.reject { f => f.layer > 0 and retired.contains(gate.branches[f.layer - 1] ?? "") }
+  gate.review = review
+  gate
+}
+
 let priorExisting(prior: LastGate): [Int!]! {
   if (prior == null) { return [] }
   gateFindings(prior).filter { f => f.section == "PRE-EXISTING" }.map { f => f.number }
@@ -141,7 +156,7 @@ let identities(g: LastGate!, number: Int!): [String!]! {
 # Keep every identity when two previously distinct findings merge. A new
 # regression gets its own identity and links to the specific fix occurrence.
 let verify(s: State!, n: Int!, r: Review!): Review! {
-  let prior = s.lastGate
+  let prior = rechecks(s, s.lastGate)
   let out = r
   out.body = ""
   out.findings = r.findings.map { p, i =>
@@ -232,6 +247,6 @@ let priorContext(g: LastGate!): String! {
 
 let previousFixes(s: State!): [Answer!]! {
   s.answers.filter { a => a.status == "FIXED" and gatesOf(s).any { g =>
-    g.round == a.round and gateFindings(g).any { f => f.number == a.finding }
+    g.round == a.round and gateFindings(rechecks(s, g)!).any { f => f.number == a.finding }
   } }
 }

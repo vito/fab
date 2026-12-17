@@ -750,7 +750,7 @@ type Factory {
     if (base == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
-    let g = s.lastGate
+    let g = rechecks(s, s.lastGate)
     let since: GitRef = null
     let previous = ""
     let previousFork = ""

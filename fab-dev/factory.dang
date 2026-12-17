@@ -799,6 +799,16 @@ let checkStackFooters(f: Dagger.Factory!): String! {
     `{"head":"${head}","review":{"run":"${head}","answered":2,"complete":true,"body":"private report","findings":[${issues.join(",")}]}}`
   }
   let first = reviewed("s2", [issue("core.go", 1, "IMPORTANT"), issue("docs.md", 2, "NIT"), issue("shared.go", 0, "NIT")])
+  # Rechecking only the surviving branch must not resolve an unanswered
+  # concern on the merged layer. Keep the upper and shared numbers.
+  let initial = nextState(stepOf(f, built, ev("tick"), first.replace("IMPORTANT", "CONCERN")))
+  let partial = nextState(stepOf(f, initial, ev("tick"), stackPulls("MERGED", "OPEN", "")))
+  let resumed = nextState(stepOf(f, partial, steerEv("docs only"), none))
+  let rebuilt = nextState(stepOf(f, resumed, settledEv(builderH), stackPlan("", "s3")))
+  let clean = nextState(stepOf(f, rebuilt, ev("tick"), reviewed("s3", [])))
+  let history: {{gates: [{{review: {{findings: [{{number: Int!}}!]!, verification: [{{finding: Int!}}!]!}}!}}!]!}}! = JSON.decode(clean)
+  assert { history.gates[0]!.review.findings.map { x => x.number } == [1, 2, 3] }
+  assert { history.gates[1]!.review.verification.map { v => v.finding } == [2, 3] }
   let blocked = nextState(stepOf(f, built, ev("tick"), first))
   let fixed = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{
     builderState: "IDLE", head: "s3", answers: [

@@ -1459,9 +1459,10 @@ let gateBriefing(s: State!): String! {
       parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
     }
   }
-  let g = s.lastGate
+  let g = rechecks(s, s.lastGate)
   if (g != null) {
-    let mine = s.answers.filter { a => a.round == g.round }
+    let numbers = gateFindings(g).map { f => f.number }
+    let mine = s.answers.filter { a => a.round == g.round and numbers.contains(a.finding) }
     if (!mine.isEmpty) {
       parts += ["", `The author's answers to round ${toString(g.round)}'s findings:`] + mine.map { a => `- #${toString(a.finding)}: ${answerText(a)}` }
     }
