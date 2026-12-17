@@ -357,6 +357,9 @@ type Factory {
     if (!failures.isEmpty) {
       let error = "could not reach the builder: " + failures.join("; ")
       if (e.kind == "answered" and retriesBuilder(s, e)) {
+        # The send didn't deliver the corrections. Keep them queued, not
+        # also in the assignment inherited by the next replacement.
+        d.state.ownerRepair = s.ownerRepair
         d = retryFailed(d, error, s.failure, guidanceOf(s, e))
       } else {
         let steers = if (e.kind == "steer") { steerBatch(s, e) } else { [] }
@@ -430,7 +433,7 @@ type Factory {
   """
   replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true): String! {
     let s: State! = JSON.decode(state)
-    if (!kickback and !(s.failure.steers ?? []).isEmpty) {
+    if (!kickback and s.failure.phase == "build" and (s.ownerRepair != null or !(s.failure.steers ?? []).isEmpty)) {
       return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
     }
     builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback)

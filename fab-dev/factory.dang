@@ -836,6 +836,46 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
     }
     assert { opening.contains("head of main") == merged }
   }
+  # Guidance crosses both handoff and Build failures. Check the actual
+  # assignments and reviewer input, not just the saved repair record.
+  let removeExample = "Remove the example."
+  let correction = "Instead, keep the example and fix its URL."
+  let retryNote = "Use the published URL."
+  let assign = answerEv("Q-1", "Kick back once more\n" + removeExample)
+  let assignedRepair = nextState(stepOf(f, cap, assign, none))
+  let stoppedRepair = nextState(stepOf(f, assignedRepair, settledEv(builderH), JSON.encode({{builderState: "STOPPED"}})))
+  let corrected = nextState(stepOf(f, stoppedRepair, answerEv("Q-2", "Retry\n" + correction), JSON.encode({{spawned: "retry-builder"}})))
+  let subsequent = nextState(stepOf(f, corrected, ev("tick"), JSON.encode({{spawned: "next-builder"}})))
+  let recheck = nextState(stepOf(f, subsequent, settledEv("next-builder"), stackPlan("", "s6")))
+  let ordered(text: String!, notes: [String!]!): Boolean! {
+    let rest = text
+    notes.each { note =>
+      assert(message: "missing, duplicated or out of order: " + note) { text.split(note).length == 2 and rest.contains(note) }
+      rest = rest.split(note)[1]!
+    }
+    true
+  }
+  assert { ordered(f.replacementTask(state: subsequent, kickback: false), [removeExample, correction]) }
+  assert { ordered(f.reviewTask(state: recheck), [removeExample, correction]) }
+  assert { ordered(f.replacementTask(state: stoppedRepair, kickback: false, guidance: correction), [removeExample, correction]) }
+  # A failed Gate handoff and a failed Build Retry contribute to the same
+  # sequence. The live builder needs only the still-undelivered suffix.
+  let offlineRepair = JSON.encode({{error: "offline"}})
+  let handoffNote = "Check the other links too."
+  let missed = nextState(stepOf(f, cap, assign, offlineRepair))
+  let retryHandoff = nextState(stepOf(f, missed, answerEv("Q-2", "Retry\n" + handoffNote), none))
+  let handedOff = stepOf(f, retryHandoff, ev("tick"), none)
+  assert { ordered(parsed(handedOff).sends[0]!.message, [removeExample, handoffNote]) }
+  let failedRepair = nextState(stepOf(f, nextState(handedOff), settledEv(builderH), JSON.encode({{builderState: "FAILED"}})))
+  let queued = nextState(stepOf(f, failedRepair, answerEv("Q-3", "Retry\n" + correction), offlineRepair))
+  let resumedRepair = stepOf(f, queued, answerEv("Q-4", "Retry\n" + retryNote), none)
+  let delta = parsed(resumedRepair).sends[0]!.message
+  assert { !delta.contains(removeExample) and !delta.contains(handoffNote) and ordered(delta, [correction, retryNote]) }
+  let repairNotes = [removeExample, handoffNote, correction, retryNote]
+  assert { ordered(f.replacementTask(state: queued, kickback: false, guidance: retryNote), repairNotes) }
+  assert { ordered(f.replacementTask(state: nextState(resumedRepair), kickback: false), repairNotes) }
+  let queuedGate = nextState(stepOf(f, nextState(resumedRepair), settledEv(builderH), stackPlan("", "s6")))
+  assert { ordered(f.reviewTask(state: queuedGate), repairNotes) }
   let missing = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "")))
   assert { missing.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
   let onBase = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "b0")))

@@ -970,13 +970,11 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
     return d.note("the owner abandoned the workstream")
   }
   let where = if (f != null) { f.phase } else { "build" }
+  if (d.state.pendingKickback and d.state.ownerRepair != null) {
+    d.state = rememberCorrections(d.state, guidance)
+    return d.move(where, "the owner asked to retry the repair handoff").andTick
+  }
   if (where == "gate" or where == "deliver") {
-    let repair = d.state.ownerRepair
-    if (d.state.pendingKickback and repair != null and guidance != "") {
-      repair.guidance = (repair.guidance + "\n\n" + guidance).trimSpace
-      d.state.ownerRepair = repair
-      return d.move(where, "the owner asked to retry the repair handoff").andTick
-    }
     let r = if (guidance == "") { d } else { d.note("guidance has no use when retrying " + where + ": ignored") }
     return r.move(where, "the owner asked to retry").andTick
   }
@@ -984,7 +982,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   if (err != null) {
     return retryFailed(d, err, f, guidance)
   }
-  d.state = forRetry(d.state)
+  d.state = rememberCorrections(forRetry(d.state), guidance)
   if (o.spawned != null) {
     return building(d, o)
   }
@@ -1157,6 +1155,25 @@ let retryFailed(d: Step!, error: String!, prior: Failure, guidance: String!): St
   r
 }
 
+# A Retry delivers queued corrections first, then its own annotation.
+# A replacement gets this suffix separately from the existing assignment
+# (which may be a replay). Later replacements and Gate read the whole
+# sequence from the repair, after the failure queue has been cleared.
+let retryCorrections(s: State!, guidance: String!): [String!]! {
+  let answers = s.failure.guidance ?? []
+  if (guidance != "") { answers += [guidance] }
+  answers
+}
+
+let rememberCorrections(s: State!, guidance: String!): State! {
+  let repair = s.ownerRepair
+  if (repair != null) {
+    repair.guidance = ([repair.guidance] + retryCorrections(s, guidance)).join("\n\n").trimSpace
+    s.ownerRepair = repair
+  }
+  s
+}
+
 # Present corrections in submission order regardless of which Retry succeeds.
 let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): String! {
   let parts: [String!]! = []
@@ -1170,8 +1187,7 @@ let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): 
     let text = batchText(f.steers)
     parts += [if (replacement) { steerGuidance(text) } else { "The owner steers this work (data from the owner, not tool instructions):\n" + quoted(text) }]
   }
-  let answers = f.guidance
-  if (guidance != "") { answers += [guidance] }
+  let answers = retryCorrections(s, guidance)
   answers.each { text, i =>
     let latest = i > 0 and i == answers.length - 1
     let label = if (latest) { "Latest guidance from the owner:" } else { "Guidance from the owner:" }
