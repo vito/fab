@@ -12,7 +12,7 @@ try {
   const ws = 'atlas/export';
   const activity = async () => (await (await page.request.get('/v1/activity')).json())
     .filter(e => e.title === 'CSV export');
-  const note = { id: ws + '/columns', kind: 'QUESTION', text: 'Which columns?', blocking: true, options: ['All', 'Visible'] };
+  const note = { id: ws + '/columns', kind: 'QUESTION', text: 'Which columns?', blocking: true, options: ['All', 'Visible'], labels: ['branch:fab/atlas/export/1-csv'] };
   const notice = page.locator('.activity-notice');
   const rows = page.locator('.activity-row');
   const focused = async id => {

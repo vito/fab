@@ -129,6 +129,9 @@ link entry =
 change : Activity -> { label : String, icon : Icon.Icon, tone : Ui.Tone }
 change entry =
     case ( entry.question, entry.state ) of
+        ( "note", _ ) ->
+            { label = "Blocking question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
+
         ( "builder", _ ) ->
             { label = "Builder asked a question", icon = Icon.circleQuestionMark, tone = Ui.Orange }
 

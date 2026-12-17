@@ -12,7 +12,7 @@ type activityEntry struct {
 	From     string `json:"from,omitempty"`
 	To       string `json:"to,omitempty"`
 	State    string `json:"state,omitempty"`
-	Question string `json:"question,omitempty"` // builder, factory or gate-cap
+	Question string `json:"question,omitempty"` // note, builder, factory or gate-cap
 }
 
 // One snapshot, using current titles and paths but immutable arrival keys.
@@ -40,10 +40,8 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		FROM questions q JOIN workstreams w ON w.id=q.ws
 		WHERE q.answer IS NULL AND q.closed_at IS NULL
 		ORDER BY q.asked_at DESC, q.n DESC LIMIT ?1
-	), builder AS (
-		SELECT 'note:' || r.seq, r.at, n.id,
-			coalesce((SELECT title FROM workstreams WHERE n.id GLOB id || '/*' ORDER BY length(id) DESC LIMIT 1), n.id),
-			'', '', '', 'builder', r.seq
+	), blocking AS (
+		SELECT r.seq, r.at, r.id, r.record
 		FROM notes n JOIN note_revisions r ON r.id=n.id AND r.rev=1+coalesce((
 			SELECT prev.rev FROM note_revisions prev WHERE prev.id=n.id AND prev.rev<n.rev
 			AND (json_extract(prev.record,'$.blocking') IS NOT 1
@@ -53,10 +51,24 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		),0)
 		WHERE n.kind='QUESTION' AND n.status IN ('OPEN','BLOCKED') AND n.blocking=1
 		ORDER BY r.at DESC, r.seq DESC LIMIT ?1
+	), asks AS (
+		-- Match EnclosingTask, not the closest ancestor with a workstream.
+		SELECT 'note:' || b.seq, b.at, b.id,
+			coalesce(w.title, nullif(trim(substr(t.text,1,instr(t.text || char(10),char(10))-1)),''), t.id, b.id),
+			'', '', '',
+			-- Builders write with a branch label. Use the arrival revision,
+			-- not the last editor, and don't infer authorship from path alone.
+			CASE WHEN w.id IS NOT NULL AND json_extract(b.record,'$.by')='AGENT' AND (
+				EXISTS (SELECT 1 FROM json_each(b.record,'$.labels') WHERE value GLOB 'branch:*') OR
+				EXISTS (SELECT 1 FROM agents WHERE handle=json_extract(b.record,'$.agent') AND ws=w.id AND role='builder')
+			) THEN 'builder' ELSE 'note' END, b.seq
+		FROM blocking b LEFT JOIN notes t ON t.id=(
+			SELECT id FROM notes WHERE kind='TASK' AND b.id GLOB id || '/*' ORDER BY length(id) DESC LIMIT 1
+		) LEFT JOIN workstreams w ON w.id=t.id
 	)
 	SELECT key,at,id,title,src,dst,state,question FROM (
 		SELECT * FROM stages UNION ALL SELECT * FROM turns
-		UNION ALL SELECT * FROM factory UNION ALL SELECT * FROM builder
+		UNION ALL SELECT * FROM factory UNION ALL SELECT * FROM asks
 	) ORDER BY at DESC, n DESC, key LIMIT ?1`, activityLimit, demoPrefix+"*", s.r.demoChief())
 	if err != nil {
 		storeError(w, err)

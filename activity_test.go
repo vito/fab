@@ -24,7 +24,7 @@ func TestQuestionActivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := NoteInput{ID: w.ID + "/columns/format", Kind: "QUESTION", Text: "Which format?"}
+	q := NoteInput{ID: w.ID + "/columns/format", Kind: "QUESTION", Text: "Which format?", Labels: []string{"branch:fab/atlas/export/1-csv"}}
 	put := func() {
 		t.Helper()
 		if _, err := st.PutNote(ctx, q); err != nil {
@@ -93,6 +93,43 @@ func TestQuestionActivity(t *testing.T) {
 	step() // closed without an answer
 	if remaining := read(1)[0]; remaining != entries[0] {
 		t.Fatal(remaining)
+	}
+}
+
+func TestActivityEnclosingTask(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	srv := httptest.NewServer(Handler(st, nil))
+	defer srv.Close()
+	w, _, err := st.CreateWorkstream(ctx, Workstream{ID: "atlas/export", Title: "CSV export"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocking := true
+	branch := []string{"branch:fab/atlas/export/1-csv"}
+	for _, n := range []NoteInput{
+		{ID: w.ID + "/future", Kind: "TASK", Text: "Next project\nNot part of CSV export"},
+		{ID: w.ID + "/future/api/shape", Kind: "QUESTION", Text: "Shape?", Blocking: &blocking, Labels: branch},
+		{ID: w.ID + "/format", Kind: "QUESTION", Text: "Format?", Blocking: &blocking, Labels: branch, By: "USER"},
+		{ID: w.ID + "/name", Kind: "QUESTION", Text: "Name?", Blocking: &blocking},
+	} {
+		if _, err := st.PutNote(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var entries []activityEntry
+	call(t, srv, "GET", "/v1/activity", nil, 200, &entries)
+	if len(entries) != 3 {
+		t.Fatal(entries)
+	}
+	for _, e := range entries {
+		want := w.Title
+		if e.ID == w.ID+"/future/api/shape" {
+			want = "Next project"
+		}
+		if e.Question != "note" || e.Title != want {
+			t.Errorf("want neutral question on %s, got %+v", want, e)
+		}
 	}
 }
 
