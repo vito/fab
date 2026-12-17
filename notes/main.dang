@@ -1,6 +1,7 @@
 # notes: the ./context successor (fab design v4 §5, "Memory"). Agents use
 # writeNote() to write a QUESTION, DECISION, TASK or RESULT, brief() for a scope's summary,
-# and readNote() for one full current note. fab is the index:
+# readNote() for one revision and noteFile() for a private attachment.
+# fab is the index:
 # writeNote() posts to fab through the Service it was given, so the record shows
 # on fab's pages at once, and brief() is fab's fold of the latest revision of
 # every note. The call's own span stays in the trace as provenance; without
@@ -78,7 +79,9 @@ type Notes {
   """
   agent(base: LLM!): LLM! @agent {
     let where = if (home != "") { `Your scope is ${home}: note ids are relative to it ("parked" is ${home}/parked), and "/" starts an absolute one.` } else { "" }
-    base.withTools(currentNode).withSystemPrompt(guide + "\n" + where)
+    base.withTools(currentNode, except: ["noteFile"])
+      .withTools(callback.fileTools(fab: fab), except: ["file"])
+      .withSystemPrompt(guide + "\n" + where)
   }
 
   """
@@ -248,20 +251,7 @@ type Notes {
   text. No checkout or original engine needed.
   """
   noteFile(citation: String!, index: Int!): File! @cache(policy: FunctionCachePolicy.NEVER) {
-    if (!citation.containsMatch("^note:[1-9][0-9]*@[1-9][0-9]*$") or index < 1) {
-      raise "Supply a revision citation and one-based file number"
-    }
-    let f = fab
-    if (f == null) { raise "No service to fetch files from" }
-    let body = getNote(f, citation, null)
-    let view: {{pinned: Boolean, note: {{citation: String, files: [{{name: String!, size: Int!, sha256: String!}}!]}}!}}! = JSON.decode(body)
-    if (!(view.pinned ?? false) or view.note.citation != citation) { raise "Revision unavailable" }
-    let ref = (view.note.files ?? [])[index - 1]
-    if (ref == null) { raise `No file ${index} on ${citation}` }
-    let data = callback.request(fab: f, path: `/v1/note-files/${citation}/${index}`)
-    let sum = container.from("alpine:3.22").withFile("/data", data).withExec(["sha256sum", "/data"]).stdout.split(" ")[0]
-    if (data.size != ref.size or sum != ref.sha256) { raise "Incomplete or corrupt attachment" }
-    data.withName(ref.name)
+    callback.fileTools(fab: fab).file(citation: citation, index: index)
   }
 
   # An id as given, made absolute: relative to the scope unless it starts
@@ -383,6 +373,9 @@ let guide: String! = """
   You have notes tools. Call brief() before a decision that may already be
   made. For the full note, call readNote with its id, e.g.
   readNote(id: "/fab/intake/repo-discovery") for an inherited constraint.
+  For private files, noteFile returns a session File id. In DangEval use
+  notes.noteFile directly, e.g. container.from("alpine:3.22").withMountedFile("/data",
+  notes.noteFile(citation: "note:42@3", index: 1)).withExec(["wc", "-c", "/data"]).stdout
   Record with writeNote() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by

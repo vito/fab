@@ -18,7 +18,7 @@ engineVersion = "v1.0.0-beta.32"
   name = "fab"
   source = "../fabapi"
 
-# Builders' notes tools (brief, readNote, writeNote), pointed at fab.
+# Builders' notes tools (brief, readNote, noteFile, writeNote), pointed at fab.
 [[dependencies]]
   name = "notes"
   source = "../notes"

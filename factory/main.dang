@@ -64,7 +64,7 @@ type Factory {
     ws: Workspace = null,
     """
     fab's API, tunneled in by the runner (Host.service for its port).
-    Builders get brief, readNote and writeNote pointed at it, scoped to
+    Builders get brief, readNote, noteFile and writeNote pointed at it, scoped to
     the workstream and labeled with the branch; without it they get none.
     """
     fab: Service = null,

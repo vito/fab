@@ -37,7 +37,10 @@ def start():
 
 
 class Proxy(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'  # send 100 Continue before reading large requests
+
     def handle_request(self):
+        self.close_connection = True
         try:
             result = self.inject()
         except Exception as err:
@@ -64,7 +67,7 @@ class Proxy(BaseHTTPRequestHandler):
             assert len(entries) == 1 and entries[0]['actor'] == 'one'
             assert len(json.loads(request('GET', '/v1/notes/probe')[1])['history']) == 1
             history = json.loads(request('GET', '/v1/notes/upload')[1])['history']
-            assert len(history) == 1 and history[0]['files'][0]['size'] == 4096
+            assert len(history) == 1 and history[0]['files'][0]['size'] == 2 << 20
             return 200, b'ok'
         if self.path == reviews:
             kind = 'register' if json.loads(body)['head'] == 'abc' else 'conflict'
@@ -74,7 +77,8 @@ class Proxy(BaseHTTPRequestHandler):
             kind = 'note'
         elif self.path.startswith('/v1/note-uploads/'):
             assert self.headers['Content-Type'] == 'application/octet-stream'
-            assert body.partition(b'\n')[2] == bytes(4096)
+            assert self.headers['Expect'] == '100-continue'
+            assert body.partition(b'\n')[2] == bytes(2 << 20)
             kind = 'upload'
         elif self.path == '/v1/notes/probe':
             kind = 'read'

@@ -501,6 +501,11 @@ let noteText(body: String!): String! {
   ([`NOTE ${str(v, "id")} · ${tags.join(" · ")} · rev ${toString(num(v, "rev"))} by ${str(v, "by")} · ${when(str(v, "updatedAt"))}`,
     rel.join(" · ") + imageSummary(v)]
     + (if (str(v, "citation") != "") { ["citation: " + str(v, "citation")] } else { [] })
+    + objs(v, "files").map { ref, i =>
+      let caption = str(ref, "caption")
+      `File ${i + 1}: ${str(ref, "name")} · ${toString(num(ref, "size"))} bytes · ${str(ref, "type")}`
+        + (if (caption == "") { "" } else { " · " + caption })
+    }
     + meta + links
     + [""]
     + (if (question != "") { ["Question:", question, "", "Answer:"] } else { [] })
