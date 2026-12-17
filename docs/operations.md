@@ -17,7 +17,15 @@ home for the demo.
    with the same home, user and engine. It waits for the previous server's
    home lock, reattaches to holders and continues from the ledger.
 
-During shutdown, in-flight steps have 8 seconds to finish. For more time
+Keep the same listen address and port for callbacks. With updated holders,
+Gate and delivery steps run in the holder: restarting serve disconnects
+only the waiter. The next server joins the same step, including a paused
+review or an outstanding handoff. Check **Agents** for `r<N>/finder-…`
+and `r<N>/editor`; expand a row for the handle. Reviewers report through
+the journal while they work. A partial journal isn't a verdict.
+
+Older holders keep the old behavior until released and reopened.
+During shutdown, other in-flight steps have 8 seconds to finish. For more time
 raise the wrapper timeout too, e.g. `dagger api with-session --cleanup-timeout
 70s fab serve --grace 1m`. An interrupted step can leave unrecorded agents;
 Fab ends that workstream session and replays the pending event in a new

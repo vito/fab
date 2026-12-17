@@ -399,6 +399,7 @@ type Event {
   kind: String!
   # Private step inputs, never part of State or the stored event.
   writer: String! = ""
+  reviewNonce: String! = ""
   delivery: Submissions = null
   # Snapshot from the runner, not part of the stored event.
   waitingOn: [String!]! = []

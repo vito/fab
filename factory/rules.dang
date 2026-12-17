@@ -72,8 +72,8 @@ type Step {
   """
   reports: [Report!]! = []
   """
-  Agents this step ran that nobody waits on (a gate round's finders and
-  editor), for the runner to record.
+  Agents this step ran (a gate round's finders and editor). A held
+  review also announces these as they start, before this result.
   """
   agents: [StepAgent!]! = []
   """

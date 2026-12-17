@@ -244,7 +244,9 @@ type Factory {
     to deliver for completion. Otherwise run the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what
-    changed. The round's finders and editor are returned in `agents`
+    changed. With reviewNonce the holder owns this selection through
+    delivery of sends. The finders and editor register live through the
+    journal; the step also returns them in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
     automatic kick-backs; then ask the owner ("gate-cap"). With tracked
@@ -576,7 +578,7 @@ type Factory {
       if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
       let head = plan.layers.takeLast[0]!.head
       # One selection: each read of gateRun would run the gate again.
-      let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
+      let run = runGate(snapshot, head, e.reviewNonce).{{ review, agents.{{ handle, name }} }}
       let review: Review! = JSON.decode(run.review)
       let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
       if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks and !refreshBeforeRepair(snapshot)) {
@@ -801,7 +803,7 @@ type Factory {
     delivery
   }
 
-  let runGate(s: State!, head: String!): Dagger.ReviewerGateRun! {
+  let runGate(s: State!, head: String!, nonce: String!): Dagger.ReviewerGateRun! {
     let repo = workstreamRepo(s)
     let tip = repo.ref(head)
     let base = baseHead(s)
@@ -829,7 +831,8 @@ type Factory {
     if (api == null) { raise "the review gate requires the runner's journal service" }
     let fixes = previousFixes(s)
     reviewer.gateRun(
-      source: toolsWs, fab: api, workstream: s.workstream.wsid,
+      source: toolsWs, fab: api, workstream: s.workstream.wsid, nonce: nonce,
+      boundaries: boundaries(s), branches: activeLayers(s).map { l => l.branch },
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
       preexistingNumbers: priorExisting(g),
       previousAdvisories: priorAdvisories(g),

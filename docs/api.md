@@ -92,7 +92,10 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
    `RESTATED` (`restatedAs`), `RESOLVED_OR_ANSWERED` (not restated in a
    complete review) or `UNCONFIRMED`.
 3. `GET /workstreams/{ws}/reviews` includes interrupted journals. Join on
-   `review.run`, **not** head or round. `sources` and `rejected[].source`
+   `review.run`, **not** head or round. For held reviews `handles` maps
+   reviewer names to the workstream's agent rows as they start. `branches`
+   and `boundaries` pin the active stack alongside `head`, `base` and `since`.
+   `sources` and `rejected[].source`
    index journal entries from 1. `verifiedSources` maps one-based ruling
    inputs to those positions. `rulings` includes grouping, lead (zero for
    dismissal), classification and reasons.

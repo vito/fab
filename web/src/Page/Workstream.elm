@@ -786,7 +786,7 @@ header shared model d st =
                 ]
                 ++ List.map Ui.prChip st.prs
             )
-        , stepper w.phase st.round (st.resultEvidence /= [])
+        , stepper w.phase st.round (st.resultEvidence /= []) d.agents
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -904,9 +904,13 @@ upgradeMenu upgrade =
         )
 
 
-stepper : String -> Api.Rounds -> Bool -> Html msg
-stepper phase r withResults =
+stepper : String -> Api.Rounds -> Bool -> List Agent -> Html msg
+stepper phase r withResults agents =
     let
+        -- The ledger announces the round before the verdict advances r.gate.
+        reviewing =
+            phase == "gate" && List.any (\a -> a.role == "gate" && String.startsWith ("r" ++ String.fromInt (r.gate + 1) ++ "/") a.name) agents
+
         order =
             if withResults then
                 [ "intake", "build", "done" ]
@@ -920,6 +924,9 @@ stepper phase r withResults =
         roundOf p =
             if p == "build" && r.build > 0 then
                 "round " ++ String.fromInt r.build
+
+            else if p == "gate" && reviewing then
+                "round " ++ String.fromInt (r.gate + 1)
 
             else if p == "gate" && r.gate > 0 then
                 "round " ++ String.fromInt r.gate
@@ -1157,7 +1164,8 @@ transcriptView shared model ag =
             Dict.get ag.handle model.messages |> Maybe.withDefault ""
     in
     div [ class "transcript", attribute "data-transcript-for" ag.handle ]
-        [ case Dict.get ag.handle model.transcripts of
+        [ span [ class "mono small faint" ] [ text ag.handle ]
+        , case Dict.get ag.handle model.transcripts of
             Nothing ->
                 Ui.loading
 

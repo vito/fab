@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -31,6 +32,8 @@ type reviewSubject struct {
 	Head               string   `json:"head"`
 	Labels             []string `json:"labels"`
 	Base               string   `json:"base"`
+	Branches           []string `json:"branches,omitempty"`
+	Boundaries         []string `json:"boundaries,omitempty"`
 	Since              string   `json:"since"`
 	PriorRound         int      `json:"priorRound"`
 	MaxRounds          int      `json:"maxRounds,omitempty"`
@@ -52,11 +55,12 @@ type grants struct {
 
 type journal struct {
 	reviewSubject
-	Run     string       `json:"run"`
-	Started time.Time    `json:"started"`
-	Frozen  bool         `json:"frozen"`
-	Sealed  bool         `json:"sealed"`
-	Entries []submission `json:"entries"`
+	Run     string            `json:"run"`
+	Started time.Time         `json:"started"`
+	Frozen  bool              `json:"frozen"`
+	Sealed  bool              `json:"sealed"`
+	Entries []submission      `json:"entries"`
+	Handles map[string]string `json:"handles,omitempty"`
 	// Coordinator-only snapshot of agent outcomes and any Jev judgments.
 	// Like step results, the runner preserves but never interprets these.
 	Outcome json.RawMessage `json:"outcome,omitempty"`
@@ -115,6 +119,12 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := grants{Run: rand.Text(), Coordinator: rand.Text(), Editor: rand.Text(), Finders: []string{}}
+	if len(in.Branches) == 0 {
+		in.Branches = nil
+	}
+	if len(in.Boundaries) == 0 {
+		in.Boundaries = nil
+	}
 	if in.PreviousNumbers == nil {
 		in.PreviousNumbers = []int{}
 	}
@@ -141,7 +151,8 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 	// capabilities, never a fresh set or a reset journal.
 	var saved string
 	err := s.st.db.QueryRowContext(r.Context(), `INSERT INTO reviews(ws,nonce,run,grants,journal)
-		SELECT id,?,?,?,? FROM workstreams WHERE id=?
+		SELECT id,?1,?2,?3,?4 FROM workstreams WHERE id=?5 AND
+		(substr(?1,1,5)!='held-' OR EXISTS(SELECT 1 FROM held_steps WHERE ws=?5 AND nonce=?1))
 		ON CONFLICT(ws,nonce) DO UPDATE SET nonce=excluded.nonce RETURNING grants,journal`, in.Nonce, g.Run, string(keys), string(body), ws).Scan(&saved, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
@@ -166,8 +177,9 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Token   string          `json:"token"`
-		Outcome json.RawMessage `json:"outcome"`
+		Token               string          `json:"token"`
+		Outcome             json.RawMessage `json:"outcome"`
+		Handle, Name, State string
 		ReviewCall
 	}
 	if !readBody(w, r, &in) {
@@ -183,7 +195,14 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 	var body, keys []byte
 	var g grants
 	var j journal
-	err = tx.QueryRowContext(ctx, `SELECT grants,journal FROM reviews WHERE ws=? AND run=?`, r.PathValue("ws"), r.PathValue("run")).Scan(&keys, &body)
+	ws := r.PathValue("ws")
+	var nonce string
+	var trace sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT grants,journal,r.nonce,h.trace FROM reviews r LEFT JOIN held_steps h ON r.ws=h.ws AND r.nonce=h.nonce WHERE r.ws=? AND r.run=?`, ws, r.PathValue("run")).Scan(&keys, &body, &nonce, &trace)
+	if err == nil && strings.HasPrefix(nonce, "held-") && !trace.Valid {
+		httpError(w, 409, errors.New("review no longer assigned"))
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -200,7 +219,38 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == "seal" && in.Token == g.Coordinator && !j.Sealed {
 		j.Outcome = in.Outcome
 	}
-	if err := j.record(g, in.Token, in.ReviewCall); err != nil {
+	register := in.Kind == "register"
+	if register {
+		finder := strings.HasPrefix(in.Name, "finder-") && slices.Contains(j.Labels, strings.TrimPrefix(in.Name, "finder-"))
+		editor := in.Name == "editor" && !j.Jev
+		if !trace.Valid || in.Token != g.Coordinator || in.Handle == "" || j.Sealed || !(finder && !j.Frozen || editor && j.Frozen) {
+			httpError(w, 409, errors.New("invalid reviewer registration"))
+			return
+		}
+		if h := j.Handles[in.Name]; h != "" {
+			if h != in.Handle {
+				httpError(w, 409, errors.New("review role already assigned"))
+				return
+			}
+			writeJSON(w, 200, "registered")
+			return
+		}
+		if j.Handles == nil {
+			j.Handles = map[string]string{}
+		}
+		j.Handles[in.Name] = in.Handle
+		a := StepAgent{Handle: in.Handle, Name: fmt.Sprintf("r%d/%s", j.Round, in.Name), Role: "gate"}
+		t := now()
+		_, err = tx.ExecContext(ctx, `INSERT INTO agents(handle,ws,role,name,state,waiting,trace_id,created_at,updated_at)
+			VALUES(?,?,?,?,?,1,?,?,?)`, a.Handle, ws, a.Role, a.Name, in.State, trace.String, t, t)
+		if err == nil {
+			err = addFeed(WithTrace(ctx, trace.String, ""), tx, ws, "agent.added", a)
+		}
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+	} else if err := j.record(g, in.Token, in.ReviewCall); err != nil {
 		httpError(w, 409, err)
 		return
 	}
@@ -215,7 +265,15 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	if in.Token == g.Coordinator {
+	if register {
+		if s.r != nil {
+			s.r.publish()
+			if attempt, err := s.st.currentAttempt(ctx, ws); err == nil {
+				s.r.watch(ws, in.Handle, attempt)
+			}
+		}
+		writeJSON(w, 200, "registered")
+	} else if in.Token == g.Coordinator {
 		writeJSON(w, 200, j)
 	} else {
 		writeJSON(w, 200, "recorded")

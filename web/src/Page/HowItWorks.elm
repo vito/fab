@@ -282,11 +282,17 @@ view m =
                     Scopes -> onward "Notes" { m | scene = Notes }
                     Notes -> onward "Workstreams" work
                     Workstreams ->
-                        Html.details [ class "card small", style "padding" "12px 16px" ]
+                        div [ class "card small", style "padding" "12px 16px" ]
+                        [ Html.details []
+                            [ Html.summary [] [ strong [] [ text "What happens to a review on restart?" ] ]
+                            , Html.p [] [ text "Look under Agents for the current round’s finders and editor. The holder keeps the review running across a server restart, including any paused turns. The server reconnects to the same handles. Findings are saved as they arrive, but only a completed review can pass. This requires the same holder and engine." ]
+                            ]
+                        , Html.details []
                             [ Html.summary [] [ strong [] [ text "What if a review finding still matters after delivery?" ] ]
                             , Html.p [] [ text "PASS and merge don’t erase findings. Each is a past observation, not a current diagnosis. FIXED is the builder’s claim; a later review can mark it resolved or answered, or reopen it." ]
                             , Html.p [] [ text "Discuss a finding in Conversations, link existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
                             ]
+                        ]
 
                     Unblock -> Ui.when (m.answer /= "") (onward "Workstreams" { m | scene = Workstreams })
                     _ -> Ui.none
