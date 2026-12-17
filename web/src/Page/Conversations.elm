@@ -92,6 +92,11 @@ type alias TitleEdit =
     { value : String, saving : Bool, error : String }
 
 
+type OrganizationState
+    = Saving
+    | SaveFailed String
+
+
 type alias Model =
     { active : Maybe Target
     , titles : Dict String TitleEdit
@@ -104,6 +109,8 @@ type alias Model =
     , errors : Dict String String
     , models : List Api.CatalogModel
     , threads : Maybe (List Conversation)
+    , archived : Bool
+    , organizing : Dict String OrganizationState
     , listError : String
     , paths : Paths.Model
     , search : Search.Model
@@ -137,7 +144,7 @@ init flags =
     in
     { active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , paths = Paths.init, search = Search.init
+    , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
     , review = Proposals.init, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
@@ -166,6 +173,9 @@ type Msg
     | PreviewChanged ( Int, D.Value )
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
+    | ShowArchived Bool
+    | Organize String Api.Organization
+    | Organized String (Result Api.Error Api.ThreadSettings)
     | Rename Conversation
     | EditTitle String String
     | CancelRename String
@@ -440,6 +450,24 @@ update shared msg m =
         StorageFailed ->
             ( { m | storageFailed = True }, Cmd.none )
 
+        ShowArchived archived ->
+            ( { m | archived = archived }, Cmd.none )
+
+        Organize name action ->
+            if Dict.get name m.organizing == Just Saving then
+                stay
+
+            else
+                ( { m | organizing = Dict.insert name Saving m.organizing }
+                , Api.organizeConversation name action (Organized name)
+                )
+
+        Organized name (Err e) ->
+            ( { m | organizing = Dict.insert name (SaveFailed e.message) m.organizing }, Cmd.none )
+
+        Organized name (Ok saved) ->
+            updateSummary name (\c -> { c | settings = saved }) { m | organizing = Dict.remove name m.organizing }
+
         Rename c ->
             ( { m | titles = Dict.insert c.id (TitleEdit c.title False "") m.titles }
             , Dom.focus "chat-title" |> Task.attempt (always NoOp)
@@ -474,33 +502,12 @@ update shared msg m =
 
         TitleSaved name (Ok saved) ->
             let
-                rename c =
-                    if c.id == name then
-                        { c | title = saved }
-
-                    else
-                        c
-
                 -- A saved rename can both add and remove title hits.
                 ( search, searchCmd ) =
                     Search.refresh m.search
-
-                updated =
-                    { m | titles = Dict.remove name m.titles
-                        , search = search
-                        , threads = Maybe.map (List.map rename) m.threads
-                        , detail = Maybe.map (\d -> { d | conversation = rename d.conversation }) m.detail
-                    }
             in
-            -- Fence older reads, not the running reply or its preview.
-            -- Restart any interrupted detail load (possibly another thread).
-            withCmd (Cmd.map Search searchCmd) <|
-                case ( m.loadingDetail, m.active ) of
-                    ( True, Just (Thread active) ) ->
-                        refresh (fetch active (invalidateReads updated))
-
-                    _ ->
-                        refresh ( invalidateReads updated, Cmd.none )
+            updateSummary name (\c -> { c | title = saved }) { m | titles = Dict.remove name m.titles, search = search }
+                |> withCmd (Cmd.map Search searchCmd)
 
         Complete target event ->
             if m.active /= Just target || Dict.member (url target) m.sending then
@@ -657,6 +664,28 @@ update shared msg m =
 
         NoOp ->
             stay
+
+
+-- Fence older reads, not the running reply or its preview. Restart any
+-- interrupted detail load (possibly another thread).
+updateSummary : String -> (Conversation -> Conversation) -> Model -> ( Model, Cmd Msg )
+updateSummary name change m =
+    let
+        apply c =
+            if c.id == name then change c else c
+
+        next =
+            invalidateReads
+                { m | threads = Maybe.map (List.map apply) m.threads
+                    , detail = Maybe.map (\d -> { d | conversation = apply d.conversation }) m.detail
+                }
+    in
+    case ( m.loadingDetail, m.active ) of
+        ( True, Just (Thread active) ) ->
+            refresh (fetch active next)
+
+        _ ->
+            refresh ( next, Cmd.none )
 
 
 turnNumber : ConversationDetail -> Int
@@ -1004,21 +1033,12 @@ view shared target m =
                     ]
                 , Ui.when (m.listError /= "") (warning ("List refresh failed: " ++ m.listError))
                 , Html.map Search (Search.controls m.search)
+                , Ui.when (not (Search.active m.search)) (listTabs m.archived)
                 , if Search.active m.search then
-                    Html.map Search (Lazy.lazy Search.results m.search)
+                    Lazy.lazy3 searchResults m.search m.threads m.organizing
 
                   else
-                    div [ class "chat-list" ]
-                        (case m.threads of
-                            Nothing ->
-                                [ Ui.when (m.listError == "") Ui.loading ]
-
-                            Just [] ->
-                                [ div [ class "muted" ] [ text "No conversations yet." ] ]
-
-                            Just threads ->
-                                List.map (threadLink shared m target) threads
-                        )
+                    threadList shared m target
                 ]
             , Keyed.node "div" [ class "chat-main" ]
                 [ ( url target
@@ -1050,6 +1070,104 @@ view shared target m =
 warning : String -> Html msg
 warning message =
     div [ class "chat-warning", attribute "role" "alert" ] [ text message ]
+
+
+listTabs : Bool -> Html Msg
+listTabs archived =
+    let
+        tab flag icon label =
+            Html.button
+                [ class "tab", classList [ ( "on", archived == flag ) ], onClick (ShowArchived flag)
+                , attribute "aria-pressed" (if archived == flag then "true" else "false")
+                ]
+                [ Ui.icon icon, text label ]
+    in
+    div [ class "tabs" ] [ tab False Icon.inbox "Inbox", tab True Icon.archive "Archived" ]
+
+
+threadList : Shared -> Model -> Target -> Html Msg
+threadList shared m target =
+    let
+        row c =
+            ( c.id, threadEntry m.organizing c (threadLink shared m target c) )
+
+        group label threads =
+            ( label, Html.h3 [ class "chat-group" ] [ text label ] ) :: List.map row threads
+
+        -- Partition the complete activity order; keep archived workers in
+        -- the model for polling, the nav indicator and direct links.
+        rows threads =
+            case List.partition (\c -> c.settings.pinned) (List.filter (\c -> c.settings.archived == m.archived) threads) of
+                ( [], [] ) ->
+                    [ ( "empty", div [ class "muted" ] [ text (if m.archived then "No archived conversations." else "No conversations in your inbox.") ] ) ]
+
+                ( [], recent ) ->
+                    List.map row recent
+
+                ( pinned, [] ) ->
+                    group "Pinned" pinned
+
+                ( pinned, recent ) ->
+                    group "Pinned" pinned ++ group "Recent" recent
+    in
+    case m.threads of
+        Nothing ->
+            Ui.when (m.listError == "") Ui.loading
+
+        Just threads ->
+            Keyed.node "div" [ class "chat-list" ] (rows threads)
+
+
+-- Keep search positions and the selected match stable. Every hit for a
+-- thread takes its controls and labels from the same live summary.
+searchResults : Search.Model -> Maybe (List Conversation) -> Dict String OrganizationState -> Html Msg
+searchResults search threads organizing =
+    let
+        byId =
+            Maybe.withDefault [] threads |> List.map (\c -> ( c.id, c )) |> Dict.fromList
+
+        row hit =
+            case Dict.get hit.id byId of
+                Just c ->
+                    threadEntry organizing c (Html.map Search (Search.result c.settings.archived search.selected hit))
+
+                Nothing ->
+                    Html.map Search (Search.result False search.selected hit)
+    in
+    Search.results Search row search
+
+
+threadEntry : Dict String OrganizationState -> Conversation -> Html Msg -> Html Msg
+threadEntry organizing c link =
+    let
+        state =
+            Dict.get c.id organizing
+
+        action label icon active change =
+            Ui.btn "ghost"
+                [ class "btn-sm btn-icon", classList [ ( "pinned", active ) ]
+                , title label, attribute "aria-label" (label ++ ": " ++ c.title)
+                , disabled (state == Just Saving), onClick (Organize c.id change)
+                ]
+                [ Ui.icon icon ]
+    in
+    div [ class "chat-entry" ]
+        [ link
+        , div [ class "chat-organize" ]
+            [ action (if c.settings.pinned then "Unpin" else "Pin") Icon.pin c.settings.pinned (Api.Pin (not c.settings.pinned))
+            , if c.settings.archived then
+                action "Restore" Icon.archiveRestore False (Api.Archive False)
+
+              else
+                action "Archive" Icon.archive False (Api.Archive True)
+            ]
+        , case state of
+            Just (SaveFailed message) ->
+                warning ("Could not save: " ++ message)
+
+            _ ->
+                Ui.none
+        ]
 
 
 threadLink : Shared -> Model -> Target -> Conversation -> Html Msg
@@ -1185,6 +1303,7 @@ threadView target m =
                         ]
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c
+                        , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
                         , span [ class "mono muted ellipsis" ] [ text c.model ]
                         , span [ class "grow" ] []
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])

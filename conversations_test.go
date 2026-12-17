@@ -120,6 +120,7 @@ func TestConversationDemoCannotTakeOverRealTurn(t *testing.T) {
 	call(t, srv, "GET", chats+"/"+id, nil, 404, nil)
 	call(t, srv, "POST", chats+"/"+id+"/messages", map[string]string{"text": "demo"}, 404, nil)
 	call(t, srv, "POST", chats+"/"+id+"/rename", map[string]string{"title": "demo"}, 404, nil)
+	call(t, srv, "POST", chats+"/"+id+"/organize", map[string]bool{"pinned": true}, 404, nil)
 	var d threadDetail
 	call(t, srv, "POST", chats, map[string]string{"text": "demo"}, 202, &d)
 	chatState(t, srv, chats+"/"+d.Conversation.ID, "idle")
@@ -227,6 +228,62 @@ func TestUnconfirmedFollowups(t *testing.T) {
 	h, err = st.thread(ctx, id)
 	if err != nil || len(d.Messages) != 5 || d.Messages[2].Text != "lost" || len(h.replay()) != 4 {
 		t.Fatal(err, d, h.replay())
+	}
+}
+
+func TestConversationOrganization(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "fab.db")
+	srv, stop := chatServer(t, db, DemoChief{})
+	var d threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "first"}, 202, &d)
+	path := chats + "/" + d.Conversation.ID
+	before := chatState(t, srv, path, "idle")
+	pin := map[string]bool{"pinned": true}
+	call(t, srv, "POST", chats+"/demo-missing/organize", pin, 404, nil)
+	call(t, srv, "POST", path+"/organize", map[string]bool{}, 400, nil)
+	call(t, srv, "POST", path+"/organize", pin, 200, nil)
+	call(t, srv, "POST", path+"/organize", map[string]bool{"archived": true}, 200, nil)
+	stop()
+
+	srv, _ = chatServer(t, db, DemoChief{})
+	before.Conversation.Pinned, before.Conversation.Archived = true, true
+	if after := chatState(t, srv, path, "idle"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("want %+v after reopen, got %+v", before, after)
+	}
+	var list struct{ Conversations []threadSummary }
+	call(t, srv, "GET", chats, nil, 200, &list)
+	if len(list.Conversations) != 1 || list.Conversations[0] != before.Conversation {
+		t.Fatal(list)
+	}
+	var saved threadSettings
+	call(t, srv, "POST", path+"/organize", map[string]bool{"archived": false}, 200, &saved)
+	if !saved.Pinned || saved.Archived {
+		t.Fatal(saved)
+	}
+	call(t, srv, "POST", path+"/organize", map[string]bool{"pinned": false}, 200, nil)
+	before.Conversation.threadSettings = threadSettings{}
+	if after := chatState(t, srv, path, "idle"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("round trip changed conversation: %+v", after)
+	}
+}
+
+func TestOrganizeRunningConversation(t *testing.T) {
+	srv, _ := chatServer(t, filepath.Join(t.TempDir(), "fab.db"), DemoChief{Settle: time.Hour})
+	var d threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "explore"}, 202, &d)
+	path := chats + "/" + d.Conversation.ID
+	req := proposalRequest{Turn: 1, Note: NoteInput{ID: "/atlas/export", Kind: "TASK", Text: "Export"}}
+	call(t, srv, "POST", path+"/proposals", req, 200, nil)
+	before := chatState(t, srv, path, "running")
+	call(t, srv, "POST", path+"/organize", map[string]bool{"archived": true}, 200, nil)
+	before.Conversation.Archived = true
+	if after := chatState(t, srv, path, "running"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("archive changed live conversation: %+v", after)
+	}
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "follow-up"}, 202, nil)
+	after := chatState(t, srv, path, "running")
+	if !after.Conversation.Archived || after.Conversation.Pending != 1 || len(after.Messages) != 2 {
+		t.Fatal(after)
 	}
 }
 

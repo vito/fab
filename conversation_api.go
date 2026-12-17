@@ -116,6 +116,28 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 	s.writeThread(w, r, http.StatusAccepted, t)
 }
 
+func (s *server) organizeConversation(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	var in struct{ Pinned, Archived *bool }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if in.Pinned == nil && in.Archived == nil {
+		httpError(w, http.StatusBadRequest, errors.New("specify pinned or archived"))
+		return
+	}
+	settings, err := s.st.organizeThread(r.Context(), id, in.Pinned, in.Archived)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
 func (s *server) renameConversation(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.r.ownsThread(id) {

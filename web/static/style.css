@@ -211,7 +211,16 @@ details > summary::-webkit-details-marker { display: none; }
 .chats { max-width: 1280px; margin: auto; display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 36px; height: calc(100dvh - 96px); min-height: 480px; }
 .chat-index { display: flex; flex-direction: column; min-height: 0; gap: 12px; border-right: 1px solid var(--border); padding-right: 16px; }
 .chat-index h2 { font-size: 17px; }
+.chat-index .tabs { flex: none; }
+.chat-index .tab { flex: 1; justify-content: center; }
 .chat-list { overflow: auto; }
+.chat-group { margin: 0; padding: 8px 12px 5px; font-size: 12px; color: var(--fg-muted); }
+.chat-entry { position: relative; }
+.chat-organize { display: flex; position: absolute; right: 6px; top: 8px; }
+.chat-organize .pinned, .chat-archived { color: var(--accent); font-weight: 600; }
+.chat-organize .pinned .icon { fill: currentColor; }
+.chat-entry a .chat-subject, .chat-match-kind { margin-right: 54px; }
+.chat-match-kind { display: block; }
 .chat-query { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg-muted); }
 .chat-query:focus-within { border-color: var(--accent); }
 .chat-query .input-bare { color: var(--fg); }
