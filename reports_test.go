@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -187,4 +189,121 @@ func TestFinalReportPublication(t *testing.T) {
 	if after.Status != "OPEN" {
 		t.Fatal("publication completed TASK")
 	}
+}
+
+func TestLegacyReportReplacement(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	r := &Runner{Store: st, ReportsDir: t.TempDir()}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
+	const ws, api = "atlas/export", "/v1/workstreams/atlas%2Fexport"
+	const original = "<!doctype html><p>Verified round one</p>"
+	viewer := reportURL(ws, finalName)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Export orders"})
+	must(err)
+	apply := func(res StepResult, disk ...Report) {
+		t.Helper()
+		raw, err := json.Marshal(res)
+		must(err)
+		must(st.ApplyStep(ctx, ev, raw, res, disk))
+	}
+	queue := func(kind string) {
+		t.Helper()
+		ev, err = st.AppendEvent(ctx, ws, map[string]any{"kind": kind, "text": "Check again", "handle": "R2"})
+		must(err)
+	}
+	var d struct {
+		Reports []Report
+		Log     []FeedEntry
+	}
+	activity := func() []Report {
+		t.Helper()
+		call(t, srv, "GET", api, nil, 200, &d)
+		var links []Report
+		for _, e := range d.Log {
+			if e.Type == "report.added" {
+				var rep Report
+				must(json.Unmarshal(e.Data, &rep))
+				links = append(links, rep)
+			}
+		}
+		return links // newest first
+	}
+	dir := filepath.Join(r.ReportsDir, wsFile(ws))
+	must(os.MkdirAll(dir, 0700))
+	must(os.WriteFile(filepath.Join(dir, finalName), []byte(original), 0600))
+	apply(StepResult{State: State(`{"workstream":{"phase":"done"},"round":{"build":1,"gate":1}}`)}, Report{WS: ws, Name: finalName, URL: viewer})
+	before := activity()
+	if len(before) != 1 || len(d.Reports) != 1 || !d.Reports[0].Final || d.Reports[0].Previous {
+		t.Fatalf("original delivery: %+v", d.Reports)
+	}
+
+	// Steer clears report progress. Neither a new PASS nor waiting for the
+	// owner to reopen a PR is a publication for that delivery.
+	const deliver = `{"workstream":{"phase":"deliver"},"round":{"build":2,"gate":2}}`
+	for _, step := range []struct {
+		kind, state string
+		questions   []QuestionSpec
+	}{
+		{"steer", `{"workstream":{"phase":"build"},"round":{"build":2,"gate":1}}`, nil},
+		{"tick", `{"workstream":{"phase":"gate"},"round":{"build":2,"gate":1}}`, nil},
+		{"tick", deliver, nil},
+		{"tick", deliver, []QuestionSpec{{ID: "closed", Kind: "pr-closed", Text: "Reopen?"}}},
+	} {
+		queue(step.kind)
+		apply(StepResult{State: State(step.state), Questions: step.questions})
+		reports, err := st.Reports(ctx, ws)
+		must(err)
+		if len(reports) != 1 || !reports[0].Final || !reports[0].Previous {
+			t.Errorf("after %+v: %+v", step, reports)
+		}
+	}
+
+	queue("answered")
+	ev.writer = rand.Text()
+	apply(StepResult{
+		State:  State(`{"workstream":{"phase":"deliver"},"round":{"build":2,"gate":2},"report":{"round":2,"status":"writing","handle":"R2"}}`),
+		Agents: []StepAgent{{Handle: "R2", Role: "report"}},
+	})
+	in := deliveryInput{Token: ev.writer, Nonce: rand.Text(), Attempt: "2:2", HTML: "<!doctype html><p>Verified round two</p>", Description: "Round two", Evidence: []string{"check R2"}}
+	call(t, srv, "POST", api+"/delivery/submit", in, 200, nil)
+	queue("agent-settled")
+	apply(StepResult{
+		State:   State(`{"workstream":{"phase":"deliver"},"round":{"build":2,"gate":2},"report":{"round":2,"status":"done"}}`),
+		Reports: []ReportSpec{{Name: finalName, Submission: in.Nonce}},
+	})
+	after := activity()
+	if len(after) != 2 || len(d.Reports) != 2 || d.Reports[1].Result == nil {
+		t.Fatalf("missing publications: %+v, %+v", after, d.Reports)
+	}
+	old, current := d.Reports[0], d.Reports[1]
+	if old.Final || !old.Previous || old.URL != viewer+"?legacy=1" || after[1].URL != old.URL || before[0].URL != old.URL {
+		t.Errorf("disk report: %+v, activity %s -> %s", old, before[0].URL, after[1].URL)
+	}
+	ref := current.Result.Citation
+	if !current.Final || current.Previous || current.URL != viewer || !after[0].Final || after[0].URL != viewer+"?revision="+ref {
+		t.Errorf("managed report: %+v, activity %+v", current, after[0])
+	}
+	check := func(url, want string) {
+		t.Helper()
+		resp, err := srv.Client().Get(srv.URL + url)
+		must(err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		must(err)
+		if resp.StatusCode != 200 || string(body) != want {
+			t.Errorf("%s: got %d %q, want %q", url, resp.StatusCode, body, want)
+		}
+	}
+	check(after[1].URL, original)
+	check(after[0].URL, in.HTML)
+	check(current.URL, in.HTML)
+	check("/v1/note-files/"+ref+"/1", in.HTML)
 }

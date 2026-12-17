@@ -1765,6 +1765,17 @@ delivery shared d st =
 
                             Nothing ->
                                 Ui.none
+                       , -- Activity only shows recent events. Keep the disk copy
+                         -- reachable even after its publication has scrolled out.
+                         case List.filter (\r -> r.previous && not r.final) d.reports |> List.head of
+                            Just old ->
+                                div [ class "list-item" ]
+                                    [ a [ href old.url, target "_blank" ] [ text "Legacy report" ]
+                                    , Ui.timeAgo shared.clock old.at
+                                    ]
+
+                            Nothing ->
+                                Ui.none
                        , case st.report of
                             "submitted" ->
                                 div [ class "list-item hint" ] [ Ui.icon Icon.check, text "Private report submitted" ]

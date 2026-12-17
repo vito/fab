@@ -125,7 +125,31 @@ func (s *Store) publishReport(ctx context.Context, tx *sql.Tx, ev Event, prev st
 	if err != nil {
 		return err
 	}
-	return addFeed(ctx, tx, ev.WS, "report.added", Report{WS: ev.WS, Name: finalName, At: n.UpdatedAt, URL: reportURL(ev.WS, finalName) + "?revision=" + citation(seq, n.Rev)})
+	return addFeed(ctx, tx, ev.WS, "report.added", Report{
+		WS: ev.WS, Name: finalName, At: n.UpdatedAt, Final: true,
+		URL: reportURL(ev.WS, finalName) + "?revision=" + citation(seq, n.Rev),
+	})
+}
+
+// Old states may lack report progress. A steer also clears it, so check
+// for a successful steer since the disk publication even after a gate pass
+// returns the workstream to delivery without a new reporter yet.
+func (s *Store) legacyReportPrevious(ctx context.Context, r Report) (bool, error) {
+	var state []byte
+	var steered bool
+	err := s.db.QueryRowContext(ctx, `SELECT state, EXISTS (
+		SELECT 1 FROM events e JOIN steps s ON s.event_seq = e.seq
+		WHERE e.ws = ?1 AND e.kind = 'steer' AND s.error = '' AND s.at > ?2
+	) FROM workstreams WHERE id = ?1`, r.WS, r.At.Format(timeFormat)).Scan(&state, &steered)
+	if err != nil {
+		return false, err
+	}
+	var cur deliveryState
+	if err := json.Unmarshal(state, &cur); err != nil {
+		return false, err
+	}
+	return steered || (cur.Workstream.Phase != "done" && cur.Workstream.Phase != "deliver") ||
+		cur.Report != nil && (cur.Report.Status != "done" || cur.Report.Round != cur.Round.Gate), nil
 }
 
 // Resolve only the factory-owned revision (or its own history). Never

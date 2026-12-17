@@ -1215,22 +1215,18 @@ func (s *Store) Reports(ctx context.Context, ws string) ([]Report, error) {
 	}
 	for i := range out {
 		// Historical on-disk reports predate explicit publication.
-		if out[i].Name == finalName {
-			if final != nil {
-				out[i].URL += "?legacy=1"
-				out[i].Previous = true
-			} else {
-				out[i].Final = true
-				_, state, err := s.Workstream(ctx, ws)
-				if err != nil {
-					return nil, err
-				}
-				var cur deliveryState
-				if err := json.Unmarshal(state, &cur); err != nil {
-					return nil, err
-				}
-				out[i].Previous = (cur.Workstream.Phase != "done" && cur.Workstream.Phase != "deliver") || cur.Report != nil && (cur.Report.Status != "done" || cur.Report.Round != cur.Round.Gate)
-			}
+		if out[i].Name != finalName {
+			continue
+		}
+		if final != nil {
+			out[i].URL += "?legacy=1"
+			out[i].Previous = true
+			continue
+		}
+		out[i].Final = true
+		out[i].Previous, err = s.legacyReportPrevious(ctx, out[i])
+		if err != nil {
+			return nil, err
 		}
 	}
 	if final != nil {
@@ -1267,7 +1263,12 @@ func (s *Store) workstreamFeed(ctx context.Context, ws string, after int64, kind
 	return scanFeed(rows)
 }
 
-const feedCols = `seq, ws, type, data, at, trace_id, span_id`
+// Pin disk-backed Activity links even before the first RESULT replaces
+// the default viewer. Managed publications already carry a revision URL.
+const feedCols = `seq, ws, type, CASE
+	WHEN type = 'report.added' AND json_extract(data, '$.url') = '/r/' || ws || '/` + finalName + `'
+	THEN json_set(data, '$.url', json_extract(data, '$.url') || '?legacy=1')
+	ELSE data END, at, trace_id, span_id`
 
 func scanFeed(rows *sql.Rows) ([]FeedEntry, error) {
 	defer rows.Close()
