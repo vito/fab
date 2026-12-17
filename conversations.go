@@ -333,8 +333,14 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,followups=?,updated_at=?
-		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, string(sends), now(), x.ID, x.Number)
+	// Reviewing a proposal can advance updated_at long after a reply.
+	at := now()
+	var completed *string
+	if !x.active() {
+		completed = &at
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,followups=?,updated_at=?,completed_at=?
+		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, string(sends), at, completed, x.ID, x.Number)
 	if err != nil {
 		return err
 	}

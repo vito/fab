@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS feed (
 	span_id  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS feed_ws ON feed (ws, seq);
+CREATE INDEX IF NOT EXISTS feed_transitions ON feed (at DESC, seq DESC) WHERE type='transition';
 CREATE TABLE IF NOT EXISTS ws_sessions (
 	n            INTEGER PRIMARY KEY AUTOINCREMENT,
 	ws           TEXT NOT NULL,
@@ -118,6 +119,10 @@ var migrations = []string{
 	`ALTER TABLE notes ADD COLUMN files TEXT NOT NULL DEFAULT 'null'`,
 	`ALTER TABLE conversation_turns ADD COLUMN followups TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE conversation_turns ADD COLUMN failure TEXT NOT NULL DEFAULT ''`,
+	// Before completion times were recorded, the last update is our best estimate.
+	`ALTER TABLE conversation_turns ADD COLUMN completed_at TEXT`,
+	`UPDATE conversation_turns SET completed_at=updated_at WHERE completed_at IS NULL AND state IN ('idle','failed','interrupted')`,
+	`CREATE INDEX IF NOT EXISTS conversation_completed ON conversation_turns(completed_at DESC, id, turn DESC) WHERE completed_at IS NOT NULL`,
 	`ALTER TABLE agents ADD COLUMN conversation TEXT`,
 	`ALTER TABLE agents ADD COLUMN conversation_at TEXT`,
 	`ALTER TABLE events ADD COLUMN step_started_at TEXT`,
