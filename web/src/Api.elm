@@ -22,6 +22,9 @@ module Api exposing
     , searchConversations
     , getConversation
     , renameConversation
+    , Organization(..)
+    , ThreadSettings
+    , organizeConversation
     , actOnConversation
     , DeleteAgent
     , DeleteBranch
@@ -827,18 +830,28 @@ transcript =
 
 
 type alias Conversation =
-    { id : String, title : String, state : String, model : String, updatedAt : Int, pending : Int }
+    { id : String, title : String, state : String, model : String, updatedAt : Int, pending : Int, settings : ThreadSettings }
+
+
+type alias ThreadSettings =
+    { pinned : Bool, archived : Bool }
+
+
+threadSettings : Decoder ThreadSettings
+threadSettings =
+    D.map2 ThreadSettings (bool "pinned") (bool "archived")
 
 
 conversation : Decoder Conversation
 conversation =
-    D.map6 Conversation
+    D.map7 Conversation
         (D.field "id" D.string)
         (D.field "title" D.string)
         (D.field "state" D.string)
         (D.field "model" D.string)
         (D.field "updatedAt" (D.map When.parse D.string))
         (int "pending")
+        threadSettings
 
 
 type Operation
@@ -1006,6 +1019,25 @@ getConversation id =
 renameConversation : String -> String -> (Result Error String -> msg) -> Cmd msg
 renameConversation id title =
     conversationRequest ("/" ++ escape id ++ "/rename") (Just (E.object [ ( "title", E.string title ) ])) (D.field "title" D.string)
+
+
+type Organization
+    = Pin Bool
+    | Archive Bool
+
+
+organizeConversation : String -> Organization -> (Result Error ThreadSettings -> msg) -> Cmd msg
+organizeConversation id action =
+    let
+        field =
+            case action of
+                Pin flag ->
+                    ( "pinned", E.bool flag )
+
+                Archive flag ->
+                    ( "archived", E.bool flag )
+    in
+    conversationRequest ("/" ++ escape id ++ "/organize") (Just (E.object [ field ])) threadSettings
 
 
 type ConversationAction

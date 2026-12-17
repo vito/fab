@@ -1,6 +1,8 @@
 module Icon exposing
     ( Icon
     , activity
+    , archive
+    , archiveRestore
     , arrowRight
     , ban
     , bot
@@ -54,6 +56,7 @@ module Icon exposing
     , packageCheck
     , palette
     , pause
+    , pin
     , play
     , plus
     , radio
@@ -94,6 +97,16 @@ type alias Icon =
 activity : Icon
 activity =
     L.activityIcon
+
+
+archive : Icon
+archive =
+    L.archiveIcon
+
+
+archiveRestore : Icon
+archiveRestore =
+    L.archiveRestoreIcon
 
 
 arrowRight : Icon
@@ -359,6 +372,11 @@ palette =
 pause : Icon
 pause =
     L.pauseIcon
+
+
+pin : Icon
+pin =
+    L.pinIcon
 
 
 play : Icon

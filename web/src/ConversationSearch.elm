@@ -1,4 +1,4 @@
-module ConversationSearch exposing (Model, Msg(..), active, controls, highlight, init, refresh, results, update)
+module ConversationSearch exposing (Model, Msg(..), active, controls, highlight, init, refresh, result, results, update)
 
 import Api exposing (ConversationHit)
 import Html exposing (Html, div, span, text)
@@ -115,8 +115,8 @@ controls m =
         ]
 
 
-results : Model -> Html Msg
-results m =
+results : (Msg -> msg) -> (ConversationHit -> Html msg) -> Model -> Html msg
+results toMsg row m =
     let
         status =
             if m.loading then
@@ -136,15 +136,15 @@ results m =
     in
     div [ class "chat-list chat-results" ]
         (div [ class "small muted", attribute "role" "status" ] [ text status ]
-            :: List.map (result m.selected) m.hits
+            :: List.map row m.hits
             ++ [ Ui.when (not m.loading && (m.more || m.error /= ""))
-                    (Ui.btn "" [ onClick (Fetch m.version) ] [ text (if m.error == "" then "Load more" else "Retry") ])
+                    (Ui.btn "" [ onClick (toMsg (Fetch m.version)) ] [ text (if m.error == "" then "Load more" else "Retry") ])
                ]
         )
 
 
-result : Maybe ConversationHit -> ConversationHit -> Html Msg
-result selected hit =
+result : Bool -> Maybe ConversationHit -> ConversationHit -> Html Msg
+result archived selected hit =
     let
         label =
             case hit.kind of
@@ -166,7 +166,10 @@ result selected hit =
         ([ class "chat-link", classList [ ( "current", current ) ], onClick (Open hit) ]
             ++ (if current then [ id "chat-result", attribute "aria-current" "true" ] else [])
         )
-        [ span [ class "small muted" ] [ text (if hit.turn > 0 then hit.relation ++ " · Turn " ++ String.fromInt hit.turn ++ " · " ++ label else label) ]
+        [ span [ class "chat-match-kind small muted" ]
+            [ Ui.when archived (span [ class "chat-archived" ] [ text "Archived · " ])
+            , text (if hit.turn > 0 then hit.relation ++ " · Turn " ++ String.fromInt hit.turn ++ " · " ++ label else label)
+            ]
         , span [ class "chat-subject" ] (if hit.kind == "title" then excerpt else [ text hit.title ])
         , Ui.when (hit.kind /= "title") (span [ class "small" ] excerpt)
         ]

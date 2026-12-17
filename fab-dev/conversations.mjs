@@ -598,6 +598,47 @@ try {
   console.log('✔ rename: blank, Escape, Enter, retained draft, reload, later turn and retry');
   console.log('✔ real handlers: unsent Discuss, create, pause, switch, mixed blocks, resume, continue both threads and reload');
 
+  // The older thread is open. Keep the draft and the URL even when its
+  // own row disappears; restore it through search from another thread.
+  const sidebarOrder = () => page.locator('.chat-list a.chat-link').evaluateAll(links => links.map(a => a.pathname));
+  const unpinnedOrder = await sidebarOrder();
+  const older = `/conversations/${savedID}`;
+  assert(unpinnedOrder.indexOf(older) > unpinnedOrder.indexOf(`/conversations/${id}`));
+  const pinnedOrder = [older, ...unpinnedOrder.filter(p => p !== older)];
+  await box.fill('Not ready to send');
+  await button('Pin: Export status').click();
+  await button('Unpin: Export status').waitFor();
+  assert.deepEqual(await sidebarOrder(), pinnedOrder);
+  await button('Archive: Export status').click();
+  await link(savedID).waitFor({ state: 'detached' });
+  await page.locator('.chat-heading').getByText('Archived').waitFor();
+  assert.equal(new URL(page.url()).pathname, older);
+  assert.equal(await box.inputValue(), 'Not ready to send');
+  await reload();
+  await page.locator('.chat-heading').getByText('Archived').waitFor();
+  assert.equal(await box.inputValue(), 'Not ready to send');
+  await box.clear();
+  await link(id).waitFor();
+  assert.equal(await link(savedID).count(), 0);
+  await button('Archived').click();
+  await button('Restore: Export status').waitFor();
+  assert.deepEqual(await sidebarOrder(), [older]);
+  await button('Inbox').click();
+  await link(id).click();
+  await checkTitle(id, renamed);
+  await search.fill('export status');
+  await hits.getByText(/Archived/).waitFor();
+  await button('Restore: Export status').click();
+  await button('Archive: Export status').waitFor();
+  assert.equal(await hits.getByText(/Archived/).count(), 0);
+  assert.equal(new URL(page.url()).pathname, `/conversations/${id}`);
+  await search.clear();
+  assert.deepEqual(await sidebarOrder(), pinnedOrder);
+  await button('Unpin: Export status').click();
+  await button('Pin: Export status').waitFor();
+  assert.deepEqual(await sidebarOrder(), unpinnedOrder);
+  console.log('✔ pin and archive with draft; direct link, Archived view, restore from search, unpin to activity order');
+
   // Review against the real ledger, including another conversation at rest.
   const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
   const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
