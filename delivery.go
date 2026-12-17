@@ -31,7 +31,15 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);`
 
+type finishSnapshot struct {
+	Submission string   `json:"submission"`
+	Evidence   []string `json:"evidence"`
+	Terminal   string   `json:"terminal,omitempty"`
+	Problem    string   `json:"problem,omitempty"`
+}
+
 type deliverySnapshot struct {
+	Finish     *finishSnapshot   `json:"finish,omitempty"`
 	Plan       json.RawMessage   `json:"plan,omitempty"`
 	Answers    []json.RawMessage `json:"answers"`
 	Submitted  bool              `json:"submitted"`
@@ -65,6 +73,14 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		switch slot {
 		case "plan":
 			out.Plan = payload
+		case "finish":
+			if private && cur.allows(h, "builder", nil) && attempt == cur.attempt() {
+				var doc reportSubmission
+				if err := json.Unmarshal(payload, &doc); err != nil {
+					return out, err
+				}
+				out.Finish = &finishSnapshot{Submission: nonce, Evidence: doc.Evidence}
+			}
 		case "report":
 			if cur.allows(h, "report", nil) && attempt == cur.attempt() {
 				out.Submitted = true
@@ -81,7 +97,15 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 			out.Answers = append(out.Answers, payload)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || out.Finish == nil {
+		return out, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	return out, checkFinish(ctx, tx, ws, cur, out.Finish)
 }
 
 // StepStarted fences writes until ApplyStep. This snapshot cannot miss a
@@ -105,11 +129,15 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 }
 
 type deliveryState struct {
-	Agents     []StateAgent
-	Round      struct{ Build, Gate, RepairGate int }
-	Workstream struct{ Phase string }
-	WaitingOn  []string
-	Report     *struct {
+	Agents         []StateAgent
+	Round          struct{ Build, Gate, RepairGate, Assignment int }
+	Plan           *struct{ ByBuilder bool }
+	PRs            []struct{ Number *int }
+	Questions      []json.RawMessage
+	ResultEvidence []string
+	Workstream     struct{ Phase string }
+	WaitingOn      []string
+	Report         *struct {
 		Handle, Status string
 		Round          int
 	}
@@ -138,6 +166,7 @@ type deliveryInput struct {
 	Nonce       string          `json:"nonce"`
 	Layers      []proposedLayer `json:"layers"`
 	Answer      *disposition    `json:"answer"`
+	Finish      bool            `json:"finish,omitempty"`
 	HTML        string          `json:"html"`
 	Description string          `json:"description,omitempty"`
 	Evidence    []string        `json:"evidence,omitempty"`
@@ -154,7 +183,7 @@ var (
 
 func (in deliveryInput) value(ws string) (string, any, error) {
 	bad := errors.New("invalid delivery submission")
-	if (in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Answer != nil) {
+	if (in.Finish || in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Answer != nil) {
 		return "", nil, bad
 	}
 	switch {
@@ -203,24 +232,32 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 		if (!strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype")) || unsafeReport.MatchString(in.HTML) || utf8.RuneCountInString(in.HTML) > 400000 {
 			return "", nil, bad
 		}
-		if in.Description == "" && in.Evidence == nil {
+		if !in.Finish && in.Description == "" && in.Evidence == nil {
 			return "report", in.HTML, nil // held tools; keep exact replay of their journal entries
 		}
 		if strings.TrimSpace(in.Description) == "" || len(in.Description) > 8192 || len(in.Evidence) == 0 || len(in.Evidence) > 32 {
 			return "", nil, bad
 		}
 		for _, item := range in.Evidence {
-			if seq, _ := parseCitation(item); seq != 0 || strings.TrimSpace(item) == "" || len(item) > 2048 {
+			if seq, _ := parseCitation(item); (seq != 0 && !in.Finish) || strings.TrimSpace(item) == "" || len(item) > 2048 {
 				return "", nil, bad
 			}
 		}
-		return "report", reportSubmission{in.HTML, in.Description, in.Evidence}, nil
+		slot := "report"
+		if in.Finish {
+			slot = "finish"
+		}
+		return slot, reportSubmission{in.HTML, in.Description, in.Evidence}, nil
 	}
 	return "", nil, bad
 }
 
 func (cur deliveryState) attempt() string {
-	return fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
+	id := fmt.Sprintf("%d:%d", cur.Round.Build, cur.Round.Gate)
+	if cur.Round.Assignment != 0 {
+		id += fmt.Sprintf(":%d", cur.Round.Assignment)
+	}
+	return id
 }
 
 func (cur deliveryState) allows(h, role string, a *disposition) bool {
@@ -337,6 +374,32 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 	if in.Attempt != attempt || (slot == "report") != (role == "report") {
 		httpError(w, 409, conflict)
 		return
+	}
+	if in.Finish {
+		f := &finishSnapshot{Evidence: in.Evidence}
+		if err := checkFinish(ctx, tx, ws, cur, f); err != nil {
+			storeError(w, err)
+			return
+		}
+		if f.Problem != "" {
+			httpError(w, 409, errors.New(f.Problem))
+			return
+		}
+		if f.Terminal != "" {
+			httpError(w, 409, conflict)
+			return
+		}
+	} else if slot == "plan" {
+		var finishing bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND slot='finish' AND handle=? AND attempt=?)`, ws, h, attempt).Scan(&finishing)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		if finishing {
+			httpError(w, 409, errors.New("already finishing with results"))
+			return
+		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?,?,?,?,?,?)`, ws, h, attempt, in.Nonce, slot, string(payload))
 	kind := strings.Split(slot, ":")[0]

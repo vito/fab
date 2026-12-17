@@ -51,7 +51,7 @@ type Runner struct {
 	Chief      chiefRuntime
 	chiefStart sync.Mutex // publish worker with accepted turn
 	chiefs     sync.Map   // conversation id -> current worker
-	Sessions   Sessions // released when a workstream ends, if set
+	Sessions   Sessions   // released when a workstream ends, if set
 	ReportsDir string
 	// AttachmentsDir keeps the images builders' pull request plans
 	// reference (attachments.go); empty: fab keeps none.
@@ -162,15 +162,20 @@ func (r *Runner) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, ws := range pending {
-		r.Kick(ws)
-	}
 	waiting, err := r.Store.WaitingAgents(ctx)
 	if err != nil {
 		return err
 	}
+	// Restore watches before pending steers can replace their assignments.
 	for _, a := range waiting {
-		r.watch(a.WS, a.Handle)
+		attempt, err := r.Store.currentAttempt(ctx, a.WS)
+		if err != nil {
+			return err
+		}
+		r.watch(a.WS, a.Handle, attempt)
+	}
+	for _, ws := range pending {
+		r.Kick(ws)
 	}
 	// A held session's worker releases it if its workstream needs no
 	// session, as it would have before the restart.
@@ -432,6 +437,24 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err := Validate(State(cur), res, m); err != nil {
 		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
 	}
+	var next deliveryState
+	if len(res.Waits) > 0 {
+		if err := json.Unmarshal(res.State, &next); err != nil {
+			return r.refuse(ctx, ev, raw, "invalid wait assignment: "+err.Error())
+		}
+	}
+	if w.Phase == "build" && res.State.Phase() == "done" {
+		// Serialize publication with a Stop in flight. Its receipt must
+		// be visible to the transaction even if the holder disappeared.
+		for _, a := range State(cur).Agents() {
+			if a.Role == "builder" {
+				if _, busy := r.controls.LoadOrStore(a.Handle, true); busy {
+					return errAgentBusy
+				}
+				defer r.controls.Delete(a.Handle)
+			}
+		}
+	}
 	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); err != nil {
 		return err
 	}
@@ -443,7 +466,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	r.unwatch(ev.WS, keep)
 	for h := range keep {
-		r.watch(ev.WS, h)
+		r.watch(ev.WS, h, next.attempt())
 	}
 	phase := res.State.Phase()
 	log.Printf("%s: %s → %s (event %d %s)", ev.WS, w.Phase, phase, ev.Seq, ev.Kind)
@@ -648,13 +671,14 @@ func (r *Runner) refuse(ctx context.Context, ev Event, raw []byte, reason string
 }
 
 type watcher struct {
-	ws     string
-	cancel context.CancelFunc
+	attempt string
+	ws      string
+	cancel  context.CancelFunc
 }
 
 // watch waits on an agent from the control session and records its
 // settling as an agent-settled event.
-func (r *Runner) watch(ws, handle string) {
+func (r *Runner) watch(ws, handle, attempt string) {
 	if r.ctx == nil {
 		return
 	}
@@ -662,12 +686,15 @@ func (r *Runner) watch(ws, handle string) {
 	if r.watching == nil {
 		r.watching = map[string]*watcher{}
 	}
-	if _, ok := r.watching[handle]; ok {
-		r.mu.Unlock()
-		return
+	if old := r.watching[handle]; old != nil {
+		if old.attempt == attempt {
+			r.mu.Unlock()
+			return
+		}
+		old.cancel()
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	me := &watcher{ws: ws, cancel: cancel}
+	me := &watcher{ws: ws, cancel: cancel, attempt: attempt}
 	r.watching[handle] = me
 	r.mu.Unlock()
 	go func() {
@@ -721,7 +748,7 @@ func (r *Runner) watch(ws, handle string) {
 				delete(r.watching, handle)
 			}
 			r.mu.Unlock()
-			ev, waited, err := r.Store.AgentSettled(r.ctx, handle, state, errMsg)
+			ev, waited, err := r.Store.agentSettled(r.ctx, handle, state, errMsg, attempt)
 			if err != nil {
 				log.Printf("wait %s: record settle: %v", handle, err)
 				return
@@ -1194,10 +1221,20 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 
 func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, verb func(context.Context, string) error) (string, error) {
 	handle := a.Handle
+	info := map[string]any{"handle": handle, "by": "you"}
+	if feedType == "agent.stopped" {
+		attempt, err := r.Store.currentAttempt(ctx, a.WS)
+		if err != nil {
+			return "", err
+		}
+		info["attempt"] = attempt
+	}
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
-	r.Store.AddFeed(r.controlCtx(ctx), a.WS, feedType, map[string]any{"handle": handle, "by": "you"})
+	if err := r.Store.AddFeed(r.controlCtx(context.WithoutCancel(ctx)), a.WS, feedType, info); err != nil {
+		return "", err
+	}
 	state, err := r.Agents.State(ctx, handle)
 	if err != nil {
 		log.Printf("%s %s: read its state: %v", feedType, handle, err)

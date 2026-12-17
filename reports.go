@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -39,16 +40,22 @@ func selectedReport(ctx context.Context, tx *sql.Tx, ev Event, before, after del
 		}
 		return reportSubmission{demoReport(demo), "Simulated delivery: " + demo.Workstream.Title, workstreamEvidence(ev.WS, state)}, nil
 	}
-	if !settled {
+	slot := "report"
+	if before.Workstream.Phase == "build" && after.Workstream.Phase == "done" {
+		slot = "finish"
+		if ev.Kind != "tick" && (ev.Kind != "agent-settled" || !before.allows(event.Handle, "builder", nil)) {
+			return doc, stale
+		}
+	} else if !settled {
 		return doc, stale
 	}
 	var nonce, handle, attempt string
 	var payload []byte
-	err := tx.QueryRowContext(ctx, `SELECT nonce,handle,attempt,payload FROM submissions WHERE ws=? AND slot='report' ORDER BY seq DESC LIMIT 1`, ev.WS).Scan(&nonce, &handle, &attempt, &payload)
+	err := tx.QueryRowContext(ctx, `SELECT nonce,handle,attempt,payload FROM submissions WHERE ws=? AND slot=? ORDER BY seq DESC LIMIT 1`, ev.WS, slot).Scan(&nonce, &handle, &attempt, &payload)
 	if err != nil {
 		return doc, err
 	}
-	if handle != event.Handle || attempt != before.attempt() {
+	if attempt != before.attempt() || (slot == "report" && handle != event.Handle) || (slot == "finish" && !before.allows(handle, "builder", nil)) {
 		return doc, stale
 	}
 	if len(payload) > 0 && payload[0] == '"' {
@@ -67,6 +74,15 @@ func selectedReport(ctx context.Context, tx *sql.Tx, ev Event, before, after del
 	}
 	if spec.Submission != nonce || spec.HTML != "" {
 		return doc, stale
+	}
+	if slot == "finish" {
+		f := &finishSnapshot{Evidence: doc.Evidence}
+		if err := checkFinish(ctx, tx, ev.WS, before, f); err != nil {
+			return doc, err
+		}
+		if f.Terminal != "" || f.Problem != "" || !slices.Equal(doc.Evidence, after.ResultEvidence) {
+			return doc, stale
+		}
 	}
 	return doc, nil
 }
