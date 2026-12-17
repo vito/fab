@@ -1662,7 +1662,7 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
     fs.each { f =>
       # Match by reviewed branch, not today's layer number. Older reviews,
       # invalid numbers and replaced branches go to the top PR only.
-      let branch = if (f.layer > 0) { g.branches[f.layer - 1] ?? "" } else { "" }
+      let branch = findingBranch(g, f.layer)
       if (!stack or single or branch == layer.branch) {
         own += [publicFinding(s, g, f)]
       } else if (layer.layer == branches.length and !branches.contains(branch)) {

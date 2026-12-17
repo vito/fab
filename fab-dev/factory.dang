@@ -879,6 +879,17 @@ let checkStackFooters(f: Dagger.Factory!): String! {
   let history: {{gates: [{{review: {{findings: [{{number: Int!}}!]!, verification: [{{finding: Int!}}!]!}}!}}!]!}}! = JSON.decode(clean)
   assert { history.gates[0]!.review.findings.map { x => x.number } == [1, 2, 3] }
   assert { history.gates[1]!.review.verification.map { v => v.finding } == [2, 3] }
+  # A docs-only review has no layer numbers. Once docs merges, a clean
+  # review of a different branch must not verify its outstanding concern.
+  let docs = nextState(stepOf(f, rebuilt, ev("tick"), reviewed("s3", [issue("docs.md", 0, "CONCERN")])))
+  let done = nextState(stepOf(f, docs, ev("tick"), stackPulls("MERGED", "MERGED", "").replace("s2", "s3")))
+  let again = nextState(stepOf(f, done, steerEv("More"), none))
+  let fresh = nextState(stepOf(f, again, settledEv(builderH), idle("fresh", "s4")))
+  let later = nextState(stepOf(f, fresh, ev("tick"), reviewed("s4", [])))
+  let last: {{lastGate: {{review: {{verification: [Decoded!]!}}!}}!}}! = JSON.decode(later)
+  assert { last.lastGate.review.verification.isEmpty }
+  let footer = deliverPlanOf(f, later, "")[0]!.body
+  assert(message: footer) { footer.contains("CONCERN #1 `docs.md:1` → **no answer recorded**") }
   let blocked = nextState(stepOf(f, built, ev("tick"), first))
   let fixed = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{
     builderState: "IDLE", head: "s3", answers: [
