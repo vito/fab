@@ -34,7 +34,34 @@ func abandons(q Question, answer string) bool {
 	return false
 }
 
+func blockingIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+	// Read only the fields needed for ownership and blocking, inside the
+	// caller's transaction (including explicit dependencies outside ws).
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,status,blocking,blocked_by FROM notes WHERE kind IN ('TASK','QUESTION')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var notes []Note
+	for rows.Next() {
+		var n Note
+		var deps []byte
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Status, &n.Blocking, &deps); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(deps, &n.BlockedBy); err != nil {
+			return nil, err
+		}
+		notes = append(notes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return BuildNoteIndex(notes, nil, nil), nil
+}
+
 type abandonPreview struct {
+	Shared    []string     `json:"shared"`
 	Token     string       `json:"token"`
 	Pulls     []DeletePull `json:"pulls"`
 	Questions []string     `json:"questions"`
@@ -42,8 +69,8 @@ type abandonPreview struct {
 
 // Limit retirement to questions belonging directly to this TASK. In
 // particular, neither child TASKs nor explicit dependencies are ours.
-func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string) ([]Note, error) {
-	x, err := taskOwnership(ctx, tx)
+func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string, shared *[]string) ([]Note, error) {
+	x, err := blockingIndex(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -56,8 +83,14 @@ func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string) ([]Note, error
 		}
 	}
 	slices.Sort(ids)
+	*shared = []string{}
 	var notes []Note
 	for _, id := range ids {
+		dependents := slices.DeleteFunc(slices.Clone(x.Blocks(id)), func(other string) bool { return other == ws })
+		if len(dependents) > 0 {
+			*shared = append(*shared, id+" → "+strings.Join(dependents, ", "))
+			continue
+		}
 		n, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, id))
 		if err != nil {
 			return nil, err
@@ -114,7 +147,7 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 	if err != nil {
 		return p, err
 	}
-	qs, err := abandonQuestions(ctx, tx, w.ID)
+	qs, err := abandonQuestions(ctx, tx, w.ID, &p.Shared)
 	tx.Rollback()
 	if err != nil {
 		return p, err
@@ -150,12 +183,12 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		}
 		p.Pulls = append(p.Pulls, pr)
 	}
-	p.Token = abandonToken(w, state, p.Pulls, qs)
+	p.Token = abandonToken(w, state, p, qs)
 	return p, nil
 }
 
-func abandonToken(w Workstream, state State, pulls []DeletePull, qs []Note) string {
-	data, _ := json.Marshal([]any{"abandon", w.ID, w.CreatedAt, state, pulls, qs})
+func abandonToken(w Workstream, state State, p abandonPreview, qs []Note) string {
+	data, _ := json.Marshal([]any{"abandon", w.ID, w.CreatedAt, state, p.Pulls, p.Shared, qs})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
@@ -192,6 +225,22 @@ func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer
 		return errors.New("resolve pending prompts first")
 	}
 	state := State(raw)
+	// Direct messages can restart a settled builder without changing
+	// waitingOn. Hold the session lock from this live check through commit.
+	if r.SessionHeld(ctx, ws) {
+		for _, agent := range state.Agents() {
+			if agent.Role != "builder" {
+				continue
+			}
+			live, err := r.Agents.State(ctx, agent.Handle)
+			if err != nil {
+				return fmt.Errorf("cannot check builder: %w", err)
+			}
+			if live != "IDLE" && !(w.Phase == "failed" && (live == "STOPPED" || live == "FAILED")) {
+				return fmt.Errorf("builder is %s; wait for an empty mailbox and idle builder before abandoning", live)
+			}
+		}
+	}
 	p, err := r.planAbandon(ctx, w, state)
 	if err != nil {
 		return err
@@ -297,11 +346,11 @@ func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e WHERE ws=? AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq=e.seq))`, ws).Scan(&busy); err != nil {
 		return err
 	}
-	qs, err := abandonQuestions(ctx, tx, ws)
+	qs, err := abandonQuestions(ctx, tx, ws, &p.Shared)
 	if err != nil {
 		return err
 	}
-	if busy || abandonToken(w, state, p.Pulls, qs) != p.Token {
+	if busy || abandonToken(w, state, p, qs) != p.Token {
 		return errPreviewAbandon
 	}
 	for _, q := range qs {

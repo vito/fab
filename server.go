@@ -1237,7 +1237,7 @@ func agentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		storeError(w, err)
-	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading):
+	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading), errors.Is(err, errAbandoned):
 		httpError(w, http.StatusConflict, err)
 	default:
 		httpError(w, http.StatusBadGateway, err)

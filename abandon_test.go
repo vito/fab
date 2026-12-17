@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	urlpkg "net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -181,7 +182,8 @@ func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error)
 	return f.Factory.Machine(ctx, ws)
 }
 
-func TestAbandonParkedAfterSteer(t *testing.T) {
+func parkedDraft(t *testing.T) (*httptest.Server, *Runner, *fakeGitHub) {
+	t.Helper()
 	srv, r, gh := deliveredDrafts(t, false)
 	ctx := t.Context()
 	const ws = abandonWS
@@ -195,6 +197,55 @@ func TestAbandonParkedAfterSteer(t *testing.T) {
 		w, _, _ := r.Store.Workstream(ctx, ws)
 		return w.Phase == "build" && slices.Equal(w.WaitingOn, []string{id})
 	})
+	return srv, r, gh
+}
+
+func TestAbandonBusyBuilder(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	e := r.Sessions.(*fakeGQL)
+	e.mu.Lock()
+	e.afterSend = "RUNNING"
+	e.mu.Unlock()
+	_, raw, _ := r.Store.Workstream(t.Context(), abandonWS)
+	for _, a := range State(raw).Agents() {
+		if a.Role == "builder" {
+			if _, err := r.Send(t.Context(), a.Handle, "save the work first", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+	if len(gh.calls) != 0 || !r.SessionHeld(t.Context(), abandonWS) {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonSharedQuestion(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": "sample/other", "kind": "TASK", "text": "Other", "blockedBy": p.Questions}, 201, nil)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(gh.calls) != 0 || len(p.Questions) != 0 || len(p.Shared) != 1 {
+		t.Fatal(p, gh.calls)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	x, err := r.Store.NoteIndex(t.Context())
+	if err != nil || !x.Blocked("sample/other") || !x.Notes[abandonWS+"/which"].NeedsAnswer() {
+		t.Fatal("lost shared decision", err)
+	}
+}
+
+func TestAbandonParkedAfterSteer(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	ctx := t.Context()
+	const ws = abandonWS
+	const id = ws + "/which"
 	url := wsURL(ws) + "/abandon"
 	var p abandonPreview
 	call(t, srv, "GET", url, nil, 200, &p)
@@ -228,6 +279,13 @@ func TestAbandonParkedAfterSteer(t *testing.T) {
 	}
 	if _, err := r.Tick(ctx, ws); !errors.Is(err, errAbandoned) {
 		t.Fatal(err)
+	}
+	agents, _ := r.Store.Agents(ctx, ws)
+	for _, a := range agents {
+		if a.Role == "builder" {
+			call(t, srv, "POST", "/v1/agents/"+urlpkg.PathEscape(a.Handle)+"/send", map[string]string{"text": "restart"}, 409, nil)
+			call(t, srv, "POST", "/v1/agents/"+urlpkg.PathEscape(a.Handle)+"/resume", nil, 409, nil)
+		}
 	}
 	after, _ := r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws)
 	if before != after {
