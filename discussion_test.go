@@ -1,0 +1,81 @@
+package fab
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func TestConversationActivity(t *testing.T) {
+	const path = "atlas/export-2"
+	call := func(id, name, args string) MessageBlock {
+		return MessageBlock{Kind: "TOOL_CALL", CallID: id, ToolName: name, Arguments: json.RawMessage(args)}
+	}
+	result := func(id, text string) MessageBlock {
+		return MessageBlock{Kind: "TOOL_RESULT", CallID: id, Text: text}
+	}
+	failed := result("failed", "private error")
+	failed.Errored = true
+	calls := []MessageBlock{
+		call("write", "writeNote", `"{\"id\":\"/atlas/old\"}"`),
+		call("start", "startWorkstream", `{"path":"atlas/export"}`),
+		call("answer", "answerNote", `{"id":"atlas/format"}`),
+		call("question", "answerQuestion", `{"id":"atlas/export-2:Q-2"}`),
+		call("prompt", "answerPrompt", `{"prompt":"atlas/export-2:private-id","text":"private reply"}`),
+		call("steer", "steer", `{"workstream":"atlas/export-2"}`),
+		call("tick", "tick", `{"workstream":"atlas/export-2"}`),
+		call("read", "readNote", `{"id":"atlas/export-2"}`),
+		call("list", "notes", `{"limit":32}`),
+		call("gone", "writeNote", `{"id":"atlas/gone"}`),
+		call("failed", "answerPrompt", `{"prompt":"atlas/export-2:private-key"}`),
+		call("missing", "tick", `{"workstream":"atlas/export-2"}`),
+		call("bad", "startWorkstream", `{"path":"atlas/export"}`),
+		call("draft", "proposeNote", `{"id":"atlas/export-2"}`),
+		call("unknown", "other", `{}`),
+		call("", "writeNote", `{"id":"atlas/export-2"}`),
+		call("shared", "answerPrompt", `{"prompt":"atlas/export-2:private-key"}`),
+		call("shared", "writeNote", `{"id":"atlas/export-2"}`),
+	}
+	results := []MessageBlock{result("start", "started atlas/export-2: Export"), result("write", "ok"),
+		result("question", "ok"), result("answer", "ok"), result("tick", "ok"), result("steer", "ok"),
+		result("prompt", "private receipt"), result("read", "note"), result("list", "32 notes"),
+		result("gone", "ok"), failed, result("bad", "not started"), result("draft", "ok"), result("unknown", "ok"), result("", "ok"),
+		result("shared", "private receipt")}
+	history := thread{
+		{Number: 1, Output: []AgentMessage{{Role: "ASSISTANT", Blocks: calls}, {Role: "USER", Blocks: results}}},
+		{Number: 2, Output: []AgentMessage{{Role: "USER", Blocks: []MessageBlock{result("missing", "ok")}}}},
+	}
+	d := history.project(formerPaths{"atlas/old": path}, map[string]discussionLink{
+		path:           {Path: path, Kind: "TASK", Workstream: true},
+		"atlas/format": {Path: "atlas/format", Kind: "QUESTION"},
+	}, nil)
+	want := []toolActivity{
+		{Verb: "Wrote note", Path: path, Target: "note"},
+		{Verb: "Started workstream", Path: path, Target: "workstream"},
+		{Verb: "Answered question", Path: "atlas/format", Target: "note"},
+		{Verb: "Answered question", Path: path, Target: "workstream"},
+		{Verb: "Answered prompt", Path: path, Target: "workstream"},
+		{Verb: "Steered workstream", Path: path, Target: "workstream"},
+		{Verb: "Ticked workstream", Path: path, Target: "workstream"},
+		{Read: "note"}, {Read: "note list"}, {Verb: "Wrote note", Path: "atlas/gone"},
+	}
+	for i, b := range d.Messages[1].Blocks {
+		if i < len(want) {
+			if b.Activity == nil || *b.Activity != want[i] {
+				t.Errorf("call %q: got %+v, want %+v", b.CallID, b.Activity, want[i])
+			}
+		} else if b.Activity != nil {
+			t.Errorf("promoted %q: %+v", b.CallID, b.Activity)
+		}
+	}
+	if len(d.Related) != 2 || d.Related[0].Relation != "Ticked workstream" {
+		t.Fatal(d.Related)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil || strings.Contains(string(raw), "private") || !strings.Contains(string(calls[4].Arguments), "private") || results[6].Text != "private receipt" || calls[0].Activity != nil {
+		t.Fatal("private payload exposed or original changed", err)
+	}
+	q := conversationSearch{activity: true, pattern: regexp.MustCompile("private")}
+	q.search(history, nil, func(h conversationHit) bool { t.Fatal("private search hit", h); return false })
+}

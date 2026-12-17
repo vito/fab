@@ -129,8 +129,27 @@ type threadDetail struct {
 }
 
 func (t thread) detail() threadDetail {
-	d := threadDetail{Conversation: t.latest().threadSummary}
+	return t.project(nil, nil, nil)
+}
+
+func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps []proposal) threadDetail {
+	d := threadDetail{Conversation: t.latest().threadSummary, Related: []discussionLink{}}
 	for _, x := range t {
+		// Only the replay copy needs signatures and private prompt payloads.
+		x.Output = slices.Clone(x.Output)
+		for i, msg := range x.Output {
+			x.Output[i].Blocks = slices.Clone(msg.Blocks)
+			for j := range x.Output[i].Blocks {
+				x.Output[i].Blocks[j].Signature = ""
+			}
+		}
+		calls := x.calls(paths)
+		for _, call := range calls {
+			call.display(objects)
+		}
+		if objects != nil {
+			d.Related = append(d.Related, x.related(paths, objects, ps, calls)...)
+		}
 		input := textMessage("USER", x.Input)
 		input.Images = x.Images
 		input.TurnState = x.State
@@ -141,11 +160,6 @@ func (t thread) detail() threadDetail {
 			for len(pending) > 0 && pending[0].SendIndex < msg.SendIndex {
 				d.Messages = append(d.Messages, pending[0])
 				pending = pending[1:]
-			}
-			// Only the replay copy needs opaque provider metadata.
-			msg.Blocks = slices.Clone(msg.Blocks)
-			for i := range msg.Blocks {
-				msg.Blocks[i].Signature = ""
 			}
 			d.Messages = append(d.Messages, msg)
 		}

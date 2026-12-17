@@ -1,4 +1,4 @@
-module Related exposing (Index, index, inline, protect, view)
+module Related exposing (Index, actionLink, index, inline, protect, view)
 
 import Api exposing (Related)
 import Dict exposing (Dict)
@@ -27,14 +27,51 @@ noteHref ref =
 
 
 type alias Index =
-    Dict String Related
+    { mentions : Dict String Related, byPath : Dict String Related }
 
 
--- Keep the source spelling (including a former path), not a second
--- interpretation of which objects exist or where they live.
+-- Prose uses source spellings (including former paths). Actions use
+-- current paths and needn't have been mentioned in prose at all.
 index : List Related -> Index
 index links =
-    List.foldl (\ref acc -> List.foldl (\token -> Dict.insert token ref) acc ref.mentions) Dict.empty links
+    { mentions = List.foldl (\ref acc -> List.foldl (\token -> Dict.insert token ref) acc ref.mentions) Dict.empty links
+    , byPath = Dict.fromList (List.map (\ref -> ( ref.path, ref )) links)
+    }
+
+
+-- A TASK and its workstream share a path. The call determines which
+-- one to link to, regardless of the default destination in prose.
+actionLink : Bool -> Index -> String -> String -> Maybe (Html msg)
+actionLink editing links path target =
+    case Dict.get path links.byPath of
+        Just ref ->
+            case target of
+                "note" -> Just (objectLink editing { ref | workstream = False } path)
+                "workstream" -> Just (objectLink editing ref path)
+                _ -> Nothing
+
+        Nothing ->
+            Nothing
+
+
+objectLink : Bool -> Related -> String -> Html msg
+objectLink editing ref token =
+    let
+        ( kind, icon, destination ) =
+            if ref.workstream then
+                ( "Workstream", Icon.gitBranch, Api.wsHref ref.path )
+
+            else if ref.kind == "scope" then
+                ( "Scope", Icon.folder, noteHref ref )
+
+            else
+                ( ref.kind, Icon.fileText, noteHref ref )
+
+        label =
+            kind ++ " /" ++ ref.path
+    in
+    a ([ class "chat-object", href destination, title label, attribute "aria-label" label ] ++ protect editing)
+        [ Ui.icon icon, text token ]
 
 
 -- Scan Markdown text leaves only. Consume URLs and whole path-like tokens
@@ -46,8 +83,11 @@ tokens =
 
 
 inline : Bool -> Index -> String -> List (Html msg)
-inline editing links body =
+inline editing paths body =
     let
+        links =
+            paths.mentions
+
         step match ( start, nodes ) =
             let
                 token =
@@ -55,25 +95,7 @@ inline editing links body =
             in
             case Dict.get token links of
                 Just ref ->
-                    let
-                        ( kind, icon, destination ) =
-                            if ref.workstream then
-                                ( "Workstream", Icon.gitBranch, Api.wsHref ref.path )
-
-                            else if ref.kind == "scope" then
-                                ( "Scope", Icon.folder, noteHref ref )
-
-                            else
-                                ( ref.kind, Icon.fileText, noteHref ref )
-
-                        label =
-                            kind ++ " /" ++ ref.path
-
-                        anchor =
-                            a ([ class "chat-object", href destination, title label, attribute "aria-label" label ] ++ protect editing)
-                                [ Ui.icon icon, text token ]
-                    in
-                    ( match.index + String.length token, anchor :: text (String.slice start match.index body) :: nodes )
+                    ( match.index + String.length token, objectLink editing ref token :: text (String.slice start match.index body) :: nodes )
 
                 Nothing ->
                     ( start, nodes )
