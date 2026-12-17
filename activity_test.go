@@ -1,9 +1,100 @@
 package fab
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
 )
+
+func TestQuestionActivity(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	srv := httptest.NewServer(Handler(st, nil))
+	defer srv.Close()
+	read := func(count int) []activityEntry {
+		t.Helper()
+		var entries []activityEntry
+		call(t, srv, "GET", "/v1/activity", nil, 200, &entries)
+		if len(entries) != count {
+			t.Fatalf("want %d activities, got %+v", count, entries)
+		}
+		return entries
+	}
+	w, ev, err := st.CreateWorkstream(ctx, Workstream{ID: "atlas/export", Title: "CSV export"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := NoteInput{ID: w.ID + "/columns/format", Kind: "QUESTION", Text: "Which format?"}
+	put := func() {
+		t.Helper()
+		if _, err := st.PutNote(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put()
+	read(0)
+	blocking := true
+	q.Blocking = &blocking
+	put()
+	first := read(1)[0]
+	if first.Question != "builder" || first.Title != w.Title || first.ID != q.ID {
+		t.Fatal(first)
+	}
+	q.Blocking, q.Text = nil, "CSV or TSV?"
+	put()
+	if edited := read(1)[0]; edited != first {
+		t.Fatalf("edit moved arrival: %+v -> %+v", first, edited)
+	}
+	if _, _, err := st.AnswerNote(ctx, q.ID, "CSV"); err != nil {
+		t.Fatal(err)
+	}
+	read(0)
+	q.Blocking = &blocking
+	put()
+	if reopened := read(1)[0]; reopened.Key == first.Key || reopened.At <= first.At {
+		t.Fatalf("reused arrival after answer: %+v", reopened)
+	}
+	q.Status = "DROPPED"
+	put()
+	read(0)
+
+	// Use the actual ledger writer: no transition is needed for an ask.
+	step := func(questions ...QuestionSpec) {
+		t.Helper()
+		state, _ := json.Marshal(map[string]any{"workstream": map[string]string{"phase": "gate"}, "questions": questions})
+		res := StepResult{State: State(state), Questions: questions}
+		raw, _ := json.Marshal(res)
+		if err := st.ApplyStep(ctx, ev, raw, res, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(QuestionSpec{ID: "Q-1", Kind: "gate-cap"})
+	gate := read(1)[0]
+	if gate.Question != "gate-cap" || gate.ID != w.ID+":Q-1" || gate.Title != w.Title {
+		t.Fatal(gate)
+	}
+	_, ev, err = st.AnswerQuestion(ctx, gate.ID, "Try again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(0)
+	step(QuestionSpec{ID: "Q-2", Kind: "gate-incomplete"})
+	if err := st.AddFeed(ctx, w.ID, "transition", Transition{From: "build", To: "gate"}); err != nil {
+		t.Fatal(err)
+	}
+	entries := read(2)
+	if entries[0].To != "gate" || entries[1].Question != "factory" || entries[1].ID != w.ID+":Q-2" || entries[1].Key == gate.Key {
+		t.Fatal(entries)
+	}
+	ev, err = st.AppendEvent(ctx, w.ID, map[string]any{"kind": "tick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step() // closed without an answer
+	if remaining := read(1)[0]; remaining != entries[0] {
+		t.Fatal(remaining)
+	}
+}
 
 func TestRecentActivity(t *testing.T) {
 	ctx := t.Context()

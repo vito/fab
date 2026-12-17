@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS questions (
 	closed_at   TEXT,                  -- a step closed it unanswered
 	UNIQUE (ws, key)
 );
+CREATE INDEX IF NOT EXISTS questions_open ON questions (asked_at DESC, n DESC) WHERE answer IS NULL AND closed_at IS NULL;
 CREATE TABLE IF NOT EXISTS reports (
 	ws   TEXT NOT NULL,
 	name TEXT NOT NULL,

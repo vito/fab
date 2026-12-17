@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS notes (
 	blocking    INTEGER NOT NULL DEFAULT 0, -- a QUESTION its scope's work waits on
 	blocked_by  TEXT NOT NULL DEFAULT '[]'  -- notes (in other scopes) it waits on
 );
+CREATE INDEX IF NOT EXISTS notes_open_questions ON notes (id) WHERE kind='QUESTION' AND status IN ('OPEN','BLOCKED');
 CREATE TABLE IF NOT EXISTS note_revisions (
 	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
 	id     TEXT NOT NULL,
