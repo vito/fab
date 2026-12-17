@@ -110,7 +110,7 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "gate-cap", "gate-incomplete" or "pr-closed": what answering it
+  "failed", "dispatch-lost", "gate-cap", "gate-incomplete" or "pr-closed": what answering it
   does.
   """
   kind: String!
@@ -408,6 +408,7 @@ type Event {
   state: String! = ""
   error: String! = ""
   reviewGrants: String! = ""
+  original: String! = "{\"kind\":\"tick\"}" # public event on dispatch loss
   # Runner-verified outcomes for recorded delivery PRs at abandonment.
   retired: [Pull!]! = []
   kind: String!

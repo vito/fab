@@ -18,6 +18,14 @@ def patch(name, old, new):
 patch('factory', 'self.writer = e.writer', '''self.writer = e.writer
     if (e.kind == "created") {
       s.privateRepo = false
+      if (s.workstream.wsid.hasPrefix("deleted")) {
+        s.plan = Plan(layers: [Layer(layer: 1, branch: "topic", head: "reviewed")])
+        s.prs = [Pull(repo: "vito/agents", branch: "topic", layer: 1, number: 7, state: "OPEN")]
+        s.round.gate = 2
+        s.synced = 1
+        s.report = ReportRun(round: 2, status: "written")
+        return JSON.encode(Step(state: s).move("build", "fixture").move("gate", "fixture").move("deliver", "fixture").andTick)
+      }
       s.plan = Plan(layers: [Layer(branch: "fab/restart/1-probe")])
       let h = llm(model: "recording/W10=").spawn(name: "builder").handle
       s.agents = [AgentRef(role: "builder", handle: h)]
@@ -28,7 +36,14 @@ patch('factory', 'return observeDeliver(s, prov, false)', 'return Observed(notes
 patch('factory', 'let d = decide(s, e, o)', '''if (o.notes.contains("Delivered once")) { return JSON.encode(Step(state: s).note("Delivered once")) }
     let d = decide(s, e, o)''')
 patch('factory', 'l.head = lsRemote(slug, "refs/heads/" + l.branch)',
-      'l.head = if (s.workstream.wsid.hasPrefix("drift") and s.round.gate > 0) { "new-head" } else { "322af2b1bd70168d4f02790e80e902518eb307fc" }')
+      'l.head = if (s.workstream.wsid.hasPrefix("deleted")) { "" } else if (s.workstream.wsid.hasPrefix("drift") and s.round.gate > 0) { "new-head" } else { "322af2b1bd70168d4f02790e80e902518eb307fc" }')
+patch('factory', 'let tok = if (fakeGh != null)', '''if (s.workstream.wsid.hasPrefix("deleted")) {
+      if (a.action != "view") { raise "expected read only" }
+      return Pull(repo: "vito/agents", branch: a.branch, layer: a.layer, number: a.number,
+        state: if (s.workstream.wsid == "deleted-open") { "OPEN" } else { "MERGED" },
+        head: if (s.workstream.wsid == "deleted-other") { "different" } else { "reviewed" })
+    }
+    let tok = if (fakeGh != null)''')
 patch('factory', 'base: baseHead(snapshot)', 'base: "bde7479d46be481a5735e73c164b53064850cb3d"')
 
 # Build a recording from each role's exact system prompts and task. Only

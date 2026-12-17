@@ -44,7 +44,8 @@ type stateFields struct {
 	} `json:"workstream"`
 	Agents    []StateAgent `json:"agents"`
 	Questions []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
 	} `json:"questions"`
 }
 

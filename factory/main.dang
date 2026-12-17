@@ -323,11 +323,13 @@ type Factory {
     # A terminal receipt error never retries the original observation.
     # Preserve unresolved draft tracking and require an owner decision.
     if (e.kind == "dispatch-lost") {
-      let d = Step(state: s)
-      if (s.workstream.phase == "deliver") {
-        return JSON.encode(delivering(d, Observed(error: e.error)))
-      }
-      return JSON.encode(d.fail("gate", e.error))
+      let original: Event! = JSON.decode(e.original)
+      return JSON.encode(dispatchLost(s, original, e.error))
+    }
+    # A new instruction supersedes an uncertain one. Keep the brief as
+    # history, but don't prepend the uncertain batch to a fresh send.
+    if (e.kind == "steer" and (e.text ?? "").trimSpace != "" and s.questions.any { q => q.kind == "dispatch-lost" }) {
+      s.failure = null
     }
     self.writer = e.writer
     self.submitted = e.delivery ?? Submissions()
@@ -629,6 +631,19 @@ type Factory {
       let plan = s.plan
       if (plan != null and !completedStack(s)) {
         let current = refreshHeads(s, plan)
+        # A merged single PR may lose its branch immediately. Unlike a
+        # stack prefix it can also have follow-up work on the same name.
+        # Only the matching numbered merge can replace a missing ref.
+        if (w == "deliver" and plan.layers.length == 1 and current.layers[0]!.head == "") {
+          let layer = plan.layers[0]!
+          let tracked = latestPull(s, layer.branch)
+          if (tracked != null and (tracked.number ?? 0) > 0 and layer.head != "") {
+            let merged = pullAction(s, LayerAction(layer: layer.layer, branch: layer.branch, base: tracked.base, title: tracked.title, number: tracked.number, action: "view"))
+            if (merged.number == tracked.number and merged.state == "MERGED" and merged.head == layer.head) {
+              return finishDelivery(s, prov, [merged], false, [], null)
+            }
+          }
+        }
         activeLayers(s).each { l =>
           let now = current.layers.find { x => x.branch == l.branch }.head ?? ""
           if (l.head != "" and l.head != now) {

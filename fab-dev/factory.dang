@@ -1908,6 +1908,25 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   let unknown = stepOf(f, nextState(savedBlock), JSON.encode({{kind: "dispatch-lost", error: "uncertain repair"}}), none)
   let halted = parsed(unknown)
   assert { halted.state.workstream.phase == "failed" and halted.questions[0]!.text.contains("uncertain repair") and halted.sends.isEmpty and !halted.again }
+  assert { halted.questions[0]!.kind == "dispatch-lost" and halted.questions[0]!.design }
+  let refused = parsed(stepOf(f, nextState(unknown), answerEv(halted.questions[0]!.id, "Already sent. Do not retry."), none))
+  assert { refused.state.questions.length == 1 and !refused.again and refused.sends.isEmpty }
+  let pass = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
+  let closed = nextState(stepOf(f, pass, ev("tick"), prIn(7, "CLOSED")))
+  let steer = JSON.encode({{kind: "steer", text: "revise before opening", images: [{{id: "shot", type: "image/png", caption: "example"}}]}})
+  [inGate(f), closed].each { before =>
+    let lost = stepOf(f, before, JSON.encode({{kind: "dispatch-lost", original: steer, error: "unknown"}}), none)
+    let key = parsed(lost).questions[0]!.id
+    let superseded = parsed(stepOf(f, nextState(lost), steerEv("Already sent, continue"), none))
+    assert { superseded.sends.length == 1 and !superseded.sends[0]!.message.contains("revise before opening") }
+    let retry = stepOf(f, nextState(lost), answerEv(key, "Retry"), none)
+    let result = parsed(retry)
+    assert(message: retry) { result.state.workstream.phase == "build" and !result.again and result.sends.length == 1 and result.sends[0]!.message.contains("revise before opening") }
+    let media: {{sends: [{{images: [{{id: String!}}!]!}}!]!}}! = JSON.decode(retry)
+    assert { media.sends[0]!.images.map { i => i.id } == ["shot"] }
+    let fresh = parsed(stepOf(f, nextState(lost), answerEv(key, "Retry"), JSON.encode({{spawned: "fresh"}})))
+    assert { fresh.state.workstream.brief.contains("revise before opening") and fresh.waits[0]!.agent == "fresh" and fresh.sends.isEmpty }
+  }
   let resumed = stepOf(f, nextState(unknown), answerEv(halted.questions[0]!.id, "Retry"), none)
   let repair = parsed(stepOf(f, nextState(resumed), ev("tick"), none))
   assert { repair.sends.length == 1 and repair.state.round.kickbacks == 1 and repair.state.round.gate == 1 }

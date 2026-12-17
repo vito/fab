@@ -125,6 +125,13 @@ for id in drift drift-block; do
   jq -e '(.state.gates|length)==1 and .state.round.kickbacks==0 and .state.lastGate.head!="new-head"' /tmp/detail || fail
 done
 echo "Head drift withheld delivery and repair"
+create deleted
+waitfor '.workstream.phase=="done" and .state.prs[0].state=="MERGED"'
+for id in deleted-open deleted-other; do
+  create "$id"
+  waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("moved since Gate"))'
+done
+echo 'Missing single ref accepted only for confirmed merge at reviewed SHA'
 
 # Losing the engine result (not just the waiter) must not wedge the queue.
 create lost
@@ -133,7 +140,12 @@ kill -TERM "$(cat /tmp/serve.pid)"; wait "$pid" || :
 serve
 waitfor '.workstream.phase=="failed" and (.state.questions|length)==1'
 curl -sf "$ws/reviews" | jq -e 'length==1' || fail
-echo 'Lost receipt produced one decision, no replay'
+choice=http://127.0.0.1:7070/v1/questions/lost:Q-1/answer
+for answer in 'Already sent. Do not retry.' A 'Retry\nDo not retry'; do
+  test "$(curl -s -o /tmp/rejection -w '%{http_code}' --json "{\"answer\":\"$answer\"}" "$choice")" = 400 || fail
+done
+curl -sf --json '{"answer":"Retry"}' "$choice" >/dev/null || fail
+echo 'Lost receipt required explicit Retry'
 
 create controls
 waitfor '[.agents[]|select(.waiting and .state=="RUNNING")] | length==2'

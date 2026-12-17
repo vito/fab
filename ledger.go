@@ -1276,6 +1276,9 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if expected != nil && *expected != q.Instance {
 		return q, Event{}, errQuestionChanged
 	}
+	if q.Kind == "dispatch-lost" && answer != "Retry" && answer != "Abandon" {
+		return q, Event{}, errDispatchChoice
+	}
 	if abandons(q, answer) != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon
 	}

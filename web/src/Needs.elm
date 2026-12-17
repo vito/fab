@@ -584,6 +584,7 @@ retires q answer =
     in
     case q.kind of
         "failed" -> List.member option [ "b", "abandon" ]
+        "dispatch-lost" -> option == "abandon"
         "pr-closed" -> List.member option [ "c", "abandon" ]
         "gate-cap" -> List.member option [ "c", "stop" ]
         _ -> False
@@ -607,9 +608,14 @@ questionCard clock showWs model nd q =
         , holds nd
         , questionControls model q
             (div [ class "need-actions" ]
-                [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
-                , freeText key "Or answer in your own words…" model (AnswerQuestion q)
-                ]
+                (if q.kind == "dispatch-lost" then
+                    [ optionButtons key q.options "" (AnswerQuestion q) busy ]
+
+                 else
+                    [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
+                    , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                    ]
+                )
             )
         , status key model
         ]

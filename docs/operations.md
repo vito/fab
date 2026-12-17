@@ -29,8 +29,11 @@ holder fingerprint. Inspect the agent transcripts, journal and GitHub
 before answering. **Retry authorizes a new attempt**, which may repeat a
 send or write. Only use it after ruling out or reconciling the first effect.
 Otherwise steer with the confirmed result or use Abandon after checking
-remote state. An unreachable but still live holder is not evidence of a
-lost receipt: restore connectivity to rejoin it. Other interrupted steps (and older holders) can leave
+remote state. Only the explicit Retry option authorizes replay; free text is not accepted.
+While serve runs, a disconnected dispatch port is retried against the same
+holder. Restore Dagger session connectivity **before** restarting serve:
+startup stops even a live holder if its session fails to answer the version
+probe within ten seconds. Other interrupted steps (and older holders) can leave
 unrecorded agents; Fab ends that workstream session and replays the pending
 event in a new one. A server restart is **not** an engine restart: losing a
 session can lose unpushed work.

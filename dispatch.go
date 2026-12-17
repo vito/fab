@@ -97,6 +97,8 @@ END;`
 
 type dispatchKey struct{}
 
+var errDispatchChoice = errors.New("choose Retry or preview Abandon explicitly; text cannot authorize replay")
+
 // Only the loss of the pinned session or a terminal receipt from that
 // session can retire a dispatch. Transport failures must keep joining it.
 var errDispatchLost = errors.New("dispatch outcome unknown")
@@ -109,7 +111,7 @@ func (r *Runner) uncertainStep(ctx context.Context, ev Event, state State) (json
 	// Never copy raw GraphQL diagnostics (which can contain private
 	// capabilities) into public state or the question.
 	msg := fmt.Sprintf("Event %d (%s), holder %.12s: %s. Inspect the journal, agent activity and remote first. Retry authorizes a new attempt and could repeat a send or write. Otherwise steer with the confirmed outcome or abandon.", ev.Seq, ev.Kind, holder, errDispatchLost)
-	body, _ := json.Marshal(map[string]string{"kind": "dispatch-lost", "error": msg})
+	body, _ := json.Marshal(map[string]string{"kind": "dispatch-lost", "error": msg, "original": string(ev.Body)})
 	return r.Factory.Step(ctx, ev.WS, state, body)
 }
 
@@ -124,7 +126,13 @@ func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body jso
 		input, err := r.Store.deliveryEvent(ctx, ev, state, body)
 		return ctx, input, err
 	}
-	if !ok || !engine || (state.Phase() != "gate" && state.Phase() != "deliver") {
+	// A Retry of an uncertain steer can itself send to the builder.
+	fields, err := state.fields()
+	if err != nil {
+		return ctx, nil, err
+	}
+	recovering := fields.Workstream.Phase == "failed" && len(fields.Questions) == 1 && fields.Questions[0].Kind == "dispatch-lost"
+	if !ok || !engine || (!recovering && fields.Workstream.Phase != "gate" && fields.Workstream.Phase != "deliver") {
 		return legacy()
 	}
 	c, info, held := h.HeldSession(ev.WS)
@@ -160,7 +168,7 @@ func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body jso
 	// builder or reporter may need its grant before the receipt commits.
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(c.Token)))
 	var saved, pinnedBody string
-	err := r.Store.db.QueryRowContext(ctx, `INSERT INTO dispatches(seq,session,input) VALUES(?,?,'')
+	err = r.Store.db.QueryRowContext(ctx, `INSERT INTO dispatches(seq,session,input) VALUES(?,?,'')
 		ON CONFLICT(seq) DO UPDATE SET seq=excluded.seq RETURNING session,input`, ev.Seq, id).Scan(&saved, &pinnedBody)
 	if err != nil {
 		return ctx, nil, err

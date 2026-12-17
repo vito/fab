@@ -1,3 +1,36 @@
+# Preserve the assignment, not just the phase. In particular a lost steer
+# must become pending Build input, never an instruction to publish the old
+# plan. Reuse the ordinary failure paths without performing their effects.
+let dispatchLost(s: State!, original: Event!, error: String!): Step! {
+  if (original.kind == "steer" and s.questions.any { q => q.kind == "dispatch-lost" }) { s.failure = null }
+  let d = Step(state: s)
+  let failure = Observed(error: error)
+  let r = if (original.kind == "steer" and builderOf(s) != null and (original.text ?? "").trimSpace != "") {
+    steered(d, original, failure)
+  } else if (s.workstream.phase == "failed") {
+    retryFailed(d, error, s.failure, "")
+  } else if (s.workstream.phase == "deliver") {
+    let lost = delivering(d, failure)
+    if (workFor(s, original) == "reopen") {
+      lost.state.pendingReopens = currentPulls(s).filter { p => p.state == "CLOSED" }.map { p => p.number! }
+    } else if (original.kind != "answered") {
+      lost.state.pendingReopens = s.pendingReopens
+    }
+    lost
+  } else if (original.kind == "answered" and kicksBack(s, original)) {
+    answered(d, original, failure)
+  } else {
+    d.fail("gate", error)
+  }
+  let q = r.questions[0]!
+  q.kind = "dispatch-lost"
+  q.recommended = ""
+  q.design = true
+  r.questions = [q]
+  r.state.questions = [q]
+  r
+}
+
 # No journal keys here. The runner supplies them privately for this run.
 type GateWork {
   run: String! = ""
