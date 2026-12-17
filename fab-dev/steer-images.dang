@@ -88,19 +88,24 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let failed = offline.step(state: pending.replace(live, probe), event: JSON.encode(body))
   let failure = parsed(failed)
   assert(message: failed) { failure.sends.isEmpty and failure.state.failure!.error.contains("no tunnel") }
-  let extra = "Also keep the layout compact."
-  let again = stepOf(f, nextState(failed), answerEv("Q-1", "Retry\n" + extra), JSON.encode({{error: "branch head unavailable"}}))
+  let lookup = JSON.encode({{error: "branch head unavailable"}})
+  let again = stepOf(f, nextState(failed), answerEv("Q-1", "Retry\nuse dark"), lookup)
   assert { parsed(again).sends.isEmpty and parsed(again).questions[0]!.id == "Q-2" }
-  let retry = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry", delivery: {{}}}})
-  [false, true].each { released =>
-    let state = nextState(again)
-    if (released) { state = state.replace(probe, "gone-" + Random.string) }
-    let result = f.step(state: state, event: retry)
-    let step = parsed(result)
-    assert(message: result) { step.state.failure == null and step.waits.length == 1 }
-    let target = step.waits[0]!.agent
-    assert { if (released) { target != probe and step.sends.isEmpty } else { target == probe and step.sends.length == 1 } }
-    checkSteerBlocks(target, if (released) { 1 } else { 2 }, if (released) { opening } else { grouped }, ids, captions, pngs, [first, second, text, extra])
+  let light = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry\nuse light", delivery: {{}}}})
+  let later = stepOf(f, nextState(again), light, lookup)
+  let plain = JSON.encode({{kind: "answered", question: "Q-3", answer: "Retry", delivery: {{}}}})
+  let corrections = "Guidance from the owner:\n> use dark\n\nLatest guidance from the owner:\n> use light"
+  [{{state: nextState(again), event: light}}, {{state: nextState(later), event: plain}}].each { recovery, i =>
+    [false, true].each { released =>
+      let state = recovery.state
+      if (released) { state = state.replace(probe, "gone-" + Random.string) }
+      let result = f.step(state: state, event: recovery.event)
+      let step = parsed(result)
+      assert(message: result) { step.state.failure == null and step.waits.length == 1 }
+      let target = step.waits[0]!.agent
+      assert { if (released) { target != probe and step.sends.isEmpty } else { target == probe and step.sends.length == 1 } }
+      checkSteerBlocks(target, if (released) { 1 } else { 2 + i }, if (released) { opening } else { grouped }, ids, captions, pngs, [first, second, text, corrections])
+    }
   }
   null
 }

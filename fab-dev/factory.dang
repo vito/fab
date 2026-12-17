@@ -1344,6 +1344,15 @@ let checkFactoryFailures(f: Dagger.Factory!): String! {
   assert { resumed.state.failure == null and message.contains("Use British spelling.") and message.contains("Keep the title.") }
   assert { message.split("never reached the builder").length == 2 }
 
+  # The latest correction is last whether that Retry succeeds or a
+  # further, unannotated Retry finally reaches the builder.
+  let dark = nextState(stepOf(f, lostState, answerEv("Q-1", "Retry\nuse dark"), offline))
+  let light = answerEv("Q-2", "Retry\nuse light")
+  let later = nextState(stepOf(f, dark, light, offline))
+  let now = parsed(stepOf(f, dark, light, none)).sends[0]!.message
+  assert { now == parsed(stepOf(f, later, answerEv("Q-3", "Retry"), none)).sends[0]!.message }
+  assert { now.contains("Use British spelling.\n\nGuidance from the owner:\n> use dark\n\nLatest guidance from the owner:\n> use light") }
+
   # Abandon: stays failed, question closed.
   let r5 = parsed(stepOf(f, nextState(o3), answerEv("Q-1", "Abandon"), none))
   assert { r5.transitions.isEmpty and r5.state.questions.isEmpty and r5.state.workstream.phase == "failed" }

@@ -890,16 +890,7 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   }
   let err = o.error
   if (err != null) {
-    # Observation failed before we could deliver anything. Update the
-    # diagnostic, not the outstanding message, and keep any new guidance.
-    let r = d.fail("build", err)
-    let next = f ?? Failure(phase: "build")
-    next.error = err
-    if (guidance != "") {
-      next.pending = (next.pending + "\n\n" + ownerGuidance(guidance)).trimSpace
-    }
-    r.state.failure = next
-    return r
+    return retryFailed(d, err, f, guidance)
   }
   if (o.spawned != null) {
     return building(d, o)
@@ -1015,22 +1006,30 @@ let sendFailed(d: Step!, error: String!, undelivered: [Send!]!): Step! {
   r
 }
 
-let ownerGuidance(text: String!): String! {
-  "Guidance from the owner:\n" + quoted(text)
+# Neither a failed lookup nor a failed send delivers the retry. Keep the
+# original payload, not the rendered retry with its now stale diagnostic.
+let retryFailed(d: Step!, error: String!, prior: Failure, guidance: String!): Step! {
+  let r = d.fail("build", error)
+  let next = prior ?? Failure(phase: "build")
+  next.error = error
+  if (guidance != "") { next.guidance += [guidance] }
+  r.state.failure = next
+  r
 }
 
-# What a retry tells the builder beyond the failure: the owner's free-text
-# answer and the messages that never reached it.
+# Present corrections in submission order regardless of which Retry succeeds.
 let retryGuidance(s: State!, guidance: String!): String! {
   let parts: [String!]! = []
-  if (guidance != "") {
-    parts += [ownerGuidance(guidance)]
+  let f = s.failure ?? Failure()
+  if (f.pending.trimSpace != "") {
+    parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
   }
-  let f = s.failure
-  if (f != null) {
-    if (f.pending.trimSpace != "") {
-      parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
-    }
+  let answers = f.guidance
+  if (guidance != "") { answers += [guidance] }
+  answers.each { text, i =>
+    let latest = i > 0 and i == answers.length - 1
+    let label = if (latest) { "Latest guidance from the owner:" } else { "Guidance from the owner:" }
+    parts += [label + "\n" + quoted(text)]
   }
   parts.join("\n\n")
 }

@@ -339,7 +339,12 @@ type Factory {
     }
     d.sends = delivered
     if (!failures.isEmpty) {
-      d = sendFailed(d, "could not reach the builder: " + failures.join("; "), undelivered)
+      let error = "could not reach the builder: " + failures.join("; ")
+      if (e.kind == "answered" and retriesBuilder(s, e)) {
+        d = retryFailed(d, error, s.failure, guidanceOf(s, e))
+      } else {
+        d = sendFailed(d, error, undelivered)
+      }
     }
     JSON.encode(d)
   }

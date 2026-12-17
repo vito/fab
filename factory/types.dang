@@ -278,6 +278,8 @@ type Failure {
   Messages for the builder that never reached it; a retry delivers them.
   """
   pending: String! = ""
+  # Free-text Retry answers, oldest first, not rendered retry prompts.
+  guidance: [String!]! = []
   images: [PrivateImage!]! = []
   imageGroups: [ImageGroup!]! = []
 }
