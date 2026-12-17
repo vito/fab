@@ -10,6 +10,8 @@ module Needs exposing
     , viewNoteCard
     , questionNote
     , answeredLabel
+    , Retirement
+    , retirement
     , abandonPreview
     , optionButtons
     , waitingOn
@@ -44,7 +46,7 @@ type alias Model =
     , sent : Dict String String
     , errors : Dict String String
     , answered : List AnsweredNote
-    , retirement : Dict String ( String, Api.AbandonPreview )
+    , retirement : Dict String ( String, Retirement )
     , rules : Dict String RuleBox
     , ready : Dict String String
     }
@@ -93,7 +95,8 @@ type Msg
     | AnswerQuestion Question String
     | PreviewReady String String (Result Api.Error Api.AbandonPreview)
     | CancelRetirement String
-    | ConfirmRetirement Question String Api.AbandonPreview
+    | CloseDrafts String Bool
+    | ConfirmRetirement Question
     | AnswerNote Note String
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
@@ -214,19 +217,31 @@ update msg model =
                     ( { model | sending = Set.remove key model.sending, errors = Dict.insert key e.message model.errors }, Cmd.none, [] )
 
                 Ok preview ->
-                    ( { model | sending = Set.remove key model.sending, retirement = Dict.insert key ( answer, preview ) model.retirement }, Cmd.none, [] )
+                    ( { model | sending = Set.remove key model.sending, retirement = Dict.insert key ( answer, retirement preview ) model.retirement }, Cmd.none, [] )
 
         CancelRetirement key ->
             ( { model | retirement = Dict.remove key model.retirement }, Cmd.none, [] )
 
-        ConfirmRetirement q answer preview ->
+        CloseDrafts key close ->
+            let
+                set ( answer, choice ) =
+                    ( answer, { choice | closeDraftPRs = close } )
+            in
+            ( { model | retirement = Dict.update key (Maybe.map set) model.retirement }, Cmd.none, [] )
+
+        ConfirmRetirement q ->
             let
                 key = "q:" ++ q.id
             in
-            ( sending key answer { model | retirement = Dict.remove key model.retirement }
-            , Api.abandon q.ws preview q.key answer (Answered key answer)
-            , []
-            )
+            case Dict.get key model.retirement of
+                Just ( answer, choice ) ->
+                    ( sending key answer { model | retirement = Dict.remove key model.retirement }
+                    , Api.abandon q.ws choice.preview choice.closeDraftPRs q.key answer (Answered key answer)
+                    , []
+                    )
+
+                Nothing ->
+                    ( model, Cmd.none, [] )
 
         AnswerNote n answer ->
             if String.trim answer == "" then
@@ -539,38 +554,60 @@ freeText key hint model send =
         ]
 
 
-abandonPreview : Api.AbandonPreview -> msg -> msg -> msg -> Html msg
-abandonPreview preview dismiss refresh confirm =
+type alias Retirement =
+    { preview : Api.AbandonPreview, closeDraftPRs : Bool }
+
+
+retirement : Api.AbandonPreview -> Retirement
+retirement preview =
+    { preview = preview, closeDraftPRs = List.any .closable preview.pulls }
+
+
+abandonPreview : Retirement -> (Bool -> msg) -> msg -> msg -> msg -> Html msg
+abandonPreview { preview, closeDraftPRs } change dismiss refresh confirm =
     let
         cancel = Ui.btn "ghost" [ onClick dismiss ] [ text "Cancel" ]
 
         pull pr =
             div [ class "row" ]
-                [ Ui.pill (if pr.closable then Orange else Muted) []
-                    [ text (if pr.closable then "Close draft" else if pr.state == "OPEN" then "Ready for review" else pr.state) ]
-                , a [ href pr.url, target "_blank", rel "noopener" ] [ text (pr.repo ++ "#" ++ String.fromInt pr.number) ]
+                [ a [ href pr.url, target "_blank", rel "noopener" ] [ text (pr.repo ++ "#" ++ String.fromInt pr.number) ]
+                , Ui.pill (if pr.state == "OPEN" && not pr.closable then Orange else Muted) []
+                    [ text (if pr.closable then "Open draft" else if pr.state == "OPEN" then "Ready for review" else pr.state) ]
                 , Ui.mono pr.branch
                 ]
 
         blocked = List.any (\pr -> pr.state == "OPEN" && not pr.closable) preview.pulls
-        close = List.any .closable preview.pulls
+        drafts = List.length (List.filter .closable preview.pulls)
     in
     Ui.section { icon = Icon.circleStop, title = "Abandon this workstream?", count = Nothing, aside = [] }
-        [ p [] [ text "This drops the task permanently. History, findings, results and branches stay. Unsaved work in the session will be lost. You won’t be able to retry or steer it." ]
-        , Ui.when (not (List.isEmpty preview.questions))
-            (p [] [ text "Drop without answering: ", Ui.mono (String.join ", " preview.questions) ])
-        , Ui.when (not (List.isEmpty preview.shared))
-            (p [] [ text "Keep open for other work: ", Ui.mono (String.join ", " preview.shared) ])
-        , div [] (List.map pull preview.pulls)
-        , Ui.when blocked (Ui.errorBanner "Close ready PRs on GitHub first, then preview again. No drafts will close yet.")
-        , div [ class "row" ]
-            [ cancel
+        [ div [ class "delete-sec" ]
+            [ div [ class "delete-sec-title" ] [ text "In fab · permanent" ]
+            , p [] [ text "The session ends and the TASK is dropped. Unsaved work is lost. You can’t retry or steer this workstream." ]
+            , Ui.when (not (List.isEmpty preview.questions))
+                (p [] [ text "Drop without answering: ", Ui.mono (String.join ", " preview.questions) ])
+            , Ui.when (not (List.isEmpty preview.shared))
+                (p [] [ text "Keep open for other work: ", Ui.mono (String.join ", " preview.shared) ])
+            , p [] [ text "History, findings, results and branches stay." ]
+            ]
+        , Ui.when (not (List.isEmpty preview.pulls))
+            (div [ class "delete-sec" ]
+                [ div [ class "delete-sec-title" ] [ Ui.icon Icon.gitPullRequest, text "On GitHub" ]
+                , div [ class "delete-list" ] (List.map pull preview.pulls)
+                , Ui.when (drafts > 0)
+                    (Ui.cleanupOption "closeDraftPRs" closeDraftPRs blocked change
+                        ("Close owned draft pull requests (" ++ String.fromInt drafts ++ ")")
+                    )
+                , Ui.when blocked (Ui.errorBanner "Close ready PRs on GitHub first, then preview again. No drafts will close yet.")
+                ]
+            )
+        , div [ class "modal-actions" ]
+            [ span [ class "grow" ] []
+            , cancel
             , if blocked then
                 Ui.btn "ghost" [ onClick refresh ] [ text "Preview again" ]
 
               else
-                Ui.btn "danger" [ onClick confirm, Html.Attributes.style "white-space" "normal" ]
-                    [ text (if close then "Close owned draft PRs and abandon" else "Abandon workstream") ]
+                Ui.btn "danger" [ onClick confirm ] [ text "Abandon" ]
             ]
         ]
 
@@ -609,10 +646,10 @@ questionCard clock showWs model nd q =
 
             Nothing ->
                 case Dict.get key model.retirement of
-                    Just ( answer, preview ) ->
+                    Just ( answer, choice ) ->
                         div []
                             [ p [] [ text answer ]
-                            , abandonPreview preview (CancelRetirement key) (AnswerQuestion q answer) (ConfirmRetirement q answer preview)
+                            , abandonPreview choice (CloseDrafts key) (CancelRetirement key) (AnswerQuestion q answer) (ConfirmRetirement q)
                             ]
 
                     Nothing ->

@@ -4,6 +4,7 @@ module Ui exposing
     , avatar
     , btn
     , card
+    , cleanupOption
     , cloudIcon
     , cloudLink
     , crumbs
@@ -53,6 +54,23 @@ import Icon exposing (Icon)
 import Json.Decode as D
 import Svg.Attributes as SA
 import When exposing (Clock)
+
+
+-- Capture the choice before a parent click handler can synchronously
+-- redraw the old checked value (the browser's change event comes later).
+cleanupOption : String -> Bool -> Bool -> (Bool -> msg) -> String -> Html msg
+cleanupOption name selected unavailable change caption =
+    Html.label [ class "check" ]
+        [ Html.input
+            [ type_ "checkbox"
+            , attribute "data-opt" name
+            , Html.Attributes.checked selected
+            , Html.Attributes.disabled unavailable
+            , Html.Events.stopPropagationOn "click" (D.map (\v -> ( change v, True )) Html.Events.targetChecked)
+            ]
+            []
+        , text caption
+        ]
 
 
 moveHint : Html msg

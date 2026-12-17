@@ -10,8 +10,8 @@ shows the new one.
 
 import Api
 import Dict
-import Html exposing (Html, a, b, div, h2, input, label, li, span, text, ul)
-import Html.Attributes exposing (attribute, checked, class, disabled, href, placeholder, rel, target, type_, value)
+import Html exposing (Html, a, b, div, h2, input, li, span, text, ul)
+import Html.Attributes exposing (attribute, class, disabled, href, placeholder, rel, target, value)
 import Html.Events exposing (onClick, onInput)
 import Icon
 import Json.Decode as D
@@ -247,13 +247,6 @@ body model =
             ]
 
 
--- Capture the choice before the modal's synchronous click handler redraws
--- the old checked value (the browser's change event comes afterwards).
-optionClick : (Bool -> Event) -> Html.Attribute Event
-optionClick toEvent =
-    Html.Events.stopPropagationOn "click" (D.map (\v -> ( toEvent v, True )) Html.Events.targetChecked)
-
-
 impact : Api.DeletePreview -> Html msg
 impact p =
     let
@@ -379,14 +372,10 @@ preview model p busy =
                             )
                             p.branches
                     )
-            , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.closePRs, optionClick ClosePRs, disabled (busy || not p.githubChecked || closable == []), attribute "data-opt" "closeDraftPRs" ] []
-                , text ("Close its open draft pull requests (" ++ String.fromInt (List.length closable) ++ ")")
-                ]
-            , label [ class "check" ]
-                [ input [ type_ "checkbox", checked model.deleteBranches, optionClick DeleteBranches, disabled (busy || not p.githubChecked || deletable == []), attribute "data-opt" "deleteBranches" ] []
-                , text ("Delete its fab/ branches (" ++ String.fromInt (List.length deletable) ++ ")")
-                ]
+            , Ui.cleanupOption "closeDraftPRs" model.closePRs (busy || not p.githubChecked || closable == []) ClosePRs
+                ("Close its open draft pull requests (" ++ String.fromInt (List.length closable) ++ ")")
+            , Ui.cleanupOption "deleteBranches" model.deleteBranches (busy || not p.githubChecked || deletable == []) DeleteBranches
+                ("Delete its fab/ branches (" ++ String.fromInt (List.length deletable) ++ ")")
             ]
         )
     , div [ class "modal-actions" ]

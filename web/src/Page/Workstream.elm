@@ -75,7 +75,7 @@ type SteerStatus
 type Abandon
     = Hidden
     | LoadingPreview
-    | Preview Api.AbandonPreview
+    | Preview Needs.Retirement
     | Abandoning
     | AbandonError String
 
@@ -127,6 +127,7 @@ type Msg
     | OpenAbandon
     | CancelAbandon
     | GotPreview (Result Api.Error Api.AbandonPreview)
+    | CloseDrafts Bool
     | ConfirmAbandon
     | GotAbandon (Result Api.Error ())
     | NeedsMsg Needs.Msg
@@ -513,15 +514,23 @@ update shared msg model =
         GotPreview result ->
             case result of
                 Ok preview ->
-                    ( { model | abandon = Preview preview }, Cmd.none )
+                    ( { model | abandon = Preview (Needs.retirement preview) }, Cmd.none )
 
                 Err e ->
                     ( { model | abandon = AbandonError e.message }, Cmd.none )
 
+        CloseDrafts close ->
+            case model.abandon of
+                Preview choice ->
+                    ( { model | abandon = Preview { choice | closeDraftPRs = close } }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
         ConfirmAbandon ->
             case model.abandon of
-                Preview preview ->
-                    ( { model | abandon = Abandoning }, Api.abandon model.id preview "" "" GotAbandon )
+                Preview choice ->
+                    ( { model | abandon = Abandoning }, Api.abandon model.id choice.preview choice.closeDraftPRs "" "" GotAbandon )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1041,8 +1050,8 @@ abandonPanel state =
                 , div [ class "row" ] [ Ui.btn "ghost" [ onClick OpenAbandon ] [ text "Preview again" ], cancel ]
                 ]
 
-        Preview preview ->
-            Needs.abandonPreview preview CancelAbandon OpenAbandon ConfirmAbandon
+        Preview choice ->
+            Needs.abandonPreview choice CloseDrafts CancelAbandon OpenAbandon ConfirmAbandon
 
 
 steerBox : Model -> Html Msg
