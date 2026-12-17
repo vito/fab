@@ -418,6 +418,46 @@ func TestAbandonReleasedBuilder(t *testing.T) {
 	}
 }
 
+func TestAbandonParkedAfterSessionLoss(t *testing.T) {
+	srv, r, gh := parkedDraft(t)
+	ctx := t.Context()
+	e := r.Sessions.(*fakeGQL)
+	_, old, held := e.HeldSession(abandonWS)
+	if !held || old.Housekeeping {
+		t.Fatal(old)
+	}
+	_, raw, _ := r.Store.Workstream(ctx, abandonWS)
+	for _, a := range State(raw).Agents() {
+		if a.Role == "builder" {
+			e.lose(a.Handle)
+		}
+	}
+	e.Release(abandonWS)
+	if err := r.Store.EndSessions(ctx, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, abandonWS); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "replacement holder", func() bool { return e.Held(abandonWS) })
+	url := wsURL(abandonWS) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	for _, trace := range []string{"unknown", old.TraceID} {
+		if _, err := r.Store.db.Exec(`UPDATE agents SET state='LOST',trace_id=? WHERE ws=? AND role='builder'`, trace, abandonWS); err != nil {
+			t.Fatal(err)
+		}
+		want := 409
+		if trace == old.TraceID {
+			want = 200
+		}
+		call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, want, nil)
+	}
+	if len(gh.calls) != 1 || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
 func TestAbandonStoppedBuilder(t *testing.T) {
 	srv, r, gh := parkedDraft(t)
 	url := wsURL(abandonWS) + "/abandon"

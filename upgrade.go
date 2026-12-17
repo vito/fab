@@ -58,19 +58,9 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := r.Store.WSSessions(ctx, ws)
+	ended, err := r.endedTraces(ctx, ws, info)
 	if err != nil {
 		return nil, err
-	}
-	// Ordinary release leaves STOPPED and LOST rows in the ledger. Only
-	// a unique trace of an ended workstream session proves a handle is
-	// historical. Housekeeping shares a trace; the holder outranks the
-	// ledger even if its generation was mistakenly marked ended.
-	ended := make(map[string]bool)
-	for _, s := range sessions {
-		_, seen := ended[s.TraceID]
-		current := s.TraceID == info.TraceID || (s.PID == info.PID && s.StartedAt.Equal(info.Started))
-		ended[s.TraceID] = !seen && s.TraceID != "" && !s.Housekeeping && s.EndedAt != nil && !current
 	}
 	t := &upgradeTarget{client: c, info: info}
 	var builders []string
@@ -93,6 +83,24 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 		return nil, err
 	}
 	return t, nil
+}
+
+// Ordinary release leaves STOPPED and LOST rows in the ledger. Only
+// a unique trace of an ended workstream session proves a handle is
+// historical. Housekeeping shares a trace; the holder outranks the
+// ledger even if its generation was mistakenly marked ended.
+func (r *Runner) endedTraces(ctx context.Context, ws string, info HolderInfo) (map[string]bool, error) {
+	sessions, err := r.Store.WSSessions(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	ended := make(map[string]bool)
+	for _, s := range sessions {
+		_, seen := ended[s.TraceID]
+		current := s.TraceID == info.TraceID || (s.PID == info.PID && s.StartedAt.Equal(info.Started))
+		ended[s.TraceID] = !seen && s.TraceID != "" && !s.Housekeeping && s.EndedAt != nil && !current
+	}
+	return ended, nil
 }
 
 func (r *Runner) upgradeQuiet(ctx context.Context, ws string, c *Client, info HolderInfo) error {

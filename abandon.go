@@ -344,6 +344,15 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 	// Direct messages can restart a settled builder without changing
 	// waitingOn. Hold the session lock from this live check through commit.
 	if r.SessionHeld(ctx, ws) {
+		var ended map[string]bool
+		if hs, ok := r.Sessions.(heldSessioner); ok {
+			if _, info, held := hs.HeldSession(ws); held && info.Name == ws {
+				ended, err = r.endedTraces(ctx, ws, info)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		for _, agent := range state.Agents() {
 			if agent.Role != "builder" {
 				continue
@@ -354,7 +363,7 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 			if err != nil {
 				return fmt.Errorf("cannot verify builder record: %w", err)
 			}
-			if row.State == "RELEASED" {
+			if row.State == "RELEASED" || (!row.Waiting && ended[row.TraceID]) {
 				continue
 			}
 			live, err := r.Agents.State(ctx, agent.Handle)
