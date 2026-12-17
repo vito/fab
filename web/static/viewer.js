@@ -92,13 +92,20 @@ function inspect(series, initial) {
     percent.textContent = `${Math.round(view.scale * 100)}%`;
   }
 
+  // During a transition view is the destination, not what the user sees.
+  function visibleView() {
+    if (!fit || !motion || motion.playState === 'finished') return view;
+    const rect = image.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, scale: rect.width / width };
+  }
+
   // Coordinates are viewport CSS pixels. Keep the same source pixel under
   // the pointer (or between the fingers), even as the midpoint moves.
-  function move(scale, anchor, point = anchor, animate = false) {
+  function move(scale, anchor, point = anchor, {from = view, animate = false} = {}) {
     if (!fit || closing) return;
     if (scale <= fit.scale) return render(fit, animate);
     scale = Math.min(scale, Math.max(8, fit.scale * 6));
-    const ratio = scale / view.scale;
+    const ratio = scale / from.scale;
     // Leave room to bring an edge out from under the controls, without
     // letting a drag strand the entire image offscreen.
     function bound(offset, origin, size, screen) {
@@ -108,8 +115,8 @@ function inspect(series, initial) {
     }
     render({
       scale,
-      x: bound(point.x - (anchor.x - view.x) * ratio, fit.x, width, innerWidth),
-      y: bound(point.y - (anchor.y - view.y) * ratio, fit.y, height, innerHeight),
+      x: bound(point.x - (anchor.x - from.x) * ratio, fit.x, width, innerWidth),
+      y: bound(point.y - (anchor.y - from.y) * ratio, fit.y, height, innerHeight),
     }, animate);
   }
 
@@ -117,7 +124,7 @@ function inspect(series, initial) {
     if (!fit) return;
     // Land on whole pixel multiples for text. Wheel and pinch stay continuous.
     const scale = view.scale > fit.scale ? fit.scale : Math.ceil(fit.scale * 2);
-    move(scale, point, point, true);
+    move(scale, point, point, {from: visibleView(), animate: true});
     wake();
   }
 
@@ -236,8 +243,9 @@ function inspect(series, initial) {
     swipe: dx => {
       if (fit && view === fit) (dx < 0 ? next : previous).click();
     },
-    adjust: (factor, anchor, point) => {
-      if (fit) move(view.scale * factor, anchor, point);
+    visibleView,
+    adjust: (factor, anchor, point, from = visibleView()) => {
+      if (fit) move(from.scale * factor, anchor, point, {from});
     },
   });
 
@@ -250,7 +258,7 @@ function inspect(series, initial) {
 
 // A one-finger drag is a possible swipe at fit, a pan otherwise. After a
 // pinch the remaining finger can keep panning but cannot swipe or tap.
-function gestures(dialog, { wake, tap, swipe, adjust }) {
+function gestures(dialog, { wake, tap, swipe, visibleView, adjust }) {
   const pointers = new Map();
   dialog.addEventListener('wheel', event => {
     if (event.target.matches('p') && event.target.scrollHeight > event.target.clientHeight) return;
@@ -297,19 +305,27 @@ function gestures(dialog, { wake, tap, swipe, adjust }) {
       dragged = pinched = false;
     } else {
       pinched = true;
+      resetPinch();
     }
   };
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  // Each finger gets a separate pointermove. Derive every sample from the
+  // same pair, so clamping a transient contraction at fit can't add zoom.
+  let pinch;
+  function resetPinch() {
+    if (pointers.size !== 2) return;
+    const [a, b] = pointers.values();
+    pinch = { view: visibleView(), span: Math.max(1, distance(a, b)), center: midpoint(a, b) };
+  }
   dialog.onpointermove = event => {
     const last = pointers.get(event.pointerId);
     if (!last) return wake();
     pointers.set(event.pointerId, event);
     if (pointers.size > 2) return;
     if (pointers.size === 2) {
-      const other = Array.from(pointers.values()).find(p => p !== event);
-      const ratio = distance(event, other) / Math.max(1, distance(last, other));
-      adjust(ratio, midpoint(last, other), midpoint(event, other));
+      const [a, b] = pointers.values();
+      adjust(distance(a, b) / pinch.span, pinch.center, midpoint(a, b), pinch.view);
     } else if (pinched || dragged || distance(start, event) > 5) {
       dialog.classList.add('dragging');
       adjust(1, dragged || pinched ? last : start, event);
@@ -317,7 +333,8 @@ function gestures(dialog, { wake, tap, swipe, adjust }) {
     }
   };
   dialog.onpointerup = event => {
-    if (!pointers.delete(event.pointerId) || pointers.size) return;
+    if (!pointers.delete(event.pointerId)) return;
+    if (pointers.size) return resetPinch();
     dialog.classList.remove('dragging');
     if (pinched) return;
     const dx = event.x - start.x;
@@ -329,7 +346,7 @@ function gestures(dialog, { wake, tap, swipe, adjust }) {
     }
   };
   dialog.onlostpointercapture = event => {
-    pointers.delete(event.pointerId);
+    if (pointers.delete(event.pointerId)) resetPinch();
     if (!pointers.size) dialog.classList.remove('dragging');
   };
 }

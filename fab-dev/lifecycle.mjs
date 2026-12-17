@@ -652,12 +652,42 @@ try {
   await image.waitFor();
   assert.equal(await viewer.locator('p').innerText(), 'Preview 2');
   assert.deepEqual(await image.boundingBox(), crop, 'compare the same region');
+
+  // Interrupt an animated return to fit at a deterministic frame.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const interrupted = await image.evaluate(img => {
+    img.closest('dialog').querySelector('.viewer-zoom').click();
+    const [motion] = img.getAnimations();
+    motion.pause();
+    motion.currentTime = 40;
+    const before = img.getBoundingClientRect();
+    img.dispatchEvent(new WheelEvent('wheel', {bubbles: true, deltaY: -120, clientX: 290, clientY: 360}));
+    const after = img.getBoundingClientRect();
+    return { before: before.toJSON(), after: after.toJSON() };
+  });
+  const { before, after } = interrupted;
+  assert(before.width > fit.width && before.width < crop.width);
+  assert(after.width > before.width);
+  near(after.x + (290 - before.x) * after.width / before.width, 290);
+  near(after.y + (360 - before.y) * after.height / before.height, 360);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.keyboard.press('0');
 
   const cdp = await page.context().newCDPSession(page);
   const touch = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', {
     type, touchPoints: xs.map((x, id) => ({ x, y: 375, id })),
   });
+  // Translation while contracting must not add zoom at the fit limit,
+  // regardless of which pointer's move is delivered first.
+  for (const direction of [-1, 1]) {
+    await touch('touchStart', 130, 210);
+    for (let i = 1; i <= 10; i++) {
+      await touch('touchMove', 130 + (direction * 10 + 1) * i, 210 + direction * 10 * i);
+    }
+    await touch('touchEnd');
+    near((await image.boundingBox()).width, fit.width);
+  }
   await touch('touchStart', 115, 215);
   await touch('touchMove', 65, 265);
   await touch('touchEnd');
