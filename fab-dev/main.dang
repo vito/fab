@@ -57,7 +57,7 @@ type FabDev {
     null
   }
 
-  """Completed three-round delivery for review history and follow-up checks."""
+  """Completed and incomplete gate histories for review and follow-up checks."""
   findingsDemo(source: Workspace!): Service! {
     let db = goSource(source).withFile("seed_test.go", source.file("fab-dev/testdata/findings_test.go"))
       .withExec(["go", "test", "-count=1", "-run=^TestSeedFindings$", "."]).file("/tmp/fab.db")
@@ -684,6 +684,27 @@ type FabDev {
     assert(message: results) { results.contains("1 matches") and results.contains("atlas/conversations/streaming@1:1 · done · Reopened") and results.contains("last observed Round 3 #2 · PASS") }
     let history = chief.findings(ref: "atlas/conversations/streaming@1:1")
     assert(message: history) { history.contains("Open five tabs") and history.contains("FIXED bee8110") and history.contains("RESTATED") }
+    let first = chief.findings(scope: "atlas/export", limit: 1)
+    assert(message: first) {
+      first.contains("Completed review findings (1)\natlas/export@5:1 · done · Open · NIT · last observed Round 5 #1 · PASS") and
+        first.contains("Incomplete review observations (10)") and first.contains("Continue at offset 1") and !first.contains("no verdict")
+    }
+    let rest = chief.findings(scope: "atlas/export", offset: 1)
+    assert(message: rest) {
+      rest.split(" · Partial observation · ").length == 11 and rest.contains("May overlap later findings or be outdated") and
+        rest.contains("Round 1 #7 · INCOMPLETE") and rest.contains("Round 3 #3 · INCOMPLETE") and !rest.contains("atlas/export@5:1")
+    }
+    let match = chief.findings(scope: "atlas/export", query: "panoramic")
+    assert(message: match) { match.contains("Incomplete review observations (1)") and match.contains("atlas/export@1:1") }
+    let detail = chief.findings(ref: "atlas/export@1:1")
+    assert(message: detail) { detail.contains("Partial observation") and detail.contains("legend.go:18") and detail.contains("Export a panoramic chart.") }
+    let empty = chief.findings(scope: "atlas/retry", query: "unmatched")
+    assert(message: empty) { empty.contains("0 matches") and empty.contains("Latest attempt incomplete · no verdict: atlas/retry R6") }
+    let retry = chief.findings(scope: "atlas/retry", query: "inconsistent")
+    assert(message: retry) {
+      retry.contains("Latest attempt incomplete · no verdict: atlas/retry R6") and retry.contains("atlas/retry@5:1 · done · Open · NIT") and
+        retry.contains("(partial) · last verdict: Round 5 #1 · PASS") and !retry.contains("Incomplete review observations")
+    }
     null
   }
 

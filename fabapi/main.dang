@@ -205,8 +205,9 @@ type Fab {
   # ── Reading ───────────────────────────────────────────────────────────
 
   """
-  Search unresolved review findings by scope and words in evidence, even
-  PASS and done. Include settled/dismissed with all. Pass a returned ref
+  Search unresolved review findings and, separately, incomplete review
+  observations by scope and words in evidence, even on PASS and done.
+  Include settled/dismissed with all. Pass a returned ref
   alone for full history. Historical observations, not current defects.
   Check linked and deferred TASKs first. In Conversations use proposeNote
   with finding: ref for a new follow-up; link existing work in Findings.
@@ -219,15 +220,31 @@ type Fab {
     let result = decode(get(path))
     let rows = objs(result, "findings")
     let gaps = strs(result, "gaps")
-    let page = rows.dropFirst(offset).takeFirst(limit)
+    # Partition before paging: early partial rounds mustn't bury a finding
+    # from a completed review, even on the first page of a large scope.
+    let partialStatus = "Partial observation"
+    let partial = rows.filter { f => str(f, "status") == partialStatus }
+    let reviewed = rows.reject { f => str(f, "status") == partialStatus }
+    let page = (reviewed + partial).dropFirst(offset).takeFirst(limit)
     let lines = [`Review observations (not rechecked): ${rows.length} matches`]
+    let incomplete = obj(result, "latestIncomplete") ?? [:]
+    if (!incomplete.keys.isEmpty) {
+      let shown = (page.map { f => str(f, "ws") } + incomplete.keys.takeFirst(4)).uniq.filter { ws => num(incomplete, ws) > 0 }
+      let more = if (shown.length < incomplete.keys.length) { ` and ${incomplete.keys.length - shown.length} more` } else { "" }
+      lines += ["Latest attempt incomplete · no verdict: " + shown.map { ws => `${ws} R${num(incomplete, ws)}` }.join(", ") + more]
+    }
     if (!gaps.isEmpty) { lines += [`Limited coverage (${gaps.length} rounds): ` + gaps.takeFirst(4).join("; ")] }
-    lines += page.map { f =>
+    let entries = page.map { f =>
       let tasks = strs(f, "tasks")
       let suggested = strs(f, "suggested")
       let header = [str(f, "ref"), str(f, "phase"), str(f, "status"), str(f, "severity"), "last observed " + str(f, "last")].join(" · ")
       let links = if (!tasks.isEmpty) { " · linked: " + tasks.join(", ") } else if (!suggested.isEmpty) { " · check deferral: " + suggested.join(", ") } else { "" }
       header + links + "\n" + (if (ref == null) { str(f, "claim") } else { str(f, "detail") })
+    }
+    let n = page.reject { f => str(f, "status") == partialStatus }.length
+    if (n > 0) { lines += ["", `Completed review findings (${reviewed.length})`] + entries.takeFirst(n) }
+    if (!partial.isEmpty) {
+      lines += ["", `Incomplete review observations (${partial.length}) · May overlap later findings or be outdated.`] + entries.dropFirst(n)
     }
     if (offset + page.length < rows.length) { lines += [`Continue at offset ${offset + page.length}`] }
     lines.join("\n")
