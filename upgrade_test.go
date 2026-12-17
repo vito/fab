@@ -15,11 +15,16 @@ const upgradeBranch = "fab/" + upgradeWS + "/1-anchors"
 
 type pushedBranch struct {
 	GitHub
-	head string
+	head   string
+	branch string
 }
 
 func (p *pushedBranch) BranchHead(_ context.Context, repo, branch string) (string, error) {
-	if repo != "dagger/cloud" || branch != upgradeBranch {
+	want := p.branch
+	if want == "" {
+		want = upgradeBranch
+	}
+	if repo != "dagger/cloud" || branch != want {
 		return "", fmt.Errorf("unexpected lookup: %s %s", repo, branch)
 	}
 	return p.head, nil
@@ -34,23 +39,111 @@ func failedGate(t *testing.T, r *Runner, builder, head string) {
 
 func seedUpgradeFailure(t *testing.T, r *Runner, builder, head, failure string) {
 	t.Helper()
+	seedUpgradePlan(t, r, builder, head, failure, "", "")
+}
+
+const upperBranch = "fab/" + upgradeWS + "/2-docs"
+
+func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure, lowerState, lowerHead string) {
+	t.Helper()
 	ctx := t.Context()
 	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: upgradeWS, Repo: "dagger/cloud", Base: "main", Title: "Anchors", Brief: "link spans"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := QuestionSpec{ID: "Q-2", Kind: "failed", Text: "step failed", Options: []string{"Retry", "Abandon"}, Recommended: "Retry"}
+	prs, lower, tip, layer := `[]`, "", upgradeBranch, 1
+	if lowerState != "" {
+		// Build recorded the upper push. The last PR poll predates it.
+		prs = fmt.Sprintf(`[{"repo":"dagger/cloud","number":11,"branch":%q,"state":%q,"head":"merged"},
+			{"repo":"dagger/cloud","number":12,"branch":%q,"state":"OPEN","base":"main","head":"previous"}]`, upgradeBranch, lowerState, upperBranch)
+		lower = fmt.Sprintf(`{"layer":1,"branch":%q,"title":"Lower","head":%q},`, upgradeBranch, lowerHead)
+		tip, layer = upperBranch, 2
+	}
 	state := fmt.Sprintf(`{"schema":1,"workstream":{"id":%q,"title":"Anchors","brief":"link spans","repo":"dagger/cloud","base":"main","phase":"failed"},
-		"agents":[{"role":"builder","handle":%q,"unit":"U1"}],"round":{"build":1,"gate":1},
-		"plan":{"layers":[{"layer":1,"branch":%q,"head":%q,"title":"Anchors","body":"![example](tmp/example.png)"}],"byBuilder":true,"images":"keep"},
+		"agents":[{"role":"builder","handle":%q,"unit":"U1"}],"round":{"build":1,"gate":1},"prs":%s,
+		"plan":{"layers":[%s{"layer":%d,"branch":%q,"head":%q,"title":"Anchors","body":"![example](tmp/example.png)"}],"byBuilder":true,"images":"keep"},
 		"lastBuild":{"round":1,"head":%q,"reply":"pushed"},"failure":%s,
-		"questions":[{"id":"Q-2","kind":"failed","text":"step failed","options":["Retry","Abandon"],"recommended":"Retry"}]}`, upgradeWS, builder, upgradeBranch, head, head, failure)
+		"questions":[{"id":"Q-2","kind":"failed","text":"step failed","options":["Retry","Abandon"],"recommended":"Retry"}]}`, upgradeWS, builder, prs, lower, layer, tip, head, head, failure)
 	res := StepResult{State: State(state), Questions: []QuestionSpec{q}}
 	raw, _ := json.Marshal(res)
 	if err := r.Store.ApplyStep(WithTrace(ctx, r.noteSession(ctx, upgradeWS), ""), ev, raw, res, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.GitHub = &pushedBranch{head: head}
+}
+
+func TestUpgradePartialStack(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	e.builderHead = strings.Repeat("a", 40)
+	e.agents["builder"] = "IDLE"
+	r, ctx := newTestRunner(t, e)
+	c, err := e.Session(ctx, upgradeWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradePlan(t, r, "builder", e.builderHead, `{"phase":"build"}`, "MERGED", "")
+	w, raw, _ := r.Store.Workstream(ctx, upgradeWS)
+	remote := &pushedBranch{head: e.builderHead, branch: upperBranch}
+	r.GitHub = remote
+	check := func(raw []byte, want string) {
+		t.Helper()
+		err := r.checkPushed(ctx, w, raw, c, []string{"builder"})
+		if (want == "" && err != nil) || (want != "" && (err == nil || !strings.Contains(err.Error(), want))) {
+			t.Fatalf("checkPushed: want %q, got %v", want, err)
+		}
+	}
+	check(raw, "")
+	e.dirty = true
+	check(raw, "local changes")
+	e.dirty = false
+	remote.head = ""
+	check(raw, "no longer points")
+	// The last merge can also precede the next poll. Only accept a
+	// deleted tip at the recorded push, confirmed on the numbered PR.
+	proof := func(status, branch, head string) {
+		r.Pulls = GHPulls{Command: []string{"sh", "-c", `
+			test "$*" = "pr view 12 --repo dagger/cloud --json state,headRefName,headRefOid" || exit 1
+			echo '` + fmt.Sprintf(`{"state":%q,"headRefName":%q,"headRefOid":%q}`, status, branch, head) + `'`, "gh"}}
+	}
+	proof("OPEN", upperBranch, e.builderHead)
+	check(raw, "no longer points")
+	proof("MERGED", upgradeBranch, e.builderHead)
+	check(raw, "no longer points")
+	proof("MERGED", upperBranch, "previous")
+	check(raw, "no longer points")
+	proof("MERGED", upperBranch, e.builderHead)
+	check(raw, "")
+	check([]byte(strings.Replace(string(raw), "OPEN", "CLOSED", 1)), "")
+	e.dirty = true
+	check(raw, "local changes")
+	e.dirty = false
+	r.Pulls = nil
+	remote.head = e.builderHead
+	stale := []byte(strings.Replace(string(raw), "MERGED", "OPEN", 1))
+	check(stale, "no pushed head")
+	poll := &fakePulls{state: "CLOSED"}
+	r.Pulls = poll
+	check(stale, "no pushed head")
+	closed := []byte(strings.Replace(string(stale), "OPEN", "CLOSED", 1))
+	check(closed, "no pushed head")
+	poll.set("MERGED", nil)
+	check(closed, "")
+	check(stale, "")
+
+	// The merge may instead follow Build, leaving a saved lower SHA.
+	saved := []byte(strings.Replace(string(stale), `"head":""`, `"head":"old"`, 1))
+	check(saved, "")
+	remote.head = "moved"
+	check(saved, "no longer points")
+	remote.head = e.builderHead
+	e.builderHead = "unpushed"
+	check(saved, "local changes")
+	e.builderHead = remote.head
+	poll.set("OPEN", nil)
+	check(saved, "cannot verify "+upgradeBranch)
+	poll.set("", fmt.Errorf("offline"))
+	check(saved, "cannot verify PR #11")
 }
 
 func TestUpgradeRefusesUndeliveredMessages(t *testing.T) {

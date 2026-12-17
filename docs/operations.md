@@ -93,6 +93,45 @@ Only a fresh submission can finish this way. Saving a note or upgrading
 won’t close a task, reinterpret a failure or restart abandoned work. An
 existing PR plan or review repair still follows the PR path.
 
+## Resume a partially merged stack
+
+A merged lower PR stays in history even if GitHub deleted its branch.
+Keep the original upper branches and PRs. Review starts at the workstream
+base again, with the remaining branches in order. A builder can reuse the
+previous plan (including its screenshots) or revise just the surviving PRs
+without renumbering. For verification alone, don't resubmit the plan. If
+revising text from a fresh checkout, retain published screenshot URLs rather
+than referencing missing temporary files. Never push the merged branch to
+satisfy an old failure. Once the entire stack merges, a new steer can start
+a fresh plan at layer 1 with new branch names. Steer and failed-build
+Retry check tracked PRs before choosing branches, so there's no need to
+wait for a merge poll or restore a deleted tip. If the builder asks a
+blocking question before starting the new plan, answer it to resume.
+
+1. Deploy the runner and factory together. Check the lower PR is merged and
+   the upper PR is open on the expected base and pushed commit.
+2. Before answering anything, use **Upgrade session** if an old session is
+   held. If the last poll says open or closed, Upgrade checks the numbered
+   lower PR for merger even when a pre-merge SHA is recorded. It doesn't
+   rewrite the ledger; the factory refreshes the PR on resumption. If the
+   *entire* stack merged and the tip is gone, Upgrade needs the numbered
+   tip PR to confirm the exact saved push and a clean builder at that SHA.
+   Confirm the new session loaded. A failure or refusal is a stop
+   signal: check pending messages, dirty files, local commits and remote
+   heads. Don't force release. A released session already opens fresh.
+3. If a delivery QUESTION note is pending, answer it with the intended
+   recovery: use the existing upper push and plan, preserve screenshots,
+   verify and report without a replacement PR. **This sends a steer.** Wait
+   for it to run; leaving Failed clears the old Retry. Don't click both.
+   Without a note to answer, or if Build is still failed after checking the
+   event and resolving the cause, use the current failed-build **Retry**.
+   If a merge invalidated a replacement plan during Build, Retry uses the
+   last settled plan and its screenshots. Verify the original surviving
+   branches contain the intended work before continuing.
+4. Verify Gate sees the pushed tip and only the remaining range. Check the
+   original PR numbers, images and review footer after delivery. Completion
+   still waits for the owner to merge the remaining PRs.
+
 ## Diagnose a failure
 
 Run the [probes](../README.md#run-live) from the Fab checkout as the service

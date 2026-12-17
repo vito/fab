@@ -95,6 +95,34 @@ type Verification {
   restatedAs: [Int!]!
 }
 
+# A single-branch review doesn't ask finders to supply layer numbers.
+# On a multi-branch review, zero means shared or unknown.
+let findingBranch(g: LastGate!, layer: Int!): String! {
+  if (layer == 0 and g.branches.length == 1) { return g.branches[0]! }
+  if (layer > 0) { return g.branches[layer - 1] ?? "" }
+  ""
+}
+
+# Layer numbers belong to the reviewed round, not today's suffix. Keep
+# shared and unknown findings; omit only branches known to have merged
+# outside this review. Never renumber findings or modify the stored gate.
+let rechecks(s: State!, gate: LastGate): LastGate {
+  if (gate == null) { return null }
+  # A merge retires a destination, not the findings explicitly assigned
+  # for repair. Only that round can cross onto the fresh branches.
+  if (s.ownerRepair.round == gate.round) { return gate }
+  let review = gate.review
+  if (review == null) { return gate }
+  let active = activeLayers(s).map { l => l.branch }
+  let retired = gate.branches.filter { b => !active.contains(b) and latestPull(s, b).state == "MERGED" }
+  if (retired.isEmpty) { return gate }
+  # Shared findings still apply to a surviving suffix, not an unrelated
+  # fresh plan after every reviewed branch has retired.
+  review.findings = review.findings.reject { f => retired.length == gate.branches.length or retired.contains(findingBranch(gate, f.layer)) }
+  gate.review = review
+  gate
+}
+
 let priorExisting(prior: LastGate): [Int!]! {
   if (prior == null) { return [] }
   gateFindings(prior).filter { f => f.section == "PRE-EXISTING" }.map { f => f.number }
@@ -141,7 +169,7 @@ let identities(g: LastGate!, number: Int!): [String!]! {
 # Keep every identity when two previously distinct findings merge. A new
 # regression gets its own identity and links to the specific fix occurrence.
 let verify(s: State!, n: Int!, r: Review!): Review! {
-  let prior = s.lastGate
+  let prior = rechecks(s, s.lastGate)
   let out = r
   out.body = ""
   out.findings = r.findings.map { p, i =>
@@ -232,6 +260,6 @@ let priorContext(g: LastGate!): String! {
 
 let previousFixes(s: State!): [Answer!]! {
   s.answers.filter { a => a.status == "FIXED" and gatesOf(s).any { g =>
-    g.round == a.round and gateFindings(g).any { f => f.number == a.finding }
+    g.round == a.round and gateFindings(rechecks(s, g)!).any { f => f.number == a.finding }
   } }
 }

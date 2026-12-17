@@ -82,6 +82,23 @@ func (g GHPulls) BranchHead(ctx context.Context, repo, branch string) (string, e
 	return strings.TrimSpace(string(out)), err
 }
 
+// MergedHead proves a push even after GitHub has removed the branch.
+// A cached OPEN head is not evidence of which commit actually merged.
+func (g GHPulls) MergedHead(ctx context.Context, repo string, number int, branch string) (string, error) {
+	out, err := g.gh(ctx, "pr", "view", fmt.Sprint(number), "--repo", repo, "--json", "state,headRefName,headRefOid")
+	if err != nil {
+		return "", err
+	}
+	var pr struct{ State, HeadRefName, HeadRefOid string }
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return "", err
+	}
+	if pr.State != "MERGED" || pr.HeadRefName != branch {
+		return "", nil
+	}
+	return pr.HeadRefOid, nil
+}
+
 func (g GHPulls) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
 	out, err := g.gh(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
 		"--json", "number,url,state,isDraft,headRefName", "--limit", "100")

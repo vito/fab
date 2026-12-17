@@ -73,7 +73,11 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		}
 		switch slot {
 		case "plan":
-			out.Plan = payload
+			// A rejected revision is still journaled for exact replay. Leave
+			// the factory's settled plan in force until the next submission.
+			if nonce != cur.RejectedPlan {
+				out.Plan = payload
+			}
 		case "finish":
 			if private && cur.allows(h, "builder", nil) && attempt == cur.attempt() {
 				var doc reportSubmission
@@ -129,11 +133,84 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 	return json.Marshal(fields)
 }
 
+// Only a numbered PR on this branch can retire a plan entry. A branch
+// may have several PRs across steers: only the last one counts. Never
+// exempt the tip (including a single-PR plan) from pushed-head checks.
+func latestPull(prs []trackedPull, branch string) *trackedPull {
+	for i := len(prs) - 1; i >= 0; i-- {
+		p := &prs[i]
+		if p.Branch == branch && p.Number != nil && *p.Number > 0 {
+			return p
+		}
+	}
+	return nil
+}
+
+type planHeads struct {
+	ByBuilder bool
+	Layers    []struct{ Branch, Head string }
+}
+
+func (plan planHeads) mergedPrefix(prs []trackedPull) int {
+	n := 0
+	for n < len(plan.Layers)-1 {
+		p := latestPull(prs, plan.Layers[n].Branch)
+		if p == nil || p.State != "MERGED" {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// A continuation can omit the merged prefix, not pick arbitrary layer
+// numbers or silently replace a surviving PR. Check after replay detection:
+// an acknowledged submission remains valid across subsequent merges.
+func (cur deliveryState) acceptsPlan(layers []proposedLayer) bool {
+	prior := cur.Plan.Layers
+	n := cur.Plan.mergedPrefix(cur.PRs)
+	// Once the entire stack merges, a steer can start over. Don't let
+	// a new layer inherit retirement merely by reusing a branch name.
+	// An unchanged single-PR plan still checks and reviews its tip.
+	complete := false
+	if n > 0 && n == len(prior)-1 {
+		p := latestPull(cur.PRs, prior[n].Branch)
+		complete = p != nil && p.State == "MERGED"
+	}
+	if n == 0 || complete {
+		if layers[0].Layer != 1 {
+			return false
+		}
+		if len(layers) == 1 && len(prior) == 1 && layers[0].Branch == prior[0].Branch {
+			return true
+		}
+		for _, l := range layers {
+			if p := latestPull(cur.PRs, l.Branch); p != nil && p.State == "MERGED" {
+				return false
+			}
+		}
+		return true
+	}
+	if layers[0].Layer != 1 {
+		prior = prior[n:]
+	}
+	if len(prior) != len(layers) {
+		return false
+	}
+	for i, l := range layers {
+		if prior[i].Branch != l.Branch {
+			return false
+		}
+	}
+	return true
+}
+
 type deliveryState struct {
 	Agents         []StateAgent
 	Round          struct{ Build, Gate, RepairGate, Assignment int }
-	Plan           *struct{ ByBuilder bool }
-	PRs            []struct{ Number *int }
+	Plan           planHeads
+	RejectedPlan   string
+	PRs            []trackedPull
 	Questions      []json.RawMessage
 	ResultEvidence []string
 	Workstream     struct{ Phase string }
@@ -192,10 +269,14 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 		if len(in.Layers) == 0 || len(in.Layers) > 8 {
 			return "", nil, bad
 		}
+		first := in.Layers[0].Layer
+		if first < 1 || first > 9-len(in.Layers) {
+			return "", nil, bad
+		}
 		for i, l := range in.Layers {
 			b := l.Branch
-			prefix := fmt.Sprintf("fab/%s/%d-", ws, i+1)
-			if l.Layer != i+1 || !strings.HasPrefix(b, prefix) || b == prefix || !planBranch.MatchString(b) || strings.Contains(b, "..") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock") || strings.TrimSpace(l.Title) == "" {
+			prefix := fmt.Sprintf("fab/%s/%d-", ws, first+i)
+			if l.Layer != first+i || !strings.HasPrefix(b, prefix) || b == prefix || !planBranch.MatchString(b) || strings.Contains(b, "..") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock") || strings.TrimSpace(l.Title) == "" {
 				return "", nil, bad
 			}
 			seen := map[string]bool{}
@@ -358,6 +439,10 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 			storeError(w, err)
 			return
 		}
+	}
+	if slot == "plan" && !cur.acceptsPlan(in.Layers) {
+		httpError(w, 400, errors.New("start a new plan at 1 with fresh names, or retain the surviving branches of the existing stack in order"))
+		return
 	}
 	if busy {
 		httpError(w, 503, errors.New("step in progress"))

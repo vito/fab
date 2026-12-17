@@ -137,9 +137,8 @@ type branchReader interface {
 // left behind. Even an idle builder can have later local edits or commits.
 func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *Client, builders []string) error {
 	var state struct {
-		Plan struct {
-			Layers []struct{ Branch, Head string }
-		}
+		Plan      planHeads
+		PRs       []trackedPull
 		LastBuild struct{ Head string }
 		Failure   struct {
 			Pending  string
@@ -159,7 +158,30 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 	if len(layers) == 0 && (len(builders) > 0 || state.LastBuild.Head != "") {
 		return errors.New("no pushed plan to resume from")
 	}
-	for _, layer := range layers {
+	// A lower PR can merge before Build (empty head) or after it
+	// (saved SHA). Refresh only a contiguous prefix, never the tip.
+	// This is local proof for Upgrade; the factory refreshes on Retry.
+	if r.Pulls != nil {
+		for i := state.Plan.mergedPrefix(state.PRs); i < len(layers)-1; i++ {
+			latest := latestPull(state.PRs, layers[i].Branch)
+			if latest != nil && latest.State == "MERGED" {
+				continue
+			}
+			if latest == nil || (latest.State != "OPEN" && latest.State != "CLOSED") {
+				break
+			}
+			status, err := r.Pulls.PullState(ctx, repoName(w.Repo), *latest.Number)
+			if err != nil {
+				return fmt.Errorf("cannot verify PR #%d: %w", *latest.Number, err)
+			}
+			if status != "MERGED" {
+				break
+			}
+			latest.State = status
+		}
+	}
+	active := layers[state.Plan.mergedPrefix(state.PRs):]
+	for _, layer := range active {
 		if !planBranch.MatchString(layer.Branch) || layer.Head == "" {
 			return fmt.Errorf("no pushed head for %s", layer.Branch)
 		}
@@ -168,6 +190,24 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			return errors.New("cannot verify pushed heads without gh")
 		}
 		head, err := gh.BranchHead(ctx, repoName(w.Repo), layer.Branch)
+		// After the final merge, the deleted tip still needs proof of
+		// the exact push. Never substitute a cached PR head or relax the
+		// workspace check below. A moved ref still fails as before.
+		if (err != nil || head == "") && len(active) == 1 && len(layers) > 1 {
+			pr := latestPull(state.PRs, layer.Branch)
+			reader, ok := r.Pulls.(interface {
+				MergedHead(context.Context, string, int, string) (string, error)
+			})
+			if ok && pr != nil && (pr.State == "OPEN" || pr.State == "CLOSED" || pr.State == "MERGED") {
+				merged, lookupErr := reader.MergedHead(ctx, repoName(w.Repo), *pr.Number, layer.Branch)
+				if lookupErr != nil {
+					return fmt.Errorf("cannot verify PR #%d: %w", *pr.Number, lookupErr)
+				}
+				if merged == layer.Head {
+					continue
+				}
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("cannot verify %s: %w", layer.Branch, err)
 		}

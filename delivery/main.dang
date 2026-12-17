@@ -128,7 +128,9 @@ type Delivery {
   planPullRequests(
     ws: Workspace!,
     """
-    The branches, bottom first: layer N is fab/<workstream>/N-<slug>, pushed.
+    Start at 1, bottom first: layer N is fab/<workstream>/N-<slug>, pushed.
+    After lower PRs merge, list only the surviving branches in order,
+    retaining their original names and numbers.
     """
     branches: [String!]!,
     """
@@ -140,7 +142,12 @@ type Delivery {
     """
     bodies: [String!]!,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let problems = problemsOf(workstream, branches, titles, bodies, true)
+    # Keep original layer numbers. The runner checks a non-1 start
+    # against the current plan and numbered merged PRs on submission,
+    # even for a builder whose tools predate the merge.
+    let prefix = `fab/${workstream}/`
+    let first = ((branches[0] ?? "").trimPrefix(prefix).split("-")[0] ?? "").toInt rescue { e: Error! => 1 }
+    let problems = problemsOf(workstream, branches, titles, bodies, true, first)
     if (!problems.isEmpty) {
       raise "planPullRequests: " + problems.join("; ")
     }
@@ -148,10 +155,10 @@ type Delivery {
     let attempt = pin(fabSvc, workstream, writer)
     let nonce = Random.string
     let carried = carryImages(ws, images, nonce)
-    let layers = branches.map { b, i => {{layer: i + 1, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
+    let layers = branches.map { b, i => {{layer: i + first, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
     let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, layers: layers}}))
     let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
-    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; push every branch before you finish."
+    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; verify all listed branches are pushed; push only changes."
   }
 
   # Upload each image the bodies reference to fab, so delivery can attach
@@ -301,9 +308,15 @@ let deliveryGuide: String! = """
   Finish the agreed objective. Ask the owner with a blocking QUESTION before
   changing the deliverable. For an agreed result without a PR, save RESULT
   notes then call finishWithResults with citations and your private report.
-  Do not push or plan a PR for that outcome. For repository changes, call
-  planPullRequests with the branches you pushed (bottom first) and a title
-  and body for each pull request. On a kick-back, use answerFinding for
+  Do not push or plan a PR for that outcome.
+  For a new or revised plan, call planPullRequests before your final reply
+  with the pushed branches (bottom first) and a title and body for each PR.
+  Reuse an existing plan and screenshots without resubmitting if unchanged.
+  After lower PRs merge, push only changes to surviving branches. If revising
+  PR text, preserve published screenshot URLs from gh pr view --json body
+  when temporary files are absent; don't copy the generated footer. If the
+  images aren't available, keep the existing plan and report the limitation.
+  On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
   assignments. These tools submit directly to fab. Wait for a successful
   receipt; neither a transcript nor your final reply is a submission.
@@ -325,21 +338,24 @@ let maxImageBytes: Int! = 5242880
 # What is wrong with a plan, if anything: layer i on fab/<ws>/<i>-<slug>,
 # at most maxLayers, distinct branches, and (from the builder) a title for
 # each pull request.
-let problemsOf(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!): [String!]! {
+let problemsOf(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!, first: Int! = 1): [String!]! {
   let out: [String!]! = []
   if (branches.isEmpty) {
     out += ["no pull requests"]
   }
   if (branches.length > maxLayers) {
     out += [`${toString(branches.length)} pull requests: at most ${toString(maxLayers)}`]
+  } else if (!branches.isEmpty and (first < 1 or first > maxLayers - branches.length + 1)) {
+    let range = if (branches.length == 1) { `layer ${first}` } else { `layers ${first}–${first + branches.length - 1}` }
+    out += [`${range}: layer numbers must be in 1–${maxLayers}`]
   }
   if (byBuilder and (titles.length != branches.length or bodies.length != branches.length)) {
     out += [`${toString(branches.length)} branches, ${toString(titles.length)} titles and ${toString(bodies.length)} bodies: give one of each per pull request`]
   }
   branches.each { b, i =>
-    let want = `fab/${wsid}/${toString(i + 1)}-`
+    let want = `fab/${wsid}/${toString(i + first)}-`
     if (!b.hasPrefix(want) or b.length == want.length or !b.containsMatch(`^[A-Za-z0-9._/-]+$`) or b.contains("..") or b.hasSuffix("/") or b.hasSuffix(".lock")) {
-      out += [`branch ${toString(i + 1)} is "${b}": layer ${toString(i + 1)} goes on ${want}<slug> (letters, digits, . _ -)`]
+      out += [`branch ${toString(i + 1)} is "${b}": layer ${toString(i + first)} goes on ${want}<slug> (letters, digits, . _ -)`]
     }
     if (byBuilder) {
       if ((titles[i] ?? "").trimSpace == "") {

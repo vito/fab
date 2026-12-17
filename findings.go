@@ -43,6 +43,11 @@ type reviewAttempt struct {
 		}
 	}
 }
+
+func (g reviewAttempt) complete() bool {
+	return g.Review != nil && g.Review.Complete && (g.Verdict == "PASS" || g.Verdict == "BLOCK")
+}
+
 type reviewHistory struct {
 	Gates, Incomplete []reviewAttempt
 	Answers           []disposition
@@ -190,7 +195,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				p.Identities = []string{occurrence(g.Round, p.Number)}
 				g.Review.Findings[i] = p
 			}
-			if g.Review.Complete && (g.Verdict == "PASS" || g.Verdict == "BLOCK") {
+			if g.complete() {
 				group(p.Identities)
 			} else {
 				// An incomplete attempt cannot establish equivalence.
@@ -200,12 +205,20 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			}
 		}
 	}
+	// Verification consumes one numbered occurrence, not every finding
+	// sharing its identity. A restatement replaces it with new occurrences;
+	// an omitted sibling (e.g. a merged layer) remains outstanding.
+	verified := map[string]bool{}
 	answers := map[string]*disposition{}
 	for _, g := range rounds {
 		if g.Review != nil {
 			for _, v := range g.Review.Verification {
+				key := occurrence(v.Round, v.Finding)
+				if g.complete() && (v.Status == "RESTATED" || v.Status == "RESOLVED_OR_ANSWERED") {
+					verified[key] = true
+				}
 				if v.Answer != nil {
-					answers[occurrence(v.Round, v.Finding)] = v.Answer
+					answers[key] = v.Answer
 				}
 			}
 		}
@@ -247,6 +260,8 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 	}
 	var progress strings.Builder
 	byOccurrence := map[string]*findingRow{}
+	// Unlike best (one round), rank outstanding occurrences across rounds.
+	openRank := map[*findingRow]int{}
 	var rows []*findingRow
 	add := func(row *findingRow) {
 		if row.Ref == "" {
@@ -261,7 +276,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			page.Gaps = append(page.Gaps, ws+" · "+heading+" · text only, not indexed")
 			continue
 		}
-		complete := rev.Complete && (g.Verdict == "PASS" || g.Verdict == "BLOCK")
+		complete := g.complete()
 		if !complete {
 			page.Gaps = append(page.Gaps, ws+" · "+heading+" · incomplete, partial evidence only · "+strings.Join(rev.Missing, ", "))
 		}
@@ -305,7 +320,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			// incomplete attempt observed the same identity in between.
 			if v.Status == "RESOLVED_OR_ANSWERED" {
 				settled++
-				if !active[row] {
+				if _, outstanding := openRank[row]; !outstanding && !active[row] {
 					row.Status = "Resolved or answered"
 					row.Open = false
 					row.Checked = g.Round
@@ -403,14 +418,20 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				if response == "FIXED" && status != "Reopened" {
 					rank -= 4 // never collapse an active sibling behind a claimed fix
 				}
-				prev, ok := best[row]
-				if !ok || rank > prev {
+				prev, seenRound := best[row]
+				bestInRound := !seenRound || rank > prev
+				if bestInRound {
 					best[row] = rank
-					if !complete && row.lastRound != 0 {
-						row.partial = last
-					} else {
-						row.summarize(p, status, response, last)
-					}
+				}
+				open, outstanding := openRank[row]
+				switch {
+				case complete && !verified[key] && (!outstanding || rank > open):
+					openRank[row] = rank
+					row.summarize(p, status, response, last)
+				case bestInRound && !complete && row.lastRound != 0:
+					row.partial = last
+				case bestInRound && !outstanding:
+					row.summarize(p, status, response, last)
 				}
 				row.Detail += "\n" + last + " · " + status + "\n" + p.describe()
 				// The editor can merge independent discoveries. Only the first

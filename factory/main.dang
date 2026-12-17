@@ -232,19 +232,24 @@ type Factory {
     wait for the builder; idle or lost with no blockers -> done, publishing
     its final report. No branch lookup, gate, reporter or PR.
   - agent-settled (the builder, in build): otherwise reads its reply, its plan and
-    answers (from the delivery journal) and every planned branch's head; -> gate
-    with again. Failed, a branch not pushed, a layer with no commits of its
+    answers (from the delivery journal) and every active branch's head; -> gate
+    with again. Keep merged lower PRs as history, not required pushes;
+    review the remaining branches from base, retaining their names.
+    Failed, a branch not pushed, a layer with no commits of its
     own, or an unusable plan -> failed. Unless waiting on a blocking note,
     ask once per build round for a missing plan before checking the work
     branch. Still none: note the fallback to one pull request on that
     branch with the workstream title and a placeholder description.
-  - tick in gate: runs the reviewer gate (2 finders) on the top of the
+  - tick in gate: if the entire stack has merged, skip review and go
+    to deliver for completion. Otherwise run the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
-    automatic kick-backs; then ask the owner ("gate-cap"). Missing reviews
+    automatic kick-backs; then ask the owner ("gate-cap"). With tracked
+    stack PRs, persist BLOCK first: the next tick refreshes merges and
+    assigns the repair. Retry of that tick does not repeat review. Missing reviews
     -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
@@ -260,15 +265,17 @@ type Factory {
     starts "Depends on #N". Then a reporter agent writes the final report
     (a delivered round without one), waited on in deliver and done; its
     report comes back as report.html. Merging is the owner's: every
-    layer's pull request merged at its head -> done. A layer whose branch
-    moved past its merged head (a steer's round after the merge) gets a new
-    pull request. One closed without merging -> a "pr-closed" question. A
+    layer merged -> done. A merged stack prefix stays retired even if its
+    refs move; after full merger a steer starts on fresh names. A single-PR
+    plan can get a new PR on the same branch for work past the merged head.
+    One closed without merging -> a "pr-closed" question. A
     poll gh cannot read is noted and retried; 5 in a row fail the delivery.
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
   - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
-    builder that is gone or stopped spawns a new one on the top of the
-    stack, with the gate's report in its task.
+    builder that is gone or stopped spawns a replacement on the stack
+    tip. After full merger an explicit repair starts on base with fresh
+    branches. Retry preserves the assigned round and owner guidance.
   - tick in build: re-reads the builder (respawning it on the branch if its
     session is gone). Ticks do nothing while a question is open.
   - steer: text added to the brief (the gate reads it) and sent together
@@ -314,6 +321,10 @@ type Factory {
     if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
       raise "runner did not supply a delivery snapshot"
     }
+    # A periodic tick is a liveness check until the builder settles. Do
+    # not let even repo visibility discovery interrupt a live assignment.
+    let busy = busyBuilder(s, e)
+    if (busy != null) { return JSON.encode(decide(s, e, busy)) }
     self.environments = e.environments
     let prov = provenanceOf(provenance)
     let o = {
@@ -323,6 +334,7 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
+      s = refreshMerges(s, w, submitted.plan)
       observe(s, e, prov)
     } rescue {
       err: Error! => {
@@ -349,6 +361,9 @@ type Factory {
     if (!failures.isEmpty) {
       let error = "could not reach the builder: " + failures.join("; ")
       if (e.kind == "answered" and retriesBuilder(s, e)) {
+        # The send didn't deliver the corrections. Keep them queued, not
+        # also in the assignment inherited by the next replacement.
+        d.state.ownerRepair = s.ownerRepair
         d = retryFailed(d, error, s.failure, guidanceOf(s, e))
       } else {
         let steers = if (e.kind == "steer") { steerBatch(s, e) } else { [] }
@@ -422,17 +437,24 @@ type Factory {
   """
   replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true): String! {
     let s: State! = JSON.decode(state)
-    if (!kickback and !(s.failure.steers ?? []).isEmpty) {
+    if (!kickback and s.failure.phase == "build" and (s.ownerRepair != null or !(s.failure.steers ?? []).isEmpty)) {
       return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
     }
-    builderTask(s, resuming, guidance, "", kickback)
+    builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback)
   }
 
-  """Preview Retry to a replacement when a canned kick-back step's send failed."""
-  retryTaskAfterMissedKickBack(step: String!, guidance: String! = ""): String! {
+  """Exercise the failed-send path for a canned kick-back."""
+  missedKickBack(step: String!): String! {
     let d: Step! = JSON.decode(step)
-    let s = sendFailed(d, "builder unreachable", d.sends, []).state
-    builderTask(forRetry(beforeBatch(s)), true, retryGuidance(s, guidance, true), "", false)
+    JSON.encode(sendFailed(d, "builder unreachable", d.sends, []).state)
+  }
+
+  """Preview the prior findings and author context passed to review."""
+  reviewTask(state: String!): String! {
+    let s: State! = JSON.decode(state)
+    let g = rechecks(s, s.lastGate)
+    let previous = if (g == null) { "" } else { priorContext(g) }
+    previous + "\n" + gateBriefing(s)
   }
 
   """Preview the reporter's private assignment for the delivery checks."""
@@ -467,6 +489,59 @@ type Factory {
     JSON.encode(pr)
   }
 
+  """
+  Exercise bottom-up delivery against fake gh, without linking or spawning
+  a reporter. Returns an observation for a canned step, like pullWith.
+  """
+  deliverWith(state: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s: State! = JSON.decode(state)
+    JSON.encode(observeDeliver(s, Provenance(), false, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
+  }
+
+  """Exercise pre-observation merge discovery with fake gh, before a canned step."""
+  refreshWith(state: String!, event: String!, gh: File!, builderState: String! = ""): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s: State! = JSON.decode(state)
+    let e: Event! = JSON.decode(event)
+    if (busyBuilder(s, e, builderState) != null) { return state }
+    JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, gh))
+  }
+
+  let busyBuilder(s: State!, e: Event!, simulated: String = null): Observed {
+    if (e.kind != "tick" or s.workstream.phase != "build" or workFor(s, e) != "builder") { return null }
+    let b = builderOf(s)
+    if (b == null) { return null }
+    let st = simulated ?? (toString(Dagger.agent(handle: b.handle).state) rescue { err: Error! => "" })
+    if (["RUNNING", "WAITING_INPUT", "PAUSED"].contains(st)) { return Observed(builderState: st) }
+    # Lost session or settlement: refresh before choosing a checkout or
+    # checking pushes. The normal observer handles lookup errors.
+    null
+  }
+
+  # A steer or Retry can beat the poll, including the very last merge.
+  # Check the numbered PRs of both plans before choosing a checkout or
+  # installing new layers: yesterday's single tip can be today's bottom.
+  let refreshMerges(s: State!, work: String!, proposed: Plan, gh: File = null): State! {
+    if (!["liveness", "builder", "gate", "kickback"].contains(work)) { return s }
+    withPulls(s, discoverMerges(s, proposed, gh))
+  }
+
+  let discoverMerges(s: State!, proposed: Plan, gh: File = null): [Pull!]! {
+    let current = layersOf(s)
+    let incoming = proposed.layers ?? []
+    if (current.length < 2 and incoming.length < 2) { return [] }
+    let merged: [Pull!]! = []
+    let branches = (current + incoming).map { l => l.branch }.uniq
+    branches.each { branch =>
+      let p = latestPull(s, branch)
+      # A closed PR can be reopened and merged outside the workstream.
+      if (p != null and (p.state == "OPEN" or p.state == "CLOSED")) {
+        let now = pullAction(s, LayerAction(layer: p.layer, branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
+        if (now.state == "MERGED") { merged += [now] }
+      }
+    }
+    merged
+  }
+
   # ---------------------------------------------------------------- observe
 
   let observe(s: State!, e: Event!, prov: Provenance!): Observed! {
@@ -492,20 +567,20 @@ type Factory {
       return observeBuilder(if (retry) { forRetry(beforeBatch(s)) } else { s }, guidance, retry)
     }
     if (w == "gate") {
+      if (completedStack(s)) { return Observed() }
       # A retry can follow a restack with no intervening builder settle.
       let snapshot = s
       let plan = refreshHeads(s, s.plan ?? Plan(layers: layersOf(s)))
-      let missing = plan.layers.find { l => l.head == "" }
-      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
       snapshot.plan = plan
+      let missing = activeLayers(snapshot).find { l => l.head == "" }
+      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
       let head = plan.layers.takeLast[0]!.head
       # One selection: each read of gateRun would run the gate again.
       let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
       let review: Review! = JSON.decode(run.review)
       let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
-      if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks) {
+      if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks and !refreshBeforeRepair(snapshot)) {
         let report = "BLOCK · " + review.body
-        # A kick-back follows: it needs a live builder to take it.
         let after = snapshot
         after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report, review: review)
         return liveBuilderFor(after, o, "")
@@ -513,7 +588,8 @@ type Factory {
       return o
     }
     if (w == "kickback") {
-      return liveBuilderFor(s, Observed(), guidanceOf(s, e))
+      if (repairPreempted(s)) { return Observed() }
+      return liveBuilderFor(s, Observed(), s.ownerRepair.guidance ?? guidanceOf(s, e))
     }
     if (w == "deliver") {
       return observeDeliver(s, prov, false)
@@ -564,15 +640,13 @@ type Factory {
     Observed(builderState: st)
   }
 
-  # Before a kick-back: if the builder is gone (its session ended: released,
-  # or fab restarted) or stopped, spawn a new one on the branch head with
-  # `guidance`, and record it in o.spawned.
+  # The replacement receives the assignment at spawn, not via step.sends.
   let liveBuilderFor(s: State!, o: Observed!, guidance: String!): Observed! {
     let r = o
     let b = builderOf(s)
     if (b == null) {
       r.spawned = spawnBuilder(s, guidance, true)
-      r.notes = r.notes + [`no builder to kick back to: spawned one on ${branchOf(s)}`]
+      r.notes = r.notes + ["no builder to kick back to: spawned a replacement"]
       return r
     }
     let h = b.handle
@@ -581,7 +655,7 @@ type Factory {
     }
     if (st.hasPrefix("gone") or st == "STOPPED") {
       r.spawned = spawnBuilder(s, guidance, true)
-      r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a new one on ${branchOf(s)} for the kick-back`]
+      r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a replacement for the kick-back`]
     }
     r
   }
@@ -628,18 +702,22 @@ type Factory {
 
   let refreshHeads(s: State!, planned: Plan!): Plan! {
     let slug = repoSlug(s.workstream.repo)
-    let layers = planned.layers.map { l => Layer(layer: l.layer, branch: l.branch, title: l.title, body: l.body, head: lsRemote(slug, "refs/heads/" + l.branch)) }
-    Plan(layers: layers, byBuilder: planned.byBuilder, images: planned.images)
+    let plan = continuedPlan(s, planned)
+    let work = proposedWork(s, plan).map { l => l.branch }
+    plan.layers = plan.layers.map { l =>
+      if (work.contains(l.branch)) { l.head = lsRemote(slug, "refs/heads/" + l.branch) }
+      l
+    }
+    plan
   }
 
   let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false): String! {
     # A builder may have submitted a new stack before losing its session.
     # Resume on that stack without changing the last settled heads used by
     # the waiting-on-questions check.
-    let s = prior
-    s.plan = submitted.plan ?? prior.plan
+    let s = replacementState(prior, submitted.plan)
     let slug = repoSlug(s.workstream.repo)
-    let head = branchHead(s)
+    let head = if (completedStack(s)) { "" } else { branchHead(s) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${slug}`
@@ -730,14 +808,14 @@ type Factory {
     if (base == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
-    let g = s.lastGate
+    let g = rechecks(s, s.lastGate)
     let since: GitRef = null
     let previous = ""
     let previousFork = ""
     if (g != null) {
       if (g.head != "") {
         # Even identical top trees can redistribute changes across PRs.
-        if (g.boundaries == boundaries(s)) { since = repo.ref(g.head) }
+        if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = repo.ref(g.head) }
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
@@ -756,13 +834,13 @@ type Factory {
       preexistingNumbers: priorExisting(g),
       previousAdvisories: priorAdvisories(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, stack: layersOf(s).length > 1,
+      previousFork: previousFork, stack: activeLayers(s).length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),
       decisions: scopeDecisions(s),
-      briefing: gateBriefing(s) + fixes.map { a => `\nFix ${reference(a.round, a.finding)} in ${a.commit}` }.join(""),
+      briefing: gateBriefing(s),
       finders: gateFinders,
       since: since,
       previous: previous,
@@ -773,15 +851,24 @@ type Factory {
 
   # Deliver: open, rewrite or read each layer's pull request, bottom-up;
   # link a stack; then ask for the final report.
-  let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!): Observed! {
+  let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!, fakeGh: File = null): Observed! {
     let acts = deliverActions(s, prov, reopen).filter { a => a.action != "merged" }
+    let after = s
     let pulls: [Pull!]! = []
     let notes: [String!]! = []
     let pollError = ""
     let opened = false
-    acts.each { a =>
+    acts.each { planned =>
       if (pollError == "") {
-        let pr = pullAction(s, a) rescue {
+        # A lower edit may have found a merge since Gate. Derive the
+        # next base and dependency line from what GitHub just returned,
+        # including when retrying with an old ledger snapshot.
+        let a = planned
+        if (a.layer > 1) {
+          a.base = layerBase(after, a.layer)
+          a.body = layerBody(after, layersOf(after)[a.layer - 1]!, prov)
+        }
+        let pr = pullAction(after, a, fakeGh) rescue {
           err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
         }
         if (pr.state == "ERROR") {
@@ -808,10 +895,15 @@ type Factory {
           # as the builder left it: the owner may have updated it before
           # merging.
           let later = s.synced < s.round.gate
-          if (later and pr.state == "MERGED" and pr.head != "" and lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) != pr.head) {
+          after = withPulls(after, [pr])
+          let checkTip = fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
+          let current = if (checkTip) { lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) } else { "" }
+          if (current != "" and current != pr.head) {
             let rest = a
             rest.action = "open"
-            pulls += [pullAction(s, rest)]
+            let fresh = pullAction(s, rest)
+            pulls += [fresh]
+            after = withPulls(after, [fresh])
             opened = true
           }
         }
@@ -820,7 +912,7 @@ type Factory {
     if (pollError != "") {
       return Observed(pollError: pollError)
     }
-    let after = withPulls(s, pulls)
+    if (fakeGh != null) { return Observed(pulls: pulls, notes: notes) }
     let link: String = null
     let open = currentPulls(after).filter { p => p.state == "OPEN" }
     if (opened and open.length > 1) {
@@ -948,7 +1040,9 @@ type Factory {
   # stack, and the one tool that hands fab its report.
   let spawnReporter(s: State!, pulls: [Pull!]!): String! {
     let slug = repoSlug(s.workstream.repo)
-    let head = branchHead(s)
+    # When merger itself ended Gate, inspect the merged code, not a
+    # deleted or subsequently moved PR branch.
+    let head = if (s.mergedBefore != "") { "" } else { branchHead(s) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${slug}`

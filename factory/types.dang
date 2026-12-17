@@ -126,6 +126,15 @@ type Question {
   design: Boolean! = false
 }
 
+type OwnerRepair {
+  round: Int!
+  guidance: String!
+  # Keep later steers in the ledger brief, but present them once alongside
+  # Retry annotations, in submission order, while this repair is active.
+  briefLength: Int = null
+  updates: [String!]! = []
+}
+
 """
 Round counters.
 """
@@ -284,7 +293,8 @@ type Failure {
   phase: String! = ""
   error: String! = ""
   """
-  Messages for the builder that never reached it; a retry delivers them.
+  An undelivered message, or "kickback" to regenerate the assignment
+  from the saved gate and current branches on Retry.
   """
   pending: String! = ""
   # Owner steers, distinct from pending factory messages (e.g. repairs).
@@ -332,6 +342,14 @@ type State {
   # Cleared on reopen; the TASK and final report retain their history.
   resultEvidence: [String!]! = []
   lastGate: LastGate = null
+  # A saved BLOCK awaiting handoff. An owner assignment survives the
+  # handoff and Build until the next verdict, unlike the write grant
+  # (round.repairGate) which ends at settlement.
+  pendingKickback: Boolean! = false
+  ownerRepair: OwnerRepair = null
+  # An already-merged stack can bypass review or repair without an owner
+  # delivery decision. Empty for ordinary delivery.
+  mergedBefore: String! = ""
   """
   Every gate round that reached a verdict, oldest first: the pull requests'
   footer folds their findings.
@@ -343,6 +361,9 @@ type State {
   The builder's delivery plan, as of its last settle.
   """
   plan: Plan = null
+  # A merge discovered at settlement can invalidate a journal submission.
+  # Keep the last settled plan instead until the builder submits a new one.
+  rejectedPlan: String! = ""
   """
   The builder's answers to gate findings; the latest per round and finding.
   """
