@@ -1,0 +1,203 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const abandonWS = "sample/export"
+
+// Deliver with the demo factory and fake GitHub. Neither the inferred
+// branch namespace nor other PRs on a delivery branch confer ownership.
+func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fakeGitHub) {
+	t.Helper()
+	srv, r := apiServer(t)
+	ctx := t.Context()
+	title := "Export"
+	if stack {
+		title = "Export stack"
+	}
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": title, "path": abandonWS, "repo": "sample/shop", "brief": title}, 201, nil)
+	eventually(t, "gate", func() bool { qs, _ := r.Store.Questions(ctx, abandonWS, true); return len(qs) == 1 })
+	if _, err := r.Answer(ctx, abandonWS+":Q-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	var state demoState
+	eventually(t, "drafts", func() bool {
+		_, raw, _ := r.Store.Workstream(ctx, abandonWS)
+		state = demoState{}
+		return json.Unmarshal(raw, &state) == nil && len(state.PRs) > 0 && state.PRs[0]["state"] == "OPEN" && !r.SessionHeld(ctx, abandonWS)
+	})
+	gh := &fakeGitHub{pulls: map[string]GitHubPull{}}
+	for _, pr := range state.PRs {
+		n := int(pr["number"].(float64))
+		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = GitHubPull{Number: n, Branch: pr["branch"].(string), State: "OPEN", Draft: true}
+	}
+	gh.pulls["sample/shop#401"] = GitHubPull{Number: 401, Branch: state.PRs[0]["branch"].(string), State: "OPEN", Draft: true}
+	r.GitHub = gh
+	return srv, r, gh
+}
+
+type partialGitHub struct {
+	*fakeGitHub
+	fail int
+}
+
+func (g partialGitHub) ClosePull(ctx context.Context, repo string, n int) error {
+	if n == g.fail {
+		return errors.New("permission denied")
+	}
+	return g.fakeGitHub.ClosePull(ctx, repo, n)
+}
+
+func TestAbandonStack(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	// Another owner's PR in the same repo, and a PR from a nested workstream.
+	for i, b := range []string{"someone/feature", "fab/" + ws + "/other/1-feature"} {
+		n := 500 + i
+		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = GitHubPull{Number: n, Branch: b, State: "OPEN", Draft: true}
+		if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_insert(state,'$.prs[#]',json_object('number',?,'branch',?,'repo','sample/shop','draft',json('true'),'state','OPEN')) WHERE id=?`, n, b, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) < 2 || len(p.Pulls) != len(gh.pulls)-3 {
+		t.Fatalf("expected only the stack: %+v", p)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 409, nil)
+	call(t, srv, "POST", url, DeleteOptions{CloseDraftPRs: true}, 409, nil)
+	if len(gh.calls) != 0 {
+		t.Fatal(gh.calls)
+	}
+	r.GitHub = partialGitHub{gh, p.Pulls[1].Number}
+	var problem struct{ Error string }
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
+	if phaseOf(t, r, ws) != "deliver" || len(gh.calls) != 1 || !strings.Contains(problem.Error, "permission denied") || !strings.Contains(problem.Error, "closed #") {
+		t.Fatal(problem, gh.calls)
+	}
+	r.GitHub = gh
+	call(t, srv, "GET", url, nil, 200, &p)
+	if p.Pulls[0].Closable {
+		t.Fatal(p)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	for i, pr := range p.Pulls {
+		if gh.calls[i] != fmt.Sprintf("close sample/shop#%d", pr.Number) {
+			t.Fatal(gh.calls)
+		}
+	}
+	if len(gh.calls) != len(p.Pulls) || phaseOf(t, r, ws) != "abandoned" {
+		t.Fatal(gh.calls)
+	}
+}
+
+func TestAbandonChanged(t *testing.T) {
+	for _, change := range []string{"closed", "ready", "fork", "unavailable"} {
+		t.Run(change, func(t *testing.T) {
+			srv, r, gh := deliveredDrafts(t, false)
+			url := wsURL(abandonWS) + "/abandon"
+			var p abandonPreview
+			call(t, srv, "GET", url, nil, 200, &p)
+			k := fmt.Sprintf("sample/shop#%d", p.Pulls[0].Number)
+			pr := gh.pulls[k]
+			switch change {
+			case "closed":
+				pr.State = "CLOSED"
+			case "ready":
+				pr.Draft = false
+			case "fork":
+				pr.Fork = true
+			case "unavailable":
+				gh.failPulls = true
+			}
+			gh.pulls[k] = pr
+			call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, nil)
+			if change == "ready" || change == "closed" {
+				call(t, srv, "GET", url, nil, 200, &p)
+				if p.Pulls[0].Closable {
+					t.Fatal(p)
+				}
+				want := 409
+				if change == "closed" {
+					want = 200
+				}
+				call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, want, nil)
+			}
+			if len(gh.calls) != 0 || change != "closed" && phaseOf(t, r, abandonWS) != "deliver" {
+				t.Fatal(gh.calls)
+			}
+		})
+	}
+}
+
+type oldHeldFactory struct{ Factory }
+
+func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {
+	if ws == abandonWS {
+		return Machine{}, nil // old machine lacks the abandonment edge
+	}
+	return f.Factory.Machine(ctx, ws)
+}
+
+func TestAbandonParkedAfterSteer(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	ctx := t.Context()
+	const ws = abandonWS
+	const id = ws + "/which"
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": id, "kind": "QUESTION", "blocking": true, "text": "Which format?"}, 201, nil)
+	call(t, srv, "POST", "/v1/notes", map[string]any{"id": ws + "/data", "kind": "RESULT", "text": "Prior investigation"}, 201, nil)
+	if _, err := r.Steer(ctx, ws, "Revisit format"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "parked", func() bool {
+		w, _, _ := r.Store.Workstream(ctx, ws)
+		return w.Phase == "build" && slices.Equal(w.WaitingOn, []string{id})
+	})
+	url := wsURL(ws) + "/abandon"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if !slices.Equal(p.Questions, []string{id}) || len(p.Pulls) != 1 || !p.Pulls[0].Closable {
+		t.Fatal(p)
+	}
+	before, _ := r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws)
+	r.Factory = oldHeldFactory{r.Factory}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	eventually(t, "released", func() bool { return !r.SessionHeld(ctx, ws) })
+	w, _, _ := r.Store.Workstream(ctx, ws)
+	if w.Phase != "abandoned" || len(w.WaitingOn) != 0 || len(gh.calls) != 1 {
+		t.Fatal(w, gh.calls)
+	}
+	for _, n := range []string{id, ws} {
+		note, _, err := r.Store.Note(ctx, n)
+		if err != nil || note.Status != "DROPPED" || note.Rev != 2 {
+			t.Fatal(note, err)
+		}
+	}
+	if n, _, _ := r.Store.Note(ctx, ws+"/data"); n.Text != "Prior investigation" {
+		t.Fatal(n)
+	}
+	var needs struct{ Needs []Need }
+	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
+	if len(needs.Needs) > 0 {
+		t.Fatal(needs)
+	}
+	if _, err := r.Steer(ctx, ws, "Restart"); !errors.Is(err, errAbandoned) {
+		t.Fatal(err)
+	}
+	if _, err := r.Tick(ctx, ws); !errors.Is(err, errAbandoned) {
+		t.Fatal(err)
+	}
+	after, _ := r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws)
+	if before != after {
+		t.Fatal("steer after abandon")
+	}
+}

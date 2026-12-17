@@ -112,14 +112,12 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let stale = f.step(state: nextState(both), event: answerEv("Q-1", "Retry"))
   assert { parsed(stale).sends.isEmpty and parsed(stale).state.questions.map { q => q.id } == ["Q-2"] }
   let retry = JSON.encode({{kind: "answered", question: "Q-2", answer: "Retry", delivery: {{}}}})
-  # Reopening after Abandon: a replacement gets the old steers and
-  # images as history, not as part of its newest instruction.
+  # Abandoned work never looks up or replaces its builder.
   let abandoned = nextState(stepOf(f, nextState(again), answerEv("Q-2", "Abandon"), none))
   let retired: {{failure: {{steers: [Decoded!]!, guidance: [String!]!, images: [Decoded!]!, imageGroups: [Decoded!]!}}!}}! = JSON.decode(abandoned)
   assert { retired.failure.steers.isEmpty and retired.failure.guidance.isEmpty and retired.failure.images.isEmpty and retired.failure.imageGroups.isEmpty }
   let reopened = parsed(f.step(state: abandoned.replace(probe, "gone-" + Random.string), event: steerEv("Just rename it.")))
-  let replacement = reopened.waits[0]!.agent
-  checkSteerBlocks(replacement, 1, opening, ids, captions, pngs, [first, second, text, "it is why you were started:\n> Just rename it."])
+  assert { reopened.waits.isEmpty and reopened.sends.isEmpty }
 
   # Retry guidance can be the only outstanding input before a new steer.
   let buildError = nextState(stepOf(f, ready, ev("tick"), lookup))

@@ -4,7 +4,7 @@
 # the plan rules are the delivery module's (Delivery.planProblems), so the
 # builder's tool and these rules refuse the same plans, canned ones included.
 
-let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed"]
+let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed", "abandoned"]
 
 # Every transition decide can emit. fab-dev's factory checks assert that
 # each canned scenario's transitions are listed here.
@@ -24,6 +24,10 @@ let edges: [Edge!]! = [
   Edge(from: "failed", to: "build"),
   Edge(from: "failed", to: "gate"),
   Edge(from: "failed", to: "deliver"),
+  Edge(from: "failed", to: "abandoned"),
+  Edge(from: "deliver", to: "abandoned"),
+  Edge(from: "gate", to: "abandoned"),
+  Edge(from: "build", to: "abandoned"),
 ]
 
 # Automatic kick-backs before a completed BLOCK waits for the owner.
@@ -171,7 +175,7 @@ type Step {
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
   }
 
-  # Into "failed" without a question (the owner chose it).
+  # Record the diagnostic before asking about retry.
   let stop(where: String!, error: String!): Step! {
     let d = if (current == "failed") { self } else { move("failed", error) }
     # A new failure supersedes the old Retry even on failed -> failed,
@@ -203,6 +207,7 @@ type Step {
 # "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
+  if (phase == "abandoned" or e.kind == "abandon") { return "" }
   # The builder has already settled. Only a steer (normally the answer
   # to the last blocking note) needs a live builder again.
   if (!s.waitingOn.isEmpty and (e.kind != "steer" or !e.waitingOn.isEmpty)) {
@@ -335,6 +340,19 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
     s.rejectedPlan = replacementState(s, e.delivery.plan).rejectedPlan
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
+  let phase = s.workstream.phase
+  if (phase == "abandoned") { return d }
+  if (e.kind == "abandon" and (phase == "deliver" or phase == "failed" or (phase == "build" and !s.waitingOn.isEmpty) or (phase == "gate" and s.questions.any { q => q.kind == "gate-cap" }))) {
+    d.state.prs = s.prs.map { p =>
+      let update = e.retired.find { x => x.number == p.number and x.branch == p.branch }
+      if (update != null) {
+        p.state = update.state
+        p.draft = update.draft
+      }
+      p
+    }
+    return abandon(d)
+  }
   if (!s.waitingOn.isEmpty and e.kind != "steer") {
     return d
   }
@@ -915,6 +933,19 @@ let placeholders(s: State!): [Pull!]! {
   } + missing.map { l => Pull(repo: slug, branch: l.branch, base: layerBase(s, l.layer), layer: l.layer) }
 }
 
+let abandon(d: Step!): Step! {
+  let f = d.state.failure
+  let r = d.move("abandoned", "abandoned by the owner")
+  if (f != null) { r.state.failure = Failure(phase: f.phase, error: f.error) }
+  r.state.waitingOn = []
+  r.state.pendingSteers = []
+  let rep = r.state.report
+  if (rep != null and rep.status == "writing") {
+    r.state.report = ReportRun(round: rep.round, status: "failed")
+  }
+  r
+}
+
 let answered(d: Step!, e: Event!, o: Observed!): Step! {
   let id = e.question ?? ""
   let q = questionOf(d.state, id)
@@ -933,7 +964,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
       return r.move("deliver", "the owner chose to deliver despite the gate").andTick
     }
     if (i == 2) {
-      return r.stop("gate", "stopped by the owner")
+      return abandon(r)
     }
     r.state.ownerRepair = OwnerRepair(round: r.state.round.gate, guidance: guidanceOf(d.state, e), briefLength: r.state.workstream.brief.length)
     r.state.pendingKickback = true
@@ -941,7 +972,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   }
   if (q.kind == "pr-closed") {
     if (i == 2) {
-      return r.stop("deliver", "abandoned by the owner after its pull request was closed")
+      return abandon(r)
     }
     let err = o.error
     if (err != null) {
@@ -965,9 +996,7 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
 let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
   let f = d.state.failure
   if (i == 1) {
-    # Retire the delivery batch, not the diagnostic or workstream history.
-    if (f != null) { d.state.failure = Failure(phase: f.phase, error: f.error) }
-    return d.note("the owner abandoned the workstream")
+    return abandon(d)
   }
   let where = if (f != null) { f.phase } else { "build" }
   if (d.state.pendingKickback and d.state.ownerRepair != null) {

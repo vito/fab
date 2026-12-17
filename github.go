@@ -33,6 +33,7 @@ type GitHubPull struct {
 	State  string `json:"state"` // OPEN, CLOSED or MERGED
 	Draft  bool   `json:"isDraft"`
 	Branch string `json:"headRefName"`
+	Fork   bool   `json:"isCrossRepository"`
 }
 
 // gh runs the host's gh, with what gh said on stderr in its error.
@@ -101,7 +102,7 @@ func (g GHPulls) MergedHead(ctx context.Context, repo string, number int, branch
 
 func (g GHPulls) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
 	out, err := g.gh(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-		"--json", "number,url,state,isDraft,headRefName", "--limit", "100")
+		"--json", "number,url,state,isDraft,headRefName,isCrossRepository", "--limit", "100")
 	if err != nil {
 		return nil, err
 	}

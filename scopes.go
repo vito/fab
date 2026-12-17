@@ -219,7 +219,7 @@ func BuildNoteIndex(notes []Note, wss []Workstream, agents []AgentRow) *NoteInde
 		}
 	}
 	for _, w := range wss {
-		if w.Phase != "done" && w.Phase != "failed" {
+		if w.Phase != "done" && w.Phase != "failed" && w.Phase != "abandoned" {
 			markAbove(w.ID)
 		}
 	}

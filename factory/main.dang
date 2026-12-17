@@ -9,7 +9,7 @@
 #
 # Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
 # done, or build -> done with finishWithResults (the builder supplies
-# the private final report and evidence), with "failed" beside it. `machine` publishes the phases and every
+# the private final report and evidence), with "failed" and terminal "abandoned" beside it. `machine` publishes the phases and every
 # transition a step may emit; the runner refuses a step whose transitions
 # are not all listed. The exact shapes are the types in types.dang and the
 # docs on `step`.
@@ -37,7 +37,7 @@
 fab's rules. Stores nothing: the runner holds each workstream's state and
 calls `step` in the workstream's own engine session, where the agents a step
 spawns live. Contract v0: the trivial lane (intake, build, gate, deliver,
-done, and failed).
+done, failed and abandoned).
 """
 type Factory {
   let token: Secret = null
@@ -141,7 +141,7 @@ type Factory {
   """
   The state machine, as JSON:
 
-      {"phases": ["intake", "build", "gate", "deliver", "done", "failed"],
+      {"phases": ["intake", "build", "gate", "deliver", "done", "failed", "abandoned"],
        "transitions": [{"from": "intake", "to": "build"}, ...]}
 
   Every transition `step` can emit is listed. The runner refuses a step
@@ -287,13 +287,16 @@ type Factory {
     plan and the last gate report, so the runner may release the sessions
     of done and failed workstreams.
   - answered: "failed" Retry returns to the failed phase (resuming the
-    builder, or respawning it if it is gone or stopped); Abandon stays
-    failed. "gate-cap": kick back (free text: kick back with it as
+    builder, or respawning it if it is gone or stopped); Abandon retires it.
+    "gate-cap": kick back (free text: kick back with it as
     guidance), accept risk and deliver a draft with BLOCK intact, or stop.
     "gate-incomplete": rerun or deliver anyway. "pr-closed": Reopen
     (also any free text) reopens the closed
     ones with gh; "Open a new PR" opens new ones for their branches;
-    Abandon -> failed, without a question.
+    Abandon and gate Stop -> abandoned, without a question.
+  - abandon: owner-confirmed retirement in deliver, parked build, failed
+    or gate-cap. The runner verifies recorded PRs before committing it.
+    Abandoned is terminal: even steers have no effect.
   - Errors in any effect -> failed, with a "failed" question. A message
     that could not reach the builder fails the step too, and is kept in
     failure.pending until a retry can deliver it. Keep owner steers and

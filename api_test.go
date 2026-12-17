@@ -277,7 +277,7 @@ func TestAPISessionHeld(t *testing.T) {
 	call(t, srv, "POST", "/v1/questions/"+d.Questions[0].ID+"/answer", map[string]string{"answer": "B"}, 200, nil)
 	eventually(t, "abandoned, released", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
-		return d.Session == "released"
+		return d.Session == "released" && d.Workstream.Phase == "abandoned"
 	})
 }
 

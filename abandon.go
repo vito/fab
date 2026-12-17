@@ -1,0 +1,328 @@
+package fab
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"time"
+)
+
+var (
+	errAbandoned      = errors.New("this workstream was abandoned and cannot be restarted")
+	errPreviewAbandon = errors.New("review Abandon on the workstream first: the preview is missing or has changed")
+)
+
+// The old answer endpoint (including option letters and annotations) must
+// not offer a back door around review of a stack or blocking questions.
+func abandons(q Question, answer string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
+	a := strings.TrimSpace(first)
+	switch q.Kind {
+	case "failed":
+		return strings.EqualFold(a, "b") || strings.EqualFold(a, "Abandon")
+	case "pr-closed":
+		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Abandon")
+	case "gate-cap":
+		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Stop")
+	}
+	return false
+}
+
+type abandonPreview struct {
+	Token     string       `json:"token"`
+	Pulls     []DeletePull `json:"pulls"`
+	Questions []string     `json:"questions"`
+}
+
+// Limit retirement to questions belonging directly to this TASK. In
+// particular, neither child TASKs nor explicit dependencies are ours.
+func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string) ([]Note, error) {
+	x, err := taskOwnership(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for id, n := range x.Notes {
+		if n.NeedsAnswer() {
+			if task, ok := x.EnclosingTask(id); ok && task.ID == ws {
+				ids = append(ids, id)
+			}
+		}
+	}
+	slices.Sort(ids)
+	var notes []Note
+	for _, id := range ids {
+		n, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, id))
+		if err != nil {
+			return nil, err
+		}
+		notes = append(notes, n)
+	}
+	return notes, nil
+}
+
+// Unlike deletion we never enumerate a branch prefix. Require both a
+// numbered delivery record and our own layer in the target repository;
+// then match that exact PR, not another PR with the same head name.
+func (r *Runner) readDeliveryPull(ctx context.Context, pr DeletePull) (DeletePull, error) {
+	if r.GitHub == nil {
+		return pr, errors.New("cannot verify delivery PRs without GitHub")
+	}
+	prs, err := r.previewPulls(ctx, pr.WS, pr.Repo, pr.Branch)
+	if err != nil {
+		return pr, err
+	}
+	for _, live := range prs {
+		if live.Number == pr.Number && (live.State == "OPEN" || live.State == "CLOSED" || live.State == "MERGED") {
+			return live, nil
+		}
+	}
+	return pr, fmt.Errorf("cannot verify %s#%d on %s", pr.Repo, pr.Number, pr.Branch)
+}
+
+func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (abandonPreview, error) {
+	p := abandonPreview{Pulls: []DeletePull{}, Questions: []string{}}
+	var st struct {
+		PRs       []trackedPull  `json:"prs"`
+		Questions []QuestionSpec `json:"questions"`
+	}
+	if err := json.Unmarshal(state, &st); err != nil {
+		return p, err
+	}
+	cap := slices.ContainsFunc(st.Questions, func(q QuestionSpec) bool { return q.Kind == "gate-cap" })
+	if w.Phase != "deliver" && w.Phase != "failed" && !(w.Phase == "build" && len(w.WaitingOn) > 0) && !(w.Phase == "gate" && cap) {
+		return p, fmt.Errorf("cannot abandon during %s", w.Phase)
+	}
+	tx, err := r.Store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return p, err
+	}
+	qs, err := abandonQuestions(ctx, tx, w.ID)
+	tx.Rollback()
+	if err != nil {
+		return p, err
+	}
+	for _, q := range qs {
+		p.Questions = append(p.Questions, q.ID)
+	}
+	repo := repoName(w.Repo)
+	for _, t := range st.PRs {
+		if t.Number == nil || !ownBranch(w.ID, t.Branch) || !branchSegmentRE.MatchString(path.Base(t.Branch)) || (t.Repo != "" && !strings.EqualFold(repoName(t.Repo), repo)) {
+			continue
+		}
+		pr, err := r.readDeliveryPull(ctx, DeletePull{WS: w.ID, Repo: repo, Number: *t.Number, Branch: t.Branch})
+		if err != nil {
+			return p, err
+		}
+		p.Pulls = append(p.Pulls, pr)
+	}
+	p.Token = abandonToken(w, state, p.Pulls, qs)
+	return p, nil
+}
+
+func abandonToken(w Workstream, state State, pulls []DeletePull, qs []Note) string {
+	data, _ := json.Marshal([]any{"abandon", w.ID, w.CreatedAt, state, pulls, qs})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// Synchronous and exclusive like upgrade. Never enqueue an unverified
+// abandon for replay after a crash. Preview again after partial success:
+// only drafts still open will require confirmation and a close call.
+func (r *Runner) abandon(ctx context.Context, ws string, o DeleteOptions, answer *Question) (err error) {
+	r.deleteMu.RLock()
+	defer r.deleteMu.RUnlock()
+	use := r.sessionLock(ws)
+	// A previous attempt may still be releasing its housekeeping session.
+	for deadline := time.Now().Add(time.Second); !use.TryLock(); {
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return errors.New("workstream busy; try again when idle")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer use.Unlock()
+	w, raw, err := r.Store.Workstream(ctx, ws)
+	if err != nil {
+		return err
+	}
+	if w.Phase == "abandoned" {
+		return errAbandoned
+	}
+	if pending, err := r.Store.PendingEvents(ctx, ws); err != nil {
+		return err
+	} else if len(pending) != 0 {
+		return errors.New("pending event; try again when idle")
+	}
+	if prompts, err := r.Store.Prompts(ctx, PromptQuery{WS: ws, Pending: true}); err != nil {
+		return err
+	} else if len(prompts) != 0 {
+		return errors.New("resolve pending prompts first")
+	}
+	state := State(raw)
+	p, err := r.planAbandon(ctx, w, state)
+	if err != nil {
+		return err
+	}
+	if answer != nil {
+		if len(p.Pulls)+len(p.Questions) > 0 {
+			return errPreviewAbandon
+		}
+	} else if p.Token != o.Token || o.DeleteBranches {
+		return errPreviewAbandon
+	}
+	for _, pr := range p.Pulls {
+		if pr.State == "OPEN" && (!o.CloseDraftPRs || !pr.Closable) {
+			return fmt.Errorf("%s#%d is open; close it before abandoning", pr.Repo, pr.Number)
+		}
+	}
+	r.sessionUsed(ws)
+	defer r.Kick(ws) // release idle sessions, including after a failed close
+	ctx = WithHousekeeping(ctx)
+	session := ws
+	m, err := r.Factory.Machine(ctx, session)
+	if err != nil {
+		return err
+	}
+	if !m.Allows(w.Phase, "abandoned") {
+		// A held session can predate this edge, and parked builds cannot
+		// upgrade. Ask the installed rules in isolation without replacing
+		// the builder. Numeric branch segments are reserved from WS paths.
+		if r.Sessions == nil {
+			return errors.New("factory does not support abandonment")
+		}
+		session = "0-abandon/" + ws
+		defer r.Sessions.Release(session)
+		m, err = r.Factory.Machine(ctx, session)
+		if err != nil {
+			return err
+		}
+		if !m.Allows(w.Phase, "abandoned") {
+			return errors.New("upgrade the installed factory before abandoning")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
+	var closed []int
+	defer func() {
+		if err != nil && len(closed) > 0 {
+			err = fmt.Errorf("closed %s; not abandoned: %w. Preview again to retry", joinNumbers(closed), err)
+		}
+	}()
+	// Recheck just before each close, including later layers of a stack.
+	for _, pr := range p.Pulls {
+		if !pr.Closable {
+			continue
+		}
+		live, err := r.readDeliveryPull(ctx, pr)
+		if err != nil {
+			return err
+		}
+		if live != pr {
+			return errPreviewAbandon
+		}
+		if err := r.closeDraft(ctx, live); err != nil {
+			return fmt.Errorf("closing #%d: %w", pr.Number, err)
+		}
+		closed = append(closed, pr.Number)
+	}
+	retired := slices.Clone(p.Pulls)
+	for i, pr := range retired {
+		live, err := r.readDeliveryPull(ctx, pr)
+		if err != nil {
+			return err
+		}
+		if live.State == "OPEN" {
+			return fmt.Errorf("#%d is still open", pr.Number)
+		}
+		retired[i] = live
+	}
+	body := map[string]any{"kind": "abandon", "retired": retired}
+	if answer != nil {
+		body = map[string]any{"kind": "answered", "question": answer.Key, "answer": *answer.Answer}
+	}
+	event, _ := json.Marshal(body)
+	result, err := r.Factory.Step(ctx, session, state, event)
+	if err != nil {
+		return err
+	}
+	var res StepResult
+	if err := json.Unmarshal(result, &res); err != nil {
+		return err
+	}
+	if err := Validate(state, res, m); err != nil {
+		return err
+	}
+	if res.State.Phase() != "abandoned" || res.Again || len(res.Waits)+len(res.Sends)+len(res.State.QuestionIDs()) != 0 {
+		return errors.New("factory did not retire this workstream")
+	}
+	tx, err := r.Store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e WHERE ws=? AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq=e.seq))`, ws).Scan(&busy); err != nil {
+		return err
+	}
+	qs, err := abandonQuestions(ctx, tx, ws)
+	if err != nil {
+		return err
+	}
+	if busy || abandonToken(w, state, p.Pulls, qs) != p.Token {
+		return errPreviewAbandon
+	}
+	for _, q := range qs {
+		q.Status = "DROPPED"
+		if _, err := putNote(ctx, tx, q, "note.recorded"); err != nil {
+			return err
+		}
+	}
+	var ev Event
+	if answer == nil {
+		ev, err = appendEvent(ctx, tx, ws, body)
+	} else {
+		*answer, ev, err = answerQuestion(ctx, tx, ws, answer.Key, *answer.Answer, true)
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.Store.applyStep(ctx, tx, ev, result, res, nil); err != nil {
+		return err
+	}
+	r.unwatch(ws, nil)
+	r.publish()
+	return nil
+}
+
+func (s *server) abandon(w http.ResponseWriter, req *http.Request) {
+	ctx, ws := req.Context(), req.PathValue("ws")
+	if req.Method == http.MethodPost {
+		var o DeleteOptions
+		if !readBody(w, req, &o) {
+			return
+		}
+		if err := s.r.abandon(ctx, ws, o, nil); err != nil {
+			httpError(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"abandoned": true})
+		return
+	}
+	stream, raw, err := s.st.Workstream(ctx, ws)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	p, err := s.r.planAbandon(ctx, stream, State(raw))
+	if err != nil {
+		httpError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}

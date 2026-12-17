@@ -396,6 +396,8 @@ What happened. kind is "created", "agent-settled" (handle), "answered"
 (question, answer), "steer" (text and optional private images) or "tick".
 """
 type Event {
+  # Runner-verified outcomes for recorded delivery PRs at abandonment.
+  retired: [Pull!]! = []
   kind: String!
   # Private step inputs, never part of State or the stored event.
   writer: String! = ""
