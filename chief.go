@@ -20,7 +20,7 @@ type chiefRuntime interface {
 
 type chiefTurn interface {
 	observe(context.Context, ...followup) (state string, output []AgentMessage, err error)
-	control(ctx context.Context, pause bool) error
+	control(ctx context.Context, action chiefAction) error
 	send(ctx context.Context, text string) (ref string)
 }
 
@@ -59,7 +59,7 @@ func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTu
 			// After commit a disconnected browser cannot cancel dispatch.
 			t, err := r.Store.thread(r.ctx, id)
 			if err == nil {
-				r.watchChief(t, false)
+				r.watchChief(t, startChief)
 			}
 			return t, err
 		}
@@ -84,23 +84,87 @@ func (r *Runner) sendChief(ctx context.Context, id, text, model string, pausedTu
 	}
 }
 
-func (r *Runner) watchChief(t thread, attach bool) {
+// A retry is conditional on the exact failure the owner saw. Unlike an
+// ordinary send it must never become a follow-up on a racing turn.
+func (r *Runner) retryChief(ctx context.Context, id, failedAt string) (thread, error) {
+	if !r.ownsThread(id) {
+		return nil, ErrNotFound
+	}
+	r.chiefStart.Lock()
+	defer r.chiefStart.Unlock()
+	if _, busy := r.chiefs.Load(id); busy {
+		return nil, errBusy
+	}
+	t, err := r.Store.thread(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	x := t.latest()
+	if x.State != "failed" || x.UpdatedAt != failedAt {
+		return nil, errBusy
+	}
+	mode := startChief
+	if hs, ok := r.Sessions.(heldSessioner); ok && x.Handle != "" {
+		if _, _, held := hs.HeldSession(x.session()); held {
+			mode = retryStep
+		}
+	}
+	if mode == startChief && !r.Chief.canStart() {
+		return nil, errors.New("chief unavailable")
+	}
+	if err := r.Store.retryTurn(ctx, x, mode == retryStep); err != nil {
+		return nil, err
+	}
+	t, err = r.Store.thread(r.ctx, id)
+	if err == nil {
+		r.watchChief(t, mode)
+	}
+	return t, err
+}
+
+type chiefAction int
+
+const (
+	startChief chiefAction = iota
+	recoverChief
+	retryStep
+	pauseChief
+	resumeChief
+)
+
+func (r *Runner) watchChief(t thread, mode chiefAction) {
 	w := &chiefWorker{commands: make(chan chiefCommand), done: make(chan struct{})}
 	id := t.latest().ID
 	r.chiefs.Store(id, w)
 	go func() {
 		defer close(w.done)
 		defer r.chiefs.CompareAndDelete(id, w)
-		w.run(r, t, attach)
+		if mode == startChief && len(t) > 1 {
+			prev := t[len(t)-2]
+			if prev.State == "failed" && prev.Handle != "" {
+				r.releaseFailedChief(prev.ID, prev.Number, prev.LastFailedAt)
+			}
+		}
+		w.run(r, t, mode)
 	}()
 }
 
-func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
+func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
+	attach := mode != startChief
 	ctx := r.ctx
 	x := t.latest()
 	base := len(t) // accepted inputs plus all earlier outputs
 	for _, prior := range t[:len(t)-1] {
 		base += len(prior.Output)
+	}
+	if mode == retryStep {
+		// A retry starts a new engine loop on the same handle. Reset the
+		// optional preview before exposing the cursor or resuming.
+		if hs, ok := r.Sessions.(heldSessioner); ok {
+			if _, info, held := hs.HeldSession(x.session()); held {
+				info.requestDisplay(ctx, "POST", x.Handle, x.LastFailedAt, x.nextStep())
+			}
+		}
 	}
 	if attach {
 		w.publishCursor(base, x)
@@ -122,7 +186,14 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			err := r.Store.checkpoint(ctx, x)
 			if err == nil {
 				w.publishCursor(base, x)
-				if !x.active() {
+				if x.State == "failed" && x.Handle != "" {
+					r.keepFailedChief(x.ID, x.Number, time.Now())
+				} else if !x.active() {
+					if x.State == "failed" {
+						// A launch failure has no agent. Retry can start the next
+						// turn in its own session while this holder shuts down.
+						r.chiefs.CompareAndDelete(x.ID, w)
+					}
 					retire()
 				}
 				return true
@@ -148,22 +219,19 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 		x.State = "failed"
 		if attach {
 			x.State = "interrupted"
-		} else {
-			why := ""
-			if err != nil {
-				why = err.Error()
-			}
-			x.Failure = chiefFailure("Chief launch failed", why)
+		} else if err != nil {
+			x.Failure = err.Error()
 		}
 		save()
 		return
 	}
-	if !attach {
-		if !save() {
+	var resumeErr error
+	if mode != recoverChief {
+		if !attach && !save() {
 			return
 		}
 		// A lost response is ambiguous. Observe, don't retry the resume.
-		_ = c.control(ctx, false)
+		resumeErr = c.control(ctx, mode)
 	}
 	var cmd *chiefCommand
 	for ctx.Err() == nil {
@@ -176,7 +244,11 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			if reporter, ok := c.(interface{ failure(context.Context) string }); ok {
 				x.Failure = reporter.failure(ctx)
 			}
+			if resumeErr != nil {
+				x.Failure = "Resume: " + resumeErr.Error() + "\n" + x.Failure
+			}
 		}
+		resumeErr = nil // only relevant if the first observation is still FAILED
 		changed := state != x.State || !reflect.DeepEqual(out, x.Output)
 		x.State, x.Output = state, out
 		// Dagger clears the mailbox synchronously, even if the step is
@@ -241,7 +313,11 @@ func (w *chiefWorker) run(r *Runner, t thread, attach bool) {
 			if req.pause && x.markOutstanding("", "requested") && !save() {
 				return
 			}
-			if err := c.control(ctx, req.pause); err != nil {
+			action := resumeChief
+			if req.pause {
+				action = pauseChief
+			}
+			if err := c.control(ctx, action); err != nil {
 				req.result <- errors.New("control outcome unknown; check the conversation")
 				continue
 			}
@@ -314,6 +390,35 @@ func (r *Runner) ownsThread(id string) bool {
 	return strings.HasPrefix(id, demoPrefix) == r.demoChief()
 }
 
+// Keep a failed agent available for Retry, but don't leave an abandoned
+// holder running indefinitely. An earlier timer must not retire a retry
+// (including a retry that has already failed again).
+const failedChiefTTL = 30 * time.Minute
+
+func (r *Runner) keepFailedChief(id string, number int, failed time.Time) {
+	time.AfterFunc(time.Until(failed.Add(failedChiefTTL)), func() {
+		r.releaseFailedChief(id, number, failed.UTC().Format(timeFormat))
+	})
+}
+
+func (r *Runner) releaseFailedChief(id string, number int, cutoff string) {
+	if r.Sessions == nil || r.ctx.Err() != nil {
+		return
+	}
+	// Compete with retryTurn in the database. Stopping a holder can take
+	// seconds; don't block sends in unrelated conversations on chiefStart.
+	res, err := r.Store.db.ExecContext(r.ctx, `UPDATE conversation_turns SET handle=''
+		WHERE id=? AND turn=? AND state='failed' AND handle!='' AND last_failed_at<=?`, id, number, cutoff)
+	if err != nil {
+		log.Printf("conversation %s: release failed chief: %v", id, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		x := turn{threadSummary: threadSummary{ID: id}, Number: number}
+		r.Sessions.Release(x.session())
+	}
+}
+
 func (r *Runner) recoverChiefs(ctx context.Context) error {
 	if r.Chief == nil {
 		return nil
@@ -324,14 +429,26 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 	}
 	active := map[string]bool{}
 	for _, s := range list {
-		if s.active() && r.ownsThread(s.ID) {
-			t, err := r.Store.thread(ctx, s.ID)
-			if err != nil {
-				return err
-			}
-			active[t.latest().session()] = true
-			r.watchChief(t, true)
+		if !r.ownsThread(s.ID) || (!s.active() && s.State != "failed") {
+			continue
 		}
+		failed, _ := time.Parse(timeFormat, s.LastFailedAt)
+		if s.State == "failed" && time.Since(failed) >= failedChiefTTL {
+			continue
+		}
+		t, err := r.Store.thread(ctx, s.ID)
+		if err != nil {
+			return err
+		}
+		x := t.latest()
+		if s.active() {
+			r.watchChief(t, recoverChief)
+		} else if x.Handle != "" {
+			r.keepFailedChief(x.ID, x.Number, failed)
+		} else {
+			continue
+		}
+		active[x.session()] = true
 	}
 	if hn, ok := r.Sessions.(heldNamer); ok {
 		for _, name := range hn.HeldNames() {
@@ -363,7 +480,10 @@ func (d DemoChief) open(_ context.Context, t thread, attach bool) (chiefTurn, st
 	}
 	return &demoTurn{ready: time.Now().Add(d.Settle), reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input)}, "demo", nil
 }
-func (d *demoTurn) control(_ context.Context, pause bool) error { d.paused = pause; return nil }
+func (d *demoTurn) control(_ context.Context, action chiefAction) error {
+	d.paused = action == pauseChief
+	return nil
+}
 func (d *demoTurn) send(_ context.Context, text string) string {
 	m := textMessage("USER", text)
 	m.SendIndex = len(d.inbox) + 1

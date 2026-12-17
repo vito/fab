@@ -114,6 +114,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/conversations/{id}/proposals/{action}", s.needRunner(s.reviewProposal))
 	mux.HandleFunc("POST /v1/conversations/{id}/pause", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/resume", s.needRunner(s.controlConversation))
+	mux.HandleFunc("POST /v1/conversations/{id}/retry", s.needRunner(s.retryConversation))
 	mux.HandleFunc("POST /v1/notes", s.callback(s.putNote))
 	// A distinct route so old servers can't silently ignore the retry key.
 	mux.HandleFunc("POST /v1/notes/{nonce}", s.callback(s.putNote))

@@ -151,6 +151,29 @@ func TestLiveReply(t *testing.T) {
 	worker.publishCursor(3, x)
 	emit(chunk("reply001", " late", 9))
 	want(`{"base":4,"blocks":[],"tools":0}`)
+
+	// A new loop on the same handle needs the committed step offset,
+	// even when no exception has arrived to clear the previous preview.
+	x.LastFailedAt = time.Unix(0, 10).UTC().Format(timeFormat)
+	reset, ok := info.requestDisplay(ctx, "POST", x.Handle, x.LastFailedAt, x.nextStep())
+	if !ok || reset.Step != 2 || reset.Tools != 0 || len(reset.Blocks) != 0 {
+		t.Fatalf("retry reset: %+v", reset)
+	}
+	worker.publishCursor(3, x)
+	retried := proto.Clone(loop).(*trace.Span)
+	retried.SpanId, retried.StartTimeUnixNano = []byte("loop-002"), 11
+	reply := response("reply003", x.Handle)
+	reply.ParentSpanId, reply.StartTimeUnixNano = retried.SpanId, 12
+	late := response("reply001", x.Handle)
+	late.Events = []*trace.Span_Event{{Name: "exception"}}
+	emit(chunk("reply001", "stale", 9), chunk("reply003", "Retried", 13))
+	post("TRACES", &trace.TracesData{ResourceSpans: []*trace.ResourceSpans{{ScopeSpans: []*trace.ScopeSpans{{Scope: scope, Spans: []*trace.Span{loop, tool, late, retried, reply}}}}}})
+	want(`{"base":4,"blocks":[{"kind":"TEXT","text":"Retried"}],"tools":0}`)
+	// If the next reset is unavailable, don't show the old step even
+	// though the committed cursor hasn't advanced.
+	x.LastFailedAt = time.Unix(0, 14).UTC().Format(timeFormat)
+	worker.publishCursor(3, x)
+	want(`{"base":4,"blocks":[],"tools":0}`)
 	x.State = "interrupted"
 	worker.publishCursor(3, x)
 	want("null")

@@ -170,6 +170,23 @@ func (s *server) controlConversation(w http.ResponseWriter, r *http.Request) {
 	s.conversation(w, r)
 }
 
+func (s *server) retryConversation(w http.ResponseWriter, r *http.Request) {
+	var in struct{ FailedAt string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	if s.r.Chief == nil || s.r.ctx == nil || s.r.ctx.Err() != nil {
+		httpError(w, 503, errors.New("chief unavailable"))
+		return
+	}
+	t, err := s.r.retryChief(r.Context(), r.PathValue("id"), in.FailedAt)
+	if err != nil {
+		conversationError(w, err)
+		return
+	}
+	s.writeThread(w, r, http.StatusAccepted, t)
+}
+
 func conversationError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errBusy) {
 		httpError(w, http.StatusConflict, err)
