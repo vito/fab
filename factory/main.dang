@@ -240,7 +240,8 @@ type Factory {
     ask once per build round for a missing plan before checking the work
     branch. Still none: note the fallback to one pull request on that
     branch with the workstream title and a placeholder description.
-  - tick in gate: runs the reviewer gate (2 finders) on the top of the
+  - tick in gate: if the entire stack has merged, skip review and go
+    to deliver for completion. Otherwise run the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
     round passes the previous findings and head, so it reviews only what
     changed. The round's finders and editor are returned in `agents`
@@ -262,9 +263,10 @@ type Factory {
     starts "Depends on #N". Then a reporter agent writes the final report
     (a delivered round without one), waited on in deliver and done; its
     report comes back as report.html. Merging is the owner's: every
-    layer's pull request merged at its head -> done. A layer whose branch
-    moved past its merged head (a steer's round after the merge) gets a new
-    pull request. One closed without merging -> a "pr-closed" question. A
+    layer merged -> done. A merged stack prefix stays retired even if its
+    refs move; after full merger a steer starts on fresh names. A single-PR
+    plan can get a new PR on the same branch for work past the merged head.
+    One closed without merging -> a "pr-closed" question. A
     poll gh cannot read is noted and retried; 5 in a row fail the delivery.
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
@@ -531,6 +533,7 @@ type Factory {
       return observeBuilder(if (retry) { forRetry(beforeBatch(s)) } else { s }, guidance, retry)
     }
     if (w == "gate") {
+      if (completedStack(s)) { return Observed() }
       # A retry can follow a restack with no intervening builder settle.
       let snapshot = s
       let plan = refreshHeads(s, s.plan ?? Plan(layers: layersOf(s)))
@@ -863,7 +866,7 @@ type Factory {
           # merging.
           let later = s.synced < s.round.gate
           after = withPulls(after, [pr])
-          let checkTip = fakeGh == null and later and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
+          let checkTip = fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != ""
           let current = if (checkTip) { lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch) } else { "" }
           if (current != "" and current != pr.head) {
             let rest = a

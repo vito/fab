@@ -512,6 +512,12 @@ let gating(d: Step!, o: Observed!): Step! {
   if (err != null) {
     return d.fail("gate", err)
   }
+  # A Gate retry can discover the final merge, even at an owner-updated
+  # head. Record it without inventing a review or advancing its baseline.
+  if (completedStack(d.state)) {
+    d.state.plan = continuedPlan(d.state, d.state.plan!)
+    return d.move("deliver", "the entire stack merged before review").andTick
+  }
   let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
@@ -742,24 +748,21 @@ let allMerged(s: State!): Boolean! {
 }
 
 # What a tick in deliver does for one layer, from the state alone:
-# - "open": no pull request yet; or the last one merged at a head the layer
-#   has moved past (a steer's round after the merge: a new one for the
-#   rest); or the last one was closed and that is settled (ticks wait while
-#   its question is open);
+# - "open": no pull request yet; a follow-up past the merged head outside
+#   the retired prefix; or a settled closure (ticks wait for its answer);
 # - "reopen": the last one was closed and the owner asked to reopen it;
 # - "edit": it is open, and a later gate round finished than its text shows;
 # - "view": it is open: read its state (a merge poll);
-# - "merged": it merged at the layer's head; nothing to do.
+# - "merged": delivered, including every retired stack layer. After the
+#   entire stack merges a new plan starts with fresh branch names.
 let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
   let p = latestPull(s, l.branch)
   if (p == null) {
     return "open"
   }
   if (p.state == "MERGED") {
-    # Merged is delivered, whatever head the owner merged (GitHub's "Update
-    # branch", a suggestion committed in review). Only a later round (a
-    # steer after the merge) can bring new work: then the layer needs a new
-    # pull request unless the builder left it at the merged head.
+    # An owner update can change the merged SHA. Never infer new work
+    # from a mismatch in a retired prefix, even in a later round.
     if (s.synced >= s.round.gate or l.layer <= mergedPrefix(s).length) {
       return "merged"
     }
@@ -1145,21 +1148,22 @@ let layersOf(s: State!): [Layer!]! {
   [Layer(layer: 1, branch: firstBranch(s), head: if (b != null) { b.head } else { "" })]
 }
 
-# The ledger keeps the full plan. Only a contiguous prefix with numbered,
-# merged PRs is history. Leave the tip in play for steers after done.
+# The ledger keeps the full plan. A contiguous prefix of numbered merged
+# stack PRs is history, including the tip once the entire stack merges.
+# An ordinary single-PR plan can still have a follow-up on the same branch.
 let mergedPrefix(s: State!): [Layer!]! {
   let ls = layersOf(s)
+  if (ls.length < 2) { return [] }
   let first = ls.find { l =>
     let p = latestPull(s, l.branch)
-    l.layer == ls.length or p == null or (p.number ?? 0) < 1 or p.state != "MERGED"
+    p == null or (p.number ?? 0) < 1 or p.state != "MERGED"
   }
-  ls.filter { l => l.layer < (first.layer ?? 1) }
+  if (first == null) { return ls }
+  ls.filter { l => l.layer < first.layer }
 }
 
-# On a steer after the entire stack merged, there's no suffix to keep.
 let completedStack(s: State!): Boolean! {
-  let ls = layersOf(s)
-  ls.length > 1 and ls.all { l => latestPull(s, l.branch).state == "MERGED" }
+  activeLayers(s).isEmpty
 }
 
 let activeLayers(s: State!): [Layer!]! {

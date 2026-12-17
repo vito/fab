@@ -754,6 +754,17 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { missing.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
   let onBase = parsed(stepOf(f, resteered, settledEv(builderH), stackPlan("", "b0")))
   assert { onBase.state.failure!.error.contains("2-docs has no commits on top of main") }
+  # Gate was offline. The owner updated and merged #12 at a different
+  # SHA before Retry, then deleted the branch. No review or PR is due.
+  let outage = nextState(stepOf(f, rebuilt, ev("tick"), JSON.encode({{error: "offline"}})))
+  let retryGate = nextState(stepOf(f, outage, answerEv("Q-1", "Retry"), none))
+  let atMerge = f.refreshWith(state: retryGate, event: ev("tick"), gh: mergedGh)
+  let retired = stepOf(f, atMerge, ev("tick"), none)
+  assert { parsed(retired).state.workstream.phase == "deliver" and parsed(retired).state.round.gate == 1 }
+  assert { parsed(retired).state.plan!.layers.map { l => l.head } == ["s1", "s2"] }
+  assert { deliverPlanOf(f, nextState(retired), "").map { a => a.action } == ["merged", "merged"] }
+  assert { parsed(stepOf(f, nextState(retired), ev("tick"), none)).state.workstream.phase == "done" }
+
   let regated = nextState(stepOf(f, rebuilt, ev("tick"), gateSaid("s3", passReport)))
   let rp = deliverPlanOf(f, regated, "")
   assert(message: toString(rp.map { a => [a.branch, a.action, a.base] })) { rp.map { a => [a.action, a.base] } == [["merged", "main"], ["edit", "main"]] }
