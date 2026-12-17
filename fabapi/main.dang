@@ -552,17 +552,20 @@ type Fab {
   # ── Acting: only when the owner asked, in this conversation ───────────
 
   """
-  Start a workstream. Only when the owner asked for it in this
-  conversation, with his title and brief. fab writes its TASK note at path
-  (or adopts the TASK there) and spawns a builder.
+  Start a workstream only when the owner explicitly asks to start it in
+  this conversation. fab writes a TASK at path (or adopts the TASK there)
+  and spawns a builder. For an accepted TASK, use readNote first and keep
+  its path, title and full brief unchanged.
   """
   startWorkstream(
     """
-    A short title.
+    Use the owner's title verbatim if supplied, otherwise a short title.
     """
     title: String!,
     """
-    What to build: the owner's brief, in his words.
+    Preserve supplied wording verbatim. Only when explicitly asked to
+    compose a new handoff, include relevant findings and label your
+    recommendations separately from owner requirements.
     """
     brief: String!,
     """
@@ -607,9 +610,11 @@ type Fab {
   }
 
   """
-  Steer a workstream: the text goes into its brief and to its builder (a
-  done workstream reopens). Only when the owner asked for it in this
-  conversation, with his words.
+  Steer only when the owner explicitly asks to steer this workstream in
+  this conversation. The text goes into its brief and to its builder (a
+  done workstream reopens). Relay supplied wording verbatim. If explicitly
+  asked to compose the steer, include relevant findings and label your
+  recommendations separately from owner requirements.
   """
   steer(
     """
