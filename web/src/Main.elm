@@ -377,7 +377,7 @@ reload : Model -> ( Model, Cmd Msg )
 reload model =
     case model.page of
         Home m ->
-            setPage model ( model.page, Cmd.map HomeMsg (Home.reload m) )
+            Home.reload m |> Tuple.mapBoth Home (Cmd.map HomeMsg) |> setPage model
 
         Workstream m ->
             Workstream.reload m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model

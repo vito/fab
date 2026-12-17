@@ -117,15 +117,33 @@ init _ prefill fragment =
                 ( m, cmd ) =
                     fill p model
             in
-            ( m, Cmd.batch [ reload m, Api.getModels GotModels, cmd ] )
+            reloadWith (Cmd.batch [ Api.getModels GotModels, cmd ]) m
 
         Nothing ->
-            ( model, Cmd.batch [ reload model, Api.getModels GotModels ] )
+            reloadWith (Api.getModels GotModels) model
 
 
-reload : Model -> Cmd Msg
-reload model =
-    Cmd.batch [ Api.getWorkstreams GotWorkstreams, Api.getNeeds "" (GotNeeds model.needsGeneration), Api.getReady "" GotReady ]
+reload : Model -> ( Model, Cmd Msg )
+reload =
+    reloadWith Cmd.none
+
+
+reloadWith : Cmd Msg -> Model -> ( Model, Cmd Msg )
+reloadWith cmd model =
+    readNeeds model
+        |> Tuple.mapSecond (\get -> Cmd.batch [ cmd, Api.getWorkstreams GotWorkstreams, get, Api.getReady "" GotReady ])
+
+
+{-| Sequence every read, including feed and post-answer reloads. A jump's
+response can itself be stale by the time a question reopens.
+-}
+readNeeds : Model -> ( Model, Cmd Msg )
+readNeeds model =
+    let
+        generation =
+            model.needsGeneration + 1
+    in
+    ( { model | needsGeneration = generation }, Api.getNeeds "" (GotNeeds generation) )
 
 
 {-| fill prefills the composer to start a workstream at a ready TASK (its
@@ -206,15 +224,7 @@ without discarding drafts when we're already here.
 jump : String -> Model -> ( Model, Cmd Msg )
 jump fragment model =
     if String.startsWith "answer-" fragment then
-        let
-            -- A read started before the click can neither settle the
-            -- jump nor replace its card after focus has moved.
-            generation =
-                model.needsGeneration + 1
-        in
-        ( { model | jumpTarget = fragment, beforeJump = [ NeedsList ], needsGeneration = generation }
-        , Api.getNeeds "" (GotNeeds generation)
-        )
+        readNeeds { model | jumpTarget = fragment, beforeJump = [ NeedsList ] }
 
     else
         ( { model | beforeJump = [] }, Cmd.none )
@@ -338,7 +348,7 @@ update shared msg model =
                 )
 
         Created (Ok w) ->
-            ( { model | composer = { emptyComposer | status = Started w.id } }, reload model )
+            reload { model | composer = { emptyComposer | status = Started w.id } }
 
         Created (Err e) ->
             setComposer { composer | status = Failed e.message }
@@ -358,7 +368,11 @@ update shared msg model =
                 ( d, cmd, out ) =
                     Delete.update m model.delete
             in
-            ( { model | delete = d }, if out == Nothing then Cmd.map DeleteMsg cmd else reload model )
+            if out == Nothing then
+                ( { model | delete = d }, Cmd.map DeleteMsg cmd )
+
+            else
+                reload { model | delete = d }
 
         NoOp ->
             ( model, Cmd.none )
@@ -369,7 +383,7 @@ handleOut shared out ( model, cmd ) =
     case out of
         Needs.Reload ->
             -- A receipt can also arrive after the reopened card.
-            ( { model | cards = Needs.sync model.needs model.cards }, Cmd.batch [ cmd, reload model ] )
+            reloadWith cmd { model | cards = Needs.sync model.needs model.cards }
 
         Needs.ShowAgent ws handle ->
             ( model, Cmd.batch [ cmd, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ handle) ] )

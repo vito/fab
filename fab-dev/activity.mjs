@@ -102,6 +102,8 @@ try {
   await notice.dispatchEvent('animationend');
   await notice.waitFor({ state: 'detached' });
 
+  await post('notes', { ...extra, status: 'DROPPED' });
+
   // A hidden tab catches up silently. Removing the newest question can
   // bring an older one back into the history window; it's not fresh.
   const hide = hidden => page.evaluate(value => {
@@ -132,27 +134,54 @@ try {
       await route.fulfill({ json });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     };
-    if (staleFirst) await settle(reads[0], []);
+    if (staleFirst) await settle(reads[0], { ...needs, needs: [] });
     await settle(reads[1], needs);
     await focused(factory.id);
     if (!staleFirst) {
-      await settle(reads[0], []);
+      await settle(reads[0], { ...needs, needs: [] });
       await focused(factory.id);
     }
     await page.unroute('**/v1/needs');
   }
 
-  // Stay on Home with the receipt visible. Only a newer open revision
-  // supersedes it, and the same path must be answerable again.
-  await page.locator(`[data-note="${note.id}"] .need-actions button`).first().click();
+  // Hold a jump's actual response across an answer and a reopen. The
+  // newer card must survive even without another navigation.
+  const card = page.locator(`[data-note="${note.id}"]`);
+  const held = Promise.withResolvers();
+  await page.route('**/v1/needs', async route => {
+    held.resolve({ route, response: await route.fetch() });
+  }, { times: 1 });
+  await page.locator('.live').click();
+  await rows.first().click();
+  const delayed = await held.promise;
+  await card.locator('.need-actions button').first().click();
   const receipt = page.locator(`[data-answered="${note.id}"]`);
   await receipt.waitFor();
   await post('notes', { ...note, text: 'Include hidden columns?' });
+  await card.filter({ hasText: 'Include hidden columns?' }).waitFor();
+  await delayed.route.fulfill({ response: delayed.response });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.match(await card.textContent(), /Include hidden columns/);
   snapshot = await activity();
   await notice.filter({ hasText: 'Builder asked' }).click();
   await focused(note.id);
   assert.equal(await receipt.count(), 0);
-  assert.match(await page.locator(`[data-note="${note.id}"]`).textContent(), /Include hidden columns/);
+  await notice.dispatchEvent('animationend');
+
+  // Revision numbers restart on deletion. A brand new question at the
+  // same path must not inherit a receipt, draft or sending state.
+  await card.locator('.need-actions button').first().click();
+  await receipt.waitFor();
+  const path = '/v1/notes/' + encodeURIComponent(note.id);
+  const { preview } = await (await page.request.delete(path + '?preview=1', { data: {} })).json();
+  const removed = await page.request.delete(path, { data: { token: preview.token } });
+  assert.ok(removed.ok(), await removed.text());
+  await post('notes', { ...note, text: 'Replace existing files?' });
+  snapshot = await activity();
+  await notice.filter({ hasText: 'Builder asked' }).click();
+  await focused(note.id);
+  assert.equal(await receipt.count(), 0);
+  assert.match(await card.textContent(), /Replace existing files/);
   console.log('Question notices, answer cards, edits, reopening, stale reads, silent baseline and simultaneous transitions passed.');
 } finally {
   await browser.close();

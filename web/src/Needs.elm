@@ -126,7 +126,7 @@ cardKey nd =
 
 noteKey : Note -> String
 noteKey n =
-    "n:" ++ n.id ++ "@" ++ String.fromInt n.rev
+    "n:" ++ n.id ++ "@" ++ String.fromInt n.createdAt ++ ":" ++ String.fromInt n.rev
 
 
 {-| sync forgets what was sent for cards no longer waiting, so one asked
@@ -141,7 +141,8 @@ sync needs model =
         supersedes receipt need =
             case need.item of
                 NeedNote n ->
-                    n.id == receipt.note.id && n.rev > receipt.note.rev
+                    -- Deleting and recreating a path restarts its revisions.
+                    n.id == receipt.note.id && ( n.createdAt, n.rev ) > ( receipt.note.createdAt, receipt.note.rev )
 
                 _ ->
                     False
