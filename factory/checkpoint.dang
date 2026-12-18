@@ -69,6 +69,9 @@ let advanceReviewer(s: State!, work: GateWork!, e: Event!): Step! {
   let scheduled = work.again
   work.again = scheduled or !work.agents.any { a => a.waiting }
   let d = checkpoint(s, work)
+  # Preserve the full wait set, but don't register reviewers again on
+  # idle ticks (including while paused). Let the ledger skip feed churn.
+  if (e.kind == "tick" and !work.again) { d.agents = [] }
   if (scheduled) { d.again = false }
   d
 }

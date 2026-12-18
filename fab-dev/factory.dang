@@ -1996,6 +1996,7 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   let dup = stepOf(f, nextState(first), settledEv("b"), none)
   let poll = stepOf(f, nextState(dup), ev("tick"), none)
   assert { parsed(poll).waits.map { w => w.agent } == ["a"] and !parsed(poll).again }
+  assert { parsed(poll).agents.isEmpty and nextState(poll) == nextState(dup) }
   let last = stepOf(f, nextState(poll), JSON.encode({{kind: "agent-settled", handle: "a", state: "IDLE"}}), none)
   assert { parsed(last).waits.isEmpty and parsed(last).again }
   let savedBlock = stepOf(f, nextState(last), ev("tick"), JSON.encode({{checkpointed: true, legacyVerdict: "BLOCK", head: "h1"}}))

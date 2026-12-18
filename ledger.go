@@ -848,7 +848,18 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	}
 	waits := map[string]bool{}
 	for _, w := range res.Waits {
-		if w.Agent != "" {
+		if w.Agent == "" {
+			continue
+		}
+		// A single-use reviewer may already have settled, with its event
+		// still queued. Check the wait itself, before inserting new agents:
+		// an idle tick need not repeat the reviewer's registration.
+		var settled bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents
+			WHERE handle=? AND role='gate' AND waiting=0)`, w.Agent).Scan(&settled); err != nil {
+			return err
+		}
+		if !settled {
 			waits[w.Agent] = true
 		}
 	}
@@ -860,18 +871,6 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 			return err
 		}
 		if known > 0 {
-			// Reviewer handles are single-use. A peer can have settled
-			// during this step, with its event still in the queue. Don't
-			// re-arm it from the factory's older snapshot.
-			if a.Role == "gate" && waits[a.Handle] {
-				var active bool
-				if err := tx.QueryRowContext(ctx, `SELECT waiting FROM agents WHERE handle=? AND ws=?`, a.Handle, ev.WS).Scan(&active); err != nil {
-					return err
-				}
-				if !active {
-					delete(waits, a.Handle)
-				}
-			}
 			// Named now, perhaps, if it wasn't before.
 			if _, err := tx.ExecContext(ctx, `UPDATE agents SET name = ? WHERE handle = ? AND name = '' AND ? <> ''`, a.Name, a.Handle, a.Name); err != nil {
 				return err
