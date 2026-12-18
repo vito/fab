@@ -5,6 +5,7 @@ module Needs exposing
     , init
     , justReady
     , sync
+    , syncNotes
     , update
     , view
     , viewNoteCard
@@ -62,6 +63,7 @@ type alias Model =
     , sent : Dict String String
     , errors : Dict String String
     , answered : List AnsweredNote
+    , seen : Dict String { created : String, rev : Int, changed : Bool }
     , abandon : Abandon.Model
     , rules : Dict String RuleBox
     , ready : Dict String String
@@ -92,6 +94,7 @@ init =
     , sent = Dict.empty
     , errors = Dict.empty
     , answered = []
+    , seen = Dict.empty
     , abandon = Abandon.init
     , rules = Dict.empty
     , ready = Dict.empty
@@ -172,21 +175,49 @@ sync needs model =
         -- Its revision-specific pick and send guard still apply.
         keep k _ = String.startsWith "n:" k || Set.member k keys
 
-        supersedes receipt need =
+        question need =
             case need.item of
-                NeedNote n ->
-                    -- Deleting and recreating a path restarts its revisions.
-                    n.id == receipt.note.id && (n.createdAtRaw /= receipt.note.createdAtRaw || n.rev > receipt.note.rev)
-
-                _ ->
-                    False
+                NeedNote n -> Just n
+                _ -> Nothing
     in
-    { model
-        | sent = Dict.filter keep model.sent
-        , answered = List.filter (\receipt -> not (List.any (supersedes receipt) needs)) model.answered
-        , abandon = Abandon.sync needs model.abandon
-        , picks = Dict.filter keep model.picks
-    }
+    syncNotes (List.filterMap question needs)
+        { model
+            | sent = Dict.filter keep model.sent
+            , abandon = Abandon.sync needs model.abandon
+            , picks = Dict.filter keep model.picks
+        }
+
+
+-- A replacement question must not inherit permission to send the default
+-- answer. Retain only identities, including when a filter hides the card,
+-- so late receipts and a reader refresh obey the same revision boundary.
+syncNotes : List Note -> Model -> Model
+syncNotes notes model =
+    let
+        observe n seen =
+            if not (openQuestion n) then
+                seen
+            else
+                case Dict.get n.id seen of
+                    Just old ->
+                        if n.createdAtRaw == old.created && n.rev <= old.rev then
+                            seen
+                        else
+                            Dict.insert n.id { created = n.createdAtRaw, rev = n.rev, changed = True } seen
+
+                    Nothing ->
+                        Dict.insert n.id { created = n.createdAtRaw, rev = n.rev, changed = False } seen
+
+        next = { model | seen = List.foldl observe model.seen notes }
+    in
+    { next | answered = List.filter (\x -> current next x.note) model.answered }
+
+
+current : Model -> Note -> Bool
+current model n =
+    case Dict.get n.id model.seen of
+        Just latest -> latest.created == n.createdAtRaw && latest.rev == n.rev
+        Nothing -> True
 
 
 draft : String -> Model -> String
@@ -280,7 +311,7 @@ update msg model =
             let
                 answer = (selection model n).answer
             in
-            if not (openQuestion n) || String.trim answer == "" || Dict.member (noteKey n) model.sent then
+            if not (openQuestion n && current model n) || String.trim answer == "" || Dict.member (noteKey n) model.sent then
                 ( model, Cmd.none, [] )
 
             else
@@ -315,8 +346,12 @@ update msg model =
             ( { model
                 | sending = Set.remove key model.sending
                 , drafts = Dict.remove key model.drafts
-                , answered = { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
-                , ready = List.foldl (\id -> Dict.insert id n.id) model.ready outcome.ready
+                , answered =
+                    if current model n then
+                        { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
+                    else
+                        model.answered
+                , ready = if current model n then List.foldl (\id -> Dict.insert id n.id) model.ready outcome.ready else model.ready
               }
             , Cmd.none
             , [ Reload ]
@@ -671,13 +706,18 @@ receipts model =
     div [] (List.map viewAnswered model.answered)
 
 
-choices : String -> List String -> String -> String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
+otherLabel : List String -> String
+otherLabel options =
+    if List.member "Other" options then "Write my own answer" else "Other"
+
+
+choices : String -> List String -> String -> Maybe String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
 choices group options recommended pick select context send unavailable =
     let
         radio option =
             label []
-                [ input [ type_ "radio", name group, value option, checked (pick == option), onClick (select option) ] []
-                , span [] [ text (if option == "" then "Other" else option) ]
+                [ input [ type_ "radio", name group, value option, checked (pick == Just option), onClick (select option) ] []
+                , span [] [ text (if option == "" then otherLabel options else option) ]
                 , Ui.when (option /= "" && option == recommended) (Ui.pill Green [] [ text "Recommended" ])
                 ]
     in
@@ -704,13 +744,25 @@ openQuestion n =
 
 -- Read the final choice from the model at Send, even if the previous
 -- animation frame still shows an earlier selection.
-selection : Model -> Note -> { pick : String, context : String, answer : String }
+selection : Model -> Note -> { pick : Maybe String, context : String, answer : String }
 selection model n =
     let
         key = noteKey n
-        pick = Dict.get key model.picks |> Maybe.withDefault (if n.options == [] then "" else n.recommended)
         context = draft key model
-        answer = if List.member pick n.options then withNote pick context else String.trim context
+        changed = Dict.get n.id model.seen |> Maybe.map .changed |> Maybe.withDefault False
+        pick =
+            if changed then
+                Dict.get key model.picks
+            else
+                Just (Dict.get key model.picks |> Maybe.withDefault (if n.options == [] then "" else n.recommended))
+
+        answer =
+            case pick of
+                Just option ->
+                    if option == "" then String.trim context else withNote option context
+
+                Nothing ->
+                    if n.options == [] then String.trim context else ""
     in
     { pick = pick, context = context, answer = answer }
 
@@ -721,14 +773,25 @@ noteControls surface model n =
         key = noteKey n
         { pick, context, answer } = selection model n
         options = if List.isEmpty n.options then [] else n.options ++ [ "" ]
-        field = answerText key context (if pick == "" then "Write your answer…" else "Add context, or select Other to write a different answer…")
+        hint =
+            case pick of
+                Nothing -> if options == [] then "Write your answer…" else "Select an answer above…"
+                Just "" -> "Write your answer…"
+                Just _ -> "Add context, or select “" ++ otherLabel options ++ "” to write a different answer…"
+
+        field = answerText key context hint
     in
     Keyed.node "div" []
-        [ ( key
+        [ ( "change"
+          , Ui.when (pick == Nothing)
+                (div [ class "need-warn", attribute "role" "alert" ]
+                    [ text (if options == [] then "Question changed. Review it before answering." else "Question changed. Review it and select an answer again.") ])
+          )
+        , ( key
           , if Dict.member key model.sent then
                 Ui.none
             else
-                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
+                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (not (current model n) || String.trim answer == "")
           )
         , ( "status", status key model )
         ]
@@ -762,7 +825,7 @@ inboxCard clock phaseIcon phase nd model detail =
                 context = if guidance then draft key model else ""
                 answer = if List.member pick q.options then withNote pick context else ""
             in
-            choices key q.options q.recommended pick (Pick key)
+            choices key q.options q.recommended (Just pick) (Pick key)
                 (Ui.when guidance (answerText key context "Guidance for the builder (optional)…"))
                 (AnswerQuestion q answer) (String.trim answer == "" || Set.member key model.sending)
 

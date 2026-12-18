@@ -598,7 +598,14 @@ update msg model =
 
         ReadNote request result ->
             if request == model.request && noteId model.url /= "" then
-                ( { model | reading = Just result }, Cmd.none )
+                let
+                    ( cards, store ) = readerState model
+                    next =
+                        case result of
+                            Ok h -> if h.pinned then model else store (Needs.syncNotes [ h.note ] cards)
+                            Err _ -> model
+                in
+                ( { next | reading = Just result }, Cmd.none )
 
             else
                 ( model, Cmd.none )

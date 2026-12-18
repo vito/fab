@@ -154,6 +154,81 @@ try {
   assert(await choice.isChecked());
   console.log('✔ phone question → indirect wait and pin → preserved selection and draft');
 
+  // A refresh can replace the form before a click reaches Send. The
+  // replacement's expected revision would pass the server's stale check.
+  await page.setViewportSize({width:1440,height:960});
+  const revise = async text => {
+    const result = await page.request.post('/v1/notes', {data:{id, kind:'QUESTION', text,
+      options:['Yes','No','Other'], recommended:'Yes'}});
+    assert(result.ok(), await result.text());
+  };
+  const card = page.locator(`.need[data-note="${id}"]`);
+  await revise('Approve this?');
+  const board = '/memory?scope=' + id;
+  for (const [url, form] of [[board, card], ['/scopes?scope=' + id, card], ['/memory?note=' + id, reader]]) {
+    await page.goto(url);
+    const submit = form.getByText('Send answer');
+    const no = form.getByRole('radio', {name:'No', exact:true});
+    const context = form.getByLabel('Answer', {exact:true});
+    await no.check();
+    await context.fill('Not yet');
+    const refreshed = page.waitForResponse(r => r.url().includes(url.startsWith('/scopes') ? '/v1/needs' : '/v1/notes'));
+    await refresh();
+    await refreshed;
+    assert(await no.isChecked());
+    assert.equal(await context.inputValue(), 'Not yet');
+    await submit.hover();
+    const box = await submit.boundingBox();
+    const before = writes.length;
+    await revise('Approve ' + url + '?');
+    await refresh();
+    await form.getByText(/Question changed/).waitFor();
+    await page.mouse.click(box.x + box.width/2, box.y + box.height/2);
+    assert(await submit.isDisabled());
+    assert.equal(await form.getByRole('radio', {checked:true}).count(), 0);
+    assert.equal(await context.inputValue(), '');
+    await context.fill('New context');
+    assert(await submit.isDisabled());
+    await no.check();
+    await form.getByText(/Question changed/).waitFor({state:'detached'});
+    assert(await submit.isEnabled());
+    assert.equal(writes.length, before);
+  }
+  console.log('✔ replacement questions require fresh selection on Memory, Scopes and reader');
+
+  await page.goto(board);
+  const receipt = page.locator(`[data-answered="${id}"]`);
+  const submit = card.getByText('Send answer');
+  await card.getByRole('radio', {name:'Other', exact:true}).check();
+  await submit.click();
+  await receipt.waitFor();
+  assert.equal((await read()).text, 'Other');
+  await revise('Approve again?');
+  await refresh();
+  await card.getByText('Approve again?').waitFor();
+  assert.equal(await receipt.count(), 0);
+  // Reverse the ordering: hold the receipt until after the reopen.
+  const held = Promise.withResolvers();
+  await page.route('**/notes/*/answer', async route => {
+    held.resolve({route, response:await route.fetch()});
+  }, {times:1});
+  await card.getByRole('radio', {name:'Write my own answer'}).check();
+  await card.getByLabel('Answer', {exact:true}).fill('Only tomorrow');
+  await submit.click();
+  const pending = await held.promise;
+  assert.equal((await read()).text, 'Only tomorrow');
+  await revise('Another revision?');
+  await refresh();
+  await card.getByText('Another revision?').waitFor();
+  const reloaded = page.waitForResponse(r => r.url().includes('/v1/notes?'));
+  await pending.route.fulfill({response:pending.response});
+  await reloaded;
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await receipt.count(), 0);
+  assert(await submit.isDisabled());
+  console.log('✔ literal Other vs free text; Memory retires early and late receipts on reopen');
+  await page.setViewportSize({width:390,height:844});
+
   // Keep the actual form mounted while replacing its workstream, even
   // reusing Q-1. No feed until after Send.
   const ws = 'shop/region';

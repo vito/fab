@@ -573,7 +573,7 @@ inspectNote m n =
 formatQuestion : Model -> Html Model
 formatQuestion m =
     Needs.questionNote { zone = Time.utc, now = 60000 } question (NoteRef.pair question.kind question.id)
-        [ Needs.choices question.id question.options question.recommended m.formatPick (\a -> { m | formatPick = a })
+        [ Needs.choices question.id question.options question.recommended (Just m.formatPick) (\a -> { m | formatPick = a })
             Ui.none { m | answer = m.formatPick } (m.formatPick == "")
         ]
 
@@ -935,7 +935,7 @@ activity m step =
                 , div [ class "small muted" ] [ Ui.icon Icon.check, text " Read brief · Recorded a question" ]
                 , Needs.questionNote { zone = Time.utc, now = 60000 }
                     cancelled (NoteRef.pair cancelled.kind cancelledId)
-                    [ Needs.choices cancelledId cancelled.options "" m.builderPick (\a -> { m | builderPick = a }) Ui.none (advance { m | paused = False, builderPick = "" } (Resumed m.builderPick)) (m.builderPick == "") ]
+                    [ Needs.choices cancelledId cancelled.options "" (Just m.builderPick) (\a -> { m | builderPick = a }) Ui.none (advance { m | paused = False, builderPick = "" } (Resumed m.builderPick)) (m.builderPick == "") ]
                 ]
             Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
             Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]
