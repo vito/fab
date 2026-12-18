@@ -655,7 +655,25 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
   r.send(b.handle, kickBackMessage(r.state, r.state.ownerRepair.guidance ?? "")).move("build", reason).waitOn(b.handle)
 }
 
+# The ref check and the write are not atomic. An OPEN response at a
+# different head must not sync this verdict. Subsequent merge polls are
+# observations only: the owner can still update a branch before merging.
+let deliveryHeadError(s: State!, pulls: [Pull!]!): String {
+  if (s.synced < s.round.gate) {
+    let moved = activeLayers(s).find { l =>
+      pulls.any { p => p.branch == l.branch and p.state == "OPEN" and p.head != "" and p.head != l.head }
+    }
+    if (moved != null) {
+      return moved.branch + " moved after review. Restore the reviewed head or steer for a new review."
+    }
+  }
+  null
+}
+
 let delivering(d: Step!, o: Observed!): Step! {
+  if (o.error == null and o.pollError == null) {
+    o.error = deliveryHeadError(d.state, o.pulls)
+  }
   # Remember possible creates even on a branch with older receipts. A
   # steer may replace the plan before the owner asks to retire it.
   let before = d.state

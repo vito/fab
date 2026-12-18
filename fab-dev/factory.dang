@@ -580,6 +580,7 @@ let stackPulls(s1: String!, s2: String!, link: String!): String! {
 
 let lateMergeScript: String! = '''
   case "$*" in
+    'api '*'/heads/fab/typo/2-docs '*) echo s3 ;;
     'pr view 11 '*headRefOid*) printf '11\tu11\tMERGED\tfalse\ts1\tmain\n' ;;
     'pr view 11 '*) echo MERGED false main ;;
     'pr view 12 '*headRefOid*) test -f /tmp/edited || exit 1; printf '12\tu12\tOPEN\ttrue\ts3\tmain\n' ;;
@@ -791,7 +792,10 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   let replacedLower = nextState(stepOf(f, late, ev("tick"), replacementThenError))
   let retryUpper = nextState(stepOf(f, replacedLower, answerEv("Q-1", "Retry"), none))
   assert { deliverPlanOf(f, retryUpper, "").map { a => a.number ?? 0 } == [13, 12] }
-  let current = nextState(stepOf(f, retryUpper, ev("tick"), stackPulls("OPEN", "OPEN", "unsupported").replace("11", "13")))
+  let staleUpper = stackPulls("OPEN", "OPEN", "unsupported").replace("11", "13")
+  let refusedUpper = parsed(stepOf(f, retryUpper, ev("tick"), staleUpper)).state
+  assert { refusedUpper.failure!.error.contains("2-docs moved after review") and refusedUpper.synced < 2 }
+  let current = nextState(stepOf(f, retryUpper, ev("tick"), staleUpper.replace("s2", "s3")))
   let finalStack = parsed(stepOf(f, current, ev("tick"), stackPulls("MERGED", "MERGED", "").replace("11", "13"))).state
   assert { finalStack.workstream.phase == "done" and finalStack.prs.map { p => p.number ?? 0 } == [11, 12, 13] }
   assert { finalStack.prs.map { p => p.state } == ["MERGED", "MERGED", "MERGED"] }
@@ -826,6 +830,8 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
     #!/bin/sh
     case "$*" in
       'pr list '*) ;;
+      'api '*'/heads/fab/typo/1-revised '*) echo s3 ;;
+      'api '*'/heads/fab/typo/2-docs '*) echo s4 ;;
       'pr create '*--base\ main*) echo u13 ;;
       'pr create '*--base\ fab/typo/1-revised*)
         grep -q 'Revised docs.' /tmp/body.md || exit 1
@@ -833,7 +839,10 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
       'pr view u13 '*) echo 13 ;;
       'pr view u14 '*) echo 14 ;;
       'pr view 13 '*) printf '13\tu13\tOPEN\ttrue\ts3\tmain\n' ;;
-      'pr view 14 '*) printf '14\tu14\tOPEN\ttrue\ts4\tfab/typo/1-revised\n' ;;
+      'pr view 14 '*)
+        head=s4
+        if [ "$ACTION" = race ]; then head=moved; fi
+        printf '14\tu14\tOPEN\ttrue\t%s\tfab/typo/1-revised\n' "$head" ;;
       'pr edit 14 '*) grep -q 'Depends on #13' /tmp/body.md ;;
       'pr view 11 '*headRefOid*) printf '11\tu11\tCLOSED\ttrue\ts1\tmain\n' ;;
       'pr view 11 '*) echo OPEN ;;
@@ -841,6 +850,16 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
       *) echo "unexpected: $*" >&2; exit 1 ;;
     esac
   ''').file("gh")
+  # Race the final PR read on creation and, separately, on the dependency
+  # rewrite. Reject in the observer before reporting, not just at commit.
+  ["open", "body"].each { action =>
+    let script = revisedGh.contents.replace("= race", "= " + action)
+    let raced = f.deliverWith(state: changedRound, gh: directory.withNewFile("gh", script).file("gh"))
+    let obs: {{error: String, pulls: [{{number: Int!}}!]!}}! = JSON.decode(raced)
+    assert(message: raced) { (obs.error ?? "").contains("2-docs moved after review") and obs.pulls.length == (if (action == "open") { 3 } else { 4 }) }
+    let refused = parsed(stepOf(f, changedRound, ev("tick"), raced)).state
+    assert { refused.workstream.phase == "failed" and refused.synced < 2 and refused.prs.any { p => p.number == 14 } }
+  }
   let redelivered = stepOf(f, changedRound, ev("tick"), f.deliverWith(state: changedRound, gh: revisedGh))
   let ledger = parsed(redelivered).state
   assert(message: ledger.failure.error ?? "wrong receipts") { ledger.synced == 2 and ledger.prs.map { p => p.state } == ["CLOSED", "CLOSED", "OPEN", "OPEN"] }
@@ -851,6 +870,8 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   # even a fallback body rewrite would overwrite the owner's edits.
   let pollScript = '''
     case "$*" in
+      'api '*'/heads/fab/typo/1-core '*) echo s1 ;;
+      'api '*'/heads/fab/typo/2-docs '*) echo s2 ;;
       'pr reopen 11 '*) touch /tmp/reopened ;;
       'pr view 11 '*)
         if [ "$FAIL" = yes ]; then test -f /tmp/reopened || exit 1; fi
@@ -1444,6 +1465,7 @@ let fakeGhScript: String! = '''
   [ -f /tmp/fakegh.base ] || echo "$CUR" > /tmp/fakegh.base
   echo "$*" >> /tmp/fakegh.log
   case "$1 $2" in
+  "api "*) echo h1 ;;
   "pr list") echo 3 ;;
   "pr view")
     case "$*" in
@@ -1487,6 +1509,13 @@ let ghEdited(f: Dagger.Factory!, action: String!, gh: File!): {{base: String!, u
 let checkFactoryGhEdits(source: Workspace!): String! {
   let f = factory(ws: source, githubToken: setSecret(name: "fab-dev-fake-gh-token", plaintext: "ghp_fake"))
   let edit = JSON.encode({{layer: 1, branch: branch1, base: "runner", action: "edit", number: 3, title: "t", body: "b"}})
+  # Even with the expected tip, a changed lower layer invalidates a write.
+  let changed = JSON.encode({{workstream: {{id: "typo", repo: "vito/fab", phase: "deliver"}}, round: {{gate: 1}},
+    plan: {{layers: [{{layer: 1, branch: "lower", head: "old"}}, {{layer: 2, branch: branch1, head: "h1"}}]}}}})
+  ["open", "edit", "reopen", "body"].each { action =>
+    let refusal = f.pullWith(state: changed, action: edit.replace("edit", action), gh: fakeGh("runner", false, "unexpected edit"))
+    assert(message: refusal) { refusal.contains("lower moved after review") }
+  }
   # Same base, in a stack: no --base at all; title and body rewritten.
   let same = ghEdited(f, edit, fakeGh("runner", true, ""))
   assert(message: same.url) { same.base == "runner" and !same.url.contains("--base") and same.url.contains("pr edit 3 --repo vito/fab --title t") }

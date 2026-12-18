@@ -994,6 +994,10 @@ type Factory {
   }
 
   let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!, fakeGh: File): Observed! {
+    # A refused delivery cannot register a reporter's grant or wait. Check
+    # before linking or spawning, retaining receipts for Retry and Abandon.
+    let moved = deliveryHeadError(s, pulls)
+    if (moved != null) { return Observed(error: moved, pulls: pulls) }
     if (fakeGh != null and s.stack != "unsupported") { return Observed(pulls: pulls, notes: notes) }
     let after = withPulls(s, pulls)
     let link: String = null
@@ -1019,6 +1023,7 @@ type Factory {
               rewriteError = updated.url ?? "could not write stack dependency"
             } else {
               pulls += [updated]
+              rewriteError = deliveryHeadError(s, [updated]) ?? ""
             }
           }
         }
@@ -1080,7 +1085,11 @@ type Factory {
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
     let g = s.lastGate
     let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and (writes or a.action == "reopen")
+    # Attachments and earlier layers can take time. Recheck the surviving
+    # plan immediately before each write, including a requested reopen.
+    let refs = if (s.round.gate > 0) { activeLayers(s).map { l => l.branch + " " + l.head } } else { [] }
     let ctr = withGh
+      .withEnvVariable("REVIEWED", refs.join("\n"))
       .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("NUM", toString(a.number ?? 0))
@@ -1390,6 +1399,18 @@ let pullScript: String! = """
   for p in $ATTACH; do
     set -- "$@" --attach "$p"
   done
+  check_heads() {
+    while read -r branch expected; do
+      [ -n "$branch" ] || continue
+      actual=$(gh api "repos/$REPO/git/ref/heads/$branch" --jq '.object.sha') || exit 1
+      if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+        echo "$branch moved after review ($expected to $actual). Restore the reviewed head or steer for a new review." >&2
+        exit 1
+      fi
+    done <<EOF
+  $REVIEWED
+  EOF
+  }
   check_draft() {
     if [ "$DRAFT_ONLY" = 1 ] && [ "$2" != true ]; then
       if [ "$ACTION" = reopen ]; then
@@ -1413,6 +1434,7 @@ let pullScript: String! = """
   EOF
     [ "$state" = OPEN ] || return 0
     check_draft "$n" "$draft"
+    check_heads
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1428,6 +1450,7 @@ let pullScript: String! = """
   open)
     num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
     if [ -z "$num" ]; then
+      check_heads
       url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
@@ -1442,6 +1465,7 @@ let pullScript: String! = """
       draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
       check_draft "$num" "$draft"
     fi
+    check_heads
     if [ "$ACTION" = body ]; then
       gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
     else
