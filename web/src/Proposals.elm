@@ -808,17 +808,19 @@ diff base n =
               else
                 Prose.note True n
             ]
-        , case base of
-            Just b ->
-                Ui.when (b.text /= n.text)
-                    (Html.details [ attribute "open" "" ]
-                        [ Html.summary [] [ text "Source changes" ]
-                        , div [] (textDiff (String.lines b.text) (String.lines n.text))
-                        ]
-                    )
+        , let
+            original =
+                Maybe.map .text base |> Maybe.withDefault n.text
+          in
+          if original == n.text then
+            Html.details [ class "proposal-source" ]
+                [ Html.summary [] [ text "Source" ], Ui.textLines n.text ]
 
-            Nothing ->
-                Ui.none
+          else
+            Html.details [ attribute "open" "" ]
+                [ Html.summary [] [ text "Source changes" ]
+                , div [] (textDiff (String.lines original) (String.lines n.text))
+                ]
         , Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
         , Images.gallery n.images
         , change "By" .by

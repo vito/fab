@@ -920,7 +920,7 @@ try {
   const startDraft = { kind: 'TASK', id: 'orders/summary', labels: ['repo:sample/atlas'], text: 'Summarize orders' };
   const acceptStart = button('Accept and start');
   const versionURL = await probe([startDraft]);
-  const details = 'Group by region.\n\nInclude archived orders.';
+  const details = 'Match these log lines:\n\n[INFO]: completed\n[WARN]: skipped';
   await page.route('**/proposals/accept', async route => {
     await postJSON(versionURL + '/edit', { version: route.request().postDataJSON().version,
       note: { ...startDraft, text: startDraft.text + '\n\n' + details } });
@@ -931,6 +931,10 @@ try {
   await button('Review update ↑').click();
   assert.deepEqual(otherWrites, []);
   assert.equal((await page.request.get('/v1/workstreams/orders%2Fsummary')).status(), 404);
+  // Markdown can silently consume log lines as reference definitions.
+  // Inspect the exact launch instructions without entering Edit.
+  await panel.getByText('Source', { exact: true }).click();
+  assert.equal(await panel.locator('.proposal-source .prose').innerText(), startDraft.text + '\n\n' + details);
   await acceptStart.click();
   await panel.getByText('Workstream started →').waitFor();
   const summaryWS = (await (await page.request.get('/v1/workstreams/orders%2Fsummary')).json()).workstream;
@@ -1223,7 +1227,7 @@ try {
   assert(await unsaved.isEnabled());
   assert.equal(await unsaved.inputValue(), 'Newer local changes');
   await button('Cancel').click();
-  await panel.getByText('Not saved yet').waitFor();
+  await panel.locator('.proposal-text').getByText('Not saved yet').waitFor();
   console.log('✔ Related refresh keeps Save busy and a late receipt preserves newer edits');
 
   // Keep the index poll on the old summary. A second client adds a turn
@@ -1305,10 +1309,10 @@ try {
   await withdrawn.getByText('Withdrawn by chief · TASK · /probe/csv').waitFor();
   await withdrawn.getByText('Covered by the combined export.').waitFor();
   await withdrawn.getByText('View draft').click();
-  await withdrawn.getByText('Export CSV only').waitFor();
+  await withdrawn.locator('.proposal-text').getByText('Export CSV only').waitFor();
   assert.equal(await withdrawn.locator('button').count(), 0);
   await button('Proposals · 1').click();
-  await panel.getByText('Support both formats').waitFor();
+  await panel.locator('.proposal-text').getByText('Support both formats').waitFor();
   assert.equal(await panel.locator('.proposal').count(), 1);
   console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
 
@@ -1321,7 +1325,7 @@ try {
   await panel.getByLabel('Note text').fill('Edited Small task\nShort brief');
   const saveBox = await button('Save draft').boundingBox();
   await page.mouse.dblclick(saveBox.x + 27, saveBox.y + 15, { delay: 120 });
-  await panel.getByText(/Edited Small task/).waitFor();
+  await panel.locator('.proposal-text').getByText(/Edited Small task/).waitFor();
   const readDouble = async () => (await page.request.get(double)).json();
   const afterSave = await readDouble();
   assert.deepEqual(afterSave.map(p => p.state), ['pending', 'pending']);
@@ -1389,10 +1393,14 @@ try {
   await option.fill('CSV\nJSON');
   assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.setViewportSize({ width: 1280, height: 840 });
-  await panel.getByLabel('Note text').fill('Which **format**?');
+  await panel.getByLabel('Note text').fill('Which ~~old~~ **format**?');
   await button('Save draft').click();
   assert.equal(await panel.locator('.proposal-text p strong').innerText(), 'format');
-  assert.equal((await panel.locator('details ins').innerText()).trim(), '+ Which **format**?');
+  const strike = panel.locator('.proposal-text del');
+  assert.equal(await strike.evaluate(el => getComputedStyle(el).display), 'inline');
+  assert.equal(await strike.evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through');
+  assert.equal(await panel.locator('details del').evaluate(el => getComputedStyle(el).display), 'block');
+  assert.equal((await panel.locator('details ins').innerText()).trim(), '+ Which ~~old~~ **format**?');
   await button('Accept').click();
   await history.getByText(/Accepted QUESTION/).waitFor();
   assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);

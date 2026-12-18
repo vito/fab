@@ -316,9 +316,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
 .proposal-text { line-height: 1.55; font-size: 14px; margin-bottom: 10px; }
 .proposal-field { display: grid; grid-template-columns: 94px minmax(0, 1fr); border-top: 1px solid var(--border-soft); padding: 4px 0; }
-.proposal del, .proposal ins { display: block; padding-inline: 5px; text-decoration: none; }
-.proposal del { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.proposal ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.proposal-source .prose { margin-top: 6px; font: 13px/1.5 var(--mono); }
+.proposal :is(del, ins):not(.markdown *) { display: block; padding-inline: 5px; text-decoration: none; }
+.proposal del:not(.markdown *) { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.proposal ins:not(.markdown *) { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .proposal-item { border-left: 2px solid var(--border); padding-left: 5px; margin-block: 2px; }
 .proposal-items { margin-block: 10px; }
 .proposal-items > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
@@ -1024,7 +1025,6 @@ html:has(.reader[open]) { overflow: hidden; }
 .note-body .note-card-text, .note-body .note-card-question { font-size: 16px; line-height: 1.6; white-space: normal; }
 .note-body .note-card-question > div { min-width: 0; }
 .note-body .note-card-question + .note-card-text { font-weight: 550; white-space: pre-wrap; }
-.task-prose > .prose + .prose { margin-top: .5em; }
 .note-body .tags, .note-body .hint, .proof { margin-top: 14px; }
 .note-body .label { white-space: normal; }
 .note-file { margin-top: 6px; overflow-wrap: anywhere; }
