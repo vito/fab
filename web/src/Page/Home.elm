@@ -95,7 +95,7 @@ type alias Model =
     , search : Maybe String
     , needs : List Need
     , ready : List Ready
-    , detail : Maybe Api.NoteHistory
+    , detail : Maybe (Result Api.Error Api.NoteHistory)
     , detailRequest : Int
     , models : List CatalogModel
     , errors : Dict.Dict String String
@@ -366,14 +366,19 @@ update shared msg model =
         requestId = model.detailRequest + 1
 
         source = if next.queue == Just Tasks then "Ready" else "Needs you"
+        retry =
+            case ( msg, model.detail ) of
+                ( Read _, Just (Err _) ) -> True
+                _ -> False
+
         changed =
-            next.selection /= model.selection || next.reading /= model.reading || next.narrow /= model.narrow
+            retry || next.selection /= model.selection || next.reading /= model.reading || next.narrow /= model.narrow
                 || Dict.get source next.applied /= Dict.get source model.applied
     in
     if changed && (not next.narrow || next.reading) then
         let
             load path =
-                ( { next | detailRequest = requestId, detail = if next.selection == model.selection then model.detail else Nothing }
+                ( { next | detailRequest = requestId, detail = if not retry && next.selection == model.selection then model.detail else Nothing }
                 , Cmd.batch [ cmd, Api.getNote path (GotDetail requestId) ]
                 )
         in
@@ -429,7 +434,7 @@ step shared msg model =
 
         GotDetail requestId result ->
             if requestId == model.detailRequest then
-                ( { model | detail = Result.toMaybe result }, Cmd.none )
+                ( { model | detail = Just result }, Cmd.none )
             else
                 ( model, Cmd.none )
 
@@ -1041,42 +1046,50 @@ letter shared model item =
 reader : Shared -> Model -> Html Msg
 reader shared model =
     let
-        embedded path matches direct total =
+        embedded item path matches direct total extra =
             let
                 consistent h =
                     if h.note.id == path && matches h.note && h.note.blocks == direct && List.length h.waiting == total then
                         Just h
                     else
                         Nothing
+
+                history = model.detail |> Maybe.andThen Result.toMaybe |> Maybe.andThen consistent
             in
-            Memory.embedded shared path direct total (Maybe.andThen consistent model.detail)
+            div []
+                [ case model.detail of
+                    Just (Err e) ->
+                        div [ class "row", attribute "role" "alert" ]
+                            [ Ui.errorBanner ("History, evidence and full waits unavailable: " ++ e.message)
+                            , Ui.btn "ghost" [ onClick (Read (itemKey item)) ] [ text "Retry" ]
+                            ]
+
+                    _ -> Ui.none
+                , Memory.embedded shared path direct total history extra
+                ]
 
         content =
             case selectedItem model of
                 Just (Ask n) ->
-                    let
-                        detail =
-                            case n.item of
-                                Api.NeedNote q ->
-                                    embedded q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting
-                                        [ Ui.when (n.ws /= "") (a [ class "link-btn", href (Api.wsHref n.ws) ] [ Ui.icon Icon.factory, text "Open workstream" ])
-                                        , span [ class "grow" ] []
-                                        , Needs.deleteNote q
-                                        ]
-
-                                _ -> Ui.none
-                    in
                     div []
-                        [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards detail)
-                        , if isNote n then Ui.none
-                          else if n.ws /= "" then destination "Open workstream" (Api.wsHref n.ws)
-                          else destination "Open scope" (Api.scopeHref n.id)
+                        [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards)
+                        , case n.item of
+                            Api.NeedNote q ->
+                                embedded (Ask n) q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting
+                                    [ Ui.when (n.ws /= "") (a [ class "link-btn", href (Api.wsHref n.ws) ] [ Ui.icon Icon.factory, text "Open workstream" ])
+                                    , span [ class "grow" ] []
+                                    , Html.map NeedsMsg (Needs.deleteNote q)
+                                    ]
+
+                            _ ->
+                                if n.ws /= "" then destination "Open workstream" (Api.wsHref n.ws)
+                                else destination "Open scope" (Api.scopeHref n.id)
                         ]
 
                 Just (Start r) ->
                     div []
                         [ NoteView.readyCard r (text (NoteView.revision shared.clock.now r)) (StartReady r)
-                        , embedded r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting []
+                        , embedded (Start r) r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting []
                         ]
 
                 Just (Work w) -> workDetail shared w

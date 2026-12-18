@@ -128,10 +128,20 @@ try {
 
   // Navigate a real indirect wait while drafting on the phone.
   const shape = 'fab/intake/triage-box/shape';
+  const unavailable = route => route.fulfill({status:503, json:{error:'Try later'}});
+  await page.route('**/v1/notes/' + encodeURIComponent(shape), unavailable, {times:1});
   await page.goto('/#answer-' + shape);
   const choice = pane.getByRole('radio', {name:'A box per field'});
   await choice.check();
   await answer.fill('Still deciding');
+  const failedDetail = pane.getByRole('alert').filter({hasText:'full waits unavailable'});
+  const editor = await answer.elementHandle();
+  await failedDetail.getByRole('button', {name:'Retry'}).click();
+  await pane.getByText('History & evidence').waitFor();
+  assert.equal(await failedDetail.count(), 0);
+  assert(await editor.evaluate(el => el.isConnected));
+  assert(await choice.isChecked());
+  assert.equal(await answer.inputValue(), 'Still deciding');
   await pane.getByText('1 more indirectly').click();
   const downstream = pane.locator('.indirect .dependency');
   await downstream.focus();
@@ -153,6 +163,26 @@ try {
   await reader.waitFor({state:'hidden'});
   assert(await choice.isChecked());
   console.log('✔ phone question → indirect wait and pin → preserved selection and draft');
+
+  // The same local failure state belongs to Ready, not the next selection.
+  await page.setViewportSize({width:1440,height:960});
+  await page.goto('/');
+  await page.route('**/v1/notes/*', unavailable, {times:1});
+  await open('Ready');
+  await failedDetail.waitFor();
+  await row.first().click();
+  await pane.getByText('History & evidence').waitFor();
+  assert.equal(await failedDetail.count(), 0);
+  const late = Promise.withResolvers();
+  await page.route('**/v1/notes/*', route => { late.resolve(route); }, {times:1});
+  await row.nth(1).click();
+  const failed = await late.promise;
+  await row.first().click();
+  await pane.getByText('History & evidence').waitFor();
+  await unavailable(failed);
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await failedDetail.count(), 0);
+  console.log('✔ detail retry keeps the question draft; reselect retries Ready and ignores late failures');
 
   // A refresh can replace the form before a click reaches Send. The
   // replacement's expected revision would pass the server's stale check.

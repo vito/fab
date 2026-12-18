@@ -812,8 +812,8 @@ readerAnswer editing model n =
 
 -- Factory answers are actions, not suggestions. An unknown first line
 -- can run a default action (e.g. rerun the gate).
-inboxCard : Clock -> Html Msg -> String -> Need -> Model -> Html Msg -> Html Msg
-inboxCard clock phaseIcon phase nd model detail =
+inboxCard : Clock -> Html Msg -> String -> Need -> Model -> Html Msg
+inboxCard clock phaseIcon phase nd model =
     let
         key = cardKey nd
 
@@ -859,7 +859,6 @@ inboxCard clock phaseIcon phase nd model detail =
             questionShell True clock n (NoteRef.pair n.kind n.id)
                 [ Ui.when (nd.idle /= []) (Ui.pill Orange [] [ Ui.icon Icon.clock, text ("Agent waiting · " ++ String.join ", " nd.idle) ])
                 , noteControls "" model n
-                , detail
                 ]
 
 
