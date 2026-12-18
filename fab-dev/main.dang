@@ -1,13 +1,16 @@
 # Repository development checks for fab.
 let browser: Container! {
-  container.from("node:22-alpine")
+  container
+    .from("node:22-alpine")
     .withExec(["apk", "add", "--no-cache", "chromium"])
     .withWorkdir("/qa")
     .withExec(["npm", "install", "--no-audit", "--no-fund", "playwright-core@1.56.1"])
 }
 
 type FabDev {
-  """Exercise the demo conversation handlers and HTTP edge cases in Chromium."""
+  """
+  Exercise the demo conversation handlers and HTTP edge cases in Chromium.
+  """
   conversationsWeb(source: Workspace!): Void @check {
     print(conversationBrowser(source).stdout)
     null
@@ -22,43 +25,65 @@ type FabDev {
       .withFile("seed_test.go", source.file("fab-dev/testdata/conversation_test.go"))
       .withExec(["go", "test", "-count=1", "-run=^TestSeedConversation$", "."])
       .file("/tmp/fab.db")
-    browser.withFile("conversations.mjs", source.file("fab-dev/conversations.mjs"))
-      .withServiceBinding("fab", demoService(source, "4s", false, Random.string, db))
+    browser
+      .withFile("conversations.mjs", source.file("fab-dev/conversations.mjs"))
+      .withServiceBinding("fab", demoService(
+        source,
+        "4s",
+        false,
+        Random.string,
+        db,
+      ))
       .withExec(["node", "conversations.mjs"])
   }
 
-  """Check Home's factory floor and its queues: selection across refreshes, real answers, and a large history."""
+  """
+  Check Home's factory floor and its queues: selection across refreshes, real answers, and a large history.
+  """
   inboxWeb(source: Workspace!): Void @check {
-    print(browser.withFile("inbox.mjs", source.file("fab-dev/inbox.mjs"))
+    print(browser
+      .withFile("inbox.mjs", source.file("fab-dev/inbox.mjs"))
       .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
-      .withExec(["node", "inbox.mjs"]).stdout)
+      .withExec(["node", "inbox.mjs"])
+      .stdout)
     null
   }
 
-  """Check question notices, activity history and answer links in Chromium."""
+  """
+  Check question notices, activity history and answer links in Chromium.
+  """
   activityWeb(source: Workspace!): Void @check {
-    print(browser.withFile("activity.mjs", source.file("fab-dev/activity.mjs"))
+    print(browser
+      .withFile("activity.mjs", source.file("fab-dev/activity.mjs"))
       .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
-      .withExec(["node", "activity.mjs"]).stdout)
+      .withExec(["node", "activity.mjs"])
+      .stdout)
     null
   }
 
-  """Check requesting call links on prompt cards and in Activity."""
+  """
+  Check requesting call links on prompt cards and in Activity.
+  """
   promptLinks(source: Workspace!): Void @check {
-    print(browser.withFile("prompt-links.mjs", source.file("fab-dev/prompt-links.mjs"))
+    print(browser
+      .withFile("prompt-links.mjs", source.file("fab-dev/prompt-links.mjs"))
       .withServiceBinding("fab", demo(source, instance: Random.string))
-      .withExec(["node", "prompt-links.mjs"]).stdout)
+      .withExec(["node", "prompt-links.mjs"])
+      .stdout)
     null
   }
 
-  """Deliver out-of-order workstream and deletion responses in Chromium."""
+  """
+  Deliver out-of-order workstream and deletion responses in Chromium.
+  """
   staleResponses(source: Workspace!): Void @check {
     print(staleBrowser(source).stdout)
     null
   }
 
   let staleBrowser(source: Workspace!): Container! {
-    browser.withFile("stale-responses.mjs", source.file("fab-dev/stale-responses.mjs"))
+    browser
+      .withFile("stale-responses.mjs", source.file("fab-dev/stale-responses.mjs"))
       .withServiceBinding("fab", demo(source, instance: Random.string))
       .withExec(["node", "stale-responses.mjs"])
   }
@@ -67,29 +92,45 @@ type FabDev {
     staleBrowser(source).directory("screens")
   }
 
-  """Live delivery submissions and a demo stack through draft creation."""
+  """
+  Live delivery submissions and a demo stack through draft creation.
+  """
   deliveryWeb(source: Workspace!): Void @check {
     print(deliveryBrowser(source).stdout)
     null
   }
 
-  """Completed and incomplete gate histories for review and follow-up checks."""
+  """
+  Completed and incomplete gate histories for review and follow-up checks.
+  """
   findingsDemo(source: Workspace!): Service! {
-    let db = goSource(source).withFile("seed_test.go", source.file("fab-dev/testdata/findings_test.go"))
-      .withExec(["go", "test", "-count=1", "-run=^TestSeedFindings$", "."]).file("/tmp/fab.db")
+    let db = goSource(source)
+      .withFile("seed_test.go", source.file("fab-dev/testdata/findings_test.go"))
+      .withExec(["go", "test", "-count=1", "-run=^TestSeedFindings$", "."])
+      .file("/tmp/fab.db")
     demoService(source, "2s", false, Random.string, db, manual: true)
   }
 
   findingsWeb(source: Workspace!): Void @check {
-    print(browser.withFile("findings.mjs", source.file("fab-dev/findings.mjs"))
+    print(browser
+      .withFile("findings.mjs", source.file("fab-dev/findings.mjs"))
       .withServiceBinding("fab", findingsDemo(source))
-      .withExec(["node", "findings.mjs"]).stdout)
+      .withExec(["node", "findings.mjs"])
+      .stdout)
     null
   }
 
   let deliveryBrowser(source: Workspace!): Container! {
-    browser.withFile("delivery.mjs", source.file("fab-dev/delivery.mjs"))
-      .withServiceBinding("fab", demoService(source, "2s", false, Random.string, deliveryDb(source), manual: true))
+    browser
+      .withFile("delivery.mjs", source.file("fab-dev/delivery.mjs"))
+      .withServiceBinding("fab", demoService(
+        source,
+        "2s",
+        false,
+        Random.string,
+        deliveryDb(source),
+        manual: true,
+      ))
       .withExec(["node", "delivery.mjs"])
   }
 
@@ -97,18 +138,27 @@ type FabDev {
     deliveryBrowser(source).directory("screens")
   }
 
-  """Submit both example documents and exercise the demo's report viewer."""
+  """
+  Submit both example documents and exercise the demo's report viewer.
+  """
   reports(source: Workspace!): Void @check {
-    let tool = Dagger.delivery(workstream: "sample", fab: deliveryFixture(source), writer: "test-sample").reportTools
+    let tool = Dagger.delivery(
+      workstream: "sample",
+      fab: deliveryFixture(source),
+      writer: "test-sample",
+    ).reportTools
     ["structured-findings", "page-width"].each { name =>
-      print(tool.submitReport(description: name, evidence: ["browser check"], html: source.file(`fab-dev/reports/${name}.html`).contents))
+      print(
+        tool.submitReport(description: name, evidence: ["browser check"], html: source.file(`fab-dev/reports/${name}.html`).contents),
+      )
     }
     print(reportBrowser(source).stdout)
     null
   }
 
   let reportBrowser(source: Workspace!): Container! {
-    browser.withFile("reports.mjs", source.file("fab-dev/reports.mjs"))
+    browser
+      .withFile("reports.mjs", source.file("fab-dev/reports.mjs"))
       .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
       .withExec(["node", "reports.mjs"])
   }
@@ -132,7 +182,9 @@ type FabDev {
   gateRestart(source: Workspace!): Container! {
     # Fault injection in the isolated binary only. Count actual Dagger calls
     # (not commits), and let the script kill serve on either side of one.
-    let instrumented = source.file("dispatch.go").contents
+    let instrumented = source
+      .file("dispatch.go")
+      .contents
       .replace("return c.Query(ctx, q.Query, q.Variables, out)", '''
         probe(seq, q.Variables["state"].(string), "before")
         err := c.Query(ctx, q.Query, q.Variables, out)
@@ -142,13 +194,20 @@ type FabDev {
     let binary = goSource(source)
       .withNewFile("dispatch.go", instrumented)
       # Crash after Delete has retired the session, before ledger deletion.
-      .withNewFile("delete.go", source.file("delete.go").contents.replace("res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)", '''
-        res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)
-        if ws == "remove-gate" || ws == "remove-deliver" { os.Exit(42) }'''))
+      .withNewFile(
+        "delete.go",
+        source.file("delete.go").contents.replace(
+          "res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)",
+          '''
+            res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)
+            if ws == "remove-gate" || ws == "remove-deliver" { os.Exit(42) }''',
+        ),
+      )
       .withFile("fault.go", source.file("fab-dev/gate-probe.go.txt"))
       .withDirectory("web/dist", webAssetsOf(source))
       .withEnvVariable("CGO_ENABLED", "0")
-      .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"]).file("/out/fab")
+      .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"])
+      .file("/out/fab")
     devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
       .withFile("/usr/local/bin/fab", binary)
       .withExec(["apk", "add", "git", "curl", "jq", "python3"])
@@ -170,15 +229,24 @@ type FabDev {
   }
 
   recordedReview(source: Workspace!, binary: File!): String! {
-    let svc = container.from("alpine:3.22").withFile("/usr/local/bin/fab", binary)
+    let svc = container
+      .from("alpine:3.22")
+      .withFile("/usr/local/bin/fab", binary)
       .withEnvVariable("FAB_NONCE", Random.string)
-      .withExposedPort(7070).asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070", "--host", "fab"]).start
-    checkReviewSpawn(source, svc, factory(ws: source, githubToken: setSecret("gate-test", "not-a-token")))
+      .withExposedPort(7070)
+      .asService(args: ["fab", "serve", "--demo", "--listen", "0.0.0.0:7070", "--host", "fab"])
+      .start
+    checkReviewSpawn(source, svc, factory(ws: source, githubToken: setSecret(
+      "gate-test",
+      "not-a-token",
+    )))
     svc.stop
     "Both finders failed on the empty recording and the gate retained their diagnostics."
   }
 
-  """Project tools from role environments and default-only checkouts."""
+  """
+  Project tools from role environments and default-only checkouts.
+  """
   factoryRepoTools(source: Workspace!): Void @check {
     checkRepoTools(factory(ws: source))
   }
@@ -187,15 +255,20 @@ type FabDev {
     print(checkReviewDelta(source, factory(ws: source)))
   }
 
-  """Backoff and lost replies across a real demo server restart, no model."""
+  """
+  Backoff and lost replies across a real demo server restart, no model.
+  """
   callbacks(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(callback.client.withExec(["sh", "-ec", refusedScript]).stdout)
-    let proxy = container.from("python:3.13-alpine")
+    let proxy = container
+      .from("python:3.13-alpine")
       .withFile("/usr/local/bin/fab", fabBinary(source))
       .withFile("/proxy.py", source.file("fab-dev/callbacks.py"))
       .withEnvVariable("FAB_HOME", "/tmp/demo")
       .withEnvVariable("INSTANCE", Random.string)
-      .withExposedPort(7070).asService(args: ["python", "/proxy.py"]).start
+      .withExposedPort(7070)
+      .asService(args: ["python", "/proxy.py"])
+      .start
     checkCallbacks(proxy)
     proxy.stop
     null
@@ -264,10 +337,14 @@ type FabDev {
   """
   lifecycle(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     let f = factory(ws: source)
-    let run = browser.withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
+    let run = browser
+      .withFile("lifecycle.mjs", source.file("fab-dev/lifecycle.mjs"))
       .withEnvVariable("MACHINE", f.machine)
       .withEnvVariable("TRACE_PHASES", JSON.encode(guideTrace(f)))
-      .withEnvVariable("GATE_CHOICES", JSON.encode(checkFactoryKickBacks(f, source.file("web/src/Page/HowItWorks.elm").contents)))
+      .withEnvVariable(
+        "GATE_CHOICES",
+        JSON.encode(checkFactoryKickBacks(f, source.file("web/src/Page/HowItWorks.elm").contents)),
+      )
       .withServiceBinding("fab", demo(source, settle: "1s", instance: Random.string))
       .withExec(["node", "lifecycle.mjs"])
     print(run.stdout)
@@ -290,7 +367,9 @@ type FabDev {
     null
   }
 
-  """Real Git HTTP checkouts without GitHub, a model or host credentials."""
+  """
+  Real Git HTTP checkouts without GitHub, a model or host credentials.
+  """
   factoryCheckout(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     checkFactoryCheckout(factory(ws: source))
   }
@@ -309,7 +388,9 @@ type FabDev {
   guidance, accept the risk and deliver a draft, or stop.
   """
   factoryKickBacks(source: Workspace!): Void @check {
-    print(JSON.encode(checkFactoryKickBacks(factory(ws: source), source.file("web/src/Page/HowItWorks.elm").contents)))
+    print(
+      JSON.encode(checkFactoryKickBacks(factory(ws: source), source.file("web/src/Page/HowItWorks.elm").contents)),
+    )
     null
   }
 
@@ -361,7 +442,9 @@ type FabDev {
     null
   }
 
-  """Private conversation screenshots through the chief, ledger and native agent messages."""
+  """
+  Private conversation screenshots through the chief, ledger and native agent messages.
+  """
   factorySteerImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     checkSteerImages(source, demo(source, settle: "1h", instance: Random.string))
   }
@@ -450,7 +533,9 @@ type FabDev {
     null
   }
 
-  """Check `fab index --once` lists the live engine's archives and indexes them."""
+  """
+  Check `fab index --once` lists the live engine's archives and indexes them.
+  """
   liveIndexProbe(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(liveIndex(source))
     null
@@ -463,7 +548,8 @@ type FabDev {
   the same-session baseline; crossSessionProbe is the real thing.
   """
   sessionProbe(source: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    container.from("alpine:3.22")
+    container
+      .from("alpine:3.22")
       .withFile("/usr/local/bin/fab", fabBinary(source))
       .withEnvVariable("FAB_NONCE", Random.string)
       .withExec(["fab", "probe", "--same"], experimentalPrivilegedNesting: true)
@@ -622,7 +708,14 @@ type FabDev {
     demoService(source, settle, noToken, instance, null)
   }
 
-  let demoService(source: Workspace!, settle: String!, noToken: Boolean!, instance: String!, db: File, manual: Boolean! = false): Service! {
+  let demoService(
+    source: Workspace!,
+    settle: String!,
+    noToken: Boolean!,
+    instance: String!,
+    db: File,
+    manual: Boolean! = false,
+  ): Service! {
     # Browsers reach it as http://fab:7070 (a service binding named fab).
     # Its owner merges a delivered PR 20s after it opens, seen within 5s.
     let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--demo-merge-after", "20s", "--tick-deliver", "5s", "--listen", "0.0.0.0:7070", "--host", "fab"]
@@ -630,7 +723,8 @@ type FabDev {
     if (noToken) {
       args += ["--demo-no-token"]
     }
-    let server = container.from("alpine:3.22")
+    let server = container
+      .from("alpine:3.22")
       .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withEnvVariable("FAB_NONCE", instance)
@@ -641,7 +735,9 @@ type FabDev {
     server.asService(args: args)
   }
 
-  """`fab serve --demo --demo-no-token`: delivery fails, as in the live run."""
+  """
+  `fab serve --demo --demo-no-token`: delivery fails, as in the live run.
+  """
   demoNoToken(source: Workspace!): Service! {
     demo(source, noToken: true)
   }
@@ -673,10 +769,13 @@ type FabDev {
     """
     userConfig: Secret,
   ): Service! {
-    let base = container.from("alpine:3.22")
+    let base = container
+      .from("alpine:3.22")
       .withEnvVariable("HOME", "/root")
       .withEnvVariable("XDG_CONFIG_HOME", "/root/.config")
-    let ctr = if (userConfig != null) { base.withMountedSecret("/run/secrets/dagger-config.toml", userConfig!) } else { base }
+    let ctr = if (userConfig != null) {
+      base.withMountedSecret("/run/secrets/dagger-config.toml", userConfig!)
+    } else { base }
     let serve = "if [ -f /run/secrets/dagger-config.toml ]; then mkdir -p /root/.config/dagger && cp /run/secrets/dagger-config.toml /root/.config/dagger/config.toml && chmod 600 /root/.config/dagger/config.toml; fi; exec dagger api with-session fab serve --workspace /fab --listen 0.0.0.0:7070 --host fab"
     ctr
       .withExec(["apk", "add", "--no-cache", "git", "ca-certificates"])
@@ -694,7 +793,9 @@ type FabDev {
       )
   }
 
-  """Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe)."""
+  """
+  Check fab's agent verbs work over plain GraphQL in this session (see sessionProbe).
+  """
   sessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(sessionProbe(source))
     null
@@ -718,11 +819,16 @@ type FabDev {
     null
   }
 
-  """Recover a real profile after a restart on a clean independent engine."""
+  """
+  Recover a real profile after a restart on a clean independent engine.
+  """
   noteFiles(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     let run = ["dagger", "api", "with-session", "sh", "/probe"]
     let probe = Random.string
-    let written = profileClient(source, "writer", probe).withExec(run + ["write"], disableDaggerInDagger: true)
+    let written = profileClient(source, "writer", probe).withExec(
+      run + ["write"],
+      disableDaggerInDagger: true,
+    )
     print(written.stdout)
     let reader = profileClient(source, "reader", probe)
       .withDirectory("/var/lib/fab", written.directory("/backup"))
@@ -749,13 +855,18 @@ type FabDev {
     assert(message: history) { history.contains("Open five tabs") and history.contains("FIXED bee8110") and history.contains("RESTATED") }
     let first = chief.findings(scope: "atlas/export", limit: 1)
     assert(message: first) {
-      first.contains("Completed review findings (1)\natlas/export@5:1 · done · Open · NIT · last observed Round 5 #1 · PASS") and
-        first.contains("Incomplete review observations (10)") and first.contains("Continue at offset 1") and !first.contains("no verdict")
+      first.contains("Completed review findings (1)\natlas/export@5:1 · done · Open · NIT · last observed Round 5 #1 · PASS")
+        and first.contains("Incomplete review observations (10)")
+        and first.contains("Continue at offset 1")
+        and !first.contains("no verdict")
     }
     let rest = chief.findings(scope: "atlas/export", offset: 1)
     assert(message: rest) {
-      rest.split(" · Partial observation · ").length == 11 and rest.contains("May overlap later findings or be outdated") and
-        rest.contains("Round 1 #7 · INCOMPLETE") and rest.contains("Round 3 #3 · INCOMPLETE") and !rest.contains("atlas/export@5:1")
+      rest.split(" · Partial observation · ").length == 11
+        and rest.contains("May overlap later findings or be outdated")
+        and rest.contains("Round 1 #7 · INCOMPLETE")
+        and rest.contains("Round 3 #3 · INCOMPLETE")
+        and !rest.contains("atlas/export@5:1")
     }
     let match = chief.findings(scope: "atlas/export", query: "panoramic")
     assert(message: match) { match.contains("Incomplete review observations (1)") and match.contains("atlas/export@1:1") }
@@ -765,25 +876,33 @@ type FabDev {
     assert(message: empty) { empty.contains("0 matches") and empty.contains("Latest attempt incomplete · no verdict: atlas/retry R6") }
     let retry = chief.findings(scope: "atlas/retry", query: "inconsistent")
     assert(message: retry) {
-      retry.contains("Latest attempt incomplete · no verdict: atlas/retry R6") and retry.contains("atlas/retry@5:1 · done · Open · NIT") and
-        retry.contains("(partial) · last verdict: Round 5 #1 · PASS") and !retry.contains("Incomplete review observations")
+      retry.contains("Latest attempt incomplete · no verdict: atlas/retry R6")
+        and retry.contains("atlas/retry@5:1 · done · Open · NIT")
+        and retry.contains("(partial) · last verdict: Round 5 #1 · PASS")
+        and !retry.contains("Incomplete review observations")
     }
     null
   }
 
-  """Inert service addressable from the CLI chief's test configuration."""
+  """
+  Inert service addressable from the CLI chief's test configuration.
+  """
   chiefSkillsService: Service! {
     container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
   }
 
-  """List and read skills through recorded web and CLI chief turns."""
+  """
+  List and read skills through recorded web and CLI chief turns.
+  """
   chiefSkills(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     checkChiefSkills(source, chiefSkillsService)
   }
 
-  """Exercise gh through a recorded web chief turn without a GitHub login or API call."""
-  chiefGithub(): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    checkChiefGithub()
+  """
+  Exercise gh through a recorded web chief turn without a GitHub login or API call.
+  """
+  chiefGithub: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    checkChiefGithub
   }
 
   """
@@ -851,43 +970,63 @@ type FabDev {
       .stdout
   }
 
-  """Check the prompt queue end to end on a dev engine (see promptQueueProbe)."""
+  """
+  Check the prompt queue end to end on a dev engine (see promptQueueProbe).
+  """
   promptQueueProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(promptQueueProbe(source))
     null
   }
 
-  """Check fab records sessions' traces and passes provenance (see provenanceProbe)."""
+  """
+  Check fab records sessions' traces and passes provenance (see provenanceProbe).
+  """
   provenanceProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(provenanceProbe(source))
     null
   }
 
-  """Check the session holder loads the factory (see holderLoadsFactory)."""
+  """
+  Check the session holder loads the factory (see holderLoadsFactory).
+  """
   holderLoadsFactoryCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(holderLoadsFactory(source))
     null
   }
 
-  """Upgrade a held session between two factory versions. No GitHub or inference."""
+  """
+  Upgrade a held session between two factory versions. No GitHub or inference.
+  """
   upgradeSession(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    let tests = goSource(source).withEnvVariable("CGO_ENABLED", "0")
-      .withExec(["go", "test", "-c", "-o", "/tests", "."]).file("/tests")
-    print(container.from("alpine:3.22").withExec(["apk", "add", "git"])
+    let tests = goSource(source)
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withExec(["go", "test", "-c", "-o", "/tests", "."])
+      .file("/tests")
+    print(container
+      .from("alpine:3.22")
+      .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "git init -q && git add -A && git -c user.email=dev@example.org -c user.name=dev commit -qm snapshot"])
       .withFile("/tests", tests)
       .withEnvVariable("PATH", "/dev/.dagger:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
       .withEnvVariable("FAB_TEST_UPGRADE", "1")
-      .withExec(["/tests", "-test.v", "-test.run=^TestUpgradeFactory$", "-test.timeout=5m"], daggerInDaggerNewSession: true).stdout)
+      .withExec(
+        ["/tests", "-test.v", "-test.run=^TestUpgradeFactory$", "-test.timeout=5m"],
+        daggerInDaggerNewSession: true,
+      )
+      .stdout)
     null
   }
 
-  """Two chief turns across a database reopen and prompt upgrade. Recorded models only."""
+  """
+  Two chief turns across a database reopen and prompt upgrade. Recorded models only.
+  """
   recordedChief(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    let tests = goSource(source).withEnvVariable("CGO_ENABLED", "0")
-      .withExec(["go", "test", "-c", "-o", "/tests", "."]).file("/tests")
+    let tests = goSource(source)
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withExec(["go", "test", "-c", "-o", "/tests", "."])
+      .file("/tests")
     print(devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
       .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
@@ -895,29 +1034,38 @@ type FabDev {
       .withExec(["sh", "-c", "git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot"])
       .withFile("/tests", tests)
       .withEnvVariable("FAB_RECORDED_CHIEF", "1")
-      .withExec(["/tests", "-test.v", "-test.run=^TestRecordedChief$", "-test.timeout=5m"]).stdout)
+      .withExec(["/tests", "-test.v", "-test.run=^TestRecordedChief$", "-test.timeout=5m"])
+      .stdout)
     null
   }
 
-  """Check the factory spawns a builder with working tools (see holderSpawnsBuilder)."""
+  """
+  Check the factory spawns a builder with working tools (see holderSpawnsBuilder).
+  """
   holderSpawnsBuilderCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(holderSpawnsBuilder(source))
     null
   }
 
-  """Check held sessions and their agents outlive fab (see restartProbe)."""
+  """
+  Check held sessions and their agents outlive fab (see restartProbe).
+  """
   restartProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(restartProbe(source))
     null
   }
 
-  """Check `fab serve` restarts under a workstream without losing it (see restartServe)."""
+  """
+  Check `fab serve` restarts under a workstream without losing it (see restartServe).
+  """
   restartServeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(restartServe(source))
     null
   }
 
-  """Check agents are addressable across sessions (see crossSessionProbe)."""
+  """
+  Check agents are addressable across sessions (see crossSessionProbe).
+  """
   crossSessionProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(crossSessionProbe(source))
     null
@@ -926,10 +1074,18 @@ type FabDev {
 
 # The Go source, and the agents' modules (a test checks they can't delete).
 let goSource(source: Workspace!): Container! {
-  container.from("golang:1.26-alpine")
+  container
+    .from("golang:1.26-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory("/src", source.directory("/", include: ["go.mod", "go.sum", "**/*.go", "fab-dev/reports/*.html", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang", "fabapi/*.dang"], exclude: ["mnt/", "tmp/"]))
+    .withDirectory(
+      "/src",
+      source.directory(
+        "/",
+        include: ["go.mod", "go.sum", "**/*.go", "fab-dev/reports/*.html", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang", "fabapi/*.dang"],
+        exclude: ["mnt/", "tmp/"],
+      ),
+    )
     .withWorkdir("/src")
 }
 
@@ -943,7 +1099,8 @@ let devClient(source: Workspace!, engineRef: String!): Container! {
 # devClient, of an engine built from engineRef of engineRepo.
 let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): Container! {
   let engineSrc = git(engineRepo).ref(engineRef).tree
-  let builder = container.from("golang:1.27-alpine")
+  let builder = container
+    .from("golang:1.27-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
     .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
     .withEnvVariable("CGO_ENABLED", "0")
@@ -956,7 +1113,8 @@ let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): 
   # The released engine image supplies runc, CNI and the rest; the binaries
   # a commit changes are swapped in. Its cache entries belong to the
   # released engine, so they go.
-  let engine = container.from("registry.dagger.io/engine:v1.0.0-beta.32")
+  let engine = container
+    .from("registry.dagger.io/engine:v1.0.0-beta.33")
     .withoutDirectory("/usr/local/share/dagger/entries")
     .withFile("/usr/local/bin/dagger-engine", bins.file("dagger-engine"))
     .withFile("/usr/local/bin/dagger-init-session", bins.file("dagger-init-session"))
@@ -964,7 +1122,8 @@ let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): 
     .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
     .withExposedPort(1234)
     .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
-  container.from("alpine:3.22")
+  container
+    .from("alpine:3.22")
     .withFile("/usr/local/bin/dagger", bins.file("dagger"))
     .withFile("/usr/local/bin/fab", fabBinary(source))
     .withServiceBinding("dagger-engine", engine)

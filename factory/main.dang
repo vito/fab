@@ -461,7 +461,8 @@ type Factory {
   factory's own token to a caller-supplied service.
   """
   checkoutWith(server: Service!, credential: Secret = null, privateRepo: Boolean = null): GitRepository! {
-    checkoutRepo(server.endpoint(scheme: "http") + "/cgi-bin/git/repo.git", credential, privateRepo, server)
+    let port = server.ports.{{port}}[0]!.port
+    checkoutRepo("http://${server.hostname}:${port}/cgi-bin/git/repo.git", credential, privateRepo, server)
   }
 
   """
