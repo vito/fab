@@ -8,6 +8,8 @@ module Api exposing
     , ToolActivity(..)
     , block
     , CatalogModel
+    , ModelChoice
+    , modelChoice
     , Choice
     , ChoiceOption
     , Cloud
@@ -417,8 +419,7 @@ type alias Workstream =
     , error : String
     , createdAt : Int
     , updatedAt : Int
-    , model : String
-    , provider : String
+    , choice : ModelChoice
     , waitingOn : List String
     }
 
@@ -435,8 +436,7 @@ workstream =
         |> andMap (str "error")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
-        |> andMap (str "model")
-        |> andMap (str "provider")
+        |> andMap modelChoice
         |> andMap (strs "waitingOn")
 
 
@@ -549,23 +549,38 @@ getWorkstreams =
 
 
 createWorkstream :
-    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, model : String, provider : String }
+    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, choice : ModelChoice }
     -> (Result Error Workstream -> msg)
     -> Cmd msg
 createWorkstream w =
     post "/v1/workstreams"
-        (E.object
+        (E.object <|
             [ ( "title", E.string w.title )
             , ( "repo", E.string w.repo )
             , ( "base", E.string w.base )
             , ( "path", E.string w.path )
             , ( "brief", E.string w.brief )
             , ( "unique", E.bool w.unique )
-            , ( "model", E.string w.model )
-            , ( "provider", E.string w.provider )
             ]
+                ++ modelFields w.choice
         )
         (D.field "workstream" workstream)
+
+
+type alias ModelChoice =
+    { model : String, provider : String, effort : String }
+
+
+modelChoice : Decoder ModelChoice
+modelChoice =
+    D.map3 ModelChoice (str "model") (str "provider") (str "effort")
+
+
+modelFields : ModelChoice -> List ( String, E.Value )
+modelFields route =
+    [ ( "model", route.model ), ( "provider", route.provider ), ( "effort", route.effort ) ]
+        |> List.filter (Tuple.second >> (/=) "")
+        |> List.map (Tuple.mapSecond E.string)
 
 
 {-| CatalogModel is a model a workstream's agents can be given: model and
@@ -582,6 +597,7 @@ type alias CatalogModel =
     , inputPrice : Float
     , outputPrice : Float
     , recommended : Bool
+    , efforts : List String
     }
 
 
@@ -597,6 +613,7 @@ catalogModel =
         |> andMap (opt "inputPrice" D.float 0)
         |> andMap (opt "outputPrice" D.float 0)
         |> andMap (bool "recommended")
+        |> andMap (strs "efforts")
 
 
 getModels : (Result Error (List CatalogModel) -> msg) -> Cmd msg
@@ -949,7 +966,7 @@ transcript =
 
 
 type alias Conversation =
-    { id : String, title : String, state : String, model : String, updatedAt : Int, pending : Int, settings : ThreadSettings }
+    { id : String, title : String, state : String, choice : ModelChoice, updatedAt : Int, pending : Int, settings : ThreadSettings }
 
 
 type alias ThreadSettings =
@@ -967,7 +984,7 @@ conversation =
         (D.field "id" D.string)
         (D.field "title" D.string)
         (D.field "state" D.string)
-        (D.field "model" D.string)
+        modelChoice
         (D.field "updatedAt" (D.map When.parse D.string))
         (int "pending")
         threadSettings
@@ -1177,7 +1194,7 @@ organizeConversation id action =
 
 
 type ConversationAction
-    = Create String String
+    = Create String ModelChoice
     | Continue String String (Maybe Int)
     | Pause String
     | Resume String
@@ -1201,8 +1218,8 @@ actOnConversation uploads action =
             conversationRequest path (Just (E.object fields)) conversationDetail
     in
     case action of
-        Create text model ->
-            send "" (imageFields ++ (( "text", E.string text ) :: (if model == "" then [] else [ ( "model", E.string model ) ])))
+        Create text route ->
+            send "" (imageFields ++ (( "text", E.string text ) :: modelFields route))
 
         Continue id text pausedTurn ->
             send ("/" ++ escape id ++ "/messages")

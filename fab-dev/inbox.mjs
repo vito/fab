@@ -428,6 +428,28 @@ try {
   await page.locator('.floor-ready [data-start="app/task-0"]').click();
   assert.equal(await page.locator('[name=path]').inputValue(), 'app/task-0');
   assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/app');
+  const picker = page.getByRole('combobox', { name: 'Model', exact: true });
+  const effort = page.getByRole('combobox', { name: 'Effort' });
+  await effort.selectOption('none'); // legal even with the default model
+  await picker.fill('claude-sonnet-5');
+  const matches = page.locator('model-options [role=option]');
+  const duplicate = matches.filter({ hasText: 'GitHub Copilot' }).first();
+  await duplicate.waitFor();
+  assert((await matches.first().innerText()).includes('Anthropic'));
+  const index = await duplicate.evaluate(el => Array.from(el.parentNode.children).indexOf(el));
+  for (let i = 0; i < index; i++) await picker.press('ArrowDown');
+  await picker.press('Enter');
+  await page.locator('.model-field').getByText(/GitHub Copilot/).waitFor();
+  assert.equal(await effort.inputValue(), ''); // Copilot lists no efforts for this ID
+  await picker.fill('no-such-model');
+  await page.getByText('No matching models').waitFor();
+  await picker.press('Escape');
+  await picker.fill('anthropic claude-sonnet-5');
+  await matches.first().click();
+  await effort.selectOption('high');
+  await page.getByLabel('Clear model').click();
+  await page.getByPlaceholder('Default model').waitFor();
+  assert.equal(await effort.inputValue(), '');
   assert.equal(writes.length, unwritten);
   await page.getByText('Cancel', {exact:true}).click();
   console.log('✔ 1280 Done + 30 Build: lanes capped, Ready in reach, search, older work and Start…');

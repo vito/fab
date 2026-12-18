@@ -32,7 +32,9 @@ try {
   const send = button('Send');
   const upload = page.locator('.chat-composer .private-upload');
   const checkFooter = async action => {
-    assert.equal(await upload.textContent(), 'Attach or paste PNG/JPEG');
+    assert.equal(await upload.textContent(), '');
+    assert(await upload.locator('svg').isVisible());
+    assert.equal(await upload.locator('input').getAttribute('aria-label'), 'Attach or paste PNG/JPEG');
     const field = await box.boundingBox();
     const label = await upload.boundingBox();
     const control = await action.boundingBox();
@@ -192,8 +194,10 @@ try {
   const secondOption = paths.getByRole('option').nth(1);
   await secondOption.waitFor();
   const sendRect = await send.boundingBox(), optionRect = await secondOption.boundingBox();
-  const x = sendRect.x + sendRect.width / 2, y = optionRect.y + 6;
+  const x = sendRect.x + sendRect.width / 2;
+  const y = (Math.max(sendRect.y, optionRect.y) + Math.min(sendRect.y + sendRect.height, optionRect.y + optionRect.height)) / 2;
   assert(x > optionRect.x && x < optionRect.x + optionRect.width && y > sendRect.y && y < sendRect.y + sendRect.height);
+  assert(y > optionRect.y && y < optionRect.y + optionRect.height);
   await page.mouse.dblclick(x, y, { delay: 75 });
   await noPaths();
   assert(await send.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
@@ -218,6 +222,35 @@ try {
   await touch.touchscreen.tap(tx + 14, ty);
   assert.equal(await touch.evaluate(() => !!window.submitted), false);
   assert.match(await touchBox.inputValue(), /^Look at \/.+/);
+
+  // A lost reply must leave the warning uncovered, even if a repeated
+  // Ctrl+Enter reaches the filter before the busy render removes it.
+  touch.off('request', capture);
+  await touch.setViewportSize({ width: 420, height: 640 });
+  let attempts = 0;
+  await touch.route('**/v1/conversations', route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts++;
+    return route.abort();
+  });
+  await touchBox.fill('Check history first');
+  await touch.locator('.model-trigger').press('Enter');
+  const searchModel = touch.getByRole('combobox', { name: 'Chief model' });
+  await searchModel.fill('gemini');
+  await searchModel.evaluate(el => {
+    for (const repeat of [false, true]) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat, bubbles: true, cancelable: true }));
+    }
+  });
+  const unknown = touch.getByText(/Outcome unknown/);
+  await unknown.waitFor();
+  assert.equal(attempts, 1);
+  assert.equal(await searchModel.count(), 0);
+  assert(await unknown.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }));
+  assert.equal(await touchBox.inputValue(), 'Check history first');
   await touch.close();
 
   // Keep the last keyboard choice visible as the viewport shortens.
@@ -322,16 +355,98 @@ try {
   assert.equal(await box.inputValue(), wrapped);
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await height(box), mobileHeight);
-  const picker = page.getByLabel('Chief model');
-  await picker.waitFor();
-  await checkFooter(send);
-  const modelBox = await picker.boundingBox();
-  const uploadBox = await upload.boundingBox();
-  assert(modelBox.y > uploadBox.y + uploadBox.height);
-  assert(modelBox.width > 120 && modelBox.x + modelBox.width < (await send.boundingBox()).x);
+  const trigger = page.getByRole('button', { name: /^Chief model and effort/ });
+  const picker = page.getByRole('combobox', { name: 'Chief model' });
+  const effort = page.getByRole('combobox', { name: 'Effort' });
+  const checkPicker = async () => {
+    await checkFooter(send);
+    const card = await page.locator('.chat-new .card').boundingBox();
+    const modelBox = await trigger.boundingBox();
+    assert(modelBox.y > card.y + card.height && modelBox.height <= 36);
+    assert(Math.abs(modelBox.x + modelBox.width - card.x - card.width) < 1);
+    assert(!await picker.isVisible() && !await effort.isVisible());
+  };
+  await checkPicker();
+  await trigger.click();
+  const menu = await page.getByRole('dialog', { name: 'Chief model and effort' }).boundingBox();
+  assert(menu.x >= 0 && menu.x + menu.width <= 375 && menu.y >= 0 && menu.y + menu.height <= 640);
+  await picker.press('Tab');
+  assert(await effort.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await effort.inputValue(), 'minimal');
+  await button('Reset model and effort').click();
   await page.setViewportSize({ width: 1280, height: 840 });
-  await checkFooter(send);
+  await checkPicker();
+
+  // An older tab may restore an effort the current catalog doesn't allow.
+  // Don't offer new levels while loading or silently send a hidden value.
+  await page.evaluate(() => {
+    const key = 'fab-conversation-drafts';
+    const drafts = JSON.parse(sessionStorage.getItem(key));
+    drafts['/conversations'].choice = { model: 'gpt-4.1', provider: '', effort: 'high' };
+    sessionStorage.setItem(key, JSON.stringify(drafts));
+  });
+  let releaseCatalog;
+  const delayedCatalog = new Promise(resolve => { releaseCatalog = resolve; });
+  await page.route('**/v1/models', async route => { await delayedCatalog; await route.continue(); }, { times: 1 });
+  await reload();
+  await trigger.click();
+  assert(await effort.isDisabled());
+  assert.equal(await effort.inputValue(), 'high');
+  releaseCatalog();
+  await page.getByText(/doesn’t support the saved effort/).waitFor();
+  assert(await send.isDisabled());
+  await picker.press('Control+Enter');
+  await effort.selectOption('');
+  assert(await send.isEnabled());
+  assert(await effort.isDisabled());
+  await button('Reset model and effort').click();
   await box.fill(fresh);
+  const [homeTab] = await Promise.all([
+    page.context().waitForEvent('page'), page.locator('.chat-new a[href="/"]').press('Control+Enter'),
+  ]);
+  await homeTab.waitForURL('http://fab:7070/');
+  await homeTab.close();
+  assert.deepEqual(posts, []);
+
+  // On a short viewport a filtered result sits over the message field.
+  // Immediately click through its old footprint and start typing.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await box.clear();
+  // Reopening and choosing another provider in the same spot is safe too.
+  for (const provider of ['github-copilot', 'openai-codex']) {
+    await trigger.click();
+    await picker.fill(`gpt-5.3-codex ${provider}`);
+    await page.locator('model-menu [role=option]:only-child').click();
+    assert.equal(await trigger.getAttribute('title'), `gpt-5.3-codex via ${provider}`);
+    await box.click();
+    await page.keyboard.type('Draft');
+    assert.equal(await box.inputValue(), 'Draft');
+    await box.clear();
+  }
+  await box.fill(fresh);
+
+  // Reset sits over Send. The second click must not start a conversation
+  // when the menu vanishes after the first.
+  await trigger.click();
+  await effort.selectOption('high');
+  const resetPicker = button('Reset model and effort');
+  const resetRect = await resetPicker.boundingBox();
+  // WebKit reports two taps as independent clicks (detail 1). Drift
+  // farther than the proximity guard, to the first pixel row of Reset.
+  const resetX = resetRect.x + resetRect.width / 2, resetY = resetRect.y + resetRect.height / 2;
+  const edgeY = Math.floor(resetRect.y);
+  assert(resetRect.width > 14);
+  await page.mouse.click(resetX + 7, resetY);
+  await picker.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(100);
+  assert(await send.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [resetX - 7, edgeY]));
+  await page.mouse.click(resetX - 7, edgeY);
+  assert.equal(await page.locator('.chat-composer textarea:disabled').count(), 0);
+  assert.equal(await box.inputValue(), fresh);
+  assert.deepEqual(posts, []);
+  await page.setViewportSize({ width: 1280, height: 840 });
   await box.press('Control+Enter');
   await button('Interrupt').waitFor();
   await shot('interrupt-running');
@@ -1848,7 +1963,7 @@ try {
   console.log('✔ cached Home refreshes both Ready and chief activity on Back');
   await page.locator('.chief-link').click();
   await link('a-1').waitFor();
-  await picker.waitFor();
+  await trigger.waitFor();
   await shot('starter');
   await box.fill('Unrelated new draft');
   for (const kind of ['note', 'scope', 'workstream']) {
@@ -1864,11 +1979,35 @@ try {
   console.log('✔ editable, independent Discuss drafts, no actions on visit or reload');
 
   await box.fill('Review the migration plan');
-  const [model] = await picker.selectOption({ index: 1 });
-  await send.click();
+  const model = 'anthropic/claude-opus-4.6';
+  await trigger.press('Enter');
+  assert(await picker.evaluate(el => el === document.activeElement));
+  await picker.fill(model);
+  await page.getByRole('option', { name: /OpenRouter/ }).first().waitFor();
+  await picker.press('Enter');
+  assert(await trigger.evaluate(el => el === document.activeElement));
+  await trigger.click();
+  await effort.selectOption('high');
+  await picker.fill('not-in-the-catalogue');
+  await page.getByText('No matching models').waitFor();
+  await picker.press('Enter');
+  await picker.press('Escape');
+  await checkPicker();
+  await reload();
+  await trigger.filter({ hasText: /Claude Opus 4.6.*OpenRouter.*High/ }).waitFor();
+  await trigger.click();
+  assert.equal(await picker.inputValue(), '');
+  assert.equal(await effort.inputValue(), 'high');
+  await box.click();
+  await picker.waitFor({ state: 'hidden' });
+  assert.deepEqual(writes, []);
+  await trigger.click();
+  await picker.fill('gemini-2.5-flash');
+  await page.locator('model-options [role=option]').first().waitFor();
+  await picker.press('Control+Enter'); // Send the saved choice, not the highlighted result.
   await page.waitForURL('/conversations/new-42');
   await button('Interrupt').waitFor();
-  assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model } }]);
+  assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model, provider: 'openrouter', effort: 'high' } }]);
   const primary = async name => {
     const action = button(name);
     await action.waitFor();

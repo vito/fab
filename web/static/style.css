@@ -391,15 +391,14 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-foot { max-height: 60%; overflow: auto; padding: 4px; }
 .chat-progress { font-size: 13px; padding: 6px 4px; color: var(--fg-muted); }
 .chat-warning { color: var(--red); padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; white-space: pre-wrap; max-height: 20vh; overflow: auto; }
-.chat-composer { padding: 12px; }
-.chat-composer:focus-within { border-color: var(--accent); }
+.chat-box { padding: 12px; }
+.chat-box:focus-within { border-color: var(--accent); }
 .chat-composer .growing { position: relative; margin-bottom: 8px; font: 15px/1.6 var(--sans); }
 .chat-composer textarea { background: none; color: inherit; outline: none; border: 0; }
-.chat-composer .private-upload { padding-block: 6px; }
+.chat-composer .private-upload { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 21px; }
+.chat-composer .private-upload:hover { color: var(--fg); background: var(--hover); }
 .chat-composer .private-upload input { height: 100%; }
-.chat-actions { margin-left: auto; flex-wrap: nowrap; min-width: 0; }
-.chat-actions .select { min-width: 0; }
-.chat-actions .btn { flex: none; }
+.chat-actions { justify-content: space-between; }
 .chat-composer .btn-icon svg { fill: currentColor; }
 /* While suggesting, paint the text separately from the native caret. */
 .chat-composer textarea, .note-mirror { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; }
@@ -427,7 +426,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
   .chat-message.mine { margin-left: 4%; }
 }
 @media (max-width: 380px) {
-  .chat-composer { padding: 8px; }
+  .chat-box { padding: 8px; }
 }
 
 @media (max-width: 580px) {
@@ -513,7 +512,7 @@ textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height:
 /* Grow with edits, restored values and rewraps. Beyond the cap, let the
    native textarea scroll the caret without pushing the controls away. */
 .growing { display: block; --field-limit: 32dvh; }
-/* Reserve room for status, the upload label (two lines on mobile), and
+/* Reserve room for status, the attachment button and
    the active Send, Interrupt or Resume control in the thread footer. */
 .chat-thread .growing { --field-limit: clamp(3lh, 60dvh - 270px, 32dvh); }
 .chat-thread .private-gallery:not(:empty) ~ .growing { --field-limit: clamp(2lh, 60dvh - 340px, 32dvh); }
@@ -666,6 +665,62 @@ pre.code {
 
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--fg-muted); }
+.model-picker { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 10px; }
+.model-picker .field { min-width: 0; }
+.model-picker .select { padding-right: 4px; }
+.model-picker .model-field { display: grid; grid-template-columns: minmax(0, 1fr); }
+.model-picker > label { justify-content: space-between; }
+.model-field .input, .model-current { grid-area: 2 / 1; min-height: 34px; height: auto; padding-right: 32px; }
+.model-current {
+  z-index: 1; align-content: center; pointer-events: none; padding: 6px 32px 6px 12px;
+  font: 13.5px/1.4 var(--sans); color: var(--fg); overflow-wrap: anywhere;
+}
+.model-field [aria-expanded=true] + .model-current { visibility: hidden; }
+.model-field [aria-expanded=false]::placeholder { color: var(--fg); opacity: 1; }
+.model-clear, .model-hint {
+  grid-area: 2 / 1; place-self: center end; margin-right: 4px; width: 26px; height: 28px; z-index: 2;
+  display: grid; place-items: center; color: var(--fg-muted);
+}
+.model-hint { pointer-events: none; }
+.chat-settings { container-type: inline-size; display: flex; align-items: center; flex-wrap: wrap-reverse; gap: 8px; margin-top: 6px; }
+.model-compact { position: relative; display: flex; max-width: 100%; margin-left: auto; }
+.model-trigger {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 9px;
+  border: none; border-radius: 8px; color: var(--fg); background: transparent;
+  font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer;
+}
+.model-trigger:hover, .model-trigger[aria-expanded=true] { background: var(--hover); }
+.model-trigger .muted { font-weight: 450; }
+.model-trigger .icon { color: var(--fg-muted); flex: none; }
+.model-picker model-options, model-menu {
+  position: absolute; z-index: 21; right: 0; padding: 4px;
+  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+  background: var(--surface); color: var(--fg); font: 13px/1.45 var(--sans);
+}
+.model-picker model-options, model-menu.above { top: auto; bottom: calc(100% + 5px); }
+.model-picker model-options { left: 0; max-height: min(290px, 38dvh); }
+model-menu {
+  display: flex; flex-direction: column; gap: 6px; top: calc(100% + 5px);
+  width: min(100cqw, 380px); max-height: min(348px, var(--room)); padding: 8px;
+}
+model-menu .input { flex: none; }
+model-menu .model-provider { display: inline-flex; align-items: center; gap: 5px; }
+.model-settings { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 0; border-top: 1px solid var(--border-soft); }
+.model-effort { display: flex; gap: 8px; }
+.model-effort .select { height: 30px; width: auto; padding-right: 4px; }
+model-options { position: relative; overflow: auto; overscroll-behavior: contain; }
+model-options > div { padding: 7px 9px; border-radius: 6px; }
+model-options [role=option] { cursor: pointer; }
+model-options [role=option]:hover { background: var(--hover); }
+model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.model-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.model-provider { flex: none; font-size: 12px; color: var(--accent); }
+.model-detail { font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .model-picker { grid-template-columns: minmax(0, 1fr) 87px; gap: 6px; }
+  .model-picker .select { padding-left: 6px; }
+  model-menu .input { font-size: 16px; }
+}
 .field-wide { grid-column: 1 / -1; }
 .field > .select { width: 100%; }
 .waiting-on { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }

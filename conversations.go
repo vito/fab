@@ -54,9 +54,9 @@ type threadSettings struct {
 
 type threadSummary struct {
 	threadSettings
+	modelChoice
 	ID           string `json:"id"`
 	Title        string `json:"title"`
-	Model        string `json:"model"`
 	State        string `json:"state"`
 	UpdatedAt    string `json:"updatedAt"`
 	LastFailedAt string `json:"-"` // unchanged by proposal review or a resume
@@ -205,7 +205,7 @@ func (s *Store) organizeThread(ctx context.Context, id string, pinned, archived 
 
 // Search and worker recovery need the full activity order, including archives.
 func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,state,updated_at,last_failed_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,provider,effort,state,updated_at,last_failed_at,
 		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending),
 		COALESCE(pinned,0),COALESCE(archived,0)
 		FROM conversation_turns AS t LEFT JOIN conversation_settings USING(id)
@@ -217,7 +217,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	list := []threadSummary{}
 	for rows.Next() {
 		var c threadSummary
-		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.Provider, &c.Effort, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
@@ -226,7 +226,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
+	rows, err := s.db.QueryContext(ctx, `SELECT title,model,provider,effort,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
 		COALESCE(pinned,0),COALESCE(archived,0)
 		FROM conversation_turns LEFT JOIN conversation_settings USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
@@ -238,7 +238,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw, sends, images string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
@@ -265,7 +265,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 // real IDs cannot have the demo prefix even when both share a database.
 const demoPrefix = "demo-"
 
-func (s *Store) accept(ctx context.Context, id, text, model string, demo bool, uploads ...ImageUpload) (string, error) {
+func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelChoice, demo bool, uploads ...ImageUpload) (string, error) {
 	if id != "" && strings.HasPrefix(id, demoPrefix) != demo {
 		return "", ErrNotFound
 	}
@@ -284,7 +284,7 @@ func (s *Store) accept(ctx context.Context, id, text, model string, demo bool, u
 		runes := []rune(strings.Join(strings.Fields(text), " "))
 		title = string(runes[:min(len(runes), 80)])
 	} else {
-		err = tx.QueryRowContext(ctx, `SELECT turn,title,model,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&n, &title, &model, &state)
+		err = tx.QueryRowContext(ctx, `SELECT turn,title,model,provider,effort,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&n, &title, &choice.Model, &choice.Provider, &choice.Effort, &state)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
@@ -300,14 +300,14 @@ func (s *Store) accept(ctx context.Context, id, text, model string, demo bool, u
 		return "", err
 	}
 	images, _ := json.Marshal(refs)
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input,images) VALUES(?,?,?,?,?,'running',?,?)`, id, n+1, title, model, now(), text, string(images))
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images) VALUES(?,?,?,?,?,?,?,'running',?,?)`, id, n+1, title, choice.Model, choice.Provider, choice.Effort, now(), text, string(images))
 	if err != nil {
 		return "", err
 	}
 	return id, tx.Commit()
 }
 
-// The latest turn supplies both views and the title inherited by accept.
+// The latest turn supplies both views and the title inherited by acceptTurn.
 // Checkpoints never write the title, even if the worker saw an older one.
 func (s *Store) renameThread(ctx context.Context, id, title string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET title=?
@@ -332,8 +332,8 @@ func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
 		if len(x.Output) > 0 {
 			input = "Continue the failed turn from where it stopped. Follow my latest instructions, including corrections and cancellations. Check uncertain outcomes first and do not repeat completed actions."
 		}
-		query = `INSERT INTO conversation_turns(id,turn,title,model,updated_at,state,input,images)
-			SELECT id,turn+1,title,model,?,'running',?,images FROM conversation_turns`
+		query = `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images)
+			SELECT id,turn+1,title,model,provider,effort,?,'running',?,images FROM conversation_turns`
 		args = append(args, input)
 	}
 	args = append(args, x.ID, x.Number, x.UpdatedAt, x.Handle, x.ID)

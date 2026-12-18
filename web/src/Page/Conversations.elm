@@ -11,12 +11,13 @@ import Browser.Navigation as Nav
 import ConversationSearch as Search
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
-import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, selected, title, type_, value)
+import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, title, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Json.Decode as D
+import ModelPicker
 import NoteCompletion as Paths
 import Prose exposing (prose)
 import Proposals
@@ -57,7 +58,7 @@ url target =
 
 
 type alias Draft =
-    { body : String, model : String, uncertain : Bool, submission : String }
+    { body : String, choice : Api.ModelChoice, uncertain : Bool, submission : String }
 
 
 -- A nonempty third field makes a receipt conditional on that submission.
@@ -108,6 +109,7 @@ type alias Model =
     , sending : Dict String ConversationAction
     , errors : Dict String String
     , models : List Api.CatalogModel
+    , modelSearch : ModelPicker.Search
     , threads : Maybe (List Conversation)
     , archived : Bool
     , organizing : Dict String OrganizationState
@@ -133,7 +135,10 @@ type alias Model =
 draftsDecoder : D.Decoder (Dict String Draft)
 draftsDecoder =
     D.dict
-        (D.map4 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool)
+        (D.map4 Draft (D.field "body" D.string)
+            -- Older tab drafts stored just the model at the top level.
+            (D.oneOf [ D.field "choice" Api.modelChoice, Api.modelChoice ])
+            (D.field "uncertain" D.bool)
             (D.oneOf [ D.field "submission" D.string, D.succeed "" ])
         )
 
@@ -147,7 +152,7 @@ init flags =
     { active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
-    , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
+    , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
 
@@ -166,7 +171,7 @@ draftFor target m =
                 _ ->
                     ""
     in
-    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed "" False "")
+    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed ModelPicker.default False "")
 
 
 type Msg
@@ -184,6 +189,8 @@ type Msg
     | SaveTitle String
     | TitleSaved String (Result Api.Error String)
     | Edit Target Draft
+    | ModelSearch Target ModelPicker.Search
+    | SetModel Target Api.ModelChoice
     | Complete Target Paths.Msg
     | RestoreDrafts D.Value
     | StorageFailed
@@ -264,7 +271,7 @@ reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+            invalidate { m | active = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
     in
     case m.active of
         Just (Thread name) ->
@@ -468,8 +475,22 @@ update shared msg m =
                         ( { m | loadingDetail = False, detailError = e.message, outgoing = Nothing }, Cmd.none )
 
         GotModels result ->
-            -- The conversation API accepts a model name, not a provider override.
-            ( { m | models = Result.withDefault m.models result |> List.filter (\item -> item.provider == "") }, Cmd.none )
+            ( { m | models = Result.withDefault m.models result }, Cmd.none )
+
+        ModelSearch target search ->
+            -- Ignore input still arriving before the submitting render.
+            if m.active /= Just target || Dict.member (url target) m.sending then
+                stay
+
+            else
+                ( { m | modelSearch = search }, Cmd.none )
+
+        SetModel target choice ->
+            let
+                draft =
+                    draftFor target m
+            in
+            update shared (Edit target { draft | choice = choice }) { m | modelSearch = Nothing }
 
         RestoreDrafts value ->
             case D.decodeValue draftsDecoder value of
@@ -598,7 +619,7 @@ update shared msg m =
                         submit target (Continue name draft.body pausedTurn) m
 
                     _ ->
-                        submit target (Create draft.body draft.model) m
+                        submit target (Create draft.body draft.choice) m
 
         RetryFailed name revision ->
             case m.detail of
@@ -941,7 +962,7 @@ canSend target m =
                    )
 
         _ ->
-            True
+            not (ModelPicker.unsupportedEffort m.models (draftFor target m).choice)
 
 
 control : Target -> Model -> Maybe ConversationAction
@@ -995,6 +1016,7 @@ submit target action m =
         -- Keep the prior uncertainty in memory in case this attempt is refused.
         ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors
             , paths = Paths.close m.paths
+            , modelSearch = Nothing
             , sequence = m.sequence + 1
             , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
           }
@@ -1139,7 +1161,6 @@ view shared target m =
                                 , Html.h1 [] [ text "Talk to a chief" ]
                                 , Html.p [ class "muted" ] [ text "Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief." ]
                                 , composer target m
-                                , Html.p [ class "small muted" ] [ text "Ready to start a workstream instead? ", a [ href "/" ] [ text "Start on Home" ] ]
                                 ]
                   )
                 ]
@@ -1391,7 +1412,8 @@ threadView target m =
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c
                         , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
-                        , span [ class "mono muted ellipsis" ] [ text c.model ]
+                        , Ui.when (c.choice /= ModelPicker.default)
+                            (span [ class "mono muted ellipsis", title (ModelPicker.describe c.choice) ] [ text (ModelPicker.describe c.choice) ])
                         , span [ class "grow" ] []
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
@@ -1446,9 +1468,9 @@ progress busy d =
 sendShortcut : Target -> Html.Attribute Msg
 sendShortcut target =
     Html.Events.preventDefaultOn "keydown"
-        (D.map7
-            (\key ctrl alt shift meta composing repeat ->
-                if key == "Enter" && ctrl && not (alt || shift || meta || composing) then
+        (D.map8
+            (\key ctrl alt shift meta composing repeat tag ->
+                if key == "Enter" && ctrl && tag /= "A" && not (alt || shift || meta || composing) then
                     ( if repeat then NoOp else Send target, True )
 
                 else
@@ -1461,6 +1483,7 @@ sendShortcut target =
             (D.field "metaKey" D.bool)
             (D.field "isComposing" D.bool)
             (D.field "repeat" D.bool)
+            (D.at [ "target", "tagName" ] D.string)
         )
 
 
@@ -1483,40 +1506,39 @@ composer target m =
 
                 _ ->
                     True
-    in
-    Html.form [ class "chat-composer card", onSubmit (Send target), sendShortcut target ]
-        [ case Dict.get key m.errors of
-            Just message ->
-                warning message
 
-            Nothing ->
-                Ui.none
-        , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
-        , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
-        , div [ class "private-gallery" ]
-            (List.indexedMap (\i src ->
-                Html.button [ class "private-thumb", type_ "button", disabled busy
-                    , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
-                    [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
-        , Ui.growingTextarea draft.body
-            ([ attribute "aria-label" "Message to chief", rows 2
-             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
-             , disabled busy
-             ] ++ Paths.attributes (Complete target) m.paths)
-            (Paths.view draft.body m.paths)
-        , div [ class "row" ]
-            [ Html.label [ class "private-upload" ]
-                [ text "Attach or paste PNG/JPEG"
-                , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
-                    , attribute "data-draft" key
-                    , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
+        attachment =
+            "Attach or paste PNG/JPEG"
+    in
+    Html.form [ class "chat-composer", onSubmit (Send target), sendShortcut target ]
+        [ div [ class "chat-box card" ]
+            [ case Dict.get key m.errors of
+                Just message ->
+                    warning message
+
+                Nothing ->
+                    Ui.none
+            , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
+            , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
+            , Ui.when (fresh && ModelPicker.unsupportedEffort m.models draft.choice)
+                (warning "This model doesn’t support the saved effort. Choose Default or another effort before sending.")
+            , div [ class "private-gallery" ]
+                (List.indexedMap (\i src ->
+                    Html.button [ class "private-thumb", type_ "button", disabled busy
+                        , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
+                        [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
+            , Ui.growingTextarea draft.body
+                ([ attribute "aria-label" "Message to chief", rows 2
+                 , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
+                 , disabled busy
+                 ] ++ Paths.attributes (Complete target) m.paths)
+                (Paths.view draft.body m.paths)
             , div [ class "row chat-actions" ]
-                [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
-                    (Html.select [ class "select", attribute "aria-label" "Chief model", disabled busy, onInput (\s -> Edit target { draft | model = s }) ]
-                        (List.map (\name -> Html.option [ value name, selected (draft.model == name) ] [ text (if name == "" then "Default model" else name) ])
-                            ("" :: (if List.isEmpty m.models then [ draft.model ] else List.map .model m.models))
-                        )
-                    )
+                [ Html.label [ class "private-upload" ]
+                    [ Ui.icon Icon.plus
+                    , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
+                        , title attachment, attribute "aria-label" attachment, attribute "data-draft" key
+                        , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
                 , case control target m of
                     Just action ->
                         let
@@ -1539,6 +1561,15 @@ composer target m =
                             [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
                 ]
             ]
+        , if fresh then
+            div [ class "chat-settings" ]
+                [ a [ class "small", href "/" ] [ text "Start a workstream instead" ]
+                , ModelPicker.compact (\choice -> Edit target { draft | choice = choice })
+                    { label = "Chief model", busy = busy, search = ModelSearch target, choose = SetModel target }
+                    m.models m.modelSearch draft.choice
+                ]
+          else
+            Ui.none
         ]
 
 

@@ -32,7 +32,12 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for the full scoped brief.
 - `POST /workstreams` creates work (201, `workstream`), e.g. the following
   body. `base` defaults to `main`. Pick an available path or the TASK to
-  adopt. Optional `model` and `provider` go to Dagger; see `GET /models`.
+  adopt. Optional `model`, `provider` and `effort` apply to all its agents.
+  Use `GET /models` for routes and supported `efforts`. Send `provider`,
+  not the display `group`; empty means infer from the model. Omit `model`
+  for the engine default. Omit `effort` to inherit the engine’s setting or
+  use `none` to clear it, even with the default model. This doesn’t guarantee
+  reasoning is off: for Gemini, Dagger leaves thinking to the provider.
 
 ```json
 {"title":"Export CSV","repo":"sample/atlas","path":"atlas/export","brief":"Add CSV export to the CLI."}
@@ -108,7 +113,8 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 
 ## Continue a conversation
 
-- `POST /conversations` with `{"text":"What needs me?"}` (optional `model`)
+- `POST /conversations` with `{"text":"What needs me?"}` (same optional
+  `model`, `provider` and `effort` as workstreams, fixed at creation)
   or `POST /conversations/{id}/messages` with `{"text":"…"}` returns 202 on
   acceptance. **Every send is new.** After a lost response, read history.
   A turn opener may include `uploads` with `type` (PNG/JPEG MIME) and

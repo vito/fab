@@ -12,6 +12,56 @@ class AppDialog extends HTMLElement {
 customElements.define('app-dialog', AppDialog);
 customElements.define('note-reader', class extends AppDialog {});
 
+// The compact picker owns focus across search, effort and reset. Elm
+// removes the whole menu on selection, cancellation or navigation.
+customElements.define('model-menu', class extends HTMLElement {
+  connectedCallback() {
+    const picker = this.parentElement;
+    this.trigger = this.previousElementSibling;
+    this.listeners = new AbortController();
+    const {signal} = this.listeners;
+    const dismiss = () => this.dispatchEvent(new Event('dismiss'));
+    const outside = e => { if (!picker.contains(e.target)) dismiss(); };
+    document.addEventListener('pointerdown', outside, {signal});
+    document.addEventListener('focusin', outside, {signal});
+    picker.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.isComposing) dismiss();
+    }, {signal});
+    const place = () => {
+      const rect = picker.getBoundingClientRect();
+      const above = rect.top - visualViewport.offsetTop;
+      const below = visualViewport.height + visualViewport.offsetTop - rect.bottom;
+      const up = below < Math.min(260, above);
+      this.classList.toggle('above', up);
+      this.style.setProperty('--room', Math.max(172, (up ? above : below) - 12) + 'px');
+    };
+    visualViewport.addEventListener('resize', place, {signal});
+    visualViewport.addEventListener('scroll', place, {signal});
+    place();
+    this.querySelector('input').focus({preventScroll:true});
+  }
+  disconnectedCallback() {
+    this.listeners.abort();
+    if (document.activeElement === document.body) this.trigger.focus({preventScroll:true});
+  }
+});
+
+// Arrow keys move the active descendant, not DOM focus. Reveal it after
+// Elm has replaced the results, without moving the input or its dialog.
+customElements.define('model-options', class extends HTMLElement {
+  static observedAttributes = ['data-index', 'data-query'];
+  attributeChangedCallback() {
+    requestAnimationFrame(() => {
+      if (!this.isConnected) return;
+      const active = this.querySelector('[aria-selected=true]');
+      if (!active) return;
+      const bottom = active.offsetTop + active.offsetHeight;
+      if (active.offsetTop < this.scrollTop) this.scrollTop = active.offsetTop;
+      else if (bottom > this.scrollTop + this.clientHeight) this.scrollTop = bottom - this.clientHeight;
+    });
+  }
+});
+
 // Keyed reorders preserve the link, but moving it via remove/insert can
 // blur it. Restore focus only for a reinserted link, never a replacement.
 document.addEventListener('focusin', ({target}) => {
@@ -119,7 +169,7 @@ document.addEventListener('paste', e => {
 });
 for (const name of ['submit', 'keydown']) {
   document.addEventListener(name, e => {
-    if (name === 'keydown' && e.key !== 'Enter') return;
+    if (name === 'keydown' && (e.key !== 'Enter' || e.target.closest?.('a'))) return;
     if (e.target.closest?.('.chat-composer')?.querySelector('[data-reading]')) {
       e.preventDefault();
       e.stopPropagation();
@@ -176,9 +226,7 @@ function insertNotePath(event, option) {
   const {start, caret, end} = option.parentElement.dataset;
   if (!box || box.disabled || box.selectionStart !== +caret || box.selectionEnd !== +caret) return;
   event.preventDefault();
-  if (event.type === 'click' && event.detail) {
-    noteClick = { x: event.clientX, y: event.clientY, at: event.timeStamp };
-  }
+  if (event.type === 'click') rememberPopupClick(event);
 
   // Unlike setRangeText, native insertText participates in undo/redo.
   // Mark its synchronous input so the inserted slash doesn't reopen the list.
@@ -195,16 +243,32 @@ function insertNotePath(event, option) {
 }
 // A second click can land on Send (or another action) as the list vanishes.
 // The target change can reset click.detail to 1. Leave keyboard clicks alone.
-let noteClick;
+let popupClick;
+function rememberPopupClick(e, control) {
+  if (e.detail) {
+    popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp, bounds: control?.getBoundingClientRect() };
+  }
+}
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
-    if (!noteClick || !e.detail || e.timeStamp - noteClick.at >= 600) return;
-    // Trust the browser's double-tap distance even when a finger drifts.
-    if (e.detail === 1 && Math.hypot(e.clientX - noteClick.x, e.clientY - noteClick.y) >= 12) return;
+    if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
+    const r = popupClick.bounds;
+    // Neither the message field nor a reopened menu can submit the draft.
+    if (r && e.target.closest('model-menu, .chat-composer textarea')) return;
+    // WebKit can report two single taps inside Reset, including integer
+    // coordinates just outside its fractional layout bounds.
+    const exposed = r && e.clientX >= Math.floor(r.left) && e.clientX <= Math.ceil(r.right) &&
+      e.clientY >= Math.floor(r.top) && e.clientY <= Math.ceil(r.bottom);
+    if (!exposed && e.detail === 1 && Math.hypot(e.clientX - popupClick.x, e.clientY - popupClick.y) >= 12) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
 }
+// Capture before Elm commits a model or reset and removes the menu.
+document.addEventListener('click', e => {
+  const control = e.target.closest('model-menu button, model-menu [role=option]');
+  if (control) rememberPopupClick(e, control);
+}, true);
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
 });

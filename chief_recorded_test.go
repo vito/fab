@@ -114,10 +114,14 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			defer st.Close()
 			drafts.Store(st)
 			var uploads []ImageUpload
+			var choice modelChoice
 			if i == 0 {
 				uploads = []ImageUpload{screenshot(t, 3)}
+				// Inspect the route on both seeds, including after reopening
+				// the database. Only the recording below is ever started.
+				choice = modelChoice{Model: "gpt-5", Provider: "openrouter", Effort: "low"}
 			}
-			id, err = st.accept(ctx, id, input, "recording/W10=", false, uploads...)
+			id, err = st.acceptTurn(ctx, id, input, choice, false, uploads...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,14 +146,17 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			var d struct {
 				Agent struct {
 					Messages []json.RawMessage
-					Seed     struct{ Tools, Model string }
+					Seed     struct{ Tools, Model, Provider, ReasoningEffort string }
 				}
 			}
-			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model} messages{role content{kind callId text toolName arguments errored signature mimeType data}}}}`, map[string]any{"h": h}, &d); err != nil {
+			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model provider reasoningEffort} messages{role content{kind callId text toolName arguments errored signature mimeType data}}}}`, map[string]any{"h": h}, &d); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") || !strings.HasPrefix(d.Agent.Seed.Model, "recording/") {
-				t.Fatal("wrong chief tools or model")
+			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") {
+				t.Fatal("wrong chief tools")
+			}
+			if seed := d.Agent.Seed; seed.Model != "gpt-5" || seed.Provider != "openrouter" || seed.ReasoningEffort != "low" {
+				t.Fatalf("turn %d got %q via %q, effort %q", i+1, seed.Model, seed.Provider, seed.ReasoningEffort)
 			}
 			msgs := d.Agent.Messages
 			imageData := base64.StdEncoding.EncodeToString(screenshot(t, 3).Data)
@@ -242,7 +249,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"reply %d"}]}`, i)))
 			raw, _ := json.Marshal(msgs)
-			history[i].Model = "recording/" + base64.StdEncoding.EncodeToString(raw)
+			history[i].modelChoice = modelChoice{Model: "recording/" + base64.StdEncoding.EncodeToString(raw)}
 			c, h, err := runtime.open(ctx, history, false)
 			if err != nil {
 				t.Fatal(err)
@@ -381,7 +388,7 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 	send := func(pausedTurn int) {
 		t.Helper()
 		for _, text := range []string{"include events", "and prompts"} {
-			if _, err := r.sendChief(pause, id, text, "", pausedTurn); err != nil {
+			if _, err := r.sendChief(pause, id, text, modelChoice{}, pausedTurn); err != nil {
 				t.Fatal(err)
 			}
 		}

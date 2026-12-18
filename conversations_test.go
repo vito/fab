@@ -12,6 +12,10 @@ import (
 
 const chats = "/v1/conversations"
 
+func (s *Store) accept(ctx context.Context, id, text, model string, demo bool, uploads ...ImageUpload) (string, error) {
+	return s.acceptTurn(ctx, id, text, modelChoice{Model: model}, demo, uploads...)
+}
+
 func chatServer(t *testing.T, db string, c chiefRuntime) (*httptest.Server, func()) {
 	t.Helper()
 	st, err := OpenStore(db)
@@ -166,7 +170,7 @@ func TestChiefRetirementBeforeSend(t *testing.T) {
 			sending := handoffContext{ctx, make(chan struct{}, 1)}
 			result := make(chan error, 1)
 			go func() {
-				_, err := r.sendChief(sending, id, "follow-up", "", 0)
+				_, err := r.sendChief(sending, id, "follow-up", modelChoice{}, 0)
 				result <- err
 			}()
 			<-sending.waiting
@@ -328,8 +332,11 @@ func TestConversationDemo(t *testing.T) {
 	var a, b threadDetail
 	call(t, srv, "POST", chats, map[string]string{"text": "   "}, 400, nil)
 	call(t, srv, "POST", chats+"/missing/messages", map[string]string{"text": "hello"}, 404, nil)
-	call(t, srv, "POST", chats, map[string]string{"text": "first", "model": "specific"}, 202, &a)
+	call(t, srv, "POST", chats, map[string]string{"text": "bad", "provider": "openrouter"}, 400, nil)
+	call(t, srv, "POST", chats, map[string]string{"text": "bad", "effort": "huge"}, 400, nil)
+	call(t, srv, "POST", chats, map[string]string{"text": "first", "model": "specific", "provider": "openrouter", "effort": "none"}, 202, &a)
 	path := chats + "/" + a.Conversation.ID
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "override", "effort": "high"}, 400, nil)
 	if a.Conversation.State != "running" || len(a.Messages) != 1 || a.Messages[0].Blocks[0].Text != "first" {
 		t.Fatalf("accepted: %+v", a)
 	}
@@ -360,7 +367,8 @@ func TestConversationDemo(t *testing.T) {
 	call(t, srv, "POST", path+"/resume", nil, 409, nil)
 	call(t, srv, "POST", path+"/messages", map[string]string{"text": "now?"}, 202, nil)
 	d := chatState(t, srv, path, "idle")
-	if len(d.Messages) != 6 || d.Messages[0].TurnState != "interrupted" || d.Messages[4].TurnState != "idle" || !strings.Contains(d.Messages[5].Text, "first") || d.Conversation.Model != "specific" {
+	if len(d.Messages) != 6 || d.Messages[0].TurnState != "interrupted" || d.Messages[4].TurnState != "idle" || !strings.Contains(d.Messages[5].Text, "first") ||
+		d.Conversation.modelChoice != (modelChoice{Model: "specific", Provider: "openrouter", Effort: "none"}) {
 		t.Fatalf("continued: %+v", d)
 	}
 	if d := chatState(t, srv, other, "interrupted"); len(d.Messages) != 1 || d.Messages[0].Text != "second" {

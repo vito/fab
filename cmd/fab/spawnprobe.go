@@ -114,7 +114,7 @@ func probeSpawn(ctx context.Context) error {
 	// fail as the first one did.
 	return withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
 		_, _, err := store.CreateWorkstream(ctx, fab.Workstream{ID: spawnWS, Title: "Spawn probe", Repo: "vito/fab", Base: "main",
-			Brief: "Nothing to do: fab probe --spawn checks that a builder spawns.", Model: "recording/" + base64.StdEncoding.EncodeToString(recording)})
+			Brief: "Nothing to do: fab probe --spawn checks that a builder spawns.", Model: "recording/" + base64.StdEncoding.EncodeToString(recording), Effort: "high"})
 		if err != nil {
 			return err
 		}
@@ -134,7 +134,14 @@ func probeSpawn(ctx context.Context) error {
 		if st != "IDLE" {
 			return fmt.Errorf("builder %s is %s after its recorded turn (did it get the workstream's model, not the session's default?): %s", h, st, why)
 		}
-		fmt.Printf("✔ builder %s converses with the workstream's model, not the session's default\n", h)
+		var route struct{ Agent struct{ Seed struct{ ReasoningEffort string } } }
+		if err := c.Query(ctx, `query($h:String!){agent(handle:$h){seed{reasoningEffort}}}`, map[string]any{"h": h}, &route); err != nil {
+			return err
+		}
+		if route.Agent.Seed.ReasoningEffort != "high" {
+			return fmt.Errorf("builder %s got effort %q, want high", h, route.Agent.Seed.ReasoningEffort)
+		}
+		fmt.Printf("✔ builder %s converses with the workstream's model and effort, not the session's default\n", h)
 		n, history, err := store.Note(ctx, spawnWS+"/check")
 		if err != nil || len(history) != 1 || n.By != "AGENT" || !slices.Contains(n.Labels, "branch:"+branch) {
 			return fmt.Errorf("builder %s: expected one scoped %s on %s, got %+v: %v", h, writeNote, branch, n, err)
