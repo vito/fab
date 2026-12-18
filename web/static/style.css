@@ -428,12 +428,11 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 }
 @media (max-width: 380px) {
   .chat-composer { padding: 8px; }
-  .nav-link { padding: 0 6px; }
 }
 
 @media (max-width: 580px) {
   .topbar { gap: 6px; padding: 0 8px; }
-  .nav-link { padding: 0 8px; }
+  .nav-link { padding: 0 clamp(4px, 7vw - 18px, 8px); }
   .logo-word, .live-label { display: none; }
   #recent-activity { right: 8px; }
   .live { padding: 0 5px; gap: 4px; }
@@ -998,6 +997,59 @@ html:has(.reader[open]) { overflow: hidden; }
   .scope-title, .need-foot { overflow-wrap: anywhere; }
 }
 .rev-n { font-family: var(--mono); font-weight: 600; }
+
+/* Factory usage: align totals, workstreams and their round breakdowns. */
+.usage { max-width: 1120px; margin: auto; font-variant-numeric: tabular-nums; }
+.usage, .usage-body { display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+.usage-period { display: flex; gap: 2px; padding: 3px; background: var(--sunken); border-radius: 10px; }
+.usage-period a { padding: 5px 11px; color: var(--fg-muted); font-size: 13px; font-weight: 550; border-radius: 7px; }
+.usage-period .on { color: var(--fg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.usage-sources { font-size: 13px; }
+.usage-sources summary { list-style: disclosure-closed inside; }
+.usage-sources[open] summary { list-style-type: disclosure-open; }
+.usage-sources div { margin-top: 5px; color: var(--fg-muted); }
+.usage-empty { padding: 24px; text-align: center; }
+.usage-list { margin-top: 8px; overflow: clip; }
+.usage-grid { display: grid; align-items: center; grid-template-columns: 2fr repeat(3, 1fr); gap: 16px; padding: 14px 20px; }
+.usage-head { background: var(--sunken); }
+.usage-head button { text-align: right; cursor: pointer; padding: 6px; margin: -6px; border: none; background: none; border-radius: 8px; }
+.usage-head button:hover, .usage-stream summary:hover { background: var(--hover); }
+.usage-head button span { font-size: 13px; color: var(--fg-muted); }
+.usage-head button.on span, .usage-value.on { font-weight: 650; color: var(--fg); }
+.usage-head button strong { display: block; font-size: clamp(15px, 1.65vw, 20px); letter-spacing: -.02em; }
+.usage-stream { border-top: 1px solid var(--border); }
+.usage-id { display: flex; align-items: center; gap: 10px; }
+.usage-id .small { display: block; }
+.usage-stream[open] .usage-id .icon { transform: rotate(90deg); }
+.usage-stream[open] { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.usage-number { display: block; text-align: right; }
+.usage-label { display: none; }
+.usage-track { display: block; background: var(--border-soft); height: 5px; border-radius: 4px; margin-top: 5px; }
+.usage-track span { display: block; height: 100%; border-radius: inherit; background: var(--fg-faint); }
+.usage-value.on .usage-track span { background: var(--accent); }
+.usage-part { border-top: 1px solid var(--border-soft); padding-block: 8px; font-size: 13px; }
+.usage-part > div { padding-left: 24px; }
+.usage-stream .page-sub { padding: 10px 20px 16px 44px; font-size: 12px; }
+@media (min-width: 801px) {
+  .usage-head { position: sticky; top: 56px; z-index: 1; }
+  .usage-stream summary, .usage-stream a { scroll-margin-top: 156px; }
+}
+@media (max-width: 800px) {
+  .usage-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px; }
+  .usage-grid > :first-child { grid-column: 1 / -1; }
+  .usage-head button, .usage-number { text-align: left; }
+  .usage-head button { align-self: end; }
+  .usage-part, .usage-stream .page-sub { padding: 10px 12px; }
+  .usage-part > div { padding-left: 0; }
+  .usage-label { display: block; }
+  .usage-value, .usage-part { font-size: 13px; }
+}
+@media (max-width: 480px) {
+  .usage-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .usage-head button, .usage-number { display: flex; justify-content: space-between; align-items: center; }
+  .usage-head button { margin: -3px; }
+  .usage-track { margin-top: 1px; height: 3px; }
+}
 
 /* ---------- sessions ---------- */
 

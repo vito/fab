@@ -65,6 +65,11 @@ module Api exposing
     , Sessions
     , Summary
     , TokenUsage
+    , UsageGroup
+    , StreamUsage
+    , UsageSummary
+    , getUsage
+    , usageHref
     , Transcript
     , Workstream
     , WorkstreamDetail
@@ -782,6 +787,63 @@ upgradeSession id generation =
 tick : String -> (Result Error () -> msg) -> Cmd msg
 tick id =
     post ("/v1/workstreams/" ++ escape id ++ "/tick") (E.object []) (D.succeed ())
+
+
+
+-- FACTORY TOKEN USAGE
+
+
+usageHref : String -> String -> String
+usageHref window ws =
+    "/usage" ++ query [ ( "window", window ), ( "ws", ws ) ]
+
+
+type alias UsageGroup =
+    { uncached : Int, reads : Int, output : Int
+    , calls : Int, missing : Int, agents : Int, covered : Int
+    }
+
+
+type alias StreamUsage =
+    { total : UsageGroup, parts : List ( String, UsageGroup ) }
+
+
+type alias UsageSummary =
+    { since : String, until : String, total : UsageGroup
+    , streams : List ( String, StreamUsage )
+    , archives : Int, invalid : Int, omitted : Int, live : Int, unavailable : Int
+    }
+
+
+getUsage : String -> String -> (Result Error UsageSummary -> msg) -> Cmd msg
+getUsage window ws =
+    let
+        group =
+            D.map7 UsageGroup
+                (D.field "uncached" D.int)
+                (D.field "reads" D.int)
+                (D.field "output" D.int)
+                (D.field "calls" D.int)
+                (D.field "missing" D.int)
+                (D.field "agents" D.int)
+                (D.field "covered" D.int)
+
+        stream =
+            D.map2 StreamUsage (D.field "total" group) (D.field "parts" (D.keyValuePairs group))
+
+        usageSummary =
+            D.succeed UsageSummary
+                |> andMap (D.field "since" D.string)
+                |> andMap (D.field "until" D.string)
+                |> andMap (D.field "total" group)
+                |> andMap (D.field "streams" (D.keyValuePairs stream))
+                |> andMap (D.field "archives" D.int)
+                |> andMap (D.field "invalid" D.int)
+                |> andMap (D.field "omitted" D.int)
+                |> andMap (D.field "live" D.int)
+                |> andMap (D.field "unavailable" D.int)
+    in
+    get ("/v1/token-usage/summary" ++ query [ ( "window", window ), ( "ws", ws ) ]) usageSummary
 
 
 
