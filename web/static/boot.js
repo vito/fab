@@ -12,6 +12,25 @@ class AppDialog extends HTMLElement {
 customElements.define('app-dialog', AppDialog);
 customElements.define('note-reader', class extends AppDialog {});
 
+// Arrow keys move the active descendant, not DOM focus. Reveal it after
+// Elm has replaced the results, without moving the input or its dialog.
+customElements.define('model-options', class extends HTMLElement {
+  static observedAttributes = ['data-index', 'data-query'];
+  attributeChangedCallback() {
+    requestAnimationFrame(() => {
+      if (!this.isConnected) return;
+      const rect = this.parentElement.getBoundingClientRect();
+      const below = visualViewport.offsetTop + visualViewport.height - rect.bottom;
+      this.classList.toggle('above', below < Math.min(300, rect.top - visualViewport.offsetTop));
+      const active = this.querySelector('[aria-selected=true]');
+      if (!active) return;
+      const bottom = active.offsetTop + active.offsetHeight;
+      if (active.offsetTop < this.scrollTop) this.scrollTop = active.offsetTop;
+      else if (bottom > this.scrollTop + this.clientHeight) this.scrollTop = bottom - this.clientHeight;
+    });
+  }
+});
+
 // Keyed reorders preserve the link, but moving it via remove/insert can
 // blur it. Restore focus only for a reinserted link, never a replacement.
 document.addEventListener('focusin', ({target}) => {

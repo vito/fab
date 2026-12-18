@@ -192,8 +192,10 @@ try {
   const secondOption = paths.getByRole('option').nth(1);
   await secondOption.waitFor();
   const sendRect = await send.boundingBox(), optionRect = await secondOption.boundingBox();
-  const x = sendRect.x + sendRect.width / 2, y = optionRect.y + 6;
+  const x = sendRect.x + sendRect.width / 2;
+  const y = (Math.max(sendRect.y, optionRect.y) + Math.min(sendRect.y + sendRect.height, optionRect.y + optionRect.height)) / 2;
   assert(x > optionRect.x && x < optionRect.x + optionRect.width && y > sendRect.y && y < sendRect.y + sendRect.height);
+  assert(y > optionRect.y && y < optionRect.y + optionRect.height);
   await page.mouse.dblclick(x, y, { delay: 75 });
   await noPaths();
   assert(await send.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
@@ -1864,11 +1866,24 @@ try {
   console.log('✔ editable, independent Discuss drafts, no actions on visit or reload');
 
   await box.fill('Review the migration plan');
-  const [model] = await picker.selectOption({ index: 1 });
+  const effort = page.getByRole('combobox', { name: 'Effort' });
+  const model = 'anthropic/claude-opus-4.6';
+  await picker.fill(model);
+  await page.getByRole('option', { name: /OpenRouter/ }).first().waitFor();
+  await picker.press('Enter');
+  await effort.selectOption('high');
+  await picker.fill('not-in-the-catalogue');
+  await page.getByText('No matching models').waitFor();
+  await picker.press('Enter');
+  await picker.press('Escape');
+  await reload();
+  await page.locator('.model-current').filter({ hasText: 'Claude Opus 4.6' }).waitFor();
+  assert.equal(await effort.inputValue(), 'high');
+  assert.deepEqual(writes, []);
   await send.click();
   await page.waitForURL('/conversations/new-42');
   await button('Interrupt').waitFor();
-  assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model } }]);
+  assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model, provider: 'openrouter', effort: 'high' } }]);
   const primary = async name => {
     const action = button(name);
     await action.waitFor();

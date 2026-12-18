@@ -22,6 +22,7 @@ import Page.Memory as Memory
 import Page.Results as Results
 import Json.Decode as D
 import Json.Encode as E
+import ModelPicker
 import Needs
 import Process
 import Prose
@@ -815,12 +816,12 @@ header shared model d st =
         , div [ class "page-sub" ]
             (List.filter ((/=) Ui.none)
                 [ Ui.when (w.repo /= "") (span [] [ Ui.icon Icon.gitBranch, text (w.repo ++ (if w.base == "" then "" else " ← " ++ w.base)) ])
-                , if w.model == "" then
+                , if w.choice == ModelPicker.default then
                     span [ class "faint", title "its agents converse with the engine's configured default model" ] [ Ui.icon Icon.bot, text "default model" ]
 
                   else
                     span [ title "the model its agents (builders, the gate, the reporter) converse with" ]
-                        [ Ui.icon Icon.bot, Ui.mono w.model, Ui.when (w.provider /= "") (text (" via " ++ w.provider)) ]
+                        [ Ui.icon Icon.bot, Ui.mono (ModelPicker.describe w.choice) ]
                 , span [ title ("started " ++ When.local shared.clock.zone w.createdAt) ] [ Ui.icon Icon.clock, text ((if ended then "ran " else if List.isEmpty w.waitingOn then "running " else "elapsed ") ++ elapsed) ]
                 , case d.parents of
                     p :: _ ->

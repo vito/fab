@@ -11,12 +11,13 @@ import Browser.Navigation as Nav
 import ConversationSearch as Search
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
-import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, selected, title, type_, value)
+import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, title, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Json.Decode as D
+import ModelPicker
 import NoteCompletion as Paths
 import Prose exposing (prose)
 import Proposals
@@ -57,7 +58,7 @@ url target =
 
 
 type alias Draft =
-    { body : String, model : String, uncertain : Bool, submission : String }
+    { body : String, choice : Api.ModelChoice, uncertain : Bool, submission : String }
 
 
 -- A nonempty third field makes a receipt conditional on that submission.
@@ -108,6 +109,7 @@ type alias Model =
     , sending : Dict String ConversationAction
     , errors : Dict String String
     , models : List Api.CatalogModel
+    , modelSearch : ModelPicker.Search
     , threads : Maybe (List Conversation)
     , archived : Bool
     , organizing : Dict String OrganizationState
@@ -133,7 +135,10 @@ type alias Model =
 draftsDecoder : D.Decoder (Dict String Draft)
 draftsDecoder =
     D.dict
-        (D.map4 Draft (D.field "body" D.string) (D.field "model" D.string) (D.field "uncertain" D.bool)
+        (D.map4 Draft (D.field "body" D.string)
+            -- Older tab drafts stored just the model at the top level.
+            (D.oneOf [ D.field "choice" Api.modelChoice, Api.modelChoice ])
+            (D.field "uncertain" D.bool)
             (D.oneOf [ D.field "submission" D.string, D.succeed "" ])
         )
 
@@ -147,7 +152,7 @@ init flags =
     { active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
-    , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], threads = Nothing, listError = ""
+    , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
     }
 
@@ -166,7 +171,7 @@ draftFor target m =
                 _ ->
                     ""
     in
-    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed "" False "")
+    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed ModelPicker.default False "")
 
 
 type Msg
@@ -184,6 +189,8 @@ type Msg
     | SaveTitle String
     | TitleSaved String (Result Api.Error String)
     | Edit Target Draft
+    | ModelSearch ModelPicker.Search
+    | SetModel Target Api.ModelChoice
     | Complete Target Paths.Msg
     | RestoreDrafts D.Value
     | StorageFailed
@@ -264,7 +271,7 @@ reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+            invalidate { m | active = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
     in
     case m.active of
         Just (Thread name) ->
@@ -468,8 +475,17 @@ update shared msg m =
                         ( { m | loadingDetail = False, detailError = e.message, outgoing = Nothing }, Cmd.none )
 
         GotModels result ->
-            -- The conversation API accepts a model name, not a provider override.
-            ( { m | models = Result.withDefault m.models result |> List.filter (\item -> item.provider == "") }, Cmd.none )
+            ( { m | models = Result.withDefault m.models result }, Cmd.none )
+
+        ModelSearch search ->
+            ( { m | modelSearch = search }, Cmd.none )
+
+        SetModel target choice ->
+            let
+                draft =
+                    draftFor target m
+            in
+            update shared (Edit target { draft | choice = choice }) { m | modelSearch = Nothing }
 
         RestoreDrafts value ->
             case D.decodeValue draftsDecoder value of
@@ -598,7 +614,7 @@ update shared msg m =
                         submit target (Continue name draft.body pausedTurn) m
 
                     _ ->
-                        submit target (Create draft.body draft.model) m
+                        submit target (Create draft.body draft.choice) m
 
         RetryFailed name revision ->
             case m.detail of
@@ -1391,7 +1407,8 @@ threadView target m =
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c
                         , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
-                        , span [ class "mono muted ellipsis" ] [ text c.model ]
+                        , Ui.when (c.choice /= ModelPicker.default)
+                            (span [ class "mono muted ellipsis", title (ModelPicker.describe c.choice) ] [ text (ModelPicker.describe c.choice) ])
                         , span [ class "grow" ] []
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
@@ -1511,12 +1528,11 @@ composer target m =
                     , attribute "data-draft" key
                     , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
             , div [ class "row chat-actions" ]
-                [ Ui.when (fresh && (not (List.isEmpty m.models) || draft.model /= ""))
-                    (Html.select [ class "select", attribute "aria-label" "Chief model", disabled busy, onInput (\s -> Edit target { draft | model = s }) ]
-                        (List.map (\name -> Html.option [ value name, selected (draft.model == name) ] [ text (if name == "" then "Default model" else name) ])
-                            ("" :: (if List.isEmpty m.models then [ draft.model ] else List.map .model m.models))
-                        )
-                    )
+                [ if fresh then
+                    ModelPicker.view { label = "Chief model", busy = busy, search = ModelSearch, choose = SetModel target }
+                        m.models m.modelSearch draft.choice
+                  else
+                    Ui.none
                 , case control target m of
                     Just action ->
                         let
