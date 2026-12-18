@@ -1037,7 +1037,26 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
+	scopes := x.Scopes()
+	// Scope titles need the same revision check as Memory, but not the
+	// text of the previous question or a separate request for each note.
+	var decisions []NoteView
+	var positions []int
+	for i, node := range scopes {
+		n := x.Notes[node.Path]
+		if n.Kind == "DECISION" && n.By == "USER" && n.Rev > 1 {
+			positions = append(positions, i)
+			decisions = append(decisions, NoteView{Note: n})
+		}
+	}
+	if err := s.st.attachListRevisions(r.Context(), decisions); err != nil {
+		storeError(w, err)
+		return
+	}
+	for i, v := range decisions {
+		scopes[positions[i]].Answered = v.AnsweredQuestion != ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": scopes})
 }
 
 func ownerNoteAction(w http.ResponseWriter, r *http.Request) bool {

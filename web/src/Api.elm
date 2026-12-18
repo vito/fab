@@ -1748,6 +1748,7 @@ type alias Scope =
     , status : String
     , title : String
     , hasBody : Bool
+    , answered : Bool
     , phase : String
     , ready : Bool
     , blocked : Bool
@@ -1771,6 +1772,7 @@ scope =
         |> andMap (str "status")
         |> andMap (str "title")
         |> andMap (bool "hasBody")
+        |> andMap (bool "answered")
         |> andMap (str "phase")
         |> andMap (bool "ready")
         |> andMap (bool "blocked")

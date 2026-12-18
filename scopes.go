@@ -616,8 +616,10 @@ type ScopeNode struct {
 	Status  string `json:"status,omitempty"`
 	Title   string `json:"title,omitempty"`
 	HasBody bool   `json:"hasBody,omitempty"`
-	Phase   string `json:"phase,omitempty"`
-	Blocked bool   `json:"blocked,omitempty"`
+	// Set by /v1/scopes when Title is a literal answer rather than prose.
+	Answered bool   `json:"answered,omitempty"`
+	Phase    string `json:"phase,omitempty"`
+	Blocked  bool   `json:"blocked,omitempty"`
 	// Ready: a TASK ready to start (NoteIndex.Ready).
 	Ready bool `json:"ready,omitempty"`
 	// Counts over the subtree, itself included.
