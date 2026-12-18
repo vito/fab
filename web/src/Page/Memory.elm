@@ -352,7 +352,7 @@ filtersBar model =
             [ Ui.icon Icon.folderTree
             , input [ class "input-bare", placeholder "Scope, e.g. fab/intake (empty: everything)", value f.scope, onInput SetScope, attribute "list" "mem-scopes", attribute "aria-label" "scope" ] []
             ]
-        , Html.datalist [ id "mem-scopes" ] (List.map (\s -> option [ value s.path ] [ text s.title ]) model.scopes)
+        , Html.datalist [ id "mem-scopes" ] (List.map (\s -> option [ value s.path ] [ Prose.scopeTitle s ]) model.scopes)
         , Html.label [ class "filter" ]
             [ Ui.icon Icon.search
             , input [ class "input-bare", placeholder "or a label: repo:vito/fab", value f.label, onInput SetLabel, attribute "aria-label" "label" ] []
@@ -420,7 +420,7 @@ annotatedCard : (Field -> Html msg) -> Note -> List (Html.Attribute msg) -> (Str
 annotatedCard annotate n attrs proof foot =
     div (class "note-card" :: attribute "data-note" n.id :: attrs)
         [ div [ class "note-card-id mono" ] [ text n.id, annotate Path ]
-        , content text (annotate Content) n
+        , content Prose.summaryText (Prose.compact n.kind (n.answeredQuestion /= "") n.text) (annotate Content) n
         , Images.gallery n.images
         , div [ class "tags note-badges" ] (badges annotate n)
         , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map proof n.evidence)))
@@ -466,12 +466,12 @@ otherEvidence ev =
 
 
 -- One question/answer layout for the guide, the board and the reader.
-content : (String -> Html msg) -> Html msg -> Note -> Html msg
-content render annotation n =
+content : (String -> Html msg) -> Html msg -> Html msg -> Note -> Html msg
+content render body annotation n =
     div [ class "note-content" ]
         [ Ui.when (n.answeredQuestion /= "")
             (div [ class "note-card-question" ] [ Ui.icon Icon.circleQuestionMark, div [] [ render n.answeredQuestion ] ])
-        , div [ class "note-card-text" ] [ render n.text, annotation ]
+        , div [ class "note-card-text" ] [ body, annotation ]
         ]
 
 
@@ -554,7 +554,7 @@ noteBody imageNumber pinned r =
         body =
             div [ class "note-body" ]
                 [ Ui.when (imageNumber > 0) (Images.pinned imageNumber r.images)
-                , content Prose.markdown Ui.none r
+                , content Prose.markdown (Prose.note False r) Ui.none r
                 , Ui.when (imageNumber == 0) (Images.gallery r.images)
                 , Ui.when (r.files /= [] && imageNumber == 0)
                     (div [ class "proof note-files" ]

@@ -778,7 +778,7 @@ header shared model d st =
     div [ class "page-head" ]
         [ div [ class "page-crumbs" ] [ Ui.crumbs w.id ]
         , div [ class "page-title-row" ]
-            [ h1 [ class "page-title" ] [ text w.title ]
+            [ h1 [ class "page-title" ] [ Prose.heading w.title w.brief ]
             , Ui.phasePill w.phase
             , Needs.waitingOn w
             , case d.task of
@@ -880,14 +880,42 @@ instructions d =
         combined =
             String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\nSteer from the owner: " ++ s) steers))
 
-        section label body =
+        section label content =
             div [ class "instruction" ]
-                [ div [ class "instruction-label" ] [ text label ]
-                , if body == "" then span [ class "muted" ] [ text "No additional instructions." ] else Prose.markdown body
-                ]
+                [ div [ class "instruction-label" ] [ text label ], content ]
 
         request =
-            section (if original == "" then "Original request · title only" else "Original request") original
+            if original == "" then
+                section "Original request · title only" (span [ class "muted" ] [ text "No additional instructions." ])
+
+            else
+                section "Original request" (Prose.markdown original)
+
+        -- The answer relay stores a single string, not typed fields. When
+        -- either delimiter is ambiguous keep the entire instruction literal.
+        relay =
+            "The owner answered note "
+
+        steer body =
+            if not (String.startsWith relay body) then
+                Prose.markdown body
+
+            else
+                case String.split "\nAnswer: " body of
+                    [ prompt, answer ] ->
+                        case String.split "\nQuestion: " prompt of
+                            [ intro, question ] ->
+                                div []
+                                    [ Ui.textLines (intro ++ "\nQuestion:")
+                                    , Prose.markdown question
+                                    , Ui.textLines ("Answer: " ++ answer)
+                                    ]
+
+                            _ ->
+                                Ui.textLines body
+
+                    _ ->
+                        Ui.textLines body
 
         ( status, parts ) =
             case current of
@@ -900,11 +928,11 @@ instructions d =
 
                     else if brief == combined then
                         ( Ui.plural (List.length steers) "steer"
-                        , request :: List.indexedMap (\i -> section ("Steer " ++ String.fromInt (i + 1))) steers
+                        , request :: List.indexedMap (\i body -> section ("Steer " ++ String.fromInt (i + 1)) (steer body)) steers
                         )
 
                     else
-                        ( "Updated", [ request, section "Current factory brief" brief ] )
+                        ( "Updated", [ request, section "Current factory brief" (Ui.textLines brief) ] )
 
         taskLink =
             case d.task of
@@ -1729,7 +1757,7 @@ blockedBy d model =
                                 div [ class "list-item" ]
                                     [ Ui.pill Red [] [ text (Maybe.map (.kind >> String.toLower) n |> Maybe.withDefault "note") ]
                                     , a [ class "mono", href (Api.readHref bid) ] [ text bid ]
-                                    , span [ class "muted ellipsis" ] [ text (Maybe.map (.text >> firstLine) n |> Maybe.withDefault "") ]
+                                    , span [ class "muted ellipsis" ] [ text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "") ]
                                     ]
                             )
                             others
@@ -1739,11 +1767,6 @@ blockedBy d model =
 
         Nothing ->
             Ui.none
-
-
-firstLine : String -> String
-firstLine s =
-    String.lines s |> List.head |> Maybe.withDefault ""
 
 
 withSubmissions : D.Value -> State -> State
@@ -1959,11 +1982,15 @@ notesSection model =
             [ div [ class "list" ]
                 (List.map
                     (\n ->
-                        div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title n.text ]
+                        let
+                            summary =
+                                Prose.noteSummary n
+                        in
+                        div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title summary ]
                             [ noteIcon n
                             , span [ class "note-line-text" ]
-                                [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (firstLine n.answeredQuestion) ])
-                                , span [ class "ellipsis" ] [ text (firstLine n.text) ]
+                                [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (Prose.summary n.answeredQuestion) ])
+                                , span [ class "ellipsis" ] [ text summary ]
                                 , span [ class "mono faint" ] [ text (rel n), text (if Api.hasBody n.text then " · more" else if n.kind == "TASK" then " · title only" else "") ]
                                 ]
                             , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])

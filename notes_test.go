@@ -331,6 +331,17 @@ func TestAnsweredQuestionContext(t *testing.T) {
 		if len(list.Notes) != 1 {
 			t.Fatalf("list: %+v", list)
 		}
+		var tree struct{ Scopes []ScopeNode }
+		call(t, srv, "GET", "/v1/scopes", nil, 200, &tree)
+		var matched bool
+		for _, node := range tree.Scopes {
+			if node.Path == id {
+				matched = node.Answered == (question != "") && node.Title == firstLine(text)
+			}
+		}
+		if !matched {
+			t.Fatalf("wrong scope title or answer context at rev %d: %+v", rev, tree)
+		}
 		for _, v := range []NoteView{list.Notes[0], detail.Note} {
 			if v.AnsweredQuestion != question || v.Text != text || v.Rev != rev {
 				t.Fatalf("want %q → %q at rev %d, got %+v", question, text, rev, v)

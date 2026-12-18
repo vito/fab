@@ -51,7 +51,8 @@
 .inbox-impact { color: var(--impact); gap: 3px; }
 .inbox-tag { gap: 5px; color: var(--fg); font-size: 12.5px; font-weight: 520; white-space: nowrap; }
 .inbox-pane { padding: 23px 30px; overflow-wrap: anywhere; }
-.inbox-pane h2, .inbox-pane .inbox-question h2.need-text { font-size: 22px; letter-spacing: -.04em; margin: 20px 0 10px; line-height: 1.25; }
+.inbox-pane .work-detail > h2 { font-size: 22px; letter-spacing: -.04em; margin: 20px 0 10px; line-height: 1.25; }
+.inbox-pane :is(.inbox-question > .need-text, .task-prose) { font-size: 16px; margin-block: 18px 16px; }
 .inbox-pane .prose { margin-bottom: 16px; line-height: 1.6; }
 .inbox-pane .prose:empty, .inbox-pane .private-gallery:empty { display: none; }
 .inbox-pane .chips, .inbox-pane .tags, .inbox-pane [data-start], .inbox-pane .need-done { margin-top: 14px; }

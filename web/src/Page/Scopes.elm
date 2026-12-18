@@ -15,6 +15,7 @@ import Icon
 import Page.Findings as Findings
 import Json.Decode as Json
 import Needs
+import Prose
 import Set exposing (Set)
 import Shared exposing (Shared)
 import Ui exposing (Tone(..))
@@ -365,7 +366,7 @@ node model ss s =
             [ span [ class "node-name" ]
                 [ span [ class "node-icon", class tone, title (if droppedResult then "result · dropped" else String.toLower s.kind) ] [ Ui.icon i ]
                 , span [ class "node-seg" ] [ text seg ]
-                , Ui.when (s.title /= "") (span [ class "node-title" ] [ text s.title ])
+                , Ui.when (s.title /= "") (span [ class "node-title" ] [ Prose.scopeTitle s ])
                 ]
             , span [ class "node-badges" ]
                 (List.filter ((/=) Ui.none)
@@ -404,7 +405,7 @@ rail shared model =
         , case s of
             Just x ->
                 div []
-                    [ Ui.when (x.title /= "") (div [ class "scope-title" ] [ text x.title ])
+                    [ Ui.when (x.title /= "") (div [ class "scope-title" ] [ Prose.scopeTitle x ])
                     , Ui.when (x.kind /= "")
                         (a [ class "scope-reader", href (Api.readHref x.path) ]
                             [ Ui.icon Icon.notebookPen, text (if x.hasBody then "Read full note" else "Title only · View note") ]
@@ -462,7 +463,7 @@ rail shared model =
                     (\r ->
                         div [ class "list-item ready-line", attribute "data-ready" r.id ]
                             [ span [ class "note-line-text" ]
-                                [ a [ class "ellipsis", href (Api.readHref r.id) ] [ text r.title ]
+                                [ a [ class "ellipsis", href (Api.readHref r.id) ] [ text (Prose.titleText r.title r.brief) ]
                                 , span [ class "mono faint" ] [ text r.id ]
                                 ]
                             , if r.id == model.selected && model.reviewed /= "" && Api.revisionKey r /= model.reviewed then

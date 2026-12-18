@@ -312,13 +312,14 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .proposal summary { cursor: pointer; list-style: disclosure-closed inside; }
 .proposal details[open] summary { list-style-type: disclosure-open; }
 .proposal-diff > .hint, .proposal-diff > ins { margin-block: 6px; }
-.proposal strong { display: block; margin-top: 6px; }
+.proposal strong:not(.markdown *) { display: block; margin-top: 6px; }
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
 .proposal-text { line-height: 1.55; font-size: 14px; margin-bottom: 10px; }
 .proposal-field { display: grid; grid-template-columns: 94px minmax(0, 1fr); border-top: 1px solid var(--border-soft); padding: 4px 0; }
-.proposal del, .proposal ins { display: block; padding-inline: 5px; text-decoration: none; }
-.proposal del { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.proposal ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.proposal-source .prose { margin-top: 6px; font: 13px/1.5 var(--mono); }
+.proposal :is(del, ins):not(.markdown *) { display: block; padding-inline: 5px; text-decoration: none; }
+.proposal del:not(.markdown *) { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.proposal ins:not(.markdown *) { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .proposal-item { border-left: 2px solid var(--border); padding-left: 5px; margin-block: 2px; }
 .proposal-items { margin-block: 10px; }
 .proposal-items > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
@@ -352,6 +353,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .markdown li + li { margin-top: .2em; }
 .markdown blockquote { margin: 0; border-left: 3px solid var(--border); padding-left: 1em; }
 .markdown a { color: var(--green); text-decoration: underline; text-underline-offset: 2px; }
+:is(.note-body, .need-text, .proposal-text, .task-prose) .markdown a { color: color-mix(in srgb, var(--green), var(--fg) 36%); }
 .markdown code { white-space: pre-wrap; font: .9em var(--mono); background: var(--sunken); border-radius: 4px; padding: .1em .3em; }
 .markdown pre code { font: inherit; padding: 0; }
 .chat-table { overflow-x: auto; }
@@ -1025,7 +1027,7 @@ html:has(.reader[open]) { overflow: hidden; }
 .history h3 { font-size: 14px; margin-bottom: 8px; }
 .note-body .note-card-text, .note-body .note-card-question { font-size: 16px; line-height: 1.6; white-space: normal; }
 .note-body .note-card-question > div { min-width: 0; }
-.note-body .note-card-question + .note-card-text { font-weight: 550; }
+.note-body .note-card-question + .note-card-text { font-weight: 550; white-space: pre-wrap; }
 .note-body .tags, .note-body .hint, .proof { margin-top: 14px; }
 .note-body .label { white-space: normal; }
 .note-file { margin-top: 6px; overflow-wrap: anywhere; }
@@ -1035,7 +1037,7 @@ html:has(.reader[open]) { overflow: hidden; }
 .pinned-image .private-thumb { display: block; width: 100%; margin-bottom: 8px; overflow: hidden; padding: 0; }
 .pinned-image img { display: block; width: 100%; height: auto; max-height: 52dvh; }
 .proof { padding: 10px 14px; background: var(--sunken); border-radius: 8px; font-size: 13px; line-height: 1.7; }
-:is(.note-body, .instructions) .chat-code, :is(.note-body, .instructions) .chat-code code { white-space: pre; overflow-wrap: normal; }
+:is(.note-body, .instructions, .need-text, .proposal-text, .task-prose) :is(.chat-code, .chat-code code) { white-space: pre; overflow-wrap: normal; }
 .rev { border-top: 1px solid var(--border-soft); }
 .rev summary { display: flex; align-items: center; gap: 6px; padding: 12px 0; }
 .rev summary:hover { color: var(--accent); }

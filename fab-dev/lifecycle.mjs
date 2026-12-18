@@ -512,6 +512,81 @@ try {
   await reader.waitFor({state:'hidden'});
   console.log('✔ legacy evidence and answer history in Memory');
 
+  // Read the same question in a button, the answer form and the reader.
+  // The owner's choice is literal even after another edit supersedes it.
+  const files = 'docs/help/files';
+  const opening = 'Which **files** should we export? See the [guide](https://example.org/guide). Keep the existing names.';
+  const prose = opening + '\n\nI recommend **all files**.\n\n## Examples\n\n- `orders.csv`\n- *Refunds*\n\n```txt\n*.*\n```';
+  await note({ id: files, kind: 'QUESTION', text: prose, options: ['*.*', '*'], recommended: '*.*' });
+  const checkProse = async container => {
+    const body = container.locator('.markdown');
+    assert.equal(await body.locator('p').first().innerText(), 'Which files should we export? See the guide. Keep the existing names.');
+    assert.deepEqual(await body.locator('strong').allTextContents(), ['files', 'all files']);
+    assert.deepEqual(await container.getByRole('heading').allTextContents(), ['Examples']);
+    assert.equal(await body.locator('a').getAttribute('href'), 'https://example.org/guide');
+    assert.equal(await body.locator('li em').innerText(), 'Refunds');
+    assert.equal((await body.locator('pre code').innerText()).trim(), '*.*');
+  };
+  const wrapped = 'docs/help/wrapped';
+  await note({ id: wrapped, kind: 'QUESTION', text: 'Should [we][link] **keep\nall files**?\n\n[link]: https://example.org' });
+  await visit('/scopes?scope=' + wrapped);
+  assert.equal(await page.locator('.scope-title').innerText(), 'Should we keep');
+  await visit('/#answer-' + files);
+  assert.equal(await page.locator(`[data-item^="n:${wrapped}@"] strong`).innerText(), 'Should we keep');
+  const compact = page.locator(`[data-item^="n:${files}@"]`);
+  assert.match(await compact.innerText(), /Which files should we export\? See the guide/);
+  assert.equal(await compact.locator('a, .markdown').count(), 0);
+  const form = page.locator(`.inbox-question[data-note="${files}"]`);
+  await checkProse(form);
+  await form.getByRole('radio', { name: /^\*\.\*/ }).check();
+  await form.getByText('Send answer').click();
+  const receipt = page.locator(`[data-answered="${files}"]`);
+  await checkProse(receipt);
+  assert.equal(await receipt.locator('.answer-quote').innerText(), '*.*');
+  assert.equal((await read(files)).note.text, '*.*');
+  await visit('/scopes?scope=' + files);
+  assert.equal(await page.locator('.scope-title').innerText(), '*.*');
+  await visit('/memory?note=' + files);
+  const current = reader.locator('.history > .note-body');
+  await checkProse(current.locator('.note-card-question'));
+  assert.equal(await current.locator('.note-card-text').innerText(), '*.*');
+  await note({ id: files, kind: 'DECISION', by: 'USER', text: 'Include **everything**.' });
+  await page.reload();
+  assert.equal(await current.locator('.note-card-text strong').innerText(), 'everything');
+  await answered.locator('summary').click();
+  await checkProse(answered.locator('.note-card-question'));
+  assert.equal(await answered.locator('.note-card-text').innerText(), '*.*');
+  await reader.getByLabel('Close note').click();
+  console.log('✔ Markdown questions, literal wildcard choices, and revision-specific answer context');
+
+  const monthly = 'docs/monthly';
+  const taskTitle = 'Export **monthly** [reports][guide]';
+  const taskBrief = '    orders.csv\n    returns.csv\n\n- *Exclude* refunds\n\n[guide]: https://example.org/reports';
+  await note({ id: monthly, kind: 'TASK', text: `${taskTitle}\n\n${taskBrief}` });
+  await visit('/memory?note=' + monthly);
+  const checkTask = async el => {
+    assert.equal(await el.locator('h2 strong').innerText(), 'monthly');
+    assert.equal(await el.locator('h2 a').getAttribute('href'), 'https://example.org/reports');
+    assert.equal((await el.locator('pre code').innerText()).trimEnd(), 'orders.csv\nreturns.csv');
+    assert.equal(await el.locator('li em').innerText(), 'Exclude');
+  };
+  await checkTask(current);
+  await visit('/scopes?scope=' + monthly);
+  assert.equal(await page.locator('.scope-title').innerText(), 'Export monthly reports');
+  await visit('/');
+  await page.locator('[data-queue="Ready"]').first().click();
+  const readyRow = page.locator(`[data-item="ready:${monthly}"]`);
+  await readyRow.click();
+  assert.equal(await readyRow.locator('strong').innerText(), 'Export monthly reports');
+  assert.equal(await readyRow.locator('a').count(), 0);
+  await checkTask(page.locator(`.inbox-pane [data-ready="${monthly}"] .task-prose`));
+  await page.locator(`.inbox-pane [data-start="${monthly}"]`).click();
+  assert.equal(await page.locator('[name=title]').inputValue(), taskTitle);
+  assert.equal(await page.locator('[name=brief]').inputValue(), taskBrief.trim());
+  await visit('/memory');
+  await standalone.waitFor();
+  console.log('✔ Ready renders the TASK title and brief separately and preserves both in the composer');
+
   // The sticky nav stays available far down Memory. Start at the first still.
   await page.setViewportSize({ width: 375, height: 680 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
@@ -890,7 +965,7 @@ try {
   await page.locator('.modal-body').getByText('docs/view · rev 1 will lose access to archive/export/check · rev 3 · image #2', {exact: true}).waitFor();
   console.log('✔ deletion preview warns about the surviving decision’s image citation');
 
-  const download = 'atlas/download', titleText = 'Download orders';
+  const download = 'atlas/download', titleText = 'Do **~~not~~** download orders';
   const diagram = 'Orders ──→ Date filter ──→ ' + ' '.repeat(42) + 'CSV';
   const original = `**Monthly export**\n\n\`\`\`text\n${diagram}\n\`\`\`\n\n` + 'Keep this paragraph.\n\n'.repeat(75) + 'End of task.';
   const create = await page.request.post('/v1/workstreams', { data: { path: download, title: titleText, repo: 'sample/atlas', brief: original } });
@@ -907,6 +982,7 @@ try {
   await reader.getByLabel('Close note').click();
   await page.locator(`[data-scope="${download}"].selected`).waitFor();
   await visit(`/ws/${download}`);
+  assert.equal(await page.locator('h1.page-title strong del').innerText(), 'not');
   const instructions = page.locator('.instructions');
   await instructions.locator('summary').click();
   assert.equal(await instructions.locator('.instruction').count(), 1);
@@ -928,6 +1004,21 @@ try {
   await reader.waitFor({state:'hidden'});
   assert.equal(await steerDraft.inputValue(), 'Keep this draft');
   assert(await instructions.locator('details[open]').count());
+  const relay = async (key, text, choice) => {
+    const id = `${download}/${key}`;
+    await note({ id, kind: 'QUESTION', text, options: [choice, 'Other files'] });
+    const result = await page.request.post(`/v1/notes/${encodeURIComponent(id)}/answer`, {data: { answer: choice }});
+    assert(result.ok(), await result.text());
+  };
+  await relay('pattern', 'Which **files**?', '*.*');
+  await instructions.getByText('Answer: *.*', {exact:true}).waitFor();
+  await instructions.locator('.instruction:last-child strong').getByText('files').waitFor();
+  await relay('ambiguous', 'Example:\nAnswer: *.*\n\nWhat else?', '**/cache/**');
+  await instructions.getByText('4 steers').waitFor();
+  assert.match(await instructions.locator('.instruction').last().innerText(), /Answer: \*\.\*.*Answer: \*\*\/cache\/\*\*/s);
+  await instructions.locator('strong').filter({hasText: 'End of first steer'}).waitFor();
+  await visit('/memory?scope=' + download);
+  assert.equal(await page.locator(`[data-note="${download}"] .note-card-text`).innerText(), 'Do download orders');
   assert.deepEqual(errors, []);
   console.log('✔ mobile long TASK, deep link, diagrams, two full steers and retained draft');
 } finally {

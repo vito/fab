@@ -11,7 +11,7 @@ try {
   };
   const ws = 'atlas/export';
   const activity = async () => (await (await page.request.get('/v1/activity')).json())
-    .filter(e => e.title === 'CSV export');
+    .filter(e => e.title === '**CSV** export');
   const note = { id: ws + '/columns', kind: 'QUESTION', text: 'Which columns?', blocking: true, options: ['All', 'Visible'], labels: ['branch:fab/atlas/export/1-csv'] };
   const notice = page.locator('.activity-notice');
   const rows = page.locator('.activity-row');
@@ -24,7 +24,7 @@ try {
 
   // Replay actual ledger entries at controlled poll boundaries. The demo
   // reaches Gate and asks a question without leaving it.
-  await post('workstreams', { path: ws, title: 'CSV export', repo: 'sample/atlas' });
+  await post('workstreams', { path: ws, title: '**CSV** export', repo: 'sample/atlas' });
   let entries;
   for (let i = 0; i < 60; i++) {
     entries = await activity();
@@ -38,6 +38,7 @@ try {
   await page.goto('/memory');
   await rows.first().waitFor({ state: 'attached' });
   assert.equal(await notice.count(), 0);
+  assert.equal(await rows.first().getAttribute('title'), 'CSV export');
   snapshot = entries;
   await notice.filter({ hasText: 'CSV export · Fab asked a question' }).click();
   await focused(ws + ':Q-1');
@@ -47,6 +48,7 @@ try {
   await post('notes', note);
   snapshot = await activity();
   await notice.filter({ hasText: 'CSV export · Builder asked a question' }).waitFor();
+  assert.equal(await notice.getAttribute('title'), 'CSV export · Builder asked a question');
   await notice.dispatchEvent('animationend');
   await notice.waitFor({ state: 'detached' });
   await post('notes', { ...note, text: 'Which CSV columns?' });

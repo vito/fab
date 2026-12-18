@@ -1,7 +1,7 @@
 port module NoteCompletion exposing (Model, Msg(..), attributes, close, init, update, view)
 
 {-| One lookup per slash token, never per keystroke. Scopes already carries
-note titles without the full bodies; namespaces without notes have no kind.
+note titles and their Markdown context; namespaces without notes have no kind.
 -}
 
 import Api exposing (Scope)
@@ -10,6 +10,7 @@ import Html.Attributes exposing (attribute, class, id)
 import Html.Events as Events
 import Icon
 import Json.Decode as D
+import Prose
 import Regex
 import Ui
 
@@ -249,7 +250,7 @@ view body m =
                  , attribute "data-path" ("/" ++ note.path) ]
                 [ span [ class "chat-object" ]
                     [ Ui.icon (if note.phase == "" then Icon.fileText else Icon.gitBranch), text ("/" ++ note.path) ]
-                , span [ class "small muted ellipsis" ] [ text note.title ]
+                , span [ class "small muted ellipsis" ] [ Prose.scopeTitle note ]
                 ]
     in
     case ( m.token, m.hits ) of

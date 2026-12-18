@@ -1037,7 +1037,43 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scopes": x.Scopes()})
+	scopes := x.Scopes()
+	// Scope titles need the same revision check as Memory, but not the
+	// text of the previous question or a separate request for each note.
+	var decisions []NoteView
+	var positions []int
+	for i, node := range scopes {
+		n := x.Notes[node.Path]
+		if n.Kind == "DECISION" && n.By == "USER" && n.Rev > 1 {
+			positions = append(positions, i)
+			decisions = append(decisions, NoteView{Note: n})
+		}
+	}
+	if err := s.st.attachListRevisions(r.Context(), decisions); err != nil {
+		storeError(w, err)
+		return
+	}
+	for i, v := range decisions {
+		scopes[positions[i]].Answered = v.AnsweredQuestion != ""
+	}
+	for i := range scopes {
+		node := &scopes[i]
+		if node.Answered || !node.HasBody {
+			continue
+		}
+		// Usually only the opening paragraph can affect a label. A link
+		// reference in it can use a definition anywhere in the document.
+		body := x.Notes[node.Path].Text
+		if strings.Contains(node.Title, "[") && strings.Contains(body, "]:") {
+			node.TitleSource = body
+		} else if node.Kind != "TASK" {
+			lead, _, _ := strings.Cut(body, "\n\n")
+			if lead != node.Title {
+				node.TitleSource = lead
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": scopes})
 }
 
 func ownerNoteAction(w http.ResponseWriter, r *http.Request) bool {

@@ -9,6 +9,7 @@ import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, checked, class, disabled, href, id, rows, selected, type_)
 import Html.Events exposing (onCheck, onClick, onInput)
 import Html.Keyed as Keyed
+import Prose
 import Related
 import Task
 import Ui
@@ -799,13 +800,27 @@ diff base n =
     in
     div [ class "proposal-diff" ]
         [ div [ class "proposal-text" ]
-            (case base of
-                Just b ->
-                    textDiff (String.lines b.text) (String.lines n.text)
+            [ if base == Nothing && n.kind == "DECISION" && n.by == "USER" && n.rev > 1 then
+                -- Move/delete snapshots lack the prior revision. The source
+                -- may be a recorded answer, so don't interpret its syntax.
+                text n.text
 
-                Nothing ->
-                    [ text n.text ]
-            )
+              else
+                Prose.note True n
+            ]
+        , let
+            original =
+                Maybe.map .text base |> Maybe.withDefault n.text
+          in
+          if original == n.text then
+            Html.details [ class "proposal-source" ]
+                [ Html.summary [] [ text "Source" ], Ui.textLines n.text ]
+
+          else
+            Html.details [ attribute "open" "" ]
+                [ Html.summary [] [ text "Source changes" ]
+                , div [] (textDiff (String.lines original) (String.lines n.text))
+                ]
         , Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
         , Images.gallery n.images
         , change "By" .by
