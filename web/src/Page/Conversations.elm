@@ -1462,9 +1462,9 @@ progress busy d =
 sendShortcut : Target -> Html.Attribute Msg
 sendShortcut target =
     Html.Events.preventDefaultOn "keydown"
-        (D.map7
-            (\key ctrl alt shift meta composing repeat ->
-                if key == "Enter" && ctrl && not (alt || shift || meta || composing) then
+        (D.map8
+            (\key ctrl alt shift meta composing repeat tag ->
+                if key == "Enter" && ctrl && tag /= "A" && not (alt || shift || meta || composing) then
                     ( if repeat then NoOp else Send target, True )
 
                 else
@@ -1477,6 +1477,7 @@ sendShortcut target =
             (D.field "metaKey" D.bool)
             (D.field "isComposing" D.bool)
             (D.field "repeat" D.bool)
+            (D.at [ "target", "tagName" ] D.string)
         )
 
 

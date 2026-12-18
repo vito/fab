@@ -103,7 +103,16 @@ picker inMenu adjust config models search choice =
                 "ArrowDown" -> handle (if open then move 1 else filter "")
                 "ArrowUp" -> handle (move -1)
                 "Escape" -> if open then handle (config.search Nothing) else D.fail "closed"
-                "Enter" -> handle (List.drop index results |> List.head |> Maybe.map choose |> Maybe.withDefault (config.search search))
+                "Enter" ->
+                    D.field "ctrlKey" D.bool
+                        |> D.andThen (\ctrl ->
+                            if inMenu && ctrl then
+                                -- The conversation form handles Send. Don't select
+                                -- the highlighted result or submit implicitly.
+                                D.succeed { message = config.search search, stopPropagation = False, preventDefault = True }
+                            else
+                                handle (List.drop index results |> List.head |> Maybe.map choose |> Maybe.withDefault (config.search search))
+                           )
                 _ -> D.fail "typing"
 
         provider =

@@ -169,7 +169,7 @@ document.addEventListener('paste', e => {
 });
 for (const name of ['submit', 'keydown']) {
   document.addEventListener(name, e => {
-    if (name === 'keydown' && e.key !== 'Enter') return;
+    if (name === 'keydown' && (e.key !== 'Enter' || e.target.closest?.('a'))) return;
     if (e.target.closest?.('.chat-composer')?.querySelector('[data-reading]')) {
       e.preventDefault();
       e.stopPropagation();
@@ -226,9 +226,7 @@ function insertNotePath(event, option) {
   const {start, caret, end} = option.parentElement.dataset;
   if (!box || box.disabled || box.selectionStart !== +caret || box.selectionEnd !== +caret) return;
   event.preventDefault();
-  if (event.type === 'click' && event.detail) {
-    noteClick = { x: event.clientX, y: event.clientY, at: event.timeStamp };
-  }
+  if (event.type === 'click') rememberPopupClick(event);
 
   // Unlike setRangeText, native insertText participates in undo/redo.
   // Mark its synchronous input so the inserted slash doesn't reopen the list.
@@ -245,16 +243,23 @@ function insertNotePath(event, option) {
 }
 // A second click can land on Send (or another action) as the list vanishes.
 // The target change can reset click.detail to 1. Leave keyboard clicks alone.
-let noteClick;
+let popupClick;
+function rememberPopupClick(e) {
+  if (e.detail) popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+}
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
-    if (!noteClick || !e.detail || e.timeStamp - noteClick.at >= 600) return;
+    if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
     // Trust the browser's double-tap distance even when a finger drifts.
-    if (e.detail === 1 && Math.hypot(e.clientX - noteClick.x, e.clientY - noteClick.y) >= 12) return;
+    if (e.detail === 1 && Math.hypot(e.clientX - popupClick.x, e.clientY - popupClick.y) >= 12) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
 }
+// Capture before Elm commits a model or reset and removes the menu.
+document.addEventListener('click', e => {
+  if (e.target.closest('model-menu button, model-menu [role=option]')) rememberPopupClick(e);
+}, true);
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
 });

@@ -350,6 +350,26 @@ try {
   await page.setViewportSize({ width: 1280, height: 840 });
   await checkPicker();
   await box.fill(fresh);
+  const [homeTab] = await Promise.all([
+    page.context().waitForEvent('page'), page.locator('.chat-new a[href="/"]').press('Control+Enter'),
+  ]);
+  await homeTab.waitForURL('http://fab:7070/');
+  await homeTab.close();
+  assert.deepEqual(posts, []);
+
+  // A short viewport positions Reset over Send. The second click must
+  // not start a conversation when the menu vanishes after the first.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await trigger.click();
+  await effort.selectOption('high');
+  const resetPicker = button('Reset model and effort');
+  const resetRect = await resetPicker.boundingBox();
+  await resetPicker.dblclick({ delay: 100 });
+  await picker.waitFor({ state: 'hidden' });
+  assert(await send.evaluate((el, r) => el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), resetRect));
+  assert.equal(await box.inputValue(), fresh);
+  assert.deepEqual(posts, []);
+  await page.setViewportSize({ width: 1280, height: 840 });
   await box.press('Control+Enter');
   await button('Interrupt').waitFor();
   await shot('interrupt-running');
@@ -1904,7 +1924,10 @@ try {
   await box.click();
   await picker.waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
-  await send.click();
+  await trigger.click();
+  await picker.fill('gemini-2.5-flash');
+  await page.locator('model-options [role=option]').first().waitFor();
+  await picker.press('Control+Enter'); // Send the saved choice, not the highlighted result.
   await page.waitForURL('/conversations/new-42');
   await button('Interrupt').waitFor();
   assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model, provider: 'openrouter', effort: 'high' } }]);
