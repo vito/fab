@@ -170,6 +170,10 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	spawn := func(role, unit string) {
 		h := fmt.Sprintf("DEMO-%s-%s-%d", ws, role, len(s.Agents)+1)
 		s.Agents = append(s.Agents, StateAgent{Handle: h, Role: role, Unit: unit})
+		if role == "gate" {
+			// Give stepAgents a name to qualify with the round, as in a real review.
+			res.Agents = append(res.Agents, StepAgent{Handle: h, Role: role, Name: "reviewer"})
+		}
 		s.Waiting = h
 	}
 	ask := func(kind, text string, options ...string) {

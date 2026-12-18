@@ -50,6 +50,18 @@ type FabDev {
   }
 
   """
+  Check token rankings and individual gate rounds against the demo ledger.
+  """
+  usageWeb(source: Workspace!): Void @check {
+    print(browser
+      .withFile("usage.mjs", source.file("fab-dev/usage.mjs"))
+      .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
+      .withExec(["node", "usage.mjs"])
+      .stdout)
+    null
+  }
+
+  """
   Check question notices, activity history and answer links in Chromium.
   """
   activityWeb(source: Workspace!): Void @check {
