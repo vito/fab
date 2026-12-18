@@ -617,7 +617,7 @@ letter shared model item =
                         if not (List.isEmpty w.ws.waitingOn) then "Waiting for you" else if w.blocked then "Blocked" else w.ws.repo
                     else
                         String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
-                            ++ " · " ++ (Dict.get w.round.gate w.verdicts |> Maybe.withDefault "no verdict")
+                            ++ " · " ++ (deliveryVerdict w |> Maybe.withDefault "no verdict")
             in
             row (Phase w.ws.phase) w.ws.id w.ws.updatedAt w.ws.title [ span [ class "ellipsis" ] [ text info ] ]
 
@@ -930,10 +930,20 @@ workDetail shared w =
         ]
 
 
+-- Open PRs survive a steer. Until delivery the last gate round can
+-- still refer to the old head. An incomplete round has no entry.
+deliveryVerdict : Summary -> Maybe String
+deliveryVerdict w =
+    if w.ws.phase == "deliver" then
+        Dict.get w.round.gate w.verdicts
+
+    else
+        Nothing
+
+
 deliveryBadge : Summary -> Html Msg
 deliveryBadge w =
-    -- An incomplete round has no entry. Never borrow a previous verdict.
-    case Dict.get w.round.gate w.verdicts of
+    case deliveryVerdict w of
         Just "PASS" ->
             Ui.pill Cyan [ title "The gate found no in-scope merge blockers." ] [ Ui.icon Icon.shieldCheck, text "Gate: PASS" ]
 
@@ -941,7 +951,7 @@ deliveryBadge w =
             Ui.pill Red [ title "Draft delivery with unresolved blockers" ] [ Ui.icon Icon.shieldAlert, text "Gate: BLOCK" ]
 
         _ ->
-            Ui.pill Orange [ title "No verdict recorded for this round" ] [ Ui.icon Icon.circleDashed, text "Gate: no verdict" ]
+            Ui.pill Orange [ title "No current delivery verdict" ] [ Ui.icon Icon.circleDashed, text "Gate: no verdict" ]
 
 
 card : Ready -> Maybe String -> Html msg -> Html msg -> msg -> Html msg

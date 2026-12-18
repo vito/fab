@@ -425,7 +425,19 @@ try {
   await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams } }));
   await visit('/');
   await page.locator('[data-queue="Build"]').click();
-  await row('export').waitFor();
+  const checkPending = async () => {
+    await row('export').click();
+    assert.match(await row('export').innerText(), /#21 · no verdict/);
+    assert.equal(await card('export').locator('.tags').innerText(), 'Gate: no verdict');
+    assert.equal(await card('export').locator('a.chip').getAttribute('href'), oldest.prs[0].url);
+  };
+  await checkPending();
+  oldest.phase = 'gate'; // a steer retains the previous PASS until review finishes
+  oldest.round.build = 4;
+  await page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
+  await page.locator('[data-queue="Gate"]').getByText('1').waitFor();
+  await page.locator('[data-queue="Open PRs"]').click();
+  await checkPending();
   await deliver();
   await row('totals').waitFor();
   oldest.phase = 'deliver';
