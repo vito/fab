@@ -66,6 +66,8 @@ module Api exposing
     , Summary
     , TokenUsage
     , UsageGroup
+    , AgentUsage
+    , UsageCall
     , StreamUsage
     , UsageSummary
     , getUsage
@@ -799,8 +801,19 @@ usageHref window ws =
 
 
 type alias UsageGroup =
-    { uncached : Int, reads : Int, output : Int
+    { uncached : Int, reads : Int, writes : Int, output : Int
     , calls : Int, missing : Int, agents : Int, covered : Int
+    , warm : Int, warmInput : Int
+    }
+
+
+type alias UsageCall =
+    { uncached : Int, reads : Int, writes : Int, output : Int }
+
+
+type alias AgentUsage =
+    { key : String, ws : String, created : String, role : String, round : String
+    , total : UsageGroup, series : List (Maybe UsageCall)
     }
 
 
@@ -811,6 +824,7 @@ type alias StreamUsage =
 type alias UsageSummary =
     { since : String, until : String, total : UsageGroup
     , streams : List ( String, StreamUsage )
+    , agents : List AgentUsage
     , archives : Int, invalid : Int, omitted : Int, live : Int, unavailable : Int
     }
 
@@ -819,14 +833,24 @@ getUsage : String -> String -> (Result Error UsageSummary -> msg) -> Cmd msg
 getUsage window ws =
     let
         group =
-            D.map7 UsageGroup
-                (D.field "uncached" D.int)
-                (D.field "reads" D.int)
-                (D.field "output" D.int)
-                (D.field "calls" D.int)
-                (D.field "missing" D.int)
-                (D.field "agents" D.int)
-                (D.field "covered" D.int)
+            D.succeed UsageGroup
+                |> andMap (D.field "uncached" D.int)
+                |> andMap (D.field "reads" D.int)
+                |> andMap (D.field "writes" D.int)
+                |> andMap (D.field "output" D.int)
+                |> andMap (D.field "calls" D.int)
+                |> andMap (D.field "missing" D.int)
+                |> andMap (D.field "agents" D.int)
+                |> andMap (D.field "covered" D.int)
+                |> andMap (D.field "warm" D.int)
+                |> andMap (D.field "warmInput" D.int)
+
+        call =
+            D.map4 UsageCall (D.index 0 D.int) (D.index 1 D.int) (D.index 2 D.int) (D.index 3 D.int)
+
+        agentUsage =
+            D.map7 AgentUsage (str "key") (str "ws") (str "created") (str "role") (str "round")
+                (D.field "total" group) (D.field "series" (D.list (D.nullable call)))
 
         stream =
             D.map2 StreamUsage (D.field "total" group) (D.field "parts" (D.keyValuePairs group))
@@ -837,6 +861,7 @@ getUsage window ws =
                 |> andMap (D.field "until" D.string)
                 |> andMap (D.field "total" group)
                 |> andMap (D.field "streams" (D.keyValuePairs stream))
+                |> andMap (D.field "agents" (D.list agentUsage))
                 |> andMap (D.field "archives" D.int)
                 |> andMap (D.field "invalid" D.int)
                 |> andMap (D.field "omitted" D.int)

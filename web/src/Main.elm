@@ -285,7 +285,7 @@ route shared url =
             |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
     else if path == "/usage" then
-        Usage.init (q "window") (q "ws") (q "metric") |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
+        Usage.init q |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
 
     else if path == "/sessions" then
         Sessions.init shared |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
@@ -314,6 +314,13 @@ Nothing for a change that is another page.
 within : Page -> Url -> Maybe ( Page, Cmd PageMsg )
 within page url =
     case page of
+        Usage m ->
+            if url.path == "/usage" then
+                Usage.follow (query url) m |> Maybe.map (Tuple.mapBoth Usage (Cmd.map UsageMsg))
+
+            else
+                Nothing
+
         Scopes m ->
             if url.path == "/scopes" then
                 Just (Scopes.follow (query url "scope") (query url "reviewed") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
