@@ -118,9 +118,9 @@ func TestTokenUsageSummary(t *testing.T) {
 	got := get("7d")
 	parts := got.Streams["a/b"].Parts
 	if got.Until.Sub(got.Since) != 7*24*time.Hour || len(got.Streams) != 2 || got.Archives != 5 || got.Omitted != 1 ||
-		got.Total != (usageGroup{Uncached: 139, Reads: 3_000_000_050, Output: 13, Calls: 5, Missing: 1, Agents: 6, Covered: 5}) ||
+		got.Total != (usageGroup{Uncached: 139, Reads: 3_000_000_050, Warm: 2, WarmInput: 125, Output: 13, Calls: 5, Missing: 1, Agents: 6, Covered: 5}) ||
 		len(parts) != 4 || parts["builder"].Uncached != 25 || parts["report"].Output != 5 || parts["r2"] != (usageGroup{Agents: 1}) ||
-		parts["r1"] != (usageGroup{Uncached: 103, Reads: 50, Output: 3, Calls: 2, Missing: 1, Agents: 2, Covered: 2}) {
+		parts["r1"] != (usageGroup{Uncached: 103, Reads: 50, Warm: 1, WarmInput: 100, Output: 3, Calls: 2, Missing: 1, Agents: 2, Covered: 2}) {
 		t.Fatalf("unexpected summary: %+v", got)
 	}
 	if one := get("all&ws=a%2Fb"); len(one.Streams) != 1 || one.Total != got.Streams["a/b"].Total || one.Total.Uncached != 130 {
@@ -128,6 +128,36 @@ func TestTokenUsageSummary(t *testing.T) {
 	}
 	if recent := get("24h"); recent.Total != (usageGroup{Agents: 1}) || recent.Streams["a/b"].Parts["r2"] != recent.Total {
 		t.Fatalf("missing-only window: %+v", recent)
+	}
+}
+
+func TestTokenUsageActivity(t *testing.T) {
+	st := openTestStore(t)
+	// Insert out of order. User messages don't occupy a slot; missing counters do.
+	auditRow(t, st, "PRIVATE-last", "a", "report", "", 2)
+	write := auditCall(0, 0, 0)
+	write.TokenUsage.CachedTokenWrites = 8000
+	write.Blocks = []MessageBlock{{Kind: "TOOL_CALL", ToolName: "PRIVATE"}}
+	auditRow(t, st, "PRIVATE-first", "z", "builder", "", 1, write, AgentMessage{Role: "USER"},
+		auditCall(6000, 8000, 10), auditCall(0, 0, 0), auditCall(50000, 0, 20), auditCall(0, 50000, 5))
+	auditRow(t, st, "tie", "z", "gate", "r2/finder", 1, auditCall(30, 5, 1))
+	w := httptest.NewRecorder()
+	Handler(st, &Runner{}).ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=all", nil))
+	var got struct {
+		Agents  []agentUsage
+		Streams map[string]streamUsage
+		Total   usageGroup
+	}
+	if w.Code != 200 || strings.Contains(w.Body.String(), "PRIVATE") || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Agents) != 3 {
+		t.Fatal(w.Body.String())
+	}
+	first, gate, last := got.Agents[0], got.Agents[1], got.Agents[2]
+	series, _ := json.Marshal(first.Series)
+	if first.Key == "" || first.Key == gate.Key || first.WS != "z" || first.Created >= last.Created || gate.Role != "finder" || gate.Round != "r2" ||
+		string(series) != `[[0,0,8000,0],[6000,8000,0,10],null,[50000,0,0,20],[0,50000,0,5]]` || last.Series == nil ||
+		first.Total.Warm != 2 || first.Total.WarmInput != 6000 || got.Total.Warm != 3 || got.Total.WarmInput != 6030 ||
+		got.Total.Writes != 8000 || got.Streams["z"].Parts["builder"].Writes != 8000 {
+		t.Fatal(w.Body.String())
 	}
 }
 
@@ -228,10 +258,13 @@ func TestTokenUsageLiveDoesNotAddOrOverwrite(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=24h", nil))
 	var summary struct {
 		Total             usageGroup
+		Agents            []agentUsage
 		Live, Unavailable int
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &summary) != nil || summary.Live != 2 || summary.Unavailable != 2 ||
-		summary.Total != (usageGroup{Uncached: 540, Reads: 330, Output: 9, Calls: 9, Agents: 5, Covered: 5}) {
+		len(summary.Agents) != 5 || len(summary.Agents[0].Series) != 3 || *summary.Agents[0].Series[2] != (usageCall{40, 90, 0, 1}) ||
+		len(summary.Agents[1].Series) != 2 || len(summary.Agents[2].Series) != 2 || len(summary.Agents[3].Series) != 1 ||
+		summary.Total != (usageGroup{Uncached: 540, Reads: 330, Warm: 4, WarmInput: 130, Output: 9, Calls: 9, Agents: 5, Covered: 5}) {
 		t.Fatal(w.Body.String())
 	}
 	if archived := auditReport(t, h, "/v1/token-usage?since=1970-01-01T00:00:00Z&until=9999-01-01T00:00:00Z"); !strings.Contains(archived, "Uncached input 400 · cached reads 240 · output 7 · 7 measured calls") {

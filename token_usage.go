@@ -3,6 +3,7 @@ package fab
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,9 +40,15 @@ func factoryRole(role, name string) (string, string) {
 	return "", ""
 }
 
+// In stack order: uncached input, cache reads, cache writes, output.
+// A null slot preserves the position of a response without counters.
+type usageCall [4]int64
+
 type usageCounts struct {
-	uncached, reads, output int64
-	calls, missing          int
+	uncached, reads, writes, output int64
+	calls, missing, warm            int
+	warmInput                       int64
+	series                          []*usageCall
 }
 
 // Decode only the fields used below, one archive at a time. Never use
@@ -53,7 +60,7 @@ type usageMessage struct {
 }
 
 type usageAgent struct {
-	handle, ws, role, round                    string
+	handle, ws, role, round, created           string
 	counts                                     usageCounts
 	gap                                        cacheGap
 	model, toolSet, tools, chars, archiveCalls int
@@ -105,8 +112,15 @@ func measure(messages []usageMessage, gap *cacheGap) usageCounts {
 		prev = u
 		if u == nil {
 			c.missing++
+			c.series = append(c.series, nil)
 			continue
 		}
+		c.series = append(c.series, &usageCall{u.InputTokens, u.CachedTokenReads, u.CachedTokenWrites, u.OutputTokens})
+		if u.CachedTokenReads > 0 {
+			c.warm++
+			c.warmInput += u.InputTokens
+		}
+		c.writes += u.CachedTokenWrites
 		c.calls++
 		c.uncached += u.InputTokens
 		c.reads += u.CachedTokenReads
@@ -123,7 +137,7 @@ type usageAudit struct {
 
 func (s *Store) archivedUsage(ctx context.Context, since, until time.Time, ws string) (usageAudit, error) {
 	var audit usageAudit
-	rows, err := s.db.QueryContext(ctx, `SELECT a.handle, a.ws, a.role, a.name, a.conversation,
+	rows, err := s.db.QueryContext(ctx, `SELECT a.handle, a.ws, a.role, a.name, a.created_at, a.conversation,
 		coalesce(w.provider,''), coalesce(w.model,'') FROM agents a LEFT JOIN workstreams w ON w.id=a.ws
 		WHERE a.created_at >= ? AND a.created_at < ? AND (?='' OR a.ws=?) ORDER BY a.rowid`,
 		since.UTC().Format(timeFormat), until.UTC().Format(timeFormat), ws, ws)
@@ -136,7 +150,7 @@ func (s *Store) archivedUsage(ctx context.Context, since, until time.Time, ws st
 		var a usageAgent
 		var role, name, provider, model string
 		var raw []byte
-		if err := rows.Scan(&a.handle, &a.ws, &role, &name, &raw, &provider, &model); err != nil {
+		if err := rows.Scan(&a.handle, &a.ws, &role, &name, &a.created, &raw, &provider, &model); err != nil {
 			return audit, err
 		}
 		a.role, a.round = factoryRole(role, name)
@@ -226,13 +240,16 @@ func (audit *usageAudit) refresh(ctx context.Context, sessions Sessions) {
 }
 
 type usageGroup struct {
-	Uncached int64 `json:"uncached"`
-	Reads    int64 `json:"reads"`
-	Output   int64 `json:"output"`
-	Calls    int   `json:"calls"`
-	Missing  int   `json:"missing"`
-	Agents   int   `json:"agents"`
-	Covered  int   `json:"covered"`
+	Uncached  int64 `json:"uncached"`
+	Reads     int64 `json:"reads"`
+	Writes    int64 `json:"writes"`
+	Warm      int   `json:"warm"`
+	WarmInput int64 `json:"warmInput"`
+	Output    int64 `json:"output"`
+	Calls     int   `json:"calls"`
+	Missing   int   `json:"missing"`
+	Agents    int   `json:"agents"`
+	Covered   int   `json:"covered"`
 }
 
 func (g *usageGroup) add(c usageCounts) {
@@ -244,6 +261,9 @@ func (g *usageGroup) add(c usageCounts) {
 	g.Missing += c.missing
 	g.Uncached += c.uncached
 	g.Reads += c.reads
+	g.Writes += c.writes
+	g.Warm += c.warm
+	g.WarmInput += c.warmInput
 	g.Output += c.output
 }
 
@@ -347,8 +367,18 @@ type streamUsage struct {
 	Parts rankings   `json:"parts"`
 }
 
-// The UI ranks the same snapshot in several ways. Return every group,
-// including those with no counters, but no agent identifiers or content.
+type agentUsage struct {
+	Key     string       `json:"key"`
+	WS      string       `json:"ws"`
+	Created string       `json:"created"`
+	Role    string       `json:"role"`
+	Round   string       `json:"round"`
+	Total   usageGroup   `json:"total"`
+	Series  []*usageCall `json:"series"`
+}
+
+// Use stable drill-down keys without exposing handles or conversation content.
+// Keep ledger order for agents first recorded together.
 func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	until := time.Now().UTC()
@@ -373,7 +403,19 @@ func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 	audit.refresh(r.Context(), s.r.Sessions)
 	var total usageGroup
 	streams := map[string]*streamUsage{}
+	agents := make([]agentUsage, 0, len(audit.agents))
+	slices.SortStableFunc(audit.agents, func(a, b usageAgent) int { return cmp.Compare(a.created, b.created) })
 	for _, a := range audit.agents {
+		key := sha256.Sum256([]byte(a.handle))
+		agent := agentUsage{
+			Key: fmt.Sprintf("%x", key[:12]), WS: a.ws, Created: a.created,
+			Role: a.role, Round: a.round, Series: a.counts.series,
+		}
+		if agent.Series == nil {
+			agent.Series = []*usageCall{}
+		}
+		agent.Total.add(a.counts)
+		agents = append(agents, agent)
 		if streams[a.ws] == nil {
 			streams[a.ws] = &streamUsage{Parts: rankings{}}
 		}
@@ -384,7 +426,7 @@ func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 		stream.Parts.add(cmp.Or(a.round, a.role), a.counts)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"since": since, "until": until, "total": total, "streams": streams,
+		"since": since, "until": until, "total": total, "streams": streams, "agents": agents,
 		"archives": audit.archives, "invalid": audit.invalid, "omitted": audit.omitted,
 		"live": audit.live, "unavailable": audit.unavailable,
 	})
