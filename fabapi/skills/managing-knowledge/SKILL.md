@@ -44,7 +44,15 @@ proposal obsolete in this conversation, use `withdrawNoteProposal` with its
 current version and a short reason. It leaves the draft in history and does
 not undo a write. If the proposal changed, reread before deciding what to do.
 
-For a move or rename use `proposeNoteMove` with both full paths. It includes
+To rename or relocate a pending **new draft**, use `moveNoteProposal` with
+both full paths, a short reason and the source's `moveVersion` from a fresh
+`noteProposals()` list. It moves pending children and updates whole-path
+`blockedBy` and evidence references in other new drafts here. Keep QUESTIONs
+and RESULTs with their TASK. Reread the list after a move or conflict: any
+proposal change invalidates `moveVersion`. Check prose separately. Don't
+withdraw and recreate the draft. Nothing is accepted or started.
+
+For a **real note** move or rename use `proposeNoteMove` with both full paths. It includes
 all notes below the source. `proposeNoteDeletion` concerns one note and all
 its revisions, not its descendants. Neither applies anything. Leave the
 preview and confirmation to the owner in Conversations; don't simulate a

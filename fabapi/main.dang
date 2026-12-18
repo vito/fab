@@ -75,7 +75,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
+    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden)
     # Conversations have no checkout, so no workspace modules: give them the
     # browser's page reader alone. The CLI chief's checkout already has the
@@ -500,11 +500,27 @@ type Fab {
   """
   This conversation's note drafts and outcomes, oldest first. Check before
   refining: the owner can edit, accept or dismiss between calls. Only
-  pending entries are drafts. Use the latest version for the target id.
+  pending entries are drafts. Use the latest version for the target id,
+  except for moveNoteProposal which needs its moveVersion from this list.
   """
   noteProposals: String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
     get(proposalPath)
+  }
+
+  """
+  Rename or relocate a pending NEW note draft here, not an existing note
+  or revision. Use full paths, the source's moveVersion from noteProposals
+  and a reason (240 characters max). Moves pending children and updates
+  path references in other new drafts, not prose. Nothing written or started.
+  Any proposal change invalidates moveVersion. Reread after success or
+  conflict; respect owner edits and decisions, never blindly retry.
+  """
+  moveNoteProposal(id: String!, to: String!, moveVersion: String!, reason: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let body = JSON.encode({{turn: turnNumber, version: moveVersion, note: {{id: clean(id)}}, to: clean(to), reason: reason}})
+    let saved = decode(post(proposalPath + "/move", body))
+    "Draft moved, pending owner review: " + clean(id) + " → " + clean(to) + " · version " + str(saved, "version") + ". Reread noteProposals for affected drafts."
   }
 
   """
