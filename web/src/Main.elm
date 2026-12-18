@@ -535,7 +535,7 @@ reader model =
                 ]
                 [ div [ class "reader-bar" ]
                     [ Ui.when (model.depth > 0)
-                        (button [ class "btn btn-ghost", onClick CloseNote, attribute "aria-label" "Back" ] [ text "←" ])
+                        (button [ class "btn btn-ghost", onClick CloseNote, attribute "aria-label" "Back" ] [ Ui.icon Icon.arrowLeft ])
                     , span [ class "grow" ]
                         [ case model.reading of
                             Just (Ok h) -> NoteRef.pair h.note.kind path

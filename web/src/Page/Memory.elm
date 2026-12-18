@@ -402,8 +402,9 @@ noteCard shared model n =
     else
         card n [] (evidence n)
             (NoteRef.read n.id [ class "read-card", attribute "aria-label" ("Read " ++ n.kind ++ " " ++ n.id) ]
-                [ text (if Api.hasBody n.text then "Read full note" else if n.kind == "TASK" then "Title only · View note" else "Read note")
-                , span [ class "faint" ] [ text (NoteView.revision shared.clock.now n) ]
+                [ span [ class "faint" ] [ text (NoteView.revision shared.clock.now n) ]
+                , Ui.when (n.kind == "TASK" && not (Api.hasBody n.text)) (span [ class "muted" ] [ text "Title only" ])
+                , Ui.icon Icon.chevronRight
                 ]
             )
 
@@ -508,7 +509,10 @@ historyRows shared editing h =
         row r =
             ( String.fromInt r.rev
             , details [ class "rev", attribute "data-fold" (String.fromInt r.rev) ]
-                [ summary [] [ Ui.icon Icon.chevronRight, NoteRef.pair r.kind r.id, heading shared editing False r ]
+                [ summary []
+                    [ Ui.icon Icon.chevronRight
+                    , span [ class "rev-info" ] [ NoteRef.pair r.kind r.id, heading shared editing False r ]
+                    ]
                 , bodyWith editing 0 False r
                 ]
             )
@@ -516,22 +520,26 @@ historyRows shared editing h =
     Ui.when (prior /= []) (Keyed.node "div" [ class "revs" ] (List.map row prior))
 
 
-liveActions : Bool -> String -> String -> String -> List (Html msg) -> Html msg
-liveActions editing scopeHref path origin extra =
+liveActions : Bool -> String -> String -> String -> Html msg -> Html msg -> Html msg
+liveActions editing scopeHref path origin workstream delete =
     let
         leaving = Related.protect editing
     in
     div [ class "reader-actions" ]
-        ([ a ([ class "link-btn", href scopeHref ] ++ leaving) [ Ui.icon Icon.folder, text "Open scope" ]
-         , Discuss.origin leaving origin
-         , Discuss.pastWith leaving path
-         ] ++ extra)
+        [ div [ class "reader-links" ]
+            [ a ([ class "link-btn", href scopeHref ] ++ leaving) [ Ui.icon Icon.folder, text "Open scope" ]
+            , Discuss.origin leaving origin
+            , Discuss.pastWith leaving path
+            , workstream
+            ]
+        , delete
+        ]
 
 
 -- Ready and Inbox already show the current body and contextual controls.
 -- Embed the remaining reader sections without replacing the selected card.
-embedded : Shared -> String -> List String -> Int -> Maybe Api.NoteHistory -> List (Html msg) -> Html msg
-embedded shared path direct total history extra =
+embedded : Shared -> String -> List String -> Int -> Maybe Api.NoteHistory -> Html msg -> Html msg -> Html msg
+embedded shared path direct total history workstream delete =
     let
         revision h =
             let
@@ -550,7 +558,7 @@ embedded shared path direct total history extra =
                 ]
     in
     div [ class "embedded-reader" ]
-        [ liveActions False (Api.scopeHref path) path (Maybe.map .origin history |> Maybe.withDefault "") extra
+        [ liveActions False (Api.scopeHref path) path (Maybe.map .origin history |> Maybe.withDefault "") workstream delete
         , Maybe.map revision history |> Maybe.withDefault Ui.none
         , NoteView.dependencies direct total history
         ]
@@ -576,13 +584,13 @@ reader shared editing scopeHref delete answer h =
                 , Ui.when (h.image > 0) (a [ href (Api.readHref h.revisionCitation) ] [ text "View full revision" ])
                 ]
           else
-            liveActions editing scopeHref n.id h.origin
-                [ case delete of
+            liveActions editing scopeHref n.id h.origin Ui.none
+                (case delete of
                     Nothing -> Ui.none
                     Just remove ->
                         button [ type_ "button", class "link-btn danger", onClick (remove n), attribute "data-delete" ("note:" ++ n.id) ]
                             [ Ui.icon Icon.trash2, text (if n.workstream then "delete workstream…" else "delete…") ]
-                ]
+                )
         ]
 
 

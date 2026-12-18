@@ -267,7 +267,8 @@
 .guide .kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; width: min(980px,100%); }
 .guide .kind-item { display: flex; flex-direction: column; gap: 16px; align-items: center; position: relative; }
 .guide .kind-item > .icon-label { color: var(--fg-muted); font-weight: 500; }
-.guide .kind-item .note-card { width: 100%; flex: 1; min-height: 168px; justify-content: space-between; }
+.guide .kind-item .note-card { width: 100%; flex: 1; min-height: 168px; }
+.guide .kind-item .note-card-foot { margin-top: auto; }
 .guide .kind-actions { display: flex; }
 .guide .kind-actions .inspect-question { position: relative; z-index: 1; }
 .guide .kind-item .btn:last-child::before { position: absolute; content: ''; inset: 0; }

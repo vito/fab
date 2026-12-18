@@ -151,6 +151,10 @@ try {
   const unavailable = route => route.fulfill({status:503, json:{error:'Try later'}});
   await page.route('**/v1/notes/' + encodeURIComponent(shape), unavailable, {times:1});
   await page.goto('/#answer-' + shape);
+  const closeDetail = page.getByRole('dialog', {name:'Details'}).getByRole('button', {name:'Close', exact:true});
+  await closeDetail.waitFor();
+  const header = await closeDetail.boundingBox();
+  assert(header.height >= 44 && header.width >= 44);
   const choice = pane.getByRole('radio', {name:'A box per field'});
   await choice.check();
   await answer.fill('Still deciding');
@@ -167,6 +171,7 @@ try {
   await downstream.focus();
   const waitTop = await downstream.evaluate(el => el.closest('dialog').scrollTop);
   assert(waitTop > 0);
+  assert.equal((await closeDetail.boundingBox()).y, header.y);
   await downstream.press('Enter');
   const reader = page.locator('dialog.reader');
   await reader.getByText(/Waiting on/).waitFor();
@@ -183,6 +188,19 @@ try {
   await reader.waitFor({state:'hidden'});
   assert(await choice.isChecked());
   console.log('✔ phone question → indirect wait and pin → preserved selection and draft');
+
+  await page.goto('/');
+  await page.locator('[data-shortcut="Ready"]').click();
+  await row.first().click();
+  const disclosure = pane.getByText('History & evidence');
+  await disclosure.waitFor();
+  const readyTop = (await pane.locator('.ready-card').boundingBox()).y;
+  await disclosure.press('Enter');
+  await pane.getByText('Link to revision').waitFor();
+  assert.equal((await pane.locator('.ready-card').boundingBox()).y, readyTop);
+  await closeDetail.click();
+  await row.first().waitFor();
+  console.log('✔ phone close stays available and Ready history expands without moving the card');
 
   // The same local failure state belongs to Ready, not the next selection.
   await page.setViewportSize({width:1440,height:960});
@@ -236,6 +254,29 @@ try {
     assert(await pane.getByRole('radio', {name:'No', exact:true}).isChecked());
   }
   console.log('✔ long desktop detail retains reading position and draft on failed and successful retry');
+  const verbose = ['Keep each field separate, with defaults taken from the current scope',
+    'Start with a single box. Ask for missing fields before proposing a workstream and let the owner adjust the defaults.'];
+  const longChoice = await page.request.post('/v1/notes', {data:{id, kind:'QUESTION', text:'Which fields?',
+    options:verbose, recommended:verbose[1]}});
+  assert(longChoice.ok(), await longChoice.text());
+  for (const [width, url, form] of [[390, '/#answer-' + id, pane], [1024, '/memory?scope=' + id, card]]) {
+    await page.setViewportSize({width,height:844});
+    await page.goto(url);
+    await form.getByRole('radio', {name:/Start with/}).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await form.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    for (const label of await form.locator('.inbox-choices label').all()) {
+      const radio = await label.locator('input').boundingBox();
+      const copy = await label.locator('span').first().boundingBox();
+      assert(radio.x + radio.width < copy.x && Math.abs(radio.y - copy.y) < 6);
+    }
+    const trash = await form.getByRole('button', {name:'Delete note…'}).boundingBox();
+    const bounds = await form.boundingBox();
+    assert(trash.width >= 44 && trash.height >= 44, JSON.stringify({width, trash}));
+    assert(trash.x + trash.width > bounds.x + bounds.width - 24);
+  }
+  console.log('✔ wrapped answers stay beside their radios; Delete stays on the right with a touch target');
+  await page.setViewportSize({width:1440,height:960});
   await revise('Approve this?');
   const board = '/memory?scope=' + id;
   for (const [url, form] of [[board, card], ['/scopes?scope=' + id, card], ['/memory?note=' + id, reader]]) {

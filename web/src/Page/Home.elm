@@ -1051,7 +1051,7 @@ letter shared model item =
 reader : Shared -> Model -> Html Msg
 reader shared model =
     let
-        embedded path matches direct total extra =
+        embedded path matches direct total workstream delete =
             let
                 consistent h =
                     if h.note.id == path && matches h.note && h.note.blocks == direct && List.length h.waiting == total then
@@ -1070,7 +1070,7 @@ reader shared model =
                             ]
 
                     _ -> Ui.none
-                , Memory.embedded shared path direct total history extra
+                , Memory.embedded shared path direct total history workstream delete
                 ]
 
         content =
@@ -1081,10 +1081,8 @@ reader shared model =
                         , case n.item of
                             Api.NeedNote q ->
                                 embedded q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting
-                                    [ Ui.when (n.ws /= "") (a [ class "link-btn", href (Api.wsHref n.ws) ] [ Ui.icon Icon.factory, text "Open workstream" ])
-                                    , span [ class "grow" ] []
-                                    , Html.map NeedsMsg (Needs.deleteNote q)
-                                    ]
+                                    (Ui.when (n.ws /= "") (a [ class "link-btn", href (Api.wsHref n.ws) ] [ Ui.icon Icon.factory, text "Open workstream" ]))
+                                    (Html.map NeedsMsg (Needs.deleteNote q))
 
                             _ ->
                                 if n.ws /= "" then destination "Open workstream" (Api.wsHref n.ws)
@@ -1094,7 +1092,7 @@ reader shared model =
                 Just (Start r) ->
                     div []
                         [ NoteView.readyCard r (text (NoteView.revision shared.clock.now r)) (StartReady r)
-                        , embedded r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting []
+                        , embedded r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting Ui.none Ui.none
                         ]
 
                 Just (Work w) -> workDetail shared w
@@ -1113,7 +1111,13 @@ reader shared model =
     in
     if model.narrow then
         if model.reading && not model.composer.open && model.search == Nothing && not (Needs.dialogOpen model.delete model.cards) then
-            modal "Details" CloseReader [ pane ]
+            dialog "inbox-dialog inbox-detail" "Details" CloseReader
+                [ div [ class "detail-bar" ]
+                    [ span [ class "grow" ] [ text (Maybe.map queueName model.queue |> Maybe.withDefault "Details") ]
+                    , closeButton CloseReader
+                    ]
+                , pane
+                ]
 
         else
             Ui.none
@@ -1170,10 +1174,20 @@ modal =
 
 modalWith : String -> String -> Msg -> List (Html Msg) -> Html Msg
 modalWith classes label close body =
+    dialog classes label close (closeButton close :: body)
+
+
+closeButton : Msg -> Html Msg
+closeButton close =
+    Ui.btn "" [ class "inbox-close", onClick close, attribute "aria-label" "Close" ] [ Ui.icon Icon.x ]
+
+
+dialog : String -> String -> Msg -> List (Html Msg) -> Html Msg
+dialog classes label close body =
     Html.node "app-dialog" []
         [ Html.node "dialog"
             [ class classes, attribute "aria-label" label, Html.Events.preventDefaultOn "cancel" (D.succeed ( close, True )) ]
-            (Ui.btn "" [ class "inbox-close", onClick close, attribute "aria-label" "Close" ] [ Ui.icon Icon.x ] :: body)
+            body
         ]
 
 

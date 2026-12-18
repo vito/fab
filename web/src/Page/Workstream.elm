@@ -1756,10 +1756,8 @@ blockedBy d model =
                                     n =
                                         Dict.get bid model.blockers
                                 in
-                                div [ class "list-item" ]
-                                    [ NoteRef.link (Maybe.map .kind n |> Maybe.withDefault "") bid
-                                    , span [ class "muted ellipsis" ] [ text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "") ]
-                                    ]
+                                NoteView.dependency (Maybe.map .kind n |> Maybe.withDefault "") bid
+                                    (text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "")) Ui.none
                             )
                             others
                         )

@@ -718,8 +718,10 @@ choices group options recommended pick select context send unavailable =
         radio option =
             label []
                 [ input [ type_ "radio", name group, value option, checked (pick == Just option), onClick (select option) ] []
-                , span [] [ text (if option == "" then otherLabel options else option) ]
-                , Ui.when (option /= "" && option == recommended) (Ui.pill Green [] [ text "Recommended" ])
+                , span [ class "choice-copy" ]
+                    [ span [] [ text (if option == "" then otherLabel options else option) ]
+                    , Ui.when (option /= "" && option == recommended) (Ui.pill Green [] [ text "Recommended" ])
+                    ]
                 ]
     in
     div [ class "need-actions" ]
@@ -778,7 +780,7 @@ noteControls surface model n =
             case pick of
                 Nothing -> if options == [] then "Write your answer…" else "Select an answer above…"
                 Just "" -> "Write your answer…"
-                Just _ -> "Add context, or select “" ++ otherLabel options ++ "” to write a different answer…"
+                Just _ -> "Add context (optional)…"
 
         field = answerText key context hint
     in
@@ -910,7 +912,6 @@ noteCard clock model nd n =
         , div [ class "need-foot" ]
             [ NoteView.inspect n.id
             , Ui.when (n.scope /= "") (a [ class "need-where", href (Api.scopeHref n.scope) ] [ text ("In " ++ n.scope) ])
-            , span [ class "grow" ] []
             , deleteNote n
             ]
         ]
@@ -918,7 +919,7 @@ noteCard clock model nd n =
 
 deleteNote : Note -> Html Msg
 deleteNote n =
-    button [ type_ "button", class "link-btn", onClick (DeleteNote n.id), title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
+    button [ type_ "button", class "link-btn danger", onClick (DeleteNote n.id), attribute "aria-label" "Delete note…", title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
 
 
 questionNote : Clock -> Note -> Html msg -> List (Html msg) -> Html msg
@@ -929,12 +930,14 @@ questionNote =
 questionShell : Bool -> Clock -> Note -> Html msg -> List (Html msg) -> Html msg
 questionShell inbox clock n location controls =
     div [ class "need", classList [ ( "need-design", n.design ), ( "inbox-question", inbox ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
-        (head clock
-            location
-            [ Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
-            , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
+        (div [ class "need-head" ]
+            [ location
+            , span [ class "note-meta" ]
+                [ Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
+                , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
+                , Ui.timeAgo clock n.createdAt
+                ]
             ]
-            n.createdAt
             :: div [ class "need-text" ] [ Prose.markdown n.text ]
             :: Images.gallery n.images
             :: controls

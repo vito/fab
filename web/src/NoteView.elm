@@ -1,4 +1,4 @@
-module NoteView exposing (dependencies, inspect, status, readyCard, readyRow, revision, start, waiting)
+module NoteView exposing (dependencies, dependency, inspect, status, readyCard, readyRow, revision, start, waiting)
 
 import Api
 import Html exposing (Html, details, div, span, summary, text)
@@ -70,6 +70,15 @@ readyCard r meta launch =
         ]
 
 
+dependency : String -> String -> Html msg -> Html msg -> Html msg
+dependency kind path description extra =
+    NoteRef.read path [ class "dependency" ]
+        [ NoteRef.row kind path [ Html.strong [] [ description ] ]
+        , extra
+        , Ui.icon Icon.chevronRight
+        ]
+
+
 -- A Ready response names direct edges. While the detail is loading, show
 -- those paths without inferring kinds or routes from the transitive count.
 dependencies : List String -> Int -> Maybe Api.NoteHistory -> Html msg
@@ -82,12 +91,10 @@ dependencies paths total history =
             Maybe.map .waiting history |> Maybe.withDefault [] |> List.partition (\d -> d.via == "")
 
         entry downstream d =
-            NoteRef.read d.id [ class "dependency" ]
-                [ NoteRef.row d.kind d.id [ Html.strong [] [ Prose.compact d.kind False d.title ] ]
-                , Ui.when (downstream && d.blockers > 1)
+            dependency d.kind d.id (Prose.compact d.kind False d.title)
+                (Ui.when (downstream && d.blockers > 1)
                     (span [ class "small muted" ] [ text ("+" ++ Ui.plural (d.blockers - 1) "blocker") ])
-                , Ui.icon Icon.chevronRight
-                ]
+                )
 
         via d =
             [ div [ class "small muted" ] [ text "Via ", NoteRef.link d.viaKind d.via ]
@@ -115,7 +122,7 @@ dependencies paths total history =
                     )
                 , Ui.when (not (List.isEmpty indirect))
                     (details [ class "indirect", attribute "data-fold" "indirect" ]
-                        (summary [] [ text (String.fromInt (List.length indirect) ++ " more indirectly") ]
+                        (summary [] [ Ui.icon Icon.chevronRight, text (String.fromInt (List.length indirect) ++ " more indirectly") ]
                             :: List.concatMap via indirect
                         )
                     )
