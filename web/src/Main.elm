@@ -511,6 +511,8 @@ reader model =
                 Just (Ok h) -> h.note.id
                 _ -> id
 
+        editing = not (Dict.isEmpty model.chats.review.edits)
+
         scopeHref =
             case model.page of
                 Scopes m -> Scopes.scopeHref m path
@@ -550,8 +552,8 @@ reader model =
                             Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
 
                     Just (Ok h) ->
-                        Memory.reader model.shared (not (Dict.isEmpty model.chats.review.edits)) scopeHref delete
-                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer (Tuple.first (readerState model)) h.note)) h
+                        Memory.reader model.shared editing scopeHref delete
+                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer editing (Tuple.first (readerState model)) h.note)) h
                 ]
             ]
 

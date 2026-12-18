@@ -1311,10 +1311,30 @@ try {
   const drafts = await probe([
     { id: 'probe/csv', kind: 'TASK', text: 'Export CSV only' },
     { id: 'probe/export', kind: 'TASK', text: 'Support both formats' },
-  ]);
+  ], 'Review probe/csv and /fab/intake/triage-box/shape');
   const [csv] = await (await page.request.get(drafts)).json();
   await panel.locator('.proposal').first().getByText('Edit', { exact: true }).click();
   await panel.getByLabel('Note text').fill('Unsaved words');
+  // Inspection, including an answer receipt, must never throw away the editor.
+  const questionReader = page.locator('dialog.reader');
+  await history.locator('.mine .inline-note').filter({hasText:'triage-box/shape'}).click();
+  await questionReader.getByRole('radio', {name:/One box/}).check();
+  await questionReader.getByText('Send answer').click();
+  const outcome = questionReader.locator('[data-answered]');
+  const steered = outcome.locator('a[href="/ws/fab/intake/triage-box"]');
+  await steered.waitFor();
+  assert.equal(await outcome.locator('a[href^="#note="]').first().getAttribute('target'), null);
+  const inspecting = page.context().waitForEvent('page');
+  await steered.click();
+  const work = await inspecting;
+  await work.waitForURL('**/ws/fab/intake/triage-box');
+  assert(await work.evaluate(() => window.opener === null));
+  await work.close();
+  await page.keyboard.press('Escape');
+  await questionReader.waitFor({state:'hidden'});
+  assert.equal(await unsaved.inputValue(), 'Unsaved words');
+  assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/fab%2Fintake%2Ftriage-box%2Fshape/answer']);
+  console.log('✔ steered receipt opens separately without losing proposal edits');
   const withdraw = async (path, { note, version }, reason) => {
     const res = await page.request.post(path + '/withdraw', {
       headers: { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' },

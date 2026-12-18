@@ -50,6 +50,7 @@ import Icon
 import NoteRef
 import NoteView
 import Prose
+import Related
 import Set exposing (Set)
 import Ui exposing (Tone(..))
 import When exposing (Clock)
@@ -797,15 +798,15 @@ noteControls surface model n =
         ]
 
 
-readerAnswer : Model -> Note -> Html Msg
-readerAnswer model n =
+readerAnswer : Bool -> Model -> Note -> Html Msg
+readerAnswer editing model n =
     let
         matches x =
             noteKey x.note == noteKey n ||
                 (n.id == x.note.id && n.createdAtRaw == x.note.createdAtRaw && n.rev == x.note.rev + 1 && n.kind == "DECISION")
     in
     case List.filter matches model.answered of
-        receipt :: _ -> receiptView (n.kind == "DECISION") receipt
+        receipt :: _ -> receiptView editing (n.kind == "DECISION") receipt
         [] -> if openQuestion n then noteControls "reader:" model n else Ui.none
 
 
@@ -946,11 +947,11 @@ answeredLabel =
 
 viewAnswered : AnsweredNote -> Html Msg
 viewAnswered =
-    receiptView False
+    receiptView False False
 
 
-receiptView : Bool -> AnsweredNote -> Html Msg
-receiptView compact x =
+receiptView : Bool -> Bool -> AnsweredNote -> Html Msg
+receiptView editing compact x =
     let
         o =
             x.outcome
@@ -958,15 +959,15 @@ receiptView compact x =
         others =
             List.filter (\u -> not (List.member u o.ready)) o.unblocked
 
-        links hrefOf ids =
-            List.intersperse (text ", ") (List.map (\id -> a [ href (hrefOf id), class "mono" ] [ text id ]) ids)
+        links attrs hrefOf ids =
+            List.intersperse (text ", ") (List.map (\id -> a (href (hrefOf id) :: class "mono" :: attrs) [ text id ]) ids)
 
-        line i label ids hrefOf =
+        line i label ids attrs hrefOf =
             if List.isEmpty ids then
                 Ui.none
 
             else
-                div [ class "outcome" ] (Ui.icon i :: span [ class "muted" ] [ text label ] :: links hrefOf ids)
+                div [ class "outcome" ] (Ui.icon i :: span [ class "muted" ] [ text label ] :: links attrs hrefOf ids)
     in
     div [ class "need need-done", attribute "data-answered" x.note.id ]
         [ div [ class "need-head" ]
@@ -975,12 +976,12 @@ receiptView compact x =
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (Dismiss x.note.id), title "dismiss" ] [ Ui.icon Icon.x ]
             ]
-        , Ui.when (not compact) (div [ class "need-text muted" ] [ Prose.markdown x.note.text ])
+        , Ui.when (not compact) (div [ class "need-text muted" ] [ (if editing then Prose.prose True (Related.index []) else Prose.markdown) x.note.text ])
         , Ui.when (not compact) (Images.gallery x.note.images)
         , Ui.when (not compact) (div [ class "answer-quote" ] [ text x.answer ])
-        , line Icon.navigation "Steered into " o.steered Api.wsHref
+        , line Icon.navigation "Steered into " o.steered (Related.protect editing) Api.wsHref
         , Ui.when (o.ready /= []) (div [ class "outcome" ] (Ui.icon Icon.rocket :: text "Ready to start: " :: List.map (NoteRef.link "TASK") o.ready))
-        , line Icon.zap "Unblocked: " others Api.readHref
+        , line Icon.zap "Unblocked: " others [] Api.readHref
         , if List.isEmpty o.sentTo then
             Ui.none
 
