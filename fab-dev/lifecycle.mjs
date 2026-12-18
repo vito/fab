@@ -630,6 +630,54 @@ try {
   await standalone.waitFor();
   console.log('✔ Ready renders the TASK title and brief separately and preserves both in the composer');
 
+  // A repeat visit to the same note must not overwrite the original
+  // entry's focus, folds and scroll. Forward is still nested inspection.
+  const dep = id => reader.locator('.dependency').filter({hasText:id});
+  for (const source of ['deep link', 'board']) {
+    if (source === 'board') {
+      await visit('/memory');
+      await page.locator(`[data-note="${monthly}"] .read-card`).click();
+    } else {
+      await visit('/memory?note=' + encodeURIComponent(monthly));
+    }
+    await reader.getByText('1 more indirectly').click();
+    await dep('docs/translate').focus();
+    const top = await reader.evaluate(el => el.scrollTop);
+    await page.keyboard.press('Enter');
+    await dep('docs/manual').click();
+    assert.equal(await dep(monthly).locator('strong').innerText(), 'Export monthly reports');
+    await dep(monthly).click();
+    await reader.getByText('1 more indirectly').waitFor();
+    if (await reader.locator('.indirect[open]').count()) await reader.getByText('1 more indirectly').click();
+    await dep('docs/check').click();
+    await dep(monthly).waitFor();
+    await page.goBack();
+    await dep('docs/check').and(reader.locator(':focus')).waitFor();
+    await page.goForward();
+    await dep(monthly).waitFor();
+    assert.equal(await reader.locator('[data-delete]').count(), 0);
+    await reader.getByRole('button', {name:'Back'}).waitFor();
+    await page.keyboard.press('Escape');
+    await dep('docs/check').waitFor();
+    for (const focus of [monthly, 'docs/manual', 'docs/translate']) {
+      await page.goBack();
+      await reader.locator('.dependency:focus').filter({hasText:focus}).waitFor();
+    }
+    await reader.locator('.indirect[open]').waitFor();
+    assert.equal(await reader.evaluate(el => el.scrollTop), top);
+    await reader.locator('[data-delete]').waitFor();
+  }
+  await note({ id:'docs/check/one', kind:'QUESTION', blocking:true, text:'May I ~~publish this\nnow~~ defer this?' });
+  await note({ id:'docs/check/naming', kind:'QUESTION', text:'A long title '.repeat(60) });
+  await visit('/memory?note=docs/check');
+  assert.equal(await dep('docs/check/one').locator('strong').innerText(), 'May I defer this?');
+  await visit('/scopes?scope=docs/check');
+  const segment = page.locator('[data-scope="docs/check/naming"] .note-path');
+  assert(await segment.evaluate(el => el.scrollWidth <= el.clientWidth));
+  console.log('✔ history entry isolation, Back/Forward controls, dependency Markdown and scope truncation');
+
+  await visit('/memory');
+  await standalone.waitFor();
   // The sticky nav stays available far down Memory. Start at the first still.
   await page.setViewportSize({ width: 375, height: 680 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));

@@ -476,8 +476,8 @@ openDelete n =
     OpenDelete (if n.workstream then "workstream" else "note") n.id
 
 
-reader : Shared -> Bool -> Maybe (Note -> msg) -> Api.NoteHistory -> Html msg
-reader shared editing delete h =
+reader : Shared -> Bool -> String -> Maybe (Note -> msg) -> Api.NoteHistory -> Html msg
+reader shared editing scopeHref delete h =
     let
         leaving = Related.protect editing
 
@@ -535,7 +535,7 @@ reader shared editing delete h =
                 ]
           else
             div [ class "reader-actions" ]
-                [ a ([ class "link-btn", href (Api.scopeHref n.id) ] ++ leaving) [ Ui.icon Icon.folder, text "Open scope" ]
+                [ a ([ class "link-btn", href scopeHref ] ++ leaving) [ Ui.icon Icon.folder, text "Open scope" ]
                 , Discuss.pastWith leaving n.id
                 , Discuss.origin leaving h.origin
                 , case delete of

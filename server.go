@@ -1079,16 +1079,8 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 		if node.Answered || !node.HasBody {
 			continue
 		}
-		// Usually only the opening paragraph can affect a label. A link
-		// reference in it can use a definition anywhere in the document.
-		body := x.Notes[node.Path].Text
-		if strings.Contains(node.Title, "[") && strings.Contains(body, "]:") {
-			node.TitleSource = body
-		} else if node.Kind != "TASK" {
-			lead, _, _ := strings.Cut(body, "\n\n")
-			if lead != node.Title {
-				node.TitleSource = lead
-			}
+		if source := titleSource(x.Notes[node.Path]); source != node.Title {
+			node.TitleSource = source
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"scopes": scopes})

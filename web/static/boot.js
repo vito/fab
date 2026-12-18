@@ -28,16 +28,16 @@ customElements.define('note-reader', class extends AppDialog {
     }
     // Nested citations replace the contents, not the dialog. Remember only
     // presentation state; Elm always requests the actual revision again.
-    this.positions = new Map();
+    this.restorePosition(dialog);
     this.addEventListener('click', e => {
       const link = e.target.closest('a[href^="#note="]');
       if (!link) return;
-      this.positions.set(this.dataset.id, {
+      history.replaceState({...history.state, position: {
         top: dialog.scrollTop, href: link.href,
         occurrence: [...dialog.querySelectorAll('a')].filter(a => a.href === link.href).indexOf(link),
         folds: [...dialog.querySelectorAll('details[open]')].map(el => el.dataset.fold)
-      });
-    });
+      }}, '');
+    }, {capture:true});
   }
   attributeChangedCallback(_, previous, id) {
     if (!previous || previous === id) return;
@@ -45,7 +45,10 @@ customElements.define('note-reader', class extends AppDialog {
     const dialog = this.querySelector('dialog');
     dialog.scrollTop = 0;
     dialog.querySelector('button').focus({preventScroll:true});
-    const saved = this.positions.get(id);
+    this.restorePosition(dialog);
+  }
+  restorePosition(dialog) {
+    const saved = history.state?.position;
     if (!saved) return;
     this.restore = new MutationObserver(() => {
       if (!dialog.querySelector('.history')) return;
@@ -438,9 +441,15 @@ document.addEventListener('keydown', e => {
 
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
-        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
+        flags: { readerDepth: history.state?.readerDepth || 0, themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
           documentId: crypto.getRandomValues(new Uint32Array(4)).join("-") },
       });
+      // Reader pushes retain the public deep link. Traversing an entry
+      // restores its own depth and presentation, even for A → B → A.
+      app.ports.pushReader.subscribe(([url, readerDepth]) => {
+        history.pushState({readerDepth}, '', url);
+      });
+      window.addEventListener('popstate', e => app.ports.readerDepth.send(e.state?.readerDepth || 0));
       // A cached document has an older Elm model than the tab's storage.
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());

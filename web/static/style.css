@@ -280,6 +280,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-related[open] > summary::before, .chat-related details[open] > summary::before { transform: rotate(90deg); }
 .chat-message a.chat-object, .chat-composer .chat-object { color: var(--fg); text-decoration: none; }
 .chat-message .prose a.inline-note { display: inline-flex; max-width: 100%; vertical-align: middle; padding: 1px 6px; border: 1px solid var(--border); background: var(--surface); border-radius: 6px; box-shadow: var(--shadow-sm); }
+.chat-message .prose del .inline-note .note-path { text-decoration: line-through; }
 .chat-message .prose a.inline-note:hover { border-color: var(--accent); }
 .chat-related details { margin-top: 5px; }
 .chat-related details .row { padding-left: 14px; }
@@ -1055,6 +1056,7 @@ pre.brief { max-height: 560px; }
 .scope-reader { max-width: 100%; flex-wrap: wrap; display: inline-flex; gap: 5px; align-items: center; padding: 6px; font-size: 12px; font-weight: 550; flex: none; }
 .node-wrap .scope-reader { min-width: 70px; justify-content: end; }
 .node-name { overflow: hidden; }
+.node-name > .note-ref { flex-shrink: 0; }
 .node-seg { text-overflow: ellipsis; overflow: hidden; flex-shrink: 0; max-width: 100%; }
 .note-card .label, .need-foot { overflow-wrap: anywhere; }
 .mem-board .note-card { position: relative; }

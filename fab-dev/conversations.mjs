@@ -906,7 +906,12 @@ try {
   assert.equal(await staleReady.locator('[data-start]').count(), 0);
   assert.match(await staleReady.getByText('Review history').getAttribute('href'), /note=atlas%2Fexport/i);
 
+  await staleReady.getByText('Review history').click();
+  await page.locator('dialog.reader').getByText('Open scope').click();
+  await page.locator('dialog.reader').waitFor({state:'hidden'});
   assert.match(page.url(), /reviewed=/);
+  await staleReady.getByText(/brief changed after acceptance/).waitFor();
+  assert.equal(await staleReady.locator('[data-start]').count(), 0);
   await page.setViewportSize({ width: 1280, height: 840 });
   const probe = async (notes, text = 'Review ' + notes[0].id) => {
     const { conversation } = await postJSON(api, { text });
@@ -1153,13 +1158,16 @@ try {
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);
   await button('Resume').click();
   await history.getByText(/Demo chief · turn 1/).waitFor();
-  await box.fill('Another look at /jump/here and /fab/intake/triage-box');
+  await box.fill('Another look ~~at /jump/here instead~~ and /fab/intake/triage-box');
   await page.locator('.private-upload input').setInputFiles(previewPNG);
   await page.locator('.chat-composer .private-thumb').waitFor();
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   const illustrated = history.locator('.mine').filter({ hasText: 'Another look' });
   assert.equal(await illustrated.locator('.chat-object').count(), 2);
+  const struck = illustrated.locator('del .inline-note .note-path');
+  await struck.hover();
+  assert.match(await struck.evaluate(el => getComputedStyle(el).textDecorationLine), /line-through/);
   const photo = illustrated.locator('.private-thumb img');
   await photo.evaluate(img => img.decode());
   const illustratedID = new URL(page.url()).pathname.split('/').pop();

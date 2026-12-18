@@ -351,7 +351,7 @@ type dependency struct {
 func (x *NoteIndex) dependencies(id string) (blockers, waiting []dependency) {
 	row := func(path string) dependency {
 		n := x.Notes[path]
-		return dependency{ID: path, Kind: n.Kind, Title: firstLine(n.Text), Blockers: len(x.Blockers(path))}
+		return dependency{ID: path, Kind: n.Kind, Title: titleSource(n), Blockers: len(x.Blockers(path))}
 	}
 	for _, path := range x.Blockers(id) {
 		blockers = append(blockers, row(path))
@@ -850,6 +850,19 @@ func migrateScopes(ctx context.Context, db *sql.DB) error {
 func taskBrief(s string) string {
 	_, rest, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(rest)
+}
+
+// A task title is its own block. Other Markdown can span the opening
+// paragraph, and link definitions can occur anywhere in the document.
+func titleSource(n Note) string {
+	lead := firstLine(n.Text)
+	if n.Kind != "TASK" {
+		lead, _, _ = strings.Cut(n.Text, "\n\n")
+	}
+	if strings.Contains(lead, "[") && strings.Contains(n.Text, "]:") {
+		return n.Text
+	}
+	return lead
 }
 
 func firstLine(s string) string {

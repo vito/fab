@@ -1,4 +1,4 @@
-module Page.Scopes exposing (Model, Msg, follow, init, reload, update, view)
+module Page.Scopes exposing (Model, Msg, scopeHref, follow, init, reload, update, view)
 
 {-| Scopes: the tree of paths (workstreams, notes, namespaces) with what
 waits in each subtree, and the selected scope's needs, ready work, and brief.
@@ -302,6 +302,14 @@ rootRow model =
         [ span [ class "node-name" ] [ span [ class "node-icon tone-muted" ] [ Ui.icon Icon.layers ], b [] [ text "Everything" ] ] ]
 
 
+scopeHref : Model -> String -> String
+scopeHref model path =
+    if path == model.selected && model.reviewed /= "" then
+        "/scopes" ++ B.toQuery [ B.string "scope" path, B.string "reviewed" model.reviewed ]
+    else
+        Api.scopeHref path
+
+
 node : Model -> List Scope -> Scope -> Html Msg
 node model ss s =
     let
@@ -324,13 +332,7 @@ node model ss s =
         , a
             [ class "node"
             , classList [ ( "selected", s.path == model.selected ), ( "namespace", s.kind == "" && s.phase == "" ) ]
-            , href
-                (if s.path == model.selected && model.reviewed /= "" then
-                    "/scopes" ++ B.toQuery [ B.string "scope" s.path, B.string "reviewed" model.reviewed ]
-
-                 else
-                    Api.scopeHref s.path
-                )
+            , href (scopeHref model s.path)
             , attribute "data-scope" s.path
             , Html.Events.preventDefaultOn "click" (Json.succeed ( Select s.path, True ))
             ]
