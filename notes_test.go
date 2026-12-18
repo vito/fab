@@ -410,7 +410,7 @@ func TestNotesAPI(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	brief := string(raw)
-	order := []string{"BRIEF · " + ws, "NEEDS YOUR ANSWER", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
+	order := []string{"BRIEF · " + ws, "OPEN QUESTIONS", "? parked", "A Yes, as PARKED · B Live agents only · rec A",
 		"OWNER DECISIONS", "○ engine-only", "○ key-by-handle", "a81f0c2", "AGENT'S READING", "~ expiry", "HANDLES"}
 	at := 0
 	for _, want := range order {

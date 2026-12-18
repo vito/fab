@@ -164,11 +164,11 @@ let checkNotes(source: Workspace!): String! {
   assert(message: missing) { missing.contains("refused") and missing.contains("no such note") }
   # Unscoped, a brief is of the session's own scope.
   let b = n.brief
-  assert(message: b) { b.contains("BRIEF · t ") and b.contains("BLOCKED on shape") and b.contains("NEEDS YOUR ANSWER") and b.contains("? parked") }
+  assert(message: b) { b.contains("BRIEF · t ") and b.contains("BLOCKED on shape") and b.contains("OPEN QUESTIONS") and b.contains("? parked") }
   # Ids outside the scope are "/"-led, as readNote() takes them.
   assert(message: b) { b.contains("? shape") and b.contains("blocks /t, /u/later (leverage 2)") }
   assert(message: b) { b.contains("OWNER DECISIONS") and b.contains("○ key") and b.contains("check 8812") }
-  assert(message: b) { b.split("OWNER DECISIONS")[0]!.contains("NEEDS YOUR ANSWER") }
+  assert(message: b) { b.split("OWNER DECISIONS")[0]!.contains("OPEN QUESTIONS") }
   assert(message: b) { !b.contains("Later work") }
   # u's brief: the question it waits on, from elsewhere; "/" is everything.
   let u = n.brief(scope: "/u")

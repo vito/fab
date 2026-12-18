@@ -419,7 +419,7 @@ func TestBriefScopes(t *testing.T) {
 	// Ids read as the notes module takes them here: relative inside the
 	// scope, "/"-led outside it.
 	order := []string{"BRIEF · fab/intake/triage-box", "BLOCKED on shape",
-		"NEEDS YOUR ANSWER", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
+		"OPEN QUESTIONS", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
 		"? shape  Which shape?  A box · B list · rec A · blocks /fab/intake/triage-box (leverage 1)", "WAITING ON", "⧗ /dagger/engine", "CONSTRAINTS", "! /fab/constraint", "! /fab/intake/decided",
 		"OPEN TASKS", "□ sub  Split off", "blocked by /dagger/engine", "AGENT'S READING", "~ reading"}
 	at := 0
