@@ -32,7 +32,9 @@ try {
   const send = button('Send');
   const upload = page.locator('.chat-composer .private-upload');
   const checkFooter = async action => {
-    assert.equal(await upload.textContent(), 'Attach or paste PNG/JPEG');
+    assert.equal(await upload.textContent(), '');
+    assert(await upload.locator('svg').isVisible());
+    assert.equal(await upload.locator('input').getAttribute('aria-label'), 'Attach or paste PNG/JPEG');
     const field = await box.boundingBox();
     const label = await upload.boundingBox();
     const control = await action.boundingBox();
@@ -324,15 +326,29 @@ try {
   assert.equal(await box.inputValue(), wrapped);
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await height(box), mobileHeight);
-  const picker = page.getByLabel('Chief model');
-  await picker.waitFor();
-  await checkFooter(send);
-  const modelBox = await picker.boundingBox();
-  const uploadBox = await upload.boundingBox();
-  assert(modelBox.y > uploadBox.y + uploadBox.height);
-  assert(modelBox.width > 120 && modelBox.x + modelBox.width < (await send.boundingBox()).x);
+  const trigger = page.getByRole('button', { name: /^Chief model and effort/ });
+  const picker = page.getByRole('combobox', { name: 'Chief model' });
+  const effort = page.getByRole('combobox', { name: 'Effort' });
+  const checkPicker = async () => {
+    await checkFooter(send);
+    const card = await page.locator('.chat-new .card').boundingBox();
+    const modelBox = await trigger.boundingBox();
+    assert(modelBox.y > card.y + card.height && modelBox.height <= 36);
+    assert(Math.abs(modelBox.x + modelBox.width - card.x - card.width) < 1);
+    assert(!await picker.isVisible() && !await effort.isVisible());
+  };
+  await checkPicker();
+  await trigger.click();
+  const menu = await page.getByRole('dialog', { name: 'Chief model and effort' }).boundingBox();
+  assert(menu.x >= 0 && menu.x + menu.width <= 375 && menu.y >= 0 && menu.y + menu.height <= 640);
+  await picker.press('Tab');
+  assert(await effort.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await effort.inputValue(), 'minimal');
+  await button('Reset model and effort').click();
   await page.setViewportSize({ width: 1280, height: 840 });
-  await checkFooter(send);
+  await checkPicker();
   await box.fill(fresh);
   await box.press('Control+Enter');
   await button('Interrupt').waitFor();
@@ -1850,7 +1866,7 @@ try {
   console.log('✔ cached Home refreshes both Ready and chief activity on Back');
   await page.locator('.chief-link').click();
   await link('a-1').waitFor();
-  await picker.waitFor();
+  await trigger.waitFor();
   await shot('starter');
   await box.fill('Unrelated new draft');
   for (const kind of ['note', 'scope', 'workstream']) {
@@ -1866,19 +1882,27 @@ try {
   console.log('✔ editable, independent Discuss drafts, no actions on visit or reload');
 
   await box.fill('Review the migration plan');
-  const effort = page.getByRole('combobox', { name: 'Effort' });
   const model = 'anthropic/claude-opus-4.6';
+  await trigger.press('Enter');
+  assert(await picker.evaluate(el => el === document.activeElement));
   await picker.fill(model);
   await page.getByRole('option', { name: /OpenRouter/ }).first().waitFor();
   await picker.press('Enter');
+  assert(await trigger.evaluate(el => el === document.activeElement));
+  await trigger.click();
   await effort.selectOption('high');
   await picker.fill('not-in-the-catalogue');
   await page.getByText('No matching models').waitFor();
   await picker.press('Enter');
   await picker.press('Escape');
+  await checkPicker();
   await reload();
-  await page.locator('.model-current').filter({ hasText: 'Claude Opus 4.6' }).waitFor();
+  await trigger.filter({ hasText: /Claude Opus 4.6.*OpenRouter.*High/ }).waitFor();
+  await trigger.click();
+  assert.equal(await picker.inputValue(), '');
   assert.equal(await effort.inputValue(), 'high');
+  await box.click();
+  await picker.waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
   await send.click();
   await page.waitForURL('/conversations/new-42');

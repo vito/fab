@@ -1155,7 +1155,6 @@ view shared target m =
                                 , Html.h1 [] [ text "Talk to a chief" ]
                                 , Html.p [ class "muted" ] [ text "Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief." ]
                                 , composer target m
-                                , Html.p [ class "small muted" ] [ text "Ready to start a workstream instead? ", a [ href "/" ] [ text "Start on Home" ] ]
                                 ]
                   )
                 ]
@@ -1500,39 +1499,37 @@ composer target m =
 
                 _ ->
                     True
-    in
-    Html.form [ class "chat-composer card", onSubmit (Send target), sendShortcut target ]
-        [ case Dict.get key m.errors of
-            Just message ->
-                warning message
 
-            Nothing ->
-                Ui.none
-        , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
-        , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
-        , div [ class "private-gallery" ]
-            (List.indexedMap (\i src ->
-                Html.button [ class "private-thumb", type_ "button", disabled busy
-                    , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
-                    [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
-        , Ui.growingTextarea draft.body
-            ([ attribute "aria-label" "Message to chief", rows 2
-             , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
-             , disabled busy
-             ] ++ Paths.attributes (Complete target) m.paths)
-            (Paths.view draft.body m.paths)
-        , div [ class "row" ]
-            [ Html.label [ class "private-upload" ]
-                [ text "Attach or paste PNG/JPEG"
-                , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
-                    , attribute "data-draft" key
-                    , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
-            , div [ class "row chat-actions" ]
-                [ if fresh then
-                    ModelPicker.view { label = "Chief model", busy = busy, search = ModelSearch, choose = SetModel target }
-                        m.models m.modelSearch draft.choice
-                  else
+        attachment =
+            "Attach or paste PNG/JPEG"
+    in
+    Html.form [ class "chat-composer", onSubmit (Send target), sendShortcut target ]
+        [ div [ class "chat-box card" ]
+            [ case Dict.get key m.errors of
+                Just message ->
+                    warning message
+
+                Nothing ->
                     Ui.none
+            , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
+            , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
+            , div [ class "private-gallery" ]
+                (List.indexedMap (\i src ->
+                    Html.button [ class "private-thumb", type_ "button", disabled busy
+                        , onClick (Uploads target (List.take i (imagesFor target m) ++ List.drop (i + 1) (imagesFor target m))) ]
+                        [ Html.img [ Html.Attributes.src src, Html.Attributes.alt "Attached image" ] [], span [] [ text "× Remove" ] ]) (imagesFor target m))
+            , Ui.growingTextarea draft.body
+                ([ attribute "aria-label" "Message to chief", rows 2
+                 , placeholder (if fresh then "What’s on your mind?" else "Continue this conversation…")
+                 , disabled busy
+                 ] ++ Paths.attributes (Complete target) m.paths)
+                (Paths.view draft.body m.paths)
+            , div [ class "row chat-actions" ]
+                [ Html.label [ class "private-upload" ]
+                    [ Ui.icon Icon.plus
+                    , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
+                        , title attachment, attribute "aria-label" attachment, attribute "data-draft" key
+                        , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
                 , case control target m of
                     Just action ->
                         let
@@ -1555,6 +1552,15 @@ composer target m =
                             [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
                 ]
             ]
+        , if fresh then
+            div [ class "chat-settings" ]
+                [ a [ class "small", href "/" ] [ text "Start a workstream instead" ]
+                , ModelPicker.compact (\choice -> Edit target { draft | choice = choice })
+                    { label = "Chief model", busy = busy, search = ModelSearch, choose = SetModel target }
+                    m.models m.modelSearch draft.choice
+                ]
+          else
+            Ui.none
         ]
 
 

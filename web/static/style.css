@@ -391,17 +391,14 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-foot { max-height: 60%; overflow: auto; padding: 4px; }
 .chat-progress { font-size: 13px; padding: 6px 4px; color: var(--fg-muted); }
 .chat-warning { color: var(--red); padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; white-space: pre-wrap; max-height: 20vh; overflow: auto; }
-.chat-composer { padding: 12px; }
-.chat-composer:focus-within { border-color: var(--accent); }
+.chat-box { padding: 12px; }
+.chat-box:focus-within { border-color: var(--accent); }
 .chat-composer .growing { position: relative; margin-bottom: 8px; font: 15px/1.6 var(--sans); }
 .chat-composer textarea { background: none; color: inherit; outline: none; border: 0; }
-.chat-composer .private-upload { padding-block: 6px; }
+.chat-composer .private-upload { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 21px; }
+.chat-composer .private-upload:hover { color: var(--fg); background: var(--hover); }
 .chat-composer .private-upload input { height: 100%; }
-.chat-actions { margin-left: auto; flex-wrap: nowrap; min-width: 0; }
-.chat-actions:has(.model-picker) { flex: 1 1 400px; align-items: end; }
-.chat-actions .model-picker { flex: 1; min-width: 0; }
-.chat-new .private-upload { align-self: end; }
-.chat-actions .btn { flex: none; }
+.chat-actions { justify-content: space-between; }
 .chat-composer .btn-icon svg { fill: currentColor; }
 /* While suggesting, paint the text separately from the native caret. */
 .chat-composer textarea, .note-mirror { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; }
@@ -429,7 +426,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
   .chat-message.mine { margin-left: 4%; }
 }
 @media (max-width: 380px) {
-  .chat-composer { padding: 8px; }
+  .chat-box { padding: 8px; }
 }
 
 @media (max-width: 580px) {
@@ -515,7 +512,7 @@ textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height:
 /* Grow with edits, restored values and rewraps. Beyond the cap, let the
    native textarea scroll the caret without pushing the controls away. */
 .growing { display: block; --field-limit: 32dvh; }
-/* Reserve room for status, the upload label (two lines on mobile), and
+/* Reserve room for status, the attachment button and
    the active Send, Interrupt or Resume control in the thread footer. */
 .chat-thread .growing { --field-limit: clamp(3lh, 60dvh - 270px, 32dvh); }
 .chat-thread .private-gallery:not(:empty) ~ .growing { --field-limit: clamp(2lh, 60dvh - 340px, 32dvh); }
@@ -685,13 +682,33 @@ pre.code {
   display: grid; place-items: center; color: var(--fg-muted);
 }
 .model-hint { pointer-events: none; }
-model-options {
-  position: absolute; z-index: 21; inset: calc(100% + 5px) 0 auto; padding: 4px;
-  max-height: min(290px, 38dvh); overflow: auto; overscroll-behavior: contain;
+.chat-settings { container-type: inline-size; display: flex; align-items: center; flex-wrap: wrap-reverse; gap: 8px; margin-top: 6px; }
+.model-compact { position: relative; display: flex; max-width: 100%; margin-left: auto; }
+.model-trigger {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 9px;
+  border: none; border-radius: 8px; color: var(--fg); background: transparent;
+  font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer;
+}
+.model-trigger:hover, .model-trigger[aria-expanded=true] { background: var(--hover); }
+.model-trigger .muted { font-weight: 450; }
+.model-trigger .icon { color: var(--fg-muted); flex: none; }
+.model-picker model-options, model-menu {
+  position: absolute; z-index: 21; right: 0; padding: 4px;
   border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
   background: var(--surface); color: var(--fg); font: 13px/1.45 var(--sans);
 }
-.composer model-options, model-options.above { top: auto; bottom: calc(100% + 5px); }
+.model-picker model-options, model-menu.above { top: auto; bottom: calc(100% + 5px); }
+.model-picker model-options { left: 0; max-height: min(290px, 38dvh); }
+model-menu {
+  display: flex; flex-direction: column; gap: 6px; top: calc(100% + 5px);
+  width: min(100cqw, 380px); max-height: min(348px, var(--room)); padding: 8px;
+}
+model-menu .input { flex: none; }
+model-menu .model-provider { display: inline-flex; align-items: center; gap: 5px; }
+.model-settings { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 0; border-top: 1px solid var(--border-soft); }
+.model-effort { display: flex; gap: 8px; }
+.model-effort .select { height: 30px; width: auto; padding-right: 4px; }
+model-options { position: relative; overflow: auto; overscroll-behavior: contain; }
 model-options > div { padding: 7px 9px; border-radius: 6px; }
 model-options [role=option] { cursor: pointer; }
 model-options [role=option]:hover { background: var(--hover); }
@@ -702,7 +719,7 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 @media (max-width: 480px) {
   .model-picker { grid-template-columns: minmax(0, 1fr) 87px; gap: 6px; }
   .model-picker .select { padding-left: 6px; }
-  .chat-actions model-options { right: -76px; }
+  model-menu .input { font-size: 16px; }
 }
 .field-wide { grid-column: 1 / -1; }
 .field > .select { width: 100%; }

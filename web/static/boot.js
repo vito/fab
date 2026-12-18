@@ -12,6 +12,40 @@ class AppDialog extends HTMLElement {
 customElements.define('app-dialog', AppDialog);
 customElements.define('note-reader', class extends AppDialog {});
 
+// The compact picker owns focus across search, effort and reset. Elm
+// removes the whole menu on selection, cancellation or navigation.
+customElements.define('model-menu', class extends HTMLElement {
+  connectedCallback() {
+    const picker = this.parentElement;
+    this.trigger = this.previousElementSibling;
+    this.listeners = new AbortController();
+    const {signal} = this.listeners;
+    const dismiss = () => this.dispatchEvent(new Event('dismiss'));
+    const outside = e => { if (!picker.contains(e.target)) dismiss(); };
+    document.addEventListener('pointerdown', outside, {signal});
+    document.addEventListener('focusin', outside, {signal});
+    picker.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.isComposing) dismiss();
+    }, {signal});
+    const place = () => {
+      const rect = picker.getBoundingClientRect();
+      const above = rect.top - visualViewport.offsetTop;
+      const below = visualViewport.height + visualViewport.offsetTop - rect.bottom;
+      const up = below < Math.min(260, above);
+      this.classList.toggle('above', up);
+      this.style.setProperty('--room', Math.max(172, (up ? above : below) - 12) + 'px');
+    };
+    visualViewport.addEventListener('resize', place, {signal});
+    visualViewport.addEventListener('scroll', place, {signal});
+    place();
+    this.querySelector('input').focus({preventScroll:true});
+  }
+  disconnectedCallback() {
+    this.listeners.abort();
+    if (document.activeElement === document.body) this.trigger.focus({preventScroll:true});
+  }
+});
+
 // Arrow keys move the active descendant, not DOM focus. Reveal it after
 // Elm has replaced the results, without moving the input or its dialog.
 customElements.define('model-options', class extends HTMLElement {
@@ -19,9 +53,6 @@ customElements.define('model-options', class extends HTMLElement {
   attributeChangedCallback() {
     requestAnimationFrame(() => {
       if (!this.isConnected) return;
-      const rect = this.parentElement.getBoundingClientRect();
-      const below = visualViewport.offsetTop + visualViewport.height - rect.bottom;
-      this.classList.toggle('above', below < Math.min(300, rect.top - visualViewport.offsetTop));
       const active = this.querySelector('[aria-selected=true]');
       if (!active) return;
       const bottom = active.offsetTop + active.offsetHeight;
