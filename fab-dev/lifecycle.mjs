@@ -706,6 +706,25 @@ try {
     await reader.locator('.indirect[open]').waitFor();
     assert.equal(await reader.evaluate(el => el.scrollTop), top);
     await reader.locator('[data-delete]').waitFor();
+    if (source === 'board') {
+      const fold = reader.locator('.indirect summary');
+      await fold.click();
+      await reader.locator('.indirect:not([open])').waitFor();
+      await page.goBack();
+      await reader.waitFor({state:'hidden'});
+      await page.goForward();
+      await reader.locator('.indirect:not([open]) summary:focus').waitFor();
+      // Forward should also reflect a later visit ending on a direct
+      // dependency without activating it or changing any disclosure.
+      await dep('docs/manual').focus();
+      await reader.evaluate(el => { el.scrollTop = 0; });
+      await page.goBack();
+      await reader.waitFor({state:'hidden'});
+      await page.goForward();
+      await reader.locator('.dependency:focus').filter({hasText:'docs/manual'}).waitFor();
+      assert.equal(await reader.evaluate(el => el.scrollTop), 0);
+      assert.equal(await reader.locator('.indirect[open]').count(), 0);
+    }
   }
   await note({ id:'docs/check/one', kind:'QUESTION', blocking:true, text:'May I ~~publish this\nnow~~ defer this?' });
   await note({ id:'docs/check/naming', kind:'QUESTION', text:'A long title '.repeat(60) });

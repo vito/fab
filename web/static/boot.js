@@ -10,6 +10,9 @@ class AppDialog extends HTMLElement {
   }
 }
 customElements.define('app-dialog', AppDialog);
+// On popstate the URL has already changed, but the departing reader is
+// still mounted. Keep its final position by entry until the next visit.
+const departingReaders = new Map();
 customElements.define('note-reader', class extends AppDialog {
   static observedAttributes = ['data-id'];
   connectedCallback() {
@@ -35,15 +38,30 @@ customElements.define('note-reader', class extends AppDialog {
     // Nested citations replace the contents, not the dialog. Remember only
     // presentation state; Elm always requests the actual revision again.
     this.restorePosition(dialog);
-    this.addEventListener('click', e => {
-      const link = e.target.closest('a[href^="#note="]');
-      if (!link) return;
-      history.replaceState({...history.state, position: {
-        top: dialog.scrollTop, href: link.href,
-        occurrence: [...dialog.querySelectorAll('a')].filter(a => a.href === link.href).indexOf(link),
+    const position = target => {
+      const link = target?.closest('a[href^="#note="]');
+      return {
+        top: dialog.scrollTop, href: link?.href,
+        occurrence: link ? [...dialog.querySelectorAll('a')].filter(a => a.href === link.href).indexOf(link) : -1,
+        summary: target?.closest('summary')?.parentElement.dataset.fold,
         folds: [...dialog.querySelectorAll('details[open]')].map(el => el.dataset.fold)
-      }}, '');
+      };
+    };
+    this.addEventListener('click', e => {
+      if (e.target.closest('a[href^="#note="]')) {
+        history.replaceState({...history.state, position: position(e.target)}, '');
+      }
     }, {capture:true});
+    // Sample synchronously on traversal, not on every scroll or Tab and
+    // not on deferred toggle/scrollend events that may arrive too late.
+    this.leaving = () => {
+      if (!this.restoring && dialog.querySelector('.history')) {
+        departingReaders.set(this.visit, position(document.activeElement));
+        // A new branch can discard forward entries without revisiting them.
+        if (departingReaders.size > 100) departingReaders.delete(departingReaders.keys().next().value);
+      }
+    };
+    window.addEventListener('popstate', this.leaving, true);
   }
   attributeChangedCallback(_, previous, id) {
     if (!previous || previous === id) return;
@@ -54,21 +72,33 @@ customElements.define('note-reader', class extends AppDialog {
     this.restorePosition(dialog);
   }
   restorePosition(dialog) {
-    const saved = history.state?.position;
+    const state = history.state || {};
+    this.visit = state.readerVisit || crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const saved = departingReaders.get(this.visit) || state.position;
+    if (!state.readerVisit || departingReaders.delete(this.visit)) {
+      history.replaceState({...state, readerVisit:this.visit, position:saved}, '');
+    }
+    this.restoring = !!saved;
     if (!saved) return;
-    this.restore = new MutationObserver(() => {
-      if (!dialog.querySelector('.history')) return;
+    const apply = () => {
+      if (!this.restoring || !dialog.querySelector('.history')) return;
       this.restore.disconnect();
       for (const fold of dialog.querySelectorAll('[data-fold]')) {
         fold.open = saved.folds.includes(fold.dataset.fold);
       }
       dialog.scrollTop = saved.top;
       const links = [...dialog.querySelectorAll('a')].filter(a => a.href === saved.href);
-      links[saved.occurrence]?.focus({preventScroll:true});
-    });
+      const summary = saved.summary && dialog.querySelector(`[data-fold="${CSS.escape(saved.summary)}"] > summary`);
+      (summary || links[saved.occurrence])?.focus({preventScroll:true});
+      this.restoring = false;
+    };
+    this.restore = new MutationObserver(apply);
     this.restore.observe(dialog, {childList:true, subtree:true});
+    // A fast response can arrive before Elm's first paint of the dialog.
+    queueMicrotask(apply);
   }
   disconnectedCallback() {
+    window.removeEventListener('popstate', this.leaving, true);
     this.restore?.disconnect();
     super.disconnectedCallback();
     if (this.opener?.isConnected) {
