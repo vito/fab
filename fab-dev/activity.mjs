@@ -160,10 +160,17 @@ try {
   await page.locator('.live').click();
   await rows.first().click();
   const delayed = await held.promise;
-  await card.locator('.need-actions button').first().click();
+  const select = () => page.locator(`[data-item^="n:${note.id}@"]`).click();
+  const answer = async () => {
+    await card.getByRole('radio', { name: 'All' }).check();
+    await card.getByText('Send answer').click();
+  };
+  await select();
+  await answer();
   const receipt = page.locator(`[data-answered="${note.id}"]`);
   await receipt.waitFor();
   await post('notes', { ...note, text: 'Include hidden columns?' });
+  await page.locator('.inbox-row').filter({ hasText: 'Include hidden columns?' }).click();
   await card.filter({ hasText: 'Include hidden columns?' }).waitFor();
   await delayed.route.fulfill({ response: delayed.response });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -176,7 +183,7 @@ try {
 
   // Revision numbers restart on deletion. A brand new question at the
   // same path must not inherit a receipt, draft or sending state.
-  await card.locator('.need-actions button').first().click();
+  await answer();
   await receipt.waitFor();
   const path = '/v1/notes/' + encodeURIComponent(note.id);
   const { preview } = await (await page.request.delete(path + '?preview=1', { data: {} })).json();

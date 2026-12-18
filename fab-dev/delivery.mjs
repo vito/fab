@@ -265,8 +265,12 @@ try {
   console.log('✔ merged stack, sandboxed publication and mobile layout');
 
   await visit('/');
-  const column = page.locator('.column[data-phase="deliver"]');
-  const card = id => column.locator(`[data-ws="atlas/${id}"]`);
+  const column = page.locator('.inbox-list');
+  const card = id => page.locator(`[data-ws="atlas/${id}"]`);
+  const row = id => column.locator(`[data-item="ws:atlas/${id}"]`);
+  const deliver = () => page.locator('[data-queue="Deliver"]').click();
+  await deliver();
+  await row('export').click();
   await card('export').getByText('Gate: PASS', { exact: true }).waitFor();
   assert.equal(await card('export').locator('a.chip-draft').count(), 2);
 
@@ -307,10 +311,15 @@ try {
   await post(path + '/steer', {text:'Revisit search'});
   await page.locator('.page-title-row').getByText('Build', {exact:true}).waitFor();
   await post('/v1/agents/' + encodeURIComponent((await read(path)).state.waiting) + '/stop', {});
+  await page.setViewportSize({width:390,height:844});
   await visit('/');
+  await column.locator('[data-item^="q:atlas/search:"]').click();
   const failed = page.locator('[data-q^="atlas/search:"]');
   await failed.getByText('Abandon', {exact:true}).click();
+  await failed.getByRole('button', {name:'Send answer'}).click();
   assert(await cleanup.isChecked());
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  assert(await column.evaluate(el => !!el.closest('[inert]')));
   await cleanup.uncheck();
   // A newly obsolete question invalidates even an unchecked confirmation.
   await post('/v1/notes', {id:'atlas/search/order', kind:'QUESTION', text:'Which order?'});
@@ -324,6 +333,9 @@ try {
   await preview.getByText('atlas/search/order').waitFor();
   assert(await cleanup.isChecked());
   await preview.getByText('Cancel').click();
+
+  await failed.getByRole('button', {name:'Send answer'}).waitFor();
+  await page.setViewportSize({width:1320,height:960});
 
   // Both entry points exist on the failed workstream. A late header
   // preview must not replace the card's unchecked choice or its answer.
@@ -412,26 +424,33 @@ try {
   oldest.phase = 'build';
   await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams } }));
   await visit('/');
-  await page.locator('[data-phase="build"] [data-ws="atlas/export"]').waitFor();
+  await page.locator('[data-queue="Build"]').click();
+  await row('export').waitFor();
+  await deliver();
+  await row('totals').waitFor();
   oldest.phase = 'deliver';
   oldest.updatedAt = '2026-12-15T13:56:00Z';
   await page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
   const checkRecency = async () => {
-    await card('export').waitFor();
-    assert.deepEqual(await column.locator('[data-ws]').evaluateAll(cards => cards.map(c => c.dataset.ws)),
+    await row('export').click();
+    assert.deepEqual(await column.locator('[data-item]').evaluateAll(cards => cards.map(c => c.dataset.item.slice(3))),
       ['atlas/export', 'atlas/totals', 'atlas/import']);
-    assert.equal(await card('export').locator('.ws-card-meta span').last().innerText(), '4m ago');
+    assert.equal(await card('export').locator('.time').innerText(), '4m ago');
     assert.match(await card('export').getAttribute('title'), /started Dec 15, 03:30 · elapsed 10h 30m/);
   };
   await checkRecency();
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await deliver();
   await checkRecency();
   console.log('✔ older workstream leads Deliver by last update, live and after reload');
   for (const [id, verdict] of [['export', 'PASS'], ['import', 'BLOCK'], ['totals', 'no verdict']]) {
+    await row(id).click();
+    assert((await row(id).innerText()).includes(verdict));
     assert.equal(await card(id).locator('.tags').innerText(), `Gate: ${verdict}`);
   }
   assert.doesNotMatch(await column.innerText(), /ready to merge/i);
   await page.setViewportSize({width: 375, height: 800});
+  await page.getByRole('dialog').getByLabel('Close', {exact:true}).click();
   const shot = async theme => {
     await page.evaluate(() => document.fonts.ready);
     await column.evaluate(el => el.scrollIntoView({ block: 'center' }));

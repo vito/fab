@@ -406,12 +406,16 @@ try {
   assert.match(await brief.innerText(), /Use UTC/);
   assert.doesNotMatch(await brief.innerText(), /Skip blanks|Export orders/);
   await nav('Home');
+  await page.locator(`[data-item^="n:${question}@"]`).click();
   const card = page.locator(`[data-note="${question}"]`);
   await card.waitFor();
   assert((await read(task)).note.blocked);
   const start = page.locator(`[data-start="${task}"]`);
   assert.equal(await start.count(), 0);
-  await card.getByText('CSV', { exact: true }).click();
+  await card.getByRole('radio', { name: /^CSV/ }).check();
+  await card.getByText('Send answer').click();
+  await page.locator('[data-queue="Ready"]').click();
+  await page.locator(`[data-item="ready:${task}"]`).click();
   await start.waitFor();
   const answer = await read(question);
   compareSchema(resolved, answer);
@@ -430,7 +434,7 @@ try {
   assert(!(await read(task)).note.workstream);
   console.log('✔ blocked → answer under same ID → Ready → prefill without starting');
   await page.locator('#composer-start').click();
-  await page.locator(`[data-ws="${task}"]`).click();
+  await page.locator('.composer-status a').click();
   await page.waitForURL(`/ws/${task}`);
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   const adopted = await read(task);
@@ -572,25 +576,31 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 });
   await visit('/');
   const shape = page.locator(`[data-note="${triage}/shape"]`);
-  for (const view of ['board', 'workstream']) {
+  await page.locator('[data-queue="Build"]').click();
+  await page.locator(`[data-item="ws:${triage}"]`).click();
+  for (const view of ['inbox', 'workstream']) {
     const link = page.locator('.waiting-on').getByRole('link', { name: 'shape', exact: true });
     await link.waitFor();
-    await shape.waitFor();
+    if (view === 'workstream') await shape.waitFor();
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
       await page.screenshot({ path: `screens/${view}-${colorScheme}.png`, animations: 'disabled' });
     }
     await link.click();
+    if (view === 'inbox') {
+      await page.locator(`[id="answer-${triage}/shape"]:focus`).waitFor();
+      await page.getByText('Open workstream').click();
+      continue;
+    }
     await page.locator('.need:target').waitFor();
     assert.equal(await page.locator('.need:target').getAttribute('data-note'), `${triage}/shape`);
-    if (view === 'board') await page.locator(`[data-ws="${triage}"] .ws-card-title`).click();
   }
   await shape.getByText('One box', { exact: true }).click();
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   assert.equal(await page.locator('.waiting-on').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('✔ waiting in Build → Needs you from board and workstream → answer → Gate');
+  console.log('✔ waiting in Build → Needs you from Inbox and workstream → answer → Gate');
 
   const preview = (await page.screenshot()).toString('base64');
   const uploads = Array.from({length: 16}, (_, i) => ({
@@ -604,6 +614,7 @@ try {
   await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
   await page.setViewportSize({width: 390, height: 760});
   await visit('/');
+  await page.locator('[data-item^="n:gallery/layout@"]').click();
   const gallery = page.locator('[data-note="gallery/layout"]');
   const thumb = gallery.locator('.private-thumb').first();
   await thumb.click();
@@ -779,7 +790,8 @@ try {
   await page.mouse.click(10, 120);
   await viewer.waitFor({state: 'detached'});
   // Put a real answer under the backdrop, below the fitted image.
-  const lastLayout = gallery.getByText('Last layout', {exact: true});
+  await gallery.getByRole('radio', { name: /Last layout/ }).check();
+  const lastLayout = gallery.getByText('Send answer');
   const spot = await lastLayout.evaluate(button => {
     scrollBy(0, button.getBoundingClientRect().top - 610);
     const rect = button.getBoundingClientRect();

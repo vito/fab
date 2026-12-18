@@ -1,12 +1,26 @@
 // Let the browser handle modal focus, Escape and nested image previews.
 // Elm owns the URL and the lifetime of the dialog.
-customElements.define('note-reader', class extends HTMLElement {
+class AppDialog extends HTMLElement {
   connectedCallback() {
     this.opener = document.activeElement;
     this.querySelector('dialog').showModal();
   }
   disconnectedCallback() {
     this.opener?.focus({preventScroll:true});
+  }
+}
+customElements.define('app-dialog', AppDialog);
+customElements.define('note-reader', class extends AppDialog {});
+
+// Keep / available for typing paths, and don't steal it from another overlay.
+document.addEventListener('keydown', e => {
+  if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
+      e.target.isContentEditable || e.target.closest?.('input, textarea, select') ||
+      document.querySelector('dialog[open], .modal-backdrop, :popover-open, .picker')) return;
+  const find = document.getElementById('find-work');
+  if (find) {
+    e.preventDefault();
+    find.click();
   }
 });
 

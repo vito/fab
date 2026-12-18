@@ -27,6 +27,14 @@ type FabDev {
       .withExec(["node", "conversations.mjs"])
   }
 
+  """Check Inbox selection across refreshes, real answers, and a large history."""
+  inboxWeb(source: Workspace!): Void @check {
+    print(browser.withFile("inbox.mjs", source.file("fab-dev/inbox.mjs"))
+      .withServiceBinding("fab", demo(source, instance: Random.string))
+      .withExec(["node", "inbox.mjs"]).stdout)
+    null
+  }
+
   """Check question notices, activity history and answer links in Chromium."""
   activityWeb(source: Workspace!): Void @check {
     print(browser.withFile("activity.mjs", source.file("fab-dev/activity.mjs"))

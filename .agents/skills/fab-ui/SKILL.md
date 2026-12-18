@@ -45,12 +45,13 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   Prefer discoverable controls and contextual help. Apply the
   [documentation policy](../../../AGENTS.md#documentation) in review:
   don't require a README entry or docs change for every feature.
-- **Home** (`/`): the composer (title, repo, base, brief and the **path**,
-  prefilled as `<repo name>/<slug of the title>`; a suggestion not typed is
-  sent `unique`, so fab suffixes it if taken; the fields beyond the title
-  unfold on focus), phase columns (cards show what needs you, which agent
-  is working, and a derived **blocked** badge), and **Needs you**. Needs
-  you holds the cards for factory questions, QUESTION notes and prompts,
+- **Home** (`/`): Inbox (`Page/Home.elm`, `static/inbox.css`). Queue and
+  phase counts, a scrollable list and the selected item (a dialog on phones).
+  Latest updates and `/` search use workstream update times. New workstream
+  opens the composer (title, repo, base, brief and the **path**, prefilled
+  as `<repo name>/<slug of the title>`; a suggestion not typed is sent
+  `unique`, so fab suffixes it if taken). **Needs you** holds the cards
+  for factory questions, QUESTION notes and prompts,
   **ranked by leverage, then age**, as `GET /v1/needs` ranks
   them (`NoteIndex` in `scopes.go`): each card says what it blocks, how
   much waits on it, and which workstream has an agent idle on it. An
@@ -207,7 +208,8 @@ or adjust the rules to fit the drawing.
 - Then mount the images worth showing with `mountArtifacts(run: <handle>,
   path: "light.png")`. Reference the returned paths in the `planPullRequests`
   body, e.g. `![Light](tmp/browser/<handle>/light.png)`. Don't commit images.
-- `fab-dev/prompts-api` checks the prompt endpoints over the demo,
+- `fab-dev/inbox-web` checks live selection, answering and large queues.
+  `fab-dev/prompts-api` checks the prompt endpoints over the demo,
   `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,
   `fab-dev/ready-api` the Ready list and starting
   from it,

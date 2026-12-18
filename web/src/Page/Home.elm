@@ -1,17 +1,18 @@
-module Page.Home exposing (Model, Msg, Prefill, card, init, jump, reload, update, view)
+module Page.Home exposing (Model, Msg, Prefill, card, init, jump, reload, subscriptions, update, view)
 
-{-| Home: start a workstream, the board of workstreams by phase, what is
-ready to start, and what
-needs you.
+{-| Inbox. Rank comes from Needs and Ready, not from workstream activity.
+Only choose a default on entry. Pin the reading pane to a card, never a rank.
 -}
 
+import Browser.Events
+import Json.Decode as D
 import Api exposing (CatalogModel, Need, Ready, Summary)
 import Browser.Dom as Dom
 import Delete
 import Dict
 import Html exposing (Html, a, div, form, h1, input, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, selected, title, value)
-import Html.Events exposing (onClick, onFocus, onInput, onSubmit)
+import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
 import Needs
@@ -59,21 +60,32 @@ emptyComposer =
     { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], model = "", status = Idle }
 
 
-type Section
-    = Board
-    | ReadyList
-    | NeedsList
+type Queue
+    = Waiting
+    | Pulls
+    | Tasks
+    | Phase String
+
+
+type Item
+    = Ask Need
+    | Start Ready
+    | Work Summary
 
 
 type alias Model =
-    { workstreams : Maybe (List Summary)
+    { workstreams : List Summary
+    , generation : Int
     , jumpTarget : String
-    , needsGeneration : Int
-    , beforeJump : List Section
+    , queue : Maybe Queue
+    , selection : Maybe String
+    , narrow : Bool
+    , reading : Bool
+    , search : Maybe String
     , needs : List Need
     , ready : List Ready
     , models : List CatalogModel
-    , error : String
+    , errors : Dict.Dict String String
     , composer : Composer
     , cards : Needs.Model
     , delete : Delete.Model
@@ -81,9 +93,14 @@ type alias Model =
 
 
 type Msg
-    = GotWorkstreams (Result Api.Error (List Summary))
+    = GotWorkstreams Int (Result Api.Error (List Summary))
     | GotNeeds Int (Result Api.Error (List Need))
-    | GotReady (Result Api.Error (List Ready))
+    | GotReady Int (Result Api.Error (List Ready))
+    | Resize Int
+    | Switch Queue
+    | Read String
+    | CloseReader
+    | Search (Maybe String)
     | GotModels (Result Api.Error (List CatalogModel))
     | Open
     | Collapse
@@ -105,22 +122,25 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = Nothing, needs = [], ready = [], models = [], error = "", composer = emptyComposer, cards = Needs.init, delete = Delete.init
-            , needsGeneration = 0
-            , jumpTarget = fragment
-            , beforeJump = if fragment == "needs-you" || String.startsWith "answer-" fragment then [ Board, ReadyList, NeedsList ] else []
+            { workstreams = [], needs = [], ready = [], models = [], errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
+            , generation = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
+            , narrow = False, reading = False, search = Nothing
             }
-    in
-    case prefill of
-        Just p ->
-            let
-                ( m, cmd ) =
-                    fill p model
-            in
-            reloadWith (Cmd.batch [ Api.getModels GotModels, cmd ]) m
 
-        Nothing ->
-            reloadWith (Api.getModels GotModels) model
+        ( filled, cmd ) =
+            case prefill of
+                Just p ->
+                    fill p model
+
+                Nothing ->
+                    ( model, Cmd.none )
+    in
+    reloadWith (Cmd.batch [ Api.getModels GotModels, Task.perform (.viewport >> .width >> round >> Resize) Dom.getViewport, cmd ]) filled
+
+
+subscriptions : Sub Msg
+subscriptions =
+    Browser.Events.onResize (\width _ -> Resize width)
 
 
 reload : Model -> ( Model, Cmd Msg )
@@ -130,20 +150,12 @@ reload =
 
 reloadWith : Cmd Msg -> Model -> ( Model, Cmd Msg )
 reloadWith cmd model =
-    readNeeds model
-        |> Tuple.mapSecond (\get -> Cmd.batch [ cmd, Api.getWorkstreams GotWorkstreams, get, Api.getReady "" GotReady ])
-
-
-{-| Sequence every read, including feed and post-answer reloads. A jump's
-response can itself be stale by the time a question reopens.
--}
-readNeeds : Model -> ( Model, Cmd Msg )
-readNeeds model =
     let
-        generation =
-            model.needsGeneration + 1
+        g = model.generation + 1
     in
-    ( { model | needsGeneration = generation }, Api.getNeeds "" (GotNeeds generation) )
+    ( { model | generation = g }
+    , Cmd.batch [ cmd, Api.getWorkstreams (GotWorkstreams g), Api.getNeeds "" (GotNeeds g), Api.getReady "" (GotReady g) ]
+    )
 
 
 {-| fill prefills the composer to start a workstream at a ready TASK (its
@@ -218,41 +230,73 @@ autoPath c =
         }
 
 
-{-| A new question can reach Activity before Home reloads. Fetch its card
-without discarding drafts when we're already here.
--}
 jump : String -> Model -> ( Model, Cmd Msg )
 jump fragment model =
-    if String.startsWith "answer-" fragment then
-        readNeeds { model | jumpTarget = fragment, beforeJump = [ NeedsList ] }
+    if String.startsWith "answer-" fragment || fragment == "needs-you" then
+        reload { model | jumpTarget = fragment, search = Nothing }
 
     else
-        ( { model | beforeJump = [] }, Cmd.none )
+        ( { model | jumpTarget = "" }, Cmd.none )
 
 
-{-| On mobile the board and Ready list push the rail down. Measure only
-once, after the initial layout has rendered, never on later feed updates.
--}
-settled : Section -> Model -> ( Model, Cmd Msg )
-settled section model =
+itemKey : Item -> String
+itemKey item =
+    case item of
+        Ask n -> Needs.cardKey n
+        Start r -> "ready:" ++ r.id
+        Work w -> "ws:" ++ w.ws.id
+
+
+openPulls : Summary -> List Api.Pull
+openPulls w =
+    List.filter (\pr -> String.toUpper pr.state == "OPEN") w.prs
+
+
+items : Model -> Queue -> List Item
+items model queue =
+    case queue of
+        Waiting -> List.map Ask model.needs
+        Tasks -> List.map Start model.ready
+        Pulls -> List.filter (openPulls >> List.isEmpty >> not) model.workstreams |> List.map Work
+        Phase phase -> List.filter (\w -> w.ws.phase == phase) model.workstreams |> List.map Work
+
+
+selectFirst : Queue -> Model -> Model
+selectFirst queue model =
+    { model | queue = Just queue, selection = List.head (items model queue) |> Maybe.map itemKey, reading = False, jumpTarget = "" }
+
+
+-- If the chosen item goes away, leave its place empty. In particular,
+-- never put another Send button under a finger during a live refresh.
+settle : Model -> Model
+settle model =
+    case ( model.queue, model.selection, model.jumpTarget ) of
+        ( Just q, Nothing, "" ) -> selectFirst q model
+        _ -> model
+
+
+receivedNeeds : List Need -> Model -> ( Model, Cmd Msg )
+receivedNeeds needs model =
     let
-        pending =
-            List.filter ((/=) section) model.beforeJump
+        fresh = { model | needs = needs, cards = Needs.sync needs model.cards, jumpTarget = "" }
+        target = model.jumpTarget
     in
-    ( { model | beforeJump = pending }
-    , if not (List.isEmpty model.beforeJump) && List.isEmpty pending then
-        if model.jumpTarget == "needs-you" then
-            Dom.getElement "needs-you"
-                |> Task.andThen (\el -> Dom.setViewport 0 (max 0 (el.element.y - 76)))
-                |> Task.attempt (always NoOp)
+    if String.startsWith "answer-" target then
+        let
+            key = needs |> List.filter (\n -> "answer-" ++ n.id == target) |> List.head |> Maybe.map Needs.cardKey
+        in
+        ( { fresh | queue = Just Waiting, selection = Just (Maybe.withDefault "missing" key), reading = True }
+        , Dom.focus target |> Task.attempt (always NoOp)
+        )
 
-        else
-            -- Focus scrolls the nested desktop rail as well as the page.
-            Dom.focus model.jumpTarget |> Task.attempt (always NoOp)
+    else if target == "needs-you" then
+        ( selectFirst Waiting fresh, Dom.setViewport 0 0 |> Task.attempt (always NoOp) )
 
-      else
-        Cmd.none
-    )
+    else if model.queue == Nothing then
+        ( selectFirst (if List.isEmpty needs then Tasks else Waiting) fresh, Cmd.none )
+
+    else
+        ( settle fresh, Cmd.none )
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
@@ -263,35 +307,49 @@ update shared msg model =
 
         setComposer c =
             ( { model | composer = c }, Cmd.none )
-    in
-    case msg of
-        GotWorkstreams (Ok ws) ->
-            let
-                recentFirst =
-                    ws |> List.filter (\w -> w.ws.phase /= "abandoned") |> List.sortBy (\w -> negate w.ws.updatedAt)
-            in
-            settled Board { model | workstreams = Just recentFirst, error = "" }
 
-        GotWorkstreams (Err e) ->
-            settled Board { model | error = e.message }
+        resetPane =
+            Dom.setViewportOf "inbox-pane" 0 0 |> Task.attempt (always NoOp)
 
-        GotNeeds generation result ->
-            if generation /= model.needsGeneration then
+        receive generation source result apply =
+            if generation /= model.generation then
                 ( model, Cmd.none )
-
             else
                 case result of
-                    Ok n ->
-                        settled NeedsList { model | needs = n, cards = Needs.sync n model.cards }
+                    Err e ->
+                        ( { model | errors = Dict.insert source e.message model.errors }, Cmd.none )
 
-                    Err _ ->
-                        settled NeedsList model
+                    Ok data ->
+                        apply data { model | errors = Dict.remove source model.errors }
+    in
+    case msg of
+        GotWorkstreams g result ->
+            receive g "Workstreams" result <| \ws fresh ->
+                let
+                    recent = ws |> List.filter (\w -> w.ws.phase /= "abandoned") |> List.sortBy (\w -> negate w.ws.updatedAt)
+                in
+                ( settle { fresh | workstreams = recent }, Cmd.none )
 
-        GotReady (Ok r) ->
-            settled ReadyList { model | ready = r }
+        GotNeeds g result ->
+            receive g "Needs you" result receivedNeeds
 
-        GotReady (Err _) ->
-            settled ReadyList model
+        GotReady g result ->
+            receive g "Ready" result (\rs fresh -> ( settle { fresh | ready = rs }, Cmd.none ))
+
+        Resize width ->
+            ( { model | narrow = width <= 820 }, Cmd.none )
+
+        Switch q ->
+            ( selectFirst q model, Cmd.batch [ resetPane, Dom.setViewportOf "inbox-list" 0 0 |> Task.attempt (always NoOp) ] )
+
+        Read key ->
+            ( { model | selection = Just key, reading = True, jumpTarget = "" }, resetPane )
+
+        CloseReader ->
+            ( { model | reading = False }, Cmd.none )
+
+        Search query ->
+            ( { model | search = query }, Cmd.none )
 
         GotModels (Ok ms) ->
             ( { model | models = ms }, Cmd.none )
@@ -301,10 +359,13 @@ update shared msg model =
             ( model, Cmd.none )
 
         Open ->
-            setComposer { composer | open = True }
+            setComposer { emptyComposer | open = True, base = "main" }
 
         Collapse ->
-            setComposer { emptyComposer | status = composer.status }
+            if composer.status == Starting then
+                ( model, Cmd.none )
+            else
+                setComposer emptyComposer
 
         SetTitle s ->
             setComposer (autoPath { composer | title = s, open = True })
@@ -325,7 +386,7 @@ update shared msg model =
             setComposer { composer | model = s }
 
         Submit ->
-            if String.trim composer.title == "" then
+            if String.trim composer.title == "" || composer.status == Starting then
                 ( model, Cmd.none )
 
             else
@@ -348,7 +409,7 @@ update shared msg model =
                 )
 
         Created (Ok w) ->
-            reload { model | composer = { emptyComposer | status = Started w.id } }
+            reload { model | reading = False, composer = { emptyComposer | status = Started w.id } }
 
         Created (Err e) ->
             setComposer { composer | status = Failed e.message }
@@ -393,7 +454,7 @@ handleOut shared out ( model, cmd ) =
                 ( d, dcmd ) =
                     Delete.open kind root model.delete
             in
-            ( { model | delete = d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
+            ( { model | reading = False, delete = d }, Cmd.batch [ cmd, Cmd.map DeleteMsg dcmd ] )
 
 
 
@@ -402,25 +463,34 @@ handleOut shared out ( model, cmd ) =
 
 view : Shared -> Model -> { title : String, body : List (Html Msg) }
 view shared model =
-    { title = "fab"
+    { title = "Inbox"
     , body =
-        [ div [ class "layout", Needs.background model.delete model.cards ]
-            [ div [ class "main" ]
-                [ a [ class "chief-link", href "/conversations" ] [ Ui.icon Icon.messageCircle, text "Talk to a chief", span [ class "muted" ] [ text "Start or continue a conversation" ], Ui.icon Icon.arrowRight ]
-                , viewComposer model.models model.composer
-                , Ui.when (model.error /= "") (Ui.errorBanner model.error)
-                , case model.workstreams of
-                    Nothing ->
-                        Ui.loading
+        [ div [ class "inbox", Needs.background model.delete model.cards ]
+            [ div [ class "inbox-tools" ]
+                [ h1 [ class "grow" ] [ text "Inbox" ]
+                , Ui.btn "" [ id "find-work", onClick (Search (Just "")), attribute "aria-label" "Find work", attribute "aria-keyshortcuts" "/" ]
+                    [ Ui.icon Icon.search, span [] [ text "Find work…" ], Html.kbd [] [ text "/" ] ]
+                , a [ class "chief-link btn", href "/conversations", attribute "aria-label" "Talk to a chief" ] [ Ui.icon Icon.messageCircle, span [] [ text "Talk to a chief" ] ]
+                , Ui.btn "primary" [ onClick Open, attribute "aria-label" "New workstream" ] [ Ui.icon Icon.plus, span [] [ text "New workstream" ] ]
+                ]
+            , case model.composer.status of
+                Started path ->
+                    div [ class "composer-status" ] [ Ui.icon Icon.rocket, text "Started ", a [ href (Api.wsHref path), class "mono" ] [ text path ] ]
 
-                    Just ws ->
-                        board shared ws
-                , viewReady shared model
+                _ -> Ui.none
+            , div [] (Dict.toList model.errors |> List.map (\( source, error ) -> Ui.errorBanner (source ++ ": " ++ error)))
+            , div [ class "inbox-grid" ]
+                [ filters model
+                , case model.queue of
+                    Just queue -> inboxList shared model queue
+                    Nothing -> Ui.loading
+                , reader shared model
                 ]
-            , Html.aside [ class "rail", id "needs-you" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = nonZero (List.length model.needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you. Enjoy it." } model.needs model.cards) ]
-                ]
+            , latest shared model.workstreams
+            , case model.search of
+                Just query -> searchDialog shared query model.workstreams
+                Nothing -> Ui.none
+            , if model.composer.open then viewComposer model.models model.composer else Ui.none
             ]
         , Html.map NeedsMsg (Needs.dialog model.cards)
         , Html.map DeleteMsg (Delete.view model.delete)
@@ -428,83 +498,282 @@ view shared model =
     }
 
 
-nonZero : Int -> Maybe Int
-nonZero n =
-    if n == 0 then
-        Nothing
+queueName : Queue -> String
+queueName queue =
+    case queue of
+        Waiting -> "Needs you"
+        Pulls -> "Open PRs"
+        Tasks -> "Ready"
+        Phase p -> Ui.phaseLabel p
 
+
+queueIcon : Queue -> Html msg
+queueIcon queue =
+    let
+        tinted tone icon = span [ class (Ui.toneClass tone) ] [ Ui.icon icon ]
+    in
+    case queue of
+        Waiting -> tinted Orange Icon.inbox
+        Pulls -> tinted Cyan Icon.gitPullRequest
+        Tasks -> tinted Purple Icon.rocket
+        Phase p -> tinted (Ui.toneOfPhase p) (Ui.phaseIcon p)
+
+
+count : Int -> Html Msg
+count n =
+    span [ class "inbox-count" ] [ text (String.fromInt n) ]
+
+
+filters : Model -> Html Msg
+filters model =
+    let
+        tab q =
+            Html.button
+                [ onClick (Switch q)
+                , attribute "aria-pressed" (if model.queue == Just q then "true" else "false")
+                , attribute "data-queue" (queueName q)
+                ]
+                [ queueIcon q, text (queueName q), count (List.length (items model q)) ]
+    in
+    Html.aside [ class "inbox-tabs" ]
+        (Html.h2 [] [ text "Queues" ] :: List.map tab [ Waiting, Pulls, Tasks ]
+            ++ [ Html.h2 [] [ text "Workstreams" ] ]
+            ++ List.map (Phase >> tab) (Ui.mainPhases ++ [ "failed" ])
+        )
+
+
+inboxList : Shared -> Model -> Queue -> Html Msg
+inboxList shared model queue =
+    let
+        entries = items model queue
+        ranked = queue == Waiting || queue == Tasks
+        label = if queue == Tasks then "Ready to start" else queueName queue
+    in
+    div [ class "inbox-list", id "inbox-list" ]
+        [ div [ class "inbox-heading", id "needs-you" ]
+            [ text label, count (List.length entries), span [ class "grow" ] []
+            , span [ class "muted small" ] [ text (if ranked then "By impact" else "Latest first") ]
+            ]
+        , if List.isEmpty entries then
+            div [ class "inbox-empty" ] [ text (if queue == Waiting then "Nothing needs you." else "Nothing here yet.") ]
+          else
+            Keyed.node "div" [] (List.map (letter shared model) entries)
+        ]
+
+
+impact : Int -> Html Msg
+impact n =
+    Ui.when (n > 0) (span [ class "inbox-impact" ] [ Ui.icon Icon.zap, text ("Unblocks " ++ String.fromInt n) ])
+
+
+needPath : Need -> String
+needPath n =
+    if n.ws == "" then n.id else n.ws
+
+
+needPhase : Model -> Need -> Queue
+needPhase model n =
+    model.workstreams |> List.filter (\w -> w.ws.id == n.ws) |> List.head |> Maybe.map (.ws >> .phase >> Phase) |> Maybe.withDefault Waiting
+
+
+letter : Shared -> Model -> Item -> ( String, Html Msg )
+letter shared model item =
+    let
+        key = itemKey item
+        row q path at summary info =
+            ( key
+            , Html.button
+                [ class "inbox-row", onClick (Read key), attribute "data-item" key
+                , attribute "aria-pressed" (if Just key == model.selection then "true" else "false")
+                , title (path ++ "\n" ++ summary)
+                ]
+                [ span [ class "inbox-line" ] [ queueIcon q, span [ class "mono grow ellipsis" ] [ text path ], Ui.timeAgo shared.clock at ]
+                , Html.strong [ class "ellipsis" ] [ text summary ]
+                , span [ class "inbox-line" ] info
+                ]
+            )
+    in
+    case item of
+        Ask n ->
+            let
+                ask summary hint =
+                    row (needPhase model n) (needPath n) n.at
+                        (String.lines (String.trim summary) |> List.head |> Maybe.withDefault "")
+                        [ impact n.waiting, text hint ]
+            in
+            case n.item of
+                Api.NeedNote note -> ask note.text (if List.isEmpty n.idle then "Scope question" else "Waiting for you")
+                Api.NeedQuestion q -> ask q.text (if q.kind == "failed" then "Retry or abandon" else "Factory question")
+                Api.NeedPrompt _ pr -> ask (if pr.title /= "" then pr.title else if pr.question /= "" then pr.question else pr.message) (pr.type_ ++ " prompt")
+
+        Start r ->
+            row Tasks r.id r.at r.title [ impact r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
+
+        Work w ->
+            let
+                pulls = openPulls w
+                info =
+                    if List.isEmpty pulls then
+                        if not (List.isEmpty w.ws.waitingOn) then "Waiting for you" else if w.blocked then "Blocked" else w.ws.repo
+                    else
+                        String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
+                            ++ " · " ++ (Dict.get w.round.gate w.verdicts |> Maybe.withDefault "no verdict")
+            in
+            row (Phase w.ws.phase) w.ws.id w.ws.updatedAt w.ws.title [ span [ class "ellipsis" ] [ text info ] ]
+
+
+reader : Shared -> Model -> Html Msg
+reader shared model =
+    let
+        current =
+            model.queue |> Maybe.andThen (\q -> items model q |> List.filter (\i -> Just (itemKey i) == model.selection) |> List.head)
+
+        content =
+            case current of
+                Just (Ask n) ->
+                    div []
+                        [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards)
+                        , if n.ws == "" then destination "Open scope" (Api.scopeHref n.id) else destination "Open workstream" (Api.wsHref n.ws)
+                        ]
+
+                Just (Start r) ->
+                    div [ attribute "data-ready" r.id ]
+                        [ detailHead shared (queueTag Tasks) r.id r.at
+                        , Html.h2 [] [ text r.title ]
+                        , Ui.textLines r.brief
+                        , div [ class "row" ] [ text (String.join ", " r.repos), span [ title (String.join ", " r.unblocks) ] [ impact r.waiting ] ]
+                        , Ui.btn "" [ onClick (StartReady r), attribute "data-start" r.id ] [ Ui.icon Icon.play, text "Start…" ]
+                        , destination "Open scope" (Api.scopeHref r.id)
+                        ]
+
+                Just (Work w) -> workDetail shared w
+
+                Nothing ->
+                    if model.selection == Nothing then
+                        Ui.none
+                    else
+                        div [ class "muted", attribute "role" "status" ] [ text "No longer in this queue. Select another item." ]
+
+        pane =
+            Keyed.node "div" [ class "inbox-pane", id "inbox-pane" ]
+                [ ( Maybe.withDefault "" model.selection, content )
+                , ( "receipts", Html.map NeedsMsg (Needs.receipts model.cards) )
+                ]
+    in
+    if model.narrow then
+        if model.reading && not (Needs.dialogOpen model.delete model.cards) then modal "Details" CloseReader [ pane ] else Ui.none
     else
-        Just n
+        pane
+
+
+queueTag : Queue -> Html Msg
+queueTag q =
+    span [ class "inbox-tag" ] [ queueIcon q, text (queueName q) ]
+
+
+phaseTag : Summary -> Html Msg
+phaseTag w =
+    queueTag (Phase w.ws.phase)
+
+
+detailHead : Shared -> Html Msg -> String -> Int -> Html Msg
+detailHead shared tag path at =
+    div [ class "inbox-line" ] [ tag, span [ class "mono grow" ] [ text path ], Ui.timeAgo shared.clock at ]
+
+
+destination : String -> String -> Html Msg
+destination label link =
+    div [ class "inbox-destination" ] [ a [ href link ] [ text label, Ui.icon Icon.externalLink ] ]
+
+
+latest : Shared -> List Summary -> Html Msg
+latest shared ws =
+    let
+        updateLink w =
+            a [ href (Api.wsHref w.ws.id), title w.ws.title ]
+                [ div [ class "inbox-line" ] [ phaseTag w, span [ class "grow" ] [], Ui.timeAgo shared.clock w.ws.updatedAt ]
+                , div [ class "ellipsis" ] [ text w.ws.title ]
+                ]
+    in
+    div [ class "inbox-latest" ]
+        [ div [ class "inbox-heading" ]
+            [ Ui.icon Icon.history, text "Latest updates", span [ class "grow" ] []
+            , Html.button [ class "link-btn", onClick (Search (Just "")) ] [ text "View all", Ui.icon Icon.arrowRight ]
+            ]
+        , if List.isEmpty ws then span [ class "muted" ] [ text "No workstreams yet." ] else div [ class "inbox-strip" ] (List.map updateLink (List.take 4 ws))
+        ]
+
+
+modal : String -> Msg -> List (Html Msg) -> Html Msg
+modal label close body =
+    Html.node "app-dialog" []
+        [ Html.node "dialog"
+            [ class "inbox-dialog", attribute "aria-label" label, Html.Events.preventDefaultOn "cancel" (D.succeed ( close, True )) ]
+            (Ui.btn "" [ class "inbox-close", onClick close, attribute "aria-label" "Close" ] [ Ui.icon Icon.x ] :: body)
+        ]
+
+
+searchDialog : Shared -> String -> List Summary -> Html Msg
+searchDialog shared query ws =
+    let
+        matches =
+            List.filter (\w -> String.contains (String.toLower (String.trim query)) (String.toLower (String.join " " [ w.ws.title, w.ws.id, w.ws.repo ]))) ws
+
+        hit w =
+            a [ href (Api.wsHref w.ws.id) ]
+                [ phaseTag w
+                , div [ class "grow" ] [ text w.ws.title, div [ class "mono muted" ] [ text w.ws.id ] ]
+                , Ui.timeAgo shared.clock w.ws.updatedAt, Ui.icon Icon.chevronRight
+                ]
+    in
+    modal "All workstreams" (Search Nothing)
+        [ div [ class "inbox-heading" ] [ Ui.icon Icon.layers, text "All workstreams", count (List.length ws) ]
+        , input [ class "input", Html.Attributes.type_ "search", Html.Attributes.autofocus True, placeholder "Find work…", attribute "aria-label" "Find work", value query, onInput (Just >> Search) ] []
+        , div [ class "inbox-line" ] [ text (if List.length matches == 1 then "1 match" else String.fromInt (List.length matches) ++ " matches"), span [ class "grow" ] [], text "Last updated ↓" ]
+        , div [ class "inbox-hits" ] (List.map hit matches)
+        ]
 
 
 viewComposer : List CatalogModel -> Composer -> Html Msg
 viewComposer models c =
-    form [ class "composer", classList [ ( "open", c.open ), ( "prefilled", c.start /= "" ) ], onSubmit Submit, attribute "autocomplete" "off" ]
-        [ div [ class "composer-main" ]
-            [ span [ class "composer-icon" ] [ Ui.icon Icon.sparkles ]
-            , input
-                [ class "composer-title"
-                , placeholder "What should the factory do?"
-                , value c.title
-                , onInput SetTitle
-                , onFocus Open
-                , attribute "aria-label" "title"
-                , attribute "name" "title"
+    let
+        busy = c.status == Starting
+        control label name val msg attrs =
+            Html.label [ class "field" ]
+                [ text label, input ([ class "input", value val, onInput msg, attribute "name" name, disabled busy ] ++ attrs) [] ]
+    in
+    modal "New workstream" Collapse
+        [ div [ class "inbox-heading" ] [ Ui.icon Icon.rocket, text "New workstream" ]
+        , form [ class "composer", onSubmit Submit, attribute "autocomplete" "off" ]
+            [ control "Title" "title" c.title SetTitle [ placeholder "What should the factory do?", Html.Attributes.autofocus (c.start == "") ]
+            , Html.label [ class "field" ] [ text "Brief", textarea [ class "input", rows 3, value c.brief, onInput SetBrief, attribute "name" "brief", disabled busy ] [] ]
+            , div [ class "composer-fields" ]
+                [ control "Repo" "repo" c.repo SetRepo [ id "composer-repo", placeholder "owner/repo", attribute "list" "composer-repos" ]
+                , control "Base" "base" c.base SetBase [ placeholder "main" ]
                 ]
-                []
-            , Ui.btn "primary" [ Html.Attributes.type_ "submit", id "composer-start", disabled (String.trim c.title == "" || c.status == Starting) ]
-                [ if c.status == Starting then Ui.spinner else Ui.icon Icon.play, text "Start" ]
+            , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)
+            , control "Path" "path" c.path SetPath [ placeholder "fab/notes/dogfood", title "Suggested from the title, under the repo’s name." ]
+            , field Icon.bot "Model" (modelPicker models c.model)
+            , Ui.when (c.start /= "")
+                (div [ class "small" ]
+                    [ text "Starting at ", Ui.mono c.start, text " adopts its TASK note. "
+                    , text (case c.repos of
+                                [ _ ] -> ""
+                                [] -> "Pick its repo."
+                                rs -> "Pick its repo: " ++ String.join " or " rs ++ "."
+                           )
+                    ]
+                )
+            , case c.status of
+                Failed e -> Ui.errorBanner e
+                _ -> Ui.none
+            , div [ class "row" ]
+                [ span [ class "grow" ] []
+                , Ui.btn "" [ onClick Collapse, disabled busy ] [ text "Cancel" ]
+                , Ui.btn "primary" [ Html.Attributes.type_ "submit", id "composer-start", disabled (String.trim c.title == "" || busy) ]
+                    [ if busy then Ui.spinner else Ui.icon Icon.play, text "Start" ]
+                ]
             ]
-        , Ui.when c.open
-            (div [ class "composer-more" ]
-                [ textarea [ class "input", rows 3, placeholder "Brief: what done looks like (optional)", value c.brief, onInput SetBrief, attribute "name" "brief", attribute "aria-label" "brief" ] []
-                , div [ class "composer-fields" ]
-                    [ field Icon.gitBranch "Repo" (input [ class "input", id "composer-repo", placeholder "owner/repo", value c.repo, onInput SetRepo, attribute "name" "repo", attribute "list" "composer-repos" ] [])
-                    , field Icon.gitMerge "Base" (input [ class "input", placeholder "main", value c.base, onInput SetBase, attribute "name" "base" ] [])
-                    , field Icon.folderTree "Path" (input [ class "input mono", placeholder "fab/notes/dogfood", value c.path, onInput SetPath, attribute "name" "path", title "Its path: the workstream is the TASK note there. Suggested from the title, under the repo's name." ] [])
-                    , Html.label [ class "field field-wide" ]
-                        [ span [ class "field-label" ] [ Ui.icon Icon.bot, text "Model" ]
-                        , modelPicker models c.model
-                        ]
-                    ]
-                , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)
-                , div [ class "composer-foot" ]
-                    [ let
-                        pickRepo =
-                            case c.repos of
-                                [ _ ] ->
-                                    ""
-
-                                [] ->
-                                    " Pick its repo."
-
-                                rs ->
-                                    " Pick its repo: " ++ String.join " or " rs ++ "."
-                      in
-                      if c.start /= "" then
-                        span [ class "hint" ]
-                            [ Ui.icon Icon.listTodo
-                            , text "Starting at "
-                            , Ui.mono c.start
-                            , text (" adopts its TASK note." ++ pickRepo)
-                            ]
-
-                      else
-                        span [] []
-                    , span [ class "grow" ] []
-                    , Ui.btn "ghost" [ onClick Collapse ] [ text "Cancel" ]
-                    ]
-                ]
-            )
-        , case c.status of
-            Failed e ->
-                div [ class "composer-status need-error" ] [ Ui.icon Icon.circleAlert, text e ]
-
-            Started id ->
-                div [ class "composer-status" ] [ Ui.icon Icon.rocket, text "Started ", a [ href (Api.wsHref id), class "mono" ] [ text id ] ]
-
-            _ ->
-                Ui.none
         ]
 
 
@@ -586,71 +855,14 @@ byGroup models =
         models
 
 
-phases : List String
-phases =
-    Ui.mainPhases ++ [ "failed" ]
-
-
-board : Shared -> List Summary -> Html Msg
-board shared wss =
-    if List.isEmpty wss then
-        div [ class "board-empty" ]
-            [ Ui.icon Icon.factory
-            , h1 [] [ text "The factory floor is quiet" ]
-            , span [ class "muted" ] [ text "Start a workstream above, or one of the tasks ready below." ]
-            ]
-
-    else
-        div [ class "board" ]
-            (List.map
-                (\p ->
-                    let
-                        here =
-                            List.filter (\w -> w.ws.phase == p) wss
-                    in
-                    div [ class "column", classList [ ( "column-empty", List.isEmpty here ) ], attribute "data-phase" p ]
-                        [ div [ class "column-head", class ("tone-" ++ phaseTone p) ]
-                            [ Ui.icon (Ui.phaseIcon p)
-                            , span [] [ text (Ui.phaseLabel p) ]
-                            , Ui.when (not (List.isEmpty here)) (span [ class "count" ] [ text (String.fromInt (List.length here)) ])
-                            ]
-                        , Keyed.node "div" [ class "column-cards" ] (List.map (\w -> ( w.ws.id, wsCard shared w )) here)
-                        ]
-                )
-                phases
-            )
-
-
-phaseTone : String -> String
-phaseTone p =
-    case Ui.toneOfPhase p of
-        Red ->
-            "red"
-
-        Green ->
-            "green"
-
-        Blue ->
-            "blue"
-
-        Purple ->
-            "purple"
-
-        Cyan ->
-            "cyan"
-
-        _ ->
-            "muted"
-
-
-wsCard : Shared -> Summary -> Html Msg
-wsCard shared w =
+workDetail : Shared -> Summary -> Html Msg
+workDetail shared w =
     let
         running =
             List.filter (\ag -> ag.state == "RUNNING") w.agents
 
         openDelivery =
-            w.ws.phase == "deliver" && List.any (\pr -> String.toUpper pr.state == "OPEN") w.prs
+            not (List.isEmpty (openPulls w))
 
         needsYou =
             w.openQuestions + w.prompts
@@ -669,7 +881,6 @@ wsCard shared w =
                     - w.ws.createdAt
                 )
 
-        -- The stretched title link covers the clock, so put the tooltip on the card.
         tooltip =
             String.join "\n"
                 [ w.ws.id
@@ -677,17 +888,10 @@ wsCard shared w =
                 , "started " ++ When.local shared.clock.zone w.ws.createdAt ++ " · elapsed " ++ elapsed
                 ]
     in
-    div
-        [ class "ws-card"
-        , classList [ ( "needs-you", needsYou > 0 || openDelivery || not (List.isEmpty w.ws.waitingOn) ), ( "has-error", w.ws.error /= "" ) ]
-        , title tooltip
-        , attribute "data-ws" w.ws.id
-        ]
-        [ a [ class "ws-card-title", href (Api.wsHref w.ws.id) ] [ text w.ws.title ]
-        , div [ class "ws-card-meta" ]
-            [ Ui.when (w.ws.repo /= "") (span [] [ text w.ws.repo ])
-            , span [] [ Ui.icon Icon.clock, text (When.ago shared.clock.now w.ws.updatedAt) ]
-            ]
+    div [ class "work-detail", title tooltip, attribute "data-ws" w.ws.id ]
+        [ detailHead shared (phaseTag w) w.ws.id w.ws.updatedAt
+        , Html.h2 [] [ text w.ws.title ]
+        , span [ class "muted" ] [ text w.ws.repo ]
         , Ui.when (not (List.isEmpty w.prs)) (div [ class "chips" ] (List.map Ui.prChip w.prs))
         , let
             tags =
@@ -708,7 +912,7 @@ wsCard shared w =
 
                         ag :: _ ->
                             Ui.pill Blue [] [ Ui.liveDot Blue True, text (Api.role ag ++ (if List.length running > 1 then " +" ++ String.fromInt (List.length running - 1) else "") ++ " working") ]
-                    , Needs.waitingOn w.ws
+                    , Needs.homeWaitingOn w.ws
                     , if List.any (\bid -> not (List.member bid w.ws.waitingOn)) w.blockedOn then
                         Ui.pill Red [ title ("blocked on " ++ String.join ", " w.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ]
 
@@ -722,6 +926,7 @@ wsCard shared w =
                     ]
           in
           Ui.when (not (List.isEmpty tags)) (div [ class "tags" ] tags)
+        , destination "Open workstream" (Api.wsHref w.ws.id)
         ]
 
 
@@ -737,32 +942,6 @@ deliveryBadge w =
 
         _ ->
             Ui.pill Orange [ title "No verdict recorded for this round" ] [ Ui.icon Icon.circleDashed, text "Gate: no verdict" ]
-
-
-viewReady : Shared -> Model -> Html Msg
-viewReady shared model =
-    Ui.when (not (List.isEmpty model.ready))
-        (Ui.section
-            { icon = Icon.rocket
-            , title = "Ready to start"
-            , count = Just (List.length model.ready)
-            , aside = [ span [ class "muted", title "open TASKs nothing holds up, with no workstream, no open work under them and no pull request, by what starting them would unblock" ] [ text "by what they unblock" ] ]
-            }
-            [ div [ class "ready-grid" ] (List.map (readyCard shared (Needs.justReady model.cards)) model.ready) ]
-        )
-
-
-readyCard : Shared -> Dict.Dict String String -> Ready -> Html Msg
-readyCard shared justReady r =
-    card r (Dict.get r.id justReady)
-        (a [ href (Api.scopeHref r.id), class "mono" ] [ text r.id ])
-        (if List.isEmpty r.unblocks then
-            span [ class "faint" ] [ Ui.timeAgo shared.clock r.at ]
-
-         else
-            span [ class "unblocks", title (String.join ", " r.unblocks) ] [ Ui.icon Icon.zap, text ("Unblocks " ++ Ui.plural r.waiting "thing") ]
-        )
-        (StartReady r)
 
 
 card : Ready -> Maybe String -> Html msg -> Html msg -> msg -> Html msg

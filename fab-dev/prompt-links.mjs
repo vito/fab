@@ -13,6 +13,8 @@ try {
 
   // The unconfigured demo still has queue IDs. No Cloud links yet.
   await page.goto('/');
+  const select = id => page.locator(`[data-item^="p:${ws}/${id}"]`).click();
+  await select('demo01');
   await card(1).waitFor();
   assert.equal(await page.locator('[data-prompt] .requester a').count(), 0);
 
@@ -44,18 +46,26 @@ try {
   });
   for (const path of ['/', `/scopes?scope=${ws}`, `/ws/${ws}`]) {
     await page.goto(path);
+    const show = n => path === '/' ? select(typeof n === 'number' ? `demo0${n}` : n) : Promise.resolve();
+    await show(1);
     assert.equal(await request(1).innerText(), 'View call');
     assert.equal(await request(1).getAttribute('href'), call(1));
+    await show(2);
     assert.equal(await request(2).getAttribute('href'), call(2));
+    await show(3);
     assert.equal(await request(3).innerText(), 'View trace');
     assert.equal(await request(3).getAttribute('href'), trace(3));
+    await show(4);
     await card(4).waitFor();
     assert.equal(await request(4).count(), 0);
+    await show(5);
     assert.equal(await request(5).getAttribute('href'), call(5));
     for (const [i, fragment] of rejected.entries()) {
+      await show(`invalid-${i}`);
       const fallback = page.locator(`[data-prompt="invalid-${i}"] .requester a`);
       assert.equal(await fallback.getAttribute('href'), trace(2), `Expected trace only for #${fragment}`);
     }
+    await show(6);
     await card(6).getByLabel('secret').fill('unsent draft');
     assert.equal(await request(6).getAttribute('href'), call(6));
   }

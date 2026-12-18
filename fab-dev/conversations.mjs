@@ -768,7 +768,7 @@ try {
   console.log('✔ accepted proposal and tool reference → note → related turns in Conversations → dialogue search');
   await history.getByText('Check readiness →').click();
   await page.locator('[data-start="atlas/export"]').click();
-  assert.equal(await page.getByLabel('brief', { exact: true }).inputValue(), reviewed);
+  assert.equal(await page.getByLabel('Brief', { exact: true }).inputValue(), reviewed);
   assert.deepEqual(otherWrites, []);
   console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
 
@@ -1841,7 +1841,8 @@ try {
   assert.equal(note.status(), 201);
   await page.goBack({ waitUntil: 'commit' });
   await page.waitForFunction(() => window.restored);
-  await page.locator('[data-start="atlas/while-away"]').waitFor();
+  await page.locator('[data-queue="Ready"]').click();
+  await page.locator('[data-item="ready:atlas/while-away"]').waitFor();
   await dot.waitFor();
   console.log('✔ cached Home refreshes both Ready and chief activity on Back');
   await page.locator('.chief-link').click();
@@ -2079,7 +2080,8 @@ try {
   });
   await page.locator('.chat-progress a').click();
   await page.waitForURL('/#needs-you');
-  await page.locator('[data-ws="board-15"]').waitFor();
+  await page.locator('[data-queue="Build"]').getByText('16').waitFor();
+  await page.locator('[data-queue="Needs you"][aria-pressed=true]').waitFor();
   await page.waitForFunction(() => {
     const top = document.querySelector('#needs-you').getBoundingClientRect().top;
     return top >= 56 && top < innerHeight / 2;
@@ -2096,6 +2098,7 @@ try {
   await history.getByText(/Use CSV/).waitFor();
   await shot('alternate');
   await page.locator('nav [href="/"]').click();
+  await button('New workstream').click();
   await page.locator('[name=title]').fill('Keep ordinary Start');
   await page.locator('#composer-repo').fill('sample/atlas');
   await page.locator('#composer-start').click();
