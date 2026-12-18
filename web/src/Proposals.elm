@@ -663,7 +663,11 @@ card m p =
                     "New"
     in
     presentation n p.version badge
-        [ case ( p.state, Dict.get p.slot m.edits ) of
+        [ Ui.when (p.draftMoves /= [])
+            (div [ class "small muted" ]
+                (List.map (\( from, why ) -> div [] [ text ("Draft moved from /" ++ from ++ ": " ++ why) ]) p.draftMoves)
+            )
+        , case ( p.state, Dict.get p.slot m.edits ) of
             ( "pending", Just draft ) ->
                 div []
                     [ editor busy draft

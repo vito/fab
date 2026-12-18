@@ -1316,6 +1316,51 @@ try {
   assert.equal(await panel.locator('.proposal').count(), 1);
   console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
 
+  const oldPath = 'atlas/factory/flexible-lifecycle';
+  const newPath = 'atlas/gate/review-existing-pr';
+  const moving = await probe([
+    { ...startDraft, id: oldPath, text: 'Review an existing PR' },
+    { id: oldPath + '/mode', kind: 'QUESTION', text: 'Which review mode?' },
+    { id: oldPath + '/run', kind: 'RESULT', text: 'First comparison' },
+  ]);
+  const relocate = async (slot, to, reason) => {
+    const { note, moveVersion } = (await (await page.request.get(moving)).json())[slot];
+    const res = await page.request.post(moving + '/move', {
+      headers: { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' },
+      data: { turn: 1, note: { id: note.id }, version: moveVersion, to, reason },
+    });
+    assert(res.ok(), await res.text());
+  };
+  // Rename between the click and the write. The old review must neither
+  // accept at the new path nor send the second half of Accept and start.
+  await page.route('**/proposals/accept', async route => {
+    assert.equal(route.request().postDataJSON().note.id, oldPath);
+    await relocate(0, newPath, 'Review belongs under gate.');
+    await route.continue();
+  }, { times: 1 });
+  const staleAccept = page.waitForResponse(r => r.url().endsWith('/proposals/accept'));
+  await acceptStart.click();
+  assert.equal((await staleAccept).status(), 409);
+  const movedCard = panel.locator(`[data-path="${newPath}"]`);
+  await movedCard.getByText('Review update ↑').waitFor();
+  assert.equal(await acceptStart.count(), 0);
+  await relocate(1, newPath + '/depth', 'Clarify the choice.');
+  await reload();
+  await button('Proposals · 3').waitFor();
+  await history.getByText(`QUESTION · /${newPath}/depth → Review`).click();
+  const child = panel.locator(`[data-path="${newPath}/depth"]`);
+  await child.getByText(`Draft moved from /${newPath}/mode: Clarify the choice.`).waitFor();
+  assert(await child.getByText('Accept', { exact: true }).isDisabled());
+  assert.equal(await panel.getByText(`Accept TASK /${newPath} first.`).count(), 2);
+  assert.deepEqual(otherWrites, []);
+  for (const id of [oldPath, newPath]) assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(id))).status(), 404);
+  await movedCard.getByText('Accept', { exact: true }).click();
+  await history.getByText(`Accepted TASK · /${newPath}`).waitFor();
+  await child.getByText('Accept', { exact: true }).click();
+  await history.getByText(`Accepted QUESTION · /${newPath}/depth`).waitFor();
+  assert.deepEqual(otherWrites, []);
+  console.log('✔ stale start refused; review links, counts and prerequisites follow moved drafts after reload');
+
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },

@@ -1005,6 +1005,7 @@ type Operation
 type alias Proposal =
     { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
     , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, startCandidate : Bool, acceptedFrom : String
+    , draftMoves : List ( String, String )
     }
 
 
@@ -1038,6 +1039,7 @@ proposal =
         |> andMap (str "snapshot")
         |> andMap (bool "startCandidate")
         |> andMap (str "acceptedFrom")
+        |> andMap (opt "draftMoves" (D.list (D.map2 Tuple.pair (str "from") (str "reason"))) [])
 
 
 proposalReadiness : String -> String -> (Result Error (Maybe ( String, Dict String String )) -> msg) -> Cmd msg
