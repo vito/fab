@@ -21,7 +21,9 @@ waitfor() {
   for i in $(seq 100); do
     curl -sf "$ws" >/tmp/detail
     jq -e "$1" /tmp/detail >/dev/null && return
-    jq -e '.workstream.phase=="failed" or .workstream.error!="" and .workstream.error!=null or (.state.incomplete|length)>0' /tmp/detail >/dev/null && fail
+    if [ "${2:-}" != retry ]; then
+      jq -e '.workstream.phase=="failed" or .workstream.error!="" and .workstream.error!=null or (.state.incomplete|length)>0' /tmp/detail >/dev/null && fail
+    fi
     sleep 1
   done
   fail
@@ -159,3 +161,34 @@ curl -sS --fail-with-body --json '{}' "$agent/stop" || fail
 waitfor '.agents[1].state=="STOPPED" and (.agents[1].waiting|not)'
 waitfor '(.state.incomplete|length)==1 and (.state.gates|length)==0'
 echo "Pause survived restart. Stop prevented PASS."
+
+# The holder has a receipt but serve hasn't committed it. Delete retires
+# that holder; crash before removing the ledger rows. A replacement must
+# neither replay the write nor treat it as a successful step.
+for phase in gate deliver; do
+  key=launched
+  [ "$phase" = gate ] || key=delivered
+  rm -f /tmp/$key
+  touch /tmp/block-$key
+  create remove-$phase
+  for i in $(seq 90); do test ! -s /tmp/$key || break; sleep 1; done
+  test -s /tmp/$key || fail
+  seq=$(grep -Ff /tmp/$key /tmp/calls | cut -d' ' -f1)
+  test -n "$seq" || fail
+  token=$(curl -sf -X DELETE --json '{}' "$ws?preview=1" | jq -er .preview.token) || fail
+  curl -s --max-time 60 -X DELETE --json "{\"token\":\"$token\"}" "$ws" && fail
+  test ! -e "$info" || fail
+  wait "$pid" || :
+  rm /tmp/block-$key
+  for attempt in 1 2; do
+    serve
+    waitfor '.workstream.phase=="failed" and [.state.questions[].kind]==["dispatch-lost"]'
+    test "$(grep -c "^$seq " /tmp/calls)" = 1 || fail
+    if [ "$attempt" = 1 ]; then kill -TERM "$(cat /tmp/serve.pid)"; wait "$pid" || :; fi
+  done
+  echo "Interrupted $phase deletion required confirmation across two restarts"
+done
+# One explicit Retry authorizes one more simulated delivery.
+curl -sf --json '{"answer":"Retry"}' http://127.0.0.1:7070/v1/questions/remove-deliver:Q-1/answer >/dev/null || fail
+waitfor '.workstream.phase=="deliver" and (.log|tostring|contains("Delivered once"))' retry
+test "$(grep -F 'remove-deliver' /tmp/calls | grep -c 'Delivered once')" = 2 || fail

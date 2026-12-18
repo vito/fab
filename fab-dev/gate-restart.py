@@ -64,7 +64,7 @@ patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
       let severity = if (path.contains("block/")) { Severity.IMPORTANT } else { Severity.NIT }
       classifyFinding([1, 2], 1, severity, true, "One issue")
     }
-    let delay = if (path.contains("block/") or path.contains("/drift/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
+    let delay = if (path.contains("block/") or path.contains("/drift/") or path.contains("/remove-deliver/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
     let wait = container.from("alpine:3.22").withEnvVariable("RUN", Random.string).withExec(["sleep", delay]).stdout
     completeReview
     "ok"

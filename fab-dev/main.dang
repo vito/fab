@@ -141,6 +141,10 @@ type FabDev {
         return err''')
     let binary = goSource(source)
       .withNewFile("dispatch.go", instrumented)
+      # Crash after Delete has retired the session, before ledger deletion.
+      .withNewFile("delete.go", source.file("delete.go").contents.replace("res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)", '''
+        res.Errors = append(res.Errors, r.stopForDelete(ctx, ws)...)
+        if ws == "remove-gate" || ws == "remove-deliver" { os.Exit(42) }'''))
       .withFile("fault.go", source.file("fab-dev/gate-probe.go.txt"))
       .withDirectory("web/dist", webAssetsOf(source))
       .withEnvVariable("CGO_ENABLED", "0")
