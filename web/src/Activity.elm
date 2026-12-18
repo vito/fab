@@ -128,8 +128,13 @@ noticesFor model entries =
         seen =
             List.map .key (Maybe.withDefault [] model.entries)
 
+        -- Live includes all urgent notes, even outside the history window.
+        -- A new wait can promote a much older question. For everything
+        -- else keep the high-water check against history backfill.
         fresh =
-            List.filter (\e -> e.at >= model.latest && not (List.member e.key seen)) entries
+            entries
+                |> List.filter (\e -> e.question == "note" || e.question == "builder" || e.at >= model.latest)
+                |> List.filter (\e -> not (List.member e.key seen))
 
         keep key =
             List.any (\e -> e.key == key && (model.focused || e.question /= "" || List.isEmpty fresh)) entries
@@ -253,5 +258,6 @@ history clock model =
                 div [ class "muted small" ] [ text "No recent activity" ]
 
             Just entries ->
-                Keyed.node "div" [ class "activity-list" ] (List.map row entries)
+                -- /activity?live=1 appends older urgent notes for notices only.
+                Keyed.node "div" [ class "activity-list" ] (List.map row (List.take 20 entries))
         ]

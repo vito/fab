@@ -686,7 +686,7 @@ getActivity toMsg =
     Http.request
         { method = "GET"
         , headers = []
-        , url = "/v1/activity"
+        , url = "/v1/activity?live=1"
         , body = Http.emptyBody
         , expect = expect toMsg (D.list entry)
         , timeout = Just 5000

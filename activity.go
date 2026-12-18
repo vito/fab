@@ -1,6 +1,9 @@
 package fab
 
-import "net/http"
+import (
+	"database/sql"
+	"net/http"
+)
 
 const activityLimit = 20
 
@@ -22,7 +25,7 @@ type activityEntry struct {
 // Retrying a failed turn in place can produce a new completion on the same turn.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	tx, err := s.st.db.BeginTx(ctx, nil)
+	tx, err := s.st.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		storeError(w, err)
 		return
@@ -71,7 +74,6 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 			ORDER BY prev.rev DESC LIMIT 1
 		),0)
 		WHERE n.id IN (SELECT value FROM json_each(?4))
-		ORDER BY r.at DESC, r.seq DESC LIMIT ?1
 	), asks AS (
 		-- Match EnclosingTask, not the closest ancestor with a workstream.
 		SELECT 'note:' || b.seq, b.at, b.id,
@@ -92,12 +94,15 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	SELECT key,at,id,title,src,dst,state,question FROM (
 		SELECT * FROM stages UNION ALL SELECT * FROM turns
 		UNION ALL SELECT * FROM factory UNION ALL SELECT * FROM asks
-	) ORDER BY at DESC, n DESC, key LIMIT ?1`, activityLimit, demoPrefix+"*", s.r.demoChief(), jsonList(urgent))
+	) ORDER BY at DESC, n DESC, key`, activityLimit, demoPrefix+"*", s.r.demoChief(), jsonList(urgent))
 	if err != nil {
 		storeError(w, err)
 		return
 	}
 	defer rows.Close()
+	// Keep history bounded, but let Live compare the complete set of note
+	// waits between polls. A new dependency needn't revise the question.
+	live := r.URL.Query().Get("live") == "1"
 	entries := []activityEntry{}
 	for rows.Next() {
 		var e activityEntry
@@ -105,9 +110,15 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 			storeError(w, err)
 			return
 		}
-		entries = append(entries, e)
+		if len(entries) < activityLimit || live && (e.Question == "note" || e.Question == "builder") {
+			entries = append(entries, e)
+		}
 	}
 	if err := rows.Err(); err != nil {
+		storeError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		storeError(w, err)
 		return
 	}

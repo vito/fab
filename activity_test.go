@@ -2,9 +2,32 @@ package fab
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 )
+
+func TestActivityDuringWrite(t *testing.T) {
+	st := openTestStore(t)
+	srv := httptest.NewServer(Handler(st, nil))
+	defer srv.Close()
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(srv.URL + "/v1/activity?live=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.Status)
+	}
+}
 
 func TestQuestionActivity(t *testing.T) {
 	ctx := t.Context()
@@ -175,7 +198,8 @@ func TestActiveQuestionQueues(t *testing.T) {
 			t.Fatalf("want %d urgent, %d other: %+v", urgent, other, out)
 		}
 		var entries []activityEntry
-		call(t, srv, "GET", "/v1/activity", nil, 200, &entries)
+		call(t, srv, "GET", "/v1/activity?live=1", nil, 200, &entries)
+		entries = slices.DeleteFunc(entries, func(e activityEntry) bool { return e.Question == "" })
 		if len(entries) != urgent {
 			t.Fatalf("want %d notices, got %+v", urgent, entries)
 		}
@@ -194,6 +218,17 @@ func TestActiveQuestionQueues(t *testing.T) {
 	check(0, 3)
 	start(Workstream{ID: "consumer", Title: "Consumer", BlockedBy: []string{"bridge"}})
 	check(1, 2)
+	for range activityLimit {
+		if err := st.AddFeed(ctx, "consumer", "transition", Transition{From: "build", To: "gate"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var history, live []activityEntry
+	call(t, srv, "GET", "/v1/activity", nil, 200, &history)
+	call(t, srv, "GET", "/v1/activity?live=1", nil, 200, &live)
+	if len(history) != activityLimit || len(live) != activityLimit+1 || live[activityLimit].ID != "a/format" {
+		t.Fatalf("expected blocker outside history: %v, %v", history, live)
+	}
 	put(NoteInput{ID: "bridge", Kind: "TASK", Text: "Bridge", Status: "DONE", Evidence: []string{"shipped"}})
 	check(0, 3)
 }
