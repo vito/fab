@@ -77,10 +77,15 @@ func TestCodexEfforts(t *testing.T) {
 		}
 		for _, provider := range []string{"openai-codex", ""} {
 			for _, level := range []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
-				choice := modelChoice{Model: tc.id, Provider: provider, Effort: level}
 				want := level == "" || slices.Contains(tc.levels, level)
-				if err := choice.validate(); (err == nil) != want {
-					t.Errorf("%+v: want valid=%t, got %v", choice, want, err)
+				for _, id := range []string{tc.id, "openai-codex/" + tc.id} {
+					choice := modelChoice{Model: id, Provider: provider, Effort: level}
+					if err := choice.validate(); (err == nil) != want {
+						t.Errorf("%+v: want valid=%t, got %v", choice, want, err)
+					}
+					if choice.Model != id {
+						t.Errorf("validation rewrote %q to %q", id, choice.Model)
+					}
 				}
 			}
 		}

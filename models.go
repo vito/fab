@@ -146,10 +146,15 @@ func (c *modelChoice) validate() error {
 	// restrictions. Match the route, not just the model ID, for listed ones.
 	levels := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 	for _, m := range Models() {
-		// Dagger also routes these Codex-only IDs to the subscription
-		// when an API caller omits the provider.
-		inferredCodex := c.Provider == "" && m.Group == "openai-codex"
-		if m.Model == c.Model && (m.Provider == c.Provider || m.Group == c.Provider || inferredCodex) {
+		// Dagger accepts Codex-only IDs with or without the routing
+		// prefix, even when the caller omits the provider.
+		id := c.Model
+		if m.Group == "openai-codex" && (c.Provider == "" || c.Provider == m.Group) {
+			id = strings.TrimPrefix(id, "openai-codex/")
+		} else if m.Provider != c.Provider && m.Group != c.Provider {
+			continue
+		}
+		if m.Model == id {
 			levels = m.Efforts
 			break
 		}
