@@ -139,9 +139,9 @@ type Fab {
   }
 
   """
-  Needs-you: what waits on the owner (factory questions, open QUESTION
-  notes, pending prompts), ranked by leverage (how much an answer
-  unblocks), then age. Each says what it blocks, its options and the
+  Needs-you: active blockers, factory questions and pending prompts,
+  then other open questions. Each list is ranked by leverage (how much an
+  answer unblocks), then age. Each says what it blocks, its options and the
   recommendation, and which tool answers it — when the owner asks.
   """
   needs(

@@ -135,18 +135,67 @@ func TestActivityEnclosingTask(t *testing.T) {
 	}
 	var entries []activityEntry
 	call(t, srv, "GET", "/v1/activity", nil, 200, &entries)
-	if len(entries) != 3 {
+	if len(entries) != 2 {
 		t.Fatal(entries)
 	}
 	for _, e := range entries {
-		want := w.Title
-		if e.ID == w.ID+"/future/api/shape" {
-			want = "Next project"
-		}
-		if e.Question != "note" || e.Title != want {
-			t.Errorf("want neutral question on %s, got %+v", want, e)
+		if e.Question != "note" || e.Title != w.Title {
+			t.Errorf("want neutral question on %s, got %+v", w.Title, e)
 		}
 	}
+}
+
+func TestActiveQuestionQueues(t *testing.T) {
+	ctx := t.Context()
+	srv, r := apiServer(t)
+	st := r.Store
+	blocking := true
+	put := func(n NoteInput) {
+		t.Helper()
+		if _, err := st.PutNote(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(w Workstream) {
+		t.Helper()
+		if _, _, err := st.CreateWorkstream(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(Workstream{ID: "unrelated", Title: "Unrelated build"})
+	for _, task := range []string{"a", "b"} {
+		put(NoteInput{ID: task, Kind: "TASK", Text: task})
+		put(NoteInput{ID: task + "/q", Kind: "QUESTION", Text: "How?", Blocking: &blocking})
+	}
+	check := func(urgent, other int) {
+		t.Helper()
+		var out struct{ Needs, OtherQuestions []Need }
+		call(t, srv, "GET", "/v1/needs", nil, 200, &out)
+		if len(out.Needs) != urgent || len(out.OtherQuestions) != other {
+			t.Fatalf("want %d urgent, %d other: %+v", urgent, other, out)
+		}
+		var entries []activityEntry
+		call(t, srv, "GET", "/v1/activity", nil, 200, &entries)
+		if len(entries) != urgent {
+			t.Fatalf("want %d notices, got %+v", urgent, entries)
+		}
+		if urgent > 0 && (out.Needs[0].ID != "a/format" || entries[0].ID != "a/format") {
+			t.Fatal(out, entries)
+		}
+		x, err := st.NoteIndex(ctx)
+		if err != nil || !x.Blocked("a") || !x.Blocked("b") || x.Ready("a") || x.Ready("b") {
+			t.Fatalf("both tasks should remain blocked: %v", err)
+		}
+	}
+	check(0, 2)
+	// No blocking bit. Another scope waits through an intermediate TASK.
+	put(NoteInput{ID: "a/format", Kind: "QUESTION", Text: "Which format?"})
+	put(NoteInput{ID: "bridge", Kind: "TASK", Text: "Bridge", BlockedBy: []string{"a/format"}})
+	check(0, 3)
+	start(Workstream{ID: "consumer", Title: "Consumer", BlockedBy: []string{"bridge"}})
+	check(1, 2)
+	put(NoteInput{ID: "bridge", Kind: "TASK", Text: "Bridge", Status: "DONE", Evidence: []string{"shipped"}})
+	check(0, 3)
 }
 
 func TestRecentActivity(t *testing.T) {

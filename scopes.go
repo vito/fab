@@ -219,7 +219,7 @@ func BuildNoteIndex(notes []Note, wss []Workstream, agents []AgentRow) *NoteInde
 		}
 	}
 	for _, w := range wss {
-		if w.Phase != "done" && w.Phase != "failed" && w.Phase != "abandoned" {
+		if w.active() {
 			markAbove(w.ID)
 		}
 	}
@@ -419,10 +419,43 @@ type Need struct {
 	Prompt   *PromptRecord `json:"prompt,omitempty"`
 }
 
-// Needs ranks what waits on the owner: by leverage, highest first, then by
-// age, oldest first.
-func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) []Need {
-	out := []Need{}
+func (w Workstream) active() bool {
+	return w.Phase != "done" && w.Phase != "failed" && w.Phase != "abandoned"
+}
+
+// urgentQuestions walks the same edges as Waiting, backwards from active
+// workstreams. Include explicit factory waits even if the blocking flag has
+// since changed. Neither idle agents nor leverage establish a dependency.
+func (x *NoteIndex) urgentQuestions() map[string]bool {
+	urgent, seen := map[string]bool{}, map[string]bool{}
+	var queue []string
+	for id, w := range x.WS {
+		if w.active() {
+			queue = append(queue, id)
+			queue = append(queue, w.WaitingOn...)
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if x.Notes[id].NeedsAnswer() {
+			urgent[id] = true
+		}
+		queue = append(queue, x.blockers[id]...)
+	}
+	return urgent
+}
+
+// Needs separates active waits from other open questions, ranking each
+// by leverage, highest first, then age, oldest first. Pending prompts and
+// factory questions (including Retry on a failed build) are explicit waits.
+func (x *NoteIndex) Needs(qs []Question, prompts []PromptRecord) (needs, other []Need) {
+	urgent := x.urgentQuestions()
+	needs, other = []Need{}, []Need{}
 	// agentWaits: an agent sits waiting on this very need (a prompt it
 	// asked), so its workstream weighs as one with an agent idle and
 	// waiting, whatever the engine calls the agent's state meanwhile.
@@ -443,14 +476,17 @@ func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) [
 	}
 	for i := range qs {
 		q := qs[i]
-		out = append(out, onTask(Need{Kind: "question", ID: q.ID, WS: q.WS, At: q.AskedAt, Question: &q}, q.WS, false))
+		needs = append(needs, onTask(Need{Kind: "question", ID: q.ID, WS: q.WS, At: q.AskedAt, Question: &q}, q.WS, false))
 	}
 	for i := range prompts {
 		p := prompts[i]
 		asker := p.Requester != nil && p.Requester.AgentHandle != ""
-		out = append(out, onTask(Need{Kind: "prompt", ID: p.WS + ":" + p.ID, WS: p.WS, At: p.CreatedAt, Prompt: &p}, p.WS, asker))
+		needs = append(needs, onTask(Need{Kind: "prompt", ID: p.WS + ":" + p.ID, WS: p.WS, At: p.CreatedAt, Prompt: &p}, p.WS, asker))
 	}
-	for _, n := range notes {
+	for _, n := range x.Notes {
+		if !n.NeedsAnswer() {
+			continue
+		}
 		v := x.View(n)
 		waiting := x.Waiting(n.ID)
 		nd := Need{Kind: "note", ID: n.ID, At: n.CreatedAt, Leverage: v.Leverage, Blocks: v.Blocks,
@@ -458,9 +494,13 @@ func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) [
 		if w, ok := x.EnclosingWorkstream(n.ID); ok {
 			nd.WS = w.ID
 		}
-		out = append(out, nd)
+		if urgent[n.ID] {
+			needs = append(needs, nd)
+		} else {
+			other = append(other, nd)
+		}
 	}
-	slices.SortStableFunc(out, func(a, b Need) int {
+	rank := func(a, b Need) int {
 		if c := cmp.Compare(b.Leverage, a.Leverage); c != 0 {
 			return c
 		}
@@ -468,8 +508,10 @@ func (x *NoteIndex) Needs(qs []Question, notes []Note, prompts []PromptRecord) [
 			return c
 		}
 		return cmp.Compare(a.ID, b.ID)
-	})
-	return out
+	}
+	slices.SortStableFunc(needs, rank)
+	slices.SortStableFunc(other, rank)
+	return needs, other
 }
 
 // Ready reports whether id is a TASK ready to start: open (not DONE or

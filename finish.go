@@ -38,7 +38,7 @@ func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	x, err := blockingIndex(ctx, tx)
+	x, err := blockingIndex(ctx, tx, nil)
 	if err != nil {
 		return err
 	}

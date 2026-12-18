@@ -214,7 +214,7 @@ func TestDemoScopes(t *testing.T) {
 		x, _ := r.Store.NoteIndex(ctx)
 		return len(qs) == 1 && qs[0].WS == "fab/notes/dogfood" && x.Idle["fab/intake/triage-box"] && x.Idle["fab/notes/dogfood"]
 	})
-	var needs struct{ Needs []Need }
+	var needs struct{ Needs, OtherQuestions []Need }
 	call(t, srv, "GET", "/v1/needs", nil, 200, &needs)
 	ids := []string{}
 	for _, nd := range needs.Needs {
@@ -224,7 +224,10 @@ func TestDemoScopes(t *testing.T) {
 	}
 	// shape holds up triage-box and the follow-up (and fab/notes through
 	// it); repo-discovery holds up fab/intake and the dogfood workstream.
-	if !slices.Equal(ids, []string{"fab/intake/triage-box/shape", "fab/intake/repo-discovery", "fab/notes/follow-up", "fab/notes/dogfood/naming"}) {
+	if other := needs.OtherQuestions; len(other) != 2 || other[0].ID != "fab/notes/follow-up" || other[1].ID != "fab/notes/dogfood/naming" {
+		t.Errorf("other open questions, by leverage: %v", other)
+	}
+	if !slices.Equal(ids, []string{"fab/intake/triage-box/shape", "fab/intake/repo-discovery"}) {
 		t.Errorf("notes in needs, by leverage: %v", ids)
 	}
 	x, err := r.Store.NoteIndex(ctx)

@@ -16,12 +16,33 @@ type activityEntry struct {
 }
 
 // One snapshot, using current titles and paths but immutable arrival keys.
-// questions.n is the row that emitted question.asked. For a blocking note,
-// go back to the first revision in its current run of open, blocking revisions:
+// questions.n is the row that emitted question.asked. For an urgent note,
+// go back to the first revision in its current run with the same blocking flag:
 // edits don't move the arrival, but asking again after an answer does.
 // Retrying a failed turn in place can produce a new completion on the same turn.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.db.QueryContext(r.Context(), `WITH stages AS (
+	ctx := r.Context()
+	tx, err := s.st.db.BeginTx(ctx, nil)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	wss, err := readWorkstreams(ctx, tx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	x, err := blockingIndex(ctx, tx, wss)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	var urgent []string
+	for id := range x.urgentQuestions() {
+		urgent = append(urgent, id)
+	}
+	rows, err := tx.QueryContext(ctx, `WITH stages AS (
 		SELECT 'step:' || f.seq AS key, f.at, f.ws AS id, w.title,
 			json_extract(f.data,'$.from') AS src, json_extract(f.data,'$.to') AS dst, '' AS state, '' AS question, f.seq AS n
 		FROM feed f JOIN workstreams w ON w.id=f.ws
@@ -44,12 +65,12 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		SELECT r.seq, r.at, r.id, r.record
 		FROM notes n JOIN note_revisions r ON r.id=n.id AND r.rev=1+coalesce((
 			SELECT prev.rev FROM note_revisions prev WHERE prev.id=n.id AND prev.rev<n.rev
-			AND (json_extract(prev.record,'$.blocking') IS NOT 1
+			AND (coalesce(json_extract(prev.record,'$.blocking'),0) <> n.blocking
 				OR json_extract(prev.record,'$.kind') <> 'QUESTION'
 				OR json_extract(prev.record,'$.status') NOT IN ('OPEN','BLOCKED'))
 			ORDER BY prev.rev DESC LIMIT 1
 		),0)
-		WHERE n.kind='QUESTION' AND n.status IN ('OPEN','BLOCKED') AND n.blocking=1
+		WHERE n.id IN (SELECT value FROM json_each(?4))
 		ORDER BY r.at DESC, r.seq DESC LIMIT ?1
 	), asks AS (
 		-- Match EnclosingTask, not the closest ancestor with a workstream.
@@ -71,7 +92,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	SELECT key,at,id,title,src,dst,state,question FROM (
 		SELECT * FROM stages UNION ALL SELECT * FROM turns
 		UNION ALL SELECT * FROM factory UNION ALL SELECT * FROM asks
-	) ORDER BY at DESC, n DESC, key LIMIT ?1`, activityLimit, demoPrefix+"*", s.r.demoChief())
+	) ORDER BY at DESC, n DESC, key LIMIT ?1`, activityLimit, demoPrefix+"*", s.r.demoChief(), jsonList(urgent))
 	if err != nil {
 		storeError(w, err)
 		return
