@@ -88,6 +88,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/prompt-rules", s.needRunner(s.promptRules))
 	mux.HandleFunc("GET /v1/prompt-grants", s.needRunner(s.promptGrants))
 	mux.HandleFunc("POST /v1/prompt-grants/forget", s.needRunner(s.forgetGrant))
+	mux.HandleFunc("GET /v1/token-usage", s.needRunner(s.tokenUsage))
 	mux.HandleFunc("GET /v1/agents", s.needRunner(s.listAgents))
 	mux.HandleFunc("GET /v1/agents/{handle}", s.needRunner(s.getAgent))
 	mux.HandleFunc("POST /v1/agents/{handle}/send", s.needRunner(s.send))

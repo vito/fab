@@ -21,6 +21,7 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
   assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
+  assert { plain.contains("## tokenUsage") }
   let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
   let uploads = ["Before layout", "After layout"].map { caption => {{data: pixel, type: "image/png", caption: caption}} }
   let sent = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"])
@@ -245,6 +246,11 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: w) { w.contains("WORKSTREAM fab/chief/check — Chief check") and w.contains("vito/fab@main") and w.contains("keep it short") and w.contains("RECENT EVENTS") and w.contains("AGENTS") }
   let wss = f.workstreams
   assert(message: wss) { wss.contains("fab/chief/check — Chief check") }
+  let usage = f.tokenUsage(since: "2000-01-01T01:00:00+01:00", until: "2100-01-01T00:00:00Z", workstream: "/fab/chief/check", limit: 1)
+  assert(message: usage) {
+    usage.contains("first recorded [2000-01-01T00:00:00Z,") and usage.contains("uncached: fab/chief/check ") and
+      usage.contains("Archive only") and !usage.contains("Your task")
+  }
 
   let legacy = f.readNote(id: "fab/ui/theme-default").blocks.{{text}}[0]!.text
   assert(message: legacy) { legacy.contains("knowledge (stored DONE)") and legacy.contains("check:themes") }
