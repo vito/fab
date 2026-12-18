@@ -15,6 +15,12 @@ customElements.define('note-reader', class extends AppDialog {
   connectedCallback() {
     super.connectedCallback();
     const dialog = this.querySelector('dialog');
+    // Back to #answer-… can scroll the underlying dialog to the top
+    // of the question, hiding the very link we restore focus to.
+    this.scrolls = [];
+    for (let el = this.opener; el; el = el.parentElement) {
+      if (el.scrollTop) this.scrolls.push([el, el.scrollTop]);
+    }
     const origin = this.opener?.closest('.inline-note');
     if (origin && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const from = origin.getBoundingClientRect();
@@ -65,6 +71,9 @@ customElements.define('note-reader', class extends AppDialog {
   disconnectedCallback() {
     this.restore?.disconnect();
     super.disconnectedCallback();
+    if (this.opener?.isConnected) {
+      for (const [el, top] of this.scrolls) el.scrollTop = top;
+    }
   }
 });
 
@@ -139,12 +148,12 @@ document.addEventListener('focusin', ({target}) => {
 // question, a navigation or an explicit change of focus.
 document.addEventListener('focusin', ({target}) => {
   const rail = target.closest('.question-sections');
-  if (!rail || !target.matches('[data-note] input[data-answer-key]')) return;
+  if (!rail || !target.matches('[data-note] textarea[data-answer-key]')) return;
   const key = target.dataset.answerKey;
   const observer = new MutationObserver(records => {
     if (document.activeElement !== document.body ||
         !records.some(r => Array.from(r.removedNodes).some(node => node.contains(target)))) return;
-    const field = rail.querySelector(`input[data-answer-key="${CSS.escape(key)}"]`);
+    const field = rail.querySelector(`textarea[data-answer-key="${CSS.escape(key)}"]`);
     if (!field?.isConnected || field.value !== target.value) return;
     observer.disconnect();
     field.focus();

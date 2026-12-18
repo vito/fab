@@ -63,6 +63,8 @@ type Step
 
 type alias Model =
     { scene : Scene
+    , formatPick : String
+    , builderPick : String
     , answer : String
     , connections : Bool
     , history : Bool
@@ -80,7 +82,7 @@ type alias Model =
 
 init : Model
 init =
-    { scene = Conversations, answer = "", connections = False, history = False
+    { scene = Conversations, answer = "", formatPick = question.recommended, builderPick = "", connections = False, history = False
     , frames = [], paused = False, inspecting = Nothing, accepted = False
     , edit = Nothing, proposal = export, repo = "", scope = "atlas", generation = 0
     }
@@ -415,7 +417,7 @@ kinds m =
     let
         item n meaning target =
             div [ class "kind-item" ]
-                [ span [ class "icon-label" ] [ text meaning ]
+                [ span [ class "icon-label" ] [ NoteRef.mark n.kind, strong [] [ text (String.left 1 n.kind ++ String.toLower (String.dropLeft 1 n.kind)) ], text (" · " ++ meaning) ]
                 , note n
                 , div [ class "kind-actions" ]
                     [ Ui.when n.blocking (Ui.btn "ghost" [ class "inspect-question", onClick { m | scene = Inspect n, inspecting = Nothing } ] [ text "Inspect" ])
@@ -571,7 +573,8 @@ inspectNote m n =
 formatQuestion : Model -> Html Model
 formatQuestion m =
     Needs.questionNote { zone = Time.utc, now = 60000 } question (NoteRef.pair question.kind question.id)
-        [ Needs.optionButtons question.id question.options question.recommended (\a -> { m | answer = a }) False
+        [ Needs.choices question.id question.options question.recommended m.formatPick (\a -> { m | formatPick = a })
+            Ui.none { m | answer = m.formatPick } (m.formatPick == "")
         ]
 
 
@@ -591,7 +594,7 @@ pair m =
             [ if asking then
                 note taskNote
               else
-                NoteView.readyCard ready (NoteRef.pair "TASK" export.id) (text "Not started") []
+                NoteView.readyCard ready (text "Not started")
                     { m | scene = Workstreams }
             ]
         , div [ class "tether", classList [ ( "resolved", not asking ) ] ]
@@ -932,7 +935,7 @@ activity m step =
                 , div [ class "small muted" ] [ Ui.icon Icon.check, text " Read brief · Recorded a question" ]
                 , Needs.questionNote { zone = Time.utc, now = 60000 }
                     cancelled (NoteRef.pair cancelled.kind cancelledId)
-                    [ Needs.optionButtons cancelledId cancelled.options "" (\choice -> advance { m | paused = False } (Resumed choice)) False ]
+                    [ Needs.choices cancelledId cancelled.options "" m.builderPick (\a -> { m | builderPick = a }) Ui.none (advance { m | paused = False, builderPick = "" } (Resumed m.builderPick)) (m.builderPick == "") ]
                 ]
             Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
             Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]

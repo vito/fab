@@ -58,13 +58,15 @@ start variant r action =
     Ui.btn variant [ onClick action, attribute "data-start" r.id, title ("Fill the composer to start a workstream at " ++ r.id) ] [ Ui.icon Icon.play, text "Start…" ]
 
 
-readyCard : Api.Ready -> Html msg -> Html msg -> List (Html msg) -> msg -> Html msg
-readyCard r path meta actions launch =
+readyCard : Api.Ready -> Html msg -> msg -> Html msg
+readyCard r meta launch =
     div [ class "ready-card", attribute "data-ready" r.id ]
-        [ div [ class "row" ] [ span [ class "grow" ] [ path ], readyBadge ]
+        [ div [ class "row" ] [ span [ class "grow" ] [ NoteRef.pair "TASK" r.id ], readyBadge ]
         , Prose.task False r.title (r.briefIndent ++ r.brief)
-        , div [ class "ready-meta" ] [ span [ class "grow" ] [ text (String.join ", " r.repos) ], meta ]
-        , div [ class "ready-foot" ] (actions ++ [ span [ class "grow" ] [], start "primary" r launch ])
+        , div [ class "ready-foot" ]
+            [ span [ class "ready-meta grow" ] [ Ui.when (r.repos /= []) (span [] [ text (String.join ", " r.repos) ]), meta ]
+            , start "primary" r launch
+            ]
         ]
 
 

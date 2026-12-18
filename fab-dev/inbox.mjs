@@ -126,6 +126,34 @@ try {
   assert.equal((await read()).text, 'East\n\nFor backups');
   console.log('✔ phone deep link, revision conflict, reselect and real answer receipt');
 
+  // Navigate a real indirect wait while drafting on the phone.
+  const shape = 'fab/intake/triage-box/shape';
+  await page.goto('/#answer-' + shape);
+  const choice = pane.getByRole('radio', {name:'A box per field'});
+  await choice.check();
+  await answer.fill('Still deciding');
+  await pane.getByText('1 more indirectly').click();
+  const downstream = pane.locator('.indirect .dependency');
+  await downstream.focus();
+  const waitTop = await downstream.evaluate(el => el.closest('dialog').scrollTop);
+  assert(waitTop > 0);
+  await downstream.press('Enter');
+  const reader = page.locator('dialog.reader');
+  await reader.getByText(/Waiting on/).waitFor();
+  await page.goBack();
+  await pane.locator('.indirect[open] .dependency:focus').waitFor();
+  assert.equal(await downstream.evaluate(el => el.closest('dialog').scrollTop), waitTop);
+  assert(await choice.isChecked());
+  assert.equal(await answer.inputValue(), 'Still deciding');
+  await pane.getByText('History & evidence').click();
+  await pane.getByText('Link to revision').click();
+  await reader.getByText('pinned').waitFor();
+  assert.equal(await reader.getByText('Send answer').count(), 0);
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  assert(await choice.isChecked());
+  console.log('✔ phone question → indirect wait and pin → preserved selection and draft');
+
   // Keep the actual form mounted while replacing its workstream, even
   // reusing Q-1. No feed until after Send.
   const ws = 'shop/region';

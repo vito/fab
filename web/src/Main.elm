@@ -16,6 +16,7 @@ import Html exposing (Html, a, button, div, input, nav, span, text)
 import Html.Attributes exposing (attribute, class, classList, href, placeholder, style, title, type_, value)
 import Html.Events exposing (onClick, onInput)
 import Icon
+import Needs
 import NoteRef
 import Json.Decode as D
 import Page.Conversations as Chats
@@ -119,6 +120,7 @@ type alias Model =
     , url : Url
     , reading : Maybe (Result Api.Error Api.NoteHistory)
     , request : Int
+    , readerCards : Needs.Model
     , depth : Int
     , page : Page
     , visit : Int
@@ -142,6 +144,7 @@ type Msg
     | ReaderDepth Int
     | OnPage Int PageMsg
     | ReadNote Int (Result Api.Error Api.NoteHistory)
+    | ReaderAnswer Int Needs.Msg
     | CloseNote
     | DeleteNote Api.Note
     | GotZone Time.Zone
@@ -197,7 +200,7 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, url = url, reading = Nothing, request = 0, depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, readerCards = Needs.init, depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -455,7 +458,7 @@ changeUrl url model =
 
             Nothing ->
                 route model.shared url
-                    |> setPage { next | visit = model.visit + 1, gen = model.gen + 1 }
+                    |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1 }
                     |> follow
     )
         |> loadReader
@@ -485,6 +488,18 @@ closeReader model =
 
     else
         Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
+
+
+-- When the same question is also on the page, share its selection,
+-- context, in-flight guard and receipt with the overlay.
+readerState : Model -> ( Needs.Model, Needs.Model -> Model )
+readerState model =
+    case model.page of
+        Home m -> ( m.cards, \cards -> { model | page = Home { m | cards = cards } } )
+        Scopes m -> ( m.cards, \cards -> { model | page = Scopes { m | cards = cards } } )
+        Workstream m -> ( m.cards, \cards -> { model | page = Workstream { m | cards = cards } } )
+        Memory m -> ( m.cards, \cards -> { model | page = Memory { m | cards = cards } } )
+        _ -> ( model.readerCards, \cards -> { model | readerCards = cards } )
 
 
 reader : Model -> Html Msg
@@ -534,7 +549,9 @@ reader model =
                         else
                             Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
 
-                    Just (Ok h) -> Memory.reader model.shared (not (Dict.isEmpty model.chats.review.edits)) scopeHref delete h
+                    Just (Ok h) ->
+                        Memory.reader model.shared (not (Dict.isEmpty model.chats.review.edits)) scopeHref delete
+                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer (Tuple.first (readerState model)) h.note)) h
                 ]
             ]
 
@@ -585,6 +602,18 @@ update msg model =
 
             else
                 ( model, Cmd.none )
+
+        ReaderAnswer visit event ->
+            let
+                ( cards, store ) = readerState model
+                ( next, cmd, outs ) = Needs.update event cards
+            in
+            if visit /= model.visit then
+                ( model, Cmd.none )
+            else if List.member Needs.Reload outs then
+                reload (store next) |> loadReader
+            else
+                ( store next, Cmd.map (ReaderAnswer visit) cmd )
 
         CloseNote ->
             ( model, closeReader model )

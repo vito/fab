@@ -27,6 +27,12 @@ try {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow after ${name}`);
   };
+  const choose = async name => {
+    await guide.getByRole('radio', { name: new RegExp('^' + name) }).press('Space');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await btn('Send answer').isEnabled());
+    await press('Send answer');
+  };
   const active = guide.locator('.station.active');
   const phase = async expected => {
     assert.equal(await active.getAttribute('data-phase'), expected);
@@ -106,7 +112,7 @@ try {
   };
   await press('Show connections');
   await tether();
-  await press('CSV');
+  await choose('CSV');
   await answerCard.getByRole('img', {name:'DECISION'}).waitFor();
   assert.match(await answerCard.innerText(), /CSV.*you.*rev 2/s);
   assert.match(await guide.locator('.task-slot').innerText(), /Ready.*Not started/s);
@@ -233,7 +239,7 @@ try {
       ['No verdict','Deliver anyway as a draft','deliver'],
       ['PR closed','Abandon','abandoned'], ['Failure','Retry','build'], ['Failure','Abandon','abandoned']]) {
     await press(scenario);
-    await press(action);
+    if (action === 'Yes') await choose(action); else await press(action);
     await phase(to);
     if (scenario === 'PR closed' && to === 'abandoned') await dropped('deliver','Abandon');
     if (scenario === 'Failure' && to === 'abandoned') await dropped('failed','Abandon');
@@ -269,7 +275,7 @@ try {
   await guide.getByLabel('Task title').fill(title);
   await press('Notes');
   await press('Answer');
-  await press('JSON');
+  await choose('JSON');
   await answerCard.getByRole('img', {name:'DECISION'}).waitFor();
   assert.match(await answerCard.innerText(), /Which format.*JSON/s);
   await press('Conversations');
@@ -310,7 +316,7 @@ try {
   await press('Notes');
   await press('Answer');
   await phase('build');
-  await press('No');
+  await choose('No');
   await phase('build');
   await cancelled.getByRole('img', {name:'DECISION'}).waitFor();
   assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*you/s);
@@ -476,7 +482,10 @@ try {
   const labels = ['branch:fab/docs/help/1-document-export'];
   await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
   await nav('Memory');
-  await page.locator(`[data-note="${followUp}"]`).getByText('Yes', { exact: true }).click();
+  const memoryForm = page.locator(`[data-note="${followUp}"]`);
+  await memoryForm.getByRole('radio', {name:'Yes'}).check();
+  assert.equal((await read(followUp)).note.kind, 'QUESTION');
+  await memoryForm.getByText('Send answer').click();
   const sampleCard = page.locator('[data-col=results] [data-note="atlas/export/sample"]');
   assert.match(await sampleCard.innerText(), /4 of 120.*check:recount/s);
   assert.doesNotMatch(await sampleCard.innerText(), /open|done|blocked|answer/i);
@@ -542,6 +551,26 @@ try {
   await note({ id: wrapped, kind: 'QUESTION', text: 'Should [we][link] **keep\nall files**?\n\n[link]: https://example.org' });
   await visit('/scopes?scope=' + wrapped);
   assert.equal(await page.locator('.scope-title').innerText(), 'Should we keep');
+  await visit('/scopes?scope=' + files);
+  const rail = page.locator(`.need[data-note="${files}"]`);
+  await rail.getByRole('radio', {name:'*', exact:true}).check();
+  await rail.getByLabel('Answer', {exact:true}).fill('context');
+  await rail.getByRole('link', {name:'Read note & history'}).click();
+  const field = reader.getByLabel('Answer', {exact:true});
+  assert.equal(await field.inputValue(), 'context');
+  assert(await reader.getByRole('radio', {name:'*', exact:true}).isChecked());
+  await reader.getByRole('radio', {name:'Other'}).check();
+  await field.fill('free text');
+  await reader.getByText('Link to revision').click();
+  await reader.getByText('pinned').waitFor();
+  assert.equal(await reader.locator('textarea, input, [data-delete]').count(), 0);
+  await page.goBack();
+  assert.equal(await field.inputValue(), 'free text');
+  assert(await reader.getByRole('radio', {name:'Other'}).isChecked());
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  assert.equal(await rail.getByLabel('Answer', {exact:true}).inputValue(), 'free text');
+  assert.equal((await read(files)).note.kind, 'QUESTION');
   await visit('/#answer-' + files);
   assert.equal(await page.locator(`[data-item^="n:${wrapped}@"] strong`).innerText(), 'Should we keep');
   const compact = page.locator(`[data-item^="n:${files}@"]`);
@@ -568,7 +597,18 @@ try {
   await checkProse(answered.locator('.note-card-question'));
   assert.equal(await answered.locator('.note-card-text').innerText(), '*.*');
   await reader.getByLabel('Close note').click();
-  console.log('✔ Markdown questions, literal wildcard choices, and revision-specific answer context');
+  await visit('/memory?note=' + wrapped);
+  await field.fill('Use the defaults');
+  const answeredHere = reader.getByText('Send answer');
+  const recorded = page.waitForRequest(req => req.url().endsWith('/answer') && req.method() === 'POST');
+  await answeredHere.click();
+  assert.equal((await recorded).postDataJSON().answer, 'Use the defaults');
+  await reader.locator('[data-answered]').waitFor();
+  await reader.locator('.reader-bar [aria-label="DECISION"]').waitFor();
+  assert.equal(await answeredHere.count(), 0);
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  console.log('✔ Markdown questions, literal wildcard choices, shared reader draft and live answer receipt');
 
   const monthly = 'docs/monthly';
   const taskTitle = 'Export **monthly** [reports][guide]';
@@ -619,10 +659,10 @@ try {
   await page.keyboard.press('Escape');
   await pane.locator('.indirect[open] .dependency:focus').waitFor();
   assert.equal(await readyRow.getAttribute('aria-pressed'), 'true');
-  await pane.getByRole('link', {name:'Read note & history'}).click();
-  await checkTask(current);
-  await page.goBack();
-  await reader.waitFor({state:'hidden'});
+  await pane.getByText('History & evidence').click();
+  await pane.getByText('Link to revision').waitFor();
+  assert.equal(await reader.count(), 0);
+  assert.equal(await pane.locator('.task-prose').count(), 1);
   await page.locator(`.inbox-pane [data-start="${monthly}"]`).click();
   assert.equal(await page.locator('[name=title]').inputValue(), taskTitle);
   assert.equal(await page.locator('[name=brief]').inputValue(), taskBrief.trim());
@@ -770,7 +810,9 @@ try {
     await page.locator('.need:target').waitFor();
     assert.equal(await page.locator('.need:target').getAttribute('data-note'), `${triage}/shape`);
   }
-  await shape.getByText('One box', { exact: true }).click();
+  await shape.getByRole('radio', { name: /One box/ }).check();
+  assert.equal((await read(triage + '/shape')).note.kind, 'QUESTION');
+  await shape.getByText('Send answer').click();
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   assert.equal(await page.locator('.waiting-on').count(), 0);
   assert.deepEqual(errors, []);
@@ -785,7 +827,11 @@ try {
   uploads[3].data = uploads[4].data = await clip(390, 844);
   uploads[3].caption = 'A longer explanation of the first alternative that wraps across multiple lines on a phone.';
   await note({ id: 'gallery', kind: 'TASK', text: 'Review screenshots' });
-  await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
+  // Give the choice list enough height to place Send under the
+  // backdrop, not under the image, in the compact phone reader.
+  await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?',
+    options: ['First layout with separate tabs', 'Second layout with a sidebar', 'Third layout with cards', 'Last layout'],
+    blocking: true, uploads });
   await page.setViewportSize({width: 390, height: 760});
   await visit('/');
   await page.locator('[data-queue="Questions"]').click();
@@ -968,7 +1014,7 @@ try {
   await gallery.getByRole('radio', { name: /Last layout/ }).check();
   const lastLayout = gallery.getByText('Send answer');
   const spot = await lastLayout.evaluate(button => {
-    scrollBy(0, button.getBoundingClientRect().top - 610);
+    button.closest('dialog').scrollBy(0, button.getBoundingClientRect().top - 610);
     const rect = button.getBoundingClientRect();
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
     if (!button.contains(document.elementFromPoint(x, y))) throw Error('answer not exposed');

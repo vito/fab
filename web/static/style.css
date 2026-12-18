@@ -772,16 +772,14 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .ready-card { display: flex; flex-direction: column; gap: 6px; padding: 13px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-soft); box-shadow: var(--shadow-sm); }
 .ready-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--fg-muted); }
 .ready-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; font-size: 13px; }
-.ready-foot .link-btn, .reader-actions .link-btn:not(.danger) { margin: 0; font-size: inherit; color: var(--fg); min-height: 36px; }
-.ready-foot .link-btn:first-child { border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; }
+.reader-actions .link-btn:not(.danger) { margin: 0; font-size: inherit; color: var(--fg); min-height: 36px; }
 .ready-card .row .grow, .reader-bar .grow { min-width: 0; }
 .ready-card .row .grow { flex-basis: 0; }
 .ready-card .row .tone-purple, .node-badges .tone-purple, .note-badges .tone-purple, .rev-head .tone-purple { --tone: var(--accent); color: color-mix(in srgb, var(--accent) 45%, var(--fg)); }
 .ready-line > a.grow { min-width: 0; }
 .reader-actions { font-size: 13px; }
 @media (max-width: 600px) {
-  .ready-foot .link-btn, .ready-foot .btn { min-height: 44px; }
-  .ready-foot .link-btn:first-child { padding: 0 6px; }
+  .ready-foot .btn { min-height: 44px; }
   .ready-foot { gap: 5px; }
   .ready-foot .btn { margin-left: auto; padding-inline: 8px; }
 }
@@ -1075,7 +1073,6 @@ html:has(.reader[open]) { overflow: hidden; }
 .reader-actions { padding-top: 14px; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
 .reader-actions .danger { margin-left: auto; }
 .history { padding: 22px 30px; display: grid; grid-template-columns: minmax(0,1fr); gap: 20px; }
-.history h3 { font-size: 14px; margin-bottom: 8px; }
 .note-body .note-card-text, .note-body .note-card-question { font-size: 16px; line-height: 1.6; white-space: normal; }
 .note-body .note-card-question > div { min-width: 0; }
 .note-body .note-card-question + .note-card-text { font-weight: 550; white-space: pre-wrap; }

@@ -228,7 +228,7 @@ try {
   await page.unroute('**/v1/activity?live=1');
   const owner = 'fab/notes/dogfood';
   const naming = owner + '/naming';
-  const input = `[data-note="${naming}"] input[data-answer-key]`;
+  const input = `[data-note="${naming}"] textarea[data-answer-key]`;
   const reply = section => page.locator('.question-sections .section').filter({hasText:section}).locator(input);
   for (const [route, key] of [[`/ws/${owner}`, 'work'], [`/scopes?scope=${owner}`, 'scope']]) {
     const bridge = {id:`bridge/${key}`, kind:'TASK', text:'Bridge', blockedBy:[naming]};

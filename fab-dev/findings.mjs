@@ -143,12 +143,20 @@ try {
   await original.click();
   await page.locator(`#turn-${conversation.id}-1:focus`).waitFor();
   await page.goto('/scopes?scope=atlas%2Fexpiry');
-  assert.equal(await original.getAttribute('href'), `/conversations/${conversation.id}?turn=1`);
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
   await page.locator('.chat-results button').filter({ hasText: 'Accepted proposal' }).click();
   await page.locator(`#turn-${conversation.id}-1:focus`).waitFor();
   assert.deepEqual(await recall({ q: note.text }), []);
   assert.deepEqual((await recall({ path: note.id })).map(h => h.source), [`/conversations/${conversation.id}?turn=1`]);
+  // A mention and even a later accepted edit must not take over the link.
+  const later = await post(api, { text:'Revisit /atlas/expiry' });
+  const editor = `${api}/${later.conversation.id}`;
+  await post(editor + '/pause', {});
+  const edit = { ...note, text:'Recover local drafts on restart' };
+  const {version} = await post(editor + '/proposals', { turn:1, note:edit });
+  await post(editor + '/proposals/accept', { version, note:edit });
+  await page.goto('/scopes?scope=atlas%2Fexpiry');
+  assert.equal(await original.getAttribute('href'), `/conversations/${conversation.id}?turn=1`);
   await page.goto('/findings');
   await expired.locator('a:has([aria-label="TASK"])').getByText('atlas/expiry').waitFor();
   console.log('✔ finding proposal → Related → Discussions and restricted recall');

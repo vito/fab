@@ -65,14 +65,20 @@
 .inbox-question .need-actions { margin-top: 17px; gap: 11px; }
 .inbox-question .input { background: var(--bg); min-height: 67px; }
 .inbox-choices { display: flex; flex-wrap: wrap; gap: 10px; }
-.inbox-choices label { display: flex; gap: 8px; align-items: center; background: var(--bg); padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; cursor: pointer; max-width: 100%; flex-wrap: wrap; }
+.inbox-choices label { display: flex; gap: 8px; align-items: center; background: var(--bg); padding: 9px 11px; border: 1px solid var(--line, var(--border)); border-radius: 8px; font-size: 13px; cursor: pointer; max-width: 100%; flex-wrap: wrap; }
+.inbox-choices label > span:first-of-type { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-choices label:has(:checked) { border-color: var(--accent); }
 .inbox-choices input { margin: 0; accent-color: var(--accent); }
 .inbox-choices .pill, .inbox .work-detail .pill { color: color-mix(in srgb, var(--tone) 40%, var(--fg)); }
 .inbox-question .need-holds > .icon { color: inherit; }
 .inbox-question .input::placeholder { color: var(--secondary); }
 .inbox .btn-primary { font-weight: 640; }
-.inbox-question .need-foot { margin-top: 12px; }
+.embedded-reader { margin-top: 16px; font-size: 13px; }
+.embedded-reader .reader-actions { gap: 4px 12px; padding-block: 6px; }
+.reader-details > summary { display: flex; gap: 6px; align-items: center; cursor: pointer; padding-block: 9px; font-weight: 550; }
+.reader-details[open] > summary .icon { transform: rotate(90deg); }
+.reader-details > summary:hover { color: var(--accent); }
+.reader-details .rev-head, .reader-details .hint, .reader-details .revs { margin-top: 10px; }
 .inbox-destination { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; font-size: 13px; font-weight: 540; }
 .inbox-destination .icon { margin-left: 6px; }
 

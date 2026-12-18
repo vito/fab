@@ -11,7 +11,7 @@ import Json.Decode as D
 import Api exposing (CatalogModel, Need, Ready, Summary)
 import Browser.Dom as Dom
 import Delete
-import Discuss
+import Page.Memory as Memory
 import Dict
 import Html exposing (Html, a, div, form, h1, input, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, title, value)
@@ -365,21 +365,29 @@ update shared msg model =
 
         requestId = model.detailRequest + 1
 
+        source = if next.queue == Just Tasks then "Ready" else "Needs you"
         changed =
             next.selection /= model.selection || next.reading /= model.reading || next.narrow /= model.narrow
-                || Dict.get "Ready" next.applied /= Dict.get "Ready" model.applied
+                || Dict.get source next.applied /= Dict.get source model.applied
     in
-    if changed && next.queue == Just Tasks && (not next.narrow || next.reading) then
-        case List.filter (\r -> r.waiting > 0 && Just (itemKey (Start r)) == next.selection) next.ready |> List.head of
-            Just r ->
+    if changed && (not next.narrow || next.reading) then
+        let
+            load path =
                 ( { next | detailRequest = requestId, detail = if next.selection == model.selection then model.detail else Nothing }
-                , Cmd.batch [ cmd, Api.getNote r.id (GotDetail requestId) ]
+                , Cmd.batch [ cmd, Api.getNote path (GotDetail requestId) ]
                 )
-
-            Nothing ->
-                ( { next | detail = Nothing }, cmd )
+        in
+        case selectedItem next of
+            Just (Start r) -> load r.id
+            Just (Ask n) -> if isNote n then load n.id else ( next, cmd )
+            _ -> ( next, cmd )
     else
         ( next, cmd )
+
+
+selectedItem : Model -> Maybe Item
+selectedItem model =
+    model.queue |> Maybe.andThen (\q -> items model q |> List.filter (\i -> Just (itemKey i) == model.selection) |> List.head)
 
 
 step : Shared -> Msg -> Model -> ( Model, Cmd Msg )
@@ -1033,32 +1041,42 @@ letter shared model item =
 reader : Shared -> Model -> Html Msg
 reader shared model =
     let
-        current =
-            model.queue |> Maybe.andThen (\q -> items model q |> List.filter (\i -> Just (itemKey i) == model.selection) |> List.head)
+        embedded path matches direct total =
+            let
+                consistent h =
+                    if h.note.id == path && matches h.note && h.note.blocks == direct && List.length h.waiting == total then
+                        Just h
+                    else
+                        Nothing
+            in
+            Memory.embedded shared path direct total (Maybe.andThen consistent model.detail)
 
         content =
-            case current of
+            case selectedItem model of
                 Just (Ask n) ->
+                    let
+                        detail =
+                            case n.item of
+                                Api.NeedNote q ->
+                                    embedded q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting
+                                        [ Ui.when (n.ws /= "") (a [ class "link-btn", href (Api.wsHref n.ws) ] [ Ui.icon Icon.factory, text "Open workstream" ])
+                                        , span [ class "grow" ] []
+                                        , Needs.deleteNote q
+                                        ]
+
+                                _ -> Ui.none
+                    in
                     div []
-                        [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards)
-                        , if n.ws == "" then destination "Open scope" (Api.scopeHref n.id) else destination "Open workstream" (Api.wsHref n.ws)
+                        [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards detail)
+                        , if isNote n then Ui.none
+                          else if n.ws /= "" then destination "Open workstream" (Api.wsHref n.ws)
+                          else destination "Open scope" (Api.scopeHref n.id)
                         ]
 
                 Just (Start r) ->
-                    let
-                        history =
-                            model.detail |> Maybe.andThen (\h ->
-                                if h.note.id == r.id && h.note.rev == r.rev && h.note.blocks == r.unblocks && List.length h.waiting == r.waiting then
-                                    Just h
-                                else
-                                    Nothing
-                            )
-                    in
                     div []
-                        [ NoteView.readyCard r (NoteRef.link "TASK" r.id) (text (NoteView.revision shared.clock.now r))
-                            [ NoteView.inspect r.id, Discuss.past r.id ] (StartReady r)
-                        , NoteView.dependencies r.unblocks r.waiting history
-                        , destination "Open scope" (Api.scopeHref r.id)
+                        [ NoteView.readyCard r (text (NoteView.revision shared.clock.now r)) (StartReady r)
+                        , embedded r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting []
                         ]
 
                 Just (Work w) -> workDetail shared w
