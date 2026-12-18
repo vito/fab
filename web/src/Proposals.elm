@@ -12,6 +12,7 @@ import Html.Keyed as Keyed
 import Prose
 import Related
 import Task
+import NoteRef
 import Ui
 
 
@@ -366,7 +367,7 @@ startReceipt m p status =
     presentation n p.version "Accepted"
         [ diff p.base n
         , div [ class "row", attribute "role" "status" ]
-            [ receiptLink editing (Api.memoryHref [ ( "note", n.id ) ]) "Accepted TASK"
+            [ NoteRef.read n.id [] [ text "Accepted ", NoteRef.pair n.kind n.id ]
             , case status of
                 Started ->
                     receiptLink editing (Api.wsHref n.id) "Workstream started →"
@@ -401,38 +402,41 @@ reference editing p =
         operationDraft scope =
             [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
 
+        source =
+            NoteRef.pair n.kind ("/" ++ n.id)
+
         label =
             case p.operation of
                 Draft ->
-                    n.kind ++ " · /" ++ n.id
+                    source
 
                 MoveNote to _ _ ->
-                    moveVerb n.id to ++ " /" ++ n.id ++ " → /" ++ to
+                    span [] [ text (moveVerb n.id to ++ " "), source, text (" → /" ++ to) ]
 
                 DeleteNoteProposal ->
-                    "Delete /" ++ n.id
+                    span [] [ text "Delete ", source ]
     in
     case p.state of
         "pending" ->
-            Ui.btn "" [ class "proposal-ref", onClick (Open p.version) ] [ text (label ++ " → Review") ]
+            Ui.btn "" [ class "proposal-ref", onClick (Open p.version) ] [ label, text " → Review" ]
 
         "accepted" ->
             case p.operation of
                 DeleteNoteProposal ->
-                    span [ class "proposal-ref small" ] [ text ("Deleted /" ++ n.id) ]
+                    span [ class "proposal-ref small" ] [ text "Deleted ", source ]
 
                 MoveNote to _ _ ->
-                    a ([ class "proposal-ref small", href (Api.memoryHref [ ( "note", to ) ]) ] ++ Related.protect editing) [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → /" ++ to) ]
+                    NoteRef.read to [ class "proposal-ref small" ] [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → "), NoteRef.pair n.kind ("/" ++ to) ]
 
                 Draft ->
                     span [ class "proposal-ref small" ]
-                        [ receiptLink editing (Api.memoryHref [ ( "note", n.id ) ]) ("Accepted " ++ label)
+                        [ NoteRef.read n.id [] [ text "Accepted ", source ]
                         , Ui.when (n.kind == "TASK") (readinessLink editing n)
                         ]
 
         "withdrawn" ->
             div [ class "withdrawal small" ]
-                [ Html.strong [] [ text ("Withdrawn by chief · " ++ label) ]
+                [ Html.strong [] [ text "Withdrawn by chief · ", label ]
                 , div [] [ text p.withdrawal ]
                 , Html.details []
                     [ Html.summary [] [ text "View draft" ]
@@ -451,7 +455,7 @@ reference editing p =
                 ]
 
         _ ->
-            span [ class "proposal-ref small muted" ] [ text ("Dismissed " ++ label) ]
+            span [ class "proposal-ref small muted" ] [ text "Dismissed ", label ]
 
 
 outcome : Proposal -> String
@@ -680,7 +684,7 @@ card m p =
                     , Ui.when (not (List.isEmpty p.suggested))
                         (div [ class "hint" ]
                             (text "Check possible follow-ups first. Only accept if none covers this finding: "
-                                :: List.map (\path -> a [ href (Api.memoryHref [ ( "note", path ) ]) ] [ text (" /" ++ path) ]) p.suggested
+                                :: List.map (\path -> NoteRef.link "TASK" path) p.suggested
                             )
                         )
                     , Ui.when (p.prerequisite /= "") (div [ class "hint" ] [ text ("Accept TASK /" ++ p.prerequisite ++ " first.") ])
@@ -727,8 +731,8 @@ recoverDraft busy p draft =
 presentation : Note -> String -> String -> List (Html msg) -> Html msg
 presentation n version badge content =
     Html.article [ class "card proposal", attribute "data-path" n.id ]
-        (div [ id ("proposal-" ++ version), attribute "tabindex" "-1", class "row small" ] [ Ui.pill Ui.Green [] [ text n.kind ], span [ class "muted" ] [ text badge ] ]
-            :: Html.strong [ class "mono" ] [ text ("/" ++ n.id) ]
+        (div [ id ("proposal-" ++ version), attribute "tabindex" "-1", class "row small" ] [ span [ class "muted" ] [ text badge ] ]
+            :: NoteRef.pair n.kind ("/" ++ n.id)
             :: content
         )
 

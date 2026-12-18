@@ -12,7 +12,8 @@ import Html.Events exposing (onClick)
 import Icon
 import Json.Encode as Encode
 import Needs
-import Page.Home as Home
+import NoteRef
+import NoteView
 import Page.Memory as Memory
 import Page.Conversations as Chat
 import Proposals
@@ -144,7 +145,7 @@ export : Note
 export =
     { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
     , rev = 1, by = "AGENT", agent = "", images = [], files = [], answeredQuestion = "", labels = [], citation = "", links = [], evidence = [], options = [], recommended = ""
-    , createdAtRaw = "", createdAt = 60000, updatedAt = 60000, design = False, workstream = False
+    , createdAtRaw = "", createdAt = 60000, updatedAt = 60000, design = False, workstream = False, ready = False
     , blocking = False, blocked = False, blockedOn = [], blockedBy = [], blocks = [], leverage = 0
     }
 
@@ -211,7 +212,7 @@ taskAt m =
         Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
         Abandoned :: _ -> { n | status = "DROPPED", rev = n.rev + 1 }
         Waiting :: _ -> { n | blocked = True, blockedOn = [ cancelledId ] }
-        [] -> { original | blocked = m.answer == "", blockedOn = if m.answer == "" then [ question.id ] else [] }
+        [] -> { original | ready = m.answer /= "", blocked = m.answer == "", blockedOn = if m.answer == "" then [ question.id ] else [] }
         _ -> n
 
 
@@ -346,7 +347,7 @@ conversation m =
         , Chat.article False "Chief" [ text "Let’s capture that as a task in Atlas." ]
         , if m.accepted then
             div [ class "deferred", attribute "role" "status" ]
-                [ div [ class "row saved" ] [ Ui.icon Icon.check, Ui.mono task.id, text (if List.isEmpty m.frames then "Accepted · task saved, not started" else "Accepted · task saved") ]
+                [ div [ class "row saved" ] [ Ui.icon Icon.check, NoteRef.pair task.kind task.id, text (if List.isEmpty m.frames then "Accepted · task saved, not started" else "Accepted · task saved") ]
                 , Chat.article False "Chief" [ text "Should it support CSV or JSON?" ]
                 , Chat.article True "You" [ text "Not sure yet. Let’s decide that later." ]
                 , div [ class "filed" ]
@@ -378,7 +379,7 @@ scopes m =
                 , note task, note child
                 , if name == "export" then Maybe.map note (builderNote m) |> Maybe.withDefault Ui.none else Ui.none
                 ]
-        line icon label = div [ class "row" ] [ Ui.icon icon, text label ]
+        line n = div [ class "row" ] [ NoteRef.pair n.kind n.id, text n.text ]
         ( chosen, detail ) = if m.scope == "export" then ( taskAt m, formatNote m ) else ( importing, dates )
     in
     div [ class "atlas" ]
@@ -388,7 +389,7 @@ scopes m =
             , div [ class "children" ] [ branch "export" (taskAt m) (formatNote m), branch "import" importing dates ]
             , Ui.when (m.scope == "export")
                 (div [ class "external-wait" ]
-                    [ Ui.mono "docs/help", text (if chosen.status == "OPEN" then " waits for export" else " · Ready")
+                    [ NoteRef.pair "TASK" "docs/help", text (if chosen.status == "OPEN" then " waits for export" else " · Ready")
                     , div [ class "small muted" ] [ text "Explicit dependency" ] ])
             ]
         , if m.scope == "atlas" then
@@ -397,12 +398,12 @@ scopes m =
             div [ class "brief-preview" ]
                 [ Html.h2 [] [ text chosen.text ]
                 , div [ class "brief-sample card" ]
-                    [ strong [] [ Ui.icon Icon.notebookPen, text " Brief · ", Ui.mono chosen.id ]
-                    , line Icon.lightbulb utc.text
-                    , line (if detail.kind == "QUESTION" then Icon.circleQuestionMark else Icon.lightbulb) detail.text
-                    , Ui.when (m.scope == "export") (line Icon.fileText sample.text)
+                    [ strong [] [ text "Brief · ", NoteRef.pair chosen.kind chosen.id ]
+                    , line utc
+                    , line detail
+                    , Ui.when (m.scope == "export") (line sample)
                     , case ( m.scope, builderNote m ) of
-                        ( "export", Just n ) -> line (if n.blocking then Icon.circleQuestionMark else Icon.lightbulb) ("Cancelled · " ++ n.text)
+                        ( "export", Just n ) -> line n
                         _ -> Ui.none
                     ]
                 ]
@@ -412,9 +413,9 @@ scopes m =
 kinds : Model -> Html Model
 kinds m =
     let
-        item n icon meaning target =
+        item n meaning target =
             div [ class "kind-item" ]
-                [ Ui.iconLabel icon meaning
+                [ span [ class "icon-label" ] [ text meaning ]
                 , note n
                 , div [ class "kind-actions" ]
                     [ Ui.when n.blocking (Ui.btn "ghost" [ class "inspect-question", onClick { m | scene = Inspect n, inspecting = Nothing } ] [ text "Inspect" ])
@@ -423,12 +424,12 @@ kinds m =
                 ]
     in
     div [ class "kinds", classList [ ( "four", builderNote m == Nothing ) ] ]
-        [ item (taskAt m) Icon.listTodo "Intended work" (Inspect (taskAt m))
-        , if m.answer == "" then item question Icon.circleQuestionMark "Uncertainty" Unblock else item (formatNote m) Icon.history "Your answer" Anatomy
-        , item utc Icon.lightbulb "Guidance" (Inspect utc)
-        , item sample Icon.fileText "What the task found" (Inspect sample)
+        [ item (taskAt m) "Intended work" (Inspect (taskAt m))
+        , if m.answer == "" then item question "Uncertainty" Unblock else item (formatNote m) "Your answer" Anatomy
+        , item utc "Guidance" (Inspect utc)
+        , item sample "What the task found" (Inspect sample)
         , case builderNote m of
-            Just n -> item n Icon.bot "From the builder" (if n.blocking then Workstreams else Inspect n)
+            Just n -> item n "From the builder" (if n.blocking then Workstreams else Inspect n)
             Nothing -> Ui.none
         ]
 
@@ -460,7 +461,7 @@ inspector m n schema =
                 in
                 div [ class "schema" ]
                     [ div [ class "schema-head" ]
-                        [ Ui.mono n.id
+                        [ NoteRef.pair shown.kind shown.id
                         , Ui.when (n.answeredQuestion /= "")
                             (switch "Revision"
                                 [ toggle "1 · Question" previous (Schema n True)
@@ -529,6 +530,7 @@ noteSchema started n =
         , group "NoteView · computed at this step"
             [ required "scope" "string" "" (Encode.string n.scope)
             , optional "workstream" "boolean" "Task" (task && started) (Encode.bool True)
+            , optional "ready" "boolean" "Task · can start" n.ready (Encode.bool True)
             , optional "blocked" "boolean" "" n.blocked (Encode.bool True)
             , required "blockedOn" "string[]" "Current blockers" (strings n.blockedOn)
             , required "blocks" "string[]" "Directly holds up" (strings blocks)
@@ -568,9 +570,8 @@ inspectNote m n =
 
 formatQuestion : Model -> Html Model
 formatQuestion m =
-    Needs.questionNote { zone = Time.utc, now = 60000 } question Ui.none
+    Needs.questionNote { zone = Time.utc, now = 60000 } question (NoteRef.pair question.kind question.id)
         [ Needs.optionButtons question.id question.options question.recommended (\a -> { m | answer = a }) False
-        , div [ class "need-foot mono" ] [ text question.id ]
         ]
 
 
@@ -590,8 +591,7 @@ pair m =
             [ if asking then
                 note taskNote
               else
-                Home.card ready Nothing (Ui.mono export.id)
-                    (div [ class "row" ] [ Ui.pill Green [] [ Ui.icon Icon.play, text "Ready" ], span [ class "muted small" ] [ text "Not started" ] ])
+                NoteView.readyCard ready (NoteRef.pair "TASK" export.id) (text "Not started") []
                     { m | scene = Workstreams }
             ]
         , div [ class "tether", classList [ ( "resolved", not asking ) ] ]
@@ -618,9 +618,9 @@ connections asking =
         , div [ class "row" ] [ Ui.icon Icon.bot, text "Chief records deferred question" ]
         , div [ class "tree-root" ]
             [ Ui.iconLabel Icon.folderOpen "atlas"
-            , div [] [ Ui.icon Icon.lightbulb, Ui.mono "locale", text " · inherited" ]
-            , div [] [ Ui.icon Icon.listTodo, Ui.mono "export"
-                , div [] [ Ui.icon (if asking then Icon.circleQuestionMark else Icon.lightbulb), Ui.mono "format" ] ]
+            , div [] [ NoteRef.pair "DECISION" "locale", text " · inherited" ]
+            , div [] [ NoteRef.pair "TASK" "export"
+                , div [] [ NoteRef.pair (if asking then "QUESTION" else "DECISION") "format" ] ]
             , div [ class "muted" ] [ Ui.icon Icon.folder, Ui.mono "import/dates", text " · outside brief" ]
             ]
         ]
@@ -931,9 +931,8 @@ activity m step =
                 [ head Icon.bot "Builder waiting" turn
                 , div [ class "small muted" ] [ Ui.icon Icon.check, text " Read brief · Recorded a question" ]
                 , Needs.questionNote { zone = Time.utc, now = 60000 }
-                    cancelled Ui.none
-                    [ div [ class "need-foot mono" ] [ text cancelledId ]
-                    , Needs.optionButtons cancelledId cancelled.options "" (\choice -> advance { m | paused = False } (Resumed choice)) False ]
+                    cancelled (NoteRef.pair cancelled.kind cancelledId)
+                    [ Needs.optionButtons cancelledId cancelled.options "" (\choice -> advance { m | paused = False } (Resumed choice)) False ]
                 ]
             Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
             Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]

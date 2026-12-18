@@ -13,12 +13,14 @@ import Html.Attributes exposing (attribute, class, classList, href, id, placehol
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
+import NoteRef
+import NoteView
 import Prose
+import Related
 import Needs
 import Shared exposing (Shared)
 import Ui exposing (Tone(..))
 import Url.Builder as B
-import When
 
 
 type alias Filters =
@@ -250,13 +252,13 @@ column n =
         "closed"
 
 
-columns : List ( String, String, Icon.Icon )
+columns : List ( String, String, Html msg )
 columns =
-    [ ( "needs", "Open questions", Icon.messageCircle )
-    , ( "tasks", "Tasks", Icon.listTodo )
-    , ( "results", "Results", Icon.fileText )
-    , ( "decisions", "Owner decisions", Icon.lightbulb )
-    , ( "reading", "Agents' reading", Icon.bot )
+    [ ( "needs", "Open questions", NoteRef.mark "QUESTION" )
+    , ( "tasks", "Tasks", NoteRef.mark "TASK" )
+    , ( "results", "Results", NoteRef.mark "RESULT" )
+    , ( "decisions", "Owner decisions", NoteRef.mark "DECISION" )
+    , ( "reading", "Agents' reading", NoteRef.mark "DECISION" )
     ]
 
 
@@ -268,10 +270,10 @@ view shared model =
 
         cols =
             if f.status == "DROPPED" then
-                columns ++ [ ( "dropped", "Dropped", Icon.circleX ) ]
+                columns ++ [ ( "dropped", "Dropped", Ui.icon Icon.circleX ) ]
 
             else if List.any (\n -> column n == "closed") (Maybe.withDefault [] model.notes) then
-                columns ++ [ ( "closed", "Closed questions", Icon.circleCheck ) ]
+                columns ++ [ ( "closed", "Closed questions", Ui.icon Icon.circleCheck ) ]
 
             else
                 columns
@@ -297,7 +299,7 @@ view shared model =
                                             List.filter (\n -> column n == key) ns
                                     in
                                     div [ class "column", attribute "data-col" key ]
-                                        [ div [ class "column-head" ] [ Ui.icon i, span [] [ text label ], span [ class "count" ] [ text (String.fromInt (List.length here)) ] ]
+                                        [ div [ class "column-head" ] [ i, span [] [ text label ], span [ class "count" ] [ text (String.fromInt (List.length here)) ] ]
                                         , if List.isEmpty here then
                                             div [ class "column-none" ] [ text "None" ]
 
@@ -377,18 +379,17 @@ type Field
     | Revision
 
 
-badges : (Field -> Html msg) -> Note -> List (Html msg)
-badges annotate n =
+badges : Bool -> (Field -> Html msg) -> Note -> List (Html msg)
+badges editing annotate n =
     List.filter ((/=) Ui.none)
-        [ Ui.pill Muted [] [ text (String.toLower n.kind), annotate Kind ]
-        , if n.by == "USER" then
-            Ui.pill Orange [] [ Ui.icon Icon.user, text "you", annotate Author ]
+        [ if n.by == "USER" then
+            Ui.pill Muted [] [ Ui.icon Icon.user, text "you", annotate Author ]
           else
-            Ui.pill Purple [] [ Ui.icon Icon.bot, text "agent", annotate Author ]
-        , if n.status /= "OPEN" && (not (Api.isKnowledge n) || n.status == "DROPPED") then Ui.pill (if n.status == "DONE" then Green else Muted) [] [ text (String.toLower n.status) ] else Ui.none
-        , if n.blocked then Ui.pill Red [ title ("blocked on " ++ String.join ", " n.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ] else Ui.none
+            Ui.pill Muted [] [ Ui.icon Icon.bot, text "agent", annotate Author ]
+        , NoteView.status n
+        , Ui.when (n.kind == "QUESTION" && not (List.member n.status [ "OPEN", "DROPPED" ])) (Ui.pill Muted [] [ text (String.toLower n.status) ])
         , if n.blocking && n.status == "OPEN" then Ui.pill Red [] [ text "blocking" ] else Ui.none
-        , if n.workstream then a [ class "pill tone-blue", href (Api.wsHref n.id) ] [ Ui.icon Icon.factory, text "workstream" ] else Ui.none
+        , if n.workstream then a ([ class "pill tone-blue", href (Api.wsHref n.id) ] ++ Related.protect editing) [ Ui.icon Icon.factory, text "workstream" ] else Ui.none
         ]
 
 
@@ -399,16 +400,11 @@ noteCard shared model n =
 
     else
         card n [] (evidence n)
-            (a [ class "read-card", href (Api.readHref n.id) ]
+            (NoteRef.read n.id [ class "read-card", attribute "aria-label" ("Read " ++ n.kind ++ " " ++ n.id) ]
                 [ text (if Api.hasBody n.text then "Read full note" else if n.kind == "TASK" then "Title only · View note" else "Read note")
-                , span [ class "faint" ] [ text (revision shared.clock.now n) ]
+                , span [ class "faint" ] [ text (NoteView.revision shared.clock.now n) ]
                 ]
             )
-
-
-revision : Int -> Note -> String
-revision now n =
-    "rev " ++ String.fromInt n.rev ++ " · " ++ When.ago now n.updatedAt
 
 
 card : Note -> List (Html.Attribute msg) -> (String -> Html msg) -> Html msg -> Html msg
@@ -419,10 +415,10 @@ card =
 annotatedCard : (Field -> Html msg) -> Note -> List (Html.Attribute msg) -> (String -> Html msg) -> Html msg -> Html msg
 annotatedCard annotate n attrs proof foot =
     div (class "note-card" :: attribute "data-note" n.id :: attrs)
-        [ div [ class "note-card-id mono" ] [ text n.id, annotate Path ]
+        [ div [ class "note-card-id mono" ] [ NoteRef.pair n.kind n.id, annotate Kind, annotate Path ]
         , content Prose.summaryText (Prose.compact n.kind (n.answeredQuestion /= "") n.text) (annotate Content) n
         , Images.gallery n.images
-        , div [ class "tags note-badges" ] (badges annotate n)
+        , div [ class "tags note-badges" ] (badges False annotate n)
         , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map proof n.evidence)))
         , Ui.when (n.labels /= []) (div [ class "tags" ] (List.map (\l -> span [ class "label" ] [ text l ]) n.labels))
         , div [ class "note-card-foot" ] [ foot, annotate Revision ]
@@ -438,8 +434,8 @@ evidence n ev =
                 span [ class "muted" ] [ text (ev ++ " · revision unavailable") ]
 
             else
-                a [ href (Api.readHref ev), title ev ]
-                    [ text (link.id ++ " · rev " ++ String.fromInt link.rev)
+                NoteRef.read ev [ title ev ]
+                    [ NoteRef.pair link.kind link.id, text (" · rev " ++ String.fromInt link.rev)
                     , text (if link.image == 0 then "" else " · image #" ++ String.fromInt link.image)
                     ]
 
@@ -470,7 +466,7 @@ content : (String -> Html msg) -> Html msg -> Html msg -> Note -> Html msg
 content render body annotation n =
     div [ class "note-content" ]
         [ Ui.when (n.answeredQuestion /= "")
-            (div [ class "note-card-question" ] [ Ui.icon Icon.circleQuestionMark, div [] [ render n.answeredQuestion ] ])
+            (div [ class "note-card-question" ] [ NoteRef.mark "QUESTION", div [] [ render n.answeredQuestion ] ])
         , div [ class "note-card-text" ] [ body, annotation ]
         ]
 
@@ -480,9 +476,11 @@ openDelete n =
     OpenDelete (if n.workstream then "workstream" else "note") n.id
 
 
-reader : Shared -> Maybe (Note -> msg) -> Api.NoteHistory -> Html msg
-reader shared delete h =
+reader : Shared -> Bool -> Maybe (Note -> msg) -> Api.NoteHistory -> Html msg
+reader shared editing delete h =
     let
+        leaving = Related.protect editing
+
         n =
             h.note
 
@@ -501,19 +499,19 @@ reader shared delete h =
                 |> List.reverse
 
         body =
-            noteBody h.image h.pinned
+            bodyWith editing h.image h.pinned
 
         heading r =
             span [ class "rev-head" ]
                 (span [ class "rev-n" ] [ text ("rev " ++ String.fromInt r.rev) ]
                     :: Ui.when h.pinned (Ui.pill Green [] [ text "pinned" ])
-                    :: badges (always Ui.none) r ++ [ Ui.timeAgo shared.clock r.updatedAt ]
+                    :: badges editing (always Ui.none) r ++ [ Ui.timeAgo shared.clock r.updatedAt ]
                 )
 
         row r =
             ( String.fromInt r.rev
-            , details [ class "rev" ]
-                [ summary [] [ Ui.icon Icon.chevronRight, heading r ]
+            , details [ class "rev", attribute "data-fold" (String.fromInt r.rev) ]
+                [ summary [] [ Ui.icon Icon.chevronRight, NoteRef.pair r.kind r.id, heading r ]
                 , body r
                 ]
             )
@@ -521,6 +519,8 @@ reader shared delete h =
     div [ class "history" ]
         [ heading n
         , body n
+        , Ui.when (not h.pinned && (n.blocks /= [] || n.blockedOn /= []))
+            (NoteView.dependencies n.blocks (List.length h.waiting) (Just h))
         , Ui.when (prior /= [])
             (div []
                 [ Html.h3 [] [ Ui.icon Icon.history, text " Revision history" ]
@@ -535,8 +535,9 @@ reader shared delete h =
                 ]
           else
             div [ class "reader-actions" ]
-                [ Discuss.past n.id
-                , Discuss.link "note" n.id
+                [ a ([ class "link-btn", href (Api.scopeHref n.id) ] ++ leaving) [ Ui.icon Icon.folder, text "Open scope" ]
+                , Discuss.pastWith leaving n.id
+                , Discuss.linkWith leaving "note" n.id
                 , case delete of
                     Nothing ->
                         Ui.none
@@ -549,12 +550,17 @@ reader shared delete h =
 
 
 noteBody : Int -> Bool -> Note -> Html msg
-noteBody imageNumber pinned r =
+noteBody =
+    bodyWith False
+
+
+bodyWith : Bool -> Int -> Bool -> Note -> Html msg
+bodyWith editing imageNumber pinned r =
     let
         body =
             div [ class "note-body" ]
                 [ Ui.when (imageNumber > 0) (Images.pinned imageNumber r.images)
-                , content Prose.markdown (Prose.note False r) Ui.none r
+                , content (if editing then Prose.prose True (Related.index []) else Prose.markdown) (Prose.note editing r) Ui.none r
                 , Ui.when (imageNumber == 0) (Images.gallery r.images)
                 , Ui.when (r.files /= [] && imageNumber == 0)
                     (div [ class "proof note-files" ]

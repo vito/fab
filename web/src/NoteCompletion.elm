@@ -8,11 +8,10 @@ import Api exposing (Scope)
 import Html exposing (Html, span, text)
 import Html.Attributes exposing (attribute, class, id)
 import Html.Events as Events
-import Icon
+import NoteRef
 import Json.Decode as D
 import Prose
 import Regex
-import Ui
 
 
 port revealNoteOption : () -> Cmd msg
@@ -249,7 +248,7 @@ view body m =
             span [ id (optionId i), attribute "role" "option", attribute "aria-selected" (if i == m.index then "true" else "false")
                  , attribute "data-path" ("/" ++ note.path) ]
                 [ span [ class "chat-object" ]
-                    [ Ui.icon (if note.phase == "" then Icon.fileText else Icon.gitBranch), text ("/" ++ note.path) ]
+                    [ NoteRef.pair note.kind ("/" ++ note.path) ]
                 , span [ class "small muted ellipsis" ] [ Prose.scopeTitle note ]
                 ]
     in

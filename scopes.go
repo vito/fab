@@ -417,6 +417,8 @@ type NoteView struct {
 	Scope string `json:"scope"`
 	// Workstream marks the TASK note that is a workstream.
 	Workstream bool `json:"workstream,omitempty"`
+	// Ready marks startable TASKs, not an in-progress workstream.
+	Ready bool `json:"ready,omitempty"`
 	// Blocked: something unresolved holds it up (a TASK's BLOCKED).
 	Blocked bool `json:"blocked,omitempty"`
 	// BlockedOn are its unresolved blockers, direct.
@@ -430,7 +432,7 @@ type NoteView struct {
 // View is n with what x derives for it.
 func (x *NoteIndex) View(n Note) NoteView {
 	_, ws := x.WS[n.ID]
-	return NoteView{Note: n, Scope: ScopeOf(n.ID), Workstream: ws && n.Kind == "TASK", Blocked: x.Blocked(n.ID),
+	return NoteView{Note: n, Scope: ScopeOf(n.ID), Workstream: ws && n.Kind == "TASK", Ready: x.Ready(n.ID), Blocked: x.Blocked(n.ID),
 		BlockedOn: x.Blockers(n.ID), Blocks: x.Blocks(n.ID), Leverage: x.Leverage(n.ID)}
 }
 

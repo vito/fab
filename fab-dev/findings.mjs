@@ -86,9 +86,9 @@ try {
   await cursor.getByText('Link existing').click();
   assert.equal(await cursor.locator('input').inputValue(), 'atlas/cursor');
   await cursor.getByText('Link TASK').click();
-  await cursor.getByText('Linked TASK · /atlas/cursor').waitFor();
+  await cursor.locator('a:has([aria-label="TASK"])').getByText('atlas/cursor').waitFor();
   await page.getByRole('link', { name: 'Findings', exact: true }).click();
-  await cursor.getByText('Linked TASK · /atlas/cursor').waitFor();
+  await cursor.locator('a:has([aria-label="TASK"])').getByText('atlas/cursor').waitFor();
   assert.equal(await cursor.getByText('Promote to TASK').count(), 0);
   await checkPalette();
   assert.equal(await page.locator('.findings .finding-group').count(), 0);
@@ -100,10 +100,10 @@ try {
   await reopened.getByText('Promote to TASK').click();
   await reopened.locator('input').fill('atlas/resume');
   await reopened.getByText('Create TASK', { exact: true }).click();
-  await reopened.getByText('Linked TASK · /atlas/resume').waitFor();
+  await reopened.locator('a:has([aria-label="TASK"])').getByText('atlas/resume').waitFor();
   await page.goto(ws);
   await reopened.locator('summary').first().getByText('Linked').click();
-  await reopened.getByText('Linked TASK · /atlas/resume').waitFor();
+  await reopened.locator('a:has([aria-label="TASK"])').getByText('atlas/resume').waitFor();
   await reopened.getByText('Discuss').click();
   await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(t => t.value.includes('atlas/conversations/streaming@1:1')));
   console.log('✔ consolidated review, evidence, existing and new work, discussion draft');
@@ -139,16 +139,16 @@ try {
   assert.equal(await page.locator('.mine code a').getAttribute('href'), ws);
   await page.getByText('Proposals · 1').click();
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
-  await page.getByText(/Accepted TASK/).waitFor();
+  await page.getByRole('link', {name:/Accepted TASK/}).waitFor();
   await page.locator('.chat-related > summary').click();
-  await page.locator('.chat-related').getByText('TASK /atlas/expiry').click();
+  await page.locator('.chat-related').getByRole('link', {name:'TASK /atlas/expiry'}).click();
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
   await page.locator('.chat-results button').filter({ hasText: 'Accepted proposal' }).click();
   await page.locator(`#turn-${conversation.id}-1:focus`).waitFor();
   assert.deepEqual(await recall({ q: note.text }), []);
   assert.deepEqual((await recall({ path: note.id })).map(h => h.source), [`/conversations/${conversation.id}?turn=1`]);
   await page.goto('/findings');
-  await expired.getByText('Linked TASK · /atlas/expiry').waitFor();
+  await expired.locator('a:has([aria-label="TASK"])').getByText('atlas/expiry').waitFor();
   console.log('✔ finding proposal → Related → Discussions and restricted recall');
 
   await page.goto('/ws/atlas/export');
@@ -178,10 +178,10 @@ try {
   await legend.getByText('Promote to TASK').click();
   await legend.locator('input').fill('atlas/legend');
   await legend.getByText('Create TASK', { exact: true }).click();
-  await legend.getByText('Linked TASK · /atlas/legend').waitFor();
+  await legend.locator('a:has([aria-label="TASK"])').getByText('atlas/legend').waitFor();
   await page.goto('/findings?scope=atlas%2Fexport&q=panoramic');
   await page.getByText('1 matching').waitFor();
-  await rows.getByText('Linked TASK · /atlas/legend').waitFor();
+  await rows.locator('a:has([aria-label="TASK"])').getByText('atlas/legend').waitFor();
   assert.match(await rows.innerText(), /Partial observation/);
 
   await page.goto('/ws/atlas/retry');

@@ -7,6 +7,7 @@ import Html.Events exposing (on, onBlur, onFocus)
 import Html.Keyed as Keyed
 import Icon
 import Json.Decode as D
+import NoteRef
 import Prose
 import Time
 import Ui
@@ -252,7 +253,8 @@ history clock model =
             , a [ class "activity-row", href (link e), title e.title ]
                 [ span [ class "event-icon", class (Ui.toneClass outcome.tone) ] [ Ui.icon outcome.icon ]
                 , div [ class "grow" ]
-                    [ div [ class "ellipsis" ] [ text e.title ]
+                    [ if e.question == "note" || e.question == "builder" then NoteRef.pair "QUESTION" e.id else Ui.none
+                    , div [ class "ellipsis" ] [ text e.title ]
                     , div [ class "muted small" ] [ text outcome.label ]
                     ]
                 , Ui.timeAgo clock (When.parse e.at)

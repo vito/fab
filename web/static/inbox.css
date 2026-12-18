@@ -53,9 +53,11 @@
 .inbox-pane { padding: 23px 30px; overflow-wrap: anywhere; }
 .inbox-pane .work-detail > h2 { font-size: 22px; letter-spacing: -.04em; margin: 20px 0 10px; line-height: 1.25; }
 .inbox-pane :is(.inbox-question > .need-text, .task-prose) { font-size: 16px; margin-block: 18px 16px; }
+.inbox-pane .ready-card .task-prose { margin-block: 10px 8px; }
+.inbox-pane .ready-card .prose { margin-bottom: 0; }
 .inbox-pane .prose { margin-bottom: 16px; line-height: 1.6; }
 .inbox-pane .prose:empty, .inbox-pane .private-gallery:empty { display: none; }
-.inbox-pane .chips, .inbox-pane .tags, .inbox-pane [data-start], .inbox-pane .need-done { margin-top: 14px; }
+.inbox-pane .chips, .inbox-pane .tags, .inbox-pane .need-done { margin-top: 14px; }
 .inbox-pane .need:not(.need-done) { padding: 0; border: none; box-shadow: none; }
 .inbox-pane .inbox-question { display: block; }
 .inbox-question .need-head { color: var(--secondary); }

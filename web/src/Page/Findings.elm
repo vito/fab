@@ -9,6 +9,7 @@ import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Set
 import Shared exposing (Shared)
+import NoteRef
 import Ui
 import Url.Builder as B
 
@@ -335,14 +336,14 @@ actions : Model -> Finding -> Html Msg
 actions m f =
     let
         links prefix ids =
-            List.map (\id -> a [ href (Api.memoryHref [ ( "note", id ) ]) ] [ text (prefix ++ id) ]) ids
+            List.map (\id -> NoteRef.read id [] [ text prefix, NoteRef.pair "TASK" id ]) ids
     in
     div []
         [ div [ class "scope-actions" ]
             ([ Discuss.link "finding" f.ref ]
-                ++ links "Linked TASK · /" f.tasks
+                ++ links "Linked · " f.tasks
                 ++ (if List.isEmpty f.tasks then
-                        links "Check deferral · /" f.suggested
+                        links "Check deferral · " f.suggested
                             ++ [ Ui.btn "ghost" [ class "btn-sm", disabled m.busy, onClick (Draft f "link") ] [ text "Link existing" ]
                                , Ui.btn "ghost" [ class "btn-sm", disabled m.busy, onClick (Draft f "create") ] [ text "Promote to TASK" ]
                                ]

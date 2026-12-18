@@ -43,6 +43,8 @@ import Html.Attributes exposing (attribute, checked, class, classList, disabled,
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
+import NoteRef
+import NoteView
 import Prose
 import Set exposing (Set)
 import Ui exposing (Tone(..))
@@ -508,7 +510,10 @@ holds nd =
             [ Ui.icon Icon.layers
             , span [ title (String.join ", " nd.blocks) ]
                 [ text "Holds up "
-                , a [ href (Api.scopeHref (List.head nd.blocks |> Maybe.withDefault "")) ] [ text (List.head nd.blocks |> Maybe.withDefault "") ]
+                , case ( nd.item, nd.blocks ) of
+                    ( NeedNote _, path :: _ ) -> NoteRef.read path [ class "mono" ] [ text path ]
+                    ( _, path :: _ ) -> a [ href (Api.scopeHref path) ] [ text path ]
+                    _ -> Ui.none
                 , if nd.waiting > 1 then
                     span [ class "muted" ] [ text (" +" ++ String.fromInt (nd.waiting - 1) ++ " more") ]
 
@@ -732,23 +737,14 @@ inboxCard clock phaseIcon phase nd model =
             card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q (AnswerQuestion q)) ]
 
         NeedNote n ->
-            card [ attribute "data-note" n.id ] n (Prose.markdown n.text)
-                [ Images.gallery n.images
-                , if Dict.member key model.sent then Ui.none else controls n (AnswerNote n)
-                , div [ class "need-foot" ]
-                    [ a [ class "mono", href (Api.readHref n.id) ] [ text (n.id ++ " · Read note") ]
-                    , Ui.when n.blocking (Ui.pill Red [] [ text "blocking" ])
-                    , span [ class "grow" ] []
-                    , button [ type_ "button", class "link-btn", onClick (DeleteNote n.id), title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
-                    ]
-                ]
+            answerCard True clock model (Just nd) n (controls n (AnswerNote n))
 
 
 {-| viewNoteCard is a QUESTION note's card outside Needs-you (Memory).
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =
-    case List.filter (\x -> x.note.id == n.id) model.answered of
+    case List.filter (\x -> noteKey x.note == noteKey n) model.answered of
         x :: _ ->
             viewAnswered x
 
@@ -791,16 +787,26 @@ noteCard clock model nd n =
         busy =
             Set.member key model.sending
     in
-    questionNote clock n
-        (a [ class "need-where", href (Api.scopeHref n.scope), title ("asked in " ++ n.scope) ] [ text n.scope ])
-        [ Maybe.map holds nd |> Maybe.withDefault Ui.none
-        , div [ class "need-actions" ]
+    answerCard False clock model nd n
+        (div [ class "need-actions" ]
             [ optionButtons key n.options n.recommended (\o -> AnswerNote n (withNote o (draft key model))) busy
             , freeText key "Or answer in your own words…" model (AnswerNote n)
             ]
+        )
+
+
+answerCard : Bool -> Clock -> Model -> Maybe Need -> Note -> Html Msg -> Html Msg
+answerCard inbox clock model nd n controls =
+    let
+        key = noteKey n
+    in
+    questionShell inbox clock n (NoteRef.link n.kind n.id)
+        [ Maybe.map holds nd |> Maybe.withDefault Ui.none
+        , if Dict.member key model.sent then Ui.none else controls
         , status key model
         , div [ class "need-foot" ]
-            [ a [ class "mono", title n.id, href (Api.readHref n.id) ] [ text (lastSeg n.id ++ " · Read note") ]
+            [ NoteView.inspect n.id
+            , Ui.when (n.scope /= "") (a [ class "need-where", href (Api.scopeHref n.scope) ] [ text ("In " ++ n.scope) ])
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (DeleteNote n.id), title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
             ]
@@ -808,12 +814,16 @@ noteCard clock model nd n =
 
 
 questionNote : Clock -> Note -> Html msg -> List (Html msg) -> Html msg
-questionNote clock n location controls =
-    div [ class "need", classList [ ( "need-design", n.design ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
+questionNote =
+    questionShell False
+
+
+questionShell : Bool -> Clock -> Note -> Html msg -> List (Html msg) -> Html msg
+questionShell inbox clock n location controls =
+    div [ class "need", classList [ ( "need-design", n.design ), ( "inbox-question", inbox ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
         (head clock
-            (kindLabel Icon.messageCircle "Question" Orange)
-            [ Ui.when (n.scope /= "") location
-            , Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
+            location
+            [ Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
             , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
             ]
             n.createdAt
@@ -821,11 +831,6 @@ questionNote clock n location controls =
             :: Images.gallery n.images
             :: controls
         )
-
-
-lastSeg : String -> String
-lastSeg id =
-    String.split "/" id |> List.reverse |> List.head |> Maybe.withDefault id
 
 
 answeredLabel : Html msg
@@ -854,7 +859,8 @@ viewAnswered x =
     in
     div [ class "need need-done", attribute "data-answered" x.note.id ]
         [ div [ class "need-head" ]
-            [ answeredLabel
+            [ NoteRef.link "DECISION" x.note.id
+            , answeredLabel
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (Dismiss x.note.id), title "dismiss" ] [ Ui.icon Icon.x ]
             ]
@@ -862,8 +868,8 @@ viewAnswered x =
         , Images.gallery x.note.images
         , div [ class "answer-quote" ] [ text x.answer ]
         , line Icon.navigation "Steered into " o.steered Api.wsHref
-        , line Icon.rocket "Ready to start: " o.ready Api.scopeHref
-        , line Icon.zap "Unblocked: " others Api.scopeHref
+        , Ui.when (o.ready /= []) (div [ class "outcome" ] (Ui.icon Icon.rocket :: text "Ready to start: " :: List.map (NoteRef.link "TASK") o.ready))
+        , line Icon.zap "Unblocked: " others Api.readHref
         , if List.isEmpty o.sentTo then
             Ui.none
 

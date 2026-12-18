@@ -10,7 +10,60 @@ class AppDialog extends HTMLElement {
   }
 }
 customElements.define('app-dialog', AppDialog);
-customElements.define('note-reader', class extends AppDialog {});
+customElements.define('note-reader', class extends AppDialog {
+  static observedAttributes = ['data-id'];
+  connectedCallback() {
+    super.connectedCallback();
+    const dialog = this.querySelector('dialog');
+    const origin = this.opener?.closest('.inline-note');
+    if (origin && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const from = origin.getBoundingClientRect();
+      const to = dialog.getBoundingClientRect();
+      const x = from.left + from.width / 2 - to.left - to.width / 2;
+      const y = from.top + from.height / 2 - to.top - to.height / 2;
+      dialog.animate([
+        {transform: `translate(${x}px,${y}px) scale(${from.width/to.width},${from.height/to.height})`, opacity: .45},
+        {transform: 'none', opacity: 1}
+      ], {duration: 185, easing: 'ease-out'});
+    }
+    // Nested citations replace the contents, not the dialog. Remember only
+    // presentation state; Elm always requests the actual revision again.
+    this.positions = new Map();
+    this.addEventListener('click', e => {
+      const link = e.target.closest('a[href^="#note="]');
+      if (!link) return;
+      this.positions.set(this.dataset.id, {
+        top: dialog.scrollTop, href: link.href,
+        occurrence: [...dialog.querySelectorAll('a')].filter(a => a.href === link.href).indexOf(link),
+        folds: [...dialog.querySelectorAll('details[open]')].map(el => el.dataset.fold)
+      });
+    });
+  }
+  attributeChangedCallback(_, previous, id) {
+    if (!previous || previous === id) return;
+    this.restore?.disconnect();
+    const dialog = this.querySelector('dialog');
+    dialog.scrollTop = 0;
+    dialog.querySelector('button').focus({preventScroll:true});
+    const saved = this.positions.get(id);
+    if (!saved) return;
+    this.restore = new MutationObserver(() => {
+      if (!dialog.querySelector('.history')) return;
+      this.restore.disconnect();
+      for (const fold of dialog.querySelectorAll('[data-fold]')) {
+        fold.open = saved.folds.includes(fold.dataset.fold);
+      }
+      dialog.scrollTop = saved.top;
+      const links = [...dialog.querySelectorAll('a')].filter(a => a.href === saved.href);
+      links[saved.occurrence]?.focus({preventScroll:true});
+    });
+    this.restore.observe(dialog, {childList:true, subtree:true});
+  }
+  disconnectedCallback() {
+    this.restore?.disconnect();
+    super.disconnectedCallback();
+  }
+});
 
 // The compact picker owns focus across search, effort and reset. Elm
 // removes the whole menu on selection, cancellation or navigation.

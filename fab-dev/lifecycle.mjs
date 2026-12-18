@@ -93,7 +93,8 @@ try {
   await press('Card');
   await press('Answer');
   const answerCard = guide.locator('.answer-slot [data-note="atlas/export/format"]');
-  assert.match(await answerCard.innerText(), /Question.*blocking/s);
+  await answerCard.getByRole('img', {name:'QUESTION'}).waitFor();
+  assert.match(await answerCard.innerText(), /blocking/);
   assert.match(await guide.locator('.task-slot').innerText(), /blocked/);
   const tether = async () => {
     const box = selector => guide.locator(selector).boundingBox();
@@ -106,7 +107,8 @@ try {
   await press('Show connections');
   await tether();
   await press('CSV');
-  assert.match(await answerCard.innerText(), /CSV.*decision.*you.*rev 2/s);
+  await answerCard.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await answerCard.innerText(), /CSV.*you.*rev 2/s);
   assert.match(await guide.locator('.task-slot').innerText(), /Ready.*Not started/s);
   await tether();
   assert.match(await guide.locator('.scope-tree').innerText(), /locale.*inherited.*import\/dates.*outside/s);
@@ -121,7 +123,7 @@ try {
   assert.deepEqual(await schema(), resolved);
   await press('Card');
   await press('rev 2 · just now');
-  assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*question.*rev 1/s);
+  assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*rev 1/s);
   assert.equal(await guide.locator('.anatomy [data-note="atlas/export/format"]').count(), 2);
   await press('Back to task');
   await press('Start…');
@@ -241,7 +243,10 @@ try {
       await press('Next frame');
       await override('No verdict · deliver');
     }
-    if (action === 'Yes') assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes.*decision/s);
+    if (action === 'Yes') {
+      await activity.getByRole('img', {name:'DECISION'}).waitFor();
+      assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes/s);
+    }
   }
   assert.match(await activity.innerText(), /Ready/);
   await page.setViewportSize({width: 375, height: 800});
@@ -265,7 +270,8 @@ try {
   await press('Notes');
   await press('Answer');
   await press('JSON');
-  assert.match(await answerCard.innerText(), /Which format.*JSON.*decision/s);
+  await answerCard.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await answerCard.innerText(), /Which format.*JSON/s);
   await press('Conversations');
   assert.equal(await guide.getByLabel('Task title').inputValue(), title);
   // Previewing a run with a pending edit must not attach its evidence to
@@ -306,9 +312,11 @@ try {
   await phase('build');
   await press('No');
   await phase('build');
-  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*decision.*you/s);
+  await cancelled.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*you/s);
   await press('Notes');
-  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*decision.*you/s);
+  await cancelled.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*you/s);
   await press('Workstreams');
   await phase('build');
   for (let i = 0; i < 3; i++) await press('Next frame');
@@ -395,8 +403,8 @@ try {
   compareSchema(asking, await read(question));
   await note({ id: `${task}/previous`, kind: 'RESULT', text: 'Earlier sample', status: 'DROPPED' });
   await nav('Scopes');
-  await page.locator(`[data-scope="${task}/sample"] .node-icon.tone-cyan[title="result"]`).waitFor();
-  await page.locator(`[data-scope="${task}/previous"] .node-icon.tone-muted[title*="dropped"]`).waitFor();
+  await page.locator(`[data-scope="${task}/sample"] .note-mark[aria-label="RESULT"]`).waitFor();
+  await page.locator(`[data-scope="${task}/previous"] .pill:text-is("dropped")`).waitFor();
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
   await scope.click();
@@ -447,6 +455,7 @@ try {
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   const adopted = await read(task);
   assert(adopted.note.workstream);
+  assert((await read('docs/help')).note.blocked, 'starting work does not release dependents');
   assert.deepEqual(adopted.history.map(n => [n.rev, n.by, n.labels]), [[1, 'AGENT', []], [2, 'USER', ['repo:sample/atlas']]]);
   // The demo deliberately asks for a rerun and simulates the owner merge.
   await page.locator('[data-q]').getByText('Rerun the gate', { exact: true }).click();
@@ -496,6 +505,8 @@ try {
   await page.locator('.history > .note-body').getByText('Which format?').waitFor();
   const reader = page.locator('dialog.reader');
   assert.equal(await reader.locator('.history > .note-body .note-card-text').innerText(), 'CSV');
+  await reader.locator('.reader-bar').getByRole('img', {name:'DECISION'}).waitFor();
+  await reader.locator('.rev summary').getByRole('img', {name:'QUESTION'}).waitFor();
   await page.keyboard.press('Escape');
   await decision.click();
   await reader.getByText('Only partials', {exact:true}).waitFor();
@@ -563,6 +574,13 @@ try {
   const taskTitle = 'Export **monthly** [reports][guide]';
   const taskBrief = '    orders.csv\n    returns.csv\n\n- *Exclude* refunds\n\n[guide]: https://example.org/reports';
   await note({ id: monthly, kind: 'TASK', text: `${taskTitle}\n\n${taskBrief}` });
+  // Two direct waits converge on one indirect wait. The help task has a
+  // second independent blocker. Don't double-count or guess a route.
+  const relatedTask = (id, blockedBy) => note({ id, kind: 'TASK', text: 'Follow-up: ' + id, blockedBy });
+  await relatedTask('docs/template', []);
+  await relatedTask('docs/manual', [monthly, 'docs/template']);
+  await relatedTask('docs/check', [monthly]);
+  await relatedTask('docs/translate', ['docs/manual', 'docs/check']);
   await visit('/memory?note=' + monthly);
   const checkTask = async el => {
     assert.equal(await el.locator('h2 strong').innerText(), 'monthly');
@@ -573,6 +591,12 @@ try {
   await checkTask(current);
   await visit('/scopes?scope=' + monthly);
   assert.equal(await page.locator('.scope-title').innerText(), 'Export monthly reports');
+  const scoped = page.locator(`[data-ready="${monthly}"] a[href^="#note="]`);
+  await scoped.click();
+  await checkTask(current);
+  await reader.getByText('3 waiting').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator(`[data-ready="${monthly}"] a:focus`).waitFor();
   await visit('/');
   await page.locator('[data-queue="Ready"]').first().click();
   const readyRow = page.locator(`[data-item="ready:${monthly}"]`);
@@ -580,6 +604,25 @@ try {
   assert.equal(await readyRow.locator('strong').innerText(), 'Export monthly reports');
   assert.equal(await readyRow.locator('a').count(), 0);
   await checkTask(page.locator(`.inbox-pane [data-ready="${monthly}"] .task-prose`));
+  const pane = page.locator('.inbox-pane');
+  await pane.getByText('3 waiting').waitFor();
+  await pane.getByText('2 directly').waitFor();
+  await pane.getByText('1 more indirectly').click();
+  const indirect = pane.locator('.indirect .dependency');
+  assert.equal(await indirect.locator('.note-path').textContent(), 'docs/translate');
+  await indirect.press('Enter');
+  await reader.getByText('Waiting on 2').waitFor();
+  await reader.locator('.dependency').filter({hasText:'docs/manual'}).click();
+  await reader.getByText('docs/template', {exact:true}).waitFor();
+  await page.goBack();
+  await reader.locator('.dependency:focus').filter({hasText:'docs/manual'}).waitFor();
+  await page.keyboard.press('Escape');
+  await pane.locator('.indirect[open] .dependency:focus').waitFor();
+  assert.equal(await readyRow.getAttribute('aria-pressed'), 'true');
+  await pane.getByRole('link', {name:'Read note & history'}).click();
+  await checkTask(current);
+  await page.goBack();
+  await reader.waitFor({state:'hidden'});
   await page.locator(`.inbox-pane [data-start="${monthly}"]`).click();
   assert.equal(await page.locator('[name=title]').inputValue(), taskTitle);
   assert.equal(await page.locator('[name=brief]').inputValue(), taskBrief.trim());
@@ -932,8 +975,8 @@ try {
   const moved = await page.request.post('/v1/scopes/gallery%2Fexport/move', { data: { to: 'archive/export' } });
   assert.equal(moved.status(), 200, await moved.text());
   await visit('/memory?note=archive%2Fexport');
-  await reader.getByRole('link', { name: 'docs/view · rev 1' }).click();
-  await reader.getByRole('link', { name: 'archive/export/check · rev 3 · image #2' }).click();
+  await reader.getByRole('link', { name: 'DECISION docs/view · rev 1' }).click();
+  await reader.getByRole('link', { name: /archive\/export\/check · rev 3 · image #2/ }).click();
   const checkLanding = async () => {
     await reader.locator('.pinned-image img').evaluate(img => img.decode());
     assert(await reader.evaluate(el => {

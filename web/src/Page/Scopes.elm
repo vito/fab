@@ -12,6 +12,8 @@ import Html.Attributes exposing (attribute, class, classList, href, style, title
 import Html.Events exposing (onClick)
 import Html.Keyed as Keyed
 import Icon
+import NoteRef
+import NoteView
 import Page.Findings as Findings
 import Json.Decode as Json
 import Needs
@@ -311,37 +313,6 @@ node model ss s =
 
         isCollapsed =
             Set.member s.path model.collapsed
-
-        droppedResult =
-            s.kind == "RESULT" && s.status == "DROPPED"
-
-        ( i, tone ) =
-            if s.phase /= "" then
-                ( Ui.phaseIcon s.phase, "tone-blue" )
-
-            else if droppedResult then
-                ( Icon.circleX, "tone-muted" )
-
-            else
-                case s.kind of
-                    "TASK" ->
-                        if s.status == "DONE" then
-                            ( Icon.circleCheck, "tone-green" )
-
-                        else
-                            ( Icon.listTodo, "tone-blue" )
-
-                    "QUESTION" ->
-                        ( Icon.circleQuestionMark, if s.status == "OPEN" then "tone-orange" else "tone-muted" )
-
-                    "RESULT" ->
-                        ( Icon.fileText, "tone-cyan" )
-
-                    "DECISION" ->
-                        ( Icon.lightbulb, "tone-purple" )
-
-                    _ ->
-                        ( if isCollapsed then Icon.folder else Icon.folderOpen, "tone-muted" )
     in
     div [ class "node-wrap", style "padding-left" ("min(" ++ String.fromInt (s.depth * 18) ++ "px, 16vw)") ]
         [ if kids then
@@ -364,15 +335,16 @@ node model ss s =
             , Html.Events.preventDefaultOn "click" (Json.succeed ( Select s.path, True ))
             ]
             [ span [ class "node-name" ]
-                [ span [ class "node-icon", class tone, title (if droppedResult then "result · dropped" else String.toLower s.kind) ] [ Ui.icon i ]
-                , span [ class "node-seg" ] [ text seg ]
+                [ if s.kind == "" then
+                    span [ class "node-seg" ] [ Ui.icon (if isCollapsed then Icon.folder else Icon.folderOpen), text seg ]
+                  else
+                    NoteRef.pair s.kind seg
                 , Ui.when (s.title /= "") (span [ class "node-title" ] [ Prose.scopeTitle s ])
                 ]
             , span [ class "node-badges" ]
                 (List.filter ((/=) Ui.none)
                     [ if s.phase /= "" then Ui.phasePill s.phase else Ui.none
-                    , if s.ready then Ui.pill Green [ title "ready to start" ] [ Ui.icon Icon.rocket, text "ready" ] else Ui.none
-                    , if s.blocked then Ui.pill Red [] [ Ui.icon Icon.ban, text "blocked" ] else Ui.none
+                    , NoteView.status s
                     , if s.questions > 0 then
                         Ui.pill Orange [ title (Ui.plural s.questions "open question" ++ (if s.blocking > 0 then ", " ++ String.fromInt s.blocking ++ " blocking" else "")) ] [ Ui.icon Icon.messageCircle, text (String.fromInt s.questions) ]
 
@@ -408,7 +380,7 @@ rail shared model =
                     [ Ui.when (x.title /= "") (div [ class "scope-title" ] [ Prose.scopeTitle x ])
                     , Ui.when (x.kind /= "")
                         (a [ class "scope-reader", href (Api.readHref x.path) ]
-                            [ Ui.icon Icon.notebookPen, text (if x.hasBody then "Read full note" else "Title only · View note") ]
+                            [ NoteRef.pair x.kind x.path, text (if x.hasBody then "Read full note" else "Title only · View note") ]
                         )
                     ]
 
@@ -462,10 +434,7 @@ rail shared model =
                 (List.map
                     (\r ->
                         div [ class "list-item ready-line", attribute "data-ready" r.id ]
-                            [ span [ class "note-line-text" ]
-                                [ a [ class "ellipsis", href (Api.readHref r.id) ] [ text (Prose.titleText r.title r.brief) ]
-                                , span [ class "mono faint" ] [ text r.id ]
-                                ]
+                            [ NoteRef.read r.id [ class "grow" ] [ NoteView.readyRow r ]
                             , if r.id == model.selected && model.reviewed /= "" && Api.revisionKey r /= model.reviewed then
                                 span [ class "small", attribute "role" "alert" ]
                                     [ text "This brief changed after acceptance. "

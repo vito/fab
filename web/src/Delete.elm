@@ -15,6 +15,7 @@ import Html exposing (Html, b, div, input, li, span, text, ul)
 import Html.Attributes exposing (attribute, class, disabled, placeholder, value)
 import Html.Events exposing (onClick, onInput)
 import Icon
+import NoteRef
 import Ui exposing (Tone(..))
 
 
@@ -311,7 +312,7 @@ preview model p busy =
         (Html.details [ class "delete-sec" ]
             [ Html.summary [] [ text (Ui.plural (List.length p.notes) "note" ++ ", with every revision") ]
             , div [ class "delete-list" ]
-                (List.map (\n -> div [ class "row" ] [ Ui.pill Muted [] [ text (String.toLower n.kind) ], span [ class "mono" ] [ text n.id ], span [ class "muted ellipsis" ] [ text n.title ] ]) p.notes)
+                (List.map (\n -> div [ class "row" ] [ NoteRef.link n.kind n.id, span [ class "muted ellipsis" ] [ text n.title ] ]) p.notes)
             ]
         )
     , references p

@@ -12,20 +12,18 @@
 .guide .paper::before { content: ''; position: absolute; inset: 0; z-index: -1; background: radial-gradient(circle, color-mix(in srgb, var(--fg-faint) 24%, transparent) .8px, transparent 1px) center / 20px 20px; mask-image: radial-gradient(ellipse, black 35%, transparent 80%); }
 .guide .note-card, .guide .need, .guide .ready-card, .guide .activity-card { box-shadow: var(--shadow); padding: 20px 24px; gap: 10px; border-radius: 16px; cursor: default; display: flex; flex-direction: column; }
 .guide .note-card-id, .guide .need-foot, .guide .ready-meta { font-size: 13px; color: var(--fg-muted); }
-.guide .note-card-text, .guide .need-text, .guide .ready-title { font-size: 21px; font-weight: 600; letter-spacing: -.025em; }
+.guide .note-card-text, .guide .need-text { font-size: 21px; font-weight: 600; letter-spacing: -.025em; }
 .guide .pill { font-size: 13px; height: 25px; color: color-mix(in srgb, var(--tone) 50%, var(--fg)); }
 .guide .pill .icon { font-size: 14px; }
-.guide .ready-meta { order: -1; }
 .guide .ready-foot { margin-top: auto; }
 .guide .need-head, .guide .note-card-foot { font-size: 13px; }
 .guide .need-head .need-kind { font-size: 14px; color: var(--fg); }
-.guide .need-foot { order: -1; }
 .guide .need { animation: none; gap: 6px; }
 .guide .station.active .pill.tone-blue { background: color-mix(in srgb, var(--tone) 28%, var(--surface)); }
 .guide .options { display: flex; gap: 12px; }
 .guide .options .btn { flex: 1; height: 38px; font-size: 15px; }
 .guide .pair, .guide .launch { width: min(368px, 100%); position: relative; margin: 30px auto 66px; }
-.guide :is(.launch, .proposal-text, .brief-preview, .ready-title, .note-card .label, .evidence) { overflow-wrap: anywhere; }
+.guide :is(.launch, .proposal-text, .brief-preview, .task-prose, .note-card .label, .evidence) { overflow-wrap: anywhere; }
 .guide .task-slot > *, .guide .answer-slot > * { min-height: 176px; justify-content: space-between; }
 .guide .answer-slot .btn-ghost { margin-left: -12px; color: var(--accent); }
 .guide .tether { display: grid; height: 104px; place-items: center; position: relative; color: var(--red); }

@@ -965,7 +965,7 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blockers, waiting := x.dependencies(n.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"note": view, "history": hist, "blockers": blockers, "waiting": waiting, "ready": x.Ready(n.ID)})
+	writeJSON(w, http.StatusOK, map[string]any{"note": view, "history": hist, "blockers": blockers, "waiting": waiting})
 }
 
 // needs returns active waits and, separately, all other open questions.

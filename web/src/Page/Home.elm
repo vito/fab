@@ -1,4 +1,4 @@
-module Page.Home exposing (Model, Msg, Prefill, card, init, jump, reload, subscriptions, update, view)
+module Page.Home exposing (Model, Msg, Prefill, init, jump, reload, subscriptions, update, view)
 
 {-| The factory floor: Build → Gate → Deliver side by side, three recent
 cards a lane, with Needs you and Latest updates beside them. Every count
@@ -11,12 +11,15 @@ import Json.Decode as D
 import Api exposing (CatalogModel, Need, Ready, Summary)
 import Browser.Dom as Dom
 import Delete
+import Discuss
 import Dict
 import Html exposing (Html, a, div, form, h1, input, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, title, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
+import NoteRef
+import NoteView
 import ModelPicker
 import Needs
 import Prose
@@ -92,6 +95,8 @@ type alias Model =
     , search : Maybe String
     , needs : List Need
     , ready : List Ready
+    , detail : Maybe Api.NoteHistory
+    , detailRequest : Int
     , models : List CatalogModel
     , errors : Dict.Dict String String
     , composer : Composer
@@ -104,6 +109,7 @@ type Msg
     = GotWorkstreams Int (Result Api.Error (List Summary))
     | GotNeeds Int (Result Api.Error (List Need))
     | GotReady Int (Result Api.Error (List Ready))
+    | GotDetail Int (Result Api.Error Api.NoteHistory)
     | Resize Int
     | Switch Queue
     | Pick Queue String
@@ -133,7 +139,7 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = [], needs = [], ready = [], models = [], errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
+            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
             , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }
@@ -354,6 +360,31 @@ receivedNeeds needs model =
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
 update shared msg model =
     let
+        ( next, cmd ) =
+            step shared msg model
+
+        requestId = model.detailRequest + 1
+
+        changed =
+            next.selection /= model.selection || next.reading /= model.reading || next.narrow /= model.narrow
+                || Dict.get "Ready" next.applied /= Dict.get "Ready" model.applied
+    in
+    if changed && next.queue == Just Tasks && (not next.narrow || next.reading) then
+        case List.filter (\r -> r.waiting > 0 && Just (itemKey (Start r)) == next.selection) next.ready |> List.head of
+            Just r ->
+                ( { next | detailRequest = requestId, detail = if next.selection == model.selection then model.detail else Nothing }
+                , Cmd.batch [ cmd, Api.getNote r.id (GotDetail requestId) ]
+                )
+
+            Nothing ->
+                ( { next | detail = Nothing }, cmd )
+    else
+        ( next, cmd )
+
+
+step : Shared -> Msg -> Model -> ( Model, Cmd Msg )
+step shared msg model =
+    let
         composer =
             model.composer
 
@@ -387,6 +418,12 @@ update shared msg model =
 
         GotReady g result ->
             receive g "Ready" result (\rs fresh -> ( settle { fresh | ready = rs }, Cmd.none ))
+
+        GotDetail requestId result ->
+            if requestId == model.detailRequest then
+                ( { model | detail = Result.toMaybe result }, Cmd.none )
+            else
+                ( model, Cmd.none )
 
         Resize width ->
             ( { model | narrow = width <= 820 }, Cmd.none )
@@ -767,14 +804,10 @@ readyNow model =
             ( r.id
             , div [ class "floor-ready-row" ]
                 [ Html.button [ class "floor-ready-main", onClick (Pick Tasks (itemKey (Start r))), title r.id ]
-                    [ Html.strong [ class "ellipsis" ] [ text (Prose.titleText r.title r.brief) ]
-                    , span [ class "floor-line" ]
-                        [ span [ class "mono ellipsis" ] [ text r.id ]
-                        , impact r.waiting
-                        , Ui.when (Dict.member r.id (Needs.justReady model.cards)) (span [ class "tone-green" ] [ text "Just unblocked" ])
-                        ]
+                    [ NoteView.readyRow r
+                    , Ui.when (Dict.member r.id (Needs.justReady model.cards)) (span [ class "tone-green" ] [ text "Just unblocked" ])
                     ]
-                , Ui.btn "" [ onClick (StartReady r), attribute "data-start" r.id, title ("fill the composer to start a workstream at " ++ r.id) ] [ Ui.icon Icon.play, text "Start…" ]
+                , NoteView.start "" r (StartReady r)
                 ]
             )
     in
@@ -815,10 +848,10 @@ needsRail shared model =
             in
             ( key
             , Html.button [ class "floor-need", onClick (Pick Waiting key), attribute "data-need" n.id, title (needPath n ++ "\n" ++ summary) ]
-                [ span [ class "floor-line" ] [ span [ class "mono ellipsis grow" ] [ text (needPath n) ], Ui.timeAgo shared.clock n.at ]
+                [ span [ class "floor-line" ] [ needIdentity n Ui.none, Ui.timeAgo shared.clock n.at ]
                 , Html.strong [ class "floor-clamp" ] [ text summary ]
                 , span [ class "floor-line" ]
-                    [ impact n.waiting
+                    [ NoteView.waiting n.waiting
                     , span [ class "ellipsis" ] [ text (if not (List.isEmpty n.idle) then "Agent waiting" else hint) ]
                     , span [ class "grow" ] []
                     , span [ class "floor-answer" ] [ text "Answer", Ui.icon Icon.arrowRight ]
@@ -916,14 +949,18 @@ inboxList shared model queue =
         ]
 
 
-impact : Int -> Html Msg
-impact n =
-    Ui.when (n > 0) (span [ class "inbox-impact" ] [ Ui.icon Icon.zap, text ("Unblocks " ++ String.fromInt n) ])
-
-
 needPath : Need -> String
 needPath n =
-    if n.ws == "" then n.id else n.ws
+    case n.item of
+        Api.NeedNote note -> note.id
+        _ -> if n.ws == "" then n.id else n.ws
+
+
+needIdentity : Need -> Html msg -> Html msg
+needIdentity n icon =
+    case n.item of
+        Api.NeedNote note -> NoteRef.pair note.kind note.id
+        _ -> span [ class "mono grow ellipsis" ] [ icon, text (needPath n) ]
 
 
 {-| needText is a need's first line and what kind of answer it takes ("" for
@@ -957,7 +994,13 @@ letter shared model item =
                 , attribute "aria-pressed" (if Just key == model.selection then "true" else "false")
                 , title (path ++ "\n" ++ summary)
                 ]
-                [ span [ class "inbox-line" ] [ queueIcon q, span [ class "mono grow ellipsis" ] [ text path ], Ui.timeAgo shared.clock at ]
+                [ span [ class "inbox-line" ]
+                    [ case item of
+                        Start _ -> NoteRef.pair "TASK" path
+                        Ask n -> needIdentity n (queueIcon q)
+                        Work _ -> span [ class "mono grow ellipsis" ] [ queueIcon q, text path ]
+                    , Ui.timeAgo shared.clock at
+                    ]
                 , Html.strong [ class "ellipsis" ] [ text summary ]
                 , span [ class "inbox-line" ] info
                 ]
@@ -969,10 +1012,10 @@ letter shared model item =
                 ( summary, hint ) = needText n
             in
             row (needPhase model n) (needPath n) n.at summary
-                [ impact n.waiting, text (if hint == "" then "Waiting for you" else hint) ]
+                [ NoteView.waiting n.waiting, text (if hint == "" then "Waiting for you" else hint) ]
 
         Start r ->
-            row Tasks r.id r.at (Prose.titleText r.title r.brief) [ impact r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
+            row Tasks r.id r.at (Prose.titleText r.title r.brief) [ NoteView.waiting r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
 
         Work w ->
             let
@@ -1002,11 +1045,19 @@ reader shared model =
                         ]
 
                 Just (Start r) ->
-                    div [ attribute "data-ready" r.id ]
-                        [ detailHead shared (queueTag Tasks) r.id r.at
-                        , Prose.task False r.title (r.briefIndent ++ r.brief)
-                        , div [ class "row" ] [ text (String.join ", " r.repos), span [ title (String.join ", " r.unblocks) ] [ impact r.waiting ] ]
-                        , Ui.btn "" [ onClick (StartReady r), attribute "data-start" r.id ] [ Ui.icon Icon.play, text "Start…" ]
+                    let
+                        history =
+                            model.detail |> Maybe.andThen (\h ->
+                                if h.note.id == r.id && h.note.rev == r.rev && h.note.blocks == r.unblocks && List.length h.waiting == r.waiting then
+                                    Just h
+                                else
+                                    Nothing
+                            )
+                    in
+                    div []
+                        [ NoteView.readyCard r (NoteRef.link "TASK" r.id) (text (NoteView.revision shared.clock.now r))
+                            [ NoteView.inspect r.id, Discuss.link "note" r.id ] (StartReady r)
+                        , NoteView.dependencies r.unblocks r.waiting history
                         , destination "Open scope" (Api.scopeHref r.id)
                         ]
 
@@ -1251,25 +1302,3 @@ deliveryBadge w =
 
         _ ->
             Ui.pill Orange [ title "No current delivery verdict" ] [ Ui.icon Icon.circleDashed, text "Gate: no verdict" ]
-
-
-card : Ready -> Maybe String -> Html msg -> Html msg -> msg -> Html msg
-card r justReady path info start =
-    div [ class "ready-card", classList [ ( "fresh", justReady /= Nothing ) ], attribute "data-ready" r.id ]
-        [ div [ class "ready-title" ] [ text (Prose.titleText r.title r.brief) ]
-        , div [ class "ready-meta" ]
-            [ path
-            , Ui.when (r.repos /= []) (span [] [ text (String.join ", " r.repos) ])
-            ]
-        , case justReady of
-            Just by ->
-                div [ class "hint tone-green" ] [ Ui.icon Icon.zap, text "Just unblocked by your answer to ", Ui.mono by ]
-
-            Nothing ->
-                Ui.none
-        , div [ class "ready-foot" ]
-            [ info
-            , span [ class "grow" ] []
-            , Ui.btn "" [ onClick start, attribute "data-start" r.id, title ("fill the composer to start a workstream at " ++ r.id) ] [ Ui.icon Icon.play, text "Start…" ]
-            ]
-        ]

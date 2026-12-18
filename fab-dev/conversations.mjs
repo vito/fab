@@ -673,7 +673,7 @@ try {
   assert.deepEqual(await lookup('path=imp'), []);
   await toggleRelated.click();
   await related.getByText('Mentions · 1').click();
-  await related.getByText('TASK /atlas/import').click();
+  await related.getByRole('link', {name: 'TASK /atlas/import', includeHidden:true}).click();
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
   await hits.getByText('Mentioned · Turn 1 · You').click();
   await focused(`#turn-${id}-1`);
@@ -761,7 +761,7 @@ try {
   await backupLink.getByText('1 pending').waitFor();
   const panel = page.locator('.proposal-panel');
   const taskCard = panel.locator('[data-path="atlas/export"]');
-  await history.getByText(/TASK .*Review/).click();
+  await history.getByRole('button', {name:/TASK .*Review/}).click();
   await taskCard.getByText('Revision of r1').waitFor();
   assert.match(await taskCard.innerText(), /− atlas\/import/);
   assert.match(await taskCard.innerText(), /− Include all fields/);
@@ -813,7 +813,7 @@ try {
   await reload();
   await button('Proposals · 1').click();
   await button('Dismiss').click();
-  await history.getByText(/Dismissed DECISION/).waitFor();
+  await history.locator('.proposal-ref').filter({hasText:'Dismissed /'}).waitFor();
   await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
   await exportsLink.getByText('2 pending').click();
   await button('Proposals · 2').click();
@@ -839,20 +839,22 @@ try {
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   await taskCard.getByText('Accept', { exact: true }).click();
   await link(exportsID).getByText('1 pending').waitFor();
-  await history.getByText(/Accepted TASK/).waitFor();
+  await history.getByRole('link', {name:/Accepted TASK/}).waitFor();
   assert(await history.getByText('Checking returns…').isVisible());
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   assert.equal((await exportNote()).history.length, 2);
   assert.deepEqual((await exportNote()).note.blockedBy, []);
   await button('Dismiss').click();
-  await history.getByText(/Dismissed DECISION/).waitFor();
+  await history.locator('.proposal-ref').filter({hasText:'Dismissed /'}).waitFor();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
   await toggleRelated.click();
   await shot('demo-related');
-  await page.locator('.chat-related').getByText('TASK /atlas/export').click();
+  await page.locator('.chat-related').getByRole('link', {name: 'TASK /atlas/export', includeHidden:true}).click();
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
   await page.waitForURL('/conversations?path=atlas%2Fexport');
+  // The existing thread keeps its search field while the route changes.
+  await page.locator('dialog.reader').waitFor({state:'hidden'});
   assert.equal(await search.inputValue(), '/atlas/export');
   const accepted = hits.filter({ hasText: 'Accepted proposal' });
   const inspected = hits.filter({ hasText: 'Inspected' });
@@ -973,7 +975,7 @@ try {
   await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Try again shortly' } }), { times: 1 });
   await acceptStart.click();
   await panel.getByText('Start failed: Try again shortly').waitFor();
-  await panel.getByText('Accepted TASK').waitFor();
+  await panel.getByRole('link', {name:/Accepted TASK/}).waitFor();
   const [acceptedDraft] = await (await page.request.get(retryURL)).json();
   assert.equal(acceptedDraft.state, 'accepted');
   await button('Close ×').click();
@@ -1057,7 +1059,11 @@ try {
     assert.equal(await rewriteField.inputValue(), rewrite);
   };
   await followReceipt(panel.getByText('Check readiness →'));
-  await followReceipt(panel.getByText('Accepted TASK'));
+  await panel.getByRole('link', {name:/Accepted TASK/}).click();
+  await page.locator('dialog.reader .history').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog.reader').waitFor({state:'hidden'});
+  assert.equal(await rewriteField.inputValue(), rewrite);
   assert.deepEqual(otherWrites, []);
   await button('Retry Start').click();
   await followReceipt(panel.getByText('Workstream started →'));
@@ -1166,10 +1172,23 @@ try {
   await toggleRelated.click();
   await related.getByText('Mentions · 2').click();
   const original = page.url();
+  await box.fill('Unsent follow-up');
   const citation = history.getByRole('link', { name: 'source' }).first();
-  for (const object of [related.getByText('TASK /jump/here'), related.getByText('Workstream', { exact: true }),
+  for (const object of [related.getByRole('link', {name: 'TASK /jump/here', includeHidden:true}), related.getByText('Workstream', { exact: true }),
     history.locator('.mine .chat-object').first(), history.locator('.mine .chat-object').last(), citation]) {
     const destination = new URL(await object.getAttribute('href'), original).href;
+    if (new URL(destination).hash.startsWith('#note=')) {
+      await object.click();
+      await page.locator('dialog.reader').getByText('Move this later').waitFor();
+      assert.equal(await page.locator('dialog.reader').getByText('Discuss', {exact:true}).getAttribute('target'), '_blank');
+      await page.keyboard.press('Escape');
+      await page.locator('dialog.reader').waitFor({state:'hidden'});
+      assert.equal(page.url(), original);
+      assert.equal(await box.inputValue(), 'Unsent follow-up');
+      assert(await object.evaluate(el => document.activeElement === el));
+      assert.equal(await unsaved.inputValue(), 'Not saved yet');
+      continue;
+    }
     const opened = page.context().waitForEvent('page', { timeout: 5000 });
     await object.click();
     const tab = await opened;
@@ -1193,11 +1212,11 @@ try {
   await toggleRelated.click();
   await postJSON('/v1/scopes/jump%2Fhere/move', { to: 'jump/there' });
   await toggleRelated.click();
-  await related.getByText('TASK /jump/there').first().waitFor();
-  assert.equal(await related.getByText('TASK /jump/here').count(), 0);
+  await related.getByRole('link', {name: 'TASK /jump/there', includeHidden:true}).first().waitFor();
+  assert.equal(await related.getByRole('link', {name: 'TASK /jump/here', includeHidden:true}).count(), 0);
   const movedLink = history.locator('.mine .chat-object').first();
   assert.equal(await movedLink.textContent(), '/jump/here');
-  assert.equal(await movedLink.getAttribute('href'), '/memory?note=jump%2Fthere');
+  assert.equal(await movedLink.getAttribute('href'), '#note=jump%2Fthere');
   assert.equal(await unsaved.inputValue(), 'Not saved yet');
   console.log('✔ same-thread jumps, Back and refreshed paths preserve proposal edits');
 
@@ -1306,7 +1325,7 @@ try {
   await page.reload();
   await button('Proposals · 1').waitFor();
   const withdrawn = history.locator('.withdrawal');
-  await withdrawn.getByText('Withdrawn by chief · TASK · /probe/csv').waitFor();
+  await withdrawn.getByText('Withdrawn by chief · /probe/csv').waitFor();
   await withdrawn.getByText('Covered by the combined export.').waitFor();
   await withdrawn.getByText('View draft').click();
   await withdrawn.locator('.proposal-text').getByText('Export CSV only').waitFor();
@@ -1402,7 +1421,7 @@ try {
   assert.equal(await panel.locator('details del').evaluate(el => getComputedStyle(el).display), 'block');
   assert.equal((await panel.locator('details ins').innerText()).trim(), '+ Which ~~old~~ **format**?');
   await button('Accept').click();
-  await history.getByText(/Accepted QUESTION/).waitFor();
+  await history.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
   assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);
   await probe([{ kind: 'TASK', id: 'probe/b/child', text: 'Export' },
     { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
@@ -1436,8 +1455,8 @@ try {
   await panel.waitFor({ state: 'detached' });
   assert.equal((await page.request.get('/v1/notes/reports%2Forders%2Fprivacy')).status(), 200);
   assert.deepEqual((await (await page.request.get(ops + '/proposals')).json()).map(p => p.state), ['accepted', 'accepted']);
-  await related.getByText('TASK /reports/orders').waitFor({ state: 'attached' });
-  assert.equal(await related.getByText('TASK /orders/draft').count(), 0);
+  await related.getByRole('link', {name: 'TASK /reports/orders', includeHidden:true}).waitFor({ state: 'attached' });
+  assert.equal(await related.getByRole('link', {name: 'TASK /orders/draft', includeHidden:true}).count(), 0);
   console.log('✔ subtree move and owner-confirmed single-note deletion');
 
   await postJSON('/v1/notes', { id: 'reports/ship', kind: 'TASK', text: 'Publish reports', blockedBy: ['reports/orders'] });
@@ -1465,15 +1484,16 @@ try {
   const lastChief = history.locator('article:not(.mine)').last();
   assert.equal(await lastOwner.locator('code a').getAttribute('href'), '/ws/fab/intake/triage-box');
   assert.equal(await lastOwner.locator('strong a').getAttribute('href'), '/scopes?scope=inbox');
-  assert.equal(await lastChief.locator('code a').getAttribute('href'), '/memory?note=inbox%2Fretention');
+  assert.equal(await lastChief.locator('code a').getAttribute('href'), '#note=inbox%2Fretention');
   assert.deepEqual(await lastChief.locator('.chat-object').allTextContents(), ['/fab/intake/triage-box', 'inbox/retention']);
-  const [branchIcon, noteIcon] = await lastChief.locator('.chat-object .icon').evaluateAll(icons => icons.map(icon => icon.outerHTML));
+  await lastChief.locator('.chat-object [aria-label="DECISION"]').waitFor();
+  const [branchIcon] = await lastChief.locator('.chat-object .icon').evaluateAll(icons => icons.map(icon => icon.outerHTML));
   const firstChief = history.locator('article:not(.mine)').first();
   assert.deepEqual(await firstChief.locator('.chat-object').allTextContents(), ['/inbox/limits']);
   assert.equal(await firstChief.locator('pre a, a a').count(), 0);
   await toggleRelated.click();
   assert.equal(await toggleRelated.innerText(), 'Related · 1 outcome · 4 referenced');
-  assert.equal(await related.getByText('DECISION /inbox/retention').count(), 1);
+  assert.equal(await related.getByRole('link', {name:'DECISION /inbox/retention'}).count(), 1);
   assert.equal(await related.locator('a:visible').last().textContent(), 'Turn 35');
   await button('Latest ↓').click();
   await shot('inline-outcomes');
@@ -1485,7 +1505,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await related.getByText('Mentions · 3').click();
   await related.getByText('Inspections · 1').click();
-  const readsRow = related.locator('.row').filter({ hasText: 'DECISION /inbox/archive' });
+  const readsRow = related.locator('.row').filter({ has: page.getByRole('link', {name:'DECISION /inbox/archive'}) });
   assert.equal(await readsRow.count(), 1);
   await readsRow.getByText('+35 turns').click();
   assert.equal(await readsRow.locator('a[href*="?turn="]').count(), 36);
@@ -1511,17 +1531,18 @@ try {
   await page.unroute(endpoint);
   const checkActions = async () => {
     await history.getByText('Read 32 notes, 1 note list · 4 other tool calls · 1 error').waitFor();
-    assert.deepEqual(await actions.allInnerTexts(), [
+    assert.deepEqual(await actions.allTextContents(), [
       'Wrote · shipping/csv-2', 'Started · shipping/csv-2', 'Answered prompt · shipping/csv-2',
     ]);
     const targets = actions.locator('a.chat-object');
     assert.deepEqual(await targets.evaluateAll(links => links.map(a => [a.getAttribute('href'), a.title, a.getAttribute('aria-label')])), [
-      ['/memory?note=shipping%2Fcsv-2', 'TASK /shipping/csv-2', 'TASK /shipping/csv-2'],
+      ['#note=shipping%2Fcsv-2', 'TASK /shipping/csv-2', 'TASK /shipping/csv-2'],
       ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2', 'Workstream /shipping/csv-2'],
       ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2', 'Workstream /shipping/csv-2'],
     ]);
     assert.deepEqual(await targets.locator('.icon').evaluateAll(icons => icons.map(icon => icon.outerHTML)),
-      [noteIcon, branchIcon, branchIcon]);
+      [branchIcon, branchIcon]);
+    assert.equal(await targets.first().locator('.note-mark').getAttribute('aria-label'), 'TASK');
     assert.equal(await history.locator('.chat-detail').count(), 40);
     assert.equal(await history.locator('.chat-detail.errored summary').textContent(), 'writeNote · Error');
     assert.equal(await history.getByText('No result recorded').count(), 1);
@@ -1541,7 +1562,12 @@ try {
   await button('Proposals · 1').click();
   await panel.getByText('Edit', { exact: true }).click();
   await unsaved.fill('Keep my unsaved rule');
-  assert.equal(await actions.first().locator('a').getAttribute('target'), '_blank');
+  assert.equal(await actions.last().locator('a').getAttribute('target'), '_blank');
+  await actions.first().locator('a').click();
+  await page.locator('dialog.reader .history').waitFor();
+  await page.goBack();
+  await page.locator('dialog.reader').waitFor({state:'hidden'});
+  assert.equal(await unsaved.inputValue(), 'Keep my unsaved rule');
   await reload();
   await search.fill('noted shipping');
   await page.getByText('No matches.', { exact: true }).waitFor();
