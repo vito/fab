@@ -887,7 +887,7 @@ type BriefQuery struct {
 //     resolved, what settled it (an answer, a task done);
 //   - nothing from siblings.
 //
-// Sections, in order: needs your answer (by leverage, then age) → waiting
+// Sections, in order: open questions (by leverage, then age) → waiting
 // on → constraints → decisions → open and completed tasks → results → agent's reading →
 // recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
 func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
@@ -1126,7 +1126,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		}
 		return " · " + strings.Join(parts, " · ")
 	}
-	section("NEEDS YOUR ANSWER", needs, func(n Note) string {
+	section("OPEN QUESTIONS", needs, func(n Note) string {
 		var opts []string
 		rec := ""
 		for i, o := range n.Options {

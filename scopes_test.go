@@ -53,6 +53,27 @@ func task(id string, blockedBy ...string) Note {
 	return Note{ID: id, Kind: "TASK", Status: "OPEN", Text: id, BlockedBy: blockedBy}
 }
 
+func TestExplicitWaits(t *testing.T) {
+	notes := []Note{task("w"), q("w/q", true, 1), q("w/parked", false, 2)}
+	for _, phase := range []string{"done", "abandoned", "failed"} {
+		x := BuildNoteIndex(notes, []Workstream{{ID: "w", Phase: phase}}, []AgentRow{{WS: "w", State: "IDLE"}})
+		if needs, other := x.Needs(nil, nil); len(needs) != 0 || len(other) != 2 {
+			t.Errorf("%s with idle agent: %v, %v", phase, needs, other)
+		}
+		if phase == "failed" {
+			retry := Question{ID: "w:retry", Kind: "failed", WS: "w"}
+			needs, _ := x.Needs([]Question{retry}, nil)
+			if len(needs) != 1 || needs[0].ID != retry.ID {
+				t.Errorf("missing retry: %v", needs)
+			}
+		}
+	}
+	x := BuildNoteIndex(notes, []Workstream{{ID: "w", Phase: "build", WaitingOn: []string{"w/parked"}}}, nil)
+	if needs, _ := x.Needs(nil, nil); len(needs) != 2 {
+		t.Errorf("missing explicit factory wait: %v", needs)
+	}
+}
+
 func TestBlockingQuestions(t *testing.T) {
 	closed := q("w/old", true, 1)
 	closed.Status = "DROPPED"
@@ -130,17 +151,11 @@ func TestLeverage(t *testing.T) {
 	}
 
 	// Needs-you: leverage, then age.
-	var open []Note
-	for _, n := range notes {
-		if n.NeedsAnswer() {
-			open = append(open, n)
-		}
-	}
 	qs := []Question{{ID: "fab/notes:Q-1", WS: "fab/notes", Key: "Q-1", AskedAt: at(0)}}
 	// A prompt an agent asked holds that agent: its workstream weighs as
 	// one with an agent idle and waiting, though another agent runs there.
 	prompts := []PromptRecord{{Prompt: Prompt{ID: "p1", Requester: &PromptRequester{AgentHandle: "b3"}, CreatedAt: at(9)}, WS: "fab/notes"}}
-	needs := x.Needs(qs, open, prompts)
+	needs, other := x.Needs(qs, prompts)
 	if p := needs[2]; p.ID != "fab/notes:p1" || p.Leverage != WeightIdleWorkstream || !slices.Equal(p.Idle, []string{"fab/notes"}) {
 		t.Errorf("a prompt's need: %+v", p)
 	}
@@ -154,8 +169,8 @@ func TestLeverage(t *testing.T) {
 	if needs[1].ID != "fab/intake/naming" || needs[1].Leverage != 3 || needs[1].Waiting != 3 {
 		t.Errorf("second need: %+v", needs[1])
 	}
-	if last := needs[len(needs)-1]; last.ID != "fab/intake/triage-box/nit" || last.Leverage != 0 {
-		t.Errorf("last need: %+v", last)
+	if len(other) != 3 || other[0].ID != "loop/a" || other[1].ID != "loop/b" || other[2].ID != "fab/intake/triage-box/nit" {
+		t.Errorf("other open questions: %+v", other)
 	}
 	// Ties go to the oldest.
 	ones := []string{}
@@ -164,7 +179,7 @@ func TestLeverage(t *testing.T) {
 			ones = append(ones, nd.ID)
 		}
 	}
-	if !slices.Equal(ones, []string{"fab/notes:Q-1", "fab/notes/follow", "fab/notes/deep/er/q", "loop/a", "loop/b"}) {
+	if !slices.Equal(ones, []string{"fab/notes:Q-1", "fab/notes/follow", "fab/notes/deep/er/q"}) {
 		t.Errorf("ties by age: %v (all: %v)", ones, order)
 	}
 
@@ -404,7 +419,7 @@ func TestBriefScopes(t *testing.T) {
 	// Ids read as the notes module takes them here: relative inside the
 	// scope, "/"-led outside it.
 	order := []string{"BRIEF · fab/intake/triage-box", "BLOCKED on shape",
-		"NEEDS YOUR ANSWER", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
+		"OPEN QUESTIONS", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
 		"? shape  Which shape?  A box · B list · rec A · blocks /fab/intake/triage-box (leverage 1)", "WAITING ON", "⧗ /dagger/engine", "CONSTRAINTS", "! /fab/constraint", "! /fab/intake/decided",
 		"OPEN TASKS", "□ sub  Split off", "blocked by /dagger/engine", "AGENT'S READING", "~ reading"}
 	at := 0

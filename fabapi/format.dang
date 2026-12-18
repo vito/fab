@@ -72,16 +72,22 @@ let optionLines(options: [String!]!, recommended: String!, pad: String!): [Strin
 # Needs-you, each with its options and how to answer it; compact, each in
 # two lines.
 let needsText(body: String!, scope: String!, limit: Int!, compact: Boolean!): String! {
-  let all = objs(decode(body), "needs")
+  let data = decode(body)
+  let all = objs(data, "needs")
+  let other = objs(data, "otherQuestions")
   let where = if (scope != "") { ` in ${scope}` } else { "" }
-  if (all.isEmpty) {
-    return `NEEDS YOU${where}: nothing.`
-  }
   let shown = all.takeFirst(limit)
-  let more = if (all.length > shown.length) { [`… and ${toString(all.length - shown.length)} more: needs(scope: "${scope}", limit: ${all.length})`] } else { [] }
+  let head = if (all.isEmpty) { `NEEDS YOU${where}: nothing.` } else { `NEEDS YOU${where} · ${all.length}, most leverage first` }
   let items = shown.map { nd, i => if (compact) { needSummary(nd, i + 1) } else { needLines(nd, i + 1).join("\n") } }
-  let hint = if (compact) { ["(needs() shows each one's options and how to answer it)"] } else { [] }
-  ([`NEEDS YOU${where} · ${toString(all.length)}, most leverage first`] + items + more + hint).join("\n")
+  let hint = if (compact and !all.isEmpty) { ["(needs() shows each one's options and how to answer it)"] } else { [] }
+  let browse = if (other.isEmpty) { [] } else if (compact) {
+    [`Other open questions: ${other.length} · browse with needs()`]
+  } else {
+    [`OTHER OPEN QUESTIONS${where} · ${other.length}`] + other.takeFirst(limit - shown.length).map { nd, i => needLines(nd, i + 1).join("\n") }
+  }
+  let total = all.length + other.length
+  let more = if (all.length > shown.length or (!compact and total > limit)) { [`See all: needs(scope: "${scope}", limit: ${total})`] } else { [] }
+  ([head] + items + hint + browse + more).join("\n")
 }
 
 # A need's head line, and what it asks in a line.

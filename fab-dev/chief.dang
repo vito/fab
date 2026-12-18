@@ -218,7 +218,9 @@ let checkChief(fabSvc: Service!): String! {
   let ov = f.overview
   assert(message: ov) { ov.contains("NEEDS YOU · ") and ov.contains("WORKSTREAMS · ") and ov.contains("READY TO START") }
   assert(message: ov) { ov.contains("fab/intake/triage-box/shape · note · leverage ") }
-  assert(message: ov) { !ov.contains("{\"") }
+  assert(message: ov) { !ov.contains("{\"") and !ov.contains("fab/notes/follow-up · note") and ov.contains("Other open questions:") }
+  let quiet = f.needs(scope: "fab/notes/follow-up")
+  assert(message: quiet) { quiet.contains("OTHER OPEN QUESTIONS") and quiet.contains("answerNote(id: \"fab/notes/follow-up\"") }
   let needs = f.needs(scope: "fab/intake")
   assert(message: needs) { needs.contains("NEEDS YOU in fab/intake") and needs.contains("answerNote(id: \"fab/intake/triage-box/shape\"") and !needs.contains("fab/demo/prompts") }
   let sc = f.scopes(under: "fab/notes")

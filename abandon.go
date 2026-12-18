@@ -37,7 +37,7 @@ func abandons(q Question, answer string) bool {
 	return false
 }
 
-func blockingIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
+func blockingIndex(ctx context.Context, tx *sql.Tx, wss []Workstream) (*NoteIndex, error) {
 	// Read only the fields needed for ownership and blocking, inside the
 	// caller's transaction (including explicit dependencies outside ws).
 	rows, err := tx.QueryContext(ctx, `SELECT id,kind,status,blocking,blocked_by FROM notes WHERE kind IN ('TASK','QUESTION')`)
@@ -60,7 +60,7 @@ func blockingIndex(ctx context.Context, tx *sql.Tx) (*NoteIndex, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return BuildNoteIndex(notes, nil, nil), nil
+	return BuildNoteIndex(notes, wss, nil), nil
 }
 
 type abandonPreview struct {
@@ -74,7 +74,7 @@ type abandonPreview struct {
 // Limit retirement to questions belonging directly to this TASK. In
 // particular, neither child TASKs nor explicit dependencies are ours.
 func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string, shared *[]string) ([]Note, error) {
-	x, err := blockingIndex(ctx, tx)
+	x, err := blockingIndex(ctx, tx, nil)
 	if err != nil {
 		return nil, err
 	}

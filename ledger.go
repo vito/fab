@@ -1355,10 +1355,24 @@ func reportURL(ws, name string) string { return "/r/" + ws + "/" + name }
 // subscribes to its own events, moves and deletions, and descendant note
 // writes: a new child TASK can take ownership of an existing result.
 func (s *Store) Feed(ctx context.Context, ws string, after int64, limit int) ([]FeedEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+feedCols+` FROM feed
-		WHERE seq > ?1 AND (?2 = '' OR ws = ?2 OR type IN ('deleted','scope.moved')
+	return s.feed(ctx, ws, after, limit, false)
+}
+
+// Scoped live pages also need to re-check dependencies when another
+// workstream starts or stops waiting. Send only an invalidation, not the
+// other workstream's events. Keep it on the same resumable cursor.
+func (s *Store) feed(ctx context.Context, ws string, after int64, limit int, invalidate bool) ([]FeedEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH changes AS (
+		SELECT *, (?2 = '' OR ws = ?2 OR type IN ('deleted','scope.moved')
 			OR (type = 'note.recorded' AND instr(ws, ?2 || '/') = 1
-				AND EXISTS (SELECT 1 FROM workstreams WHERE id = ?2))) ORDER BY seq LIMIT ?3`, after, ws, limit)
+				AND EXISTS (SELECT 1 FROM workstreams WHERE id = ?2))) AS local
+		FROM feed WHERE seq > ?1
+	) SELECT `+feedCols+` FROM (
+		SELECT seq, iif(local, ws, '') AS ws, iif(local, type, 'needs.changed') AS type,
+			iif(local, data, '{}') AS data, at, iif(local, trace_id, '') AS trace_id, iif(local, span_id, '') AS span_id
+		FROM changes
+		WHERE local OR (?4 AND type IN ('workstream.created','transition','note.recorded','note.answered'))
+	) ORDER BY seq LIMIT ?3`, after, ws, limit, invalidate)
 	if err != nil {
 		return nil, err
 	}

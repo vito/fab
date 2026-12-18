@@ -559,6 +559,14 @@ update msg model =
         Refresh _ ->
             reload model |> loadReader
 
+        Feed "needs.changed" ->
+            case model.page of
+                Workstream m ->
+                    Workstream.reloadNeeds m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model
+
+                _ ->
+                    ( model, Cmd.none )
+
         Feed _ ->
             ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
 

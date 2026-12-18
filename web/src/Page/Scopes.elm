@@ -454,8 +454,7 @@ rail shared model =
                         ]
                     ]
         ]
-    , Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty model.needs then Nothing else Just (List.length model.needs), aside = [] }
-        [ Html.map NeedsMsg (Needs.view shared.clock { showWs = True, emptyText = "Nothing needs you here." } model.needs model.cards) ]
+    , Html.map NeedsMsg (Needs.view shared.clock True model.needs model.cards)
     , Ui.when (not (List.isEmpty model.ready))
         (Ui.section { icon = Icon.rocket, title = "Ready", count = Just (List.length model.ready), aside = [] }
             [ div [ class "list" ]

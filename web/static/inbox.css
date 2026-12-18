@@ -111,9 +111,9 @@ html:has(.inbox-dialog[open]) { overflow: hidden; }
   .inbox-tools .btn span { display: none; }
   .inbox-grid { display: block; height: auto; background: transparent; border: none; overflow: visible; }
   .inbox-grid > .inbox-pane, .inbox-tabs h2, .inbox-tabs button > :first-child { display: none; }
-  .inbox-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 0; }
-  .inbox-tabs button { gap: 4px; background: var(--surface); font-size: 12px; padding: 9px 7px; flex-wrap: wrap; }
-  .inbox-tabs button:nth-child(n+6) { padding: 4px; color: var(--secondary); font-size: 11.5px; background: transparent; }
+  .inbox-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; padding: 0; }
+  .inbox-tabs button { grid-column: span 3; gap: 4px; background: var(--surface); font-size: 12px; padding: 9px 7px; flex-wrap: wrap; }
+  .inbox-tabs button:nth-child(n+7) { grid-column: span 2; padding: 4px; color: var(--secondary); font-size: 11.5px; background: transparent; }
   .inbox-tabs button[aria-pressed=true] { box-shadow: inset 0 -2px var(--accent); }
   .inbox-tabs .inbox-count { margin-left: 0; }
   .inbox-list { margin-top: 14px; max-height: 370px; border: 1px solid var(--line); border-radius: 10px; }

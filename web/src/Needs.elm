@@ -391,11 +391,10 @@ update msg model =
 -- VIEW
 
 
-{-| view is the Needs-you list: the notes answered here lately, then what
-waits, by leverage.
+{-| Both sections share answer state so changing urgency isn't a new card.
 -}
-view : Clock -> { showWs : Bool, emptyText : String } -> List Need -> Model -> Html Msg
-view clock opts needs model =
+view : Clock -> Bool -> List Need -> Model -> Html Msg
+view clock showWs needs model =
     let
         answeredIds =
             Set.fromList (List.map (.note >> .id) model.answered)
@@ -411,17 +410,26 @@ view clock opts needs model =
                             True
                 )
                 needs
-    in
-    Keyed.node "div"
-        [ class "needs" ]
-        (List.map (\x -> ( "answered:" ++ x.note.id, viewAnswered x )) model.answered
-            ++ (if List.isEmpty waiting then
-                    [ ( "empty", div [ class "all-clear" ] [ Ui.icon Icon.sparkles, span [] [ text opts.emptyText ] ] ) ]
 
-                else
-                    List.map (\nd -> ( cardKey nd, viewNeed clock opts.showWs model nd )) waiting
-               )
-        )
+        ( urgent, other ) =
+            List.partition .urgent waiting
+
+        cards entries =
+            Keyed.node "div" [ class "needs" ]
+                (List.map (\nd -> ( cardKey nd, viewNeed clock showWs model nd )) entries)
+    in
+    div [ class "question-sections" ]
+        [ Ui.when (not (List.isEmpty model.answered)) (receipts model)
+        , Ui.section { icon = Icon.inbox, title = "Needs you", count = Just (List.length urgent), aside = [] }
+            [ if List.isEmpty urgent then
+                div [ class "all-clear" ] [ Ui.icon Icon.sparkles, span [] [ text "Nothing needs you here." ] ]
+              else
+                cards urgent
+            ]
+        , Ui.when (not (List.isEmpty other))
+            (Ui.section { icon = Icon.messageCircle, title = "Open questions", count = Just (List.length other), aside = [] }
+                [ cards other ])
+        ]
 
 
 viewNeed : Clock -> Bool -> Model -> Need -> Html Msg
@@ -567,6 +575,7 @@ freeText key hint model send =
         [ input
             [ class "input"
             , placeholder hint
+            , attribute "data-answer-key" key
             , value v
             , onInput (Draft key)
             , Ui.onEnter (send v)

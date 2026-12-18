@@ -966,19 +966,12 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"note": view, "history": hist})
 }
 
-// needs is what waits on the owner, ranked: factory questions, open
-// QUESTION notes and pending prompts, by leverage (how much an answer
-// unblocks; NoteIndex.Leverage), then age, oldest first. Each says what it
-// blocks. ?scope= narrows to a path's subtree.
+// needs returns active waits and, separately, all other open questions.
+// Both lists include questions outside ?scope= that hold its work up.
 func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope := strings.Trim(r.URL.Query().Get("scope"), "/")
 	qs, err := s.st.Questions(ctx, "", true)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	notes, err := s.st.Notes(ctx, NoteQuery{Open: true})
 	if err != nil {
 		storeError(w, err)
 		return
@@ -1006,19 +999,18 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 		}
 		return slices.ContainsFunc(x.Waiting(nd.ID), func(m string) bool { return InScope(m, scope) })
 	}
-	out := []Need{}
-	for _, nd := range x.Needs(qs, notes, prompts) {
-		if r.Header.Get("X-Fab-Client") == "chief" && strings.HasPrefix(nd.WS, chiefPrefix) {
-			continue
-		}
+	exclude := func(nd Need) bool {
+		return !inScope(nd) || (r.Header.Get("X-Fab-Client") == "chief" && strings.HasPrefix(nd.WS, chiefPrefix))
+	}
+	needs, other := x.Needs(qs, prompts)
+	needs = slices.DeleteFunc(needs, exclude)
+	other = slices.DeleteFunc(other, exclude)
+	for _, nd := range needs {
 		if nd.Prompt != nil {
 			conversationPrompt(r, nd.Prompt)
 		}
-		if inScope(nd) {
-			out = append(out, nd)
-		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"needs": out, "cloud": s.r.cloudLinks()})
+	writeJSON(w, http.StatusOK, map[string]any{"needs": needs, "otherQuestions": other, "cloud": s.r.cloudLinks()})
 }
 
 // ready is the TASKs ready to start (NoteIndex.Ready: open, not blocked,
@@ -1333,7 +1325,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	defer heartbeat.Stop()
 	for {
 		changed := s.r.Broker.Changed()
-		entries, err := s.st.Feed(ctx, ws, cursor, 200)
+		entries, err := s.st.feed(ctx, ws, cursor, 200, ws != "")
 		if err != nil {
 			return
 		}

@@ -34,7 +34,7 @@ try {
   const [factory, ...steps] = entries;
   assert.equal(factory.question, 'factory');
   let snapshot = steps;
-  await page.route('**/v1/activity', route => route.fulfill({ json: snapshot }));
+  await page.route('**/v1/activity?live=1', route => route.fulfill({ json: snapshot }));
   await page.goto('/memory');
   await rows.first().waitFor({ state: 'attached' });
   assert.equal(await notice.count(), 0);
@@ -51,7 +51,7 @@ try {
   await notice.waitFor({ state: 'detached' });
   await post('notes', { ...note, text: 'Which CSV columns?' });
   snapshot = await activity();
-  await page.waitForResponse('**/v1/activity');
+  await page.waitForResponse('**/v1/activity?live=1');
   await page.locator('.live').click();
   await rows.first().click();
   await focused(note.id);
@@ -89,7 +89,7 @@ try {
   // Resolve the next question between polls. Hold the refresh to make
   // sure no stale link is promoted even briefly at the fade boundary.
   const refresh = Promise.withResolvers();
-  await page.route('**/v1/activity', route => refresh.resolve(route), { times: 1 });
+  await page.route('**/v1/activity?live=1', route => refresh.resolve(route), { times: 1 });
   await post('notes', { ...withdrawn, status: 'DROPPED' });
   snapshot = await activity();
   await notice.dispatchEvent('animationend');
@@ -196,6 +196,62 @@ try {
   assert.equal(await receipt.count(), 0);
   assert.match(await card.textContent(), /Replace existing files/);
   console.log('Question notices, answer cards, edits, reopening, stale reads, silent baseline and simultaneous transitions passed.');
+
+  // Promotions are new waits, even when the note predates the whole
+  // history window. Moving in and out of the window is not a new wait.
+  const past = { ...builder, at: '2020-01-01T00:00:00Z' };
+  const newer = Array.from({ length: 20 }, (_, i) => ({ ...gate, key: `step:${i}` }));
+  snapshot = newer;
+  await page.goto('/memory');
+  await rows.first().waitFor({ state: 'attached' });
+  snapshot = [{...gate, key:'step:fresh'}, ...newer.slice(1), past];
+  await notice.filter({hasText:'Builder asked'}).waitFor();
+  assert.equal(await rows.count(), 20);
+  await notice.dispatchEvent('animationend');
+  snapshot = [gate, past];
+  await rows.nth(1).filter({hasText:'Builder asked'}).waitFor({state:'attached'});
+  assert.equal(await notice.filter({hasText:'Builder asked'}).count(), 0);
+  snapshot = [gate];
+  await rows.nth(1).waitFor({state:'detached'});
+  snapshot = [gate, past];
+  await notice.filter({hasText:'Builder asked'}).waitFor();
+  console.log('✔ old question promotions outside and inside history; no replay on backfill');
+
+  // No local writes: changing a dependency elsewhere must move the
+  // existing editor on both live rails, without interrupting typing.
+  await page.unroute('**/v1/activity?live=1');
+  const owner = 'fab/notes/dogfood';
+  const naming = owner + '/naming';
+  const input = `[data-note="${naming}"] input[data-answer-key]`;
+  const reply = section => page.locator('.question-sections .section').filter({hasText:section}).locator(input);
+  for (const [route, key] of [[`/ws/${owner}`, 'work'], [`/scopes?scope=${owner}`, 'scope']]) {
+    const bridge = {id:`bridge/${key}`, kind:'TASK', text:'Bridge', blockedBy:[naming]};
+    await post('notes', bridge);
+    await page.goto(route);
+    await page.locator('.activity-row').first().waitFor({state:'attached'});
+    const quiet = reply('Open questions');
+    const urgent = reply('Needs you');
+    await quiet.fill('One two');
+    await quiet.evaluate(el => el.setSelectionRange(4, 7));
+    await post('workstreams', {path:`consumer/${key}`, title:'Consumer', repo:'sample/atlas', blockedBy:[bridge.id]});
+    await urgent.waitFor();
+    assert(await urgent.evaluate(el => el === document.activeElement));
+    await page.keyboard.type('three');
+    assert.equal(await urgent.inputValue(), 'One three');
+    // A faster demo can reach Gate and ask a factory question in the
+    // same poll. Finish that banner before checking the queued note.
+    await notice.waitFor();
+    if ((await notice.innerText()).includes('Fab asked')) await notice.dispatchEvent('animationend');
+    await notice.filter({hasText:'Blocking question'}).waitFor();
+    assert.equal(await notice.getAttribute('href'), '/#answer-' + encodeURIComponent(naming));
+    await post('notes', {...bridge, status:'DONE', evidence:['completed']});
+    await quiet.waitFor();
+    assert(await quiet.evaluate(el => el === document.activeElement));
+    await page.keyboard.type('!');
+    assert.equal(await quiet.inputValue(), 'One three!');
+    await notice.filter({hasText:'Blocking question'}).waitFor({state:'detached'});
+  }
+  console.log('✔ cross-scope Live promotions and focused edits in both directions on both rails');
 } finally {
   await browser.close();
 }

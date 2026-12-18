@@ -686,7 +686,7 @@ getActivity toMsg =
     Http.request
         { method = "GET"
         , headers = []
-        , url = "/v1/activity"
+        , url = "/v1/activity?live=1"
         , body = Http.emptyBody
         , expect = expect toMsg (D.list entry)
         , timeout = Just 5000
@@ -1537,11 +1537,12 @@ type alias Need =
     , waiting : Int
     , idle : List String
     , item : NeedItem
+    , urgent : Bool
     }
 
 
-need : Maybe Cloud -> Decoder Need
-need links =
+need : Maybe Cloud -> Bool -> Decoder Need
+need links urgent =
     D.succeed Need
         |> andMap (str "id")
         |> andMap (str "ws")
@@ -1568,13 +1569,19 @@ need links =
                                 D.fail ("unknown need " ++ k)
                     )
             )
+        |> andMap (D.succeed urgent)
 
 
 getNeeds : String -> (Result Error (List Need) -> msg) -> Cmd msg
 getNeeds inScope =
     get ("/v1/needs" ++ query [ ( "scope", inScope ) ])
         (opt "cloud" cloud Nothing
-            |> D.andThen (\links -> D.field "needs" (D.list (need links)))
+            |> D.andThen
+                (\links ->
+                    D.map2 (++)
+                        (D.field "needs" (D.list (need links True)))
+                        (opt "otherQuestions" (D.list (need links False)) [])
+                )
         )
 
 

@@ -28,6 +28,26 @@ document.addEventListener('focusin', ({target}) => {
   target.addEventListener('blur', () => setTimeout(() => observer.disconnect(), 0), {once:true});
 });
 
+// A note can move between Needs you and Open questions while typing.
+// Only follow the same revision in the same rail, never a replacement
+// question, a navigation or an explicit change of focus.
+document.addEventListener('focusin', ({target}) => {
+  const rail = target.closest('.question-sections');
+  if (!rail || !target.matches('[data-note] input[data-answer-key]')) return;
+  const key = target.dataset.answerKey;
+  const observer = new MutationObserver(records => {
+    if (document.activeElement !== document.body ||
+        !records.some(r => Array.from(r.removedNodes).some(node => node.contains(target)))) return;
+    const field = rail.querySelector(`input[data-answer-key="${CSS.escape(key)}"]`);
+    if (!field?.isConnected || field.value !== target.value) return;
+    observer.disconnect();
+    field.focus();
+    field.setSelectionRange(target.selectionStart, target.selectionEnd, target.selectionDirection);
+  });
+  observer.observe(rail, {childList:true, subtree:true});
+  target.addEventListener('blur', () => setTimeout(() => observer.disconnect(), 0), {once:true});
+});
+
 // Keep / available for typing paths, and don't steal it from another overlay.
 document.addEventListener('keydown', e => {
   if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
@@ -415,6 +435,12 @@ document.addEventListener('keydown', e => {
         var kick = function (e) {
           if (source === current) app.ports.feed.send(e.type || "message");
         };
+        // A new consumer can write several events in the same batch.
+        let needsTimer;
+        current.addEventListener('needs.changed', e => {
+          clearTimeout(needsTimer);
+          needsTimer = setTimeout(() => kick(e), 150);
+        });
         current.onmessage = kick;
         FEED.forEach(function (t) { current.addEventListener(t, kick); });
       }

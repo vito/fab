@@ -405,8 +405,13 @@ try {
   await brief.waitFor();
   assert.match(await brief.innerText(), /Use UTC/);
   assert.doesNotMatch(await brief.innerText(), /Skip blanks|Export orders/);
+  await page.locator('.question-sections .section').filter({hasText:'Open questions'}).locator(`[data-note="${question}"]`).waitFor();
   await nav('Home');
-  await page.locator(`[data-item^="n:${question}@"]`).click();
+  await page.locator('[data-queue="Needs you"][aria-pressed=true]').waitFor();
+  const formatRow = page.locator(`[data-item^="n:${question}@"]`);
+  assert.equal(await formatRow.count(), 0);
+  await page.locator('[data-queue="Questions"]').click();
+  await formatRow.click();
   const card = page.locator(`[data-note="${question}"]`);
   await card.waitFor();
   assert((await read(task)).note.blocked);
@@ -614,6 +619,7 @@ try {
   await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
   await page.setViewportSize({width: 390, height: 760});
   await visit('/');
+  await page.locator('[data-queue="Questions"]').click();
   await page.locator('[data-item^="n:gallery/layout@"]').click();
   const gallery = page.locator('[data-note="gallery/layout"]');
   const thumb = gallery.locator('.private-thumb').first();

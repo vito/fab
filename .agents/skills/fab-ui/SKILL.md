@@ -51,8 +51,9 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   opens the composer (title, repo, base, brief and the **path**, prefilled
   as `<repo name>/<slug of the title>`; a suggestion not typed is sent
   `unique`, so fab suffixes it if taken). **Needs you** holds the cards
-  for factory questions, QUESTION notes and prompts,
-  **ranked by leverage, then age**, as `GET /v1/needs` ranks
+  for factory questions, pending prompts and QUESTION notes holding up active
+  workstreams. **Questions** lists all open QUESTION notes, active blockers
+  first. Each group is **ranked by leverage, then age**, as `GET /v1/needs` ranks
   them (`NoteIndex` in `scopes.go`): each card says what it blocks, how
   much waits on it, and which workstream has an agent idle on it. An
   answered note card stays a while, saying what the answer steered and
