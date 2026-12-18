@@ -131,6 +131,33 @@ func TestTokenUsageSummary(t *testing.T) {
 	}
 }
 
+func TestTokenUsageSettings(t *testing.T) {
+	st := openTestStore(t)
+	for _, ws := range []string{"explicit", "auto", "default", "unknown"} {
+		auditRow(t, st, ws, ws, "builder", "", 1)
+	}
+	if _, err := st.db.Exec(`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at,provider,model) VALUES
+		('explicit','','Build','{}','','','openrouter','vendor/model'),
+		('auto','','Build','{}','','','','gpt-5'),
+		('default','','Build','{}','','','','')`); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	Handler(st, &Runner{}).ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=all", nil))
+	var got struct {
+		Streams map[string]struct{ Configured *struct{ Provider, Model string } }
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Streams) != 4 {
+		t.Fatal(w.Body.String())
+	}
+	explicit, auto, inherited := got.Streams["explicit"].Configured, got.Streams["auto"].Configured, got.Streams["default"].Configured
+	if explicit == nil || explicit.Provider != "openrouter" || explicit.Model != "vendor/model" ||
+		auto == nil || auto.Provider != "" || auto.Model != "gpt-5" ||
+		inherited == nil || inherited.Provider != "" || inherited.Model != "" || got.Streams["unknown"].Configured != nil {
+		t.Fatalf("wrong settings for agents without archives: %s", w.Body.String())
+	}
+}
+
 func TestTokenUsageActivity(t *testing.T) {
 	st := openTestStore(t)
 	// Insert out of order. User messages don't occupy a slot; missing counters do.
