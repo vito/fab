@@ -163,16 +163,16 @@ type FabDev {
       .withExec(["node", "reports.mjs"])
   }
 
-  # As for the builder probe, run the empty recording on a dev engine, not
+  # As for the builder probe, run the empty recording on an isolated engine, not
   # in the calling workstream's live agent session and prompt queue.
   reviewSpawn(source: Workspace!): Void @check {
-    print(devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+    print(devClient(source)
       .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
       .withNewFile("/root/.config/dagger/config.toml", toolUserConfig)
-      .withExec(["dagger", "call", "fab-dev", "recorded-review", "--binary", "/usr/local/bin/fab"])
+      .withExec(["dagger", "api", "call", "fab-dev", "recorded-review", "--binary", "/usr/local/bin/fab"], disableDaggerInDagger: true)
       .stdout)
     null
   }
@@ -208,7 +208,7 @@ type FabDev {
       .withEnvVariable("CGO_ENABLED", "0")
       .withExec(["go", "build", "-o", "/out/fab", "./cmd/fab"])
       .file("/out/fab")
-    devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+    devClient(source)
       .withFile("/usr/local/bin/fab", binary)
       .withExec(["apk", "add", "git", "curl", "jq", "python3"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
@@ -220,11 +220,14 @@ type FabDev {
   }
 
   gateUi(source: Workspace!): Service! {
-    gateRestart(source).asService(args: ["dagger", "api", "with-session", "fab", "serve", "--listen", "0.0.0.0:7070", "--host", "probe", "--tick", "0"])
+    gateRestart(source).asService(
+      args: ["dagger", "api", "with-session", "fab", "serve", "--listen", "0.0.0.0:7070", "--host", "probe", "--tick", "0"],
+      disableDaggerInDagger: true,
+    )
   }
 
   gateRestartCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    print(gateRestart(source).withExec(["sh", "fab-dev/gate-restart.sh"]).stdout)
+    print(gateRestart(source).withExec(["sh", "fab-dev/gate-restart.sh"], disableDaggerInDagger: true).stdout)
     null
   }
 
@@ -557,28 +560,24 @@ type FabDev {
   }
 
   """
-  fab's core assumption, checked across two engine sessions: an agent spawned
-  in session A is addressable from session B by handle (Query.agent,
-  dagger/dagger#15479). A sandboxed client can only join its own session, so
-  this builds an engine from `engineRef` of vito/dagger, runs it as a
-  service, and runs `fab probe` against it: two `dagger session` children,
-  no SDK. Slow the first time (it builds the engine).
+  Run `fab probe` against an isolated engine: an agent spawned in session A
+  is addressable from session B by handle (Query.agent). Both `dagger
+  session` children use the CLI from the engine image.
   """
   crossSessionProbe(
     source: Workspace!,
     """
-    A ref of vito/dagger: pinned to agent-cross-session-lookup @7dfa118
-    (Query.agent plus Agent.messages across sessions).
+    Build a specific dagger/dagger ref instead of using the release image.
     """
-    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
-      .withExec(["fab", "probe"])
+      .withExec(["fab", "probe"], disableDaggerInDagger: true)
       .stdout
   }
 
   """
-  Restarting fab keeps its workstream sessions: `fab probe --restart` on a dev
+  Restarting fab keeps its workstream sessions: `fab probe --restart` on an isolated
   engine. A first fab starts a detached `fab hold` for a session, spawns an
   idle agent in it and exits; a second reattaches to the holder, finds the
   agent IDLE from a new session and waits on it, then releases the session
@@ -586,16 +585,19 @@ type FabDev {
   """
   restartProbe(
     source: Workspace!,
-    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+    """
+    Build a specific dagger/dagger ref instead of using the release image.
+    """
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
-      .withExec(["fab", "probe", "--restart"])
+      .withExec(["fab", "probe", "--restart"], disableDaggerInDagger: true)
       .stdout
   }
 
   """
-  Restart `fab serve` under a workstream, on a dev engine, in one container:
+  Restart `fab serve` under a workstream, on an isolated engine, in one container:
   serve a checkout of this workspace, start a workstream, wait for its
   session's holder, stop serve as a ^C would (SIGTERM to its dagger CLI,
   which passes it on), check the holder lives on,
@@ -606,7 +608,10 @@ type FabDev {
   """
   restartServe(
     source: Workspace!,
-    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+    """
+    Build a specific dagger/dagger ref instead of using the release image.
+    """
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
@@ -615,12 +620,12 @@ type FabDev {
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withNewFile("/usr/local/bin/restart-serve", restartServeScript, permissions: 493)
-      .withExec(["sh", "/usr/local/bin/restart-serve"])
+      .withExec(["sh", "/usr/local/bin/restart-serve"], disableDaggerInDagger: true)
       .stdout
   }
 
   """
-  Provenance on a dev engine: `fab serve` (under `dagger api with-session`,
+  Provenance on an isolated engine: `fab serve` (under `dagger api with-session`,
   as the README runs it) starts a workstream, records its session and the
   session's trace in fab.db (from cloud.traceUrl, or else the engine's
   archives: a sandbox has no Cloud org), passes the factory step its
@@ -629,7 +634,10 @@ type FabDev {
   """
   provenanceProbe(
     source: Workspace!,
-    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+    """
+    Build a specific dagger/dagger ref instead of using the release image.
+    """
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
@@ -638,32 +646,35 @@ type FabDev {
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
       .withEnvVariable("FAB_HOME", "/var/lib/fab")
       .withNewFile("/usr/local/bin/provenance-probe", provenanceProbeScript, permissions: 493)
-      .withExec(["sh", "/usr/local/bin/provenance-probe"])
+      .withExec(["sh", "/usr/local/bin/provenance-probe"], disableDaggerInDagger: true)
       .stdout
   }
 
   """
   Open a workstream session the way `fab serve` does (`dagger session
-  --load-workspace-modules`, in a checkout of this repository, on a dev
+  --load-workspace-modules`, in a checkout of this repository, on an isolated
   engine) and call `factory { machine }`, `preflight` and a canned `step` in
   it with plain GraphQL: checks the session holder loads the factory, which
   finds reviewer/ and jev/ in that workspace.
   """
   holderLoadsFactory(
     source: Workspace!,
-    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+    """
+    Build a specific dagger/dagger ref instead of using the release image.
+    """
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
-      .withExec(["fab", "probe", "--factory"])
+      .withExec(["fab", "probe", "--factory"], disableDaggerInDagger: true)
       .stdout
   }
 
   """
-  The factory's real spawn path on a dev engine, model-free: `fab probe
+  The factory's real spawn path on an isolated engine, model-free: `fab probe
   --spawn` in a checkout of this repository, whose workspace settings give
   the factory a `cmd://` githubToken, a setting resolved as the owner's is
   (empty: GitHub is read anonymously). In a session held as `fab serve`
@@ -676,7 +687,10 @@ type FabDev {
   """
   holderSpawnsBuilder(
     source: Workspace!,
-    engineRef: String! = "7dfa1189dabb36817c164f4550c73881c1f58463",
+    """
+    Build a specific dagger/dagger ref instead of using the release image.
+    """
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     devClient(source, engineRef)
       .withExec(["apk", "add", "git"])
@@ -684,7 +698,7 @@ type FabDev {
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "printf '\\n[modules.factory.settings]\\ngithubToken = \"cmd://printf %s\"\\n' \"''\" >> dagger.toml"])
       .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
-      .withExec(["fab", "probe", "--spawn"])
+      .withExec(["fab", "probe", "--spawn"], disableDaggerInDagger: true)
       .stdout
   }
 
@@ -951,27 +965,24 @@ type FabDev {
   }
 
   """
-  The prompt queue end to end on a dev engine built from dagger/dagger's
-  prompt-queue branch (dagger/dagger#15488): `fab probe --prompts` holds a
-  `dagger session --prompt-queue` as `fab hold` does, follows its queue with
-  a runner, asks Query.prompt questions through its port, and answers,
-  refuses and cancels them through fab. Slow the first time (it builds the
-  engine).
+  `fab probe --prompts` holds a `dagger session --prompt-queue` as `fab hold`
+  does, follows its queue with a runner, asks Query.prompt questions through
+  its port, and answers, refuses and cancels them through fab.
   """
   promptQueueProbe(
     source: Workspace!,
     """
-    A ref of dagger/dagger with the prompt queue: prompt-queue @ca3ac6c.
+    Build a specific dagger/dagger ref instead of using the release image.
     """
-    engineRef: String! = "ca3ac6c0b365520bd2fb24d98c3fb1cd7be3e97c",
+    engineRef: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    devClientFrom(source, "https://github.com/dagger/dagger", engineRef)
-      .withExec(["fab", "probe", "--prompts"])
+    devClient(source, engineRef)
+      .withExec(["fab", "probe", "--prompts"], disableDaggerInDagger: true)
       .stdout
   }
 
   """
-  Check the prompt queue end to end on a dev engine (see promptQueueProbe).
+  Check the prompt queue end to end on an isolated engine (see promptQueueProbe).
   """
   promptQueueProbeCheck(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(promptQueueProbe(source))
@@ -1027,14 +1038,14 @@ type FabDev {
       .withEnvVariable("CGO_ENABLED", "0")
       .withExec(["go", "test", "-c", "-o", "/tests", "."])
       .file("/tests")
-    print(devClient(source, "7dfa1189dabb36817c164f4550c73881c1f58463")
+    print(devClient(source)
       .withExec(["apk", "add", "git"])
       .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
       .withWorkdir("/fab")
       .withExec(["sh", "-c", "git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot"])
       .withFile("/tests", tests)
       .withEnvVariable("FAB_RECORDED_CHIEF", "1")
-      .withExec(["/tests", "-test.v", "-test.run=^TestRecordedChief$", "-test.timeout=5m"])
+      .withExec(["/tests", "-test.v", "-test.run=^TestRecordedChief$", "-test.timeout=5m"], disableDaggerInDagger: true)
       .stdout)
     null
   }
@@ -1089,16 +1100,10 @@ let goSource(source: Workspace!): Container! {
     .withWorkdir("/src")
 }
 
-# A client container of a dev engine built from engineRef of vito/dagger,
-# with that engine's dagger CLI and fab on PATH. A sandboxed client can only
-# join its own session; this one opens new ones.
-let devClient(source: Workspace!, engineRef: String!): Container! {
-  devClientFrom(source, "https://github.com/vito/dagger", engineRef)
-}
+let releaseEngine: Container! = container.from("registry.dagger.io/engine:v1.0.0-beta.33")
 
-# devClient, of an engine built from engineRef of engineRepo.
-let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): Container! {
-  let engineSrc = git(engineRepo).ref(engineRef).tree
+let buildEngine(engineRef: String!): Container! {
+  let engineSrc = git("https://github.com/dagger/dagger").ref(engineRef).tree
   let builder = container
     .from("golang:1.27-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
@@ -1113,21 +1118,26 @@ let devClientFrom(source: Workspace!, engineRepo: String!, engineRef: String!): 
   # The released engine image supplies runc, CNI and the rest; the binaries
   # a commit changes are swapped in. Its cache entries belong to the
   # released engine, so they go.
-  let engine = container
-    .from("registry.dagger.io/engine:v1.0.0-beta.33")
+  releaseEngine
     .withoutDirectory("/usr/local/share/dagger/entries")
     .withFile("/usr/local/bin/dagger-engine", bins.file("dagger-engine"))
     .withFile("/usr/local/bin/dagger-init-session", bins.file("dagger-init-session"))
     .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+}
+
+# Keep new sessions and prompt queues off the caller's engine.
+let devClient(source: Workspace!, engineRef: String = null): Container! {
+  let image = if (engineRef == null) { releaseEngine } else { buildEngine(engineRef!) }
+  let engine = image
     .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
     .withExposedPort(1234)
     .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
   container
     .from("alpine:3.22")
-    .withFile("/usr/local/bin/dagger", bins.file("dagger"))
+    .withFile("/usr/local/bin/dagger", image.file("/usr/local/bin/dagger"))
     .withFile("/usr/local/bin/fab", fabBinary(source))
     .withServiceBinding("dagger-engine", engine)
-    .withEnvVariable("_EXPERIMENTAL_DAGGER_RUNNER_HOST", "tcp://dagger-engine:1234")
+    .withEnvVariable("DAGGER_ENGINE", "tcp://dagger-engine:1234")
     .withEnvVariable("FAB_NONCE", Random.string)
 }
 
