@@ -12,6 +12,14 @@ try {
     assert(res.ok(), await res.text());
   };
   const cards = page.locator('.planned');
+  const checkStepperEnd = async () => {
+    const gap = await page.locator('.stepper').evaluate(bar => {
+      const style = getComputedStyle(bar);
+      const end = bar.getBoundingClientRect().right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      return end - bar.querySelector('.step:last-child .step-label').getBoundingClientRect().right;
+    });
+    assert(Math.abs(gap) < 1, `Unexpected space after final step: ${gap}px`);
+  };
   const shots = async name => {
     for (const colorScheme of ['dark', 'light']) {
       await page.emulateMedia({ colorScheme });
@@ -83,6 +91,7 @@ try {
   assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
   assert.equal(await page.locator('.step-dot:visible').count(), 3);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
+  await checkStepperEnd();
   assert.equal(await page.locator('.planned, .rounds, a[href*="/pull/"]').count(), 0);
   await page.locator('.task-evidence .list-item').getByText('orders/one · rev 2').waitFor();
   await page.locator('.result-toggle').nth(1).waitFor();
@@ -219,6 +228,7 @@ try {
   await page.locator('.step-done .step-dot').nth(4).waitFor();
   assert.equal(await page.locator('.task-evidence a').count(), 2);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Gate','Deliver','Done']);
+  await checkStepperEnd();
   await page.getByText('Show final report').click();
   await frame.getByText('Export orders', {exact:true}).waitFor();
   assert.equal(await page.frames()[1].evaluate(() => self.origin), 'null');
@@ -226,6 +236,8 @@ try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(await page.locator('.stepper').evaluate(el => el.scrollWidth <= el.clientWidth &&
     el.querySelector('.step:last-child .step-label').getBoundingClientRect().right <= el.getBoundingClientRect().right));
+  const widths = await page.locator('.stepper > .step').evaluateAll(steps => steps.map(step => step.getBoundingClientRect().width));
+  assert(Math.max(...widths) - Math.min(...widths) < 1, 'Mobile steps should be equally wide');
   assert.equal(await page.locator('.step-round:visible').count(), 2);
   const shortcut = page.getByRole('link', {name:'Task & evidence'});
   assert((await shortcut.boundingBox()).y < (await page.locator('.results-card').boundingBox()).y);
@@ -329,6 +341,8 @@ try {
   });
   await visit('/ws/atlas/search');
   await failed.getByText('Dispatch outcome unknown').waitFor();
+  await page.locator('.step-failed').waitFor();
+  await checkStepperEnd();
   assert.equal(await failed.locator('textarea, input').count(), 0);
   await failed.getByText('Retry', {exact:true}).waitFor();
   await failed.getByText('Abandon', {exact:true}).click();
