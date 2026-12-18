@@ -57,10 +57,10 @@ in the README. Explain shortcuts in context.
   Pass the factory's own token on explicitly (`contributor(githubToken:
   token)`). The check must configure the token the way the owner does (a
   `cmd://` setting), not as a literal.
-- **Host.service ports.** A Host.service's `ports` only resolve while it runs.
-  Read the port from `endpoint`, and let `withServiceBinding` start it. The
-  engine also caches a Host.service per session and module, so checks use
-  random ports.
+- **Host.service ports.** Use `callback.request` for calls back to fab. It
+  resolves the named TCP endpoint and handles dynamic ports before
+  `withServiceBinding` starts the service. The engine caches a Host.service
+  per session and module, so checks use random ports.
 - **Exec exit codes ≥128 fail even with `expect: ANY`.** Git's fatal errors
   exit 128. Run scripts through `scriptOutput`, which normalises the exit code
   and puts the tail of stderr into the error. Never surface "exit code: 1"
@@ -148,7 +148,7 @@ that limitation and report the details instead. Don't start the follow-up.
 
 ```sh
 dagger check 'fab-dev/factory-*'          # rules on canned state, model-free
-dagger check fab-dev/holder-spawns-builder-check   # real spawn, dev engine, recorded model
+dagger check fab-dev/holder-spawns-builder-check   # real spawn, isolated engine, recorded model
 dagger check fab-dev/notes-module fab-dev/notes-host-tunnel fab-dev/scopes-api
 ```
 

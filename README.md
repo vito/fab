@@ -9,9 +9,8 @@ and decide whether to merge. **Fab never merges.**
 ## Build from a checkout
 
 You'll need Git, Docker, Go (see [go.mod](go.mod)), `gh` with access to
-this repo, and a [custom Dagger CLI and engine](docs/configuration.md#choose-a-dagger-engine).
-Set those up **before building, even for the demo**. Exporting the web
-assets requires cross-session agent support and an amd64 Linux engine.
+this repo and [Dagger v1.0.0-beta.33](docs/configuration.md#install-dagger).
+The web assets require a Linux amd64 engine.
 
 ```sh
 gh auth login --hostname github.com  # skip if already signed in
@@ -38,10 +37,10 @@ needs no running engine. Stop it with Ctrl+C before starting the real server.
 
 ## Run live
 
-Use a [Dagger build with the prompt queue as well](docs/configuration.md#choose-a-dagger-engine)
-and configure a provider as for `dagger agent`. As the user who will run
-Fab, give the factory GitHub access for checkouts and draft PRs, and Git
-separate push access (here using `gh` as the HTTPS credential helper):
+Use the same Dagger installation. As the user who will run Fab, configure
+a model provider as for `dagger agent`. Give the factory
+[GitHub access](docs/configuration.md#connect-github) for checkouts and
+draft PRs, and Git separate push access:
 
 ```sh
 dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'

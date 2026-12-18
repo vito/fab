@@ -1,36 +1,19 @@
 # Configure a host
 
-## Choose a Dagger engine
+## Install Dagger
 
-**Building Fab**, even for the demo, requires [cross-session agent lookup
-and reads](https://github.com/dagger/dagger/pull/15479). Loading `fab-dev`
-checks the whole module before exporting assets. If you see `field "agent"
-not found in Dagger`, your engine lacks `Query.agent(handle:)`.
+Follow the [standard installation instructions](https://docs.dagger.io/getting-started/install/)
+for **Dagger v1.0.0-beta.33**, the release tested for both building and
+running Fab. Check `dagger version` and have Docker running. The CLI starts
+the matching engine. [Building the assets](../README.md#build-from-a-checkout)
+requires a Linux amd64 engine even for the demo. Once built, the demo runs
+without Dagger.
 
-For a demo build, start with this Dagger revision:
-
-```sh
-git clone -b agent-cross-session-lookup https://github.com/vito/dagger "$HOME/src/dagger"
-git -C "$HOME/src/dagger" checkout --detach 7dfa1189dabb36817c164f4550c73881c1f58463
-```
-
-**Live work** also needs the [prompt queue](https://github.com/dagger/dagger/pull/15488)
-(`dagger session --prompt-queue`) for approvals and questions. The revision
-above doesn't include it. For live use, instead put a local Dagger checkout
-with **both** changes integrated at `~/src/dagger`.
-
-With Docker and an existing Dagger CLI, build the matching CLI and engine
-from your chosen checkout. Don't replace an engine running active sessions.
-
-```sh
-(cd "$HOME/src/dagger" && ./hack/dev true)
-export PATH="$HOME/src/dagger/bin:$PATH"
-export DAGGER_ENGINE=container://dagger-engine.dev
-```
-
-Keep both exports in the environment for the [Fab build](../README.md#build-from-a-checkout).
-The resulting demo runs without an engine. For live use, keep the same
-exports on restart so all sessions reach one engine.
+The release includes cross-session agent lookup and the prompt queue for
+approvals and questions. Keep all live sessions on **one engine**, including
+across server restarts. Don't replace an engine holding active sessions;
+[restarting the server](operations.md#restart-without-interrupting-work)
+leaves them running.
 
 ## Connect GitHub
 

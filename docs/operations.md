@@ -156,7 +156,7 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 | Symptom | What to check |
 | --- | --- |
 | UI asks for a build | Export `web/dist` on an amd64 engine, rebuild Go and restart the new binary. |
-| `fab probe` can't find the agent | Check `PATH`, `DAGGER_ENGINE` and [cross-session support](configuration.md#choose-a-dagger-engine). Both sessions must reach the same engine. |
+| `fab probe` can't find the agent | Check `dagger version` against the [tested release](configuration.md#install-dagger). Both sessions must reach the same engine. |
 | No approval prompt | Check `fab probe --prompts`, Sessions and [automatic approvals](configuration.md#decide-what-needs-approval). Older CLIs can open sessions without a queue; reopening is required to enable it. |
 | Factory won't load | Check the working directory and its `dagger.toml`. Run `fab probe --factory`; inspect `baseHead` and `builderGithub` even if the command succeeded. The probe uses `vito/fab`, not your target repo. |
 | Checkout, push or delivery fails | Check the corresponding [GitHub access](configuration.md#connect-github) for the target. `GET /v1/workstreams/{ws}/preflight` checks the actual repo (encode slashes as `%2F`). Retry rechecks visibility after a repo goes private. Refresh held settings if needed. |

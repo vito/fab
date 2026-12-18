@@ -86,7 +86,7 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 | Symptom | Cause | Fix |
 |---|---|---|
 | `failed to compute cache key for Query.factory: load workspace arg "ws"` | the factory calls its own `Query.factory` from inside the module | construct types directly, and keep tool types in their own module |
-| `failed to get service ports: service … is not running` | reading a Host.service's `ports` while it isn't running | read the port from `endpoint` |
+| `failed to get service ports: service … is not running` | reading a Host.service's `ports` while it isn't running | use the named TCP endpoint as in [callback.request](../../../callback/main.dang) |
 | `owning client cannot prompt` | a session opened without `--prompt-queue`, or a CLI without the flag | release and reopen the session; check the Sessions page |
 | `gh could not edit the pull request …` + `Cannot change the base branch because the pull request is part of a stack` | a base edit on a stacked PR | send `--base` only when it changes |
 | "branch not pushed" with a token set | a bad token hidden behind a pipe (fixed: errors now say so) | check the factory's `githubToken` |

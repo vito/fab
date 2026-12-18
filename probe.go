@@ -86,7 +86,7 @@ func Probe(ctx context.Context, a, b *Client) (ProbeReport, error) {
 	}
 	step("A", a, state, vars, expect("agent.state", "PAUSED"))
 
-	// Agent.messages across sessions (#15479 at 7dfa118): the never-started
+	// Agent.messages across sessions: the never-started
 	// agent's seed, its system prompt. An older engine says "not yet".
 	conv, err := ReadConversation(ctx, b, h)
 	s := ProbeStep{Session: "B", Query: "agent(handle:) { messages { role content { kind text … } } lastReply tokenUsage { … } }"}

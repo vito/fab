@@ -75,9 +75,8 @@ type TokenUsage struct {
 	TotalTokens       int64 `json:"totalTokens"`
 }
 
-// ErrNoMessages: the engine predates Agent.messages (dagger/dagger#15479 at
-// 7dfa118), so a conversation can't be read across sessions.
-var ErrNoMessages = errors.New("not yet: this engine has no Agent.messages (dagger/dagger#15479 at 7dfa118 or later reads an agent's conversation across sessions)")
+// ErrNoMessages: the engine predates cross-session conversation reads.
+var ErrNoMessages = errors.New("not yet: this engine has no Agent.messages; check the Dagger version")
 
 const tokenUsageFields = `{ inputTokens outputTokens cachedTokenReads cachedTokenWrites totalTokens }`
 

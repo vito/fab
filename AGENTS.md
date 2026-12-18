@@ -125,7 +125,8 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - Notes: `fab-dev/notes-module`, `fab-dev/notes-host-tunnel`.
 - Prompts API: `fab-dev/prompts-api`. Scopes, leverage and answer
   routing: `fab-dev/scopes-api`.
-- The real path on a dev engine: `holder-spawns-builder-check` spawns a real
+- On the [tested Dagger release](docs/configuration.md#install-dagger),
+  `fab-dev/holder-spawns-builder-check` uses an isolated engine to spawn a
   builder through `factory { step }` from a held session, under a recorded
   model. Use it whenever you touch how agents or their tools are built.
   Calling tools directly in a check misses session-only failures.

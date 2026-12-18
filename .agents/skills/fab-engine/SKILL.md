@@ -1,25 +1,14 @@
 ---
 name: fab-engine
-description: Dagger engine behaviour fab depends on — cross-session agent lookup, the Agent API, sessions and traces, telemetry archives, the prompt queue, user config and settings, workspace injection, Host.service, nested sessions, skills — plus the upstream PRs and known gaps. Read when fab's engine calls misbehave or before relying on a new engine feature.
+description: Dagger engine behaviour fab depends on — cross-session agent lookup, the Agent API, sessions and traces, telemetry archives, the prompt queue, user config and settings, workspace injection, Host.service, nested sessions, skills — plus known gaps. Read when fab's engine calls misbehave or before relying on a new engine feature.
 ---
 
 # The engine under fab
 
-fab runs on a Dagger engine with features still in review upstream. It's the
-owner's local build, a merge of the PRs below. Assume nothing about a feature
-until you've probed it.
-
-## Upstream PRs fab relies on
-
-- **dagger/dagger#15479:** cross-session `Query.agent(handle:)` and Agent
-  reads (messages, transcript, lastReply, tokenUsage).
-- **#15488:** the opt-in prompt queue (`dagger session --prompt-queue`,
-  `/v1/prompts`). It sits on top of the prompting stack (#15172 … #15297,
-  #15480) and needs #15479 alongside it.
-- **#15474:** `dagger agent -m <module>` loads extra modules into the owner's
-  own sessions.
-- **#14827** (draft, stale): detached sessions. It could replace fab's
-  holders.
+Use the [released Dagger CLI and engine](../../../docs/configuration.md#install-dagger)
+for both builds and live work. Run `fab probe` for cross-session agent
+lookup and reads, and `fab probe --prompts` for the prompt queue. All
+sessions must reach the same engine.
 
 ## Agents
 
@@ -59,7 +48,8 @@ until you've probed it.
   - `withExec(daggerInDaggerNewSession: true)` (also on `asService`) gives the
     command its own new session on the same engine. `fab-dev`'s `live`
     service uses it to run `fab serve` against the real engine. fab-dev's
-    checks instead build a dev engine as a service (`devClient`).
+    session probes instead run the release image as an isolated service
+    (`devClient`).
   - A default nested exec joins the caller's session instead.
   - A sandbox can't reach the host's network; services must be bound
     explicitly.
@@ -106,9 +96,10 @@ until you've probed it.
 
 ## Services, execs, misc
 
-- **Host.service:** `ports` only resolve while the service runs, so read the
-  port from `endpoint`. The engine caches a Host.service per session and
-  module.
+- **Host.service:** use the named TCP endpoint, as in
+  [callback.request](../../../callback/main.dang). A dynamic binding can
+  report port 0; `withTcpPort` pins the client-facing port without changing
+  the listener. The engine caches a Host.service per session and module.
 - **Exec exit codes ≥128** (git's fatal errors) fail even with `expect: ANY`.
 - **An engine error's message** drops the exec's stderr; it lives only in the
   exec span's logs.
