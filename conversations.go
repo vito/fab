@@ -307,7 +307,7 @@ func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelCho
 	return id, tx.Commit()
 }
 
-// The latest turn supplies both views and the title inherited by accept.
+// The latest turn supplies both views and the title inherited by acceptTurn.
 // Checkpoints never write the title, even if the worker saw an older one.
 func (s *Store) renameThread(ctx context.Context, id, title string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET title=?
