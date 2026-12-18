@@ -270,8 +270,9 @@ type Factory {
     open findings with their screened public summaries, earlier rounds
     folded with how each finding was addressed, "Built by fab".
     Unattributed findings appear separately on the top pull request.
-    Never the brief, never a link to fab. A stack is linked with `gh stack
-    link`; where stacks are not enabled (exit 9) each body above the bottom
+    Never the brief, never a link to fab. A rewrite keeps the owner's text
+    outside fab's fab:start/fab:end markers. A stack is linked with `gh
+    stack link`; where stacks are not enabled (exit 9) each body above the bottom
     starts "Depends on #N". Then a reporter agent writes the final report
     (a delivered round without one), waited on in deliver and done; its
     report comes back as report.html. Merging is the owner's: every
@@ -1431,6 +1432,35 @@ let pullScript: String! = """
       exit 1
     fi
   }
+  # fab's part of a body sits between these lines; whatever the owner
+  # writes above or below them stays when fab rewrites its part.
+  START='<!-- fab:start · edits between fab:start and fab:end are replaced; write above or below -->'
+  END='<!-- fab:end -->'
+  wrap() {
+    echo "$START"
+    # Markers copied into a plan body would nest.
+    grep -v -e '^<!-- fab:start' -e '^<!-- fab:end' /tmp/body.md || true
+    echo
+    echo "$END"
+  }
+  # The new body of pull request $1, in /tmp/body.md: the current body
+  # outside the markers, fab's part between them. A body written before
+  # the markers keeps what follows its last "Built by fab." line.
+  compose() {
+    gh pr view "$1" --repo "$REPO" --json body --jq .body > /tmp/raw.md || exit 1
+    # Without its trailing blank lines, which gh adds to on every read.
+    tr -d '\r' < /tmp/raw.md | awk '{ line[NR] = $0 } END { n = NR; while (n > 0 && line[n] == "") n--; for (i = 1; i <= n; i++) print line[i] }' > /tmp/current.md
+    : > /tmp/before.md
+    : > /tmp/after.md
+    if grep -q '^<!-- fab:start' /tmp/current.md && grep -q '^<!-- fab:end' /tmp/current.md; then
+      awk 'index($0, "<!-- fab:start") == 1 { exit } { print }' /tmp/current.md > /tmp/before.md
+      awk 'done { print } index($0, "<!-- fab:start") == 1 { inside = 1 } inside && index($0, "<!-- fab:end") == 1 { done = 1; inside = 0 }' /tmp/current.md > /tmp/after.md
+    else
+      awk '{ line[NR] = $0 } index($0, "<sub>Built by fab.</sub>") == 1 { last = NR } END { if (last) for (i = last + 1; i <= NR; i++) print line[i] }' /tmp/current.md > /tmp/after.md
+    fi
+    { cat /tmp/before.md; wrap; cat /tmp/after.md; } > /tmp/full.md
+    mv /tmp/full.md /tmp/body.md
+  }
   # Rewrite pull request $1's title and body (the rest: --attach args), and
   # its base only when that differs: GitHub refuses any base update to a
   # pull request in a stack, even to the base it has. A stacked one keeps
@@ -1445,6 +1475,7 @@ let pullScript: String! = """
     [ "$state" = OPEN ] || return 0
     check_draft "$n" "$draft"
     check_heads
+    compose "$n"
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1461,6 +1492,8 @@ let pullScript: String! = """
     num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
     if [ -z "$num" ]; then
       check_heads
+      wrap > /tmp/full.md
+      mv /tmp/full.md /tmp/body.md
       url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
@@ -1477,6 +1510,7 @@ let pullScript: String! = """
     fi
     check_heads
     if [ "$ACTION" = body ]; then
+      compose "$num"
       gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
     else
       gh pr reopen "$num" --repo "$REPO" >&2

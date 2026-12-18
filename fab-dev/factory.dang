@@ -2776,6 +2776,13 @@ let fakeGh(base: String!, stacked: Boolean!, fail: String!): File! {
   directory.withNewFile("gh", "#!/bin/sh\n" + vars + fakeGhScript).file("gh")
 }
 
+# A fake gh whose pull request already has this body (as GitHub stores an
+# edited one, with CRLF line ends).
+let fakeGhWithBody(body: String!): File! {
+  let seed = "[ -f /tmp/fakegh.body ] || cat > /tmp/fakegh.body <<'FAKEGH_BODY'\n" + body.replace("\n", "\r\n") + "\nFAKEGH_BODY\n"
+  directory.withNewFile("gh", "#!/bin/sh\nCUR='runner'; STACKED=0; FAIL=''\n" + seed + fakeGhScript).file("gh")
+}
+
 # PR #3; its base in /tmp/fakegh.base; every call logged, and the log is
 # the URL its final read reports.
 let fakeGhScript: String! = '''
@@ -2786,6 +2793,7 @@ let fakeGhScript: String! = '''
   "pr list") echo 3 ;;
   "pr view")
     case "$*" in
+    *"--json body"*) cat /tmp/fakegh.body 2>/dev/null || true ;;
     *headRefOid*) printf '3\t%s\tOPEN\ttrue\th1\t%s\n' "$(tr '\n' ';' < /tmp/fakegh.log)" "$(cat /tmp/fakegh.base)" ;;
     *state,isDraft,baseRefName*) echo OPEN "$([ "$CUR" = ready ] && echo false || echo true)" "$(cat /tmp/fakegh.base)" ;;
     *isDraft*) [ "$CUR" = ready ] && echo false || echo true ;;
@@ -2815,6 +2823,25 @@ let fakeGhScript: String! = '''
     echo https://github.com/vito/fab/pull/3 ;;
   esac
 '''
+
+# Owner text above and below fab's part survives a rewrite, rewriting the
+# result again changes nothing, and a body from before the markers keeps
+# what follows its "Built by fab." line.
+let checkOwnerContent(f: Dagger.Factory!, edit: String!): Void {
+  let start = "<!-- fab:start · edits between fab:start and fab:end are replaced; write above or below -->"
+  let composed = "Owner intro.\n\n" + start + "\nb\n\n<!-- fab:end -->\nOwner outro.\n"
+  let spliced = composed.replace("\n", ";")
+  let edited = composed.replace("\nb\n", "\nold fab text\n")
+  let first = ghEdited(f, edit, fakeGhWithBody(edited)).url
+  assert(message: first) { first.contains(spliced) and !first.contains("old fab text") }
+  let again = ghEdited(f, edit, fakeGhWithBody(composed)).url
+  assert(message: again) { again.contains(spliced) and again.split(start).length == 2 and again.split("Owner outro.").length == 2 }
+  let legacy = ghEdited(f, edit, fakeGhWithBody("Old fab body\n\n<sub>Built by fab.</sub>\n\nOwner appendix.")).url
+  assert(message: legacy) { legacy.contains(start + ";b;;<!-- fab:end -->;;Owner appendix.;") and !legacy.contains("Old fab body") }
+  # A plan body that copied the markers doesn't nest them.
+  let copied = ghEdited(f, edit.replace(`"body":"b"`, `"body":` + JSON.encode(start + "\nb\n<!-- fab:end -->")), fakeGhWithBody(composed)).url
+  assert(message: copied) { copied.contains(spliced) and copied.split(start).length == 2 }
+}
 
 let ghEdited(f: Dagger.Factory!, action: String!, gh: File!): {{base: String!, url: String!}}! {
   let out = f.pullWith(state: ws0, action: action, gh: gh)
@@ -2878,7 +2905,9 @@ let checkFactoryGhEdits(source: Workspace!): String! {
     false,
     "",
   ))
-  assert(message: draft) { draft.contains("pr edit 3") and draft.split("pr view 3").length == 3 }
+  # State and draftness, the current body, then the result.
+  assert(message: draft) { draft.contains("pr edit 3") and draft.split("pr view 3").length == 4 }
+  checkOwnerContent(f, edit)
   let closed = nextState(stepOf(
     f,
     nextState(stepOf(f, blocked, ev("created"), JSON.encode({{
