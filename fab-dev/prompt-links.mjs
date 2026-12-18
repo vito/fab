@@ -13,7 +13,11 @@ try {
 
   // The unconfigured demo still has queue IDs. No Cloud links yet.
   await page.goto('/');
-  const select = id => page.locator(`[data-item^="p:${ws}/${id}"]`).click();
+  // Home's floor opens the full Needs-you queue on demand.
+  const select = async id => {
+    if (!await page.locator('.inbox-list').count()) await page.locator('[data-queue="Needs you"]').click();
+    await page.locator(`[data-item^="p:${ws}/${id}"]`).click();
+  };
   await select('demo01');
   await card(1).waitFor();
   assert.equal(await page.locator('[data-prompt] .requester a').count(), 0);

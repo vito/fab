@@ -268,7 +268,11 @@ try {
   const column = page.locator('.inbox-list');
   const card = id => page.locator(`[data-ws="atlas/${id}"]`);
   const row = id => column.locator(`[data-item="ws:atlas/${id}"]`);
-  const deliver = () => page.locator('[data-queue="Deliver"]').click();
+  // The floor's lane opens the queues; once open, switch with their tabs.
+  const deliver = async () => {
+    const tab = page.locator('[data-tab="Deliver"]');
+    await (await tab.count() ? tab : page.locator('[data-queue="Deliver"]')).click();
+  };
   await deliver();
   await row('export').click();
   await card('export').getByText('Gate: PASS', { exact: true }).waitFor();
@@ -332,6 +336,7 @@ try {
   await preview.getByText('Cancel').click();
   await page.setViewportSize({width:390,height:844});
   await visit('/');
+  await page.locator('[data-shortcut="Needs you"]').click();
   await column.locator('[data-item^="q:atlas/search:"]').click();
   await failed.getByRole('radio', {name:'Abandon'}).check();
   assert.equal(await preview.count(), 0);
@@ -340,12 +345,15 @@ try {
   await preview.getByText('Cancel').click();
   await page.unroute('**/v1/needs*');
   await visit('/');
+  await page.locator('[data-shortcut="Needs you"]').click();
   await column.locator('[data-item^="q:atlas/search:"]').click();
   await failed.getByText('Abandon', {exact:true}).click();
   await failed.getByRole('button', {name:'Send answer'}).click();
   assert(await cleanup.isChecked());
   assert.equal(await page.getByRole('dialog').count(), 1);
-  assert(await column.evaluate(el => !!el.closest('[inert]')));
+  // Home's modal queues make way for the preview; the floor stays inert.
+  assert.equal(await column.count(), 0);
+  assert(await page.locator('.floor').evaluate(el => el.inert));
   await cleanup.uncheck();
   // A newly obsolete question invalidates even an unchecked confirmation.
   await post('/v1/notes', {id:'atlas/search/order', kind:'QUESTION', text:'Which order?'});
@@ -453,6 +461,9 @@ try {
   oldest.phase = 'build';
   await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams } }));
   await visit('/');
+  // The floor shows only the current round's verdict for each open PR.
+  await page.locator('[data-card="atlas/import"] .floor-pr').getByText('#22 · BLOCK').waitFor();
+  assert.equal(await page.locator('[data-card="atlas/totals"] .floor-pr').innerText(), '#23 · no verdict');
   await page.locator('[data-queue="Build"]').click();
   const checkPending = async () => {
     await row('export').click();
@@ -464,8 +475,8 @@ try {
   oldest.phase = 'gate'; // a steer retains the previous PASS until review finishes
   oldest.round.build = 4;
   await page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
-  await page.locator('[data-queue="Gate"]').getByText('1').waitFor();
-  await page.locator('[data-queue="Open PRs"]').click();
+  await page.locator('[data-tab="Gate"]').getByText('1').waitFor();
+  await page.locator('[data-tab="Open PRs"]').click();
   await checkPending();
   await deliver();
   await row('totals').waitFor();
@@ -491,7 +502,7 @@ try {
   }
   assert.doesNotMatch(await column.innerText(), /ready to merge/i);
   await page.setViewportSize({width: 375, height: 800});
-  await page.getByRole('dialog').getByLabel('Close', {exact:true}).click();
+  await page.getByRole('dialog', {name:'Details'}).getByLabel('Close', {exact:true}).click();
   const shot = async theme => {
     await page.evaluate(() => document.fonts.ready);
     await column.evaluate(el => el.scrollIntoView({ block: 'center' }));
@@ -503,10 +514,12 @@ try {
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
     await shot(colorScheme);
   }
+  await page.keyboard.press('Escape'); // the shell is behind Home's modal queues
   await page.getByLabel('colour scheme', { exact: true }).click();
   await page.locator('button[title="gruvbox-dark-hard"]').click();
   await page.locator('.menu-backdrop').click({ position: { x: 1, y: 1 } });
   await page.locator('.picker').waitFor({ state: 'hidden' });
+  await deliver();
   await shot('gruvbox');
   console.log('✔ open PRs show the current gate result, not merge readiness');
 } finally {

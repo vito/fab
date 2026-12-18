@@ -27,7 +27,7 @@ type FabDev {
       .withExec(["node", "conversations.mjs"])
   }
 
-  """Check Inbox selection across refreshes, real answers, and a large history."""
+  """Check Home's factory floor and its queues: selection across refreshes, real answers, and a large history."""
   inboxWeb(source: Workspace!): Void @check {
     print(browser.withFile("inbox.mjs", source.file("fab-dev/inbox.mjs"))
       .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))

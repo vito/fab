@@ -1843,6 +1843,7 @@ try {
   await page.waitForFunction(() => window.restored);
   await page.locator('[data-queue="Ready"]').click();
   await page.locator('[data-item="ready:atlas/while-away"]').waitFor();
+  await page.keyboard.press('Escape');
   await dot.waitFor();
   console.log('✔ cached Home refreshes both Ready and chief activity on Back');
   await page.locator('.chief-link').click();
@@ -2081,7 +2082,7 @@ try {
   await page.locator('.chat-progress a').click();
   await page.waitForURL('/#needs-you');
   await page.locator('[data-queue="Build"]').getByText('16').waitFor();
-  await page.locator('[data-queue="Needs you"][aria-pressed=true]').waitFor();
+  await page.locator('[data-tab="Needs you"][aria-pressed=true]').waitFor();
   await page.waitForFunction(() => {
     const top = document.querySelector('#needs-you').getBoundingClientRect().top;
     return top >= 56 && top < innerHeight / 2;

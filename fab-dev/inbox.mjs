@@ -14,11 +14,21 @@ try {
   const original = await ask('Which region?');
   const path = '/v1/notes/' + encodeURIComponent(id);
   const read = async () => (await (await page.request.get(path)).json()).note;
-  const tab = name => page.locator(`[data-queue="${name}"]`);
+  // The floor opens each queue on demand; the dialog switches between them.
+  const open = name => page.locator(`[data-queue="${name}"]`).click();
+  const tab = name => page.locator(`[data-tab="${name}"]`);
   const row = page.locator('.inbox-row');
   const pane = page.locator('.inbox-pane');
   const answer = pane.getByLabel('Answer', { exact: true });
   const send = pane.getByText('Send answer');
+  const counts = {
+    'Needs you': '#floor-needs .floor-heading .inbox-count',
+    Ready: '.floor-ready .floor-heading .inbox-count',
+    Done: '[data-queue="Done"] .inbox-count',
+    Build: '[data-queue="Build"] .inbox-count',
+  };
+  const floorCount = name => page.locator(counts[name]).innerText();
+  const waitCount = (name, n) => page.locator(counts[name]).filter({ hasText: new RegExp(`^${n}$`) }).waitFor();
   const writes = [];
   page.on('request', r => { if (r.method() === 'POST') writes.push(r.url()); });
 
@@ -35,9 +45,12 @@ try {
   let quiet = [selected, otherQuestions.find(n => n.id !== id)];
   await page.route('**/v1/needs', route => route.fulfill({ json: { needs: waiting, otherQuestions: quiet } }));
   await page.goto('/');
-  await page.locator('[data-queue="Ready"][aria-pressed=true]').waitFor();
-  assert.equal(await tab('Needs you').locator('.inbox-count').innerText(), '0');
-  await tab('Questions').click();
+  await page.locator('.floor-lane').first().waitFor();
+  await waitCount('Needs you', 0);
+  assert.equal(await page.locator('dialog').count(), 0);
+  // Questions that hold up nothing active stay out of Needs you, but in reach.
+  await open('Questions');
+  await tab('Questions').and(page.locator('[aria-pressed=true]')).waitFor();
   await row.nth(1).waitFor();
   await answer.fill('Draft');
   waiting = [selected];
@@ -52,16 +65,18 @@ try {
   await tab('Needs you').getByText('0').waitFor();
   assert.equal(await answer.inputValue(), 'Draft');
   assert.equal(await tab('Questions').getAttribute('aria-pressed'), 'true');
-  console.log('✔ quiet landing and stable draft across promotion and demotion');
+  console.log('✔ quiet floor and stable draft across promotion and demotion');
   waiting = [selected];
   quiet = [];
   await page.reload();
+  await page.locator(`.floor-need[data-need="${id}"]`).click();
   await pane.getByRole('radio', { name: 'West' }).check();
   await answer.fill('only');
   await answer.press('/');
   waiting = [other, selected];
   await refresh();
   await row.nth(1).filter({ hasText: 'Which region?' }).waitFor();
+  await page.locator('.floor-need').nth(1).filter({ hasText: 'Which region?' }).waitFor();
   assert.equal(await answer.inputValue(), 'only/');
   assert(await pane.getByRole('radio', { name: 'West' }).isChecked());
   assert(await answer.evaluate(el => el === document.activeElement));
@@ -82,7 +97,10 @@ try {
   assert.equal(await send.count(), 0);
   assert.equal(await oldSend.evaluate(el => el.isConnected), false);
   assert.deepEqual(writes, []);
-  console.log('✔ arrival, reorder, switch, removal: draft and radio stay with one question');
+  await page.keyboard.press('Escape');
+  await page.locator('dialog').waitFor({ state: 'detached' });
+  await page.locator(`.floor-need[data-need="${other.id}"]`).waitFor();
+  console.log('✔ answer from the floor: arrival, reorder, switch, removal keep draft and radio with one question');
 
   // Change the note before SSE catches up. A stale form can't answer the new revision.
   await page.unroute('**/v1/needs');
@@ -221,22 +239,20 @@ try {
     await routes.needs[index].fulfill({json:{ needs:needs.slice(0,size) }});
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   };
-  const counts = async n => {
-    for (const q of ['Ready','Needs you','Done']) {
-      assert.equal(await tab(q).locator('.inbox-count').innerText(), String(n));
-    }
+  const allCounts = async n => {
+    for (const q of ['Ready','Needs you','Done']) assert.equal(await floorCount(q), String(n));
   };
   await reply(0,1);
-  await tab('Done').getByText('1').waitFor();
-  await counts(1);
+  await waitCount('Done', 1);
+  await allCounts(1);
   await reply(2,3);
-  await tab('Ready').getByText('3').waitFor();
+  await waitCount('Ready', 3);
   await reply(1,2);
-  await counts(3);
+  await allCounts(3);
   for (const source of Object.keys(routes)) await page.unroute('**/v1/' + source);
   console.log('✔ overlapping reads make progress independently without rolling back');
 
-  await tab('Ready').click();
+  await open('Ready');
   await row.last().click();
   const start = pane.locator('[data-start="app/task-2"]');
   await start.click();
@@ -264,6 +280,7 @@ try {
   });
   await page.route('**/v1/needs', route => route.fulfill({json:{needs:questions}}));
   await page.goto('/');
+  await open('Needs you');
   await row.last().click();
   const jump = hash => page.goto('/#' + hash);
   const visibleRow = () => page.waitForFunction(() => {
@@ -277,7 +294,7 @@ try {
     await visibleRow();
   }
   await page.setViewportSize({width:390,height:844});
-  await page.getByRole('dialog').waitFor();
+  await page.getByRole('dialog', { name: 'Details' }).waitFor();
   await page.keyboard.press('Escape');
   await jump('needs-you');
   await row.first().locator('..').waitFor();
@@ -297,9 +314,9 @@ try {
   const pair = batch('done',2);
   await page.route('**/v1/workstreams', route => route.fulfill({json:{workstreams:pair}}));
   await page.setViewportSize({width:1280,height:800});
-  for (const list of ['.inbox-strip','.inbox-hits']) {
+  for (const list of ['.floor-updates','.inbox-hits']) {
     await page.goto('/');
-    await tab('Done').getByText('2').waitFor();
+    await waitCount('Done', 2);
     if (list === '.inbox-hits') {
       await page.keyboard.press('/');
       await page.getByRole('searchbox').fill('done');
@@ -320,25 +337,73 @@ try {
   await page.unroute('**/v1/workstreams');
   console.log('✔ focused Latest and search links retain their destination through both reorder directions');
 
+  // A day on the floor: every active title and both current verdicts at
+  // once. Gate rounds and waits show on the cards themselves.
+  const mins = m => new Date(Date.now() - m * 60000).toISOString();
+  const flying = [
+    { id:'atlas/uploads', title:'Resume interrupted uploads', phase:'build', updatedAt:mins(3), agents:[{handle:'b1', role:'builder', state:'RUNNING'}] },
+    { id:'relay/logs', title:'Add a compact log view', phase:'build', updatedAt:mins(44), agents:[{handle:'b2', role:'builder', state:'RUNNING'}] },
+    { id:'atlas/export', title:'Stream large CSV exports', phase:'build', updatedAt:mins(420), waitingOn:['atlas/export/split'] },
+    { id:'moss/index', title:'Retry stale index reads', phase:'gate', updatedAt:mins(9), round:{build:2, gate:2}, agents:[{handle:'g1', role:'gate', state:'RUNNING'}] },
+    { id:'atlas/conflicts', title:'Show sync conflicts inline', phase:'gate', updatedAt:mins(60), round:{build:1, gate:1}, agents:[{handle:'g2', role:'gate', state:'RUNNING'}] },
+    { id:'atlas/tiles', title:'Cache map tiles offline', phase:'deliver', updatedAt:mins(24), round:{build:1, gate:1}, gates:[{round:1, verdict:'PASS'}],
+      prs:[{repo:'sample/atlas', number:218, state:'OPEN', draft:true, url:'https://github.com/sample/atlas/pull/218'}] },
+    { id:'relay/filters', title:'Pin filters in the sidebar', phase:'deliver', updatedAt:mins(1440), round:{build:3, gate:3}, gates:[{round:2, verdict:'PASS'}, {round:3, verdict:'BLOCK'}],
+      prs:[{repo:'sample/relay', number:74, state:'OPEN', draft:true, url:'https://github.com/sample/relay/pull/74'}] },
+  ];
   const ready = batch('task', 36).map(w => ({ ...w, at:w.createdAt, repos:['sample/app'] }));
-  const workstreams = [...batch('done', 1280), ...batch('failed', 12), ...batch('build', 30)];
-  Object.assign(workstreams[725], { id:'fab/notes/dogfood', title:'Restore backups', updatedAt:ago(21) });
-  workstreams.at(-1).updatedAt = ago(0);
-  await page.route('**/v1/needs', route => route.fulfill({ json: { needs: [] } }));
+  const failures = batch('failed', 12);
+  let workstreams = [...flying, ...batch('done', 128), ...failures];
+  const retries = failures.slice(0, 2).map((w, i) => ({kind:'question', id:'Q-1', ws:w.id, question:{instance:i + 1, id:'Q-1', ws:w.id, kind:'failed', text:'build failed', options:['Retry','Abandon']}}));
+  let floorNeeds = [];
+  await page.route('**/v1/needs', route => route.fulfill({ json: { needs: floorNeeds } }));
   await page.route('**/v1/ready', route => route.fulfill({ json: { ready } }));
   await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams } }));
+  const inView = async (el, height) => {
+    const b = await el.boundingBox();
+    assert(b && b.y >= 0 && b.y + b.height <= height, `${await el.innerText()} at ${JSON.stringify(b)}`);
+  };
+  await page.goto('/');
+  await waitCount('Done', 128);
+  for (const w of flying) await inView(page.locator(`[data-card="${w.id}"] strong`), 800);
+  assert.equal(await page.locator('[data-card="atlas/tiles"] .floor-pr').innerText(), '#218 · PASS');
+  assert.equal(await page.locator('[data-card="relay/filters"] .floor-pr').innerText(), '#74 · BLOCK');
+  for (const el of await page.locator('.floor-pr').all()) await inView(el, 800);
+  assert.match(await page.locator('[data-card="moss/index"]').innerText(), /Reviewing · R2/);
+  assert.match(await page.locator('[data-card="atlas/export"]').innerText(), /Waiting for you/);
+  // A Failed card alone is not a decision; fab's explicit retry questions are.
+  assert.equal(await floorCount('Needs you'), '0');
+  assert.equal(await page.locator('[data-retries]').count(), 0);
+  floorNeeds = retries;
+  await refresh();
+  await waitCount('Needs you', 2);
+  await page.locator('[data-retries]').getByText('2').waitFor();
+  await page.locator('[data-retries]').click();
+  await pane.locator('[data-q="Q-1"]').waitFor();
+  assert.equal(await tab('Needs you').getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Escape');
+  floorNeeds = [];
+  console.log('✔ 3 Build, 2 Gate, 2 Deliver: every title and both current verdicts on one screen');
+
+  // Grow Build and Done: lanes stay three deep and Ready stays in reach.
+  workstreams = [...batch('done', 1280), ...failures, ...batch('build', 30)];
+  Object.assign(workstreams[725], { id:'fab/notes/dogfood', title:'Restore backups', updatedAt:ago(21) });
+  workstreams.at(-1).updatedAt = ago(0);
   for (const [width, height] of [[390,844],[1280,800]]) {
     await page.setViewportSize({width,height});
     await page.goto('/');
-    await tab('Ready').getByText('36').waitFor();
-    await row.first().filter({hasText:'task 0'}).waitFor();
-    await tab('Done').getByText('1280').waitFor();
-    assert.equal(await tab('Needs you').locator('.inbox-count').innerText(), '0');
-    const latest = page.locator('.inbox-strip a').first();
-    assert.match(await latest.innerText(), /build 29/);
-    for (const el of [latest, tab('Ready')]) {
-      const b = await el.boundingBox();
-      assert(b.y >= 0 && b.y + b.height <= height);
+    await waitCount('Ready', 36);
+    await waitCount('Done', 1280);
+    await waitCount('Build', 30);
+    assert.equal(await floorCount('Needs you'), '0');
+    assert.equal(await page.locator('[data-queue="Build"] .floor-more').innerText(), '+27');
+    assert.equal(await page.locator('[data-queue="Build"]').locator('..').locator('.floor-card').count(), 3);
+    assert.match(await page.locator('.floor-updates a').first().innerText(), /build 29/);
+    if (width < 1000) {
+      for (const q of ['Needs you', 'Open PRs', 'Ready']) await inView(page.locator(`[data-shortcut="${q}"]`), height);
+    } else {
+      await inView(page.locator('.floor-ready [data-start]').first(), height);
+      await inView(page.locator('.floor-updates a').first(), height);
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.keyboard.press('/');
@@ -349,7 +414,23 @@ try {
     await page.waitForURL('/ws/fab/notes/dogfood');
     await page.locator('.page-title-row').waitFor();
   }
-  console.log('✔ 1280 Done + 30 Build: quiet arrival, latest, search and workstream route');
+  // Older work is a click away: the full Done list, scrolled to its end.
+  await page.goto('/');
+  await open('Done');
+  await tab('Done').and(page.locator('[aria-pressed=true]')).waitFor();
+  const oldest = row.filter({ hasText: 'done 1279' });
+  await oldest.scrollIntoViewIfNeeded();
+  await oldest.click();
+  await pane.locator('[data-ws="app/done-1279"]').waitFor();
+  await page.keyboard.press('Escape');
+  // Start… only fills the composer; Start confirms.
+  const unwritten = writes.length;
+  await page.locator('.floor-ready [data-start="app/task-0"]').click();
+  assert.equal(await page.locator('[name=path]').inputValue(), 'app/task-0');
+  assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/app');
+  assert.equal(writes.length, unwritten);
+  await page.getByText('Cancel', {exact:true}).click();
+  console.log('✔ 1280 Done + 30 Build: lanes capped, Ready in reach, search, older work and Start…');
 } finally {
   await browser.close();
 }

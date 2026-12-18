@@ -407,19 +407,22 @@ try {
   assert.doesNotMatch(await brief.innerText(), /Skip blanks|Export orders/);
   await page.locator('.question-sections .section').filter({hasText:'Open questions'}).locator(`[data-note="${question}"]`).waitFor();
   await nav('Home');
-  await page.locator('[data-queue="Needs you"][aria-pressed=true]').waitFor();
+  // The question holds up a TASK, not active work: not in Needs you.
+  await page.locator('[data-queue="Needs you"]').click();
+  await page.locator('[data-tab="Needs you"][aria-pressed=true]').waitFor();
   const formatRow = page.locator(`[data-item^="n:${question}@"]`);
   assert.equal(await formatRow.count(), 0);
-  await page.locator('[data-queue="Questions"]').click();
+  assert.equal(await page.locator(`.floor-need[data-need="${question}"]`).count(), 0);
+  await page.locator('[data-tab="Questions"]').click();
   await formatRow.click();
   const card = page.locator(`[data-note="${question}"]`);
   await card.waitFor();
   assert((await read(task)).note.blocked);
-  const start = page.locator(`[data-start="${task}"]`);
-  assert.equal(await start.count(), 0);
+  const start = page.locator(`.inbox-pane [data-start="${task}"]`);
+  assert.equal(await page.locator(`[data-start="${task}"]`).count(), 0);
   await card.getByRole('radio', { name: /^CSV/ }).check();
   await card.getByText('Send answer').click();
-  await page.locator('[data-queue="Ready"]').click();
+  await page.locator('[data-tab="Ready"]').click();
   await page.locator(`[data-item="ready:${task}"]`).click();
   await start.waitFor();
   const answer = await read(question);
@@ -605,7 +608,7 @@ try {
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   assert.equal(await page.locator('.waiting-on').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('✔ waiting in Build → Needs you from Inbox and workstream → answer → Gate');
+  console.log('✔ waiting in Build → Needs you from Home and workstream → answer → Gate');
 
   const preview = (await page.screenshot()).toString('base64');
   const uploads = Array.from({length: 16}, (_, i) => ({
