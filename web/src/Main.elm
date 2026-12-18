@@ -656,7 +656,7 @@ updatePage shared event page =
             Guide.update m p |> Tuple.mapBoth HowItWorks (Cmd.map GuideStep)
 
         ( UsageMsg m, Usage p ) ->
-            Usage.update m p |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
+            Usage.update shared.key m p |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
 
         ( SessionsMsg m, Sessions p ) ->
             Sessions.update shared m p |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)

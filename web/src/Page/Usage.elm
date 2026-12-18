@@ -1,11 +1,13 @@
 module Page.Usage exposing (Model, Msg, follow, init, update, view)
 
 import Api exposing (AgentUsage, StreamUsage, UsageCall, UsageGroup, UsageSummary)
+import Array exposing (Array)
 import Browser.Dom as Dom
+import Browser.Navigation as Nav
 import Dict
 import Html exposing (Html, a, button, details, div, h1, span, strong, summary, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, style, tabindex, title)
-import Html.Events exposing (on, onBlur, onClick, onFocus, onMouseEnter, onMouseLeave)
+import Html.Events exposing (on, onClick, onFocus, onInput, onMouseEnter, onMouseLeave, preventDefaultOn)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
@@ -18,14 +20,25 @@ import Ui
 -- only needs that workstream's archives, even for an all-time view.
 type alias Model =
     { selection : Selection, scope : String, sort : Metric
-    , result : Maybe (Result Api.Error UsageSummary)
+    , result : Maybe (Result Api.Error Chart)
     , offsets : Dict.Dict String Float
-    , inspecting : Maybe Point
+    , pins : Dict.Dict String Int
+    , hover : Maybe Int
+    }
+
+
+type alias Chart =
+    { snapshot : UsageSummary
+    , streams : List ( String, StreamUsage )
+    , agent : Maybe AgentUsage
+    , total : UsageGroup
+    , configured : String
+    , items : Array Point
     }
 
 
 type alias Selection =
-    { window : String, ws : String, agent : String, streams : Bool, share : Bool }
+    { window : String, ws : String, agent : String, streams : Bool, share : Bool, route : String }
 
 
 type Metric
@@ -39,7 +52,11 @@ type Msg
     = Refresh
     | Loaded (Result Api.Error UsageSummary)
     | Rank Metric
-    | Inspect (Maybe Point)
+    | Filter String
+    | Hover (Maybe Int)
+    | Pin Int
+    | Step Int
+    | Clear
     | Remember String Float
     | Scrolled
 
@@ -54,16 +71,21 @@ selection q =
     let
         window =
             if List.member (q "window") windows then q "window" else if q "ws" == "" then "24h" else "all"
+
+        -- Previous links always included window, but omitted agents and tokens.
+        landing =
+            List.all (\key -> q key == "") [ "window", "ws", "agent", "by", "scale" ]
     in
-    Selection window (q "ws") (q "agent") (q "by" == "streams") (q "scale" == "share")
+    Selection window (q "ws") (q "agent") (landing || q "by" == "streams") (q "scale" == "share") (q "route")
 
 
 link : Selection -> String
 link s =
     Api.usageHref s.window s.ws
         ++ (if s.agent == "" then "" else "&agent=" ++ Api.escape s.agent)
-        ++ (if s.streams then "&by=streams" else "")
-        ++ (if s.share then "&scale=share" else "")
+        ++ (if s.streams then "&by=streams" else "&by=agents")
+        ++ (if s.share then "&scale=share" else "&scale=tokens")
+        ++ (if s.route == "" then "" else "&route=" ++ Api.escape s.route)
 
 
 init : (String -> String) -> ( Model, Cmd Msg )
@@ -72,7 +94,7 @@ init q =
         s =
             selection q
     in
-    update Refresh (Model s s.ws Input Nothing Dict.empty Nothing)
+    ( Model s s.ws Input Nothing Dict.empty Dict.empty Nothing, Api.getUsage s.window s.ws Loaded )
 
 
 plotKey : Selection -> String
@@ -88,7 +110,7 @@ follow q m =
     in
     if s.window == m.selection.window && (m.scope == "" || m.scope == s.ws) then
         Just
-            ( { m | selection = s, inspecting = Nothing }
+            ( { m | selection = s, hover = Nothing, result = Maybe.map (Result.map (.snapshot >> chart s)) m.result }
             , if plotKey s == plotKey m.selection then
                 Cmd.none
 
@@ -104,20 +126,39 @@ follow q m =
         Nothing
 
 
-update : Msg -> Model -> ( Model, Cmd Msg )
-update msg m =
+update : Nav.Key -> Msg -> Model -> ( Model, Cmd Msg )
+update nav msg m =
+    let
+        s =
+            m.selection
+
+        pin i =
+            { m | pins = Dict.insert (plotKey s) i m.pins, hover = Nothing }
+    in
     case msg of
         Refresh ->
-            ( { m | result = Nothing, inspecting = Nothing }, Api.getUsage m.selection.window m.scope Loaded )
+            ( { m | result = Nothing, hover = Nothing, pins = Dict.empty, offsets = Dict.empty }, Api.getUsage s.window m.scope Loaded )
 
         Loaded result ->
-            ( { m | result = Just result }, Cmd.none )
+            ( { m | result = Just (Result.map (chart s) result) }, Cmd.none )
 
         Rank metric ->
             ( { m | sort = metric }, Cmd.none )
 
-        Inspect point ->
-            ( { m | inspecting = point }, Cmd.none )
+        Filter route ->
+            ( m, Nav.pushUrl nav (link { s | route = route }) )
+
+        Hover index ->
+            ( { m | hover = index }, Cmd.none )
+
+        Pin i ->
+            ( pin i, Cmd.none )
+
+        Step i ->
+            ( pin i, Task.attempt (always Scrolled) (Dom.focus (columnId i)) )
+
+        Clear ->
+            ( { m | pins = Dict.remove (plotKey s) m.pins, hover = Nothing }, Cmd.none )
 
         Remember key offset ->
             ( { m | offsets = Dict.insert key offset m.offsets }, Cmd.none )
@@ -174,64 +215,60 @@ stamp iso =
     String.left 19 iso |> String.replace "T" " "
 
 
-dashboard : Model -> UsageSummary -> Html Msg
-dashboard m report =
+dashboard : Model -> Chart -> Html Msg
+dashboard m data =
     let
         s =
             m.selection
 
         start =
-            if s.window == "all" then "before " else "from " ++ stamp report.since ++ " to "
+            if s.window == "all" then "before " else "from " ++ stamp data.snapshot.since ++ " to "
 
-        streams =
-            selectedStreams s report
+        pinned =
+            Dict.get (plotKey s) m.pins
 
-        agent =
-            selectedAgent s report
-
-        total =
-            case agent of
-                Just item ->
-                    item.total
-
-                Nothing ->
-                    if s.ws == "" then
-                        report.total
-
-                    else
-                        List.head streams |> Maybe.map (Tuple.second >> .total) |> Maybe.withDefault empty
+        inspecting =
+            case m.hover of
+                Just index -> Just index
+                Nothing -> pinned
     in
     div [ class "usage-body" ]
-        [ div [ class "page-sub" ]
-            [ text ("Agents first recorded " ++ start ++ stamp report.until ++ " UTC · Whole snapshots, not call times") ]
-        , if s.agent /= "" && agent == Nothing then
-            div [ class "card usage-empty" ] [ text "Agent unavailable in this window." ]
+        [ div [ class "row" ]
+            [ div [ class "page-sub grow" ]
+                [ text ("Agents first recorded " ++ start ++ stamp data.snapshot.until ++ " UTC · Whole snapshots, not call times") ]
+            , Ui.when (s.ws == "" || List.isEmpty data.streams) (Lazy.lazy2 routeFilter s.route data.snapshot)
+            ]
+        , if List.isEmpty data.streams then
+            div [ class "card usage-empty" ] [ text "No retained factory agents match this selection." ]
 
-          else if List.isEmpty streams then
-            div [ class "card usage-empty" ] [ text "No retained factory agents in this window." ]
+          else if s.agent /= "" && data.agent == Nothing then
+            div [ class "card usage-empty" ] [ text "Agent unavailable in this window." ]
 
           else
             div [ class "card usage-chart" ]
-                [ controls s agent total (List.length streams)
-                , readout total m.inspecting
-                , if s.agent /= "" && total.calls + total.missing == 0 then
+                [ controls s data.agent data.total (List.length data.streams)
+                , readout data inspecting (pinned /= Nothing && pinned == inspecting)
+                , if Array.isEmpty data.items then
                     div [ class "usage-empty" ] [ text "No recorded calls available for this agent." ]
 
                   else
-                    Lazy.lazy2 plot s report
+                    Lazy.lazy3 plot s data.items (Maybe.withDefault -1 pinned)
                 , div [ class "usage-caption small muted" ]
-                    [ text "Uncached input includes new material, not just cache misses. Warm calls read from cache. Dashes mean unavailable." ]
+                    [ text "Providers may count new input as cache writes. Less uncached input alone doesn’t mean better reuse. Warm calls read from cache. Dashes mean unavailable." ]
                 ]
-        , sources m.scope report
-        , Lazy.lazy3 rankings s m.sort report
+        , sources m.scope data.total data.snapshot
+        , Lazy.lazy3 rankings s m.sort data.streams
         ]
 
 
-sources : String -> UsageSummary -> Html msg
-sources scope r =
+sources : String -> UsageGroup -> UsageSummary -> Html msg
+sources scope total r =
     details [ class "usage-sources" ]
         [ summary []
-            [ text ((if scope == "" then "Factory coverage" else "Workstream coverage") ++ " · " ++ coverage r.total ++ " · snapshots may be partial or stale") ]
+            [ text ("Coverage · " ++ coverage total ++ " · snapshots may be partial or stale") ]
+        , div []
+            [ text "Models are workstream settings, not observed per call. Defaults and automatic providers may vary." ]
+        , strong [] [ text (if scope == "" then "Full factory snapshot before filtering" else "Full workstream snapshot") ]
         , div []
             [ text ("Archives: " ++ number r.archives ++ " usable, " ++ number r.invalid ++ " invalid, " ++ number (r.total.agents - r.archives - r.invalid) ++ " absent. Held sessions: " ++ number r.live ++ " snapshots used instead of archives, " ++ number r.unavailable ++ " unavailable or shorter.") ]
         , div []
@@ -299,7 +336,7 @@ tokens metric group =
 
 
 type alias Point =
-    { name : String, tick : String, group : UsageGroup, target : Maybe Selection }
+    { name : String, tick : String, configured : String, group : UsageGroup, target : Maybe Selection }
 
 
 empty : UsageGroup
@@ -307,11 +344,11 @@ empty =
     UsageGroup 0 0 0 0 0 0 0 0 0 0
 
 
-callPoint : Maybe UsageCall -> Point
-callPoint call =
+callPoint : String -> Maybe UsageCall -> Point
+callPoint configured call =
     case call of
         Nothing ->
-            Point "Counters unavailable" "" { empty | missing = 1 } Nothing
+            Point "Counters unavailable" "" configured { empty | missing = 1 } Nothing
 
         Just c ->
             let
@@ -323,7 +360,7 @@ callPoint call =
                     , warm = if warm then 1 else 0, warmInput = if warm then c.uncached else 0
                     }
             in
-            Point (if warm then "Warm call" else "No cache reads") "" group Nothing
+            Point (if warm then "Warm call" else "No cache reads") "" configured group Nothing
 
 
 agentName : AgentUsage -> String
@@ -332,51 +369,112 @@ agentName item =
         ++ " · " ++ stamp item.created ++ " UTC"
 
 
-selectedAgent : Selection -> UsageSummary -> Maybe AgentUsage
-selectedAgent s report =
-    if s.agent == "" then
-        Nothing
-
-    else
-        List.filter (\item -> item.key == s.agent && item.ws == s.ws) report.agents |> List.head
+routeKey : StreamUsage -> String
+routeKey stream =
+    case stream.configured of
+        Nothing -> "unknown"
+        Just c -> c.provider ++ "/" ++ c.model
 
 
-selectedStreams : Selection -> UsageSummary -> List ( String, StreamUsage )
-selectedStreams s report =
-    if s.ws == "" then
-        report.streams
+routeLabel : StreamUsage -> String
+routeLabel stream =
+    case stream.configured of
+        Nothing -> "Unknown"
+        Just c ->
+            if c.model == "" then "Engine default (unknown)"
+            else if c.provider == "" then c.model ++ " (auto provider)"
+            else c.provider ++ " / " ++ c.model
 
-    else
-        List.filter (\( id, _ ) -> id == s.ws) report.streams
 
-
-points : Selection -> UsageSummary -> List Point
-points s report =
+routeFilter : String -> UsageSummary -> Html Msg
+routeFilter route report =
     let
+        choices =
+            List.map (\( _, stream ) -> ( routeKey stream, routeLabel stream )) report.streams |> Dict.fromList
+
+        available =
+            if route /= "" && not (Dict.member route choices) then
+                Dict.insert route (route ++ " (unavailable)") choices
+
+            else
+                choices
+
+        choice ( key, name ) =
+            -- Set the attribute even for "": otherwise the option can submit its label.
+            Html.option [ attribute "value" key, Html.Attributes.selected (route == key) ] [ text name ]
+    in
+    Html.label [ class "usage-filter" ]
+        [ text "Configured model"
+        , Html.select [ onInput Filter ] (List.map choice (( "", "All models" ) :: Dict.toList available))
+        ]
+
+
+add : UsageGroup -> UsageGroup -> UsageGroup
+add a b =
+    UsageGroup (a.uncached + b.uncached) (a.reads + b.reads) (a.writes + b.writes) (a.output + b.output)
+        (a.calls + b.calls) (a.missing + b.missing) (a.agents + b.agents) (a.covered + b.covered)
+        (a.warm + b.warm) (a.warmInput + b.warmInput)
+
+
+-- Filter whole workstreams before deriving any series or totals. The saved
+-- configuration applies even to agents without a usable archive.
+chart : Selection -> UsageSummary -> Chart
+chart s report =
+    let
+        streams =
+            List.filter (\( id, stream ) -> (s.ws == "" || id == s.ws) && (s.route == "" || routeKey stream == s.route)) report.streams
+
+        byId =
+            Dict.fromList streams
+
+        configured =
+            case streams of
+                [] -> "Unknown"
+                ( _, first ) :: rest ->
+                    if List.all (\( _, stream ) -> stream.configured == first.configured) rest then
+                        routeLabel first
+
+                    else
+                        "Mixed settings"
+
+        agents =
+            List.filter (\item -> Dict.member item.ws byId) report.agents
+
+        agent =
+            if s.agent == "" then Nothing else List.filter (\item -> item.key == s.agent && item.ws == s.ws) agents |> List.head
+
         agentPoint item =
             Point ((if s.ws == "" then item.ws ++ " · " else "") ++ agentName item)
                 (if s.ws == "" then item.ws else if item.round == "" then partLabel item.role else item.round ++ " " ++ item.role)
+                (Dict.get item.ws byId |> Maybe.map routeLabel |> Maybe.withDefault "Unknown")
                 item.total
                 (Just { s | ws = item.ws, agent = item.key })
+
+        total =
+            if s.agent /= "" then
+                Maybe.map .total agent |> Maybe.withDefault empty
+
+            else
+                List.foldl (\( _, stream ) -> add stream.total) empty streams
+
+        points =
+            if s.agent /= "" then
+                Maybe.map .series agent |> Maybe.withDefault [] |> List.map (callPoint configured)
+
+            else if s.streams && s.ws == "" then
+                let
+                    -- Order by first agent in the window, not the ranking or path.
+                    first =
+                        List.indexedMap (\i item -> ( item.ws, i )) agents |> List.reverse |> Dict.fromList
+                in
+                streams
+                    |> List.sortBy (\( id, _ ) -> Dict.get id first |> Maybe.withDefault 0)
+                    |> List.map (\( id, stream ) -> Point id id (routeLabel stream) stream.total (Just { s | ws = id }))
+
+            else
+                List.map agentPoint agents
     in
-    if s.agent /= "" then
-        selectedAgent s report
-            |> Maybe.map .series
-            |> Maybe.withDefault []
-            |> List.map callPoint
-
-    else if s.streams && s.ws == "" then
-        let
-            -- Order by first agent in the window, not the ranking or path.
-            first =
-                List.indexedMap (\i item -> ( item.ws, i )) report.agents |> List.reverse |> Dict.fromList
-        in
-        report.streams
-            |> List.sortBy (\( id, _ ) -> Dict.get id first |> Maybe.withDefault 0)
-            |> List.map (\( id, stream ) -> Point id id stream.total (Just { s | ws = id }))
-
-    else
-        List.filter (\item -> s.ws == "" || s.ws == item.ws) report.agents |> List.map agentPoint
+    Chart report streams agent total configured (Array.fromList points)
 
 
 controls : Selection -> Maybe AgentUsage -> UsageGroup -> Int -> Html msg
@@ -412,26 +510,62 @@ warmText g =
     if g.warm == 0 then "—" else number (round (warmMean g))
 
 
-readout : UsageGroup -> Maybe Point -> Html msg
-readout total inspecting =
+readout : Chart -> Maybe Int -> Bool -> Html Msg
+readout data inspecting pinned =
     let
+        index =
+            Maybe.withDefault -1 inspecting
+
+        point =
+            Array.get index data.items
+
         g =
-            Maybe.map .group inspecting |> Maybe.withDefault total
+            Maybe.map .group point |> Maybe.withDefault data.total
 
-        description =
-            case inspecting of
-                Nothing -> "Total · " ++ coverage total
-                Just point -> point.name ++ (if g.agents == 0 then "" else " · " ++ coverage g)
+        name =
+            case point of
+                Nothing -> "Total"
+                Just p -> pointName index p
 
-        key name color count =
+        configured =
+            Maybe.map .configured point |> Maybe.withDefault data.configured
+
+        last =
+            Array.length data.items - 1
+
+        step target direction =
+            button [ disabled (target < 0 || target > last), onClick (Step target), attribute "aria-label" (direction ++ " column") ]
+                [ Ui.icon Icon.chevronRight ]
+
+        actions =
+            div [ class "usage-actions" ]
+                [ step (if index < 0 then last else index - 1) "Previous"
+                , step (index + 1) "Next"
+                , button [ onClick Clear, disabled (index < 0) ] [ text "Total" ]
+                , case ( pinned, Maybe.andThen .target point ) of
+                    ( True, Just target ) ->
+                        a [ href (link target) ] [ text (if target.agent == "" then "View agents" else "View calls"), Ui.icon Icon.arrowRight ]
+
+                    _ -> span [ class "muted" ] [ text (if pinned then "Pinned" else "Select to pin") ]
+                ]
+
+        key metricName color count =
             div []
                 [ span [ class "usage-swatch", style "background" color ] []
-                , text name
+                , text metricName
                 , strong [] [ text count ]
                 ]
     in
     div [ class "usage-readout" ]
-        [ div [ class "usage-context ellipsis", title description ] [ text description ]
+        [ div [ class "usage-inspector" ]
+            [ div [ classList [ ( "usage-context", True ), ( "pinned", pinned ) ] ]
+                [ strong [] [ text name ]
+                , text " "
+                , span [] [ text ("Configured: " ++ configured) ]
+                , Ui.when (g.agents > 0) (div [ class "muted" ] [ text (coverage g) ])
+                ]
+            , actions
+            ]
         , div [ class "usage-metrics" ]
             (List.map (\metric -> key (label metric) (colour metric) (tokens metric g)) metrics
                 ++ [ key "Uncached / warm call" "transparent" (warmText g) ]
@@ -469,11 +603,11 @@ abbreviate n =
     else short 1 ""
 
 
-plot : Selection -> UsageSummary -> Html Msg
-plot s report =
+plot : Selection -> Array Point -> Int -> Html Msg
+plot s series pinned =
     let
         items =
-            points s report
+            Array.toList series
 
         peak f =
             List.foldl (\p n -> max n (f p.group)) 0 items |> ceilingFor
@@ -491,8 +625,8 @@ plot s report =
 
         order =
             if s.agent /= "" then "Recorded call order"
-            else if s.streams && s.ws == "" then "First agent in window · Select a workstream"
-            else "First recorded · Select an agent for calls"
+            else if s.streams && s.ws == "" then "First agent in window"
+            else "First recorded"
     in
     div [ class "usage-plot" ]
         [ div [ class "usage-axis" ] (ticks scale s.share 4)
@@ -503,13 +637,25 @@ plot s report =
             [ class "usage-scroll", Html.Attributes.id "usage-scroll"
             , on "scroll" (D.map (Remember (plotKey s)) (D.at [ "target", "scrollLeft" ] D.float))
             ]
-            [ div [ class "usage-columns" ] (List.indexedMap (column s.share scale warmScale (List.length items)) items) ]
-        , div [ class "usage-order small muted" ] [ text order, span [] [ text "Oldest → Newest" ] ]
+            [ div [ class "usage-columns", onMouseLeave (Hover Nothing) ]
+                (List.indexedMap (column s.share scale warmScale (Array.length series) pinned) items)
+            ]
+        , div [ class "usage-order small muted" ] [ text (order ++ " · Oldest → Newest"), span [] [ text "Select a column to pin it" ] ]
         ]
 
 
-column : Bool -> Float -> Float -> Int -> Int -> Point -> Html Msg
-column share scale warmScale count index point =
+columnId : Int -> String
+columnId i =
+    "usage-column-" ++ String.fromInt i
+
+
+pointName : Int -> Point -> String
+pointName index point =
+    "#" ++ String.fromInt (index + 1) ++ " · " ++ point.name
+
+
+column : Bool -> Float -> Float -> Int -> Int -> Int -> Point -> Html Msg
+column share scale warmScale count pinned index point =
     let
         g =
             point.group
@@ -517,25 +663,17 @@ column share scale warmScale count index point =
         position =
             index + 1
 
-        name =
-            "#" ++ String.fromInt position ++ " · " ++ point.name
-
         tip =
-            name ++ " · " ++ String.join " · " (List.map (\metric -> label metric ++ " " ++ tokens metric g) metrics)
-                ++ " · Uncached per warm call " ++ warmText g
+            pointName index point ++ " · " ++ String.join " · " (List.map (\metric -> label metric ++ " " ++ tokens metric g) metrics)
+                ++ " · Uncached per warm call " ++ warmText g ++ " · Configured: " ++ point.configured
+                ++ (if g.agents == 0 then "" else " · " ++ coverage g)
 
-        focus =
-            Inspect (Just { point | name = name })
-
-        attrs =
-            [ class "usage-column", attribute "aria-label" tip
-            , onMouseEnter focus, onMouseLeave (Inspect Nothing), onFocus focus, onBlur (Inspect Nothing)
-            ]
-
-        node =
-            case point.target of
-                Just target -> a (href (link target) :: attrs)
-                Nothing -> span (tabindex 0 :: attribute "role" "img" :: attrs)
+        move key =
+            case key of
+                "ArrowLeft" -> D.succeed ( Step (max 0 (index - 1)), True )
+                "ArrowRight" -> D.succeed ( Step (min (count - 1) (index + 1)), True )
+                "Escape" -> D.succeed ( Clear, True )
+                _ -> D.fail "Not a chart key"
 
         height n top =
             style "height" (String.fromFloat (100 * n / max 1 top) ++ "%")
@@ -549,7 +687,13 @@ column share scale warmScale count index point =
         tick =
             count <= 12 || modBy (if count >= 100 then 10 else 5) position == 0
     in
-    node
+    button
+        [ class "usage-column", Html.Attributes.id (columnId index), attribute "aria-label" tip
+        , attribute "aria-pressed" (if pinned == index then "true" else "false")
+        , tabindex (if index == (if pinned < 0 then count - 1 else pinned) then 0 else -1)
+        , onMouseEnter (Hover (Just index)), onFocus (Pin index), onClick (Pin index)
+        , preventDefaultOn "keydown" (D.field "key" D.string |> D.andThen move)
+        ]
         [ span [ class "usage-stack" ] (if g.calls == 0 then [ missing ] else List.map segment metrics)
         , span [ class "usage-stack usage-warm" ]
             [ if g.warm == 0 then missing else span [ height (warmMean g) warmScale ] [] ]
@@ -561,11 +705,11 @@ column share scale warmScale count index point =
 -- RANKINGS
 
 
-rankings : Selection -> Metric -> UsageSummary -> Html Msg
-rankings s sort report =
+rankings : Selection -> Metric -> List ( String, StreamUsage ) -> Html Msg
+rankings s sort streams =
     let
         ranked =
-            selectedStreams s report
+            streams
                 |> List.sortBy (\( id, stream ) -> ( if stream.total.calls == 0 then 1 else 0, negate (amount sort stream.total), id ))
 
         heading metric =
@@ -608,7 +752,11 @@ streamRow s sort ( id, stream ) =
         [ summary [ class "usage-grid" ]
             (span [ class "usage-id" ]
                 [ Ui.icon Icon.chevronRight
-                , span [] [ strong [ class "mono" ] [ text id ], span [ class "small muted" ] [ text (coverage stream.total) ] ]
+                , span []
+                    [ strong [ class "mono" ] [ text id ]
+                    , span [ class "small" ] [ text ("Configured: " ++ routeLabel stream) ]
+                    , span [ class "small muted" ] [ text (coverage stream.total) ]
+                    ]
                 ]
                 :: List.map cell metrics
             )

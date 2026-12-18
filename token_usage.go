@@ -59,8 +59,16 @@ type usageMessage struct {
 	Blocks     []struct{ Kind, ToolName string }
 }
 
+// The workstream's creation settings, not an observed route. An empty
+// model inherits the engine default; a missing workstream is unknown.
+type usageConfig struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
 type usageAgent struct {
 	handle, ws, role, round, created           string
+	config                                     *usageConfig
 	counts                                     usageCounts
 	gap                                        cacheGap
 	model, toolSet, tools, chars, archiveCalls int
@@ -138,7 +146,7 @@ type usageAudit struct {
 func (s *Store) archivedUsage(ctx context.Context, since, until time.Time, ws string) (usageAudit, error) {
 	var audit usageAudit
 	rows, err := s.db.QueryContext(ctx, `SELECT a.handle, a.ws, a.role, a.name, a.created_at, a.conversation,
-		coalesce(w.provider,''), coalesce(w.model,'') FROM agents a LEFT JOIN workstreams w ON w.id=a.ws
+		w.id IS NOT NULL, coalesce(w.provider,''), coalesce(w.model,'') FROM agents a LEFT JOIN workstreams w ON w.id=a.ws
 		WHERE a.created_at >= ? AND a.created_at < ? AND (?='' OR a.ws=?) ORDER BY a.rowid`,
 		since.UTC().Format(timeFormat), until.UTC().Format(timeFormat), ws, ws)
 	if err != nil {
@@ -150,8 +158,12 @@ func (s *Store) archivedUsage(ctx context.Context, since, until time.Time, ws st
 		var a usageAgent
 		var role, name, provider, model string
 		var raw []byte
-		if err := rows.Scan(&a.handle, &a.ws, &role, &name, &a.created, &raw, &provider, &model); err != nil {
+		var known bool
+		if err := rows.Scan(&a.handle, &a.ws, &role, &name, &a.created, &raw, &known, &provider, &model); err != nil {
 			return audit, err
+		}
+		if known {
+			a.config = &usageConfig{Provider: provider, Model: model}
 		}
 		a.role, a.round = factoryRole(role, name)
 		if a.role == "" {
@@ -363,8 +375,9 @@ func (audit usageAudit) writeGaps(b *strings.Builder, limit int) {
 }
 
 type streamUsage struct {
-	Total usageGroup `json:"total"`
-	Parts rankings   `json:"parts"`
+	Total      usageGroup   `json:"total"`
+	Parts      rankings     `json:"parts"`
+	Configured *usageConfig `json:"configured"`
 }
 
 type agentUsage struct {
@@ -417,7 +430,7 @@ func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 		agent.Total.add(a.counts)
 		agents = append(agents, agent)
 		if streams[a.ws] == nil {
-			streams[a.ws] = &streamUsage{Parts: rankings{}}
+			streams[a.ws] = &streamUsage{Parts: rankings{}, Configured: a.config}
 		}
 		stream := streams[a.ws]
 		total.add(a.counts)

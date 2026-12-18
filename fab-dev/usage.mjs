@@ -3,34 +3,46 @@ import { chromium } from 'playwright-core';
 
 // Keep the same mix of new material and occasional full reads of fresh
 // context, but remove a recurring warm-call input cost halfway through.
-function activity() {
+function activity(sparse = false) {
   const since = '2026-12-17T18:00:00Z', until = '2026-12-18T18:00:00Z';
   const group = () => ({ uncached: 0, reads: 0, writes: 0, output: 0, agents: 0, covered: 0, calls: 0, missing: 0, warm: 0, warmInput: 0 });
   const total = group(), agents = [], streams = {};
   const paths = ['atlas/search', 'orbit/sync', 'atlas/exports', 'kite/logs', 'kite/onboarding', 'orbit/compiler',
     'orbit/retry', 'atlas/import', 'kite/metrics', 'atlas/filters', 'orbit/runner', 'kite/history'];
-  for (let i = 0; i < 60; i++) {
-    const ws = paths[Math.floor(i / 5)];
+  const routes = [
+    { provider: '', model: 'gpt-5' }, { provider: 'openai-codex', model: 'gpt-5' },
+    { provider: '', model: '' }, null, { provider: 'openrouter', model: 'vendor/large+beta' },
+    { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+  ];
+  if (sparse) paths.push('cedar/paging', 'kite/editor', 'atlas/icons', 'orbit/links', 'cedar/jobs', 'atlas/mobile',
+    'kite/queries', 'cedar/transfers', 'atlas/archive', 'orbit/reader', 'kite/login', 'cedar/cloud');
+  const size = sparse ? 10 : 5;
+  for (let i = 0; i < paths.length * size; i++) {
+    const id = Math.floor(i / size), ws = paths[id];
+    const configured = routes[id % routes.length];
     const role = ['builder', 'finder', 'finder', 'editor', 'report'][i % 5];
     const round = ['editor', 'finder'].includes(role) ? 'r1' : '';
-    const created = new Date(Date.parse(since) + i * 1300000).toISOString();
-    const stream = streams[ws] ??= { total: group(), parts: {} };
+    const created = new Date(Date.parse(since) + i * (sparse ? 350000 : 1300000)).toISOString();
+    const stream = streams[ws] ??= { total: group(), parts: {}, configured };
     const part = stream.parts[round || role] ??= group();
     const agent = { ws, key: 'agent' + i, role, round, created, series: [], total: group() };
     agents.push(agent);
     const length = 10 + (i * 17 + i * i) % 27 + (i % 5 === 0 ? 16 : 0) + (i >= 30 ? 6 : 0);
-    let context = 21000 + i * 1021 % 14000;
+    const missing = sparse && (id === 20 || i % 7 < 4);
+    let context = (i === 124 ? 500000 : 21000) + i * 1021 % 14000;
     for (let j = 0; j < length; j++) {
+      if (missing) { agent.series.push(null); break; }
       const cold = !j || (j === 23 && i % 5 === 0);
       const fresh = 180 + (j * 907 + i * 1031) % 1120 + (j % 11 === 7 ? 4600 : 0);
-      const writes = i % 13 === 3 ? (cold ? context : fresh) : 0;
-      const input = cold ? context - writes : fresh - writes + (i < 30 ? 6000 : 0);
+      const writeCache = sparse ? id % 6 === 5 : i % 13 === 3;
+      const writes = writeCache ? (cold ? context : fresh) : 0;
+      const input = cold ? context - writes : fresh - writes + (id < paths.length / 2 ? 6000 : 0);
       const output = 100 + (j * 121 + i * 317) % 870;
       agent.series.push(i === 44 && j === 4 ? null : [input, cold ? 0 : context, writes, output]);
       context += fresh + output;
     }
     for (const g of [total, stream.total, part, agent.total]) {
-      g.agents++; g.covered++;
+      g.agents++; if (!missing) g.covered++;
       for (const call of agent.series) {
         if (!call) { g.missing++; continue; }
         const [input, reads, writes, output] = call;
@@ -51,7 +63,7 @@ try {
     assert.ok(res.ok(), await res.text());
   };
   const ws = 'atlas/export';
-  await post('workstreams', { path: ws, title: 'Order export', repo: 'sample/atlas' });
+  await post('workstreams', { path: ws, title: 'Order export', repo: 'sample/atlas', provider: 'openrouter', model: 'vendor/model' });
   for (let i = 0; i < 60; i++) {
     const activity = await (await page.request.get('/v1/activity')).json();
     if (activity.some(e => e.id === ws + ':Q-1')) break;
@@ -83,6 +95,9 @@ try {
   }
   assert.equal(await columns.count(), 4);
   await page.locator('.usage-column[aria-label*="Gate round 2"]').click();
+  const inspector = page.locator('.usage-context');
+  assert.match(await inspector.innerText(), /Configured: openrouter \/ vendor\/model/);
+  await page.getByRole('link', { name: 'View calls' }).click();
   await page.getByText(/2 API calls/).waitFor();
   assert.equal(await columns.count(), 2);
   await page.mouse.move(1, 1);
@@ -100,6 +115,10 @@ try {
     return route.fulfill({ json: report });
   });
   await page.getByRole('navigation').getByRole('link', { name: 'Usage' }).click();
+  await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
+  assert.match(await inspector.innerText(), /Mixed settings/);
+  assert.deepEqual(await page.locator('.usage-period a.on').allInnerTexts(), ['24h', 'Workstreams', 'Tokens']);
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
   await page.getByText('60 agents', { exact: true }).waitFor();
   const warm = async () => columns.evaluateAll(els => els.map(el => el.querySelector('.usage-warm span').getBoundingClientRect().height));
   const before = await warm();
@@ -117,8 +136,10 @@ try {
   assert.match(await columns.first().getAttribute('aria-label'), /#1 · atlas\/search/);
   assert.equal(await columns.count(), 12);
   await columns.nth(8).click();
+  await page.getByRole('link', { name: 'View agents' }).click();
   await page.getByText('5 agents', { exact: true }).waitFor();
   await columns.last().click();
+  await page.getByRole('link', { name: 'View calls' }).click();
   await page.getByText(/API calls · Report/).waitFor();
   await columns.nth(4).focus();
   await page.getByText(/#5 · Counters unavailable/).waitFor();
@@ -154,7 +175,95 @@ try {
   assert.match(await rows.first().innerText(), /3,000,000,000/);
   await page.setViewportSize({ width: 360, height: 740 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  console.log('Gate rerun, ordered calls, input floor, normalized stacks, drill-down, ranking and coverage passed.');
+  // Many more agents than counters. A filter includes missing agents and
+  // distinguishes the same model ID with and without an explicit provider.
+  report = activity(true);
+  await page.goto('/usage');
+  await columns.last().waitFor();
+  assert.equal(await columns.count(), 24);
+  // The large context in cedar/paging should stand out on landing, but
+  // both measured stacks should fill the plot when comparing proportions.
+  const stackHeight = i => columns.nth(i).locator('.usage-stack:first-child').evaluate(el =>
+    Array.from(el.children).reduce((sum, part) => sum + part.getBoundingClientRect().height, 0));
+  assert.ok(await stackHeight(12) > 2 * await stackHeight(0));
+  await page.getByRole('link', { name: '100%', exact: true }).click();
+  await page.locator('.usage-period a.on').filter({ hasText: '100%' }).waitFor();
+  assert.ok(Math.abs(await stackHeight(12) - await stackHeight(0)) < 1);
+  const filter = page.locator('.usage-filter select');
+  const coverage = page.locator('.usage-sources summary');
+  for (const [index, label] of [[0, 'gpt-5 (auto provider)'], [1, 'openai-codex / gpt-5'],
+    [2, 'Engine default (unknown)'], [3, 'Unknown']]) {
+    assert.ok((await columns.nth(index).getAttribute('aria-label')).includes('Configured: ' + label));
+  }
+  for (const route of ['/gpt-5', 'openai-codex/gpt-5', '/', 'unknown', 'openrouter/vendor/large+beta']) {
+    const matches = Object.entries(report.streams).filter(([, { configured: c }]) =>
+      (c ? c.provider + '/' + c.model : 'unknown') === route);
+    const sum = key => matches.reduce((v, [, s]) => v + s.total[key], 0);
+    await filter.selectOption(route);
+    await page.waitForURL(url => url.searchParams.get('route') === route);
+    await ids.filter({ hasText: matches[0][0] }).waitFor();
+    await page.locator('.usage-controls h2').filter({ hasText: /^4 workstreams$/ }).waitFor();
+    assert.deepEqual((await ids.allTextContents()).sort(), matches.map(([ws]) => ws).sort());
+    assert.equal(await columns.count(), 4);
+    for (const [i, [ws]] of matches.entries()) assert.ok((await columns.nth(i).getAttribute('aria-label')).startsWith(`#${i+1} · ${ws} ·`));
+    assert.ok((await coverage.innerText()).includes(`${sum('covered')}/40 agents with counters · ${sum('calls')} measured calls · ${sum('missing')} messages without counters`));
+    assert.deepEqual(await metrics.allTextContents(), [...['uncached', 'reads', 'writes', 'output'].map(sum),
+      Math.round(sum('warmInput') / sum('warm'))].map(n => n.toLocaleString('en-US')));
+  }
+  await columns.last().focus();
+  await page.keyboard.press('ArrowLeft');
+  await inspector.filter({ hasText: '#3 · cedar/jobs' }).waitFor();
+  await page.getByRole('link', { name: 'View agents' }).click();
+  await page.getByText('10 agents', { exact: true }).waitFor();
+  await page.goBack();
+  await inspector.filter({ hasText: '#3 · cedar/jobs' }).waitFor();
+  assert.equal(await filter.inputValue(), 'openrouter/vendor/large+beta');
+  await page.goBack();
+  await inspector.filter({ hasText: 'Configured: Unknown' }).waitFor();
+  assert.equal(await filter.inputValue(), 'unknown');
+
+  // A fresh link can have a route no longer in the window. Clearing it
+  // must work on the first selection, before any other option changes.
+  await page.goto('/usage?window=24h&by=streams&scale=share&route=unavailable');
+  await page.locator('.usage-empty').waitFor();
+  assert.equal(await columns.count(), 0);
+  await filter.selectOption({ label: 'All models' });
+  await columns.last().waitFor();
+  assert.equal(await columns.count(), 24);
+  assert.equal(new URL(page.url()).searchParams.has('route'), false);
+
+  // Old links omitted Agents and Tokens. A tap only pins, even on a
+  // missing column. Step through neighbours without losing the cursor.
+  const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+  await phone.route('**/v1/token-usage/summary?**', route => route.fulfill({ json: report }));
+  await phone.goto('http://fab:7070/usage?window=24h');
+  const bars = phone.locator('.usage-column');
+  await bars.first().waitFor();
+  assert.equal(await bars.count(), 240);
+  assert.deepEqual(await phone.locator('.usage-period a.on').allInnerTexts(), ['24h', 'Agents', 'Tokens']);
+  assert.ok((await bars.last().boundingBox()).width >= 24);
+  const cursor = phone.locator('.usage-context');
+  await bars.nth(122).tap();
+  await cursor.filter({ hasText: '#123 · cedar/paging' }).waitFor();
+  assert.deepEqual(await phone.locator('.usage-metrics strong').allTextContents(), Array(5).fill('—'));
+  await phone.getByRole('button', { name: 'Next column' }).tap();
+  await cursor.filter({ hasText: '#124 · cedar/paging' }).waitFor();
+  assert.match(await cursor.innerText(), /gpt-5 \(auto provider\)/);
+  assert.match(await cursor.innerText(), /1\/1 agent with counters/);
+  const offset = () => phone.locator('.usage-scroll').evaluate(el => el.scrollLeft);
+  const scroll = await offset();
+  assert.ok(scroll < 0);
+  await phone.getByRole('link', { name: 'View calls' }).tap();
+  await phone.getByText(/API calls · Gate/).waitFor();
+  await bars.last().tap();
+  await cursor.filter({ hasText: 'Warm call' }).waitFor();
+  assert.match(await cursor.innerText(), /gpt-5 \(auto provider\)/);
+  await phone.goBack();
+  await cursor.filter({ hasText: '#124 · cedar/paging' }).waitFor();
+  await phone.waitForFunction(x => document.querySelector('.usage-scroll').scrollLeft === x, scroll);
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await phone.close();
+  console.log('Gate rerun, ordered calls, normalized stacks, drill-down, sparse coverage, model filters and touch passed.');
 } finally {
   await browser.close();
 }
