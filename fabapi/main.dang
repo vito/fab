@@ -190,6 +190,20 @@ type Fab {
   }
 
   """
+  Factory token rankings and archived cache gaps for agents first recorded
+  in [since, until), RFC3339 timestamps. Whole snapshots, not timed calls
+  or quota. Optionally narrow to one workstream or refresh counts from
+  already held sessions. Limit per ranking and gap sample (1–100).
+  """
+  tokenUsage(since: String!, until: String!, workstream: String = null, live: Boolean! = false,
+    limit: Int! = 5): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let path = `/v1/token-usage?since=${esc(since)}&until=${esc(until)}&limit=${limit}`
+    if (workstream != null) { path += "&ws=" + esc(requiredPath(workstream!)) }
+    if (live) { path += "&live=1" }
+    str(decode(get(path)), "report")
+  }
+
+  """
   TASKs ready to start a workstream at (open, not blocked, no workstream or
   pull request yet), by what starting them would unblock.
   """
