@@ -1056,7 +1056,7 @@ reader shared model =
                     in
                     div []
                         [ NoteView.readyCard r (NoteRef.link "TASK" r.id) (text (NoteView.revision shared.clock.now r))
-                            [ NoteView.inspect r.id, Discuss.link "note" r.id ] (StartReady r)
+                            [ NoteView.inspect r.id, Discuss.past r.id ] (StartReady r)
                         , NoteView.dependencies r.unblocks r.waiting history
                         , destination "Open scope" (Api.scopeHref r.id)
                         ]

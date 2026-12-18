@@ -400,7 +400,7 @@ rail shared model =
                         Ui.none
                 , a [ class "btn btn-ghost btn-sm", href (Api.memoryHref [ ( "scope", model.selected ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
                 , Ui.when (s /= Nothing && model.selected /= "") (Discuss.past model.selected)
-                , Ui.when (s /= Nothing) (Discuss.link "scope" model.selected)
+                , Discuss.origin [] (Maybe.map .origin s |> Maybe.withDefault "")
                 , span [ class "grow" ] []
                 , Ui.when (model.move == Nothing) (Ui.btn "ghost" [ class "btn-sm", onClick OpenMove ] [ text "Move…" ])
                 , Ui.btn "ghost" [ class "btn-sm btn-icon", onClick (OpenDelete model.selected), title "delete this scope: a preview first", attribute "data-delete" ("scope:" ++ model.selected) ] [ Ui.icon Icon.trash2 ]

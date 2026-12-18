@@ -736,6 +736,7 @@ feedEntry =
 type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
+    , origin : String
     , steers : List String
     , resultsSince : Int
     , parents : List String
@@ -757,6 +758,7 @@ workstreamDetail =
     D.succeed WorkstreamDetail
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
+        |> andMap (str "origin")
         |> andMap (strs "steers")
         |> andMap (time "resultsSince")
         |> andMap (strs "parents")
@@ -1594,14 +1596,15 @@ type alias NoteHistory =
     , pinned : Bool
     , image : Int
     , revisionCitation : String
+    , origin : String
     }
 
 
 getNote : String -> (Result Error NoteHistory -> msg) -> Cmd msg
 getNote id =
     get ("/v1/notes/" ++ escape id)
-        (D.map7 NoteHistory (D.field "note" note) (dependencies "blockers") (dependencies "waiting")
-            (opt "history" (D.list note) []) (bool "pinned") (int "image") (str "revisionCitation"))
+        (D.map8 NoteHistory (D.field "note" note) (dependencies "blockers") (dependencies "waiting")
+            (opt "history" (D.list note) []) (bool "pinned") (int "image") (str "revisionCitation") (str "origin"))
 
 
 {-| NoteAnswered is where an answer to a QUESTION note went.
@@ -1752,6 +1755,7 @@ type alias Scope =
     , status : String
     , title : String
     , titleSource : String
+    , origin : String
     , hasBody : Bool
     , answered : Bool
     , phase : String
@@ -1777,6 +1781,7 @@ scope =
         |> andMap (str "status")
         |> andMap (str "title")
         |> andMap (str "titleSource")
+        |> andMap (str "origin")
         |> andMap (bool "hasBody")
         |> andMap (bool "answered")
         |> andMap (str "phase")

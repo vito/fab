@@ -537,7 +537,7 @@ reader shared editing delete h =
             div [ class "reader-actions" ]
                 [ a ([ class "link-btn", href (Api.scopeHref n.id) ] ++ leaving) [ Ui.icon Icon.folder, text "Open scope" ]
                 , Discuss.pastWith leaving n.id
-                , Discuss.linkWith leaving "note" n.id
+                , Discuss.origin leaving h.origin
                 , case delete of
                     Nothing ->
                         Ui.none

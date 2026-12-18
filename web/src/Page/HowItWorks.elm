@@ -286,7 +286,7 @@ view m =
                         Html.details [ class "card small", style "padding" "12px 16px" ]
                             [ Html.summary [] [ strong [] [ text "What if a review finding still matters after delivery?" ] ]
                             , Html.p [] [ text "PASS and merge don’t erase findings. Each is a past observation, not a current diagnosis. FIXED is the builder’s claim; a later review can mark it resolved or answered, or reopen it." ]
-                            , Html.p [] [ text "Discuss a finding in Conversations, link existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
+                            , Html.p [] [ text "Link a finding to existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
                             ]
 
                     Unblock -> Ui.when (m.answer /= "") (onward "Workstreams" { m | scene = Workstreams })

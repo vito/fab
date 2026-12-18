@@ -662,6 +662,7 @@ type ScopeNode struct {
 	// TitleSource supplies Markdown context when the first line alone
 	// isn't enough. Recorded answers are literal and never need context.
 	TitleSource string `json:"titleSource,omitempty"`
+	Origin      string `json:"origin,omitempty"`
 	Answered    bool   `json:"answered,omitempty"`
 	Phase       string `json:"phase,omitempty"`
 	Blocked     bool   `json:"blocked,omitempty"`

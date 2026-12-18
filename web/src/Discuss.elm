@@ -1,4 +1,4 @@
-module Discuss exposing (link, linkWith, past, pastWith)
+module Discuss exposing (origin, past, pastWith)
 
 import Html exposing (Html, a, text)
 import Html.Attributes exposing (class, href, title)
@@ -7,19 +7,12 @@ import Ui
 import Url.Builder as B
 
 
-link : String -> String -> Html msg
-link =
-    linkWith []
-
-
-linkWith : List (Html.Attribute msg) -> String -> String -> Html msg
-linkWith attrs kind ref =
-    a
-        ([ class "link-btn"
-        , href (B.absolute [ "conversations" ] [ B.string "kind" kind, B.string "ref" ref ])
-        , title ("Open a new conversation draft about this " ++ kind ++ ". Nothing is sent.")
-        ] ++ attrs)
-        [ Ui.icon Icon.messageCircle, text "Discuss" ]
+origin : List (Html.Attribute msg) -> String -> Html msg
+origin attrs url =
+    Ui.when (url /= "")
+        (a ([ class "link-btn", href url, title "Go to the turn that proposed this note" ] ++ attrs)
+            [ Ui.icon Icon.messageCircle, text "Original conversation" ]
+        )
 
 
 past : String -> Html msg

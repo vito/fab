@@ -675,7 +675,7 @@ try {
   assert.deepEqual(errors, []);
   console.log('✔ Move refuses a collision, follows the new path and moves the subtree');
 
-  // Discuss stops at navigation. The same path is a TASK, scope and workstream.
+  // Discussions stops at navigation. The same path is a TASK, scope and workstream.
   const triage = 'fab/intake/triage-box';
   const writes = [];
   const recordWrite = req => { if (req.method() !== 'GET') writes.push(req.url()); };
@@ -688,15 +688,15 @@ try {
     [`/ws/${triage}`, 'workstream', triage],
   ]) {
     await visit(source);
-    const link = page.getByRole('link', { name: 'Discuss', exact: true });
-    const target = `/conversations?kind=${kind}&ref=${encodeURIComponent(ref)}`;
+    const link = page.getByRole('link', { name: 'Discussions', exact: true });
+    const target = `/conversations?path=${encodeURIComponent(ref)}`;
     assert.equal(await link.getAttribute('href'), target);
     await link.click();
     await page.waitForURL(target);
   }
   page.off('request', recordWrite);
   assert.deepEqual(writes, []);
-  console.log('✔ Discuss links for TASK, QUESTION, DECISION, scope and workstream navigate without writes');
+  console.log('✔ Discussions links for TASK, QUESTION, DECISION, scope and workstream navigate without writes');
 
   // A waiting builder links to the same answer card on both pages.
   await page.setViewportSize({ width: 1440, height: 960 });

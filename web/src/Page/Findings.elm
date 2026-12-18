@@ -2,7 +2,6 @@ module Page.Findings exposing (Model, Msg, init, inline, link, loaded, review, u
 
 import Api exposing (Finding)
 import Browser.Navigation as Nav
-import Discuss
 import Html exposing (Html, a, details, div, h1, input, label, span, summary, text)
 import Html.Attributes exposing (checked, class, disabled, href, placeholder, rows, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
@@ -340,8 +339,7 @@ actions m f =
     in
     div []
         [ div [ class "scope-actions" ]
-            ([ Discuss.link "finding" f.ref ]
-                ++ links "Linked · " f.tasks
+            (links "Linked · " f.tasks
                 ++ (if List.isEmpty f.tasks then
                         links "Check deferral · " f.suggested
                             ++ [ Ui.btn "ghost" [ class "btn-sm", disabled m.busy, onClick (Draft f "link") ] [ text "Link existing" ]

@@ -793,7 +793,7 @@ header shared model d st =
             , Ui.when (canAbandon d && not (Abandon.finished w.id model.cards.abandon))
                 (Ui.btn "ghost" [ onClick (NeedsMsg (Needs.openAbandon w.id)) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
             , Discuss.past w.id
-            , Discuss.link "workstream" w.id
+            , Discuss.origin [] d.origin
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
                 Just url ->
                     a [ class "btn btn-ghost", href url, target "_blank", rel "noopener", title "its session's trace in Dagger Cloud" ] [ Ui.icon Icon.cloud, text "Trace" ]

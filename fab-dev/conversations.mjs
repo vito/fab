@@ -1180,7 +1180,7 @@ try {
     if (new URL(destination).hash.startsWith('#note=')) {
       await object.click();
       await page.locator('dialog.reader').getByText('Move this later').waitFor();
-      assert.equal(await page.locator('dialog.reader').getByText('Discuss', {exact:true}).getAttribute('target'), '_blank');
+      assert.equal(await page.locator('dialog.reader').getByText('Discussions', {exact:true}).getAttribute('target'), '_blank');
       await page.keyboard.press('Escape');
       await page.locator('dialog.reader').waitFor({state:'hidden'});
       assert.equal(page.url(), original);
