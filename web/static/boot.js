@@ -39,7 +39,7 @@ customElements.define('note-reader', class extends AppDialog {
     // presentation state; Elm always requests the actual revision again.
     this.restorePosition(dialog);
     const position = target => {
-      const link = target?.closest('a[href^="#note="]');
+      const link = target?.closest('a[href]');
       return {
         top: dialog.scrollTop, href: link?.href,
         occurrence: link ? [...dialog.querySelectorAll('a')].filter(a => a.href === link.href).indexOf(link) : -1,
@@ -48,7 +48,9 @@ customElements.define('note-reader', class extends AppDialog {
       };
     };
     this.addEventListener('click', e => {
-      if (e.target.closest('a[href^="#note="]')) {
+      // Save before Elm pushes either a nested citation or another page
+      // (Open scope, Discussions, etc.). Neither push fires popstate.
+      if (e.target.closest('a[href]:not([target="_blank"])')) {
         history.replaceState({...history.state, position: position(e.target)}, '');
       }
     }, {capture:true});

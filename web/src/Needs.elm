@@ -784,15 +784,17 @@ noteControls surface model n =
     in
     Keyed.node "div" []
         [ ( "change"
-          , Ui.when (pick == Nothing)
+          , Ui.when (current model n && pick == Nothing)
                 (div [ class "need-warn", attribute "role" "alert" ]
                     [ text (if options == [] then "Question changed. Review it before answering." else "Question changed. Review it and select an answer again.") ])
           )
         , ( key
-          , if Dict.member key model.sent then
+          , if not (current model n) then
+                div [ class "need-warn", attribute "role" "alert" ] [ text "A newer revision is available. Refresh before answering." ]
+            else if Dict.member key model.sent then
                 Ui.none
             else
-                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (not (current model n) || String.trim answer == "")
+                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
           )
         , ( "status", status key model )
         ]

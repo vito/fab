@@ -646,7 +646,10 @@ update msg model =
         Feed "needs.changed" ->
             case model.page of
                 Workstream m ->
-                    Workstream.reloadNeeds m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model
+                    Workstream.reloadNeeds m
+                        |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
+                        |> setPage model
+                        |> loadReader
 
                 _ ->
                     ( model, Cmd.none )

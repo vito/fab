@@ -706,7 +706,19 @@ try {
     await reader.locator('.indirect[open]').waitFor();
     assert.equal(await reader.evaluate(el => el.scrollTop), top);
     await reader.locator('[data-delete]').waitFor();
-    if (source === 'board') {
+    if (source === 'deep link') {
+      // Leaving through an ordinary page link pushes, unlike Back/Escape.
+      await reader.locator('.indirect summary').click();
+      const scope = reader.getByRole('link', {name:'Open scope'});
+      await scope.focus();
+      const latest = await reader.evaluate(el => el.scrollTop);
+      await scope.press('Enter');
+      await page.locator('.scope-title').waitFor();
+      await page.goBack();
+      await scope.and(reader.locator(':focus')).waitFor();
+      assert.equal(await reader.locator('.indirect[open]').count(), 0);
+      assert.equal(await reader.evaluate(el => el.scrollTop), latest);
+    } else {
       const fold = reader.locator('.indirect summary');
       await fold.click();
       await reader.locator('.indirect:not([open])').waitFor();

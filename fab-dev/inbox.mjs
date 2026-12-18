@@ -32,6 +32,26 @@ try {
   const writes = [];
   page.on('request', r => { if (r.method() === 'POST') writes.push(r.url()); });
 
+  // Use the real filtered SSE feed: a blocker outside this workstream
+  // sends needs.changed rather than a full workstream update.
+  const blocker = 'fab/intake/repo-discovery';
+  const rail = page.locator(`.need[data-note="${blocker}"]`);
+  const live = page.locator('dialog.reader');
+  await page.goto('/ws/fab/notes/dogfood');
+  await rail.locator('a[href^="#note="]').first().click();
+  await live.getByRole('radio', {name:'Always ask'}).check();
+  await live.getByLabel('Answer', {exact:true}).fill('Old context');
+  const changedBlocker = await page.request.post('/v1/notes', {data:{id:blocker, kind:'QUESTION', blocking:true,
+    text:'Ask before looking up the repo?', options:['Always ask','Never'], recommended:'Never'}});
+  assert(changedBlocker.ok(), await changedBlocker.text());
+  await rail.getByText('Ask before looking up the repo?').waitFor();
+  await live.locator('.history > .note-body').getByText('Ask before looking up the repo?').waitFor();
+  await live.getByText(/Question changed/).waitFor();
+  assert.equal(await live.getByRole('radio', {checked:true}).count(), 0);
+  assert.equal(await live.getByLabel('Answer', {exact:true}).inputValue(), '');
+  assert(await live.getByText('Send answer').isDisabled());
+  console.log('✔ cross-scope revision reaches rail and reader over SSE and requires reselection');
+
   // Control refresh boundaries without changing the questions or answer endpoint.
   await page.addInitScript(() => { window.EventSource = class extends EventTarget {
     constructor() { super(); window.feed = this; }
@@ -193,6 +213,29 @@ try {
     assert(result.ok(), await result.text());
   };
   const card = page.locator(`.need[data-note="${id}"]`);
+  await revise('Please consider this context. '.repeat(180) + 'Approve?');
+  await page.route('**' + path, unavailable, {times:2});
+  await page.goto('/#answer-' + id);
+  await pane.getByRole('radio', {name:'No', exact:true}).check();
+  await answer.fill('Needs work');
+  const retryDetail = failedDetail.getByRole('button', {name:'Retry'});
+  await retryDetail.hover();
+  const position = () => pane.evaluate(el => el.scrollTop);
+  const readingAt = await position();
+  assert(readingAt > 300);
+  for (const status of [503, 200]) {
+    const response = page.waitForResponse(r => r.url().endsWith(path));
+    await retryDetail.click();
+    assert.equal((await response).status(), status);
+    if (status === 200) await pane.getByText('History & evidence').waitFor();
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    // Recovery may shorten the content when the error banner disappears.
+    const end = await pane.evaluate(el => el.scrollHeight - el.clientHeight);
+    assert.equal(await position(), Math.min(readingAt, end));
+    assert.equal(await answer.inputValue(), 'Needs work');
+    assert(await pane.getByRole('radio', {name:'No', exact:true}).isChecked());
+  }
+  console.log('✔ long desktop detail retains reading position and draft on failed and successful retry');
   await revise('Approve this?');
   const board = '/memory?scope=' + id;
   for (const [url, form] of [[board, card], ['/scopes?scope=' + id, card], ['/memory?note=' + id, reader]]) {

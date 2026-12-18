@@ -115,6 +115,7 @@ type Msg
     | Pick Queue String
     | CloseQueues
     | Read String
+    | RetryDetail
     | CloseReader
     | Search (Maybe String)
     | GotModels (Result Api.Error (List CatalogModel))
@@ -369,6 +370,7 @@ update shared msg model =
         retry =
             case ( msg, model.detail ) of
                 ( Read _, Just (Err _) ) -> True
+                ( RetryDetail, Just (Err _) ) -> True
                 _ -> False
 
         changed =
@@ -378,7 +380,7 @@ update shared msg model =
     if changed && (not next.narrow || next.reading) then
         let
             load path =
-                ( { next | detailRequest = requestId, detail = if not retry && next.selection == model.selection then model.detail else Nothing }
+                ( { next | detailRequest = requestId, detail = if next.selection == model.selection then model.detail else Nothing }
                 , Cmd.batch [ cmd, Api.getNote path (GotDetail requestId) ]
                 )
         in
@@ -449,6 +451,9 @@ step shared msg model =
 
         CloseQueues ->
             ( { model | queue = Nothing, selection = Nothing, reading = False, jumpTarget = "" }, Cmd.none )
+
+        RetryDetail ->
+            ( model, Cmd.none )
 
         Read key ->
             ( { model | selection = Just key, reading = True, jumpTarget = "" }, resetPane )
@@ -1046,7 +1051,7 @@ letter shared model item =
 reader : Shared -> Model -> Html Msg
 reader shared model =
     let
-        embedded item path matches direct total extra =
+        embedded path matches direct total extra =
             let
                 consistent h =
                     if h.note.id == path && matches h.note && h.note.blocks == direct && List.length h.waiting == total then
@@ -1061,7 +1066,7 @@ reader shared model =
                     Just (Err e) ->
                         div [ class "row", attribute "role" "alert" ]
                             [ Ui.errorBanner ("History, evidence and full waits unavailable: " ++ e.message)
-                            , Ui.btn "ghost" [ onClick (Read (itemKey item)) ] [ text "Retry" ]
+                            , Ui.btn "ghost" [ onClick RetryDetail ] [ text "Retry" ]
                             ]
 
                     _ -> Ui.none
@@ -1075,7 +1080,7 @@ reader shared model =
                         [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards)
                         , case n.item of
                             Api.NeedNote q ->
-                                embedded (Ask n) q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting
+                                embedded q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting
                                     [ Ui.when (n.ws /= "") (a [ class "link-btn", href (Api.wsHref n.ws) ] [ Ui.icon Icon.factory, text "Open workstream" ])
                                     , span [ class "grow" ] []
                                     , Html.map NeedsMsg (Needs.deleteNote q)
@@ -1089,7 +1094,7 @@ reader shared model =
                 Just (Start r) ->
                     div []
                         [ NoteView.readyCard r (text (NoteView.revision shared.clock.now r)) (StartReady r)
-                        , embedded (Start r) r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting []
+                        , embedded r.id (\n -> n.ready && Api.revisionKey n == Api.revisionKey r) r.unblocks r.waiting []
                         ]
 
                 Just (Work w) -> workDetail shared w
