@@ -226,23 +226,32 @@ func (audit *usageAudit) refresh(ctx context.Context, sessions Sessions) {
 }
 
 type usageGroup struct {
-	usageCounts
-	agents, covered int
+	Uncached int64 `json:"uncached"`
+	Reads    int64 `json:"reads"`
+	Output   int64 `json:"output"`
+	Calls    int   `json:"calls"`
+	Missing  int   `json:"missing"`
+	Agents   int   `json:"agents"`
+	Covered  int   `json:"covered"`
+}
+
+func (g *usageGroup) add(c usageCounts) {
+	g.Agents++
+	if c.calls > 0 {
+		g.Covered++
+	}
+	g.Calls += c.calls
+	g.Missing += c.missing
+	g.Uncached += c.uncached
+	g.Reads += c.reads
+	g.Output += c.output
 }
 
 type rankings map[string]usageGroup
 
 func (r rankings) add(key string, c usageCounts) {
 	g := r[key]
-	g.agents++
-	if c.calls > 0 {
-		g.covered++
-	}
-	g.calls += c.calls
-	g.missing += c.missing
-	g.uncached += c.uncached
-	g.reads += c.reads
-	g.output += c.output
+	g.add(c)
 	r[key] = g
 }
 
@@ -255,16 +264,16 @@ func (r rankings) write(b *strings.Builder, name string, limit int) {
 		name  string
 		value func(usageGroup) int64
 	}{
-		{"uncached", func(g usageGroup) int64 { return g.uncached }},
-		{"reads", func(g usageGroup) int64 { return g.reads }},
-		{"output", func(g usageGroup) int64 { return g.output }},
+		{"uncached", func(g usageGroup) int64 { return g.Uncached }},
+		{"reads", func(g usageGroup) int64 { return g.Reads }},
+		{"output", func(g usageGroup) int64 { return g.Output }},
 	} {
 		keys := slices.Sorted(maps.Keys(r))
 		slices.SortStableFunc(keys, func(x, y string) int { return cmp.Compare(metric.value(r[y]), metric.value(r[x])) })
 		fmt.Fprintf(b, "%s:", metric.name)
 		for _, k := range keys[:min(limit, len(keys))] {
 			g := r[k]
-			fmt.Fprintf(b, " %s %d/%d/%d:%d", k, metric.value(g), g.calls, g.covered, g.agents)
+			fmt.Fprintf(b, " %s %d/%d/%d:%d", k, metric.value(g), g.Calls, g.Covered, g.Agents)
 		}
 		b.WriteByte('\n')
 	}
@@ -282,8 +291,8 @@ func (audit usageAudit) report(limit int, live bool) string {
 		}
 	}
 	g := all["all"]
-	fmt.Fprintf(&b, "Uncached input %d · cached reads %d · output %d · %d measured calls\n", g.uncached, g.reads, g.output, g.calls)
-	fmt.Fprintf(&b, "Counters on %d/%d agents; %d assistant messages without counters. Archives %d usable, %d invalid, %d absent.", g.covered, g.agents, g.missing, audit.archives, audit.invalid, g.agents-audit.archives-audit.invalid)
+	fmt.Fprintf(&b, "Uncached input %d · cached reads %d · output %d · %d measured calls\n", g.Uncached, g.Reads, g.Output, g.Calls)
+	fmt.Fprintf(&b, "Counters on %d/%d agents; %d assistant messages without counters. Archives %d usable, %d invalid, %d absent.", g.Covered, g.Agents, g.Missing, audit.archives, audit.invalid, g.Agents-audit.archives-audit.invalid)
 	if live {
 		fmt.Fprintf(&b, " Held live snapshots used %d, unavailable/shorter %d.", audit.live, audit.unavailable)
 	}
@@ -331,6 +340,54 @@ func (audit usageAudit) writeGaps(b *strings.Builder, limit int) {
 		}
 		fmt.Fprintf(b, "%s %s M%d sys=%d S%d(%d tools) %d calls %d pairs gap=%d..%d\n", key, a.role, a.model, a.chars, a.toolSet, a.tools, a.archiveCalls, a.gap.pairs, a.gap.low, a.gap.high)
 	}
+}
+
+type streamUsage struct {
+	Total usageGroup `json:"total"`
+	Parts rankings   `json:"parts"`
+}
+
+// The UI ranks the same snapshot in several ways. Return every group,
+// including those with no counters, but no agent identifiers or content.
+func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	until := time.Now().UTC()
+	var since time.Time
+	switch q.Get("window") {
+	case "24h":
+		since = until.Add(-24 * time.Hour)
+	case "7d":
+		since = until.Add(-7 * 24 * time.Hour)
+	case "30d":
+		since = until.Add(-30 * 24 * time.Hour)
+	case "all":
+	default:
+		httpError(w, http.StatusBadRequest, errors.New("expected window 24h, 7d, 30d or all"))
+		return
+	}
+	audit, err := s.st.archivedUsage(r.Context(), since, until, q.Get("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	audit.refresh(r.Context(), s.r.Sessions)
+	var total usageGroup
+	streams := map[string]*streamUsage{}
+	for _, a := range audit.agents {
+		if streams[a.ws] == nil {
+			streams[a.ws] = &streamUsage{Parts: rankings{}}
+		}
+		stream := streams[a.ws]
+		total.add(a.counts)
+		stream.Total.add(a.counts)
+		// Gate agents carry a round. Builders can span several repairs.
+		stream.Parts.add(cmp.Or(a.round, a.role), a.counts)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"since": since, "until": until, "total": total, "streams": streams,
+		"archives": audit.archives, "invalid": audit.invalid, "omitted": audit.omitted,
+		"live": audit.live, "unavailable": audit.unavailable,
+	})
 }
 
 func (s *server) tokenUsage(w http.ResponseWriter, r *http.Request) {

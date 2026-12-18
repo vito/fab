@@ -83,6 +83,54 @@ func TestTokenUsageRankings(t *testing.T) {
 	}
 }
 
+func TestTokenUsageSummary(t *testing.T) {
+	st := openTestStore(t)
+	h := Handler(st, &Runner{})
+	auditRow(t, st, "PRIVATE", "a/b", "builder", "", 1, auditCall(25, 3_000_000_000, 4))
+	auditRow(t, st, "f", "a/b", "gate", "r1/finder", 1, auditCall(100, 50, 2))
+	auditRow(t, st, "e", "a/b", "gate", "r1/editor", 1, auditCall(3, 0, 1), auditCall(0, 0, 0))
+	auditRow(t, st, "next", "a/b", "gate", "r2/editor", 1)
+	auditRow(t, st, "r", "a/b", "report", "", 1, auditCall(2, 0, 5))
+	auditRow(t, st, "other", "a/b/c", "gate", "r1/editor", 1, auditCall(9, 0, 1))
+	auditRow(t, st, "excluded", "a/b", "chief", "", 1, auditCall(999, 0, 1))
+	if _, err := st.db.Exec(`UPDATE agents SET created_at=?`, time.Now().UTC().Add(-48*time.Hour).Format(timeFormat)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE agents SET created_at=? WHERE handle='next'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		Since, Until               time.Time
+		Total                      usageGroup
+		Streams                    map[string]streamUsage
+		Archives, Invalid, Omitted int
+	}
+	get := func(window string) result {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window="+window, nil))
+		var got result
+		if w.Code != 200 || strings.Contains(w.Body.String(), "PRIVATE") || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return got
+	}
+	got := get("7d")
+	parts := got.Streams["a/b"].Parts
+	if got.Until.Sub(got.Since) != 7*24*time.Hour || len(got.Streams) != 2 || got.Archives != 5 || got.Omitted != 1 ||
+		got.Total != (usageGroup{Uncached: 139, Reads: 3_000_000_050, Output: 13, Calls: 5, Missing: 1, Agents: 6, Covered: 5}) ||
+		len(parts) != 4 || parts["builder"].Uncached != 25 || parts["report"].Output != 5 || parts["r2"] != (usageGroup{Agents: 1}) ||
+		parts["r1"] != (usageGroup{Uncached: 103, Reads: 50, Output: 3, Calls: 2, Missing: 1, Agents: 2, Covered: 2}) {
+		t.Fatalf("unexpected summary: %+v", got)
+	}
+	if one := get("all&ws=a%2Fb"); len(one.Streams) != 1 || one.Total != got.Streams["a/b"].Total || one.Total.Uncached != 130 {
+		t.Fatalf("exact workstream: %+v", one)
+	}
+	if recent := get("24h"); recent.Total != (usageGroup{Agents: 1}) || recent.Streams["a/b"].Parts["r2"] != recent.Total {
+		t.Fatalf("missing-only window: %+v", recent)
+	}
+}
+
 func TestTokenUsageArchivedPairs(t *testing.T) {
 	st := openTestStore(t)
 	// Change one factor at a time. The last agent is a counterexample:
@@ -172,7 +220,21 @@ func TestTokenUsageLiveDoesNotAddOrOverwrite(t *testing.T) {
 			t.Errorf("missing %q in %s", want, got)
 		}
 	}
-	if archived := auditReport(t, h, auditWindow); !strings.Contains(archived, "Uncached input 400 · cached reads 240 · output 7 · 7 measured calls") {
+	// The dashboard must pick the same snapshots, not add them to the archives.
+	if _, err := st.db.Exec(`UPDATE agents SET created_at=?`, now()); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=24h", nil))
+	var summary struct {
+		Total             usageGroup
+		Live, Unavailable int
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &summary) != nil || summary.Live != 2 || summary.Unavailable != 2 ||
+		summary.Total != (usageGroup{Uncached: 540, Reads: 330, Output: 9, Calls: 9, Agents: 5, Covered: 5}) {
+		t.Fatal(w.Body.String())
+	}
+	if archived := auditReport(t, h, "/v1/token-usage?since=1970-01-01T00:00:00Z&until=9999-01-01T00:00:00Z"); !strings.Contains(archived, "Uncached input 400 · cached reads 240 · output 7 · 7 measured calls") {
 		t.Fatal(archived)
 	}
 }
