@@ -48,6 +48,7 @@ var catalogProviders = []struct {
 }{
 	{catwalk.InferenceProviderAnthropic, "anthropic"},
 	{catwalk.InferenceProviderOpenAI, "openai"},
+	{catwalk.InferenceProviderOpenAI, "openai-codex"},
 	{catwalk.InferenceProviderGemini, "google"},
 	{catwalk.InferenceProviderOpenRouter, "openrouter"},
 	{catwalk.InferenceProviderCopilot, "github-copilot"},
@@ -69,8 +70,17 @@ var Models = sync.OnceValue(func() []CatalogModel {
 		if !ok {
 			continue
 		}
+		codex := cp.dagger == "openai-codex"
+		if codex {
+			p.Name = "OpenAI Codex"
+		}
 		for _, m := range p.Models {
 			if m.ID == "" {
+				continue
+			}
+			// Dagger's llmconfig excludes Codex-only IDs from API-key
+			// OpenAI. Ordinary GPT names still use engine inference.
+			if cp.catwalk == catwalk.InferenceProviderOpenAI && strings.Contains(m.ID, "codex") != codex {
 				continue
 			}
 			out = append(out, CatalogModel{
@@ -134,10 +144,9 @@ func (c *modelChoice) validate() error {
 	return nil
 }
 
-// routeProvider is the provider a workstream records for provider's
-// model: "" when Dagger's llm(model:) routes the name there by itself
-// (core/llm_router.go: claude- to Anthropic, gemini- to Google, gpt- to
-// OpenAI, but "codex" in a name to Codex), else provider.
+// Leave ordinary native model names to Dagger's inference, including
+// its choice of API key or subscription for shared GPT names. Pin the
+// dedicated Codex route and third-party providers explicitly.
 func routeProvider(provider, model string) string {
 	switch {
 	case provider == "anthropic" && strings.HasPrefix(model, "claude-"),

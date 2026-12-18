@@ -23,14 +23,32 @@ func TestModels(t *testing.T) {
 		if inferred && m.Provider != "" || !inferred && m.Provider != m.Group {
 			t.Errorf("%s/%s records provider %q", m.Group, m.Model, m.Provider)
 		}
+		if m.Group == "openai" && strings.Contains(m.Model, "codex") {
+			t.Errorf("Codex model offered with API key: %+v", m)
+		}
+		if m.Group == "openai-codex" && (!strings.Contains(m.Model, "codex") || m.GroupName != "OpenAI Codex") {
+			t.Errorf("unexpected subscription entry: %+v", m)
+		}
 	}
-	for _, g := range []string{"anthropic", "openai", "google", "openrouter", "github-copilot"} {
+	for _, g := range []string{"anthropic", "openai", "openai-codex", "google", "openrouter", "github-copilot"} {
 		if groups[g] == 0 {
 			t.Errorf("no %s models in the catalogue: %v", g, groups)
 		}
 	}
-	if len(groups) != 5 {
+	if len(groups) != 6 {
 		t.Errorf("groups %v", groups)
+	}
+	for _, route := range []struct{ model, provider string }{
+		{"gpt-5.3-codex", "openai-codex"},
+		{"gpt-5.3-codex", "github-copilot"},
+		{"openai/gpt-5.3-codex", "openrouter"},
+		{"gpt-4.1", ""},
+	} {
+		if !slices.ContainsFunc(models, func(m CatalogModel) bool {
+			return m.Model == route.model && m.Provider == route.provider
+		}) {
+			t.Errorf("missing route %+v", route)
+		}
 	}
 	// Copilot's Claude models would route to Anthropic by name.
 	i := slices.IndexFunc(models, func(m CatalogModel) bool {
