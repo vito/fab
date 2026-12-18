@@ -803,6 +803,7 @@ header shared model d st =
                 , Ui.when model.menu
                     (div [ class "menu" ]
                         [ Ui.when (w.phase /= "abandoned") (button [ type_ "button", class "menu-item", onClick Tick, id "tick", title "Step the factory now, as the ticker would" ] [ Ui.icon Icon.refreshCw, text "Tick" ])
+                        , a [ class "menu-item", href (Api.usageHref "all" w.id) ] [ Ui.icon Icon.activity, text "Token usage" ]
                         , a [ class "menu-item", href (Api.scopeHref w.id) ] [ Ui.icon Icon.folderTree, text "Scope" ]
                         , a [ class "menu-item", href (Api.memoryHref [ ( "scope", w.id ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
                         , button [ type_ "button", class "menu-item danger", onClick OpenDelete, id "delete" ] [ Ui.icon Icon.trash2, text "Delete…" ]

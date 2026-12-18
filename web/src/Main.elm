@@ -1,7 +1,7 @@
 port module Main exposing (main)
 
 {-| fab's web UI: one Elm application over the public /v1 API. The pages
-are Home, Conversations, a workstream, Scopes, Memory, Sessions and How it works; the shell around them
+are Home, Conversations, a workstream, Scopes, Memory, Sessions, Usage and How it works; the shell around them
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
@@ -22,6 +22,7 @@ import Page.Findings as Findings
 import Page.Memory as Memory
 import Page.Scopes as Scopes
 import Page.Sessions as Sessions
+import Page.Usage as Usage
 import Page.Workstream as Workstream
 import Process
 import Shared exposing (Shared)
@@ -99,6 +100,7 @@ type Page
     | Memory Memory.Model
     | Findings Findings.Model
     | Sessions Sessions.Model
+    | Usage Usage.Model
     | HowItWorks Guide.Model
     | NotFound
 
@@ -156,6 +158,7 @@ type PageMsg
     | MemoryMsg Memory.Msg
     | FindingsMsg Findings.Msg
     | SessionsMsg Sessions.Msg
+    | UsageMsg Usage.Msg
     | GuideStep Guide.Msg
 
 
@@ -281,6 +284,9 @@ route shared url =
         Memory.init shared (memoryFilters url)
             |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
+    else if path == "/usage" then
+        Usage.init q |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
+
     else if path == "/sessions" then
         Sessions.init shared |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
 
@@ -308,6 +314,13 @@ Nothing for a change that is another page.
 within : Page -> Url -> Maybe ( Page, Cmd PageMsg )
 within page url =
     case page of
+        Usage m ->
+            if url.path == "/usage" then
+                Usage.follow (query url) m |> Maybe.map (Tuple.mapBoth Usage (Cmd.map UsageMsg))
+
+            else
+                Nothing
+
         Scopes m ->
             if url.path == "/scopes" then
                 Just (Scopes.follow (query url "scope") (query url "reviewed") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
@@ -642,6 +655,9 @@ updatePage shared event page =
         ( GuideStep m, HowItWorks p ) ->
             Guide.update m p |> Tuple.mapBoth HowItWorks (Cmd.map GuideStep)
 
+        ( UsageMsg m, Usage p ) ->
+            Usage.update m p |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
+
         ( SessionsMsg m, Sessions p ) ->
             Sessions.update shared m p |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
 
@@ -689,6 +705,9 @@ view model =
 
                 Memory m ->
                     mapDoc (MemoryMsg >> OnPage model.visit) (Memory.view model.shared m)
+
+                Usage m ->
+                    mapDoc (UsageMsg >> OnPage model.visit) (Usage.view m)
 
                 Sessions m ->
                     mapDoc (SessionsMsg >> OnPage model.visit) (Sessions.view model.shared m)
@@ -744,6 +763,7 @@ topbar model =
             , link Icon.folderTree "Scopes" "/scopes" (isScopes model.page)
             , link Icon.brain "Memory" "/memory" (isMemory model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
+            , link Icon.activity "Usage" "/usage" (model.url.path == "/usage")
             , link Icon.circleQuestionMark "How it works" "/how-it-works" (isGuide model.page)
             ]
         , Html.map ActivityMsg (Activity.notice model.activity)
