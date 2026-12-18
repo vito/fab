@@ -15,7 +15,7 @@ customElements.define('note-reader', class extends AppDialog {});
 // Keyed reorders preserve the link, but moving it via remove/insert can
 // blur it. Restore focus only for a reinserted link, never a replacement.
 document.addEventListener('focusin', ({target}) => {
-  if (!target.matches('.inbox-strip a, .inbox-hits a')) return;
+  if (!target.matches('.floor-updates a, .floor-cards > :is(a, button), .inbox-hits a')) return;
   const list = target.parentNode;
   const observer = new MutationObserver(records => {
     if (document.activeElement === document.body && target.parentNode === list &&

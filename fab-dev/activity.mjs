@@ -157,8 +157,8 @@ try {
   await page.route('**/v1/needs', async route => {
     held.resolve({ route, response: await route.fetch() });
   }, { times: 1 });
-  await page.locator('.live').click();
-  await rows.first().click();
+  // Home's open queues are modal: follow the same link without the shell.
+  await page.goto(await rows.first().getAttribute('href'));
   const delayed = await held.promise;
   const select = () => page.locator(`[data-item^="n:${note.id}@"]`).click();
   const answer = async () => {
@@ -176,6 +176,8 @@ try {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.match(await card.textContent(), /Include hidden columns/);
   snapshot = await activity();
+  await notice.filter({ hasText: 'Builder asked' }).waitFor();
+  await page.keyboard.press('Escape');
   await notice.filter({ hasText: 'Builder asked' }).click();
   await focused(note.id);
   assert.equal(await receipt.count(), 0);
@@ -191,6 +193,8 @@ try {
   assert.ok(removed.ok(), await removed.text());
   await post('notes', { ...note, text: 'Replace existing files?' });
   snapshot = await activity();
+  await notice.filter({ hasText: 'Builder asked' }).waitFor();
+  await page.keyboard.press('Escape');
   await notice.filter({ hasText: 'Builder asked' }).click();
   await focused(note.id);
   assert.equal(await receipt.count(), 0);
