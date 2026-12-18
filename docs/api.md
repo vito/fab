@@ -35,8 +35,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   adopt. Optional `model`, `provider` and `effort` apply to all its agents.
   Use `GET /models` for routes and supported `efforts`. Send `provider`,
   not the display `group`; empty means infer from the model. Omit `model`
-  for the engine default. Omit `effort` to inherit or use `none` to request
-  reasoning off, even when using the default model.
+  for the engine default. Omit `effort` to inherit the engine’s setting or
+  use `none` to clear it, even with the default model. This doesn’t guarantee
+  reasoning is off: for Gemini, Dagger leaves thinking to the provider.
 
 ```json
 {"title":"Export CSV","repo":"sample/atlas","path":"atlas/export","brief":"Add CSV export to the CLI."}

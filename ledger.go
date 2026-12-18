@@ -165,7 +165,7 @@ type Workstream struct {
 	// creation (see Models).
 	Model    string `json:"model,omitempty"`
 	Provider string `json:"provider,omitempty"`
-	Effort   string `json:"effort,omitempty"` // "": engine default; "none": disable reasoning
+	Effort   string `json:"effort,omitempty"` // "": engine default; "none": clear engine effort
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`

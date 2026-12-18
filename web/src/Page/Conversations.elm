@@ -957,7 +957,7 @@ canSend target m =
                    )
 
         _ ->
-            True
+            not (ModelPicker.unsupportedEffort m.models (draftFor target m).choice)
 
 
 control : Target -> Model -> Maybe ConversationAction
@@ -1514,6 +1514,8 @@ composer target m =
                     Ui.none
             , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
             , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
+            , Ui.when (fresh && ModelPicker.unsupportedEffort m.models draft.choice)
+                (warning "This model doesn’t support the saved effort. Choose Default or another effort before sending.")
             , div [ class "private-gallery" ]
                 (List.indexedMap (\i src ->
                     Html.button [ class "private-thumb", type_ "button", disabled busy

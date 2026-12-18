@@ -1,4 +1,4 @@
-module ModelPicker exposing (Search, compact, default, describe, view)
+module ModelPicker exposing (Search, compact, default, describe, unsupportedEffort, view)
 
 {-| Only the choice belongs to the draft. Focus, filtering and arrow keys
 change the transient search without changing the route sent on creation.
@@ -38,6 +38,20 @@ matches words m =
     List.all (\word -> String.contains word haystack) words
 
 
+selectedModel : List CatalogModel -> ModelChoice -> Maybe CatalogModel
+selectedModel models choice =
+    List.filter (\m -> m.model == choice.model && m.provider == choice.provider) models |> List.head
+
+
+unsupportedEffort : List CatalogModel -> ModelChoice -> Bool
+unsupportedEffort models choice =
+    choice.effort /= "" && choice.model /= ""
+        && (selectedModel models choice
+                |> Maybe.map (\m -> not (List.member choice.effort m.efforts))
+                |> Maybe.withDefault False
+           )
+
+
 type alias Config msg =
     { label : String, busy : Bool, search : Search -> msg, choose : ModelChoice -> msg }
 
@@ -59,10 +73,21 @@ picker : Bool -> (ModelChoice -> msg) -> Config msg -> List CatalogModel -> Sear
 picker inMenu adjust config models search choice =
     let
         picked =
-            List.filter (\m -> m.model == choice.model && m.provider == choice.provider) models |> List.head
+            selectedModel models choice
 
         levels =
-            picked |> Maybe.map .efforts |> Maybe.withDefault [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
+            if choice.model == "" then
+                [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
+            else
+                picked |> Maybe.map .efforts |> Maybe.withDefault []
+
+        -- Show a restored value even while the catalog loads. If it is no
+        -- longer offered, let the owner change it back to Default.
+        savedLevel =
+            if choice.effort /= "" && not (List.member choice.effort levels) then
+                [ Html.option [ value choice.effort, selected True, disabled True ] [ text (effortLabel choice.effort) ] ]
+            else
+                []
 
         choose m =
             config.choose (ModelChoice m.model m.provider (if List.member choice.effort m.efforts then choice.effort else ""))
@@ -177,10 +202,13 @@ picker inMenu adjust config models search choice =
         effort =
             Html.label [ class (if inMenu then "model-effort" else "field") ]
                 [ span [ class "field-label" ] [ text "Effort" ]
-                , Html.select [ class "select", attribute "aria-label" "Effort", disabled (config.busy || List.isEmpty levels)
-                    , title "Default inherits the engine’s reasoning setting. None requests reasoning off."
+                , Html.select [ class "select", attribute "aria-label" "Effort"
+                    , disabled (config.busy || (List.isEmpty levels && (picked == Nothing || List.isEmpty savedLevel)))
+                    , title "Default inherits the engine’s reasoning setting. None clears it, but the provider may still enable reasoning."
                     , onInput (\s -> adjust { choice | effort = s }) ]
-                    (List.map (\level -> Html.option [ value level, selected (choice.effort == level) ] [ text (effortLabel level) ]) ("" :: levels))
+                    (List.map (\level -> Html.option [ value level, selected (choice.effort == level) ] [ text (effortLabel level) ]) ("" :: levels)
+                        ++ savedLevel
+                    )
                 ]
 
         options =

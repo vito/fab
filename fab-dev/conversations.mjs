@@ -349,6 +349,30 @@ try {
   await button('Reset model and effort').click();
   await page.setViewportSize({ width: 1280, height: 840 });
   await checkPicker();
+
+  // An older tab may restore an effort the current catalog doesn't allow.
+  // Don't offer new levels while loading or silently send a hidden value.
+  await page.evaluate(() => {
+    const key = 'fab-conversation-drafts';
+    const drafts = JSON.parse(sessionStorage.getItem(key));
+    drafts['/conversations'].choice = { model: 'gpt-4.1', provider: '', effort: 'high' };
+    sessionStorage.setItem(key, JSON.stringify(drafts));
+  });
+  let releaseCatalog;
+  const delayedCatalog = new Promise(resolve => { releaseCatalog = resolve; });
+  await page.route('**/v1/models', async route => { await delayedCatalog; await route.continue(); }, { times: 1 });
+  await reload();
+  await trigger.click();
+  assert(await effort.isDisabled());
+  assert.equal(await effort.inputValue(), 'high');
+  releaseCatalog();
+  await page.getByText(/doesn’t support the saved effort/).waitFor();
+  assert(await send.isDisabled());
+  await picker.press('Control+Enter');
+  await effort.selectOption('');
+  assert(await send.isEnabled());
+  assert(await effort.isDisabled());
+  await button('Reset model and effort').click();
   await box.fill(fresh);
   const [homeTab] = await Promise.all([
     page.context().waitForEvent('page'), page.locator('.chat-new a[href="/"]').press('Control+Enter'),
