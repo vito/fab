@@ -1322,7 +1322,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	defer heartbeat.Stop()
 	for {
 		changed := s.r.Broker.Changed()
-		entries, err := s.st.Feed(ctx, ws, cursor, 200)
+		entries, err := s.st.feed(ctx, ws, cursor, 200, ws != "")
 		if err != nil {
 			return
 		}

@@ -575,6 +575,7 @@ freeText key hint model send =
         [ input
             [ class "input"
             , placeholder hint
+            , attribute "data-answer-key" key
             , value v
             , onInput (Draft key)
             , Ui.onEnter (send v)

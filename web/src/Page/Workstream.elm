@@ -1,4 +1,4 @@
-module Page.Workstream exposing (Model, Msg, init, reload, update, view)
+module Page.Workstream exposing (Model, Msg, init, reload, reloadNeeds, update, view)
 
 {-| A workstream: where it is, its agents (with their transcripts, and
 your pause, resume, stop and messages), what happened, what needs you, and what
@@ -171,6 +171,11 @@ scrollTo handle =
         |> Task.andThen (\_ -> Dom.getElement ("agent-" ++ handle))
         |> Task.andThen (\e -> Dom.setViewport 0 (e.element.y - 96))
         |> Task.attempt (\_ -> NoOp)
+
+
+reloadNeeds : Model -> ( Model, Cmd Msg )
+reloadNeeds model =
+    startRead model (Api.getNeeds model.id GotNeeds)
 
 
 reload : Model -> ( Model, Cmd Msg )
