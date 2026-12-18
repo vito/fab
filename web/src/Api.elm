@@ -71,6 +71,7 @@ module Api exposing
     , AgentUsage
     , UsageCall
     , StreamUsage
+    , UsageConfig
     , UsageSummary
     , getUsage
     , usageHref
@@ -834,8 +835,12 @@ type alias AgentUsage =
     }
 
 
+type alias UsageConfig =
+    { provider : String, model : String }
+
+
 type alias StreamUsage =
-    { total : UsageGroup, parts : List ( String, UsageGroup ) }
+    { total : UsageGroup, parts : List ( String, UsageGroup ), configured : Maybe UsageConfig }
 
 
 type alias UsageSummary =
@@ -870,7 +875,8 @@ getUsage window ws =
                 (D.field "total" group) (D.field "series" (D.list (D.nullable call)))
 
         stream =
-            D.map2 StreamUsage (D.field "total" group) (D.field "parts" (D.keyValuePairs group))
+            D.map3 StreamUsage (D.field "total" group) (D.field "parts" (D.keyValuePairs group))
+                (opt "configured" (D.map Just (D.map2 UsageConfig (str "provider") (str "model"))) Nothing)
 
         usageSummary =
             D.succeed UsageSummary
