@@ -1,0 +1,178 @@
+package fab
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const auditWindow = "/v1/token-usage?since=2026-01-01T01:00:00%2B01:00&until=2026-01-02T00:00:00Z"
+
+func auditRow(t *testing.T, st *Store, handle, ws, role, name string, day int, messages ...AgentMessage) {
+	t.Helper()
+	at := time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC).Format(timeFormat)
+	if _, err := st.db.Exec(`INSERT INTO agents(handle,ws,role,name,created_at,updated_at) VALUES(?,?,?,?,?,?)`, handle, ws, role, name, at, now()); err != nil {
+		t.Fatal(err)
+	}
+	if messages != nil {
+		if err := st.SaveConversation(t.Context(), handle, Conversation{Messages: messages, LastReply: "PRIVATE", TokenUsage: &TokenUsage{InputTokens: 999999}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func auditCall(input, reads, output int64) AgentMessage {
+	return AgentMessage{Role: "ASSISTANT", Text: "PRIVATE", TokenUsage: &TokenUsage{InputTokens: input, CachedTokenReads: reads, OutputTokens: output}}
+}
+
+func auditReport(t *testing.T, h http.Handler, path string) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	var result struct{ Report string }
+	if w.Code != 200 || strings.Contains(w.Body.String(), "PRIVATE") || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	return result.Report
+}
+
+func TestTokenUsageRankings(t *testing.T) {
+	st := openTestStore(t)
+	h := Handler(st, &Runner{})
+	// Same round number in two workstreams. Each ranking has a different leader.
+	user := AgentMessage{Role: "USER", Text: "PRIVATE", TokenUsage: &TokenUsage{InputTokens: 9999}}
+	auditRow(t, st, "PRIVATE-a", "one", "gate", "r2/finder-general", 1, user, auditCall(300, 0, 1))
+	auditRow(t, st, "b", "two", "gate", "r2/editor", 1, auditCall(10, 400, 1))
+	auditRow(t, st, "c", "three", "gate", "r3/other", 1, auditCall(5, 0, 500), AgentMessage{Role: "ASSISTANT"})
+	auditRow(t, st, "d", "one", "gate", "r2/editor", 1, auditCall(1, 1, 1))
+	auditRow(t, st, "e", "two", "report", "", 1)
+	auditRow(t, st, "f", "one", "builder", "", 1)
+	if _, err := st.db.Exec(`UPDATE agents SET conversation='PRIVATE' WHERE handle='f'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"chief", "child", ""} {
+		auditRow(t, st, "excluded-"+role, "one", role, "", 1, user, auditCall(300, 0, 1))
+	}
+	for _, day := range []int{0, 2} {
+		auditRow(t, st, fmt.Sprint(day), "PRIVATE", "builder", "", day, auditCall(1000, 0, 1))
+	}
+	got := auditReport(t, h, auditWindow+"&limit=1")
+	for _, want := range []string{
+		"[2026-01-01T00:00:00Z, 2026-01-02T00:00:00Z)", "not call times",
+		"Uncached input 316 · cached reads 401 · output 503 · 4 measured calls",
+		"Counters on 4/6 agents; 1 assistant messages without counters. Archives 4 usable, 1 invalid, 1 absent",
+		"untracked children and 3 other rows",
+		"uncached: one 301/2/2:3\nreads: two 400/1/1:2\noutput: three 500/1/1:1\n",
+		"uncached: finder 300/1/1:1\nreads: editor 401/2/2:2\noutput: gate 500/1/1:1\n",
+		"uncached: one/r2 301/2/2:2\nreads: two/r2 400/1/1:1\noutput: three/r3 500/1/1:1\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	for _, path := range []string{"/v1/token-usage", auditWindow + "&limit=0", "/v1/token-usage?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 400 {
+			t.Errorf("%s: %d", path, w.Code)
+		}
+	}
+}
+
+func TestTokenUsageArchivedPairs(t *testing.T) {
+	st := openTestStore(t)
+	// Change one factor at a time. The last agent is a counterexample:
+	// the gap varies within one history, despite the same instruction size.
+	for _, v := range []struct {
+		id           string
+		chars, calls int
+		tool         string
+		gap          int64
+	}{
+		{"a", 100, 3, "PRIVATE1", 20}, {"b", 200, 3, "PRIVATE1", 40}, {"c", 100, 3, "PRIVATE2", 20}, {"d", 100, 5, "PRIVATE1", 20}, {"e", 100, 3, "PRIVATE1", 20},
+	} {
+		msgs := []AgentMessage{{Role: "SYSTEM", Text: strings.Repeat("π", v.chars)}, {Role: "USER"}}
+		reads := int64(0)
+		for i := range v.calls {
+			m := auditCall(100, reads, 1)
+			m.Blocks = []MessageBlock{{Kind: "TOOL_CALL", ToolName: v.tool}}
+			msgs = append(msgs, m, AgentMessage{Role: "USER"})
+			reads += 100 - v.gap
+			if v.id == "e" && i == 1 {
+				reads += 5
+			}
+		}
+		auditRow(t, st, v.id, "test/compare", "builder", "", 1, msgs...)
+	}
+	h := Handler(st, &Runner{})
+	got := auditReport(t, h, auditWindow)
+	for _, want := range []string{"12 pairs, sum 275 vs 1700 archived uncached", "Constant within 4/5", "sys=100 S1(1 tools) 5 calls 4 pairs gap=20..20", "sys=200 S1(1 tools) 3 calls 2 pairs gap=40..40", "sys=100 S2(1 tools) 3 calls 2 pairs gap=20..20", "gap=15..20"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	writes := auditCall(20, 105, 1)
+	writes.TokenUsage.CachedTokenWrites = 1
+	auditRow(t, st, "reset", "test/reset", "builder", "", 1,
+		auditCall(100, 0, 1), auditCall(100, 80, 1), auditCall(10, 90, 1), // shrinking context
+		auditCall(500, 0, 1), auditCall(100, 480, 1), auditCall(500, 100, 1), // cache loss
+		auditCall(0, 0, 0), auditCall(100, 100, 1), writes, auditCall(100, 200, 1))
+	got = auditReport(t, h, auditWindow+"&ws=test%2Freset")
+	if !strings.Contains(got, "2 pairs, sum 40") || !strings.Contains(got, "Excluded 3 possible resets/compactions") || !strings.Contains(got, "4 missing counters/cache writes") {
+		t.Fatal(got)
+	}
+}
+
+type auditSessions struct {
+	Sessions
+	client *Client
+}
+
+func (s auditSessions) HeldSession(ws string) (*Client, HolderInfo, bool) {
+	return s.client, HolderInfo{}, ws == "held"
+}
+
+func TestTokenUsageLiveDoesNotAddOrOverwrite(t *testing.T) {
+	st := openTestStore(t)
+	for _, id := range []string{"longer", "shorter", "gone"} {
+		auditRow(t, st, id, "held", "builder", "", 1, auditCall(100, 0, 1), auditCall(30, 80, 1))
+	}
+	auditRow(t, st, "new", "held", "report", "", 1)
+	auditRow(t, st, "released", "released", "builder", "", 1, auditCall(10, 0, 1))
+	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query     string
+			Variables map[string]string
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || strings.Contains(req.Query, "content") || !strings.Contains(req.Query, "messages { role tokenUsage") {
+			t.Error("expected counters-only query")
+		}
+		msgs := []AgentMessage{auditCall(100, 0, 1)}
+		switch req.Variables["h"] {
+		case "longer":
+			msgs = append(msgs, auditCall(30, 80, 1), auditCall(40, 90, 1))
+		case "gone":
+			fmt.Fprint(w, `{"errors":[{"message":"PRIVATE"}]}`)
+			return
+		case "shorter", "new":
+		default:
+			t.Error("unexpected live lookup")
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"agent": Conversation{Messages: msgs}}})
+	}))
+	defer gql.Close()
+	h := Handler(st, &Runner{Sessions: auditSessions{client: &Client{BaseURL: gql.URL}}})
+	got := auditReport(t, h, auditWindow+"&live=1")
+	for _, want := range []string{"Uncached input 540 · cached reads 330 · output 9 · 9 measured calls", "Held live snapshots used 2, unavailable/shorter 2", "3 pairs, sum 60 vs 400 archived uncached", "2 calls 1 pairs gap=20..20"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if archived := auditReport(t, h, auditWindow); !strings.Contains(archived, "Uncached input 400 · cached reads 240 · output 7 · 7 measured calls") {
+		t.Fatal(archived)
+	}
+}
