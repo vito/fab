@@ -13,6 +13,12 @@ engineVersion = "v1.0.0-beta.33"
   name = "contributor"
   source = "github.com/vito/agents/contributor@a2fb1c3fdb65f39c8b34bca2e736c0ac74eaa138"
 
+# Conversations bind only its readPage. skills/browsing installs the full
+# toolset from the same ref (v0.0.12); fab-dev checks they match.
+[[dependencies]]
+  name = "browser"
+  source = "github.com/vito/agents/browser@bdd7239241c9a9e3864f5dca970e67548ee2950c"
+
 [[dependencies]]
   name = "editor"
   source = "github.com/vito/editor@9ced619d9f65ec73dbae0a8215bc1bf8fc4573d0"

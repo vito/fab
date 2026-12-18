@@ -21,6 +21,11 @@ Review which images a proposal carries: an adopted TASK passes them to the
 builder. These private images are distinct from screenshots a builder
 explicitly attaches to a PR.
 
+A chief can read pages you link. Ask it to look at Fab's UI and it opens
+this Fab in a disposable browser through a read-only proxy: it can click
+through pages but can't change anything, and it keeps that session apart
+from public sites. Its screenshots stay in the conversation.
+
 **From a terminal:** with Fab serving locally, run `dagger --env chief agent`
 from the Fab checkout. Try “What needs me under atlas?” or “Show me the
 latest gate for atlas/export.” The `chief` environment tunnels to

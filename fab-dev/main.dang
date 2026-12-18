@@ -911,10 +911,12 @@ type FabDev {
   }
 
   """
-  Inert service addressable from the CLI chief's test configuration.
+  Inert service addressable from the CLI chief's test configuration. It
+  listens, so the chief's read-only UI proxy can start in front of it.
   """
   chiefSkillsService: Service! {
-    container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
+    container.from("busybox:1.37").withNewFile("/www/index.html", "inert")
+      .withExposedPort(7070).asService(args: ["busybox", "httpd", "-f", "-p", "7070", "-h", "/www"])
   }
 
   """
@@ -929,6 +931,15 @@ type FabDev {
   """
   chiefGithub: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     checkChiefGithub
+  }
+
+  """
+  A recorded web chief reads a fixture page with readPage, then follows the
+  browsing skill to a read-only Usage drill-down on the demo.
+  """
+  chiefBrowser(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    print(checkChiefBrowser(source, demo(source, settle: "200ms", instance: Random.string)))
+    null
   }
 
   """
