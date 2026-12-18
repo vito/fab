@@ -623,6 +623,69 @@ func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
 // so they can't push the workstream's history out of the log; their steps
 // are still recorded.
 func TestQuietTicksLeaveNoFeed(t *testing.T) {
+	t.Run("paused reviewer", func(t *testing.T) {
+		ctx := t.Context()
+		st := openTestStore(t)
+		w, created, err := st.CreateWorkstream(ctx, Workstream{Title: "paused"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply := func(ev Event, step StepResult) {
+			t.Helper()
+			raw, err := json.Marshal(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.ApplyStep(ctx, ev, raw, step, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step := StepResult{
+			State:  State(`{"workstream":{"phase":"gate"},"gateWork":{"run":"one"}}`),
+			Agents: []StepAgent{{Handle: "a", Role: "gate"}, {Handle: "b", Role: "gate"}},
+			Waits:  []Wait{{Agent: "a"}, {Agent: "b"}},
+		}
+		apply(created, step)
+		if _, err := st.SetAgentState(ctx, "a", "PAUSED", ""); err != nil {
+			t.Fatal(err)
+		}
+		tick := func() Event {
+			ev, err := st.AppendEvent(ctx, w.ID, map[string]any{"kind": "tick"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ev
+		}
+		step.Agents = nil // a waiting tick repeats waits, not registrations
+		before, _, _ := st.Workstream(ctx, w.ID)
+		feed, _ := st.Feed(ctx, w.ID, 0, 100)
+		apply(tick(), step)
+		after, _, _ := st.Workstream(ctx, w.ID)
+		got, _ := st.Feed(ctx, w.ID, 0, 100)
+		if len(got) != len(feed) || !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatal("paused review moved in the feed")
+		}
+		// Clearing an earlier error bypasses the quiet fast path. Even
+		// then a settlement queued during the tick must win over its waits.
+		if err := st.FailStep(ctx, tick(), nil, "refused"); err != nil {
+			t.Fatal(err)
+		}
+		ev := tick()
+		attempt, err := st.currentAttempt(ctx, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, queued, err := st.agentSettled(ctx, "b", "IDLE", "", attempt); err != nil || !queued {
+			t.Fatal(queued, err)
+		}
+		apply(ev, step)
+		a, _ := st.Agent(ctx, "a")
+		b, _ := st.Agent(ctx, "b")
+		if !a.Waiting || a.State != "PAUSED" || b.Waiting || b.State != "IDLE" {
+			t.Fatal(a, b)
+		}
+	})
+
 	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := newTestRunner(t, e)
 	if err := r.Start(ctx); err != nil {

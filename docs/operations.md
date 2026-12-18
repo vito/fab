@@ -19,10 +19,24 @@ home for the demo.
 
 During shutdown, in-flight steps have 8 seconds to finish. For more time
 raise the wrapper timeout too, e.g. `dagger api with-session --cleanup-timeout
-70s fab serve --grace 1m`. An interrupted step can leave unrecorded agents;
-Fab ends that workstream session and replays the pending event in a new
-one. A recorded failure still needs attention. A server restart is **not**
-an engine restart: losing a session can lose unpushed work.
+70s fab serve --grace 1m`. For holders started with this version, Gate
+records reviewers as they start. With the same listener and surviving
+session, serve resumes the waits, not the reviewers. Pause and Stop are
+not undone. Gate and delivery dispatches rejoin the holder's last request;
+if the session is lost mid-dispatch or the holder reports an uncertain
+outcome, the event becomes a failure question naming its sequence and
+holder fingerprint. Inspect the agent transcripts, journal and GitHub
+before answering. **Retry authorizes a new attempt**, which may repeat a
+send or write. Only use it after ruling out or reconciling the first effect.
+Otherwise steer with the confirmed result or use Abandon after checking
+remote state. Only the explicit Retry option authorizes replay; free text is not accepted.
+While serve runs, a disconnected dispatch port is retried against the same
+holder. Restore Dagger session connectivity **before** restarting serve:
+startup stops even a live holder if its session fails to answer the version
+probe within ten seconds. Other interrupted steps (and older holders) can leave
+unrecorded agents; Fab ends that workstream session and replays the pending
+event in a new one. A server restart is **not** an engine restart: losing a
+session can lose unpushed work.
 
 ## Back up and restore private note files
 
@@ -151,8 +165,9 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 
 ## Avoid repeating a write
 
-Some callbacks, including review submissions and builder note writes, can
-retry a brief outage for up to ten minutes. This doesn't cover model calls,
+Review journal submissions and Gate's initial decisions read retry transport
+outages for the life of the held session. Other replay-safe callbacks, such
+as builder note writes, retry for up to ten minutes. This doesn't cover model calls,
 GitHub or chief actions like starts and steers. After a lost response or
 interrupted turn, check the ledger, transcript and external results before
 asking again. A saved transcript may lack the last action.

@@ -186,11 +186,16 @@ type Factory {
   event (FactoryEvent):
 
       {"kind": "created"}
-      {"kind": "agent-settled", "handle": "<agent handle>"}
+      {"kind": "agent-settled", "handle": "<agent handle>", "state": "IDLE", "error": "<optional>"}
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
       {"kind": "abandon", "retired": [{"repo": "org/project", "branch": "fab/example/1-fix", "number": 7, "state": "CLOSED", "draft": true}]}
       {"kind": "steer", "text": "...", "images": [{"id": "...", "caption": "...", "type": "image/png"}]}
       {"kind": "tick"}
+
+  During Gate, state.gateWork pins the run, inputs and active seats. The
+  runner adds private reviewGrants for dispatch, never to public state.
+  Reviewer settlements require state (IDLE, FAILED, STOPPED or LOST) and
+  may include error. Only IDLE plus journal completion counts as finished.
 
   During build the runner may include waitingOn in the event: ids of open
   blocking QUESTION notes under this workstream's own TASK. An idle builder
@@ -213,7 +218,7 @@ type Factory {
        "waits": [{"agent": "<handle>"}],            # the whole set to wait on now
        "questions": [{"id", "kind", "text", "options", "recommended", "design"}],
        "reports": [{"name": "report.html", "submission"}],
-       "agents": [{"handle", "name", "role", "unit"}], # ran, not waited on
+       "agents": [{"handle", "name", "role", "unit"}], # live seats also appear in waits
        "notes": ["..."],                            # history lines
        "sends": [{"agent", "message", "resume", "delivery"}], # delivery empty with observed
        "again": false}                              # true: persist, then step {"kind": "tick"} at once
@@ -248,8 +253,8 @@ type Factory {
     changed. The round's finders and editor are returned in `agents`
     (role "gate", named "r<N>/<name>"). PASS -> deliver with again. BLOCK
     -> build, with the report sent to the builder, for at most 2
-    automatic kick-backs; then ask the owner ("gate-cap"). With tracked
-    stack PRs, persist BLOCK first: the next tick refreshes merges and
+    automatic kick-backs; then ask the owner ("gate-cap"). Persist BLOCK
+    first: the next tick refreshes any tracked stack merges and
     assigns the repair. Retry of that tick does not repeat review. Missing reviews
     -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
@@ -315,6 +320,17 @@ type Factory {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
     let e: Event! = JSON.decode(event)
+    # A terminal receipt error never retries the original observation.
+    # Preserve unresolved draft tracking and require an owner decision.
+    if (e.kind == "dispatch-lost") {
+      let original: Event! = JSON.decode(e.original)
+      return JSON.encode(dispatchLost(s, original, e.error))
+    }
+    # A new instruction supersedes an uncertain one. Keep the brief as
+    # history, but don't prepend the uncertain batch to a fresh send.
+    if (e.kind == "steer" and (e.text ?? "").trimSpace != "" and s.questions.any { q => q.kind == "dispatch-lost" }) {
+      s.failure = null
+    }
     self.writer = e.writer
     self.submitted = e.delivery ?? Submissions()
     let canned = observed
@@ -338,7 +354,11 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
-      s = refreshMerges(s, w, submitted.plan)
+      if (w == "deliver" and s.synced < s.round.gate) {
+        s = refreshMerges(s, "gate", null)
+      } else if (s.gateWork == null or w == "liveness") {
+        s = refreshMerges(s, w, submitted.plan)
+      }
       observe(s, e, prov)
     } rescue {
       err: Error! => {
@@ -348,6 +368,15 @@ type Factory {
       }
     }
     let d = decide(s, e, o)
+    # Retire the single-use seats when the round ends, including a steer
+    # superseding a paused reviewer. Only settlement events determine the
+    # outcome; release must not turn an IDLE result into a failed review.
+    let old = s.gateWork
+    if (old != null and d.state.gateWork == null) {
+      old.agents.filter { a => a.handle != "" }.each { a =>
+        let stopped = Dagger.agent(handle: a.handle).stop(kill: true).handle rescue { err: Error! => "" }
+      }
+    }
     let delivered: [Send!]! = []
     let undelivered: [Send!]! = []
     let failures: [String!]! = []
@@ -575,22 +604,53 @@ type Factory {
       if (completedStack(s)) { return Observed() }
       # A retry can follow a restack with no intervening builder settle.
       let snapshot = s
-      let plan = refreshHeads(s, s.plan ?? Plan(layers: layersOf(s)))
+      let saved = s.gateWork
+      let plan = if (saved == null) { refreshHeads(s, s.plan ?? Plan(layers: layersOf(s))) } else { s.plan! }
       snapshot.plan = plan
       let missing = activeLayers(snapshot).find { l => l.head == "" }
       if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
       let head = plan.layers.takeLast[0]!.head
-      # One selection: each read of gateRun would run the gate again.
-      let run = runGate(snapshot, head).{{ review, agents.{{ handle, name }} }}
-      let review: Review! = JSON.decode(run.review)
-      let o = Observed(head: head, plan: plan, review: review, gateAgents: run.agents.map { a => StepAgent(handle: a.handle, name: a.name, role: "gate") })
-      if (reviewVerdict(s.lastGate, review) == "BLOCK" and s.round.kickbacks < maxKickbacks and !refreshBeforeRepair(snapshot)) {
-        let report = "BLOCK · " + review.body
-        let after = snapshot
-        after.lastGate = LastGate(round: s.round.gate + 1, head: head, verdict: "BLOCK", report: report, review: review)
-        return liveBuilderFor(after, o, "")
+      let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
+      self.environments = work.environments
+      # One selection, at most one launch. Never wait on a model here.
+      let run = runGate(snapshot, head, work, e.reviewGrants).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
+      if (run.review == "") {
+        work.run = run.run
+        work.again = run.again
+        work.screened = run.screened
+        work.agents = JSON.decode(JSON.encode(run.agents))
+        return Observed(plan: plan, progress: work)
       }
-      return o
+      let review: Review! = JSON.decode(run.review)
+      return Observed(head: head, plan: plan, review: review, checkpointed: true)
+    }
+    # A committed verdict is about the pinned heads, not whatever the
+    # branch names point at when the server comes back. Check the whole
+    # surviving plan before any handoff, not during a later merge poll.
+    if (w == "kickback" or (w == "deliver" and s.synced < s.round.gate)) {
+      let plan = s.plan
+      if (plan != null and !completedStack(s)) {
+        let current = refreshHeads(s, plan)
+        # A merged single PR may lose its branch immediately. Unlike a
+        # stack prefix it can also have follow-up work on the same name.
+        # Only the matching numbered merge can replace a missing ref.
+        if (w == "deliver" and plan.layers.length == 1 and current.layers[0]!.head == "") {
+          let layer = plan.layers[0]!
+          let tracked = latestPull(s, layer.branch)
+          if (tracked != null and (tracked.number ?? 0) > 0 and layer.head != "") {
+            let merged = pullAction(s, LayerAction(layer: layer.layer, branch: layer.branch, base: tracked.base, title: tracked.title, number: tracked.number, action: "view"))
+            if (merged.number == tracked.number and merged.state == "MERGED" and merged.head == layer.head) {
+              return finishDelivery(s, prov, [merged], false, [], null)
+            }
+          }
+        }
+        activeLayers(s).each { l =>
+          let now = current.layers.find { x => x.branch == l.branch }.head ?? ""
+          if (l.head != "" and l.head != now) {
+            raise `${l.branch} moved since Gate (reviewed ${l.head}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+          }
+        }
+      }
     }
     if (w == "kickback") {
       if (repairPreempted(s)) { return Observed() }
@@ -769,7 +829,7 @@ type Factory {
       return ""
     }
     let path = `/v1/brief?fold=decisions&scope=${s.workstream.wsid}`
-    callback.request(fab: f, path: path).contents.trimSpace rescue {
+    callback.request(fab: f, path: path, gateRead: s.workstream.phase == "gate").contents.trimSpace rescue {
       err: Error! => logged(`could not read ${s.workstream.wsid}'s decisions from fab; proceeding without them: ${plain(err.message)}`)
     }
   }
@@ -806,10 +866,10 @@ type Factory {
     delivery
   }
 
-  let runGate(s: State!, head: String!): Dagger.ReviewerGateRun! {
+  let runGate(s: State!, head: String!, work: GateWork!, grants: String!): Dagger.ReviewerGateRun! {
     let repo = workstreamRepo(s)
     let tip = repo.ref(head)
-    let base = baseHead(s)
+    let base = work.base
     if (base == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
@@ -844,8 +904,9 @@ type Factory {
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: repo.ref(base),
-      decisions: scopeDecisions(s),
-      briefing: gateBriefing(s),
+      checkpoint: JSON.encode(work), grants: grants,
+      decisions: work.decisions,
+      briefing: work.briefing,
       finders: gateFinders,
       since: since,
       previous: previous,
@@ -933,6 +994,10 @@ type Factory {
   }
 
   let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!, fakeGh: File): Observed! {
+    # A refused delivery cannot register a reporter's grant or wait. Check
+    # before linking or spawning, retaining receipts for Retry and Abandon.
+    let moved = deliveryHeadError(s, pulls)
+    if (moved != null) { return Observed(error: moved, pulls: pulls) }
     if (fakeGh != null and s.stack != "unsupported") { return Observed(pulls: pulls, notes: notes) }
     let after = withPulls(s, pulls)
     let link: String = null
@@ -958,6 +1023,7 @@ type Factory {
               rewriteError = updated.url ?? "could not write stack dependency"
             } else {
               pulls += [updated]
+              rewriteError = deliveryHeadError(s, [updated]) ?? ""
             }
           }
         }
@@ -1019,7 +1085,11 @@ type Factory {
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
     let g = s.lastGate
     let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and (writes or a.action == "reopen")
+    # Attachments and earlier layers can take time. Recheck the surviving
+    # plan immediately before each write, including a requested reopen.
+    let refs = if (s.round.gate > 0) { activeLayers(s).map { l => l.branch + " " + l.head } } else { [] }
     let ctr = withGh
+      .withEnvVariable("REVIEWED", refs.join("\n"))
       .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("NUM", toString(a.number ?? 0))
@@ -1329,6 +1399,18 @@ let pullScript: String! = """
   for p in $ATTACH; do
     set -- "$@" --attach "$p"
   done
+  check_heads() {
+    while read -r branch expected; do
+      [ -n "$branch" ] || continue
+      actual=$(gh api "repos/$REPO/git/ref/heads/$branch" --jq '.object.sha') || exit 1
+      if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+        echo "$branch moved after review ($expected to $actual). Restore the reviewed head or steer for a new review." >&2
+        exit 1
+      fi
+    done <<EOF
+  $REVIEWED
+  EOF
+  }
   check_draft() {
     if [ "$DRAFT_ONLY" = 1 ] && [ "$2" != true ]; then
       if [ "$ACTION" = reopen ]; then
@@ -1352,6 +1434,7 @@ let pullScript: String! = """
   EOF
     [ "$state" = OPEN ] || return 0
     check_draft "$n" "$draft"
+    check_heads
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1367,6 +1450,7 @@ let pullScript: String! = """
   open)
     num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
     if [ -z "$num" ]; then
+      check_heads
       url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
@@ -1381,6 +1465,7 @@ let pullScript: String! = """
       draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
       check_draft "$num" "$draft"
     fi
+    check_heads
     if [ "$ACTION" = body ]; then
       gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
     else

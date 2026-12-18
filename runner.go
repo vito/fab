@@ -410,14 +410,19 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	if err := r.Store.StepStarted(ctx, ev.Seq); err != nil {
-		return err
+	stepCtx, body, err := r.startStep(ctx, &ev, State(cur), body)
+	var raw json.RawMessage
+	if err == nil {
+		raw, err = r.Factory.Step(stepCtx, ev.WS, State(cur), body)
 	}
-	body, err = r.Store.deliveryEvent(ctx, &ev, State(cur), body)
-	if err != nil {
-		return fmt.Errorf("read delivery submissions: %w", err)
+	if errors.Is(err, errDispatchLost) {
+		// An irretrievable result, not a lost waiter. Commit a failure
+		// question for this event instead of redispatching its effects.
+		raw, err = r.uncertainStep(ctx, ev, State(cur))
+		if err != nil {
+			return err // keep the dispatch pinned until the question commits
+		}
 	}
-	raw, err := r.Factory.Step(ctx, ev.WS, State(cur), body)
 	// What the step did happened in the session it ran in.
 	if trace := r.noteSession(ctx, ev.WS); trace != "" {
 		ctx = WithTrace(ctx, trace, "")
@@ -466,6 +471,11 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	r.unwatch(ev.WS, keep)
 	for h := range keep {
+		if phase := res.State.Phase(); phase == "gate" {
+			if a, err := r.Store.Agent(ctx, h); err == nil && !a.Waiting {
+				continue // settlement already queued while stepping a peer
+			}
+		}
 		r.watch(ev.WS, h, next.attempt())
 	}
 	phase := res.State.Phase()
@@ -676,8 +686,8 @@ type watcher struct {
 	cancel  context.CancelFunc
 }
 
-// watch waits on an agent from the control session and records its
-// settling as an agent-settled event.
+// watch waits via the agent's own held session when available, otherwise
+// control, and records settlement as an agent-settled event.
 func (r *Runner) watch(ws, handle, attempt string) {
 	if r.ctx == nil {
 		return
@@ -1076,9 +1086,13 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 			use.RLock()
 			defer use.RUnlock()
 		}
-		receipt, err := r.Agents.Send(ctx, q.Agent, msg)
+		ctx, err := r.agentOperation(ctx, q.Agent)
+		var receipt MessageReceipt
+		if err == nil {
+			receipt, err = r.Agents.Send(ctx, q.Agent, msg)
+		}
 		if err != nil {
-			r.Store.AddFeed(r.controlCtx(ctx), q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
 			r.recordSend(ctx, q.WS(), q.Agent, msg, "fab", receipt)
@@ -1128,7 +1142,7 @@ type SendResult struct {
 }
 
 func (r *Runner) recordSend(ctx context.Context, ws, handle, text, by string, receipt MessageReceipt) {
-	r.Store.AddFeed(r.controlCtx(ctx), ws, "agent.sent", map[string]any{
+	r.Store.AddFeed(ctx, ws, "agent.sent", map[string]any{
 		"handle": handle, "ref": receipt.Ref, "delivery": receipt.Delivery, "text": text, "by": by,
 	})
 }
@@ -1158,6 +1172,10 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 			return result, err
 		}
 	}
+	ctx, err = r.agentOperation(ctx, handle)
+	if err != nil {
+		return result, err
+	}
 	result.MessageReceipt, err = r.Agents.Send(ctx, handle, text)
 	if err != nil {
 		return result, err
@@ -1166,7 +1184,7 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 	if resume {
 		if _, err := r.applyControl(ctx, a, "agent.resumed", r.resumePaused); err != nil {
 			result.ResumeError = "Message accepted, but resume failed. If still paused, retry Resume without sending again. " + err.Error()
-			r.Store.AddFeed(r.controlCtx(ctx), a.WS, "agent.resume-failed", map[string]string{
+			r.Store.AddFeed(ctx, a.WS, "agent.resume-failed", map[string]string{
 				"handle": handle, "ref": result.Ref, "by": "you", "error": result.ResumeError,
 			})
 		} else {
@@ -1220,7 +1238,7 @@ func (r *Runner) StopAgent(ctx context.Context, handle string) (string, error) {
 }
 
 // control applies one of the owner's agent verbs, records it in the feed
-// (as done from fab's own session), and records the state it left the
+// (under the selected session trace), and records the state it left the
 // agent in, which it returns ("" if it can't be read).
 func (r *Runner) control(ctx context.Context, handle, feedType string, verb func(context.Context, string) error) (string, error) {
 	a, err := r.Store.Agent(ctx, handle)
@@ -1239,6 +1257,10 @@ func (r *Runner) control(ctx context.Context, handle, feedType string, verb func
 		return "", errAgentBusy
 	}
 	defer r.controls.Delete(handle)
+	ctx, err = r.agentOperation(ctx, handle)
+	if err != nil {
+		return "", err
+	}
 	state, err := r.applyControl(ctx, a, feedType, verb)
 	r.publish()
 	return state, err
@@ -1255,7 +1277,7 @@ func (r *Runner) applyControl(ctx context.Context, a AgentRow, feedType string, 
 	if err := verb(ctx, handle); err != nil {
 		return "", err
 	}
-	if err := r.Store.AddFeed(r.controlCtx(context.WithoutCancel(ctx)), a.WS, feedType, info); err != nil {
+	if err := r.Store.AddFeed(context.WithoutCancel(ctx), a.WS, feedType, info); err != nil {
 		return "", err
 	}
 	state, err := r.Agents.State(ctx, handle)

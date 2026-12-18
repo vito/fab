@@ -311,10 +311,36 @@ try {
   await post(path + '/steer', {text:'Revisit search'});
   await page.locator('.page-title-row').getByText('Build', {exact:true}).waitFor();
   await post('/v1/agents/' + encodeURIComponent((await read(path)).state.waiting) + '/stop', {});
+  // Present the demo failure as an uncertain dispatch. There must be no
+  // free-form retry path, and Abandon must still use the shared preview.
+  const failed = page.locator('[data-q^="atlas/search:"]');
+  await page.route('**/v1/needs*', async route => {
+    const json = await (await route.fetch()).json();
+    for (const need of json.needs) {
+      if (need.question?.ws === 'atlas/search') {
+        Object.assign(need.question, {kind:'dispatch-lost', text:'Dispatch outcome unknown', recommended:'', options:['Retry','Abandon']});
+      }
+    }
+    await route.fulfill({json});
+  });
+  await visit('/ws/atlas/search');
+  await failed.getByText('Dispatch outcome unknown').waitFor();
+  assert.equal(await failed.locator('textarea, input').count(), 0);
+  await failed.getByText('Retry', {exact:true}).waitFor();
+  await failed.getByText('Abandon', {exact:true}).click();
+  assert(await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
   await page.setViewportSize({width:390,height:844});
   await visit('/');
   await column.locator('[data-item^="q:atlas/search:"]').click();
-  const failed = page.locator('[data-q^="atlas/search:"]');
+  await failed.getByRole('radio', {name:'Abandon'}).check();
+  assert.equal(await preview.count(), 0);
+  await failed.getByRole('button', {name:'Send answer'}).click();
+  assert(await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+  await page.unroute('**/v1/needs*');
+  await visit('/');
+  await column.locator('[data-item^="q:atlas/search:"]').click();
   await failed.getByText('Abandon', {exact:true}).click();
   await failed.getByRole('button', {name:'Send answer'}).click();
   assert(await cleanup.isChecked());

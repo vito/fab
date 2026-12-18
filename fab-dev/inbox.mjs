@@ -154,6 +154,25 @@ try {
   const delivery = page.waitForRequest(r => r.url().endsWith('/answer'));
   await send.click();
   assert.equal((await delivery).postDataJSON().answer, cap.options[1]);
+  // An uncertain dispatch requires an explicit choice even for Retry.
+  // Changing the choice must not carry text or submit either action.
+  const lost = { ...first, kind:'dispatch-lost', text:'Dispatch outcome unknown', recommended:'', options:['Retry','Abandon'] };
+  await page.unroute('**/v1/needs');
+  await page.route('**/v1/needs', route => route.fulfill({json:{needs:[{kind:'question',id:lost.id,ws,question:lost}]}}));
+  await page.reload(); // same deep link, fresh instance of the form
+  const retry = pane.getByRole('radio',{name:'Retry'});
+  await retry.waitFor();
+  const beforeRetry = writes.length;
+  assert(await send.isDisabled());
+  assert.equal(await pane.getByRole('radio').count(), 2);
+  await pane.getByRole('radio',{name:'Abandon'}).check();
+  await retry.check();
+  assert.equal(await pane.locator('textarea').count(), 0);
+  assert.equal(writes.length, beforeRetry);
+  const replay = page.waitForRequest(r => r.url().endsWith('/answer'));
+  await send.click();
+  assert.deepEqual((await replay).postDataJSON(), {answer:'Retry', expected:lost.instance});
+  console.log('✔ uncertain dispatch requires selection and Send with the exact instance and no guidance');
   await page.unroute('**/v1/questions/*/answer');
   await page.unroute('**/v1/needs');
 

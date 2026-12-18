@@ -1,0 +1,87 @@
+# Preserve the assignment, not just the phase. In particular a lost steer
+# must become pending Build input, never an instruction to publish the old
+# plan. Reuse the ordinary failure paths without performing their effects.
+let dispatchLost(s: State!, original: Event!, error: String!): Step! {
+  if (original.kind == "steer" and s.questions.any { q => q.kind == "dispatch-lost" }) { s.failure = null }
+  let d = Step(state: s)
+  let failure = Observed(error: error)
+  let r = if (original.kind == "steer" and builderOf(s) != null and (original.text ?? "").trimSpace != "") {
+    steered(d, original, failure)
+  } else if (s.workstream.phase == "failed") {
+    retryFailed(d, error, s.failure, "")
+  } else if (s.workstream.phase == "deliver") {
+    let lost = delivering(d, failure)
+    if (workFor(s, original) == "reopen") {
+      lost.state.pendingReopens = currentPulls(s).filter { p => p.state == "CLOSED" }.map { p => p.number! }
+    } else if (original.kind != "answered") {
+      lost.state.pendingReopens = s.pendingReopens
+    }
+    lost
+  } else if (original.kind == "answered" and kicksBack(s, original)) {
+    answered(d, original, failure)
+  } else {
+    d.fail("gate", error)
+  }
+  let q = r.questions[0]!
+  q.kind = "dispatch-lost"
+  q.recommended = ""
+  q.design = true
+  r.questions = [q]
+  r.state.questions = [q]
+  r
+}
+
+# No journal keys here. The runner supplies them privately for this run.
+type GateWork {
+  run: String! = ""
+  base: String!
+  briefing: String!
+  decisions: String!
+  environments: Environments!
+  agents: [ReviewerSeat!]! = []
+  screened: String! = ""
+  again: Boolean! = false
+}
+
+type ReviewerSeat {
+  handle: String!
+  name: String!
+  ref: String! = ""
+  waiting: Boolean! = false
+  failed: Boolean! = false
+  reason: String! = ""
+}
+
+# A tick can arrive while a finder is working. A settlement may even
+# predate registration of its peer. Only the current handle can close a
+# seat, and IDLE is necessary but not sufficient (see reviewer.finished).
+let advanceReviewer(s: State!, work: GateWork!, e: Event!): Step! {
+  work.agents = work.agents.map { a =>
+    if (e.kind == "agent-settled" and a.waiting and a.handle == e.handle) {
+      a.waiting = false
+      a.failed = e.state != "IDLE"
+      if (a.failed) { a.reason = e.state + ": " + reviewer.sanitizeFailure(message: e.error) }
+    }
+    a
+  }
+  # A launch already queued its next tick; a settlement which overtakes
+  # that tick must not enqueue a second one.
+  let scheduled = work.again
+  work.again = scheduled or !work.agents.any { a => a.waiting }
+  let d = checkpoint(s, work)
+  # Preserve the full wait set, but don't register reviewers again on
+  # idle ticks (including while paused). Let the ledger skip feed churn.
+  if (e.kind == "tick" and !work.again) { d.agents = [] }
+  if (scheduled) { d.again = false }
+  d
+}
+
+let checkpoint(s: State!, work: GateWork!): Step! {
+  s.gateWork = work
+  let round = s.round.gate + 1
+  Step(state: s, again: work.again,
+    agents: work.agents.filter { a => a.handle != "" }.map { a =>
+      StepAgent(handle: a.handle, name: `r${round}/${a.name}`, role: "gate")
+    },
+    waits: work.agents.filter { a => a.waiting }.map { a => Wait(agent: a.handle) })
+}

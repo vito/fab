@@ -22,6 +22,42 @@ func provenanceRunner(t *testing.T, e *fakeGQL) (*Runner, context.Context) {
 	return r, ctx
 }
 
+func TestHeldOperationTrace(t *testing.T) {
+	e := newFakeGQL(t, spawnsB1())
+	r, ctx := provenanceRunner(t, e)
+	r.Agents.(*EngineAgents).Store = r.Store
+	w, err := r.Create(ctx, Workstream{Title: "held", Repo: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, info, ok := e.HeldSession(w.ID)
+	if !ok || info.TraceID == "" {
+		t.Fatal("no holder")
+	}
+	if _, err := r.Send(ctx, "B1", "hi", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.StopAgent(ctx, "B1"); err != nil {
+		t.Fatal(err)
+	}
+	feed, _ := r.Store.Feed(ctx, w.ID, 0, 100)
+	seen := 0
+	for _, f := range feed {
+		if f.Type == "agent.sent" || f.Type == "agent.stopped" {
+			seen++
+			if f.TraceID != info.TraceID {
+				t.Errorf("%s: trace %s, want %s", f.Type, f.TraceID, info.TraceID)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("got %d operations", seen)
+	}
+}
+
 // stepProvenances are the provenance arguments ws's steps got, in order.
 func (e *fakeGQL) stepProvenances(t *testing.T, ws string) []map[string]any {
 	e.mu.Lock()

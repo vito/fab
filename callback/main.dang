@@ -46,13 +46,13 @@ type Callback {
   replay-safe body and path. Files keep images and transcripts off stdout.
   """
   request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
-    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false, gateRead: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
     # Host.service.ports only works while bound. The tunnel lands on
     # localhost; send that Host to pass the DNS-rebinding guard.
     let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
     let port = endpoint.split(":").takeLast[0] ?? "7070"
     let method = if (body == null) { "GET" } else { "POST" }
-    let mode = if (body == null or replay) { "retry" } else { "once" }
+    let mode = if (gateRead and body == null) { "gate-read" } else if (body == null or replay) { "retry" } else { "once" }
     let c = client.withServiceBinding("fab", fab)
       .withEnvVariable("NONCE", Random.string)
     let args = ["sh", "/callback", mode, `http://fab:${port}${path}`]
@@ -91,10 +91,14 @@ type Callback {
 # side of a tunnel is down. Keep the request fixed and only the last body.
 let script: String! = '''
   mode=$1; shift
+  case "$mode:$1" in
+    gate-read:*|retry:http://fab:*/v1/workstreams/*/reviews|retry:http://fab:*/v1/workstreams/*/reviews/*) mode=held ;;
+  esac
   deadline=$(( $(date +%s) + 600 ))
   delay=1
   while :; do
     remaining=$(( deadline - $(date +%s) ))
+    [ "$mode" != held ] || remaining=600
     [ "$remaining" -gt 0 ] || break
     timeout=30
     [ "$remaining" -ge "$timeout" ] || timeout=$remaining
@@ -108,12 +112,12 @@ let script: String! = '''
       *) code=22 ;;
     esac
     why="HTTP $status $(tail -n1 /err)"
-    [ "$mode" = retry ] || break
+    [ "$mode" != once ] || break
     case "$code:$status" in
       22:408|22:429|22:502|22:503|22:504|6:*|7:*|18:*|28:*|52:*|55:*|56:*) ;;
       *) break ;;
     esac
-    [ $(( $(date +%s) + delay )) -lt "$deadline" ] || break
+    [ "$delay" -lt "$remaining" ] || break
     echo "fab is away ($why); trying again in ${delay}s" >&2
     sleep "$delay"
     delay=$(( delay * 2 ))

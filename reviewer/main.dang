@@ -260,6 +260,16 @@ type ReviewRun {
   The run, with the handle and name of the agent that did it, so a caller
   can say which agents a gate round spawned (fab links their traces).
   """
+  launch: GateAgent! @cache(policy: FunctionCachePolicy.NEVER) {
+    let h = bound.spawn(name: name, expertise: exp).handle rescue {
+      e: Error! => return GateAgent(handle: "", name: name, failed: true, reason: "spawn: " + failureReason(e.message))
+    }
+    let ref = Dagger.agent(handle: h).send(task).ref rescue {
+      e: Error! => return GateAgent(handle: h, name: name, failed: true, reason: "send: " + failureReason(e.message))
+    }
+    GateAgent(handle: h, name: name, ref: ref, waiting: true)
+  }
+
   outcome: GateAgent! @cache(policy: FunctionCachePolicy.NEVER) {
     # @cache(Never): every call is a fresh agent. Not a tool, so this does
     # not make `review` sequential.
@@ -281,6 +291,8 @@ type ReviewRun {
 A sub-agent a gate round ran: a finder or the editor.
 """
 type GateAgent {
+  waiting: Boolean! = false
+  ref: String! = ""
   """
   Its runtime handle ("" if the spawn failed before minting one).
   """
@@ -317,7 +329,10 @@ let failureReason(message: String!): String! {
 
 # Versioned review data serialized once across the module boundary.
 type GateRun {
-  review: String!
+  run: String! = ""
+  again: Boolean! = false
+  screened: String! = ""
+  review: String! = ""
   agents: [GateAgent!]! = []
 }
 
@@ -527,6 +542,9 @@ type Reviewer {
     # A conversation already bound to head with the project's review tools
     # and configured read-only Contributor. Don't rebind it from source.
     project: LLM = null,
+    # Omit checkpoint for a standalone review. The factory always supplies
+    # it, and reattaches private capabilities separately after registration.
+    checkpoint: String = null, grants: String! = "",
   ): GateRun! @cache(policy: FunctionCachePolicy.NEVER) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
     # Only fast-forward stack updates can safely use the aggregate delta.
@@ -553,33 +571,59 @@ type Reviewer {
     let exp = if (empty) { [] :: [Expertise!]! } else { gateExpertise(source, "finder", tools, includeGithub: project == null) }
     let key = jevKey
     let path = "/v1/workstreams/" + workstream.replace("/", "%2F") + "/reviews"
-    let start = Dagger.recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
+    let cursor: GateRun! = JSON.decode(checkpoint ?? "{}")
+    let start = if (cursor.run != "") { grants } else { Dagger.recorder(fab: fab, endpoint: path, token: "").request(body: JSON.encode({{
       nonce: Random.string, round: round, head: s.headSha, labels: labels, emptyRange: empty,
       base: base.commitSha, since: if (comparison == null) { "" } else { comparison.commitSha },
       priorRound: priorRound, previousNumbers: previousNumbers, preexistingNumbers: preexistingNumbers,
       policy: 1, previousBlockers: previousBlockers, previousFork: previousFork, previousAdvisories: previousAdvisories,
       maxRounds: maxRounds, jev: key != null,
-    }}))
+    }})) }
     let seats: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
+    if (checkpoint != null and cursor.run == "") { return GateRun(run: seats.run, again: true) }
+    if (checkpoint != null and cursor.run != seats.run) { raise "review assignment changed" }
     let endpoint = path + "/" + seats.run
     let control = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.coordinator)
     let reviewerBase = project ?? conversation(model, provider).withWorkspace(s.tip.asWorkspace)
-    let ran = runReviewRuns(labels.map { l, i =>
-      let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
-      ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), task),
-        bound: seat.bind(base: reviewerBase))
-    })
-    let frozen: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "freeze", token: seats.coordinator}})))
-    let screened = screen(s, frozen, ran)
-    let mode = triageMode(frozen, screened)
+    let ran = cursor.agents
+    if (ran.length < labels.length) {
+      let runs = labels.map { l, i =>
+        let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.finders[i]!, previous: previousNumbers, fixed: fixed)
+        ReviewRun(exp: exp, name: "finder-" + l, task: finderTask(angleOf(l), task),
+          bound: seat.bind(base: reviewerBase))
+      }
+      if (checkpoint != null) {
+        # Dispatch the next seat immediately, not when its peer settles.
+        ran += [runs[ran.length]!.launch]
+        return GateRun(run: seats.run, agents: ran, again: ran.length < labels.length or !ran.any { a => a.waiting })
+      }
+      ran = runReviewRuns(runs)
+    }
+    if (ran.any { a => a.waiting }) { raise "cannot freeze before settlement" }
+    let screened = Screened()
+    let mode = "editor"
+    if (cursor.screened == "") {
+      let frozen: Journal! = JSON.decode(control.request(body: JSON.encode({{kind: "freeze", token: seats.coordinator}})))
+      screened = screen(s, frozen, ran)
+      mode = triageMode(frozen, screened)
+    } else {
+      # Only an editor wait crosses this boundary. Rulings refer to
+      # exactly the dense list that was presented, never a re-screen.
+      screened = JSON.decode(cursor.screened)
+    }
     let composed = reviewerBase.expertise.{{artifact.{{uri}}}}.map { e => e.artifact.uri } + exp.map { e => e.artifact.uri }
     if (mode == "editor") {
       let editorExp = gateExpertise(source, "editor", tools, includeGithub: project == null)
       composed += editorExp.map { e => e.artifact.uri }
       let seat = Dagger.recorder(fab: fab, endpoint: endpoint, token: seats.editor, count: screened.kept.length,
         lineage: screened.kept.map { f => if (f.previous > 0) { "old" } else if (!f.regressions.isEmpty) { "regression" } else { "" } })
-      ran += runReviewRuns([ReviewRun(exp: editorExp, name: "editor", task: editorTask(task, screened.kept),
-        bound: seat.bind(base: reviewerBase))])
+      let editor = ReviewRun(exp: editorExp, name: "editor", task: editorTask(task, screened.kept), bound: seat.bind(base: reviewerBase))
+      if (checkpoint == null) {
+        ran += runReviewRuns([editor])
+      } else if (cursor.screened == "") {
+        ran += [editor.launch]
+        return GateRun(run: seats.run, agents: ran, screened: JSON.encode(screened), again: !ran.any { a => a.waiting })
+      }
     }
     let judgments = if (mode == "jev" and key != null) {
       triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send) rescue {

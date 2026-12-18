@@ -1,0 +1,47 @@
+package fab
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+)
+
+// Compiled into gateRestart's isolated binary only.
+func probe(seq int64, raw, side string) {
+	if side == "after" {
+		var reply struct{ Factory struct{ Step string } }
+		json.Unmarshal([]byte(raw), &reply)
+		raw = reply.Factory.Step
+		f, _ := os.OpenFile("/tmp/calls", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		fmt.Fprintln(f, seq, raw)
+		f.Close()
+	}
+	var step struct {
+		GateWork *struct{ Agents []StepAgent }
+		Agents []StepAgent
+		Sends []SendSpec
+		Notes []string
+	}
+	json.Unmarshal([]byte(raw), &step)
+	key := ""
+	switch {
+	case side == "before" && step.GateWork != nil && len(step.GateWork.Agents) == 1:
+		key = "between"
+	case side == "after" && len(step.Agents) == 1 && step.Agents[0].Role == "gate":
+		key = "launched"
+	case len(step.Sends) > 0:
+		key = "sent"
+	case len(step.Notes) > 0 && step.Notes[0] == "Delivered once":
+		key = "delivered"
+	default:
+		return
+	}
+	os.WriteFile("/tmp/"+key, []byte(raw), 0600)
+	for i := 0; i < 900; i++ {
+		if _, err := os.Stat("/tmp/block-" + key); err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

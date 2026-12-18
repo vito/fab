@@ -260,7 +260,7 @@ func serve(ctx context.Context, args []string) error {
 		// observation, owner controls and cleanup without it.
 		r.Chief = fab.EngineChief{Factory: ef, Store: st}
 		r.Factory = ef
-		r.Agents = &fab.EngineAgents{Sessions: sessions}
+		r.Agents = &fab.EngineAgents{Sessions: sessions, Store: st}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
 			r.Pulls = fab.GHPulls{Command: gh}
 			// A deleted workstream's pull requests and branches: listed,
@@ -304,10 +304,17 @@ func serve(ctx context.Context, args []string) error {
 			holder.Close()
 			return nil
 		}
-		// A cancelled step may have spawned agents it never recorded: end
-		// them with their session rather than leave them running beside the
-		// ones the next serve's re-step spawns.
+		// Losing a waiter isn't losing its dispatch. Use the same durable
+		// retirement test as startup, after Stop (a step may have committed
+		// during cancellation). If the read fails leave cleanup to startup.
+		interrupted, err := st.InterruptedSteps(context.WithoutCancel(ctx))
+		if err != nil {
+			return err
+		}
 		for _, ws := range cancelled {
+			if !slices.Contains(interrupted, ws) {
+				continue
+			}
 			log.Printf("%s: its step was cancelled: ending its session", ws)
 			holder.Release(ws)
 		}

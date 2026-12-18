@@ -76,8 +76,7 @@ type Step {
   """
   reports: [Report!]! = []
   """
-  Agents this step ran that nobody waits on (a gate round's finders and
-  editor), for the runner to record.
+  Additional agents to record, including a gate round's live reviewers.
   """
   agents: [StepAgent!]! = []
   """
@@ -101,6 +100,7 @@ type Step {
   let move(to: String!, reason: String!): Step! {
     let from = state.workstream.phase
     transitions += [Transition(from: from, to: to, reason: reason.truncate(300))]
+    if (from == "gate") { state.gateWork = null }
     state.workstream.phase = to
     state.questions = []
     waits = []
@@ -227,6 +227,8 @@ let workFor(s: State!, e: Event!): String! {
     if (!s.questions.isEmpty) {
       return ""
     }
+    let work = s.gateWork
+    if (work != null and !work.again) { return "" }
     if (phase == "gate" and s.pendingKickback) { return "kickback" }
     # A tick in intake retries the spawn a failed `created` step never made.
     return if (phase == "intake" or phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
@@ -267,9 +269,10 @@ let isReporter(s: State!, handle: String!): Boolean! {
 # An answer to a "failed" question asking to retry a build.
 let retriesBuilder(s: State!, e: Event!): Boolean! {
   let q = questionOf(s, e.question ?? "")
-  if (q == null or q.kind != "failed") {
+  if (q == null or (q.kind != "failed" and q.kind != "dispatch-lost")) {
     return false
   }
+  if (q.kind == "dispatch-lost" and e.answer != "Retry") { return false }
   let f = s.failure
   let where = if (f != null) { f.phase } else { "build" }
   where == "build" and optionIndex(q, e.answer ?? "") != 1
@@ -341,6 +344,10 @@ let decide(s: State!, e: Event!, o: Observed!): Step! {
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   let phase = s.workstream.phase
+  let work = s.gateWork
+  if (work != null and e.kind != "steer" and (e.kind != "tick" or !work.again)) {
+    return advanceReviewer(s, work, e)
+  }
   if (phase == "abandoned") { return d }
   if (e.kind == "abandon" and (phase == "deliver" or phase == "failed" or (phase == "build" and !s.waitingOn.isEmpty) or (phase == "gate" and s.questions.any { q => q.kind == "gate-cap" }))) {
     d.state.prs = s.prs.map { p =>
@@ -546,6 +553,12 @@ let gating(d: Step!, o: Observed!): Step! {
     d.state.plan = continuedPlan(d.state, d.state.plan!)
     return d.move("deliver", "the entire stack merged before review").andTick
   }
+  let work = o.progress
+  if (work != null) {
+    d.state.plan = o.plan
+    return checkpoint(d.state, work)
+  }
+  d.state.gateWork = null
   let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
@@ -574,7 +587,7 @@ let gating(d: Step!, o: Observed!): Step! {
     if (r.state.round.kickbacks < maxKickbacks) {
       # Commit the verdict and agents before any fallible PR lookup. A
       # failed refresh then retries the handoff, not the review.
-      if (refreshBeforeRepair(r.state)) {
+      if (o.checkpointed or refreshBeforeRepair(r.state)) {
         r.state.pendingKickback = true
         return r.andTick
       }
@@ -642,7 +655,33 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
   r.send(b.handle, kickBackMessage(r.state, r.state.ownerRepair.guidance ?? "")).move("build", reason).waitOn(b.handle)
 }
 
+# The ref check and the write are not atomic. An OPEN response at a
+# different head must not sync this verdict. CLOSED can already have
+# synced the round, but both answers (open or reopen) still write, as
+# does finishing a pending stack link. Only exempt read-only merge polls.
+let deliveryHeadError(s: State!, pulls: [Pull!]!): String {
+  let layers = activeLayers(s)
+  let writes = s.stackPending or layers.any { l =>
+    let action = layerAction(s, l, false)
+    action != "view" and action != "merged"
+  }
+  if (writes) {
+    let moved = layers.find { l =>
+      pulls.any { p => p.branch == l.branch and p.state == "OPEN" and p.head != "" and p.head != l.head }
+    }
+    if (moved != null) {
+      return moved.branch + " moved after review. Restore the reviewed head or steer for a new review."
+    }
+  }
+  null
+}
+
 let delivering(d: Step!, o: Observed!): Step! {
+  # A later poll failure must not hide a raced write and turn the next
+  # tick into a read-only poll of its receipt.
+  if (o.error == null) {
+    o.error = deliveryHeadError(d.state, o.pulls)
+  }
   # Remember possible creates even on a branch with older receipts. A
   # steer may replace the plan before the owner asks to retire it.
   let before = d.state
@@ -991,11 +1030,12 @@ let answered(d: Step!, e: Event!, o: Observed!): Step! {
   if (q == null) {
     return d.note(`an answer to ${id}, which is not an open question: ignored`)
   }
+  if (q.kind == "dispatch-lost" and e.answer != "Retry") { return d }
   let answer = (e.answer ?? "").trimSpace
   let i = optionIndex(q, answer)
   let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
-  if (q.kind == "failed") {
+  if (q.kind == "failed" or q.kind == "dispatch-lost") {
     return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
@@ -1810,19 +1850,21 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   let traces = p.traces.filter { t => t.url.hasPrefix(cloudBase) }
   let sessionTrace = traces.takeLast[0]
   let usedSession = false
-  let gateNames: [String!]! = []
   rounds.each { n =>
     let prefix = `r${toString(n)}/`
-    let mine = linked.filter { a => a.role == "gate" and a.name.hasPrefix(prefix) }
+    # A steer can supersede a run without consuming its round number.
+    let review = gatesOf(s).find { g => g.round == n }.review
+    let mine = linked.filter { a =>
+      a.role == "gate" and (if (review == null or (review.reviewers.isEmpty and !review.emptyRange)) { a.name.hasPrefix(prefix) } else { review.reviewers.any { r => r.handle == a.handle } })
+    }
     if (!mine.isEmpty) {
-      gateNames += mine.map { a => a.handle }
       parts += [`gate round ${toString(n)} ` + mine.map { a => link(a.name.trimPrefix(prefix), a.url) }.join(", ")]
     } else if (sessionTrace != null) {
       usedSession = true
       parts += [`gate round ${toString(n)} ` + link("session trace", sessionTrace.url)]
     }
   }
-  let rest = linked.filter { a => !builders.any { b => b.handle == a.handle } and !gateNames.contains(a.handle) }
+  let rest = linked.filter { a => a.role != "gate" and !builders.any { b => b.handle == a.handle } }
   let restTraces = if (usedSession and sessionTrace != null) { traces.reject { t => t.traceId == sessionTrace.traceId } } else { traces }
   let others = rest.map { a => link(agentLabel(a), a.url) } + restTraces.map { t => link((if (t.title == "") { t.traceId.truncate(8) } else { t.title }), t.url) }
   if (!others.isEmpty) {

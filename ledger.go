@@ -627,7 +627,8 @@ func (s *Store) StepStarted(ctx context.Context, seq int64) error {
 // say) went unrecorded.
 func (s *Store) InterruptedSteps(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT ws FROM events e
-		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq) ORDER BY ws`)
+		WHERE step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq)
+		AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.seq = e.seq) ORDER BY ws`)
 }
 
 func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {
@@ -847,7 +848,18 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	}
 	waits := map[string]bool{}
 	for _, w := range res.Waits {
-		if w.Agent != "" {
+		if w.Agent == "" {
+			continue
+		}
+		// A single-use reviewer may already have settled, with its event
+		// still queued. Check the wait itself, before inserting new agents:
+		// an idle tick need not repeat the reviewer's registration.
+		var settled bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents
+			WHERE handle=? AND role='gate' AND waiting=0)`, w.Agent).Scan(&settled); err != nil {
+			return err
+		}
+		if !settled {
 			waits[w.Agent] = true
 		}
 	}
@@ -1263,7 +1275,11 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if expected != nil && *expected != q.Instance {
 		return q, Event{}, errQuestionChanged
 	}
-	if abandons(q, answer) != (retirement != nil) {
+	retire := abandons(q, answer)
+	if q.Kind == "dispatch-lost" && !retire && answer != "Retry" {
+		return q, Event{}, errDispatchChoice
+	}
+	if retire != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon
 	}
 	t := now()

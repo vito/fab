@@ -44,7 +44,8 @@ type stateFields struct {
 	} `json:"workstream"`
 	Agents    []StateAgent `json:"agents"`
 	Questions []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
 	} `json:"questions"`
 }
 
@@ -159,7 +160,7 @@ type StepResult struct {
 	// Again: persist, then step a {"kind":"tick"} at once.
 	Again bool `json:"again"`
 	// Agents (optional) are agents the step spawned that the state doesn't
-	// list, such as the gate's sub-agents: recorded, not waited on.
+	// list, such as gate reviewers. Waits names the active subset.
 	Agents []StepAgent `json:"agents,omitempty"`
 }
 
@@ -524,8 +525,21 @@ func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event 
 		vars["provenance"] = string(prov)
 	}
 	var data map[string]map[string]string
-	err = c.Query(ctx, query(withProv), vars, &data)
-	if withProv && rejectsProvenance(err) {
+	target := c
+	if dispatch, ok := ctx.Value(dispatchKey{}).(*Client); ok {
+		if dispatch.Token != c.Token {
+			return nil, errors.New("dispatch session changed")
+		}
+		target = dispatch
+	}
+	err = target.Query(ctx, query(withProv), vars, &data)
+	if target != c {
+		var receipt GraphQLErrors
+		if errors.As(err, &receipt) {
+			return nil, errDispatchLost
+		}
+	}
+	if target == c && withProv && rejectsProvenance(err) {
 		// A factory from before step(provenance:), as a held session may
 		// have: step without it, and don't offer it in this session again.
 		// The query was refused before it ran, so nothing happened twice.

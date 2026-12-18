@@ -46,6 +46,8 @@ try {
   await page.locator('.round summary').first().click();
   await page.getByText('Latest review report', { exact: true }).waitFor();
   await page.locator('.round .finders').first().getByText('behavior').waitFor();
+  assert.equal(await page.locator('.round .finders').first().getByText('editor').count(), 0, 'superseded reviewer');
+  assert.equal(await page.locator('.round .finders').last().getByText('editor').count(), 1, 'legacy provenance');
   await page.locator('.round summary').first().click();
   await fixed.locator(':scope > summary').click();
   const checked = fixed.locator('.finding').first();

@@ -110,7 +110,7 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "gate-cap", "gate-incomplete" or "pr-closed": what answering it
+  "failed", "dispatch-lost", "gate-cap", "gate-incomplete" or "pr-closed": what answering it
   does.
   """
   kind: String!
@@ -346,6 +346,7 @@ type State {
   # handoff and Build until the next verdict, unlike the write grant
   # (round.repairGate) which ends at settlement.
   pendingKickback: Boolean! = false
+  gateWork: GateWork = null
   ownerRepair: OwnerRepair = null
   # An already-merged stack can bypass review or repair without an owner
   # delivery decision. Empty for ordinary delivery.
@@ -404,6 +405,10 @@ What happened. kind is "created", "agent-settled" (handle), "answered"
 when initiated on a question card). Abandoned ignores every event.
 """
 type Event {
+  state: String! = ""
+  error: String! = ""
+  reviewGrants: String! = ""
+  original: String! = "{\"kind\":\"tick\"}" # public event on dispatch loss
   # Runner-verified outcomes for recorded delivery PRs at abandonment.
   retired: [Pull!]! = []
   kind: String!
@@ -454,9 +459,8 @@ type Wait {
 }
 
 """
-An agent a step ran that the runner does not wait on (a gate round's
-finders and editor): the runner records it, and passes it back in
-provenance.agents with its trace.
+An agent outside state.agents. The runner records it, waits if also
+named in waits, and passes it back in provenance.agents with its trace.
 """
 type StepAgent {
   handle: String!
@@ -545,6 +549,8 @@ testable without a model or GitHub. `step(observed:)` takes this as JSON
 and runs no effect at all.
 """
 type Observed {
+  checkpointed: Boolean! = false
+  progress: GateWork = null
   finish: Finish = null
   """
   The handle of a builder spawned by this step.
