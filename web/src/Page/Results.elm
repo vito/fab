@@ -189,7 +189,7 @@ reportNote model previous n =
             Set.member n.id model.expanded
 
         lead =
-            String.split "\n\n" (String.trim n.text) |> List.head |> Maybe.withDefault ""
+            Prose.summary n.text
 
         label =
             if previous then "Previous report note" else "Final report note"
@@ -203,11 +203,8 @@ reportNote model previous n =
           else if previous then
             Ui.none
 
-          else if String.length lead > 340 then
-            Prose.markdown (String.left 340 lead ++ "…")
-
           else
-            Prose.markdown lead
+            div [ class "prose" ] [ text (if String.length lead > 340 then String.left 340 lead ++ "…" else lead) ]
         , div [ class "report-note-tools" ]
             [ toggle open (Expand (not open) [ n.id ]) "link-btn"
                 [ text (if open then "Less" else "Read full note") ]
@@ -216,56 +213,38 @@ reportNote model previous n =
         ]
 
 
--- A button may contain neither links nor block Markdown. Use the first
--- paragraph's text for scanning; the reader still gets the original source.
-preview : String -> String
-preview source =
-    case Markdown.Parser.parse source of
-        Ok (Block.Paragraph inline :: _) ->
-            Block.extractInlineText inline
-
-        Ok (Block.Heading _ inline :: _) ->
-            Block.extractInlineText inline
-
-        _ ->
-            source
-
-
--- A hash heading ends on the first line. If it takes two lines to
--- parse a heading, the second is its underline, not part of the excerpt.
-headingBody : String -> List String -> Maybe (List String)
-headingBody first rest =
-    case Markdown.Parser.parse (String.join "\n" (first :: List.take 1 rest)) of
-        Ok (Block.Heading _ _ :: _) ->
-            case Markdown.Parser.parse first of
-                Ok (Block.Heading _ _ :: _) ->
-                    Just rest
-
-                _ ->
-                    Just (List.drop 1 rest)
-
-        _ ->
-            Nothing
-
-
 resultBody : Bool -> Bool -> Note -> Html Msg
 resultBody open stale n =
     let
-        ( heading, excerpt ) =
-            case String.lines (String.trim n.text) of
-                first :: rest ->
+        ( heading, preview ) =
+            case Markdown.Parser.parse n.text of
+                Ok (Block.Heading _ inline :: rest) ->
+                    ( Block.extractInlineText inline, Prose.lead rest )
+
+                Ok (Block.Paragraph inline :: rest) ->
                     let
-                        body =
-                            headingBody first rest
+                        paragraph =
+                            Block.extractInlineText inline
                     in
-                    if String.trim first == "" || (String.length first > 150 && body == Nothing) then
-                        ( n.id, preview (String.left 400 n.text) )
+                    case String.lines paragraph of
+                        first :: more ->
+                            if String.length first > 150 then
+                                ( n.id, paragraph )
 
-                    else
-                        ( preview first, Maybe.withDefault rest body |> String.join "\n" |> String.trim |> String.left 400 |> preview )
+                            else
+                                ( first, if List.isEmpty more then Prose.lead rest else String.join " " more )
 
-                _ ->
-                    ( n.id, "" )
+                        [] ->
+                            ( n.id, "" )
+
+                Ok blocks ->
+                    ( n.id, Prose.lead blocks )
+
+                Err _ ->
+                    ( n.id, n.text )
+
+        excerpt =
+            String.left 400 preview
     in
     div [ class "result-row" ]
         [ toggle open (Expand (not open) [ n.id ]) "result-toggle"

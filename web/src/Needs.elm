@@ -43,6 +43,7 @@ import Html.Attributes exposing (attribute, checked, class, classList, disabled,
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
+import Prose
 import Set exposing (Set)
 import Ui exposing (Tone(..))
 import When exposing (Clock)
@@ -705,17 +706,13 @@ inboxCard clock phaseIcon phase nd model =
                     [ Ui.btn "primary" [ onClick (send answer), disabled (String.trim answer == "" || Set.member key model.sending) ] [ text "Send answer", Ui.icon Icon.arrowRight ] ]
                 ]
 
-        card attrs question extra =
-            let
-                lines = String.lines (String.trim question.text)
-            in
+        card attrs question body extra =
             div (class "need inbox-question" :: Html.Attributes.id ("answer-" ++ nd.id) :: Html.Attributes.tabindex -1 :: attrs)
                 ([ head clock (span [ class "inbox-tag" ] [ phaseIcon, text (if nd.ws == "" then "Question" else phase) ])
                     [ span [ class "mono", title nd.id ] [ text (orDefault nd.id nd.ws) ]
                     , Ui.when question.design (Ui.pill Purple [] [ text "design" ])
                     ] nd.at
-                 , Html.h2 [ class "need-text" ] [ text (List.head lines |> Maybe.withDefault "") ]
-                 , Ui.textLines (String.trim (String.join "\n" (List.drop 1 lines)))
+                 , div [ class "need-text" ] [ body ]
                  , Ui.when (nd.waiting > 0)
                     (div [ class "need-holds", title (String.join ", " nd.blocks) ]
                         [ Ui.icon Icon.zap, Html.strong [] [ text ("Unblocks " ++ String.fromInt nd.waiting) ]
@@ -732,10 +729,10 @@ inboxCard clock phaseIcon phase nd model =
             promptCard clock True model nd links pr
 
         NeedQuestion q ->
-            card [ attribute "data-q" q.id ] q [ questionControls model q (controls q (AnswerQuestion q)) ]
+            card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q (AnswerQuestion q)) ]
 
         NeedNote n ->
-            card [ attribute "data-note" n.id ] n
+            card [ attribute "data-note" n.id ] n (Prose.markdown n.text)
                 [ Images.gallery n.images
                 , if Dict.member key model.sent then Ui.none else controls n (AnswerNote n)
                 , div [ class "need-foot" ]
@@ -820,7 +817,7 @@ questionNote clock n location controls =
             , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
             ]
             n.createdAt
-            :: p [ class "need-text" ] [ text n.text ]
+            :: div [ class "need-text" ] [ Prose.markdown n.text ]
             :: Images.gallery n.images
             :: controls
         )
@@ -861,7 +858,7 @@ viewAnswered x =
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (Dismiss x.note.id), title "dismiss" ] [ Ui.icon Icon.x ]
             ]
-        , p [ class "need-text muted" ] [ text x.note.text ]
+        , div [ class "need-text muted" ] [ Prose.markdown x.note.text ]
         , Images.gallery x.note.images
         , div [ class "answer-quote" ] [ text x.answer ]
         , line Icon.navigation "Steered into " o.steered Api.wsHref

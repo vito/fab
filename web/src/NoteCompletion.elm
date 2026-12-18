@@ -10,6 +10,7 @@ import Html.Attributes exposing (attribute, class, id)
 import Html.Events as Events
 import Icon
 import Json.Decode as D
+import Prose
 import Regex
 import Ui
 
@@ -249,7 +250,7 @@ view body m =
                  , attribute "data-path" ("/" ++ note.path) ]
                 [ span [ class "chat-object" ]
                     [ Ui.icon (if note.phase == "" then Icon.fileText else Icon.gitBranch), text ("/" ++ note.path) ]
-                , span [ class "small muted ellipsis" ] [ text note.title ]
+                , span [ class "small muted ellipsis" ] [ Prose.scopeTitle note ]
                 ]
     in
     case ( m.token, m.hits ) of

@@ -807,7 +807,7 @@ try {
   const reviewed = 'Include public orders only.\nKeep the totals.';
   await noteText.fill('Export orders\n\n' + reviewed);
   await button('Save draft').click();
-  await taskCard.getByText(/Keep the totals/).waitFor();
+  await taskCard.locator('.proposal-text').getByText(/Keep the totals/).waitFor();
   await backupLink.click();
   await history.getByText(/weekly snapshots\?/).waitFor();
   await reload();
@@ -817,7 +817,7 @@ try {
   await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
   await exportsLink.getByText('2 pending').click();
   await button('Proposals · 2').click();
-  await taskCard.getByText(/Keep the totals/).waitFor();
+  await taskCard.locator('.proposal-text').getByText(/Keep the totals/).waitFor();
   const exportNote = async () => (await page.request.get('/v1/notes/atlas%2Fexport')).json();
   assert.equal((await exportNote()).history.length, 1);
   await box.fill('What about returns?');
@@ -1389,9 +1389,10 @@ try {
   await option.fill('CSV\nJSON');
   assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.setViewportSize({ width: 1280, height: 840 });
-  await panel.getByLabel('Note text').fill('Which format?');
+  await panel.getByLabel('Note text').fill('Which **format**?');
   await button('Save draft').click();
-  await panel.getByText('Which format?', { exact: false }).waitFor();
+  assert.equal(await panel.locator('.proposal-text p strong').innerText(), 'format');
+  assert.equal((await panel.locator('details ins').innerText()).trim(), '+ Which **format**?');
   await button('Accept').click();
   await history.getByText(/Accepted QUESTION/).waitFor();
   assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);

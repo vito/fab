@@ -778,7 +778,7 @@ header shared model d st =
     div [ class "page-head" ]
         [ div [ class "page-crumbs" ] [ Ui.crumbs w.id ]
         , div [ class "page-title-row" ]
-            [ h1 [ class "page-title" ] [ text w.title ]
+            [ h1 [ class "page-title" ] [ text (Prose.titleText w.title) ]
             , Ui.phasePill w.phase
             , Needs.waitingOn w
             , case d.task of
@@ -1729,7 +1729,7 @@ blockedBy d model =
                                 div [ class "list-item" ]
                                     [ Ui.pill Red [] [ text (Maybe.map (.kind >> String.toLower) n |> Maybe.withDefault "note") ]
                                     , a [ class "mono", href (Api.readHref bid) ] [ text bid ]
-                                    , span [ class "muted ellipsis" ] [ text (Maybe.map (.text >> firstLine) n |> Maybe.withDefault "") ]
+                                    , span [ class "muted ellipsis" ] [ text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "") ]
                                     ]
                             )
                             others
@@ -1739,11 +1739,6 @@ blockedBy d model =
 
         Nothing ->
             Ui.none
-
-
-firstLine : String -> String
-firstLine s =
-    String.lines s |> List.head |> Maybe.withDefault ""
 
 
 withSubmissions : D.Value -> State -> State
@@ -1959,11 +1954,15 @@ notesSection model =
             [ div [ class "list" ]
                 (List.map
                     (\n ->
-                        div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title n.text ]
+                        let
+                            summary =
+                                Prose.noteSummary n
+                        in
+                        div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title summary ]
                             [ noteIcon n
                             , span [ class "note-line-text" ]
-                                [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (firstLine n.answeredQuestion) ])
-                                , span [ class "ellipsis" ] [ text (firstLine n.text) ]
+                                [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (Prose.summary n.answeredQuestion) ])
+                                , span [ class "ellipsis" ] [ text summary ]
                                 , span [ class "mono faint" ] [ text (rel n), text (if Api.hasBody n.text then " · more" else if n.kind == "TASK" then " · title only" else "") ]
                                 ]
                             , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])

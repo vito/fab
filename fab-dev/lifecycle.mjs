@@ -512,6 +512,69 @@ try {
   await reader.waitFor({state:'hidden'});
   console.log('✔ legacy evidence and answer history in Memory');
 
+  // Read the same question in a button, the answer form and the reader.
+  // The owner's choice is literal even after another edit supersedes it.
+  const files = 'docs/help/files';
+  const opening = 'Which **files** should we export? See the [guide](https://example.org/guide). Keep the existing names.';
+  const prose = opening + '\n\nI recommend **all files**.\n\n## Examples\n\n- `orders.csv`\n- *Refunds*\n\n```txt\n*.*\n```';
+  await note({ id: files, kind: 'QUESTION', text: prose, options: ['*.*', '*'], recommended: '*.*' });
+  const checkProse = async container => {
+    const body = container.locator('.markdown');
+    assert.equal(await body.locator('p').first().innerText(), 'Which files should we export? See the guide. Keep the existing names.');
+    assert.deepEqual(await body.locator('strong').allTextContents(), ['files', 'all files']);
+    assert.deepEqual(await container.getByRole('heading').allTextContents(), ['Examples']);
+    assert.equal(await body.locator('a').getAttribute('href'), 'https://example.org/guide');
+    assert.equal(await body.locator('li em').innerText(), 'Refunds');
+    assert.equal((await body.locator('pre code').innerText()).trim(), '*.*');
+  };
+  await visit('/#answer-' + files);
+  const compact = page.locator(`[data-item^="n:${files}@"]`);
+  assert.match(await compact.innerText(), /Which files should we export\? See the guide/);
+  assert.equal(await compact.locator('a, .markdown').count(), 0);
+  const form = page.locator(`.inbox-question[data-note="${files}"]`);
+  await checkProse(form);
+  await form.getByRole('radio', { name: /^\*\.\*/ }).check();
+  await form.getByText('Send answer').click();
+  const receipt = page.locator(`[data-answered="${files}"]`);
+  await checkProse(receipt);
+  assert.equal(await receipt.locator('.answer-quote').innerText(), '*.*');
+  assert.equal((await read(files)).note.text, '*.*');
+  await visit('/scopes?scope=' + files);
+  assert.equal(await page.locator('.scope-title').innerText(), '*.*');
+  await visit('/memory?note=' + files);
+  const current = reader.locator('.history > .note-body');
+  await checkProse(current.locator('.note-card-question'));
+  assert.equal(await current.locator('.note-card-text').innerText(), '*.*');
+  await note({ id: files, kind: 'DECISION', by: 'USER', text: 'Include **everything**.' });
+  await page.reload();
+  assert.equal(await current.locator('.note-card-text strong').innerText(), 'everything');
+  await answered.locator('summary').click();
+  await checkProse(answered.locator('.note-card-question'));
+  assert.equal(await answered.locator('.note-card-text').innerText(), '*.*');
+  await reader.getByLabel('Close note').click();
+  console.log('✔ Markdown questions, literal wildcard choices, and revision-specific answer context');
+
+  const monthly = 'docs/monthly';
+  const taskTitle = 'Export **monthly** [reports](https://example.org/reports)';
+  const taskBrief = 'Read `orders.csv`.\n\n- *Exclude* refunds';
+  await note({ id: monthly, kind: 'TASK', text: `${taskTitle}\n${taskBrief}` });
+  await visit('/');
+  await page.locator('[data-queue="Ready"]').first().click();
+  const readyRow = page.locator(`[data-item="ready:${monthly}"]`);
+  await readyRow.click();
+  assert.equal(await readyRow.locator('strong').innerText(), 'Export monthly reports');
+  assert.equal(await readyRow.locator('a').count(), 0);
+  const taskProse = page.locator('.inbox-pane .task-prose');
+  assert.equal(await taskProse.locator('h2 strong').innerText(), 'monthly');
+  assert.equal(await taskProse.locator('h2 a').innerText(), 'reports');
+  assert.equal(await taskProse.locator('li em').innerText(), 'Exclude');
+  await page.locator(`.inbox-pane [data-start="${monthly}"]`).click();
+  assert.equal(await page.locator('[name=title]').inputValue(), taskTitle);
+  assert.equal(await page.locator('[name=brief]').inputValue(), taskBrief);
+  await visit('/memory');
+  await standalone.waitFor();
+  console.log('✔ Ready renders the TASK title and brief separately and preserves both in the composer');
+
   // The sticky nav stays available far down Memory. Start at the first still.
   await page.setViewportSize({ width: 375, height: 680 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));

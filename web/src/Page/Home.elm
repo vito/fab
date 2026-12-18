@@ -19,6 +19,7 @@ import Html.Keyed as Keyed
 import Icon
 import ModelPicker
 import Needs
+import Prose
 import Shared exposing (Shared)
 import Task
 import Ui exposing (Tone(..))
@@ -665,10 +666,15 @@ waitsForYou w =
     not (List.isEmpty w.ws.waitingOn) || w.openQuestions > 0 || w.prompts > 0
 
 
+workTitle : Summary -> String
+workTitle w =
+    Prose.titleText w.ws.title
+
+
 floorCard : Shared -> Summary -> Html Msg
 floorCard shared w =
-    a [ class "floor-card", classList [ ( "waiting", waitsForYou w ) ], href (Api.wsHref w.ws.id), attribute "data-card" w.ws.id, title (w.ws.title ++ "\n" ++ w.ws.id) ]
-        [ Html.strong [ class "ellipsis" ] [ text w.ws.title ]
+    a [ class "floor-card", classList [ ( "waiting", waitsForYou w ) ], href (Api.wsHref w.ws.id), attribute "data-card" w.ws.id, title (workTitle w ++ "\n" ++ w.ws.id) ]
+        [ Html.strong [ class "ellipsis" ] [ text (workTitle w) ]
         , span [ class "floor-line" ] [ span [ class "mono ellipsis grow" ] [ text w.ws.id ], Ui.timeAgo shared.clock w.ws.updatedAt ]
         , span [ class "floor-states" ] (cardStates w)
         ]
@@ -747,7 +753,7 @@ outcomes shared model =
                 [ span [ class "floor-line floor-outcome-head" ]
                     [ Ui.icon (Ui.phaseIcon phase), Html.strong [] [ text (Ui.phaseLabel phase) ], count (List.length entries), span [ class "grow" ] [], Ui.icon Icon.arrowRight ]
                 , case List.head entries of
-                    Just w -> span [ class "floor-line", attribute "data-latest" w.ws.id ] [ span [ class "ellipsis grow floor-title" ] [ text w.ws.title ], Ui.timeAgo shared.clock w.ws.updatedAt ]
+                    Just w -> span [ class "floor-line", attribute "data-latest" w.ws.id ] [ span [ class "ellipsis grow floor-title" ] [ text (workTitle w) ], Ui.timeAgo shared.clock w.ws.updatedAt ]
                     Nothing -> span [ class "floor-line" ] [ text "None yet" ]
                 ]
     in
@@ -761,7 +767,7 @@ readyNow model =
             ( r.id
             , div [ class "floor-ready-row" ]
                 [ Html.button [ class "floor-ready-main", onClick (Pick Tasks (itemKey (Start r))), title r.id ]
-                    [ Html.strong [ class "ellipsis" ] [ text r.title ]
+                    [ Html.strong [ class "ellipsis" ] [ text (Prose.titleText r.title) ]
                     , span [ class "floor-line" ]
                         [ span [ class "mono ellipsis" ] [ text r.id ]
                         , impact r.waiting
@@ -929,7 +935,7 @@ needText n =
         firstLine s = String.lines (String.trim s) |> List.head |> Maybe.withDefault ""
     in
     case n.item of
-        Api.NeedNote note -> ( firstLine note.text, if n.urgent then "" else "Scope question" )
+        Api.NeedNote note -> ( Prose.noteSummary note, if n.urgent then "" else "Scope question" )
         Api.NeedQuestion q -> ( firstLine q.text, if q.kind == "failed" then "Retry or abandon" else "Factory question" )
         Api.NeedPrompt _ pr -> ( firstLine (if pr.title /= "" then pr.title else if pr.question /= "" then pr.question else pr.message), pr.type_ ++ " prompt" )
 
@@ -966,7 +972,7 @@ letter shared model item =
                 [ impact n.waiting, text (if hint == "" then "Waiting for you" else hint) ]
 
         Start r ->
-            row Tasks r.id r.at r.title [ impact r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
+            row Tasks r.id r.at (Prose.titleText r.title) [ impact r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
 
         Work w ->
             let
@@ -978,7 +984,7 @@ letter shared model item =
                         String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
                             ++ " · " ++ (deliveryVerdict w |> Maybe.withDefault "no verdict")
             in
-            row (Phase w.ws.phase) w.ws.id w.ws.updatedAt w.ws.title [ span [ class "ellipsis" ] [ text info ] ]
+            row (Phase w.ws.phase) w.ws.id w.ws.updatedAt (workTitle w) [ span [ class "ellipsis" ] [ text info ] ]
 
 
 reader : Shared -> Model -> Html Msg
@@ -998,8 +1004,7 @@ reader shared model =
                 Just (Start r) ->
                     div [ attribute "data-ready" r.id ]
                         [ detailHead shared (queueTag Tasks) r.id r.at
-                        , Html.h2 [] [ text r.title ]
-                        , Ui.textLines r.brief
+                        , Prose.task False r.title r.brief
                         , div [ class "row" ] [ text (String.join ", " r.repos), span [ title (String.join ", " r.unblocks) ] [ impact r.waiting ] ]
                         , Ui.btn "" [ onClick (StartReady r), attribute "data-start" r.id ] [ Ui.icon Icon.play, text "Start…" ]
                         , destination "Open scope" (Api.scopeHref r.id)
@@ -1055,8 +1060,8 @@ latest : Shared -> List Summary -> Html Msg
 latest shared ws =
     let
         updateLink w =
-            a [ href (Api.wsHref w.ws.id), title (w.ws.title ++ "\n" ++ w.ws.id) ]
-                [ phaseTag w, span [ class "ellipsis grow" ] [ text w.ws.title ], Ui.timeAgo shared.clock w.ws.updatedAt, Ui.icon Icon.chevronRight ]
+            a [ href (Api.wsHref w.ws.id), title (workTitle w ++ "\n" ++ w.ws.id) ]
+                [ phaseTag w, span [ class "ellipsis grow" ] [ text (workTitle w) ], Ui.timeAgo shared.clock w.ws.updatedAt, Ui.icon Icon.chevronRight ]
     in
     Html.section [ class "floor-latest", attribute "aria-label" "Latest updates" ]
         [ div [ class "floor-heading" ]
@@ -1089,12 +1094,12 @@ searchDialog : Shared -> String -> List Summary -> Html Msg
 searchDialog shared query ws =
     let
         matches =
-            List.filter (\w -> String.contains (String.toLower (String.trim query)) (String.toLower (String.join " " [ w.ws.title, w.ws.id, w.ws.repo ]))) ws
+            List.filter (\w -> String.contains (String.toLower (String.trim query)) (String.toLower (String.join " " [ w.ws.title, workTitle w, w.ws.id, w.ws.repo ]))) ws
 
         hit w =
             a [ href (Api.wsHref w.ws.id) ]
                 [ phaseTag w
-                , div [ class "grow" ] [ text w.ws.title, div [ class "mono muted" ] [ text w.ws.id ] ]
+                , div [ class "grow" ] [ text (workTitle w), div [ class "mono muted" ] [ text w.ws.id ] ]
                 , Ui.timeAgo shared.clock w.ws.updatedAt, Ui.icon Icon.chevronRight
                 ]
     in
@@ -1184,7 +1189,7 @@ workDetail shared w =
     in
     div [ class "work-detail", title tooltip, attribute "data-ws" w.ws.id ]
         [ detailHead shared (phaseTag w) w.ws.id w.ws.updatedAt
-        , Html.h2 [] [ text w.ws.title ]
+        , Html.h2 [] [ text (workTitle w) ]
         , span [ class "muted" ] [ text w.ws.repo ]
         , Ui.when (not (List.isEmpty w.prs)) (div [ class "chips" ] (List.map Ui.prChip w.prs))
         , let
@@ -1251,7 +1256,7 @@ deliveryBadge w =
 card : Ready -> Maybe String -> Html msg -> Html msg -> msg -> Html msg
 card r justReady path info start =
     div [ class "ready-card", classList [ ( "fresh", justReady /= Nothing ) ], attribute "data-ready" r.id ]
-        [ div [ class "ready-title" ] [ text r.title ]
+        [ div [ class "ready-title" ] [ text (Prose.titleText r.title) ]
         , div [ class "ready-meta" ]
             [ path
             , Ui.when (r.repos /= []) (span [] [ text (String.join ", " r.repos) ])
