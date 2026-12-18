@@ -21,6 +21,7 @@ func citation(seq int64, rev int) string { return fmt.Sprintf("note:%d@%d", seq,
 type noteLink struct {
 	Ref   string `json:"ref"`
 	ID    string `json:"id"` // empty when unavailable
+	Kind  string `json:"kind,omitempty"`
 	Rev   int    `json:"rev"`
 	Image int    `json:"image,omitempty"`
 }
@@ -59,7 +60,7 @@ func (s *Store) attachLinks(ctx context.Context, notes ...*Note) error {
 		seqs = append(seqs, seq)
 	}
 	data, _ := json.Marshal(seqs)
-	rows, err := s.db.QueryContext(ctx, `SELECT r.seq,r.id,r.rev FROM json_each(?) w
+	rows, err := s.db.QueryContext(ctx, `SELECT r.seq,r.id,r.rev,json_extract(r.record,'$.kind') FROM json_each(?) w
 		CROSS JOIN note_revisions r ON r.seq=w.value`, string(data))
 	if err != nil {
 		return err
@@ -67,14 +68,14 @@ func (s *Store) attachLinks(ctx context.Context, notes ...*Note) error {
 	defer rows.Close()
 	for rows.Next() {
 		var seq int64
-		var id string
+		var id, kind string
 		var rev int
-		if err := rows.Scan(&seq, &id, &rev); err != nil {
+		if err := rows.Scan(&seq, &id, &rev, &kind); err != nil {
 			return err
 		}
 		for _, link := range wanted[seq] {
 			if link.Rev == rev {
-				link.ID = id
+				link.ID, link.Kind = id, kind
 			}
 		}
 	}

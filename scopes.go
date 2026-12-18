@@ -313,6 +313,12 @@ func (x *NoteIndex) Weight(id string) int {
 // Waiting is everything id holds up, transitively, each once, nearest
 // first; id itself is never in it, even on a cycle.
 func (x *NoteIndex) Waiting(id string) []string {
+	return x.waiting(id, nil)
+}
+
+// For a single reader, also retain one shortest incoming edge per wait.
+// Don't materialize the graph (or fetch every note) for list rows.
+func (x *NoteIndex) waiting(id string, via map[string]string) []string {
 	seen := map[string]bool{id: true}
 	var out []string
 	queue := []string{id}
@@ -322,12 +328,42 @@ func (x *NoteIndex) Waiting(id string) []string {
 		for _, next := range x.blocks[cur] {
 			if !seen[next] {
 				seen[next] = true
+				if via != nil && cur != id {
+					via[next] = cur
+				}
 				out = append(out, next)
 				queue = append(queue, next)
 			}
 		}
 	}
 	return out
+}
+
+type dependency struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Blockers int    `json:"blockers"`
+	Via      string `json:"via,omitempty"`
+	ViaKind  string `json:"viaKind,omitempty"`
+}
+
+func (x *NoteIndex) dependencies(id string) (blockers, waiting []dependency) {
+	row := func(path string) dependency {
+		n := x.Notes[path]
+		return dependency{ID: path, Kind: n.Kind, Title: firstLine(n.Text), Blockers: len(x.Blockers(path))}
+	}
+	for _, path := range x.Blockers(id) {
+		blockers = append(blockers, row(path))
+	}
+	via := map[string]string{}
+	for _, path := range x.waiting(id, via) {
+		d := row(path)
+		d.Via = via[path]
+		d.ViaKind = x.Notes[d.Via].Kind
+		waiting = append(waiting, d)
+	}
+	return blockers, waiting
 }
 
 // Leverage is how much an answer to id unblocks: the sum of the weights

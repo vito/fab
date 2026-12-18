@@ -90,7 +90,7 @@ func TestNoteRevisionLinks(t *testing.T) {
 		if current.Note.Rev != 4 || current.Pinned || current.History[2].Citation != third.Citation || len(current.Note.Images) != 1 {
 			t.Fatal(current)
 		}
-		if got := get(to, "").Note; !slices.Equal(got.Evidence, task.Evidence) || len(got.Links) != 2 || got.Links[1].ID != current.Note.ID {
+		if got := get(to, "").Note; !slices.Equal(got.Evidence, task.Evidence) || len(got.Links) != 2 || got.Links[1].ID != current.Note.ID || got.Links[1].Kind != third.Kind || got.Links[0].Kind != decision.Kind {
 			t.Fatal(got)
 		}
 		for _, d := range []Note{get(answer, "").Note.Note, get(decision.ID, "").History[0]} {
