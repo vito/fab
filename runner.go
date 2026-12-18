@@ -951,7 +951,11 @@ func (r *Runner) steer(ctx context.Context, ws, text, conversation string, turn 
 
 // Answer records your answer to a question and appends the answered event.
 func (r *Runner) Answer(ctx context.Context, id, answer string) (Question, error) {
-	q, _, err := r.Store.AnswerQuestion(ctx, id, answer)
+	return r.answerExpected(ctx, id, answer, nil)
+}
+
+func (r *Runner) answerExpected(ctx context.Context, id, answer string, expected *int64) (Question, error) {
+	q, _, err := r.Store.answerExpected(ctx, id, answer, expected)
 	if err != nil {
 		return q, err
 	}

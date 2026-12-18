@@ -105,7 +105,7 @@ type Msg
     | Pick String String
     | NoteDraft String String
     | AnswerQuestion Question String
-    | OpenAbandon String String String
+    | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
     | AnswerNote Note String
     | AnswerPrompt Prompt Api.PromptAnswer String
@@ -134,13 +134,18 @@ cardKey : Need -> String
 cardKey nd =
     case nd.item of
         NeedQuestion q ->
-            "q:" ++ q.id
+            questionKey q
 
         NeedNote n ->
             noteKey n
 
         NeedPrompt _ pr ->
             "p:" ++ pr.ws ++ "/" ++ pr.id
+
+
+questionKey : Question -> String
+questionKey q =
+    "q:" ++ q.id ++ "@" ++ String.fromInt q.instance
 
 
 noteKey : Note -> String
@@ -213,7 +218,7 @@ dismissAbandon model =
 
 openAbandon : String -> Msg
 openAbandon ws =
-    OpenAbandon ws "" ""
+    OpenAbandon ws Nothing
 
 
 dialog : Model -> Html Msg
@@ -236,21 +241,21 @@ update msg model =
         AnswerQuestion q answer ->
             let
                 key =
-                    "q:" ++ q.id
+                    questionKey q
             in
             if String.trim answer == "" then
                 ( model, Cmd.none, [] )
 
             else if retires q answer then
-                update (OpenAbandon q.ws q.key answer) model
+                update (OpenAbandon q.ws (Just ( q, answer ))) model
 
             else
-                ( sending key answer model, Api.answerQuestion q.id answer (Answered key answer), [] )
+                ( sending key answer model, Api.answerQuestion q answer (Answered key answer), [] )
 
-        OpenAbandon ws question answer ->
+        OpenAbandon ws reply ->
             let
                 ( abandon, cmd ) =
-                    Abandon.open { ws = ws, question = question, answer = answer } model.abandon
+                    Abandon.open { ws = ws, reply = reply } model.abandon
             in
             ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, [] )
 
@@ -588,7 +593,7 @@ questionCard : Clock -> Bool -> Model -> Need -> Question -> Html Msg
 questionCard clock showWs model nd q =
     let
         key =
-            "q:" ++ q.id
+            questionKey q
 
         busy =
             Set.member key model.sending
@@ -613,7 +618,7 @@ questionCard clock showWs model nd q =
 questionControls : Model -> Question -> Html Msg -> Html Msg
 questionControls model q controls =
     let
-        key = "q:" ++ q.id
+        key = questionKey q
         busy = Set.member key model.sending
     in
     case Dict.get key model.sent of
@@ -644,9 +649,28 @@ inboxCard clock phaseIcon phase nd model =
         controls question send =
             let
                 options = question.options
-                pick = Dict.get key model.picks |> Maybe.withDefault question.recommended
-                context = draft key model
-                answer = if List.member pick options then withNote pick context else String.trim context
+                -- Factory answers are actions, not suggestions. An unknown
+                -- first line can run a default action (e.g. rerun the gate).
+                free =
+                    case nd.item of
+                        NeedNote _ -> True
+                        _ -> False
+
+                pick = Dict.get key model.picks |> Maybe.withDefault (if free then question.recommended else "")
+
+                guidance =
+                    case nd.item of
+                        NeedQuestion q ->
+                            List.head options == Just pick
+                                && (q.kind == "gate-cap" || (q.kind == "failed" && String.startsWith "build failed:" q.text))
+
+                        _ -> False
+
+                context = if free || guidance then draft key model else ""
+                answer =
+                    if List.member pick options then withNote pick context
+                    else if free then String.trim context
+                    else ""
                 radio option =
                     label []
                         [ input [ type_ "radio", name key, checked (pick == option), onClick (Pick key option) ] []
@@ -655,11 +679,13 @@ inboxCard clock phaseIcon phase nd model =
                         ]
             in
             div [ class "need-actions" ]
-                [ Ui.when (not (List.isEmpty options)) (div [ class "inbox-choices" ] (List.map radio (options ++ [ "" ])))
-                , textarea
-                    [ class "input", rows 2, value context, onInput (Draft key), attribute "aria-label" "Answer"
-                    , placeholder (if pick == "" then "Write your answer…" else "Add context, or select Other to write a different answer…")
-                    ] []
+                [ Ui.when (not (List.isEmpty options)) (div [ class "inbox-choices" ] (List.map radio (if free then options ++ [ "" ] else options)))
+                , Ui.when (free || guidance)
+                    (textarea
+                        [ class "input", rows 2, value context, onInput (Draft key), attribute "aria-label" "Answer"
+                        , placeholder (if guidance then "Guidance for the builder (optional)…" else if pick == "" then "Write your answer…" else "Add context, or select Other to write a different answer…")
+                        ] []
+                    )
                 , div [ class "row" ]
                     [ Ui.btn "primary" [ onClick (send answer), disabled (String.trim answer == "" || Set.member key model.sending) ] [ text "Send answer", Ui.icon Icon.arrowRight ] ]
                 ]

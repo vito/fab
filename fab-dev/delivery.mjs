@@ -327,6 +327,9 @@ try {
     page.waitForResponse(r => r.url().endsWith('/abandon') && r.request().method() === 'POST'),
     confirm.click(),
   ]);
+  const {needs} = await read('/v1/needs');
+  const question = needs.find(n => n.ws === 'atlas/search' && n.question).question;
+  assert.equal(conflict.request().postDataJSON().expected, question.instance);
   assert.equal(conflict.request().postDataJSON().closeDraftPRs, false);
   assert.equal(conflict.status(), 409);
   await preview.getByText('Preview again').click();

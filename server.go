@@ -704,7 +704,10 @@ func (s *server) listQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answer(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Answer string }
+	var in struct {
+		Answer   string
+		Expected *int64
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -712,7 +715,7 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
 		return
 	}
-	q, err := s.r.Answer(r.Context(), r.PathValue("id"), in.Answer)
+	q, err := s.r.answerExpected(r.Context(), r.PathValue("id"), in.Answer, in.Expected)
 	if err != nil {
 		storeError(w, err)
 		return

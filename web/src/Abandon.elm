@@ -14,7 +14,7 @@ import Ui exposing (Tone(..))
 
 
 type alias Target =
-    { ws : String, question : String, answer : String }
+    { ws : String, reply : Maybe ( Api.Question, String ) }
 
 
 type Model
@@ -77,17 +77,17 @@ dismiss (Model generation _) =
 sync : List Api.Need -> Model -> Model
 sync needs ((Model _ state) as model) =
     case state of
-        Active target _ ->
+        Active { reply } _ ->
             let
                 matches need =
-                    case need.item of
-                        Api.NeedQuestion q ->
-                            q.ws == target.ws && q.key == target.question
+                    case ( reply, need.item ) of
+                        ( Just ( original, _ ), Api.NeedQuestion q ) ->
+                            q.id == original.id && q.instance == original.instance
 
                         _ ->
                             False
             in
-            if target.question /= "" && not (List.any matches needs) then
+            if reply /= Nothing && not (List.any matches needs) then
                 dismiss model
 
             else
@@ -155,7 +155,7 @@ update (ForDialog request event) ((Model generation state) as model) =
 
                         else
                             ( Model (generation + 1) (Active target (Submitting p close))
-                            , Api.abandon target.ws p close target.question target.answer (Submitted >> ForDialog (generation + 1))
+                            , Api.abandon target.ws p close target.reply (Submitted >> ForDialog (generation + 1))
                             , False
                             )
 
@@ -207,6 +207,9 @@ body target step =
 preview : Target -> AbandonPreview -> Bool -> Bool -> List (Html Event)
 preview target p close busy =
     let
+        answer =
+            Maybe.map Tuple.second target.reply |> Maybe.withDefault ""
+
         drafts =
             List.length (List.filter .closable p.pulls)
 
@@ -218,10 +221,10 @@ preview target p close busy =
         , span [ class "muted" ] [ text "Unsaved work is lost. You can’t retry or steer this workstream." ]
         , div [] [ text "History, findings, results and branches stay." ]
         ]
-    , Ui.when (target.answer /= "" || p.questions /= [] || p.shared /= [])
+    , Ui.when (answer /= "" || p.questions /= [] || p.shared /= [])
         (div [ class "delete-sec" ]
             [ div [ class "delete-sec-title" ] [ text "Questions" ]
-            , Ui.when (target.answer /= "") (div [] [ text "Your answer: ", text target.answer ])
+            , Ui.when (answer /= "") (div [] [ text "Your answer: ", text answer ])
             , Ui.when (p.questions /= []) (div [] [ text "Drop without answering: ", Ui.mono (String.join ", " p.questions) ])
             , Ui.when (p.shared /= []) (div [] [ text "Keep open for other work: ", Ui.mono (String.join ", " p.shared) ])
             ]

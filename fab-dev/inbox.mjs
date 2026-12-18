@@ -86,6 +86,77 @@ try {
   assert.equal((await read()).text, 'East\n\nFor backups');
   console.log('✔ phone deep link, revision conflict, reselect and real answer receipt');
 
+  // Keep the actual form mounted while replacing its workstream, even
+  // reusing Q-1. No feed until after Send.
+  const ws = 'shop/region';
+  const create = async () => {
+    const res = await page.request.post('/v1/workstreams', { data: {path:ws, title:'Region', repo:'sample/shop'} });
+    assert(res.ok(), await res.text());
+    for (let i = 0; i < 60; i++) {
+      const {needs} = await (await page.request.get('/v1/needs')).json();
+      const q = needs.find(n => n.ws === ws && n.question)?.question;
+      if (q) return q;
+      await page.waitForTimeout(100);
+    }
+    assert.fail('no gate question');
+  };
+  const first = await create();
+  await page.goto('/#answer-' + first.id);
+  const rerun = pane.getByRole('radio', {name:/Rerun/});
+  await rerun.waitFor();
+  assert(await send.isDisabled());
+  assert.equal(await pane.getByRole('radio', {name:'Other'}).count(), 0);
+  await rerun.check();
+  assert.equal(await answer.count(), 0);
+  const endpoint = '/v1/workstreams/' + encodeURIComponent(ws);
+  const {preview} = await (await page.request.delete(endpoint + '?preview=1', {data:{}})).json();
+  const deleted = await page.request.delete(endpoint, {data:{token:preview.token}});
+  assert(deleted.ok(), await deleted.text());
+  const next = await create();
+  assert.equal(first.id, next.id);
+  assert.notEqual(first.instance, next.instance);
+  const stale = page.waitForResponse(r => r.url().endsWith('/answer'));
+  await send.click();
+  assert.equal((await stale).status(), 409);
+  await refresh();
+  await pane.getByText(/No longer/).waitFor();
+  await page.keyboard.press('Escape');
+  await row.locator(`text=${ws}`).click();
+  const action = pane.getByRole('radio').first();
+  await action.waitFor();
+  assert(await send.isDisabled());
+  assert.equal(await pane.getByRole('radio', {checked:true}).count(), 0);
+  if (next.kind === 'failed') {
+    const abandon = endpoint + '/abandon';
+    const {token} = await (await page.request.get(abandon)).json();
+    assert(token);
+    const staleStop = await page.request.post(abandon, {data: {token, question:next.key, answer:'Abandon', expected:first.instance}});
+    assert.equal(staleStop.status(), 409);
+  }
+  await action.check();
+  const current = page.waitForResponse(r => r.url().endsWith('/answer'));
+  await send.click();
+  const recorded = (await (await current).json()).question;
+  assert.equal(recorded.instance, next.instance);
+  assert.equal(recorded.answer, next.options[0]);
+  console.log('✔ factory action required; reused Q-1 rejects stale Send, resets choice and accepts fresh reply');
+
+  // A gate-cap repair accepts guidance. Switching to delivery must not
+  // silently attach that guidance or turn it into the selected action.
+  const cap = { ...first, kind:'gate-cap', options:['Kick back once more','Accept risk and deliver a draft','Stop'] };
+  await page.route('**/v1/needs', route => route.fulfill({json:{needs:[{kind:'question',id:cap.id,ws,question:cap}]}}));
+  await page.route('**/v1/questions/*/answer', route => route.fulfill({json:{}}));
+  await page.goto('/#answer-' + cap.id);
+  await pane.getByRole('radio',{name:/Kick back/}).check();
+  await answer.fill('Focus on API compatibility');
+  await pane.getByRole('radio',{name:/Accept risk/}).check();
+  await answer.waitFor({state:'detached'});
+  const delivery = page.waitForRequest(r => r.url().endsWith('/answer'));
+  await send.click();
+  assert.equal((await delivery).postDataJSON().answer, cap.options[1]);
+  await page.unroute('**/v1/questions/*/answer');
+  await page.unroute('**/v1/needs');
+
   const ago = days => new Date(Date.now() - days * 86400000).toISOString();
   const batch = (phase, n) => Array.from({length:n}, (_, i) => ({
     id: `app/${phase}-${i}`, title: `${phase} ${i}`, phase, updatedAt: ago(30 + i), createdAt: ago(40 + i),
