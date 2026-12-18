@@ -161,6 +161,124 @@ try {
   const batch = (phase, n) => Array.from({length:n}, (_, i) => ({
     id: `app/${phase}-${i}`, title: `${phase} ${i}`, phase, updatedAt: ago(30 + i), createdAt: ago(40 + i),
   }));
+  // All three reads overlap. Let the first through with newer requests
+  // pending, then deliver the newest before its predecessor.
+  await page.setViewportSize({width:844,height:390});
+  const routes = {ready:[], workstreams:[], needs:[]};
+  for (const [source, list] of Object.entries(routes)) {
+    await page.route('**/v1/' + source, route => { list.push(route); });
+  }
+  await page.goto('/');
+  for (let i = 1; i <= 3; i++) {
+    if (i > 1) await refresh();
+    for (let j = 0; j < 100 && Object.values(routes).some(rs => rs.length < i); j++) await page.waitForTimeout(20);
+    assert(Object.values(routes).every(rs => rs.length === i));
+  }
+  const reply = async (index, size) => {
+    await routes.ready[index].fulfill({json:{ ready:batch('task',size) }});
+    await routes.workstreams[index].fulfill({json:{ workstreams:batch('done',size) }});
+    await routes.needs[index].fulfill({json:{ needs:needs.slice(0,size) }});
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  const counts = async n => {
+    for (const q of ['Ready','Needs you','Done']) {
+      assert.equal(await tab(q).locator('.inbox-count').innerText(), String(n));
+    }
+  };
+  await reply(0,1);
+  await tab('Done').getByText('1').waitFor();
+  await counts(1);
+  await reply(2,3);
+  await tab('Ready').getByText('3').waitFor();
+  await reply(1,2);
+  await counts(3);
+  for (const source of Object.keys(routes)) await page.unroute('**/v1/' + source);
+  console.log('✔ overlapping reads make progress independently without rolling back');
+
+  await tab('Ready').click();
+  await row.last().click();
+  const start = pane.locator('[data-start="app/task-2"]');
+  await start.click();
+  const brief = page.locator('[name=brief]');
+  await brief.fill('Keep this draft');
+  await start.dispatchEvent('click'); // even an already queued event must not refill it
+  await page.setViewportSize({width:390,height:844});
+  await page.waitForFunction(() => !document.querySelector('.inbox-grid .inbox-pane'));
+  assert.equal(await brief.inputValue(), 'Keep this draft');
+  await brief.press('End');
+  await brief.press('!');
+  await page.setViewportSize({width:844,height:390});
+  await start.waitFor();
+  assert.equal(await brief.inputValue(), 'Keep this draft!');
+  await page.getByText('Cancel', {exact:true}).click();
+  await start.click();
+  assert.equal(await brief.inputValue(), '');
+  console.log('✔ Ready prefill survives rotation and duplicate Start… until cancelled');
+
+  // Same-page jumps may need to scroll in either direction. A feed
+  // refresh, in contrast, must not scroll back to the selected question.
+  const questions = Array.from({length:14}, (_,i) => {
+    const id = 'example/q' + i;
+    return {kind:'note',id,note:{id,text:`Ask ${i}?`}};
+  });
+  await page.route('**/v1/needs', route => route.fulfill({json:{needs:questions}}));
+  await page.goto('/');
+  await row.last().click();
+  const jump = hash => page.goto('/#' + hash);
+  const visibleRow = () => page.waitForFunction(() => {
+    const row = document.querySelector('#inbox-selection').getBoundingClientRect();
+    return row.top >= document.querySelector('#needs-you').getBoundingClientRect().bottom - 1 &&
+      row.bottom <= document.querySelector('#inbox-list').getBoundingClientRect().bottom + 1;
+  });
+  for (const i of [0,12]) {
+    await jump('answer-example/q' + i);
+    await pane.locator(`[data-note="example/q${i}"]:focus`).waitFor();
+    await visibleRow();
+  }
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await jump('needs-you');
+  await row.first().locator('..').waitFor();
+  await page.waitForFunction(() => document.querySelector('#inbox-list').scrollTop === 0);
+  await visibleRow();
+  await row.last().scrollIntoViewIfNeeded();
+  const scroll = () => page.locator('#inbox-list').evaluate(el => el.scrollTop);
+  const before = await scroll();
+  assert(before > 0);
+  questions.push({...questions[0], id:'example/extra', note:{id:'example/extra',text:'Extra?'}});
+  await refresh();
+  await tab('Needs you').getByText('15').waitFor();
+  assert.equal(await scroll(), before);
+  await page.unroute('**/v1/needs');
+  console.log('✔ explicit answer and queue jumps reveal the row; live refresh preserves scroll');
+
+  const pair = batch('done',2);
+  await page.route('**/v1/workstreams', route => route.fulfill({json:{workstreams:pair}}));
+  await page.setViewportSize({width:1280,height:800});
+  for (const list of ['.inbox-strip','.inbox-hits']) {
+    await page.goto('/');
+    await tab('Done').getByText('2').waitFor();
+    if (list === '.inbox-hits') {
+      await page.keyboard.press('/');
+      await page.getByRole('searchbox').fill('done');
+    }
+    const link = page.locator(list + ' a').first();
+    await link.focus();
+    for (const i of [1,0]) {
+      pair[i].updatedAt = ago(i + 1);
+      await refresh();
+      await link.filter({hasText:'done ' + i}).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.pathname), '/ws/app/done-0');
+    }
+    await page.keyboard.press('Enter');
+    await page.waitForURL('/ws/app/done-0');
+    pair[0].updatedAt = ago(30);
+    pair[1].updatedAt = ago(31);
+  }
+  await page.unroute('**/v1/workstreams');
+  console.log('✔ focused Latest and search links retain their destination through both reorder directions');
+
   const ready = batch('task', 36).map(w => ({ ...w, at:w.createdAt, repos:['sample/app'] }));
   const workstreams = [...batch('done', 1280), ...batch('failed', 12), ...batch('build', 30)];
   Object.assign(workstreams[725], { id:'fab/notes/dogfood', title:'Restore backups', updatedAt:ago(21) });

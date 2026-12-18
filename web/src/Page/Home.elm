@@ -76,6 +76,8 @@ type Item
 type alias Model =
     { workstreams : List Summary
     , generation : Int
+    , applied : Dict.Dict String Int
+    , barrier : Int
     , jumpTarget : String
     , queue : Maybe Queue
     , selection : Maybe String
@@ -123,7 +125,7 @@ init _ prefill fragment =
     let
         model =
             { workstreams = [], needs = [], ready = [], models = [], errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
-            , generation = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
+            , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }
 
@@ -145,11 +147,19 @@ subscriptions =
 
 reload : Model -> ( Model, Cmd Msg )
 reload =
-    reloadWith Cmd.none
+    request Cmd.none
 
 
+-- Explicit jumps and completed writes invalidate earlier reads. Ordinary
+-- feed traffic doesn't: a slow, successful response can still advance its
+-- own queue, even if another request was started while it was in flight.
 reloadWith : Cmd Msg -> Model -> ( Model, Cmd Msg )
 reloadWith cmd model =
+    request cmd { model | barrier = model.generation + 1 }
+
+
+request : Cmd Msg -> Model -> ( Model, Cmd Msg )
+request cmd model =
     let
         g = model.generation + 1
     in
@@ -233,7 +243,7 @@ autoPath c =
 jump : String -> Model -> ( Model, Cmd Msg )
 jump fragment model =
     if String.startsWith "answer-" fragment || fragment == "needs-you" then
-        reload { model | jumpTarget = fragment, search = Nothing }
+        reloadWith Cmd.none { model | jumpTarget = fragment, search = Nothing }
 
     else
         ( { model | jumpTarget = "" }, Cmd.none )
@@ -275,6 +285,18 @@ settle model =
         _ -> model
 
 
+-- A fragment jump targets the pane, not the nested list. Align the
+-- selected row below the sticky heading without moving page focus.
+revealSelection : Cmd Msg
+revealSelection =
+    Task.map3 (\row heading list -> list.viewport.y + row.element.y - heading.element.y - heading.element.height)
+        (Dom.getElement "inbox-selection")
+        (Dom.getElement "needs-you")
+        (Dom.getViewportOf "inbox-list")
+        |> Task.andThen (Dom.setViewportOf "inbox-list" 0)
+        |> Task.attempt (always NoOp)
+
+
 receivedNeeds : List Need -> Model -> ( Model, Cmd Msg )
 receivedNeeds needs model =
     let
@@ -286,11 +308,16 @@ receivedNeeds needs model =
             key = needs |> List.filter (\n -> "answer-" ++ n.id == target) |> List.head |> Maybe.map Needs.cardKey
         in
         ( { fresh | queue = Just Waiting, selection = Just (Maybe.withDefault "missing" key), reading = True }
-        , Dom.focus target |> Task.attempt (always NoOp)
+        , Cmd.batch [ revealSelection, Dom.focus target |> Task.attempt (always NoOp) ]
         )
 
     else if target == "needs-you" then
-        ( selectFirst Waiting fresh, Dom.setViewport 0 0 |> Task.attempt (always NoOp) )
+        ( selectFirst Waiting fresh
+        , Cmd.batch
+            [ Dom.setViewport 0 0 |> Task.attempt (always NoOp)
+            , Dom.setViewportOf "inbox-list" 0 0 |> Task.attempt (always NoOp)
+            ]
+        )
 
     else if model.queue == Nothing then
         ( selectFirst (if List.isEmpty needs then Tasks else Waiting) fresh, Cmd.none )
@@ -312,7 +339,7 @@ update shared msg model =
             Dom.setViewportOf "inbox-pane" 0 0 |> Task.attempt (always NoOp)
 
         receive generation source result apply =
-            if generation /= model.generation then
+            if generation < model.barrier || generation <= (Dict.get source model.applied |> Maybe.withDefault 0) then
                 ( model, Cmd.none )
             else
                 case result of
@@ -320,7 +347,7 @@ update shared msg model =
                         ( { model | errors = Dict.insert source e.message model.errors }, Cmd.none )
 
                     Ok data ->
-                        apply data { model | errors = Dict.remove source model.errors }
+                        apply data { model | errors = Dict.remove source model.errors, applied = Dict.insert source generation model.applied }
     in
     case msg of
         GotWorkstreams g result ->
@@ -409,13 +436,17 @@ update shared msg model =
                 )
 
         Created (Ok w) ->
-            reload { model | reading = False, composer = { emptyComposer | status = Started w.id } }
+            reloadWith Cmd.none { model | reading = False, composer = { emptyComposer | status = Started w.id } }
 
         Created (Err e) ->
             setComposer { composer | status = Failed e.message }
 
         StartReady r ->
-            fill { start = r.id, title = r.title, brief = r.brief, repos = r.repos, base = "main" } model
+            if composer.open then
+                ( model, Cmd.none )
+
+            else
+                fill { start = r.id, title = r.title, brief = r.brief, repos = r.repos, base = "main" } model
 
         NeedsMsg m ->
             let
@@ -433,7 +464,7 @@ update shared msg model =
                 ( { model | delete = d }, Cmd.map DeleteMsg cmd )
 
             else
-                reload { model | delete = d }
+                reloadWith Cmd.none { model | delete = d }
 
         NoOp ->
             ( model, Cmd.none )
@@ -584,6 +615,7 @@ letter shared model item =
             ( key
             , Html.button
                 [ class "inbox-row", onClick (Read key), attribute "data-item" key
+                , id (if Just key == model.selection then "inbox-selection" else "inbox-item-" ++ key)
                 , attribute "aria-pressed" (if Just key == model.selection then "true" else "false")
                 , title (path ++ "\n" ++ summary)
                 ]
@@ -661,7 +693,11 @@ reader shared model =
                 ]
     in
     if model.narrow then
-        if model.reading && not (Needs.dialogOpen model.delete model.cards) then modal "Details" CloseReader [ pane ] else Ui.none
+        if model.reading && not model.composer.open && model.search == Nothing && not (Needs.dialogOpen model.delete model.cards) then
+            modal "Details" CloseReader [ pane ]
+
+        else
+            Ui.none
     else
         pane
 
@@ -700,7 +736,11 @@ latest shared ws =
             [ Ui.icon Icon.history, text "Latest updates", span [ class "grow" ] []
             , Html.button [ class "link-btn", onClick (Search (Just "")) ] [ text "View all", Ui.icon Icon.arrowRight ]
             ]
-        , if List.isEmpty ws then span [ class "muted" ] [ text "No workstreams yet." ] else div [ class "inbox-strip" ] (List.map updateLink (List.take 4 ws))
+        , if List.isEmpty ws then
+            span [ class "muted" ] [ text "No workstreams yet." ]
+
+          else
+            Keyed.node "div" [ class "inbox-strip" ] (List.map (\w -> ( w.ws.id, updateLink w )) (List.take 4 ws))
         ]
 
 
@@ -730,7 +770,7 @@ searchDialog shared query ws =
         [ div [ class "inbox-heading" ] [ Ui.icon Icon.layers, text "All workstreams", count (List.length ws) ]
         , input [ class "input", Html.Attributes.type_ "search", Html.Attributes.autofocus True, placeholder "Find work…", attribute "aria-label" "Find work", value query, onInput (Just >> Search) ] []
         , div [ class "inbox-line" ] [ text (if List.length matches == 1 then "1 match" else String.fromInt (List.length matches) ++ " matches"), span [ class "grow" ] [], text "Last updated ↓" ]
-        , div [ class "inbox-hits" ] (List.map hit matches)
+        , Keyed.node "div" [ class "inbox-hits" ] (List.map (\w -> ( w.ws.id, hit w )) matches)
         ]
 
 

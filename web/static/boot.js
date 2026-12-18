@@ -12,6 +12,22 @@ class AppDialog extends HTMLElement {
 customElements.define('app-dialog', AppDialog);
 customElements.define('note-reader', class extends AppDialog {});
 
+// Keyed reorders preserve the link, but moving it via remove/insert can
+// blur it. Restore focus only for a reinserted link, never a replacement.
+document.addEventListener('focusin', ({target}) => {
+  if (!target.matches('.inbox-strip a, .inbox-hits a')) return;
+  const list = target.parentNode;
+  const observer = new MutationObserver(records => {
+    if (document.activeElement === document.body && target.parentNode === list &&
+        records.some(r => Array.from(r.removedNodes).includes(target))) {
+      observer.disconnect();
+      target.focus();
+    }
+  });
+  observer.observe(list, {childList:true});
+  target.addEventListener('blur', () => setTimeout(() => observer.disconnect(), 0), {once:true});
+});
+
 // Keep / available for typing paths, and don't steal it from another overlay.
 document.addEventListener('keydown', e => {
   if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
