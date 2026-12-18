@@ -410,22 +410,39 @@ try {
   await homeTab.close();
   assert.deepEqual(posts, []);
 
-  // A short viewport positions Reset over Send. The second click must
-  // not start a conversation when the menu vanishes after the first.
+  // On a short viewport a filtered result sits over the message field.
+  // Immediately click through its old footprint and start typing.
   await page.setViewportSize({ width: 1280, height: 720 });
+  await box.clear();
+  // Reopening and choosing another provider in the same spot is safe too.
+  for (const provider of ['github-copilot', 'openai-codex']) {
+    await trigger.click();
+    await picker.fill(`gpt-5.3-codex ${provider}`);
+    await page.locator('model-menu [role=option]:only-child').click();
+    assert.equal(await trigger.getAttribute('title'), `gpt-5.3-codex via ${provider}`);
+    await box.click();
+    await page.keyboard.type('Draft');
+    assert.equal(await box.inputValue(), 'Draft');
+    await box.clear();
+  }
+  await box.fill(fresh);
+
+  // Reset sits over Send. The second click must not start a conversation
+  // when the menu vanishes after the first.
   await trigger.click();
   await effort.selectOption('high');
   const resetPicker = button('Reset model and effort');
   const resetRect = await resetPicker.boundingBox();
   // WebKit reports two taps as independent clicks (detail 1). Drift
-  // farther than the proximity guard, but stay within the original button.
+  // farther than the proximity guard, to the first pixel row of Reset.
   const resetX = resetRect.x + resetRect.width / 2, resetY = resetRect.y + resetRect.height / 2;
+  const edgeY = Math.floor(resetRect.y);
   assert(resetRect.width > 14);
   await page.mouse.click(resetX + 7, resetY);
   await picker.waitFor({ state: 'hidden' });
   await page.waitForTimeout(100);
-  assert(await send.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [resetX - 7, resetY]));
-  await page.mouse.click(resetX - 7, resetY);
+  assert(await send.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [resetX - 7, edgeY]));
+  await page.mouse.click(resetX - 7, edgeY);
   assert.equal(await page.locator('.chat-composer textarea:disabled').count(), 0);
   assert.equal(await box.inputValue(), fresh);
   assert.deepEqual(posts, []);

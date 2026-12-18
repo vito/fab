@@ -252,11 +252,13 @@ function rememberPopupClick(e, control) {
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
     if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
-    // WebKit can report two single taps even when both land inside
-    // Reset. Protect the old control's whole footprint, not just a point.
     const r = popupClick.bounds;
-    const exposed = r && e.clientX >= r.left && e.clientX <= r.right &&
-      e.clientY >= r.top && e.clientY <= r.bottom && !e.target.closest('model-menu');
+    // Neither the message field nor a reopened menu can submit the draft.
+    if (r && e.target.closest('model-menu, .chat-composer textarea')) return;
+    // WebKit can report two single taps inside Reset, including integer
+    // coordinates just outside its fractional layout bounds.
+    const exposed = r && e.clientX >= Math.floor(r.left) && e.clientX <= Math.ceil(r.right) &&
+      e.clientY >= Math.floor(r.top) && e.clientY <= Math.ceil(r.bottom);
     if (!exposed && e.detail === 1 && Math.hypot(e.clientX - popupClick.x, e.clientY - popupClick.y) >= 12) return;
     e.preventDefault();
     e.stopImmediatePropagation();
