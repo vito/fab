@@ -31,6 +31,9 @@ type proposal struct {
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
 
+	DraftMoves  []draftMove `json:"draftMoves,omitempty"`
+	MoveVersion string      `json:"moveVersion,omitempty"` // derived for noteProposals
+
 	StartCandidate bool   `json:"startCandidate,omitempty"` // independent of live readiness
 	AcceptedFrom   string `json:"acceptedFrom,omitempty"`   // reviewed version, for lost receipts
 }
@@ -217,9 +220,32 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	if err != nil {
 		return p, err
 	}
+	if action == "propose" || action == "withdraw" || action == "move" {
+		if req.Turn != turn || !(threadSummary{State: state}).active() {
+			return p, errBusy
+		}
+	}
 	target := strings.Trim(strings.TrimSpace(req.Note.ID), "/")
+	if action == "move" {
+		p, err = moveDraft(ctx, tx, id, target, req)
+	} else {
+		p, err = r.reviewDraft(ctx, tx, id, target, action, turn, req)
+	}
+	if err != nil {
+		return p, err
+	}
+	// A refinement changes neither pending count nor transcript. Invalidate
+	// the idle detail cache in other tabs without publishing a note event.
+	if _, err = tx.ExecContext(ctx, `UPDATE conversation_turns SET updated_at=? WHERE id=? AND turn=?`, now(), id, turn); err != nil {
+		return p, err
+	}
+	return p, tx.Commit()
+}
+
+func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action string, turn int, req proposalRequest) (proposal, error) {
+	var p proposal
 	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=? AND target=? ORDER BY seq DESC LIMIT 1`, id, target).Scan(&raw)
+	err := tx.QueryRowContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=? AND target=? ORDER BY seq DESC LIMIT 1`, id, target).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &p)
 	}
@@ -273,9 +299,6 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		}
 	}
 	if action == "propose" || action == "withdraw" {
-		if req.Turn != turn || !(threadSummary{State: state}).active() {
-			return p, errBusy
-		}
 		if !slices.Contains(p.Turns, turn) {
 			p.Turns = append(p.Turns, turn)
 		}
@@ -379,6 +402,11 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	if p.State == "accepted" {
 		p.AcceptedFrom = p.Version
 	}
+	return saveDraft(ctx, tx, id, target, p, fresh)
+}
+
+func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, fresh bool) (proposal, error) {
+	p.Prerequisite, p.MoveVersion = "", ""
 	p.Version = rand.Text()
 	data, err := json.Marshal(p)
 	if err != nil {
@@ -387,17 +415,9 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	if fresh {
 		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_proposals(conversation,target,pending,record) VALUES(?,?,1,?)`, id, target, string(data))
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE conversation_proposals SET pending=?,record=? WHERE conversation=? AND target=? AND pending`, p.State == "pending", string(data), id, target)
+		_, err = tx.ExecContext(ctx, `UPDATE conversation_proposals SET target=?,pending=?,record=? WHERE conversation=? AND target=? AND pending`, p.Note.ID, p.State == "pending", string(data), id, target)
 	}
-	if err != nil {
-		return p, err
-	}
-	// A refinement changes neither pending count nor transcript. Invalidate
-	// the idle detail cache in other tabs without publishing a note event.
-	if _, err = tx.ExecContext(ctx, `UPDATE conversation_turns SET updated_at=? WHERE id=? AND turn=?`, now(), id, turn); err != nil {
-		return p, err
-	}
-	return p, tx.Commit()
+	return p, err
 }
 
 func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
@@ -415,6 +435,7 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	setMoveVersions(ps)
 	writeJSON(w, 200, ps)
 }
 
@@ -422,19 +443,17 @@ func (s *server) propose(w http.ResponseWriter, r *http.Request) {
 	s.changeProposal(w, r, "propose")
 }
 
-func (s *server) withdrawProposal(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Fab-Client") != "chief" || r.Header.Get("X-Fab-Persistent") != "1" {
-		httpError(w, 403, errors.New("only a conversation chief can withdraw a proposal"))
-		return
-	}
-	s.changeProposal(w, r, "withdraw")
-}
-
 func (s *server) reviewProposal(w http.ResponseWriter, r *http.Request) {
-	if !ownerNoteAction(w, r) {
+	action := r.PathValue("action")
+	if action == "withdraw" || action == "move" {
+		if r.Header.Get("X-Fab-Client") != "chief" || r.Header.Get("X-Fab-Persistent") != "1" {
+			httpError(w, 403, errors.New("only a conversation chief can "+action+" a proposal"))
+			return
+		}
+	} else if !ownerNoteAction(w, r) {
 		return
 	}
-	s.changeProposal(w, r, r.PathValue("action"))
+	s.changeProposal(w, r, action)
 }
 
 func (s *server) changeProposal(w http.ResponseWriter, r *http.Request, action string) {

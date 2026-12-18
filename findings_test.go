@@ -345,7 +345,19 @@ func TestFindingProposal(t *testing.T) {
 		req.Version = p.Version
 		return req
 	}
-	a, b := propose("new/one"), propose("new/two")
+	a, b := propose("new/draft"), propose("new/two")
+	ps, err := st.proposals(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setMoveVersions(ps)
+	moved, err := (&Runner{Store: st}).changeProposal(ctx, id, "move", proposalRequest{
+		Turn: 1, Note: a.Note, Version: ps[0].MoveVersion, To: "new/one", Reason: "First follow-up",
+	})
+	if err != nil || moved.Finding != a.Finding || moved.Snapshot != ps[0].Snapshot {
+		t.Fatal(moved, err)
+	}
+	a.Note.ID, a.Version = "new/one", moved.Version
 	if len(queryFindings(t, st, "q=pause").Rows[0].Tasks) != 0 {
 		t.Fatal("linked pending draft")
 	}
