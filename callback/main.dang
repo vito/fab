@@ -47,13 +47,19 @@ type Callback {
   """
   request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
     chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false, gateRead: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
-    # Host.service.ports only works while bound. The tunnel lands on
-    # localhost; send that Host to pass the DNS-rebinding guard.
-    let endpoint = fab.endpoint rescue { err: Error! => "fab:7070" }
-    let port = endpoint.split(":").takeLast[0] ?? "7070"
+    let endpoints = fab.endpoints
+    if (endpoints.length != 1) { raise "Expected a single fab service endpoint" }
+    let name = endpoints[0]!
+    let tcp = fab.endpointByName(name).tcpPort
+    if (tcp == null) { raise "Expected a TCP endpoint for fab" }
+    # Host.service can expose a dynamic binding (port 0). Pin only the
+    # client-facing port; the tunnel still targets fab's actual listen port.
+    let port = if (tcp == 0) { 80 } else { tcp }
+    let service = if (tcp == 0) { fab.withTcpPort(name, port) } else { fab }
     let method = if (body == null) { "GET" } else { "POST" }
     let mode = if (gateRead and body == null) { "gate-read" } else if (body == null or replay) { "retry" } else { "once" }
-    let c = client.withServiceBinding("fab", fab)
+    # The tunnel lands on localhost; send that Host to pass the DNS-rebinding guard.
+    let c = client.withServiceBinding("fab", service)
       .withEnvVariable("NONCE", Random.string)
     let args = ["sh", "/callback", mode, `http://fab:${port}${path}`]
     if (chief) { args += ["-H", "X-Fab-Client: chief"] }

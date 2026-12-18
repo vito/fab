@@ -86,6 +86,15 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert { loggedOutWeb.tools.split("\n").filter { l => l.hasPrefix("## ") } == plain }
   assert { loggedInWeb.tools.split("\n").filter { l => l.hasPrefix("## ") } == tools }
 
+  # Exercise an actual web chief tool call with the dynamic TCP binding
+  # a Host.service tunnel can present before the first request.
+  let tunnel = svc.withTcpPort(svc.endpoints[0]!, 0)
+  let runner = Dagger.factory(ws: source, fab: tunnel)
+  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"overview"}]}]`
+  let seed = agent(runner.chief(history: history, model: "recording/W10=")).seed
+  let overview = chiefToolResults(seed, [{{kind: "TOOL_CALL", callId: "overview", toolName: "overview", arguments: "{}"}}])[0]!
+  assert(message: overview.text) { !overview.errored and overview.text.contains("WORKSTREAMS · ") }
+
   let local = source.withNewFile("example.txt", "one\ntwo\nthree\n")
   let short = f.read(source: local, filePath: "example.txt", limit: 4)
   assert(message: short) { short.split("\n").length == 3 and short.hasSuffix("3→three") }
