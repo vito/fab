@@ -445,6 +445,35 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let asked = nextState(closed)
   assert { parsed(stepOf(f, asked, ev("tick"), none)).transitions.isEmpty }
 
+  # CLOSED synced the round, but either answer still writes. The ref
+  # matches at write time; the returned PR already has a different head.
+  let racingGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/'*) echo h1 ;;
+      'pr list '*) ;;
+      'pr create '*) echo u8 ;;
+      'pr view u8 '*) echo 8 ;;
+      'pr reopen 7 '*) ;;
+      'pr view 7 '*|'pr view 8 '*) printf '%s\tu%s\tOPEN\ttrue\tmoved\tmain\n' "$3" "$3" ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  ["Reopen", "Open a new PR"].each { choice =>
+    let reopen = choice == "Reopen"
+    let race = f.deliverWith(state: asked, gh: racingGh, reopen: reopen)
+    let observed: {{error: String}}! = JSON.decode(race)
+    assert(message: race) { (observed.error ?? "").contains("moved after review") }
+    let refused = parsed(stepOf(f, asked, answerEv("Q-1", choice), race)).state
+    let number = if (reopen) { 7 } else { 8 }
+    assert { refused.workstream.phase == "failed" and refused.prs.any { p => p.number == number and p.state == "OPEN" } }
+    # The decision also checks raw receipts, independent of the observer.
+    let raw = JSON.encode({{pulls: [{{repo: "vito/fab", branch: branch1, number: number, state: "OPEN", head: "moved"}}]}})
+    assert { parsed(stepOf(f, asked, answerEv("Q-1", choice), raw)).state.workstream.phase == "failed" }
+  }
+  let poll = parsed(stepOf(f, opened, ev("tick"), f.deliverWith(state: opened, gh: racingGh)))
+  assert { poll.state.workstream.phase == "deliver" and poll.questions.isEmpty }
+
   # Reopen: gh reopened it; still delivering.
   let ro = parsed(stepOf(f, asked, answerEv("Q-1", "Reopen"), prIn(7, "OPEN")))
   assert { ro.transitions.isEmpty and ro.state.questions.isEmpty and ro.state.prs[0]!.state == "OPEN" }
@@ -801,6 +830,40 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   assert { finalStack.prs.map { p => p.state } == ["MERGED", "MERGED", "MERGED"] }
 
   let closed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("CLOSED", "OPEN", "")))
+  # Replacing the closed bottom PR rewrites the dependency on #12.
+  # A drifted view must stop before that edit, even on a linking retry.
+  let replacementGh = '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/fab/typo/1-core '*) echo s1 ;;
+      'api '*'/heads/fab/typo/2-docs '*) echo s2 ;;
+      'pr list '*) ;;
+      'pr create '*) echo u13 ;;
+      'pr view u13 '*) echo 13 ;;
+      'pr view 13 '*) printf '13\tu13\tOPEN\ttrue\ts1\tmain\n' ;;
+      'pr view 12 '*)
+        head=s2
+        if [ "$ACTION" = race ]; then head=moved; fi
+        printf '12\tu12\tOPEN\ttrue\t%s\tfab/typo/1-core\n' "$head" ;;
+      'pr edit 12 '*) grep -q 'Depends on #13' /tmp/body.md ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  '''
+  let pendingLink = ""
+  ["body", "view"].each { action =>
+    let ghRace = directory.withNewFile("gh", replacementGh.replace("= race", "= " + action)).file("gh")
+    let beforeLink = if (action == "body") { closed } else { pendingLink }
+    let race = f.deliverWith(state: beforeLink, gh: ghRace)
+    let obs: {{error: String, pulls: [{{number: Int!}}!]!}}! = JSON.decode(race)
+    assert(message: race) { (obs.error ?? "").contains("2-docs moved after review") and obs.pulls.length == (if (action == "body") { 3 } else { 2 }) }
+    let event = if (action == "body") { answerEv("Q-1", "Open a new PR") } else { ev("tick") }
+    let refused = stepOf(f, beforeLink, event, race)
+    assert { parsed(refused).state.prs.any { p => p.number == 13 } and phaseOf(nextState(refused)) == "failed" }
+    if (action == "body") {
+      pendingLink = nextState(stepOf(f, nextState(refused), answerEv("Q-2", "Retry"), none))
+      assert { deliverPlanOf(f, pendingLink, "").map { a => a.action } == ["view", "view"] }
+    }
+  }
   # A read failure before the closed layer must preserve the owner's
   # choice through automatic polling and explicit Retry alike.
   let upperClosed = nextState(stepOf(f, nextState(o2), ev("tick"), stackPulls("OPEN", "CLOSED", "")))
@@ -884,6 +947,9 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
   '''
   let pollOutage = directory.withNewFile("gh", "#!/bin/sh\nFAIL=yes\n" + pollScript).file("gh")
   let readOnly = directory.withNewFile("gh", "#!/bin/sh\n" + pollScript).file("gh")
+  let racedPoll = JSON.encode({{pulls: [{{repo: "vito/fab", branch: "fab/typo/1-core", number: 11, state: "OPEN", head: "moved"}}], pollError: "#12 offline"}})
+  let stopped = parsed(stepOf(f, closed, answerEv("Q-1", "Reopen"), racedPoll)).state
+  assert { stopped.failure!.error.contains("1-core moved after review") and stopped.prs[0]!.state == "OPEN" }
   let reopenedLower = stepOf(f, closed, answerEv("Q-1", "Reopen"), f.deliverWith(state: closed, gh: pollOutage, reopen: true))
   assert { parsed(reopenedLower).notes.any { n => n.contains("offline") } }
   let polling = nextState(reopenedLower)

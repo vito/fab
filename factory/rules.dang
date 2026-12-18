@@ -656,11 +656,17 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
 }
 
 # The ref check and the write are not atomic. An OPEN response at a
-# different head must not sync this verdict. Subsequent merge polls are
-# observations only: the owner can still update a branch before merging.
+# different head must not sync this verdict. CLOSED can already have
+# synced the round, but both answers (open or reopen) still write, as
+# does finishing a pending stack link. Only exempt read-only merge polls.
 let deliveryHeadError(s: State!, pulls: [Pull!]!): String {
-  if (s.synced < s.round.gate) {
-    let moved = activeLayers(s).find { l =>
+  let layers = activeLayers(s)
+  let writes = s.stackPending or layers.any { l =>
+    let action = layerAction(s, l, false)
+    action != "view" and action != "merged"
+  }
+  if (writes) {
+    let moved = layers.find { l =>
       pulls.any { p => p.branch == l.branch and p.state == "OPEN" and p.head != "" and p.head != l.head }
     }
     if (moved != null) {
@@ -671,7 +677,9 @@ let deliveryHeadError(s: State!, pulls: [Pull!]!): String {
 }
 
 let delivering(d: Step!, o: Observed!): Step! {
-  if (o.error == null and o.pollError == null) {
+  # A later poll failure must not hide a raced write and turn the next
+  # tick into a read-only poll of its receipt.
+  if (o.error == null) {
     o.error = deliveryHeadError(d.state, o.pulls)
   }
   # Remember possible creates even on a branch with older receipts. A
