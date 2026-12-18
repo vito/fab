@@ -90,9 +90,19 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
     assert(message: exposed) { exposed.contains("## recordFinding") and exposed.contains("## completeReview") and !exposed.contains("## classifyFinding") and !exposed.contains("## request") }
     assert { exposed.contains("promised outcome") and exposed.contains("who relies") }
     assert { exposed.contains("full sequence is plausible") }
+    assert(message: exposed) { exposed.contains("publicClaim") and exposed.contains("publicExpected") and exposed.contains("cannot see this review") }
+    # Only the second finder, the editor's lead below, says it publicly.
+    let says = if (i == 1) { "The module path names `vito/fab` in issue #7." } else { "" }
     seat.recordFinding(claim: "problem", layer: 2, severity: RecorderSeverity.IMPORTANT, worth: "private impact", fix: "private fix", causedByChange: true,
-      paths: ["go.mod", "missing"], lines: [1, 2], evidence: ["module github.com/vito/fab", "nothing"])
+      paths: ["go.mod", "missing"], lines: [1, 2], evidence: ["module github.com/vito/fab", "nothing"],
+      publicClaim: says, publicImpact: if (i == 1) { "Imports resolve against it." } else { "" })
     if (i == 0) {
+      let unclaimed = seat.recordFinding(claim: "x", severity: RecorderSeverity.NIT, worth: "w", fix: "f", causedByChange: true, paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"],
+        publicImpact: "an impact without a claim") rescue { e: Error! => "refused: " + e.message }
+      let linked = seat.recordFinding(claim: "x", severity: RecorderSeverity.NIT, worth: "w", fix: "f", causedByChange: true, paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"],
+        publicClaim: "see https://fab.internal/x") rescue { e: Error! => "refused: " + e.message }
+      assert(message: unclaimed) { unclaimed.contains("refused: ") and unclaimed.contains("publicClaim") }
+      assert(message: linked) { linked.contains("refused: ") and linked.contains("without links") }
       seat.recordFinding(claim: "stale", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["missing!"])
       seat.recordFinding(claim: "taste", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"])
     }
@@ -116,8 +126,16 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   """)
   let triage: {{complete: Boolean!, findings: [{{sources: [Int!]!}}!]!, body: String!}}! = JSON.decode(jevResult)
   assert(message: jevResult) { triage.complete and triage.findings.length == 1 and triage.findings[0]!.sources == [1, 5] and triage.body.contains("70%") }
+  # The public summary crosses the journal, the editor's merge and Jev's
+  # (whose lead gave none), and reaches the pull request screened.
+  [review, jevResult].each { out =>
+    let said: {{findings: [{{public: {{claim: String!, impact: String!}}}}!]!}}! = JSON.decode(out)
+    assert(message: out) { said.findings[0]!.public.claim == "The module path names `vito/fab` in issue #7." and said.findings[0]!.public.impact == "Imports resolve against it." }
+  }
   let state = inGate(f)
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
+  let shown = deliverPlanOf(f, blocked, "")[0]!.body
+  assert(message: shown) { shown.contains("- **R1-F1 · IMPORTANT** · `go.mod:1`\n  The module path names `vito/fab` in issue `#7`.\n  - Impact: Imports resolve against it.\n  - Status: open, no answer recorded") and !shown.contains("private") }
   checkMateriality(source, f)
   checkMixedTriage(source, f, blocked)
   assert(message: blocked) { phaseOf(blocked) == "build" }
@@ -157,13 +175,13 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert { review.findings[0]!.identities == ["1:1"] and review.findings[1]!.identities == ["2:2"] and review.findings[1]!.regressions == ["1:1"] }
   assert { review.verification[0]!.status == "RESTATED" and review.verification[0]!.answer.commit == "abc1234" }
   let body = deliverPlanOf(f, state, "")[0]!.body
-  assert(message: body) { body.contains("fixed in abc1234; restated in round 2") and body.contains("PRE-EXISTING #3") and !body.contains("#99") and !body.contains("private") }
+  assert(message: body) { body.contains("Status: reported fixed in abc1234; still open in round 2 as R2-F1") and body.contains("- **R2-F3 · PRE-EXISTING**") and !body.contains("#99") and !body.contains("F99") and !body.contains("private") }
   let changed = nextState(stepOf(f, state, steerEv("again"), none))
   let regate = nextState(stepOf(f, changed, settledEv(builderH), builder.replace("abc1234", " abcdef0 ")))
   let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
-  assert { phaseOf(advisory) == "deliver" and deliverPlanOf(f, advisory, "")[0]!.body.contains("PRE-EXISTING #1") }
+  assert { phaseOf(advisory) == "deliver" and deliverPlanOf(f, advisory, "")[0]!.body.contains("- **R3-F1 · PRE-EXISTING**") }
   let historical = deliverPlanOf(f, regate, "")[0]!.body
-  assert(message: historical) { historical.contains("fixed in abc1234; restated in round 2; later answer: fixed in abcdef0") }
+  assert(message: historical) { historical.contains("reported fixed in abc1234; still open in round 2 as R2-F1; later answer: reported fixed in abcdef0") }
   let legacy = '''
     {"workstream":{"id":"typo","title":"Test","repo":"vito/fab","phase":"gate"},"round":{"gate":1},
      "lastGate":{"round":1,"head":"h1","verdict":"BLOCK","report":"BLOCK · private count\nIMPORTANT:\n- #1 a:1 — private claim\n- #2 b:2 — private"},
@@ -175,11 +193,11 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
   let public = deliverPlanOf(f, mixed, "")[0]!.body
-  assert(message: public) { !public.contains("private") and public.contains("declined; resolved or answered in round 3") and public.contains("no answer recorded; resolved or answered in round 3") }
+  assert(message: public) { !public.contains("private") and public.contains("Status: declined; not restated in round 3") and public.contains("Status: no answer recorded; not restated in round 3") }
   let settled = nextState(stepOf(f, back, ev("tick"), """
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
-  assert { settled.contains("RESOLVED_OR_ANSWERED") and deliverPlanOf(f, settled, "")[0]!.body.contains("resolved or answered in round 2") }
+  assert { settled.contains("RESOLVED_OR_ANSWERED") and deliverPlanOf(f, settled, "")[0]!.body.contains("Status: reported fixed in abc1234; not restated in round 2") }
   null
 }
 
@@ -276,7 +294,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
     let after = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
     assert(message: review) { phaseOf(after) == "deliver" and review.contains("ADVISORY") and review.contains("DECISIONS TO RECORD") }
     if (i == 0) {
-      assert { deliverPlanOf(f, after, "")[0]!.body.contains("fixed in abc1234; restated in round 2") }
+      assert { deliverPlanOf(f, after, "")[0]!.body.contains("reported fixed in abc1234; still open in round 2 as R2-") }
     } else {
       assert { review.contains("\"regressions\":[\"1:1\"]") }
     }

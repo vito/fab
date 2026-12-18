@@ -267,7 +267,8 @@ type Factory {
     its state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft,
     head). Each body is the builder's, then fab's footer: Dagger
     Cloud trace links (builders, each gate round's agents), this layer's
-    findings from every round with how each was addressed, "Built by fab".
+    open findings with their screened public summaries, earlier rounds
+    folded with how each finding was addressed, "Built by fab".
     Unattributed findings appear separately on the top pull request.
     Never the brief, never a link to fab. A stack is linked with `gh stack
     link`; where stacks are not enabled (exit 9) each body above the bottom

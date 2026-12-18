@@ -545,17 +545,27 @@ func countNumbered(prs []map[string]any) int {
 // Preview the first stack verdict in the demo report. There is no GitHub
 // or Cloud in the demo. Only locations and dispositions go on the drafts.
 func demoStackFindings(s demoState, layer int) string {
-	answer, verification := "no answer recorded", ""
-	if len(s.Gates) > 1 {
-		verification = fmt.Sprintf("; resolved or answered in round %d", s.Gates[1].Round)
+	round := s.Gates[0].Round
+	status := func(answer string) string {
+		if len(s.Gates) > 1 {
+			return fmt.Sprintf("%s; not restated in round %d", answer, s.Gates[1].Round)
+		}
+		if answer == "no answer recorded" {
+			return "open, no answer recorded"
+		}
+		return "open; " + answer + ", not reviewed again yet"
+	}
+	entry := func(n int, place, answer string) string {
+		return fmt.Sprintf("- **R%d-F%d · NIT** · `%s`\n  Status: %s", round, n, place, status(answer))
 	}
 	if layer == 1 {
+		answer := "no answer recorded"
 		if len(s.Answers) > 0 {
-			answer = "fixed in d0c5f1a"
+			answer = "reported fixed in d0c5f1a"
 		}
-		return "- NIT #1 `core.go:12` → **" + answer + verification + "**"
+		return entry(1, "core.go:12", answer)
 	}
-	return fmt.Sprintf("- NIT #2 `view.elm:30` → **%[1]s**\n\n#### Unattributed findings\n\n- NIT #3 `README.md:8` → **%[1]s**", answer+verification)
+	return entry(2, "view.elm:30", "no answer recorded") + "\n\n#### Unattributed findings\n\n" + entry(3, "README.md:8", "no answer recorded")
 }
 
 // Standalone studies, never injected into a real reporter's prompt or output.

@@ -491,6 +491,7 @@ type FabDev {
   factoryFooter(source: Workspace!): Void @check {
     print(checkFactoryFooter(factory(ws: source)))
     print(checkStackFooters(factory(ws: source)))
+    print(checkPublicFindings(factory(ws: source)))
     null
   }
 

@@ -1737,6 +1737,9 @@ type GateFinding {
   number: Int!
   place: String! = ""
   claim: String! = ""
+  # "round:number" references this finding continues; empty for reports.
+  identities: [String!]! = []
+  public: PublicSummary = null
 }
 
 # The numbered findings of a gate report, in order. Section headings are
@@ -1876,10 +1879,36 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   ["Traces: " + parts.join(" · ")]
 }
 
-# fab's footer under every pull request's body: trace links, each gate
-# round's findings folded with how each was addressed, and a "Built by fab"
-# line. Deterministic, compact, for auditing; never the brief, never a link
-# to fab.
+# A round's findings on one layer's pull request: its own, and on the top
+# one, those no current layer owns.
+type LayerFindings {
+  own: [GateFinding!]! = []
+  other: [GateFinding!]! = []
+}
+
+let layerFindings(g: LastGate!, layer: Layer!, branches: [String!]!): LayerFindings! {
+  let stack = branches.length > 1
+  let single = g.branches.length == 1 and g.branches[0] == layer.branch
+  let own: [GateFinding!]! = []
+  let other: [GateFinding!]! = []
+  gateFindings(g).each { f =>
+    # Match by reviewed branch, not today's layer number. Older reviews,
+    # invalid numbers and replaced branches go to the top PR only.
+    let branch = findingBranch(g, f.layer)
+    if (!stack or single or branch == layer.branch) {
+      own += [f]
+    } else if (layer.layer == branches.length and !branches.contains(branch)) {
+      other += [f]
+    }
+  }
+  LayerFindings(own: own, other: other)
+}
+
+# fab's footer under every pull request's body: trace links; the latest
+# verdict with this layer's findings in full, then earlier findings still
+# open or unconfirmed; each earlier round folded with how each finding was
+# addressed; and a "Built by fab" line. Deterministic, for maintainers
+# without fab: never the brief, private prose or a link to fab.
 let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   let gs = gatesOf(s)
   let branches = layersOf(s).map { l => l.branch }
@@ -1889,41 +1918,50 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   if (!traces.isEmpty) {
     lines += traces + [""]
   }
-  gs.each { g =>
+  if (gs.isEmpty) {
+    lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
+    lines += ["<sub>Built by fab.</sub>"]
+    return lines.join("\n")
+  }
+  let lg = gs[gs.length - 1]!
+  let earlier = gs.dropLast(1)
+  let current = layerFindings(lg, layer, branches)
+  let unsettled: [String!]! = []
+  earlier.each { g =>
+    let x = layerFindings(g, layer, branches)
+    unsettled += (x.own + x.other).filter { f => fateOf(s, g, f).open }.map { f => historyEntry(s, g, f) }
+  }
+  let open = current.own.length + current.other.length + unsettled.length
+  let whole = stack and !(lg.branches.length == 1 and lg.branches[0] == layer.branch)
+  let count = (if (open == 0) { "no open findings" } else if (open == 1) { "1 open finding" } else { `${open} open findings` }) + (if (stack) { " in this pull request" } else { "" })
+  lines += [`**Review gate round ${lg.round}: ${lg.verdict}**` + (if (whole) { " (whole stack)" } else { "" }) + ` at ${short(lg.head)} · ${count}`, ""]
+  if (!current.own.isEmpty) {
+    lines += [current.own.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
+  }
+  if (!current.other.isEmpty) {
+    lines += ["#### Unattributed findings", "", current.other.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
+  }
+  if (!unsettled.isEmpty) {
+    lines += ["#### Earlier findings still open or unconfirmed", "", unsettled.join("\n"), ""]
+  }
+  if (lg.round != s.round.gate) {
+    lines += [`Gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway.`, ""]
+  }
+  earlier.each { g =>
     let fs = gateFindings(g)
     let single = g.branches.length == 1 and g.branches[0] == layer.branch
     let scope = if (stack and !single) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
     let summary = `Review gate round ${g.round}: ${g.verdict} · ${scope} at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
-    let own: [String!]! = []
-    let other: [String!]! = []
-    fs.each { f =>
-      # Match by reviewed branch, not today's layer number. Older reviews,
-      # invalid numbers and replaced branches go to the top PR only.
-      let branch = findingBranch(g, f.layer)
-      if (!stack or single or branch == layer.branch) {
-        own += [publicFinding(s, g, f)]
-      } else if (layer.layer == branches.length and !branches.contains(branch)) {
-        other += [publicFinding(s, g, f)]
-      }
-    }
-    lines += own
-    if (!other.isEmpty) {
-      if (!own.isEmpty) { lines += [""] }
-      lines += ["#### Unattributed findings", ""] + other
-    } else if (own.isEmpty) {
+    let x = layerFindings(g, layer, branches)
+    lines += x.own.map { f => historyEntry(s, g, f) }
+    if (!x.other.isEmpty) {
+      if (!x.own.isEmpty) { lines += [""] }
+      lines += ["#### Unattributed findings", ""] + x.other.map { f => historyEntry(s, g, f) }
+    } else if (x.own.isEmpty) {
       lines += [if (stack) { "No findings for this layer." } else { "No findings." }]
     }
-    lines += ["", "</details>"]
-  }
-  if (gs.isEmpty) {
-    lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
-  } else {
-    let lg = gs[gs.length - 1]!
-    if (lg.round != s.round.gate) {
-      lines += ["", `Gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway.`]
-    }
-    lines += [""]
+    lines += ["", "</details>", ""]
   }
   lines += ["<sub>Built by fab.</sub>"]
   lines.join("\n")

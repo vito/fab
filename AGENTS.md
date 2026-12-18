@@ -64,8 +64,10 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - Merging is the owner's. fab opens **draft** PRs and never merges.
 - **PR descriptions never link to fab**: it's private. They link to Dagger
   Cloud traces only. Never quote the owner's brief in a PR; the builder
-  writes the body, and fab appends a deterministic footer (traces, folded
-  gate findings with how each was addressed, "Built by fab").
+  writes the body, and fab appends a deterministic footer (traces, gate
+  findings with how each was addressed, earlier rounds folded, "Built by
+  fab"). Only structured audit fields and reviewers' screened public
+  summaries reach it, never private review prose.
 - Builders' GitHub access is **read-only**. fab opens and edits PRs with its
   own token. Builders push their branches with committer, approved through
   the prompt queue.
