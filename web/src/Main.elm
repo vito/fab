@@ -285,7 +285,7 @@ route shared url =
             |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
     else if path == "/usage" then
-        Usage.init (q "window") (q "ws") |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
+        Usage.init (q "window") (q "ws") (q "metric") |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
 
     else if path == "/sessions" then
         Sessions.init shared |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)

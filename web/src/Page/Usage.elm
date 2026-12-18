@@ -34,13 +34,29 @@ windows =
     [ "24h", "7d", "30d", "all" ]
 
 
-init : String -> String -> ( Model, Cmd Msg )
-init window ws =
+init : String -> String -> String -> ( Model, Cmd Msg )
+init window ws metric =
     let
         period =
             if List.member window windows then window else if ws == "" then "24h" else "all"
+
+        sort =
+            case metric of
+                "reads" -> Reads
+                "output" -> Output
+                _ -> Input
     in
-    update Refresh (Model period ws Input Nothing)
+    update Refresh (Model period ws sort Nothing)
+
+
+usageLink : Metric -> String -> String -> String
+usageLink metric window ws =
+    Api.usageHref window ws
+        ++ (case metric of
+                Input -> ""
+                Reads -> "&metric=reads"
+                Output -> "&metric=output"
+           )
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -60,7 +76,7 @@ view : Model -> { title : String, body : List (Html Msg) }
 view m =
     let
         period key =
-            a [ href (Api.usageHref key m.ws), classList [ ( "on", key == m.window ) ] ]
+            a [ href (usageLink m.sort key m.ws), classList [ ( "on", key == m.window ) ] ]
                 [ text (if key == "all" then "All time" else key) ]
     in
     { title = "Token usage · fab"
@@ -73,7 +89,7 @@ view m =
                 ]
             , Ui.when (m.ws /= "")
                 (div [ class "page-sub" ]
-                    [ a [ href (Api.usageHref m.window "") ] [ text "All workstreams" ]
+                    [ a [ href (usageLink m.sort m.window "") ] [ text "All workstreams" ]
                     , a [ class "mono", href (Api.wsHref m.ws) ] [ text m.ws ]
                     ]
                 )
@@ -107,6 +123,12 @@ dashboard m report =
         [ div [ class "page-sub" ]
             [ text ("Agents first recorded " ++ start ++ "before " ++ stamp report.until ++ " UTC. Whole snapshots, not call times.") ]
         , sources report
+        , if report.total.calls > 0 then
+            charts m report.total ranked
+
+          else
+            Ui.when (not (List.isEmpty ranked))
+                (div [ class "card usage-empty" ] [ text "No measured calls to chart. Refresh to check for new counters." ])
         , if List.isEmpty ranked then
             div [ class "card usage-empty" ] [ text "No retained factory agents in this window." ]
 
@@ -117,13 +139,13 @@ dashboard m report =
                         [ strong [] [ text (Ui.plural (List.length ranked) "workstream") ]
                         , div [ class "small muted" ] [ text ("Ranked by " ++ String.toLower (label m.sort)) ]
                         ]
-                        :: List.map (heading m.sort report.total) metrics
+                        :: List.map (heading m.sort) metrics
                     )
-                , Keyed.node "div" [] (List.map (streamRow m report.total) ranked)
+                , Keyed.node "div" [] (List.map (streamRow m) ranked)
                 ]
         , Ui.when (not (List.isEmpty ranked))
             (div [ class "small muted" ]
-                [ text "Bars show each workstream’s share of the measured tokens for that metric. Select a metric to rank by it. Expand a workstream for build and gate rounds." ])
+                [ text "Expand a workstream for build and gate rounds. Only measured tokens contribute to the totals." ])
         ]
 
 
@@ -184,31 +206,172 @@ tokens metric group =
     if group.calls == 0 then "—" else number (amount metric group)
 
 
-heading : Metric -> UsageGroup -> Metric -> Html Msg
-heading sort total metric =
+metricButton : Metric -> Metric -> List (Html Msg) -> Html Msg
+metricButton sort metric =
     button
         [ classList [ ( "on", sort == metric ) ], onClick (Rank metric)
         , attribute "aria-pressed" (if sort == metric then "true" else "false")
-        , title ("Rank by " ++ String.toLower (label metric))
-        ]
-        [ span [] [ text (label metric), Ui.when (sort == metric) (Ui.icon Icon.chevronDown) ]
-        , strong [] [ text (tokens metric total) ]
+        , title ("Chart and rank by " ++ String.toLower (label metric))
         ]
 
 
-streamRow : Model -> UsageGroup -> ( String, StreamUsage ) -> ( String, Html Msg )
-streamRow m total ( id, stream ) =
+heading : Metric -> Metric -> Html Msg
+heading sort metric =
+    metricButton sort metric
+        [ span [] [ text (label metric), Ui.when (sort == metric) (Ui.icon Icon.chevronDown) ] ]
+
+
+type alias Segment =
+    { name : String, count : Int, measured : Bool }
+
+
+-- Build and report are single groups. Keep every gate round (including
+-- unknown rounds) in the same colour, even on the round-by-round chart.
+byStage : Metric -> List ( String, UsageGroup ) -> List Segment
+byStage metric parts =
+    let
+        stage key =
+            case key of
+                "builder" -> "Build"
+                "report" -> "Report"
+                _ -> "Gate"
+
+        segment name =
+            let
+                groups =
+                    List.filter (\( key, _ ) -> stage key == name) parts |> List.map Tuple.second
+            in
+            Segment name (List.sum (List.map (amount metric) groups)) (List.any (\g -> g.calls > 0) groups)
+    in
+    List.map segment [ "Build", "Gate", "Report" ]
+
+
+colour : Segment -> String
+colour s =
+    "var(--usage-" ++ String.toLower s.name ++ ")"
+
+
+percent : Int -> Int -> String
+percent n total =
+    String.fromFloat (100 * toFloat n / toFloat (max 1 total)) ++ "%"
+
+
+segmentValue : Segment -> String
+segmentValue s =
+    if s.measured then number s.count else "—"
+
+
+charts : Model -> UsageGroup -> List ( String, StreamUsage ) -> Html Msg
+charts m total ranked =
+    let
+        card metric =
+            metricButton m.sort metric
+                [ span [] [ text (label metric) ]
+                , strong [] [ text (tokens metric total) ]
+                ]
+
+        parts =
+            List.concatMap (Tuple.second >> .parts) ranked
+
+        bars =
+            if m.ws == "" then
+                ranked
+                    |> List.filter (\( _, s ) -> s.total.calls > 0)
+                    |> List.take 6
+                    |> List.map (\( id, s ) -> ( id, s.total, s.parts ))
+
+            else
+                parts
+                    |> List.sortBy (partOrder << Tuple.first)
+                    |> List.map (\( key, g ) -> ( partLabel key, g, [ ( key, g ) ] ))
+
+        peak =
+            List.map (\( _, g, _ ) -> amount m.sort g) bars |> List.maximum |> Maybe.withDefault 0
+
+        chartTitle =
+            if m.ws == "" then "Top workstreams" else "Build & gate rounds"
+    in
+    div [ class "usage-charts" ]
+        [ div [ class "usage-metrics" ] (List.map card metrics)
+        , div [ class "card usage-bars" ]
+            [ Html.h2 [] [ text chartTitle, span [ class "small muted" ] [ text (label m.sort) ] ]
+            , div [ class "usage-plot" ] (List.map (bar m peak) bars)
+            ]
+        , stageChart m (amount m.sort total) (byStage m.sort parts)
+        ]
+
+
+bar : Model -> Int -> ( String, UsageGroup, List ( String, UsageGroup ) ) -> Html Msg
+bar m peak ( name, group, parts ) =
+    let
+        segments =
+            byStage m.sort parts
+
+        tip =
+            name ++ " · " ++ label m.sort ++ " " ++ tokens m.sort group ++ " · " ++ coverage group
+                ++ (if m.ws == "" then
+                        "\n" ++ String.join " · " (List.map (\s -> s.name ++ " " ++ segmentValue s) segments)
+
+                    else
+                        ""
+                   )
+
+        segment s =
+            span [ style "width" (percent s.count peak), style "background" (colour s) ] []
+
+        row =
+            if m.ws == "" then
+                a [ class "usage-bar", href (usageLink m.sort m.window name), title tip, attribute "aria-label" tip ]
+
+            else
+                div [ class "usage-bar", title tip ]
+    in
+    row
+        [ span [ class (if m.ws == "" then "ellipsis mono" else "") ] [ text name ]
+        , span [ class "usage-stack" ] (List.map segment segments)
+        , strong [] [ text (tokens m.sort group) ]
+        ]
+
+
+stageChart : Model -> Int -> List Segment -> Html msg
+stageChart m total segments =
+    let
+        stops offset remaining =
+            case remaining of
+                [] -> []
+                s :: rest ->
+                    (colour s ++ " " ++ percent offset total ++ " " ++ percent (offset + s.count) total)
+                        :: stops (offset + s.count) rest
+
+        fill =
+            if total == 0 then
+                "var(--border-soft)"
+
+            else
+                "conic-gradient(" ++ String.join "," (stops 0 segments) ++ ")"
+
+        key s =
+            div []
+                [ span [ class "usage-swatch", style "background" (colour s) ] []
+                , text s.name
+                , strong [] [ text (segmentValue s) ]
+                ]
+    in
+    div [ class "card usage-stages" ]
+        [ Html.h2 [] [ text (if m.ws == "" then "All workstreams by stage" else "By stage") ]
+        , div [ class "usage-split" ]
+            [ div [ class "usage-ring", style "background" fill ] [ span [] [ text (label m.sort) ] ]
+            , div [ class "usage-key" ] (List.map key segments)
+            ]
+        ]
+
+
+streamRow : Model -> ( String, StreamUsage ) -> ( String, Html Msg )
+streamRow m ( id, stream ) =
     let
         cell metric =
-            let
-                share =
-                    100 * toFloat (amount metric stream.total) / toFloat (max 1 (amount metric total))
-            in
             span [ class "usage-value", classList [ ( "on", m.sort == metric ) ] ]
-                [ value metric stream.total
-                , Ui.when (stream.total.calls > 0)
-                    (span [ class "usage-track" ] [ span [ style "width" (String.fromFloat share ++ "%") ] [] ])
-                ]
+                [ value metric stream.total ]
 
         part ( key, group ) =
             div [ class "usage-grid usage-part" ]
@@ -228,7 +391,7 @@ streamRow m total ( id, stream ) =
         , div [] (List.map part (List.sortBy (partOrder << Tuple.first) stream.parts))
         , div [ class "page-sub" ]
             [ a [ href (Api.wsHref id) ] [ text "Open workstream", Ui.icon Icon.arrowRight ]
-            , Ui.when (m.window /= "all") (a [ href (Api.usageHref "all" id) ] [ text "All-time usage" ])
+            , Ui.when (m.window /= "all") (a [ href (usageLink m.sort "all" id) ] [ text "All-time usage" ])
             , text "Build combines builder snapshots, including repairs."
             ]
         ]

@@ -32,12 +32,29 @@ try {
   const parts = page.locator('.usage-part');
   await parts.first().waitFor();
   assert.equal(await rows.count(), 1);
-  assert.deepEqual(await page.locator('.usage-head strong').allTextContents(), ['1 workstream', '25,240', '72,000', '2,768']);
+  assert.deepEqual(await page.locator('.usage-metrics strong').allTextContents(), ['25,240', '72,000', '2,768']);
+  assert.deepEqual(await page.locator('.usage-key strong').allTextContents(), ['6,310', '12,620', '6,310']);
+  assert.deepEqual(await page.locator('.usage-bar strong').allTextContents(), Array(4).fill('6,310'));
   assert.deepEqual(await parts.evaluateAll(els => els.map(el => el.firstChild.firstChild.textContent)),
     ['Build', 'Gate round 1', 'Gate round 2', 'Report']);
   for (const part of await parts.all()) {
     assert.deepEqual(await part.locator('.usage-number').allInnerTexts(), ['6,310', '18,000', '692']);
   }
+
+  // After the rerun, Gate accounts for two of the four equal snapshots.
+  const ring = page.locator('.usage-ring');
+  assert.match(await ring.evaluate(el => getComputedStyle(el).backgroundImage), /conic-gradient.*25%.*75%/);
+  await page.getByText('All workstreams', { exact: true }).click();
+  const bars = page.locator('.usage-bar');
+  await bars.first().filter({ hasText: ws }).waitFor();
+  const widths = await bars.first().locator('.usage-stack').evaluate(el =>
+    Array.from(el.children, part => Math.round(100 * part.getBoundingClientRect().width / el.getBoundingClientRect().width)));
+  assert.deepEqual(widths, [25, 50, 25]);
+  await page.locator('.usage-metrics button').nth(1).click();
+  await bars.first().filter({ hasText: '72,000' }).click();
+  await parts.first().waitFor();
+  assert.equal(await ring.innerText(), 'Cached reads');
+  assert.deepEqual(await page.locator('.usage-key strong').allTextContents(), ['18,000', '36,000', '18,000']);
 
   // The demo uses identical counters. Vary them to separate the rankings,
   // including measured zero vs unknown, and an input larger than int32.
@@ -55,8 +72,10 @@ try {
   assert.deepEqual(await rows.last().locator('summary .usage-number').allInnerTexts(), ['—', '—', '—']);
   assert.match(await rows.last().innerText(), /1 message without counters/);
   for (const [label, leader] of [['Cached reads', 'b'], ['Output', 'c'], ['Uncached input', 'd']]) {
-    await page.getByRole('button', { name: new RegExp(label) }).click();
+    await page.locator('.usage-metrics').getByRole('button', { name: new RegExp(label) }).click();
     await ids.first().filter({ hasText: leader }).waitFor();
+    assert.equal(await bars.first().locator('.mono').textContent(), leader);
+    assert.equal(await bars.count(), 3); // measured zeros, but not unknowns
   }
   assert.match(await rows.first().innerText(), /3,000,000,000/);
   await page.setViewportSize({ width: 360, height: 740 });
