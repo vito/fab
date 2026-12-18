@@ -24,7 +24,10 @@ func abandons(q Question, answer string) bool {
 	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
 	a := strings.TrimSpace(first)
 	switch q.Kind {
-	case "failed", "dispatch-lost":
+	case "dispatch-lost":
+		// Require the explicit option, but allow a note on the next line.
+		return a == "Abandon"
+	case "failed":
 		return strings.EqualFold(a, "b") || strings.EqualFold(a, "Abandon")
 	case "pr-closed":
 		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Abandon")

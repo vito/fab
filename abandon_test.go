@@ -108,6 +108,48 @@ func TestAbandonStack(t *testing.T) {
 	}
 }
 
+func TestAbandonDispatchLost(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, true)
+	// Add the uncertainty question to a demo stack with real draft receipts.
+	res, err := r.Store.db.Exec(`INSERT INTO questions (ws, key, kind, text, options, recommended, design, asked_at)
+		VALUES (?, 'lost', 'dispatch-lost', 'Unknown', '["Retry","Abandon"]', '', 1, ?)`, abandonWS, now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := instance - 1
+	url := wsURL(abandonWS) + "/abandon"
+	answer := "/v1/questions/" + urlpkg.PathEscape(questionID(abandonWS, "lost")) + "/answer"
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	confirm := abandonOptions{DeleteOptions: DeleteOptions{Token: p.Token, CloseDraftPRs: true}, Question: "lost", Expected: &instance}
+	for _, bad := range []string{"try again", "Retry\nplease", "retry", "B", "Abandon now"} {
+		call(t, srv, "POST", answer, map[string]any{"answer": bad, "expected": instance}, 400, nil)
+		confirm.Answer = bad
+		call(t, srv, "POST", url, confirm, 409, nil)
+	}
+	call(t, srv, "POST", answer, map[string]any{"answer": "Retry", "expected": stale}, 409, nil)
+	confirm.Answer = "Abandon\nStopping work"
+	call(t, srv, "POST", answer, map[string]any{"answer": confirm.Answer, "expected": instance}, 409, nil)
+	confirm.Expected = &stale
+	call(t, srv, "POST", url, confirm, 409, nil)
+	if len(gh.calls) != 0 {
+		t.Fatal(gh.calls)
+	}
+	confirm.Expected = &instance
+	call(t, srv, "POST", url, confirm, 200, nil)
+	var recorded string
+	if err := r.Store.db.QueryRow(`SELECT answer FROM questions WHERE n=?`, instance).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != confirm.Answer || len(gh.calls) != len(p.Pulls) || len(p.Pulls) < 2 || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(recorded, gh.calls)
+	}
+}
+
 func TestAbandonKeepDrafts(t *testing.T) {
 	for _, stack := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stack=%t", stack), func(t *testing.T) {

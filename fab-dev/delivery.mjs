@@ -330,8 +330,15 @@ try {
   await failed.getByText('Abandon', {exact:true}).click();
   assert(await cleanup.isChecked());
   await preview.getByText('Cancel').click();
-  await page.unroute('**/v1/needs*');
   await page.setViewportSize({width:390,height:844});
+  await visit('/');
+  await column.locator('[data-item^="q:atlas/search:"]').click();
+  await failed.getByRole('radio', {name:'Abandon'}).check();
+  assert.equal(await preview.count(), 0);
+  await failed.getByRole('button', {name:'Send answer'}).click();
+  assert(await cleanup.isChecked());
+  await preview.getByText('Cancel').click();
+  await page.unroute('**/v1/needs*');
   await visit('/');
   await column.locator('[data-item^="q:atlas/search:"]').click();
   await failed.getByText('Abandon', {exact:true}).click();
