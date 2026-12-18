@@ -59,6 +59,38 @@ func TestModels(t *testing.T) {
 	}
 }
 
+func TestCodexEfforts(t *testing.T) {
+	models := Models()
+	for _, tc := range []struct {
+		id     string
+		levels []string
+	}{
+		{"gpt-5.3-codex", []string{"none", "low", "medium", "high", "xhigh"}},
+		{"gpt-5.1-codex", []string{"none", "low", "medium", "high"}},
+		{"gpt-5.1-codex-mini", []string{"none", "medium", "high"}},
+	} {
+		i := slices.IndexFunc(models, func(m CatalogModel) bool {
+			return m.Model == tc.id && m.Provider == "openai-codex"
+		})
+		if i < 0 || !slices.Equal(models[i].Efforts, tc.levels) {
+			t.Errorf("want %s on openai-codex with levels %v", tc.id, tc.levels)
+		}
+		for _, provider := range []string{"openai-codex", ""} {
+			for _, level := range []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+				choice := modelChoice{Model: tc.id, Provider: provider, Effort: level}
+				want := level == "" || slices.Contains(tc.levels, level)
+				if err := choice.validate(); (err == nil) != want {
+					t.Errorf("%+v: want valid=%t, got %v", choice, want, err)
+				}
+			}
+		}
+	}
+	copilot := modelChoice{Model: "gpt-5.3-codex", Provider: "github-copilot", Effort: "xhigh"}
+	if copilot.validate() == nil {
+		t.Error("subscription efforts leaked into Copilot")
+	}
+}
+
 func TestCheckModel(t *testing.T) {
 	for _, ok := range [][2]string{{"", ""}, {"claude-opus-4-6", ""}, {"anthropic/claude-opus-4.6", "openrouter"}, {"recording/W10=", ""}, {"llama3", "local"}} {
 		if err := CheckModel(ok[0], ok[1]); err != nil {

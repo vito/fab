@@ -93,14 +93,27 @@ var Models = sync.OnceValue(func() []CatalogModel {
 				InputPrice:    m.Pricing.Input,
 				OutputPrice:   m.Pricing.Output,
 				Recommended:   m.ID == p.DefaultLargeModelID,
-				Efforts:       modelEfforts(m),
+				Efforts:       modelEfforts(cp.dagger, m),
 			})
 		}
 	}
 	return out
 })
 
-func modelEfforts(m catwalk.Model) []string {
+func modelEfforts(provider string, m catwalk.Model) []string {
+	// Catwalk's OpenAI levels don't describe the subscription endpoint.
+	// Use openai/codex rust-v0.120.0 codex-rs/models-manager/models.json
+	// for its known models, plus "none" to clear Dagger's effort setting.
+	if provider == "openai-codex" {
+		switch m.ID {
+		case "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-max":
+			return []string{"none", "low", "medium", "high", "xhigh"}
+		case "gpt-5.1-codex", "gpt-5-codex":
+			return []string{"none", "low", "medium", "high"}
+		case "gpt-5.1-codex-mini", "gpt-5-codex-mini":
+			return []string{"none", "medium", "high"}
+		}
+	}
 	if !m.CanReason() {
 		return []string{}
 	}
@@ -133,7 +146,10 @@ func (c *modelChoice) validate() error {
 	// restrictions. Match the route, not just the model ID, for listed ones.
 	levels := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 	for _, m := range Models() {
-		if m.Model == c.Model && (m.Provider == c.Provider || m.Group == c.Provider) {
+		// Dagger also routes these Codex-only IDs to the subscription
+		// when an API caller omits the provider.
+		inferredCodex := c.Provider == "" && m.Group == "openai-codex"
+		if m.Model == c.Model && (m.Provider == c.Provider || m.Group == c.Provider || inferredCodex) {
 			levels = m.Efforts
 			break
 		}
