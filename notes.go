@@ -821,10 +821,22 @@ func readNotes(ctx context.Context, db rowQueryer, q NoteQuery) ([]Note, error) 
 	return out, rows.Err()
 }
 
+// Revisions restart when a path is deleted and recreated.
+type questionVersion struct {
+	Rev       int
+	CreatedAt time.Time
+}
+
+var errQuestionChanged = errors.New("question changed; review the new question before answering")
+
 // AnswerNote records your answer to an open QUESTION note: a DECISION by
 // USER, OPEN, under the same id. It returns the
 // question as it was and the decision.
 func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, decision Note, err error) {
+	return s.answerNote(ctx, id, answer, nil)
+}
+
+func (s *Store) answerNote(ctx context.Context, id, answer string, expected *questionVersion) (question, decision Note, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return question, decision, err
@@ -838,6 +850,9 @@ func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, de
 	}
 	if !question.NeedsAnswer() {
 		return question, decision, ErrAnswered
+	}
+	if expected != nil && (expected.Rev != question.Rev || !expected.CreatedAt.Equal(question.CreatedAt)) {
+		return question, decision, errQuestionChanged
 	}
 	decision = Note{
 		ID: id, Kind: "DECISION", Text: answer, By: "USER", Status: "OPEN",

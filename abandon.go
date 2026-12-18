@@ -387,7 +387,9 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(qs, func(q Question) bool { return q.Key == o.Question && abandons(q, o.Answer) }) {
+		if !slices.ContainsFunc(qs, func(q Question) bool {
+			return q.Key == o.Question && (o.Expected == nil || q.Instance == *o.Expected) && abandons(q, o.Answer)
+		}) {
 			return errPreviewAbandon
 		}
 	} else if o.Answer != "" {
@@ -514,7 +516,7 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 	if o.Question == "" {
 		ev, err = appendEvent(ctx, tx, ws, body)
 	} else {
-		_, ev, err = answerQuestion(ctx, tx, ws, o.Question, o.Answer, body)
+		_, ev, err = answerQuestion(ctx, tx, ws, o.Question, o.Answer, o.Expected, body)
 	}
 	if err != nil {
 		return err
@@ -529,6 +531,7 @@ func (r *Runner) abandon(ctx context.Context, ws string, o abandonOptions) (err 
 
 type abandonOptions struct {
 	DeleteOptions
+	Expected *int64 `json:"expected"`
 	Question string `json:"question"`
 	Answer   string `json:"answer"`
 }

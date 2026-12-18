@@ -645,6 +645,9 @@ subscriptions : Model -> Sub Msg
 subscriptions model =
     Sub.batch
         [ Sub.map ChatMsg (Chats.subscriptions model.chats)
+        , case model.page of
+            Home _ -> Sub.map (HomeMsg >> OnPage model.visit) Home.subscriptions
+            _ -> Sub.none
         , feed Feed
         , live Live
         , Sub.map ActivityMsg (Activity.subscriptions model.live)

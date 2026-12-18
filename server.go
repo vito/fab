@@ -274,7 +274,7 @@ func storeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
-	case errors.Is(err, ErrAnswered), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
+	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
 		httpError(w, http.StatusConflict, err)
 	default:
 		log.Printf("api: %v", err)
@@ -704,7 +704,10 @@ func (s *server) listQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answer(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Answer string }
+	var in struct {
+		Answer   string
+		Expected *int64
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -712,7 +715,7 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
 		return
 	}
-	q, err := s.r.Answer(r.Context(), r.PathValue("id"), in.Answer)
+	q, err := s.r.answerExpected(r.Context(), r.PathValue("id"), in.Answer, in.Expected)
 	if err != nil {
 		storeError(w, err)
 		return
@@ -1134,7 +1137,10 @@ func deleteError(w http.ResponseWriter, err error) {
 // answerNote answers a QUESTION note: a DECISION by USER, sent on to the
 // agents holding on it.
 func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Answer string }
+	var in struct {
+		Answer   string
+		Expected *questionVersion
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -1142,7 +1148,7 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
 		return
 	}
-	d, relay, err := s.r.AnswerNote(r.Context(), r.PathValue("id"), in.Answer)
+	d, relay, err := s.r.answerNote(r.Context(), r.PathValue("id"), in.Answer, in.Expected)
 	if err != nil {
 		storeError(w, err)
 		return

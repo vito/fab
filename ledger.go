@@ -211,6 +211,7 @@ type AgentRow struct {
 // Question is something a step asked of you. Key is the module's id for it
 // ("Q-1", unique within the workstream); ID is "<ws>:<key>".
 type Question struct {
+	Instance    int64      `json:"instance"` // questions.n survives neither deletion nor reuse of the same path and key
 	ID          string     `json:"id"`
 	WS          string     `json:"ws"`
 	Key         string     `json:"key"`
@@ -1183,13 +1184,13 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 	return ev, waiting, tx.Commit()
 }
 
-const qCols = `ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at`
+const qCols = `n, ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at`
 
 func scanQ(sc interface{ Scan(...any) error }) (Question, error) {
 	var q Question
 	var opts, asked string
 	var answer, answered, closed sql.NullString
-	err := sc.Scan(&q.WS, &q.Key, &q.Kind, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered, &closed)
+	err := sc.Scan(&q.Instance, &q.WS, &q.Key, &q.Kind, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered, &closed)
 	q.ID = questionID(q.WS, q.Key)
 	json.Unmarshal([]byte(opts), &q.Options)
 	q.Options = nonNil(q.Options)
@@ -1229,6 +1230,10 @@ var ErrAnswered = errors.New("question already answered or closed")
 // AnswerQuestion records your answer and appends the answered event, which
 // names the question by the module's key.
 func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question, Event, error) {
+	return s.answerExpected(ctx, id, answer, nil)
+}
+
+func (s *Store) answerExpected(ctx context.Context, id, answer string, expected *int64) (Question, Event, error) {
 	ws, key, ok := parseQuestionID(id)
 	if !ok {
 		return Question{}, Event{}, ErrNotFound
@@ -1238,14 +1243,14 @@ func (s *Store) AnswerQuestion(ctx context.Context, id, answer string) (Question
 		return Question{}, Event{}, err
 	}
 	defer tx.Rollback()
-	q, ev, err := answerQuestion(ctx, tx, ws, key, answer, nil)
+	q, ev, err := answerQuestion(ctx, tx, ws, key, answer, expected, nil)
 	if err != nil {
 		return q, ev, err
 	}
 	return q, ev, tx.Commit()
 }
 
-func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, retirement map[string]any) (Question, Event, error) {
+func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, expected *int64, retirement map[string]any) (Question, Event, error) {
 	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, Event{}, ErrNotFound
@@ -1254,6 +1259,9 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, ret
 	}
 	if !q.Open() {
 		return q, Event{}, ErrAnswered
+	}
+	if expected != nil && *expected != q.Instance {
+		return q, Event{}, errQuestionChanged
 	}
 	if abandons(q, answer) != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon

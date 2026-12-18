@@ -623,7 +623,8 @@ wsSession =
 
 
 type alias Question =
-    { id : String
+    { instance : Int
+    , id : String
     , ws : String
     , key : String
     , kind : String
@@ -640,6 +641,7 @@ type alias Question =
 question : Decoder Question
 question =
     D.succeed Question
+        |> andMap (int "instance")
         |> andMap (str "id")
         |> andMap (str "ws")
         |> andMap (str "key")
@@ -1187,9 +1189,11 @@ agentVerb verb handle =
 -- QUESTIONS AND PROMPTS
 
 
-answerQuestion : String -> String -> (Result Error () -> msg) -> Cmd msg
-answerQuestion id answer =
-    post ("/v1/questions/" ++ escape id ++ "/answer") (E.object [ ( "answer", E.string answer ) ]) (D.succeed ())
+answerQuestion : Question -> String -> (Result Error () -> msg) -> Cmd msg
+answerQuestion q answer =
+    post ("/v1/questions/" ++ escape q.id ++ "/answer")
+        (E.object [ ( "answer", E.string answer ), ( "expected", E.int q.instance ) ])
+        (D.succeed ())
 
 
 type alias Requester =
@@ -1386,6 +1390,7 @@ type alias Note =
     , labels : List String
     , agent : String
     , blocking : Bool
+    , createdAtRaw : String
     , createdAt : Int
     , updatedAt : Int
     , scope : String
@@ -1419,6 +1424,7 @@ note =
         |> andMap (strs "labels")
         |> andMap (str "agent")
         |> andMap (bool "blocking")
+        |> andMap (str "createdAt")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
         |> andMap (str "scope")
@@ -1496,10 +1502,14 @@ type alias NoteAnswered =
     }
 
 
-answerNote : String -> String -> (Result Error NoteAnswered -> msg) -> Cmd msg
-answerNote id answer =
-    post ("/v1/notes/" ++ escape id ++ "/answer")
-        (E.object [ ( "answer", E.string answer ) ])
+answerNote : Note -> String -> (Result Error NoteAnswered -> msg) -> Cmd msg
+answerNote n answer =
+    post ("/v1/notes/" ++ escape n.id ++ "/answer")
+        (E.object
+            [ ( "answer", E.string answer )
+            , ( "expected", E.object [ ( "rev", E.int n.rev ), ( "createdAt", E.string n.createdAtRaw ) ] )
+            ]
+        )
         (D.map4 NoteAnswered (strs "steered") (strs "unblocked") (strs "ready") (strs "sentTo"))
 
 
@@ -1870,10 +1880,16 @@ previewAbandon id =
         (D.map4 AbandonPreview (D.field "token" D.string) (D.field "pulls" (D.list deletePullDecoder)) (strs "questions") (strs "shared"))
 
 
-abandon : String -> AbandonPreview -> Bool -> String -> String -> (Result Error () -> msg) -> Cmd msg
-abandon id preview closeDraftPRs key answer =
+abandon : String -> AbandonPreview -> Bool -> Maybe ( Question, String ) -> (Result Error () -> msg) -> Cmd msg
+abandon id preview closeDraftPRs reply =
+    let
+        fields =
+            case reply of
+                Nothing -> []
+                Just ( q, answer ) -> [ ( "question", E.string q.key ), ( "expected", E.int q.instance ), ( "answer", E.string answer ) ]
+    in
     post ("/v1/workstreams/" ++ escape id ++ "/abandon")
-        (E.object [ ( "token", E.string preview.token ), ( "closeDraftPRs", E.bool closeDraftPRs ), ( "question", E.string key ), ( "answer", E.string answer ) ])
+        (E.object (( "token", E.string preview.token ) :: ( "closeDraftPRs", E.bool closeDraftPRs ) :: fields))
         (D.succeed ())
 
 
