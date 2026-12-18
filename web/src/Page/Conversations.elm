@@ -189,7 +189,7 @@ type Msg
     | SaveTitle String
     | TitleSaved String (Result Api.Error String)
     | Edit Target Draft
-    | ModelSearch ModelPicker.Search
+    | ModelSearch Target ModelPicker.Search
     | SetModel Target Api.ModelChoice
     | Complete Target Paths.Msg
     | RestoreDrafts D.Value
@@ -477,8 +477,13 @@ update shared msg m =
         GotModels result ->
             ( { m | models = Result.withDefault m.models result }, Cmd.none )
 
-        ModelSearch search ->
-            ( { m | modelSearch = search }, Cmd.none )
+        ModelSearch target search ->
+            -- Ignore input still arriving before the submitting render.
+            if m.active /= Just target || Dict.member (url target) m.sending then
+                stay
+
+            else
+                ( { m | modelSearch = search }, Cmd.none )
 
         SetModel target choice ->
             let
@@ -1011,6 +1016,7 @@ submit target action m =
         -- Keep the prior uncertainty in memory in case this attempt is refused.
         ( { m | sending = Dict.insert key action m.sending, errors = Dict.remove key m.errors
             , paths = Paths.close m.paths
+            , modelSearch = Nothing
             , sequence = m.sequence + 1
             , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
           }
@@ -1559,7 +1565,7 @@ composer target m =
             div [ class "chat-settings" ]
                 [ a [ class "small", href "/" ] [ text "Start a workstream instead" ]
                 , ModelPicker.compact (\choice -> Edit target { draft | choice = choice })
-                    { label = "Chief model", busy = busy, search = ModelSearch, choose = SetModel target }
+                    { label = "Chief model", busy = busy, search = ModelSearch target, choose = SetModel target }
                     m.models m.modelSearch draft.choice
                 ]
           else

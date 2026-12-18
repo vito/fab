@@ -222,6 +222,35 @@ try {
   await touch.touchscreen.tap(tx + 14, ty);
   assert.equal(await touch.evaluate(() => !!window.submitted), false);
   assert.match(await touchBox.inputValue(), /^Look at \/.+/);
+
+  // A lost reply must leave the warning uncovered, even if a repeated
+  // Ctrl+Enter reaches the filter before the busy render removes it.
+  touch.off('request', capture);
+  await touch.setViewportSize({ width: 420, height: 640 });
+  let attempts = 0;
+  await touch.route('**/v1/conversations', route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts++;
+    return route.abort();
+  });
+  await touchBox.fill('Check history first');
+  await touch.locator('.model-trigger').press('Enter');
+  const searchModel = touch.getByRole('combobox', { name: 'Chief model' });
+  await searchModel.fill('gemini');
+  await searchModel.evaluate(el => {
+    for (const repeat of [false, true]) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat, bubbles: true, cancelable: true }));
+    }
+  });
+  const unknown = touch.getByText(/Outcome unknown/);
+  await unknown.waitFor();
+  assert.equal(attempts, 1);
+  assert.equal(await searchModel.count(), 0);
+  assert(await unknown.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }));
+  assert.equal(await touchBox.inputValue(), 'Check history first');
   await touch.close();
 
   // Keep the last keyboard choice visible as the viewport shortens.
@@ -388,9 +417,16 @@ try {
   await effort.selectOption('high');
   const resetPicker = button('Reset model and effort');
   const resetRect = await resetPicker.boundingBox();
-  await resetPicker.dblclick({ delay: 100 });
+  // WebKit reports two taps as independent clicks (detail 1). Drift
+  // farther than the proximity guard, but stay within the original button.
+  const resetX = resetRect.x + resetRect.width / 2, resetY = resetRect.y + resetRect.height / 2;
+  assert(resetRect.width > 14);
+  await page.mouse.click(resetX + 7, resetY);
   await picker.waitFor({ state: 'hidden' });
-  assert(await send.evaluate((el, r) => el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), resetRect));
+  await page.waitForTimeout(100);
+  assert(await send.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [resetX - 7, resetY]));
+  await page.mouse.click(resetX - 7, resetY);
+  assert.equal(await page.locator('.chat-composer textarea:disabled').count(), 0);
   assert.equal(await box.inputValue(), fresh);
   assert.deepEqual(posts, []);
   await page.setViewportSize({ width: 1280, height: 840 });

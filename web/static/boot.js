@@ -244,21 +244,28 @@ function insertNotePath(event, option) {
 // A second click can land on Send (or another action) as the list vanishes.
 // The target change can reset click.detail to 1. Leave keyboard clicks alone.
 let popupClick;
-function rememberPopupClick(e) {
-  if (e.detail) popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+function rememberPopupClick(e, control) {
+  if (e.detail) {
+    popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp, bounds: control?.getBoundingClientRect() };
+  }
 }
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
     if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
-    // Trust the browser's double-tap distance even when a finger drifts.
-    if (e.detail === 1 && Math.hypot(e.clientX - popupClick.x, e.clientY - popupClick.y) >= 12) return;
+    // WebKit can report two single taps even when both land inside
+    // Reset. Protect the old control's whole footprint, not just a point.
+    const r = popupClick.bounds;
+    const exposed = r && e.clientX >= r.left && e.clientX <= r.right &&
+      e.clientY >= r.top && e.clientY <= r.bottom && !e.target.closest('model-menu');
+    if (!exposed && e.detail === 1 && Math.hypot(e.clientX - popupClick.x, e.clientY - popupClick.y) >= 12) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
 }
 // Capture before Elm commits a model or reset and removes the menu.
 document.addEventListener('click', e => {
-  if (e.target.closest('model-menu button, model-menu [role=option]')) rememberPopupClick(e);
+  const control = e.target.closest('model-menu button, model-menu [role=option]');
+  if (control) rememberPopupClick(e, control);
 }, true);
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
