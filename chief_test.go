@@ -289,7 +289,7 @@ func TestChiefRetryLaunch(t *testing.T) {
 	srv := httptest.NewServer(Handler(st, r))
 	defer srv.Close()
 	var accepted threadDetail
-	call(t, srv, "POST", chats, map[string]any{"text": "check", "model": "example", "uploads": []ImageUpload{screenshot(t, 3)}}, 202, &accepted)
+	call(t, srv, "POST", chats, map[string]any{"text": "check", "model": "example", "provider": "local", "effort": "low", "uploads": []ImageUpload{screenshot(t, 3)}}, 202, &accepted)
 	url := chats + "/" + accepted.Conversation.ID
 	failed := chatState(t, srv, url, "failed")
 	if failed.Error != "cannot query field <chief> on module" {
@@ -306,7 +306,8 @@ func TestChiefRetryLaunch(t *testing.T) {
 	retry := map[string]string{"failedAt": failed.Conversation.UpdatedAt}
 	call(t, srv, "POST", url+"/retry", retry, 202, nil)
 	d := chatState(t, srv, url, "idle")
-	if d.Error != "" || d.Conversation.Model != "example" || len(d.Messages) != 3 || d.Messages[0].TurnState != "failed" ||
+	if d.Error != "" || d.Conversation.modelChoice != (modelChoice{Model: "example", Provider: "local", Effort: "low"}) ||
+		len(d.Messages) != 3 || d.Messages[0].TurnState != "failed" ||
 		d.Messages[1].Text != "check" || len(d.Messages[1].Images) != 1 || d.Messages[1].Images[0].ID != d.Messages[0].Images[0].ID {
 		t.Fatal(d)
 	}

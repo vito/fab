@@ -76,8 +76,13 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 		return nil, "", err
 	}
 	var data struct{ Factory struct{ Chief string } }
-	query := fmt.Sprintf(`query($fab:ID!, $history:String!, $model:String!, $conversation:String!, $turn:Int!) { factory: %s(fab:$fab) { chief(history:$history, model:$model, conversation:$conversation, turn:$turn) } }`, f.field())
-	if err := client.Query(ctx, query, map[string]any{"fab": api, "history": string(history), "model": x.Model, "conversation": x.ID, "turn": x.Number}, &data); err != nil {
+	query := fmt.Sprintf(`query($fab:ID!, $history:String!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!) {
+		factory: %s(fab:$fab) { chief(history:$history, model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn) }
+	}`, f.field())
+	if err := client.Query(ctx, query, map[string]any{
+		"fab": api, "history": string(history), "conversation": x.ID, "turn": x.Number,
+		"model": x.Model, "provider": x.Provider, "effort": x.Effort,
+	}, &data); err != nil {
 		return nil, "", err
 	}
 	c.handle = data.Factory.Chief

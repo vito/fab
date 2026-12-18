@@ -94,6 +94,9 @@ func InitialState(w Workstream) map[string]any {
 	if w.Provider != "" {
 		ws["provider"] = w.Provider
 	}
+	if w.Effort != "" {
+		ws["effort"] = w.Effort
+	}
 	return map[string]any{
 		"schema":     1,
 		"workstream": ws,

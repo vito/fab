@@ -93,10 +93,13 @@ type Factory {
   Seed one chief turn without starting it. Only the runner supplies the
   service; neither the role nor its management tools go to builders.
   """
-  chief(history: String!, model: String!, conversation: String! = "", turn: Int! = 0): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  chief(
+    history: String!, model: String!, conversation: String! = "", turn: Int! = 0,
+    provider: String! = "", effort: String! = "",
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let f = fabSvc
     if (f == null) { raise "chief needs a service" }
-    let base = if (model == "") { llm } else { llm(model: model) }
+    let base = configuredLLM(model, provider, effort)
     let chief = Dagger.fab(fab: f, githubToken: token, persistent: true, conversation: conversation, turn: turn)
       .agent(base: base.withWorkspace(directory.asWorkspace))
       .withSystemPrompt(chiefContinuation)
@@ -158,7 +161,7 @@ type Factory {
 
       {"schema": 1,
        "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
-                      "model": "", "provider": ""},    # "": the engine's default model
+                      "model": "", "provider": "", "effort": ""},    # "": engine defaults
        "privateRepo": null,                   # requires authenticated Git reads, once known
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],
@@ -1275,13 +1278,18 @@ let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!, callbackDir: Dir
 # The conversation a workstream's agents start from: the model chosen for
 # it (and its provider, when given), else the engine's configured default.
 let agentLLM(w: Workstream!): LLM! {
-  if (w.model == "") {
-    return llm
+  configuredLLM(w.model, w.provider, w.effort)
+}
+
+let configuredLLM(model: String!, provider: String!, effort: String!): LLM! {
+  let base = if (model == "") {
+    llm
+  } else if (provider == "") {
+    llm(model: model)
+  } else {
+    llm(model: model, provider: provider)
   }
-  if (w.provider == "") {
-    return llm(model: w.model)
-  }
-  llm(model: w.model, provider: w.provider)
+  if (effort == "") { base } else { base.withReasoningEffort(effort) }
 }
 
 # A builder's GitHub tools without the factory's token: contributor's own

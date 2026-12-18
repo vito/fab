@@ -35,6 +35,8 @@ type CatalogModel struct {
 	OutputPrice   float64 `json:"outputPrice,omitempty"`
 	// Recommended is the catalogue's default large model of its provider.
 	Recommended bool `json:"recommended,omitempty"`
+	// Explicit overrides only. An empty list leaves only the engine default.
+	Efforts []string `json:"efforts"`
 }
 
 // catalogProviders maps the catwalk providers fab lists to the provider
@@ -81,11 +83,56 @@ var Models = sync.OnceValue(func() []CatalogModel {
 				InputPrice:    m.Pricing.Input,
 				OutputPrice:   m.Pricing.Output,
 				Recommended:   m.ID == p.DefaultLargeModelID,
+				Efforts:       modelEfforts(m),
 			})
 		}
 	}
 	return out
 })
+
+func modelEfforts(m catwalk.Model) []string {
+	if !m.CanReason() {
+		return []string{}
+	}
+	levels := m.ReasoningEffortLevels()
+	if len(levels) == 0 {
+		// Dagger translates these levels to thinking-token budgets for
+		// reasoning models without native effort controls.
+		levels = []string{"low", "medium", "high"}
+	}
+	if m.Reasoning.Thinking == catwalk.ThinkingToggleable && !slices.Contains(levels, "none") {
+		levels = append([]string{"none"}, levels...)
+	}
+	return levels
+}
+
+type modelChoice struct {
+	Model    string `json:"model"`
+	Provider string `json:"provider,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+}
+
+func (c *modelChoice) validate() error {
+	c.Model = strings.TrimSpace(c.Model)
+	c.Provider = strings.TrimSpace(c.Provider)
+	c.Effort = strings.TrimSpace(c.Effort)
+	if err := CheckModel(c.Model, c.Provider); err != nil || c.Effort == "" {
+		return err
+	}
+	// The engine default and models outside the catalogue have no known
+	// restrictions. Match the route, not just the model ID, for listed ones.
+	levels := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+	for _, m := range Models() {
+		if m.Model == c.Model && (m.Provider == c.Provider || m.Group == c.Provider) {
+			levels = m.Efforts
+			break
+		}
+	}
+	if !slices.Contains(levels, c.Effort) {
+		return fmt.Errorf("unsupported reasoning effort %q for this model", c.Effort)
+	}
+	return nil
+}
 
 // routeProvider is the provider a workstream records for provider's
 // model: "" when Dagger's llm(model:) routes the name there by itself

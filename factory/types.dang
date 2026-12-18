@@ -43,6 +43,8 @@ type Workstream {
   "openrouter"; "" to let Dagger infer it from the model's name.
   """
   provider: String! = ""
+  # Empty inherits the configured effort; "none" explicitly turns it off.
+  effort: String! = ""
 }
 
 """

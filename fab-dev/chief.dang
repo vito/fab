@@ -91,6 +91,10 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   let tunnel = svc.withTcpPort(svc.endpoints[0]!, 0)
   let runner = Dagger.factory(ws: source, fab: tunnel)
   let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"overview"}]}]`
+  # Inspect routes without running a hosted model. The name alone would
+  # choose a different provider; "none" must not become an omitted override.
+  let routed = agent(runner.chief(history: history, model: "gpt-5", provider: "openrouter", effort: "none")).seed
+  assert { routed.provider == "openrouter" and routed.model == "gpt-5" and routed.reasoningEffort == "none" }
   let seed = agent(runner.chief(history: history, model: "recording/W10=")).seed
   let overview = chiefToolResults(seed, [{{kind: "TOOL_CALL", callId: "overview", toolName: "overview", arguments: "{}"}}])[0]!
   assert(message: overview.text) { !overview.errored and overview.text.contains("WORKSTREAMS · ") }

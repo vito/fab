@@ -117,7 +117,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			if i == 0 {
 				uploads = []ImageUpload{screenshot(t, 3)}
 			}
-			id, err = st.accept(ctx, id, input, "recording/W10=", false, uploads...)
+			id, err = st.acceptTurn(ctx, id, input, modelChoice{Model: "recording/W10=", Effort: "low"}, false, uploads...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,14 +142,17 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			var d struct {
 				Agent struct {
 					Messages []json.RawMessage
-					Seed     struct{ Tools, Model string }
+					Seed     struct{ Tools, Model, ReasoningEffort string }
 				}
 			}
-			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model} messages{role content{kind callId text toolName arguments errored signature mimeType data}}}}`, map[string]any{"h": h}, &d); err != nil {
+			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model reasoningEffort} messages{role content{kind callId text toolName arguments errored signature mimeType data}}}}`, map[string]any{"h": h}, &d); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") || !strings.HasPrefix(d.Agent.Seed.Model, "recording/") {
 				t.Fatal("wrong chief tools or model")
+			}
+			if d.Agent.Seed.ReasoningEffort != "low" {
+				t.Fatalf("turn %d got effort %q", i+1, d.Agent.Seed.ReasoningEffort)
 			}
 			msgs := d.Agent.Messages
 			imageData := base64.StdEncoding.EncodeToString(screenshot(t, 3).Data)
@@ -381,7 +384,7 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 	send := func(pausedTurn int) {
 		t.Helper()
 		for _, text := range []string{"include events", "and prompts"} {
-			if _, err := r.sendChief(pause, id, text, "", pausedTurn); err != nil {
+			if _, err := r.sendChief(pause, id, text, modelChoice{}, pausedTurn); err != nil {
 				t.Fatal(err)
 			}
 		}

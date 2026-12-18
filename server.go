@@ -427,7 +427,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkstream starts a workstream: {title, brief, repo, base, path,
-// unique, blockedBy, model, provider}. path is where its TASK note goes and
+// unique, blockedBy, model, provider, effort}. path is where its TASK note goes and
 // its id (e.g. "fab/notes/dogfood"); without one, a slug of the title. With
 // unique (a path suggested, not typed), a taken path gets a -2, -3...
 // suffix, as a slug does. blockedBy are notes in other scopes it waits on.
@@ -441,7 +441,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		AcceptedVersion                string // with path: adopt the accepted TASK as-is
 		Unique                         bool
 		BlockedBy                      []string
-		Model, Provider                string
+		modelChoice
 	}
 	if !readBody(w, r, &in) {
 		return
@@ -459,13 +459,12 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	if in.Base == "" {
 		in.Base = "main"
 	}
-	in.Model, in.Provider = strings.TrimSpace(in.Model), strings.TrimSpace(in.Provider)
-	if err := CheckModel(in.Model, in.Provider); err != nil {
+	if err := in.modelChoice.validate(); err != nil {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy,
-		Model: in.Model, Provider: in.Provider, acceptedVersion: in.AcceptedVersion}
+		Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
 	ws, err := s.r.Create(r.Context(), w0)
 	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
 		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)

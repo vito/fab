@@ -90,6 +90,7 @@ type demoState struct {
 		// The model its agents get, kept as the factory keeps it.
 		Model    string `json:"model"`
 		Provider string `json:"provider"`
+		Effort   string `json:"effort"`
 	} `json:"workstream"`
 	Agents    []StateAgent     `json:"agents"`
 	PRs       []map[string]any `json:"prs"`

@@ -66,21 +66,24 @@ func TestAPIWorkstreamModel(t *testing.T) {
 	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "No model", "provider": "openrouter"}, 400, nil)
 	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Bad provider", "model": "gpt-5", "provider": "nope"}, 400, nil)
 
+	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Unsupported", "model": "gpt-4.1", "effort": "high"}, 400, nil)
+
 	var created struct{ Workstream Workstream }
 	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Pick a model", "repo": "vito/fab",
-		"model": " anthropic/claude-opus-4.6 ", "provider": "openrouter"}, 201, &created)
+		"model": " anthropic/claude-opus-4.6 ", "provider": "openrouter", "effort": " high "}, 201, &created)
 	if created.Workstream.Model != "anthropic/claude-opus-4.6" || created.Workstream.Provider != "openrouter" {
 		t.Fatalf("created %+v", created.Workstream)
 	}
 	var d wsDetail
 	call(t, srv, "GET", "/v1/workstreams/"+created.Workstream.ID, nil, 200, &d)
 	var st struct {
-		Workstream struct{ Model, Provider string }
+		Workstream struct{ Model, Provider, Effort string }
 	}
 	if err := json.Unmarshal(d.State, &st); err != nil {
 		t.Fatal(err)
 	}
-	if d.Workstream.Model != "anthropic/claude-opus-4.6" || st.Workstream.Model != "anthropic/claude-opus-4.6" || st.Workstream.Provider != "openrouter" {
+	if d.Workstream.Model != "anthropic/claude-opus-4.6" || st.Workstream.Model != "anthropic/claude-opus-4.6" || st.Workstream.Provider != "openrouter" ||
+		d.Workstream.Effort != "high" || st.Workstream.Effort != "high" {
 		t.Fatalf("workstream %+v, state %s", d.Workstream, d.State)
 	}
 	var list struct{ Workstreams []WorkstreamSummary }
@@ -95,10 +98,10 @@ func TestAPIWorkstreamModel(t *testing.T) {
 	var pd wsDetail
 	call(t, srv, "GET", "/v1/workstreams/"+plain.Workstream.ID, nil, 200, &pd)
 	var pst struct {
-		Workstream struct{ Model, Provider string }
+		Workstream struct{ Model, Provider, Effort string }
 	}
 	json.Unmarshal(pd.State, &pst)
-	if pd.Workstream.Model != "" || pst.Workstream.Model != "" || pst.Workstream.Provider != "" {
+	if pd.Workstream.Model != "" || pst.Workstream.Model != "" || pst.Workstream.Provider != "" || pst.Workstream.Effort != "" {
 		t.Fatalf("default: workstream %+v, state %s", pd.Workstream, pd.State)
 	}
 }
