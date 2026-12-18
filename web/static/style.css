@@ -685,6 +685,7 @@ pre.code {
 
 /* ---------- needs-you cards ---------- */
 
+.question-sections { display: contents; }
 .needs { display: flex; flex-direction: column; gap: 10px; }
 .all-clear { display: flex; align-items: center; gap: 8px; padding: 14px; border-radius: 12px; border: 1px dashed var(--border); color: var(--fg-muted); font-size: 13px; }
 .all-clear .icon { color: var(--green); font-size: 16px; }

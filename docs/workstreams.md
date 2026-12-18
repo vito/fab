@@ -55,9 +55,12 @@ Steer can reopen completed work, but not abandoned work.
 **Why isn't a TASK ready?** It must be open, unblocked, without a workstream
 or `pr:` label, and not an umbrella for other open work. A follow-up waiting
 on it doesn't count against it. Check blocking questions under the TASK and
-`blockedBy` dependencies elsewhere. Needs you ranks questions by how much
-they unblock, then age. Answering can resume a waiting builder and steer
-other dependent workstreams. An unblocked TASK doesn't start automatically.
+`blockedBy` dependencies elsewhere. **Needs you** ranks active workstream
+blockers, factory questions and pending prompts by how much they unblock,
+then age. Questions that only block starting work stay open. Browse and
+answer them in **Memory → Open questions** or in their scope. Answering can
+resume a waiting builder and steer other dependent workstreams. An unblocked
+TASK doesn't start automatically.
 
 ## Change direction
 
@@ -95,7 +98,7 @@ question to retire the work. Review the listed questions and delivery PRs.
 **Abandon** closes the listed drafts by default. Uncheck the box to leave
 them open. Either way, it drops the TASK and its listed questions without
 sending a steer. Subtasks and their questions stay. Questions needed by
-other work stay in Needs you.
+other work stay open, and appear in Needs you if active work depends on them.
 Save session-only work first: abandonment ends the session. No branches
 are deleted. Cancel to keep working. If delivery failed without recording a
 PR number, check any ambiguous open PR on GitHub; it won’t be auto-closed.

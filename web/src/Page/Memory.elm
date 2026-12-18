@@ -252,7 +252,7 @@ column n =
 
 columns : List ( String, String, Icon.Icon )
 columns =
-    [ ( "needs", "Needs your answer", Icon.messageCircle )
+    [ ( "needs", "Open questions", Icon.messageCircle )
     , ( "tasks", "Tasks", Icon.listTodo )
     , ( "results", "Results", Icon.fileText )
     , ( "decisions", "Owner decisions", Icon.lightbulb )

@@ -62,6 +62,7 @@ emptyComposer =
 
 type Queue
     = Waiting
+    | Questions
     | Pulls
     | Tasks
     | Phase String
@@ -262,10 +263,18 @@ openPulls w =
     List.filter (\pr -> String.toUpper pr.state == "OPEN") w.prs
 
 
+isNote : Need -> Bool
+isNote n =
+    case n.item of
+        Api.NeedNote _ -> True
+        _ -> False
+
+
 items : Model -> Queue -> List Item
 items model queue =
     case queue of
-        Waiting -> List.map Ask model.needs
+        Waiting -> List.filter .urgent model.needs |> List.map Ask
+        Questions -> List.filter isNote model.needs |> List.map Ask
         Tasks -> List.map Start model.ready
         Pulls -> List.filter (openPulls >> List.isEmpty >> not) model.workstreams |> List.map Work
         Phase phase -> List.filter (\w -> w.ws.phase == phase) model.workstreams |> List.map Work
@@ -305,9 +314,11 @@ receivedNeeds needs model =
     in
     if String.startsWith "answer-" target then
         let
-            key = needs |> List.filter (\n -> "answer-" ++ n.id == target) |> List.head |> Maybe.map Needs.cardKey
+            match = needs |> List.filter (\n -> "answer-" ++ n.id == target) |> List.head
+            key = Maybe.map Needs.cardKey match
+            queue = if Maybe.map .urgent match == Just False then Questions else Waiting
         in
-        ( { fresh | queue = Just Waiting, selection = Just (Maybe.withDefault "missing" key), reading = True }
+        ( { fresh | queue = Just queue, selection = Just (Maybe.withDefault "missing" key), reading = True }
         , Cmd.batch [ revealSelection, Dom.focus target |> Task.attempt (always NoOp) ]
         )
 
@@ -320,7 +331,12 @@ receivedNeeds needs model =
         )
 
     else if model.queue == Nothing then
-        ( selectFirst (if List.isEmpty needs then Tasks else Waiting) fresh, Cmd.none )
+        ( selectFirst (if List.any .urgent needs then Waiting else Tasks) fresh, Cmd.none )
+
+    else if model.queue == Just Waiting && List.any (\n -> not n.urgent && Just (Needs.cardKey n) == model.selection) needs then
+        -- The same question is still open. Keep its reader and draft even
+        -- when the last workstream stops waiting.
+        ( { fresh | queue = Just Questions }, revealSelection )
 
     else
         ( settle fresh, Cmd.none )
@@ -533,6 +549,7 @@ queueName : Queue -> String
 queueName queue =
     case queue of
         Waiting -> "Needs you"
+        Questions -> "Questions"
         Pulls -> "Open PRs"
         Tasks -> "Ready"
         Phase p -> Ui.phaseLabel p
@@ -545,6 +562,7 @@ queueIcon queue =
     in
     case queue of
         Waiting -> tinted Orange Icon.inbox
+        Questions -> tinted Muted Icon.messageCircle
         Pulls -> tinted Cyan Icon.gitPullRequest
         Tasks -> tinted Purple Icon.rocket
         Phase p -> tinted (Ui.toneOfPhase p) (Ui.phaseIcon p)
@@ -567,7 +585,7 @@ filters model =
                 [ queueIcon q, text (queueName q), count (List.length (items model q)) ]
     in
     Html.aside [ class "inbox-tabs" ]
-        (Html.h2 [] [ text "Queues" ] :: List.map tab [ Waiting, Pulls, Tasks ]
+        (Html.h2 [] [ text "Queues" ] :: List.map tab [ Waiting, Pulls, Tasks, Questions ]
             ++ [ Html.h2 [] [ text "Workstreams" ] ]
             ++ List.map (Phase >> tab) (Ui.mainPhases ++ [ "failed" ])
         )
@@ -578,12 +596,16 @@ inboxList shared model queue =
     let
         entries = items model queue
         ranked = queue == Waiting || queue == Tasks
-        label = if queue == Tasks then "Ready to start" else queueName queue
+        label =
+            case queue of
+                Tasks -> "Ready to start"
+                Questions -> "Open questions"
+                _ -> queueName queue
     in
     div [ class "inbox-list", id "inbox-list" ]
         [ div [ class "inbox-heading", id "needs-you" ]
             [ text label, count (List.length entries), span [ class "grow" ] []
-            , span [ class "muted small" ] [ text (if ranked then "By impact" else "Latest first") ]
+            , span [ class "muted small" ] [ text (if queue == Questions then "Active first" else if ranked then "By impact" else "Latest first") ]
             ]
         , if List.isEmpty entries then
             div [ class "inbox-empty" ] [ text (if queue == Waiting then "Nothing needs you." else "Nothing here yet.") ]
@@ -604,7 +626,7 @@ needPath n =
 
 needPhase : Model -> Need -> Queue
 needPhase model n =
-    model.workstreams |> List.filter (\w -> w.ws.id == n.ws) |> List.head |> Maybe.map (.ws >> .phase >> Phase) |> Maybe.withDefault Waiting
+    model.workstreams |> List.filter (\w -> w.ws.id == n.ws) |> List.head |> Maybe.map (.ws >> .phase >> Phase) |> Maybe.withDefault (if n.urgent then Waiting else Questions)
 
 
 letter : Shared -> Model -> Item -> ( String, Html Msg )
@@ -634,7 +656,7 @@ letter shared model item =
                         [ impact n.waiting, text hint ]
             in
             case n.item of
-                Api.NeedNote note -> ask note.text (if List.isEmpty n.idle then "Scope question" else "Waiting for you")
+                Api.NeedNote note -> ask note.text (if n.urgent then "Waiting for you" else "Scope question")
                 Api.NeedQuestion q -> ask q.text (if q.kind == "failed" then "Retry or abandon" else "Factory question")
                 Api.NeedPrompt _ pr -> ask (if pr.title /= "" then pr.title else if pr.question /= "" then pr.question else pr.message) (pr.type_ ++ " prompt")
 

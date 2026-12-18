@@ -711,8 +711,7 @@ page shared model d =
                 , activity shared model d
                 ]
             , Html.aside [ class "rail" ]
-                [ Ui.section { icon = Icon.inbox, title = "Needs you", count = if List.isEmpty needs then Nothing else Just (List.length needs), aside = [] }
-                    [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, emptyText = "Nothing needs you here." } needs model.cards) ]
+                [ Html.map NeedsMsg (Needs.view shared.clock False needs model.cards)
                 , blockedBy d model
                 , taskEvidence d.task st.prs
                 , delivery d st
