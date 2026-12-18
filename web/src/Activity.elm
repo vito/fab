@@ -7,6 +7,7 @@ import Html.Events exposing (on, onBlur, onFocus)
 import Html.Keyed as Keyed
 import Icon
 import Json.Decode as D
+import Prose
 import Time
 import Ui
 import When
@@ -84,7 +85,7 @@ update msg model =
                                 noticesFor model entries
                         in
                         ( { model
-                            | entries = Just entries
+                            | entries = Just (List.map displayTitle entries)
                             , fetching = False
                             , baseline = False
                             , latest = latest
@@ -150,6 +151,16 @@ noticesFor model entries =
 
     else
         queue
+
+
+-- Only workstream transitions and questions carry TASK titles.
+displayTitle : Activity -> Activity
+displayTitle entry =
+    if entry.state == "" then
+        { entry | title = Prose.titleText entry.title "" }
+
+    else
+        entry
 
 
 link : Activity -> String

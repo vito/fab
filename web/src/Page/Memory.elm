@@ -12,7 +12,6 @@ import Html exposing (Html, a, button, details, div, h1, input, option, pre, sel
 import Html.Attributes exposing (attribute, class, classList, href, id, placeholder, rel, selected, target, title, type_, value)
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
-import Html.Lazy
 import Icon
 import Prose
 import Needs
@@ -417,16 +416,11 @@ card =
     annotatedCard (always Ui.none)
 
 
-compactText : Note -> Html msg
-compactText =
-    Prose.noteSummary >> text
-
-
 annotatedCard : (Field -> Html msg) -> Note -> List (Html.Attribute msg) -> (String -> Html msg) -> Html msg -> Html msg
 annotatedCard annotate n attrs proof foot =
     div (class "note-card" :: attribute "data-note" n.id :: attrs)
         [ div [ class "note-card-id mono" ] [ text n.id, annotate Path ]
-        , content Prose.summaryText (Html.Lazy.lazy compactText n) (annotate Content) n
+        , content Prose.summaryText (Prose.compact n.kind (n.answeredQuestion /= "") n.text) (annotate Content) n
         , Images.gallery n.images
         , div [ class "tags note-badges" ] (badges annotate n)
         , Ui.when (n.evidence /= []) (div [ class "evidence" ] (Ui.icon Icon.check :: List.intersperse (text ", ") (List.map proof n.evidence)))

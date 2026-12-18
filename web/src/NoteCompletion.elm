@@ -1,7 +1,7 @@
 port module NoteCompletion exposing (Model, Msg(..), attributes, close, init, update, view)
 
 {-| One lookup per slash token, never per keystroke. Scopes already carries
-note titles without the full bodies; namespaces without notes have no kind.
+note titles and their Markdown context; namespaces without notes have no kind.
 -}
 
 import Api exposing (Scope)

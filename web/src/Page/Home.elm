@@ -668,7 +668,7 @@ waitsForYou w =
 
 workTitle : Summary -> String
 workTitle w =
-    Prose.titleText w.ws.title
+    Prose.titleText w.ws.title w.ws.brief
 
 
 floorCard : Shared -> Summary -> Html Msg
@@ -767,7 +767,7 @@ readyNow model =
             ( r.id
             , div [ class "floor-ready-row" ]
                 [ Html.button [ class "floor-ready-main", onClick (Pick Tasks (itemKey (Start r))), title r.id ]
-                    [ Html.strong [ class "ellipsis" ] [ text (Prose.titleText r.title) ]
+                    [ Html.strong [ class "ellipsis" ] [ text (Prose.titleText r.title r.brief) ]
                     , span [ class "floor-line" ]
                         [ span [ class "mono ellipsis" ] [ text r.id ]
                         , impact r.waiting
@@ -972,7 +972,7 @@ letter shared model item =
                 [ impact n.waiting, text (if hint == "" then "Waiting for you" else hint) ]
 
         Start r ->
-            row Tasks r.id r.at (Prose.titleText r.title) [ impact r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
+            row Tasks r.id r.at (Prose.titleText r.title r.brief) [ impact r.waiting, Ui.when (Dict.member r.id (Needs.justReady model.cards)) (text "Just unblocked") ]
 
         Work w ->
             let
@@ -1004,7 +1004,7 @@ reader shared model =
                 Just (Start r) ->
                     div [ attribute "data-ready" r.id ]
                         [ detailHead shared (queueTag Tasks) r.id r.at
-                        , Prose.task False r.title r.brief
+                        , Prose.task False r.title (r.briefIndent ++ r.brief)
                         , div [ class "row" ] [ text (String.join ", " r.repos), span [ title (String.join ", " r.unblocks) ] [ impact r.waiting ] ]
                         , Ui.btn "" [ onClick (StartReady r), attribute "data-start" r.id ] [ Ui.icon Icon.play, text "Start…" ]
                         , destination "Open scope" (Api.scopeHref r.id)
@@ -1189,7 +1189,7 @@ workDetail shared w =
     in
     div [ class "work-detail", title tooltip, attribute "data-ws" w.ws.id ]
         [ detailHead shared (phaseTag w) w.ws.id w.ws.updatedAt
-        , Html.h2 [] [ text (workTitle w) ]
+        , Html.h2 [] [ Prose.heading w.ws.title w.ws.brief ]
         , span [ class "muted" ] [ text w.ws.repo ]
         , Ui.when (not (List.isEmpty w.prs)) (div [ class "chips" ] (List.map Ui.prChip w.prs))
         , let
@@ -1256,7 +1256,7 @@ deliveryBadge w =
 card : Ready -> Maybe String -> Html msg -> Html msg -> msg -> Html msg
 card r justReady path info start =
     div [ class "ready-card", classList [ ( "fresh", justReady /= Nothing ) ], attribute "data-ready" r.id ]
-        [ div [ class "ready-title" ] [ text (Prose.titleText r.title) ]
+        [ div [ class "ready-title" ] [ text (Prose.titleText r.title r.brief) ]
         , div [ class "ready-meta" ]
             [ path
             , Ui.when (r.repos /= []) (span [] [ text (String.join ", " r.repos) ])

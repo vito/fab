@@ -778,7 +778,7 @@ header shared model d st =
     div [ class "page-head" ]
         [ div [ class "page-crumbs" ] [ Ui.crumbs w.id ]
         , div [ class "page-title-row" ]
-            [ h1 [ class "page-title" ] [ text (Prose.titleText w.title) ]
+            [ h1 [ class "page-title" ] [ Prose.heading w.title w.brief ]
             , Ui.phasePill w.phase
             , Needs.waitingOn w
             , case d.task of
@@ -880,14 +880,42 @@ instructions d =
         combined =
             String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\nSteer from the owner: " ++ s) steers))
 
-        section label body =
+        section label content =
             div [ class "instruction" ]
-                [ div [ class "instruction-label" ] [ text label ]
-                , if body == "" then span [ class "muted" ] [ text "No additional instructions." ] else Prose.markdown body
-                ]
+                [ div [ class "instruction-label" ] [ text label ], content ]
 
         request =
-            section (if original == "" then "Original request · title only" else "Original request") original
+            if original == "" then
+                section "Original request · title only" (span [ class "muted" ] [ text "No additional instructions." ])
+
+            else
+                section "Original request" (Prose.markdown original)
+
+        -- The answer relay stores a single string, not typed fields. When
+        -- either delimiter is ambiguous keep the entire instruction literal.
+        relay =
+            "The owner answered note "
+
+        steer body =
+            if not (String.startsWith relay body) then
+                Prose.markdown body
+
+            else
+                case String.split "\nAnswer: " body of
+                    [ prompt, answer ] ->
+                        case String.split "\nQuestion: " prompt of
+                            [ intro, question ] ->
+                                div []
+                                    [ Ui.textLines (intro ++ "\nQuestion:")
+                                    , Prose.markdown question
+                                    , Ui.textLines ("Answer: " ++ answer)
+                                    ]
+
+                            _ ->
+                                Ui.textLines body
+
+                    _ ->
+                        Ui.textLines body
 
         ( status, parts ) =
             case current of
@@ -900,11 +928,11 @@ instructions d =
 
                     else if brief == combined then
                         ( Ui.plural (List.length steers) "steer"
-                        , request :: List.indexedMap (\i -> section ("Steer " ++ String.fromInt (i + 1))) steers
+                        , request :: List.indexedMap (\i body -> section ("Steer " ++ String.fromInt (i + 1)) (steer body)) steers
                         )
 
                     else
-                        ( "Updated", [ request, section "Current factory brief" brief ] )
+                        ( "Updated", [ request, section "Current factory brief" (Ui.textLines brief) ] )
 
         taskLink =
             case d.task of

@@ -1712,6 +1712,7 @@ type alias Ready =
     , scope : String
     , title : String
     , brief : String
+    , briefIndent : String
     , repos : List String
     , unblocks : List String
     , waiting : Int
@@ -1729,6 +1730,7 @@ ready =
         |> andMap (str "scope")
         |> andMap (str "title")
         |> andMap (str "brief")
+        |> andMap (str "briefIndent")
         |> andMap (strs "repos")
         |> andMap (strs "unblocks")
         |> andMap (int "waiting")
@@ -1747,6 +1749,7 @@ type alias Scope =
     , kind : String
     , status : String
     , title : String
+    , titleSource : String
     , hasBody : Bool
     , answered : Bool
     , phase : String
@@ -1771,6 +1774,7 @@ scope =
         |> andMap (str "kind")
         |> andMap (str "status")
         |> andMap (str "title")
+        |> andMap (str "titleSource")
         |> andMap (bool "hasBody")
         |> andMap (bool "answered")
         |> andMap (str "phase")

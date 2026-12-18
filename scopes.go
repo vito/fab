@@ -542,6 +542,8 @@ type ReadyTask struct {
 	// workstream started there keeps.
 	Title string `json:"title"`
 	Brief string `json:"brief"`
+	// Leading indentation for the Markdown preview, not the launch text.
+	BriefIndent string `json:"briefIndent,omitempty"`
 	// Repos are its repo: labels' repos ("owner/name"): with exactly one,
 	// a workstream started there is in it.
 	Repos []string `json:"repos"`
@@ -569,6 +571,9 @@ func (x *NoteIndex) ReadyTasks(scope string) []ReadyTask {
 		}
 		r := ReadyTask{ID: id, Scope: ScopeOf(id), Rev: n.Rev, UpdatedAt: n.UpdatedAt, Title: firstLine(n.Text), Brief: taskBrief(n.Text),
 			Repos: repoLabels(n.Labels), Unblocks: x.Blocks(id), Waiting: len(waiting), Leverage: x.Leverage(id), At: n.CreatedAt}
+		_, rest, _ := strings.Cut(strings.TrimSpace(n.Text), "\n")
+		prefix := strings.TrimSuffix(rest, r.Brief)
+		r.BriefIndent = prefix[strings.LastIndexByte(prefix, '\n')+1:]
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b ReadyTask) int {
@@ -616,10 +621,12 @@ type ScopeNode struct {
 	Status  string `json:"status,omitempty"`
 	Title   string `json:"title,omitempty"`
 	HasBody bool   `json:"hasBody,omitempty"`
-	// Set by /v1/scopes when Title is a literal answer rather than prose.
-	Answered bool   `json:"answered,omitempty"`
-	Phase    string `json:"phase,omitempty"`
-	Blocked  bool   `json:"blocked,omitempty"`
+	// TitleSource supplies Markdown context when the first line alone
+	// isn't enough. Recorded answers are literal and never need context.
+	TitleSource string `json:"titleSource,omitempty"`
+	Answered    bool   `json:"answered,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	Blocked     bool   `json:"blocked,omitempty"`
 	// Ready: a TASK ready to start (NoteIndex.Ready).
 	Ready bool `json:"ready,omitempty"`
 	// Counts over the subtree, itself included.

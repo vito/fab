@@ -1,4 +1,4 @@
-module Prose exposing (lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText)
+module Prose exposing (compact, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText)
 
 import Api
 import Html exposing (Html, a, div, span, text)
@@ -26,36 +26,98 @@ markdown =
     Html.Lazy.lazy (prose False (Related.index []))
 
 
-{-| Only a TASK has a title. Parse it separately so the first body line
-can't turn it into a setext heading or join its paragraph.
--}
-titleInlines : String -> List Block.Inline
-titleInlines title =
-    case Markdown.Parser.parse title of
-        Ok [ Block.Heading _ inline ] ->
-            inline
+-- TASK titles are headings even without a blank line. Keep the document
+-- together so a definition in the body can resolve a link in the title.
+taskBlocks : String -> String -> Maybe (List Block.Block)
+taskBlocks title body =
+    let
+        first =
+            if String.startsWith "#" title then
+                case Markdown.Parser.parse title of
+                    Ok [ Block.Heading _ _ ] ->
+                        title
 
-        Ok [ Block.Paragraph inline ] ->
+                    _ ->
+                        "## " ++ title
+
+            else
+                "## " ++ title
+    in
+    case Markdown.Parser.parse (first ++ "\n\n" ++ body) of
+        Ok (Block.Heading _ inline :: rest) ->
+            Just (Block.Heading Block.H2 inline :: rest)
+
+        _ ->
+            Nothing
+
+
+titleInlines : String -> String -> List Block.Inline
+titleInlines title body =
+    case taskBlocks title (if String.contains "[" title && String.contains "]:" body then body else "") of
+        Just (Block.Heading _ inline :: _) ->
             inline
 
         _ ->
-            -- A title starting with e.g. "1. " isn't a list.
-            case Markdown.Parser.parse ("## " ++ title) of
-                Ok [ Block.Heading _ inline ] ->
-                    inline
+            [ Block.Text title ]
+
+
+-- A compact label has no styling to distinguish deleted words from live
+-- instructions. Walk inside links and emphasis before extracting its text.
+inlineText : List Block.Inline -> String
+inlineText inlines =
+    let
+        omit inline =
+            case inline of
+                Block.Strikethrough _ ->
+                    Block.Text ""
 
                 _ ->
-                    [ Block.Text title ]
+                    inline
+    in
+    case Block.walkInlines omit (Block.Paragraph inlines) of
+        Block.Paragraph kept ->
+            let
+                plain =
+                    Block.extractInlineText kept
+            in
+            if kept == inlines then
+                plain
+
+            else if String.trim plain == "" then
+                "Deleted text"
+
+            else
+                String.trim (String.replace "  " " " plain)
+
+        _ ->
+            ""
 
 
-titleText : String -> String
-titleText title =
-    case Block.extractInlineText (titleInlines title) of
-        "" ->
-            title
+titleText : String -> String -> String
+titleText title body =
+    inlineText (titleInlines title body)
 
-        plain ->
-            plain
+
+heading : String -> String -> Html msg
+heading =
+    Html.Lazy.lazy2 headingView
+
+
+headingView : String -> String -> Html msg
+headingView title body =
+    let
+        base =
+            renderer False (Related.index [])
+
+        inline children enabled =
+            span [ class "markdown" ] (List.map (\child -> child enabled) children)
+    in
+    case Markdown.render { base | paragraph = inline } [ Block.Paragraph (titleInlines title body) ] of
+        Ok [ content ] ->
+            content True
+
+        _ ->
+            text title
 
 
 task : Bool -> String -> String -> Html msg
@@ -66,31 +128,37 @@ task =
 taskView : Bool -> String -> String -> Html msg
 taskView editing title body =
     div [ class "task-prose" ]
-        [ render editing (Related.index []) title (Just [ Block.Heading Block.H2 (titleInlines title) ])
-        , if body == "" then Ui.none else prose editing (Related.index []) body
-        ]
+        [ render editing (Related.index []) (title ++ "\n" ++ body) (taskBlocks title body) ]
+
+
+taskParts : String -> ( String, String )
+taskParts source =
+    case String.lines source of
+        title :: rest ->
+            ( String.trim title, String.join "\n" rest )
+
+        [] ->
+            ( "", "" )
 
 
 note : Bool -> Api.Note -> Html msg
-note =
-    Html.Lazy.lazy2 noteView
-
-
-noteView : Bool -> Api.Note -> Html msg
-noteView editing n =
+note editing n =
     if n.answeredQuestion /= "" then
         text n.text
 
     else if n.kind == "TASK" then
-        case String.lines (String.trim n.text) of
-            title :: rest ->
-                task editing (String.trim title) (String.trim (String.join "\n" rest))
-
-            [] ->
-                Ui.none
+        let
+            ( title, body ) = taskParts n.text
+        in
+        task editing title body
 
     else
-        prose editing (Related.index []) n.text
+        Html.Lazy.lazy2 document editing n.text
+
+
+document : Bool -> String -> Html msg
+document editing =
+    prose editing (Related.index [])
 
 
 {-| Plain text for compact rows, including inside buttons and links. Extract
@@ -110,10 +178,10 @@ lead : List Block.Block -> String
 lead blocks =
     case blocks of
         Block.Heading _ inline :: _ ->
-            Block.extractInlineText inline
+            inlineText inline
 
         Block.Paragraph inline :: _ ->
-            Block.extractInlineText inline
+            inlineText inline
 
         Block.BlockQuote children :: _ ->
             lead children
@@ -134,7 +202,7 @@ lead blocks =
                     body
 
         Block.Table columns _ :: _ ->
-            String.join " · " (List.map (.label >> Block.extractInlineText) columns)
+            String.join " · " (List.map (.label >> inlineText) columns)
 
         _ :: rest ->
             lead rest
@@ -150,26 +218,34 @@ firstLine source =
 
 noteSummary : Api.Note -> String
 noteSummary n =
-    if n.answeredQuestion /= "" then
-        n.text
+    compactString n.kind (n.answeredQuestion /= "") n.text
 
-    else if n.kind == "TASK" then
-        titleText (firstLine n.text)
+
+compactString : String -> Bool -> String -> String
+compactString kind answered source =
+    if answered then
+        source
+
+    else if kind == "TASK" then
+        let
+            ( title, body ) = taskParts source
+        in
+        titleText title body
 
     else
-        summary n.text
+        summary source
+
+
+-- The API decodes fresh records on every feed update. Key the lazy view
+-- on the values that actually affect the preview, not record identity.
+compact : String -> Bool -> String -> Html msg
+compact =
+    Html.Lazy.lazy3 (\kind answered source -> text (compactString kind answered source))
 
 
 scopeTitle : Api.Scope -> Html msg
 scopeTitle s =
-    if s.answered then
-        text s.title
-
-    else if s.kind == "TASK" then
-        text (titleText s.title)
-
-    else
-        summaryText s.title
+    compact s.kind s.answered (if s.titleSource == "" then s.title else s.titleSource)
 
 
 summaryText : String -> Html msg
@@ -185,8 +261,8 @@ prose editing paths body =
     render editing paths body (Markdown.Parser.parse body |> Result.toMaybe)
 
 
-render : Bool -> Related.Index -> String -> Maybe (List Block.Block) -> Html msg
-render editing paths body blocks =
+renderer : Bool -> Related.Index -> Markdown.Renderer (Bool -> Html msg)
+renderer editing paths =
     let
         base =
             Markdown.defaultHtmlRenderer
@@ -223,7 +299,7 @@ render editing paths body blocks =
         leaf content enabled =
             if enabled then Related.inline editing paths content else [ text content ]
 
-        renderer =
+        config =
             { text = \str enabled -> span [] (leaf str enabled)
             , codeSpan = \str enabled -> Html.code [] (leaf str enabled)
             , link = \info children _ -> link info (childrenOf False children)
@@ -248,9 +324,14 @@ render editing paths body blocks =
             , html = Markdown.Html.oneOf []
             }
     in
-    case blocks |> Maybe.andThen (Markdown.render renderer >> Result.toMaybe) of
+    config
+
+
+render : Bool -> Related.Index -> String -> Maybe (List Block.Block) -> Html msg
+render editing paths body blocks =
+    case blocks |> Maybe.andThen (Markdown.render (renderer editing paths) >> Result.toMaybe) of
         Just (first :: rest) ->
-            div [ class "prose markdown" ] (childrenOf True (first :: rest))
+            div [ class "prose markdown" ] (List.map (\child -> child True) (first :: rest))
 
         _ ->
             -- Even a successful parse can consume a whole log line as a

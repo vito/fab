@@ -219,12 +219,12 @@ resultBody open stale n =
         ( heading, preview ) =
             case Markdown.Parser.parse n.text of
                 Ok (Block.Heading _ inline :: rest) ->
-                    ( Block.extractInlineText inline, Prose.lead rest )
+                    ( Prose.inlineText inline, Prose.lead rest )
 
                 Ok (Block.Paragraph inline :: rest) ->
                     let
                         paragraph =
-                            Block.extractInlineText inline
+                            Prose.inlineText inline
                     in
                     case String.lines paragraph of
                         first :: more ->

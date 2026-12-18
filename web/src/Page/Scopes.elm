@@ -463,7 +463,7 @@ rail shared model =
                     (\r ->
                         div [ class "list-item ready-line", attribute "data-ready" r.id ]
                             [ span [ class "note-line-text" ]
-                                [ a [ class "ellipsis", href (Api.readHref r.id) ] [ text (Prose.titleText r.title) ]
+                                [ a [ class "ellipsis", href (Api.readHref r.id) ] [ text (Prose.titleText r.title r.brief) ]
                                 , span [ class "mono faint" ] [ text r.id ]
                                 ]
                             , if r.id == model.selected && model.reviewed /= "" && Api.revisionKey r /= model.reviewed then
