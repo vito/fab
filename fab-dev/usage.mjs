@@ -117,9 +117,8 @@ try {
   await page.getByRole('navigation').getByRole('link', { name: 'Usage' }).click();
   await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
   assert.match(await inspector.innerText(), /Mixed settings/);
-  assert.deepEqual(await page.locator('.usage-period a.on').allInnerTexts(), ['24h', 'Workstreams', '100%']);
+  assert.deepEqual(await page.locator('.usage-period a.on').allInnerTexts(), ['24h', 'Workstreams', 'Tokens']);
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
-  await page.getByRole('link', { name: 'Tokens', exact: true }).click();
   await page.getByText('60 agents', { exact: true }).waitFor();
   const warm = async () => columns.evaluateAll(els => els.map(el => el.querySelector('.usage-warm span').getBoundingClientRect().height));
   const before = await warm();
@@ -182,6 +181,14 @@ try {
   await page.goto('/usage');
   await columns.last().waitFor();
   assert.equal(await columns.count(), 24);
+  // The large context in cedar/paging should stand out on landing, but
+  // both measured stacks should fill the plot when comparing proportions.
+  const stackHeight = i => columns.nth(i).locator('.usage-stack:first-child').evaluate(el =>
+    Array.from(el.children).reduce((sum, part) => sum + part.getBoundingClientRect().height, 0));
+  assert.ok(await stackHeight(12) > 2 * await stackHeight(0));
+  await page.getByRole('link', { name: '100%', exact: true }).click();
+  await page.locator('.usage-period a.on').filter({ hasText: '100%' }).waitFor();
+  assert.ok(Math.abs(await stackHeight(12) - await stackHeight(0)) < 1);
   const filter = page.locator('.usage-filter select');
   const coverage = page.locator('.usage-sources summary');
   for (const [index, label] of [[0, 'gpt-5 (auto provider)'], [1, 'openai-codex / gpt-5'],

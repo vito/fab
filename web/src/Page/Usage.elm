@@ -76,7 +76,7 @@ selection q =
         landing =
             List.all (\key -> q key == "") [ "window", "ws", "agent", "by", "scale" ]
     in
-    Selection window (q "ws") (q "agent") (landing || q "by" == "streams") (landing || q "scale" == "share") (q "route")
+    Selection window (q "ws") (q "agent") (landing || q "by" == "streams") (q "scale" == "share") (q "route")
 
 
 link : Selection -> String
