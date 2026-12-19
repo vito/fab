@@ -649,6 +649,12 @@ type Fab {
     The model's provider, if not inferred from its name.
     """
     provider: String = null,
+    """
+    Override reasoning effort (e.g. "low", "medium", "high", "xhigh" or
+    "max", depending on the model). Use "none" to clear the engine's
+    configured effort. Omit to inherit it.
+    """
+    effort: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let body = JSON.encode({{
       title: title,
@@ -659,6 +665,7 @@ type Fab {
       blockedBy: blockedBy.map { b => clean(b) },
       model: model ?? "",
       provider: provider ?? "",
+      effort: effort ?? "",
     }})
     let ws = postFor("/v1/workstreams", body, "workstream")
     `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")}`

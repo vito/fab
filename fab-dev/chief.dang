@@ -406,6 +406,7 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: ticked) { ticked.contains("ticked fab/chief/check (event ") }
   let w = f.workstream(id: "fab/chief/check")
   assert(message: w) { w.contains("WORKSTREAM fab/chief/check — Chief check") and w.contains("vito/fab@main") and w.contains("keep it short") and w.contains("RECENT EVENTS") and w.contains("AGENTS") }
+  assert(message: w) { !w.contains(" · effort ") }
   let wss = f.workstreams
   assert(message: wss) { wss.contains("fab/chief/check — Chief check") }
   let usage = f.tokenUsage(since: "2000-01-01T01:00:00+01:00", until: "2100-01-01T00:00:00Z", workstream: "/fab/chief/check", limit: 1)
@@ -447,9 +448,15 @@ let checkChief(fabSvc: Service!): String! {
   let rd = f.ready(scope: "fab/chief")
   assert(message: rd) { rd.contains("fab/chief/later (vito/fab)") and rd.contains("Later work") }
 
+  # A model-specific refusal leaves the TASK available for a valid retry.
+  let unsupported = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab",
+    model: "gpt-5.3-codex", effort: "max") rescue { err: Error! => err.message }
+  assert(message: unsupported) { unsupported.contains(`fab POST /v1/workstreams: unsupported reasoning effort "max" for this model`) }
+
   # Adopting a ready TASK keeps its dependencies. A malformed id that
   # looks like a curl glob must not steer either workstream.
-  let adopted = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab")
+  let adopted = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab",
+    model: "gpt-5.3-codex", effort: "high")
   assert(message: adopted) { adopted.contains("started fab/chief/later") }
   let task = f.readNote(id: "fab/chief/later").blocks.{{text}}[0]!.text
   assert(message: task) { task.contains("waits on fab/chief/check/shape") }
@@ -532,6 +539,14 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: fq) { fq.contains("answered " + qid + ": Deliver anyway") }
   let after = f.workstream(id: "fab/chief/later")
   assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Deliver anyway") and !after.contains("{\"") }
+
+  assert(message: after) { after.contains(" · model gpt-5.3-codex · effort high · ") }
+
+  # Clearing the engine's effort is distinct from inheriting it, even without a model override.
+  let cleared = f.startWorkstream(path: "fab/chief/clear", title: "Clear effort", brief: "Use the default model.", repo: "vito/fab", effort: "none")
+  assert(message: cleared) { cleared.contains("started fab/chief/clear") }
+  let detail = f.workstream(id: "fab/chief/clear")
+  assert(message: detail) { detail.contains("vito/fab@main · effort none · ") }
 
   checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")
