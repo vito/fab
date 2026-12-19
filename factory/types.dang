@@ -7,9 +7,8 @@ One thing the owner asked for.
 """
 type Workstream {
   """
-  Short unique id, e.g. "agent-dir". Names the branches:
-  fab/<id>/<layer>-<slug>. JSON key "id" (an object field may not be named
-  id).
+  Short unique id, e.g. "agent-dir". Default branches use fab/<id>/<slug>.
+  JSON key "id" (an object field may not be named id).
   """
   wsid: String! @JSON.field(name: "id")
   images: [PrivateImage!]! = []
@@ -67,9 +66,18 @@ A branch and, once delivered, its pull request.
 """
 type Pull {
   """
-  "owner/name".
+  Stable ID: "pr:<repo>#<number>" once known, or "new:<branch>" before
+  creation. JSON key "id" (an object field may not be named id).
+  """
+  pid: String! @JSON.field(name: "id") = ""
+  """
+  Base PR repository: "owner/name".
   """
   repo: String!
+  """
+  Push repository: "owner/name", defaulting to `repo`.
+  """
+  headRepo: String! = ""
   branch: String!
   """
   The branch it merges into: the workstream's base for a stack's bottom
@@ -82,6 +90,11 @@ type Pull {
   """
   layer: Int! = 0
   title: String! = ""
+  """
+  The builder's PR description (plus any "Depends on #N" line) as last
+  synced to GitHub, without fab's footer.
+  """
+  body: String! = ""
   number: Int = null
   url: String = null
   """
@@ -95,6 +108,44 @@ type Pull {
   (headRefOid): a branch that moved past a merged head has unmerged work.
   """
   head: String! = ""
+  """
+  Who owns this PR: "owned" (created/managed by fab) or "external".
+  """
+  ownership: String! = ""
+  """
+  How fab handles the PR description: "managed" (writes body on create or
+  explicit text revision, manages footer) or "preserve" (never injects a
+  footer or edits title/body during routine sync).
+  """
+  descriptionPolicy: String! = ""
+  """
+  Whether fab created this branch (eligible for branch cleanup). Null on
+  decode means a legacy schema-1 record (migrated to true for owned PRs).
+  """
+  createdBranch: Boolean = null
+  """
+  The commit SHA of this PR's branch as of the last gate verdict that
+  reviewed it.
+  """
+  lastReviewedHead: String! = ""
+  """
+  The commit SHA of this PR's branch when fab last synced this PR on GitHub.
+  """
+  lastSyncedHead: String! = ""
+  """
+  The gate round when fab last synced this PR on GitHub. Null on decode
+  means a legacy schema-1 record (migrated from state.synced).
+  """
+  lastSyncedRound: Int = null
+  """
+  Per-PR attachment revision/nonce.
+  """
+  images: String! = ""
+  """
+  The rendered footer last synced to GitHub for this PR, used to skip
+  no-op footer updates.
+  """
+  lastSyncedFooter: String! = ""
 }
 
 """
@@ -212,8 +263,8 @@ type Layer {
   """
   layer: Int! = 1
   """
-  fab/<ws>/<layer>-<slug>, based on the layer below's branch (the
-  workstream's base for layer 1).
+  Any valid git branch name (e.g. fab/<ws>/<slug>), based on the layer
+  below's branch (the workstream's base for layer 1).
   """
   branch: String!
   """
@@ -639,14 +690,17 @@ type Observed {
 """
 What a tick in deliver does with gh for one layer of the stack, decided
 from the state alone: "open" a pull request (or find the branch's open one,
-or one for commits past a merged head), "edit" the open one `number` (a
-later round: its title and body are rewritten, and its base when it differs;
-a stacked one keeps its base), "view" it (a merge poll), "reopen" the
-closed `number` (explicitly requested or saved after an interrupted poll
-in this delivery), or nothing ("merged": the layer's pull request merged
-at its head).
+or one for commits past a merged head), "edit" the open one `number` (when
+its title, body, attachments, or unsupported-stack dependency changed),
+"footer" (footer-only update when only findings, traces, or reviewed head
+changed; preserves manual edits to title, body and screenshots), "view" it
+(a read-only poll or skipped untouched PR), "reopen" the closed `number`
+(explicitly requested or saved after an interrupted poll in this delivery),
+"close" a superseded owned PR, or nothing ("merged": the layer's pull
+request merged at its head).
 """
 type LayerAction {
+  pid: String! @JSON.field(name: "id") = ""
   layer: Int!
   branch: String!
   base: String!
@@ -654,9 +708,23 @@ type LayerAction {
   number: Int = null
   title: String! = ""
   """
-  The body gh writes: the builder's, fab's footer below it.
+  The full body (builder description plus fab's footer, or close comment),
+  kept for inspection and backward compatibility.
   """
   body: String! = ""
+  """
+  The builder's PR description (plus any "Depends on #N" line), without
+  fab's footer.
+  """
+  description: String! = ""
+  """
+  Fab's generated footer, without markers. Empty on `preserve` PRs.
+  """
+  footer: String! = ""
+  """
+  The PR's description policy: "managed" or "preserve".
+  """
+  descriptionPolicy: String! = "managed"
 }
 
 """
