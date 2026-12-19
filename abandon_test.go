@@ -553,6 +553,30 @@ func TestAbandonUnresolvedArbitraryBranchAfterSteer(t *testing.T) {
 	}
 }
 
+func TestAbandonCrossForkExternalPRNeverOfferedToClose(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	clear(gh.pulls)
+	gh.pulls["dagger/dagger#15509"] = GitHubPull{Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true}
+	prsJSON := `[{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","base":"main","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"head":"aaa1111","pinnedHead":"aaa1111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false}]`
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo='dagger/dagger', state=json_set(state,'$.workstream.repo','dagger/dagger','$.prs',json(?)) WHERE id=?`, prsJSON, ws); err != nil {
+		t.Fatal(err)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) != 0 {
+		t.Fatalf("abandon preview must never offer to close external cross-fork PR, got %+v", p.Pulls)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if len(gh.calls) != 0 {
+		t.Fatalf("abandon must make zero GitHub close calls for external PR, got %v", gh.calls)
+	}
+	if phaseOf(t, r, ws) != "abandoned" {
+		t.Fatalf("expected abandoned, got %s", phaseOf(t, r, ws))
+	}
+}
+
 type oldHeldFactory struct{ Factory }
 
 func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {

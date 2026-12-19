@@ -36,6 +36,26 @@ type GitHubPull struct {
 	Fork   bool   `json:"isCrossRepository"`
 }
 
+// PullDetails is the full PR metadata resolved at workstream intake.
+type PullDetails struct {
+	Repo     string `json:"repo"`     // base PR repository ("owner/name")
+	HeadRepo string `json:"headRepo"` // push repository ("owner/name"), fork or same as Repo
+	Number   int    `json:"number"`
+	URL      string `json:"url"`
+	Branch   string `json:"branch"`
+	Base     string `json:"base"`
+	Head     string `json:"head"`  // headRefOid (pinned head)
+	State    string `json:"state"` // OPEN, CLOSED or MERGED
+	Draft    bool   `json:"draft"`
+	Title    string `json:"title"`
+}
+
+// PullResolver resolves a single pull request's metadata from GitHub.
+// Optional on Runner.GitHub (implemented by GHPulls and DemoGitHub).
+type PullResolver interface {
+	PullDetails(ctx context.Context, repo string, number int) (PullDetails, error)
+}
+
 // gh runs the host's gh, with what gh said on stderr in its error.
 func (g GHPulls) gh(ctx context.Context, args ...string) ([]byte, error) {
 	argv := g.Command
@@ -124,6 +144,57 @@ func (g GHPulls) ClosePull(ctx context.Context, repo string, number int) error {
 func (g GHPulls) DeleteBranch(ctx context.Context, repo, branch string) error {
 	_, err := g.gh(ctx, "api", "-X", "DELETE", "repos/"+repo+"/git/refs/heads/"+branch)
 	return err
+}
+
+func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (PullDetails, error) {
+	out, err := g.gh(ctx, "pr", "view", fmt.Sprint(number), "--repo", repo,
+		"--json", "number,url,state,isDraft,title,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
+	if err != nil {
+		return PullDetails{}, err
+	}
+	var pr struct {
+		Number              int    `json:"number"`
+		URL                 string `json:"url"`
+		State               string `json:"state"`
+		IsDraft             bool   `json:"isDraft"`
+		Title               string `json:"title"`
+		BaseRefName         string `json:"baseRefName"`
+		HeadRefName         string `json:"headRefName"`
+		HeadRefOid          string `json:"headRefOid"`
+		HeadRepository      *struct {
+			Name          string `json:"name"`
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"headRepository"`
+		HeadRepositoryOwner *struct {
+			Login string `json:"login"`
+		} `json:"headRepositoryOwner"`
+	}
+	if err := json.Unmarshal(out, &pr); err != nil || pr.Number == 0 {
+		return PullDetails{}, fmt.Errorf("gh pr view %d --repo %s: unexpected output %q", number, repo, truncate(string(out), 200))
+	}
+	headRepo := ""
+	if pr.HeadRepository != nil {
+		if pr.HeadRepository.NameWithOwner != "" {
+			headRepo = repoName(pr.HeadRepository.NameWithOwner)
+		} else if pr.HeadRepository.Name != "" && pr.HeadRepositoryOwner != nil && pr.HeadRepositoryOwner.Login != "" {
+			headRepo = pr.HeadRepositoryOwner.Login + "/" + pr.HeadRepository.Name
+		}
+	}
+	if headRepo == "" {
+		return PullDetails{}, fmt.Errorf("PR %s#%d: head repository is unavailable (deleted fork?)", repo, number)
+	}
+	return PullDetails{
+		Repo:     repoName(repo),
+		HeadRepo: headRepo,
+		Number:   pr.Number,
+		URL:      pr.URL,
+		Branch:   pr.HeadRefName,
+		Base:     pr.BaseRefName,
+		Head:     pr.HeadRefOid,
+		State:    strings.ToUpper(pr.State),
+		Draft:    pr.IsDraft,
+		Title:    pr.Title,
+	}, nil
 }
 
 // DemoGitHub is GitHub for the demo: the branches and pull requests the
@@ -219,4 +290,49 @@ func (d *DemoGitHub) DeleteBranch(_ context.Context, repo, branch string) error 
 	}
 	d.deleted[deliveryRepo(repo)+":"+branch] = true
 	return nil
+}
+
+func (d *DemoGitHub) PullDetails(ctx context.Context, repo string, number int) (PullDetails, error) {
+	repo = deliveryRepo(repo)
+	prs, err := d.demoPRs(ctx)
+	if err != nil {
+		return PullDetails{}, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := len(prs) - 1; i >= 0; i-- {
+		p := prs[i]
+		if p.Repo != repo || p.Number == nil || *p.Number != number {
+			continue
+		}
+		st := strings.ToUpper(p.State)
+		if d.closed[fmt.Sprintf("%s#%d", repo, number)] {
+			st = "CLOSED"
+		}
+		hr := deliveryRepo(p.HeadRepo)
+		if hr == "" {
+			hr = repo
+		}
+		base := p.Base
+		if base == "" {
+			base = "main"
+		}
+		head := p.Head
+		if head == "" {
+			head = "d000000000000000000000000000000000000001"
+		}
+		return PullDetails{
+			Repo:     repo,
+			HeadRepo: hr,
+			Number:   number,
+			URL:      p.URL,
+			Branch:   p.Branch,
+			Base:     base,
+			Head:     head,
+			State:    st,
+			Draft:    p.Draft,
+			Title:    p.Title,
+		}, nil
+	}
+	return PullDetails{}, fmt.Errorf("pull request %s#%d not found", repo, number)
 }

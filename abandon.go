@@ -247,7 +247,7 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		legacy = append(legacy, st.PRs...)
 	}
 	inScope := func(t trackedPull) bool {
-		return t.isOwned(w.ID) && t.isCreatedBranch(w.ID) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
+		return !t.Retired && t.isOwned(w.ID) && t.isCreatedBranch(w.ID) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
 	}
 	p.allowed = map[string]bool{}
 	excluded := map[string]bool{}

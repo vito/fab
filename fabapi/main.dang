@@ -624,6 +624,11 @@ type Fab {
   this conversation. fab writes a TASK at path (or adopts the TASK there)
   and spawns a builder. For an accepted TASK, use readNote first and keep
   its path, title and full brief unchanged.
+
+  Pass `prs` (PR URLs or `owner/repo#N`) to seed the workstream on existing
+  open pull requests (same base repository, forks allowed); `repo` and `base`
+  are inferred when omitted. Set `adopt: true` to take ownership of the
+  listed PRs (default `false` keeps them external and preserves descriptions).
   """
   startWorkstream(
     """
@@ -642,13 +647,25 @@ type Fab {
     """
     path: String = null,
     """
-    The repository, "owner/name", e.g. "vito/fab".
+    The repository, "owner/name", e.g. "vito/fab". Optional when `prs` are
+    supplied (inferred from the pull requests' base repository).
     """
-    repo: String!,
+    repo: String = null,
     """
-    The base branch (default main).
+    The base branch (default main, or inferred from `prs` when omitted).
     """
     base: String = null,
+    """
+    Existing open pull requests to work on: PR URLs or "owner/repo#N".
+    All must belong to one base repository (cross-fork head repos allowed).
+    """
+    prs: [String!] = null,
+    """
+    Adopt the listed PRs as owned by this workstream (keeps existing prose
+    with descriptionPolicy preserve by default). Default false keeps them
+    external.
+    """
+    adopt: Boolean! = false,
     """
     Notes in other scopes it waits on (ids). Omit to keep the adopted
     TASK's dependencies; [] clears them.
@@ -678,12 +695,20 @@ type Fab {
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let deps = blockedBy
     let ctxs = context
+    let prList = (prs ?? []).map { p => p.trimSpace }.filter { p => p != "" }
+    let repoVal = (repo ?? "").trimSpace
+    if (repoVal == "" and prList.isEmpty) {
+      raise "startWorkstream: repo is required unless prs are given"
+    }
+    let baseVal = if (base != null) { base!.trimSpace } else if (prList.isEmpty) { "main" } else { "" }
     let body = JSON.encode({{
       title: title,
       brief: brief,
       path: clean(path ?? ""),
-      repo: repo.trimSpace,
-      base: base ?? "main",
+      repo: repoVal,
+      base: baseVal,
+      prs: prList,
+      adopt: adopt,
       blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
       context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
       model: model ?? "",
