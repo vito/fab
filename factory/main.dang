@@ -1451,19 +1451,20 @@ type Factory {
       } else { [] }
     } else { [] }
     let dependsOnly = a.action == "body" and a.description == "" and a.body.hasPrefix("Depends on #")
-    # For an adopted managed PR (empty Fab-authored body) on stack=="unsupported"
-    # whose base changed (e.g. prereq PR merged into main or retargeted onto an
-    # open PR), update or strip the leading Depends on #N atop live GitHub prose
-    # during footer_edit instead of rewriting the body with a placeholder.
-    let footerDepUpdate = a.action == "footer" and s.stack == "unsupported" and existing != null and existing.number != null and (mine == null or mine.body.trimSpace == "") and a.base != "" and a.base != existing.base
-    let footerParent = if (footerDepUpdate) { latestPull(s, a.base) } else { null }
+    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push" or dependsOnly) { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
+    # On stack=="unsupported", whenever a managed PR without a Fab-authored body
+    # runs compose_footer (footer_edit or metadata/base-only rewrite), reconcile
+    # its leading Depends on #N atop live human prose — covering both explicit
+    # updatePullRequest(base:) retargets and PRs GitHub auto-retargeted when a
+    # prerequisite merged (even when existing.base already equals a.base).
+    let liveDepSync = s.stack == "unsupported" and policy != "preserve" and existing != null and existing.number != null and (mine == null or mine.body.trimSpace == "") and (a.action == "footer" or (a.action == "edit" and doBody and descText == ""))
+    let liveDepParent = if (liveDepSync and a.base != "") { latestPull(s, a.base) } else { null }
     let dependsHeader = if (dependsOnly) {
       a.body
-    } else if (footerDepUpdate and footerParent != null and footerParent!.state == "OPEN" and !footerParent!.retired and footerParent!.number != null) {
-      dependsLine(footerParent!.number!)
+    } else if (liveDepSync and liveDepParent != null and liveDepParent!.state == "OPEN" and !liveDepParent!.retired and liveDepParent!.number != null) {
+      dependsLine(liveDepParent!.number!)
     } else { "" }
-    let stripDepends = footerDepUpdate and dependsHeader == ""
-    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push" or dependsOnly) { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
+    let stripDepends = liveDepSync and dependsHeader == ""
     let footText = if (policy == "preserve" or a.action == "close" or a.action == "push") { "" } else if (a.footer != "") { a.footer } else if (a.action == "footer") { a.body } else { "" }
     let waitHead = if (a.from != "" and a.fromHead != "" and fake == null) { a.fromHead } else { "" }
     let ctr = withGh
@@ -2041,6 +2042,9 @@ let pullScript: String! = """
           compose_full "$n"
         else
           compose_footer "$n"
+          if [ -n "$DEPENDS_LINE" ] || [ "$STRIP_DEPENDS" = 1 ]; then
+            apply_depends_live
+          fi
         fi
       fi
     fi
@@ -2132,8 +2136,11 @@ let pullScript: String! = """
   open)
     # `gh pr list --head` does not support "<owner>:<branch>"; pass plain
     # branch name and filter cross-fork PRs by headRepository/isCrossRepository.
-    if [ "$(printf '%s' "$HEAD_REPO" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')" ]; then
-      num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number,isCrossRepository,headRepository,headRepositoryOwner --jq "[.[] | select(.isCrossRepository == true and (((.headRepository.nameWithOwner // ((.headRepositoryOwner.login // \"\") + \"/\" + (.headRepository.name // \"\"))) | ascii_downcase) == (\"$HEAD_REPO\" | ascii_downcase)))][0].number // empty")
+    # Single-quote the jq program (no backslash escapes inside a Dang double-quoted string).
+    head_lc=$(printf '%s' "$HEAD_REPO" | tr 'A-Z' 'a-z')
+    repo_lc=$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')
+    if [ "$head_lc" != "$repo_lc" ]; then
+      num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number,isCrossRepository,headRepository,headRepositoryOwner --jq '[.[] | select(.isCrossRepository == true and (((.headRepository.nameWithOwner // ((.headRepositoryOwner.login // "") + "/" + (.headRepository.name // ""))) | ascii_downcase) == "'"$head_lc"'"))][0].number // empty')
     else
       num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
     fi

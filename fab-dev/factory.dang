@@ -5412,6 +5412,40 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   let stripDepObs: {{error: String}}! = JSON.decode(f.deliverWith(state: managedDeliverR2, gh: stripDepGh))
   assert(message: toString(stripDepObs)) { stripDepObs.error == null }
 
+  # R5-#2a: Auto-retargeted PR (GitHub already updated existing.base to "main"
+  # when prereq #20 merged, so existing.base == a.base) MUST still strip stale
+  # Depends on #20 atop live human prose on footer_edit.
+  let autoRetargetedDeliver = managedDeliverR2.replace(`"base":"fab/ins/prereq","layer":2`, `"base":"main","layer":2`).replace(`"base":"fab/ins/prereq","title":"Existing PR"`, `"base":"main","title":"Existing PR"`)
+  let autoStripGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/feat-existing '*) echo e3 ;;
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
+      'pr view 10 '*--json\ body*) printf 'Depends on #20\n\nExisting human PR body.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 10 --repo vito/fab --body-file /tmp/body.md')
+        grep -q 'Existing human PR body.' /tmp/body.md || { echo "lost live human body: $(cat /tmp/body.md)" >&2; exit 1; }
+        if grep -q 'Depends on #20' /tmp/body.md; then echo "failed to strip stale Depends on #20 on auto-retargeted PR" >&2; exit 1; fi
+        if grep -q 'No description supplied' /tmp/body.md; then echo "FORBIDDEN: wrote placeholder over human body" >&2; exit 1; fi
+        ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te3\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let autoStripObs: {{error: String}}! = JSON.decode(f.deliverWith(state: autoRetargetedDeliver, gh: autoStripGh))
+  assert(message: toString(autoStripObs)) { autoStripObs.error == null }
+
+  # R5-#2b: Explicitly unstacking via updatePullRequest(pr: "#10", base: "main")
+  # (action == "edit" with empty descText) MUST strip stale Depends on #20 in
+  # rewrite() without replacing live human prose.
+  let explicitUnstackBuilt = nextState(stepOf(f, managedSteered, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Unstacked #10 onto main.","baseHead":"b0",
+     "ops":[{"op":"update","pr":"#10","base":"main"}],
+     "branchHeads":[{"repo":"vito/fab","branch":"feat-existing","head":"e3"}]}
+  '''))
+  let explicitUnstackDeliver = nextState(stepOf(f, explicitUnstackBuilt, ev("tick"), reviewPass("e3")))
+  let unstackObs: {{error: String}}! = JSON.decode(f.deliverWith(state: explicitUnstackDeliver, gh: stripDepGh))
+  assert(message: toString(unstackObs)) { unstackObs.error == null }
+
   # R4-#4: opProgress finalizer matches numbered PRs strictly by pid/number,
   # never mutating a historical MERGED PR #5 sharing the same branch as #10.
   let sameBranchHist = '''
@@ -5483,16 +5517,40 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
     #!/bin/sh
     case "$*" in
       'pr list '*--head\ *:*) echo "FORBIDDEN: gh pr list --head does not accept owner:branch: $*" >&2; exit 1 ;;
-      'pr list --repo dagger/dagger --head fab/xf/prereq --state open --json number,isCrossRepository,headRepository,headRepositoryOwner '*) ;;
+      'pr list --repo dagger/dagger --head fab/xf/prereq --state open --json number,isCrossRepository,headRepository,headRepositoryOwner '*)
+        prev=""
+        for a in "$@"; do
+          if [ "$prev" = "--jq" ]; then printf '%s' "$a" > /tmp/captured.jq; fi
+          prev="$a"
+        done ;;
       'api repos/vito/dagger/git/ref/heads/fab/xf/prereq '*) echo p1 ;;
       'pr create --repo dagger/dagger --base main --head vito:fab/xf/prereq --draft '*) echo https://github.com/dagger/dagger/pull/15600 ;;
       'pr view https://github.com/dagger/dagger/pull/15600 '*) echo 15600 ;;
-      'pr view 15600 --repo dagger/dagger '*headRefOid*) printf '15600\thttps://github.com/dagger/dagger/pull/15600\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 15600 --repo dagger/dagger '*headRefOid*) printf '15600\t%s\tOPEN\ttrue\tp1\tmain\n' "$(cat /tmp/captured.jq)" ;;
       *) echo "unexpected gh call: $*" >&2; exit 1 ;;
     esac
   ''').file("gh")
-  let xfCreateObs: {{error: String, pulls: [{{number: Int!}}!]!}}! = JSON.decode(f.deliverWith(state: crossForkOpenDeliver, gh: crossForkCreateGh))
+  let xfCreateObs: {{error: String, pulls: [{{number: Int!, url: String!}}!]!}}! = JSON.decode(f.deliverWith(state: crossForkOpenDeliver, gh: crossForkCreateGh))
   assert(message: toString(xfCreateObs)) { xfCreateObs.error == null and xfCreateObs.pulls.map { p => p.number } == [15600] }
+  # R5-#1: Execute the exact --jq expression captured from pullScript with real
+  # jq against a multi-PR JSON fixture (same-repo, other fork, and fallback
+  # owner/name fork) to prove valid jq syntax and accurate fork filtering.
+  let capturedJq = xfCreateObs.pulls[0]!.url
+  let jqMatched = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "jq"])
+    .withNewFile("/tmp/prs.json", '''
+      [
+        {"number":15599,"isCrossRepository":false,"headRepository":{"name":"dagger","nameWithOwner":"dagger/dagger"},"headRepositoryOwner":{"login":"dagger"}},
+        {"number":15601,"isCrossRepository":true,"headRepository":{"name":"dagger","nameWithOwner":"other/dagger"},"headRepositoryOwner":{"login":"other"}},
+        {"number":15600,"isCrossRepository":true,"headRepository":{"name":"Dagger"},"headRepositoryOwner":{"login":"Vito"}}
+      ]
+    ''')
+    .withNewFile("/tmp/filter.jq", capturedJq)
+    .withExec(["jq", "-r", "-f", "/tmp/filter.jq", "/tmp/prs.json"])
+    .stdout
+    .trimSpace
+  assert(message: `captured jq=${capturedJq}, got=${jqMatched}`) { jqMatched == "15600" }
   let crossForkRetryGh = directory.withNewFile("gh", '''
     #!/bin/sh
     case "$*" in
