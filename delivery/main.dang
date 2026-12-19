@@ -314,7 +314,8 @@ let deliveryGuide: String! = """
   Reuse an existing plan and screenshots without resubmitting if unchanged.
   After lower PRs merge, push only changes to surviving branches. If revising
   PR text, preserve published screenshot URLs from gh pr view --json body
-  when temporary files are absent; don't copy the generated footer. If the
+  when temporary files are absent; don't copy the generated footer or the
+  owner's text outside the fab:start/fab:end markers. If the
   images aren't available, keep the existing plan and report the limitation.
   On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not

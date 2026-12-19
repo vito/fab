@@ -1565,7 +1565,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
     if (continuing) { remainingWork(s) } else { "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first: layer N on fab/" + w.wsid + "/N-<slug>, each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
     "- Do not open pull requests: fab opens drafts after PASS or explicit owner approval, and links a stack. After two automatic kick-backs a final BLOCK waits for the owner. Keep private notes out of the PRs.",
-    if (continuing and !completedStack(s)) { "- Reuse the existing plan and screenshots without resubmitting. For text revisions, keep published image URLs from gh pr view --json body if temporary files are missing; omit the generated footer." } else { "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer)." },
+    if (continuing and !completedStack(s)) { "- Reuse the existing plan and screenshots without resubmitting. For text revisions, keep published image URLs from gh pr view --json body if temporary files are missing; omit the generated footer and the owner's text outside the fab:start/fab:end markers." } else { "- Before your final reply, hand fab the plan with planPullRequests: the branches bottom-up, and for each pull request the title and body you would write as a good engineer for its reviewers: what changes and why, how you verified it, what to look at. Describe the work itself; do not quote the brief or mention fab (fab adds a footer)." },
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it.",
     "- Then reply with a short report: what changed, the commits, how you verified it (expected vs observed, any meaningful verification limits), and anything left open. That reply is what fab's gate and the owner read.",
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK, not this workstream's own TASK (fab keeps it). File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
@@ -1737,6 +1737,9 @@ type GateFinding {
   number: Int!
   place: String! = ""
   claim: String! = ""
+  # "round:number" references this finding continues; empty for reports.
+  identities: [String!]! = []
+  public: PublicSummary = null
 }
 
 # The numbered findings of a gate report, in order. Section headings are
@@ -1876,10 +1879,36 @@ let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   ["Traces: " + parts.join(" · ")]
 }
 
-# fab's footer under every pull request's body: trace links, each gate
-# round's findings folded with how each was addressed, and a "Built by fab"
-# line. Deterministic, compact, for auditing; never the brief, never a link
-# to fab.
+# A round's findings on one layer's pull request: its own, and on the top
+# one, those no current layer owns.
+type LayerFindings {
+  own: [GateFinding!]! = []
+  other: [GateFinding!]! = []
+}
+
+let layerFindings(g: LastGate!, layer: Layer!, branches: [String!]!): LayerFindings! {
+  let stack = branches.length > 1
+  let single = g.branches.length == 1 and g.branches[0] == layer.branch
+  let own: [GateFinding!]! = []
+  let other: [GateFinding!]! = []
+  gateFindings(g).each { f =>
+    # Match by reviewed branch, not today's layer number. Older reviews,
+    # invalid numbers and replaced branches go to the top PR only.
+    let branch = findingBranch(g, f.layer)
+    if (!stack or single or branch == layer.branch) {
+      own += [f]
+    } else if (layer.layer == branches.length and !branches.contains(branch)) {
+      other += [f]
+    }
+  }
+  LayerFindings(own: own, other: other)
+}
+
+# fab's footer under every pull request's body: trace links; the latest
+# verdict with this layer's findings in full, then earlier findings still
+# open or unconfirmed; each earlier round folded with how each finding was
+# addressed; and a "Built by fab" line. Deterministic, for maintainers
+# without fab: never the brief, private prose or a link to fab.
 let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   let gs = gatesOf(s)
   let branches = layersOf(s).map { l => l.branch }
@@ -1889,41 +1918,50 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   if (!traces.isEmpty) {
     lines += traces + [""]
   }
-  gs.each { g =>
+  if (gs.isEmpty) {
+    lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
+    lines += ["<sub>Built by fab.</sub>"]
+    return lines.join("\n")
+  }
+  let lg = gs[gs.length - 1]!
+  let earlier = gs.dropLast(1)
+  let current = layerFindings(lg, layer, branches)
+  let unsettled: [String!]! = []
+  earlier.each { g =>
+    let x = layerFindings(g, layer, branches)
+    unsettled += (x.own + x.other).filter { f => fateOf(s, g, f).open }.map { f => historyEntry(s, g, f) }
+  }
+  let open = current.own.length + current.other.length + unsettled.length
+  let whole = stack and !(lg.branches.length == 1 and lg.branches[0] == layer.branch)
+  let count = (if (open == 0) { "no open findings" } else if (open == 1) { "1 open finding" } else { `${open} open findings` }) + (if (stack) { " in this pull request" } else { "" })
+  lines += [`**Review gate round ${lg.round}: ${lg.verdict}**` + (if (whole) { " (whole stack)" } else { "" }) + ` at ${short(lg.head)} · ${count}`, ""]
+  if (!current.own.isEmpty) {
+    lines += [current.own.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
+  }
+  if (!current.other.isEmpty) {
+    lines += ["#### Unattributed findings", "", current.other.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
+  }
+  if (!unsettled.isEmpty) {
+    lines += ["#### Earlier findings still open or unconfirmed", "", unsettled.join("\n"), ""]
+  }
+  if (lg.round != s.round.gate) {
+    lines += [`Gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway.`, ""]
+  }
+  earlier.each { g =>
     let fs = gateFindings(g)
     let single = g.branches.length == 1 and g.branches[0] == layer.branch
     let scope = if (stack and !single) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
     let summary = `Review gate round ${g.round}: ${g.verdict} · ${scope} at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
-    let own: [String!]! = []
-    let other: [String!]! = []
-    fs.each { f =>
-      # Match by reviewed branch, not today's layer number. Older reviews,
-      # invalid numbers and replaced branches go to the top PR only.
-      let branch = findingBranch(g, f.layer)
-      if (!stack or single or branch == layer.branch) {
-        own += [publicFinding(s, g, f)]
-      } else if (layer.layer == branches.length and !branches.contains(branch)) {
-        other += [publicFinding(s, g, f)]
-      }
-    }
-    lines += own
-    if (!other.isEmpty) {
-      if (!own.isEmpty) { lines += [""] }
-      lines += ["#### Unattributed findings", ""] + other
-    } else if (own.isEmpty) {
+    let x = layerFindings(g, layer, branches)
+    lines += x.own.map { f => historyEntry(s, g, f) }
+    if (!x.other.isEmpty) {
+      if (!x.own.isEmpty) { lines += [""] }
+      lines += ["#### Unattributed findings", ""] + x.other.map { f => historyEntry(s, g, f) }
+    } else if (x.own.isEmpty) {
       lines += [if (stack) { "No findings for this layer." } else { "No findings." }]
     }
-    lines += ["", "</details>"]
-  }
-  if (gs.isEmpty) {
-    lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
-  } else {
-    let lg = gs[gs.length - 1]!
-    if (lg.round != s.round.gate) {
-      lines += ["", `Gate round ${toString(s.round.gate)} reached no verdict; the owner chose to deliver anyway.`]
-    }
-    lines += [""]
+    lines += ["", "</details>", ""]
   }
   lines += ["<sub>Built by fab.</sub>"]
   lines.join("\n")

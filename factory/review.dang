@@ -84,6 +84,16 @@ type Problem {
   number: Int! = 0
   identities: [String!]! = []
   section: String! = ""
+  # The finder's summary for the pull request. Screened again (publicSummary)
+  # before publishing; null for older rounds and findings without one.
+  public: PublicSummary = null
+}
+
+type PublicSummary {
+  claim: String! = ""
+  impact: String! = ""
+  observed: String! = ""
+  expected: String! = ""
 }
 
 type Verification {
@@ -214,40 +224,180 @@ let reviewAttention(s: State!, r: Review!, includeAdvisories: Boolean!): String!
 let gateFindings(g: LastGate!): [GateFinding!]! {
   let r = g.review
   if (r == null) { return findingsOf(g.report) }
-  r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim) }
+  r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim, identities: f.identities, public: f.public) }
 }
 
-# Public audit trail: location, disposition, commit and verification, not
-# free-form text (which can quote private context, code or internal URLs).
-let publicAnswer(a: Answer): String! {
+# ------------------------------------------------------------------ public
+
+# What a pull request shows of a finding: an identifier GitHub doesn't link
+# (R2-F1, never #1), its section, its location at the reviewed commit, the
+# finder's public summary once screened (publicSummary), and a status built
+# only from structured audit fields. Never the private claim, evidence,
+# rulings or answers' notes: they can quote the brief, private decisions,
+# code or internal URLs.
+
+let findingId(round: Int!, number: Int!): String! { `R${round}-F${number}` }
+
+# "2:1" as "R2-F1"; "" for anything else.
+let referenceId(ref: String!): String! {
+  let m = ref.match(`^(\d+):(\d+)$`)
+  if (m == null) { return "" }
+  "R" + (m.captures[0] ?? "") + "-F" + (m.captures[1] ?? "")
+}
+
+# An answer as the builder's claim, never as verification.
+let answerPhrase(a: Answer): String! {
   if (a == null) { return "no answer recorded" }
-  let sha = a.commit.trimSpace
-  if (a.status == "FIXED" and sha.containsMatch(`^[0-9a-f]{7,40}$`)) {
-    "fixed in " + sha
-  } else if (a.status == "DECLINED") { "declined" } else if (a.status == "DEFERRED") { "deferred" } else { "no answer recorded" }
+  let st = a.status.trimSpace.toUpper
+  if (st == "FIXED") {
+    let sha = a.commit.trimSpace
+    if (sha.containsMatch(`^[0-9a-f]{7,40}$`)) { "reported fixed in " + sha } else { "reported fixed" }
+  } else if (st == "DECLINED") { "declined" } else if (st == "DEFERRED") { "deferred" } else { "no answer recorded" }
 }
 
-let publicFinding(s: State!, g: LastGate!, f: GateFinding!): String! {
-  let latest = publicAnswer(s.answers.find { x => x.round == g.round and x.finding == f.number })
-  let answer = latest
+type Fate {
+  text: String!
+  # Still worth a maintainer's look: not restated later (that carries it
+  # under its new identifier), not settled by a completed recheck, or
+  # deferred.
+  open: Boolean!
+}
+
+# How a finding stands. Open in the latest verdict; later, restated (still
+# open under a new identifier), not restated (which is not a fix: say what
+# the answer was), or not rechecked.
+let fateOf(s: State!, g: LastGate!, f: GateFinding!): Fate! {
+  let latest = s.answers.find { x => x.round == g.round and x.finding == f.number }
   let next = gatesOf(s).find { x => x.round > g.round }
-  if (next != null) {
-    let review = next.review
-    if (review != null) {
-      let v = review.verification.find { x => x.round == g.round and x.finding == f.number }
-      if (v != null) {
-        let seen = publicAnswer(v.answer)
-        let status = if (v.status == "RESTATED") { "restated" } else { "resolved or answered" }
-        answer = `${seen}; ${status} in round ${next.round}`
-        if (latest != seen) { answer += "; later answer: " + latest }
-      }
-    } else if (resolvedAfter(s, g.round).contains(f.number)) {
-      # Legacy rounds have no snapshot tying the latest answer to verification.
-      answer = `resolved or answered in round ${next.round}; latest: ${latest}`
-    }
+  if (next == null) {
+    let text = if (latest == null) { "open, no answer recorded" } else { "open; " + answerPhrase(latest) + ", not reviewed again yet" }
+    return Fate(text: text, open: true)
   }
-  let place = if (f.place.containsMatch(`^[a-zA-Z0-9_./ -]+:[0-9]+$`)) { " `" + f.place + "`" } else { "" }
-  `- ${f.section} #${f.number}${place} → **${answer}**`
+  let n = next.round
+  let deferred = latest != null and latest.status.trimSpace.toUpper == "DEFERRED"
+  let review = next.review
+  if (review == null) {
+    # Legacy rounds have no snapshot tying an answer to verification.
+    if (resolvedAfter(s, g.round).contains(f.number)) {
+      return Fate(text: `not restated in round ${n}; latest answer: ${answerPhrase(latest)}`, open: deferred)
+    }
+    return Fate(text: `${answerPhrase(latest)}; no recheck recorded in round ${n}`, open: true)
+  }
+  let v = review.verification.find { x => x.round == g.round and x.finding == f.number }
+  if (v == null) {
+    return Fate(text: `${answerPhrase(latest)}; not rechecked in round ${n}`, open: true)
+  }
+  let seen = answerPhrase(v.answer)
+  let text = if (v.status == "RESTATED") {
+    `${seen}; still open in round ${n} as ` + v.restatedAs.map { k => findingId(n, k) }.join(", ")
+  } else if (v.status == "RESOLVED_OR_ANSWERED") {
+    `${seen}; not restated in round ${n}`
+  } else {
+    `${seen}; not confirmed in round ${n}`
+  }
+  let later = answerPhrase(latest)
+  if (later != seen) { text += "; later answer: " + later }
+  Fate(text: text, open: v.status != "RESTATED" and (v.status != "RESOLVED_OR_ANSWERED" or deferred))
+}
+
+# The status, and where a restatement started.
+let statusOf(s: State!, g: LastGate!, f: GateFinding!): String! {
+  let own = reference(g.round, f.number)
+  let earlier = f.identities.filter { r => r != own }.map { r => referenceId(r) }.filter { r => r != "" }
+  fateOf(s, g, f).text + (if (earlier.isEmpty) { "" } else { " · first reported as " + earlier.join(", ") })
+}
+
+# The location, linked to the file at the reviewed commit when there is one.
+let publicPlace(s: State!, g: LastGate!, place: String!): String! {
+  if (!place.containsMatch(`^[a-zA-Z0-9_./ -]+:[0-9]+$`)) { return "location not recorded" }
+  let code = "`" + place + "`"
+  let m = place.match(`^(.+):([0-9]+)$`)
+  if (m == null or place.contains("..") or place.hasPrefix("/") or !g.head.containsMatch(`^[0-9a-f]{7,40}$`)) { return code }
+  let path = (m.captures[0] ?? "").replace(" ", "%20")
+  "[" + code + "](" + repoUrl(s.workstream.repo) + "/blob/" + g.head + "/" + path + "#L" + (m.captures[1] ?? "") + ")"
+}
+
+# A finding of the latest verdict in full: what, why it matters, how it
+# shows, and its status.
+let currentEntry(s: State!, g: LastGate!, f: GateFinding!): String! {
+  let p = publicSummary(s, f.public)
+  let lines = [`- **${findingId(g.round, f.number)} · ${f.section}** · ${publicPlace(s, g, f.place)}`]
+  if (p == null) {
+    lines += ["  No public summary is available for this finding."]
+  } else {
+    lines += ["  " + p.claim]
+    if (p.impact != "") { lines += ["  - Impact: " + p.impact] }
+    if (p.observed != "") { lines += ["  - Observed: " + p.observed] }
+    if (p.expected != "") { lines += ["  - Expected: " + p.expected] }
+  }
+  lines += ["  - Status: " + statusOf(s, g, f)]
+  lines.join("\n")
+}
+
+# An earlier finding on two lines: what, and its status.
+let historyEntry(s: State!, g: LastGate!, f: GateFinding!): String! {
+  let p = publicSummary(s, f.public)
+  let what = if (p == null) { "" } else { " — " + p.claim }
+  `- **${findingId(g.round, f.number)} · ${f.section}** · ${publicPlace(s, g, f.place)}${what}` + "\n  Status: " + statusOf(s, g, f)
+}
+
+let maxPublicChars: Int! = 400
+let quoteWords: Int! = 8
+
+# The finder's public summary as a pull request may show it, or null: each
+# field on one line, clipped, HTML escaped, with issue references and
+# mentions in code spans so GitHub neither links nor notifies. A link, a
+# note citation, the workstream's id, or a run of words from the brief, a
+# steer, a repair, the builder's report or an answer's note in any field
+# drops the whole summary: the claim alone could still carry the rest.
+let publicSummary(s: State!, p: PublicSummary): PublicSummary {
+  if (p == null) { return null }
+  let fields = [p.claim, p.impact, p.observed, p.expected].map { t => excerpt(t, maxPublicChars) }
+  if (fields[0] == "") { return null }
+  let sources = privateTexts(s)
+  if (fields.any { t => leaksPrivate(s, sources, t) }) { return null }
+  let out = fields.map { t => publicText(t) }
+  PublicSummary(claim: out[0]!, impact: out[1]!, observed: out[2]!, expected: out[3]!)
+}
+
+let privateTexts(s: State!): [String!]! {
+  let out: [String!]! = [s.workstream.brief]
+  out += s.pendingSteers
+  out += s.answers.map { a => a.note }
+  let repair = s.ownerRepair
+  if (repair != null) { out += [repair.guidance] + repair.updates }
+  let built = s.lastBuild
+  if (built != null) { out += [built.reply] }
+  out.filter { t => t.trimSpace != "" }
+}
+
+let leaksPrivate(s: State!, sources: [String!]!, text: String!): Boolean! {
+  if (text == "") { return false }
+  # Links, and the tailnet names fab itself runs under.
+  if (text.containsMatch(`(?i)[a-z][a-z0-9+.-]*://|www\.|\]\(|<!--|\bnote:\d|\.ts\.net\b`)) { return true }
+  let id = s.workstream.wsid
+  if (id.contains("/") and text.contains(id)) { return true }
+  sources.any { source => quotes(text, source, quoteWords) }
+}
+
+let wordsOf(t: String!): [String!]! {
+  t.toLower.replaceMatches(`[^a-z0-9]+`, with: " ").trimSpace.split(" ").filter { w => w != "" }
+}
+
+# Whether text repeats n consecutive words of source.
+let quotes(text: String!, source: String!, n: Int!): Boolean! {
+  let words = wordsOf(text)
+  if (words.length < n) { return false }
+  let hay = " " + wordsOf(source).join(" ") + " "
+  words.takeFirst(words.length - n + 1).map { w, i => i }.any { i => hay.contains(" " + words.dropFirst(i).takeFirst(n).join(" ") + " ") }
+}
+
+# Plain text for Markdown: HTML escaped outside code spans, references and
+# mentions inside them. Unbalanced backticks become quotes.
+let publicText(t: String!): String! {
+  let parts = t.split("`")
+  if (parts.length % 2 == 0) { parts = [t.replace("`", "'")] }
+  parts.map { part, i => if (i % 2 == 1) { part } else { escHtml(part).replaceMatches(`[\w./-]*[#@][\w./-]*\w|\bGH-\d+`, with: "`$0`") } }.join("`")
 }
 
 let priorContext(g: LastGate!): String! {

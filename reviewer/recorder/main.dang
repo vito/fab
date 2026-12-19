@@ -39,12 +39,19 @@ type Recorder {
   the bottom). Omit if shared, uncertain or not reviewing a stack.
   previous: the previous review's number if still open. regression: instead,
   the round:number of an earlier FIXED finding whose fix caused this NEW bug.
+  The public* fields are published on the pull request for maintainers who
+  cannot see this review: one plain-language sentence or two each, stating
+  only facts anyone with the repository can check (code, commits, commands,
+  behavior). Never the briefing, decisions, owner, notes, links or other
+  private context. publicObserved/publicExpected: what happens versus what
+  should, with the shortest way to see it, when known.
   """
   recordFinding(
     claim: String!, worth: String!, severity: Severity!, fix: String!,
     causedByChange: Boolean!, paths: [String!]!, lines: [Int!]!, evidence: [String!]!,
     reproduction: String! = "", fixKind: FixKind! = FixKind.CHANGE,
     previous: Int! = 0, regression: String! = "", layer: Int! = 0,
+    publicClaim: String! = "", publicImpact: String! = "", publicObserved: String! = "", publicExpected: String! = "",
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (claim.trimSpace == "" or worth.trimSpace == "" or fix.trimSpace == "") { raise "give the claim, impact (worth) and fix" }
     if (paths.isEmpty or paths.length > 5 or paths.length != lines.length or lines.length != evidence.length
@@ -55,9 +62,14 @@ type Recorder {
     if (regression != "" and (previous != 0 or !fixes.contains(regression) or !causedByChange)) {
       raise "a regression is a new problem caused by a listed fix; give its round:number"
     }
+    let public = [publicClaim, publicImpact, publicObserved, publicExpected]
+    if (publicClaim.trimSpace == "" and public.any { t => t.trimSpace != "" }) { raise "give publicClaim with the other public fields" }
+    if (public.any { t => t.length > maxPublicChars }) { raise `keep each public field under ${toString(maxPublicChars)} characters` }
+    if (public.any { t => t.containsMatch(`(?i)https?://|www\.|\]\(`) }) { raise "public fields are plain text without links" }
     let f = {{claim, worth, severity: toString(severity), fix, fixKind: toString(fixKind).toLower,
       causedByChange, reproduction, previous, regression, layer,
       locations: paths.map { p, i => {{path: p, line: lines[i]!, evidence: evidence[i]!}} },
+      public: {{claim: publicClaim.trimSpace, impact: publicImpact.trimSpace, observed: publicObserved.trimSpace, expected: publicExpected.trimSpace}},
     }}
     post(api, path, JSON.encode({{token: grant, kind: "finding", finding: f}}))
   }
@@ -107,6 +119,8 @@ type Recorder {
     post(api, path, body)
   }
 }
+
+let maxPublicChars: Int! = 400
 
 let post(api: Service!, path: String!, body: String!): String! {
   # Registration has a nonce; subsequent writes have a run and actor.

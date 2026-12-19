@@ -81,7 +81,9 @@ func TestReviewJournal(t *testing.T) {
 	post(g.Finders[0], done, 200)
 	post(g.Finders[0], issue, 200)
 	post(g.Finders[0], strings.Replace(issue, "broken", "new", 1), 409)
-	post(g.Finders[1], issue, 200)
+	// The public summary survives the journal; a finding without one
+	// stays without one.
+	post(g.Finders[1], strings.Replace(issue, `]}`, `],"public":{"claim":"Visible claim","impact":"","observed":"","expected":"later"}}`, 1), 200)
 	post(g.Coordinator, `"kind":"freeze"`, 200)
 	post(g.Finders[1], done, 409)
 	post(g.Editor, rule, 200)
@@ -93,6 +95,9 @@ func TestReviewJournal(t *testing.T) {
 	raw := request("GET", "", "", 200)
 	var js []journal
 	if json.Unmarshal([]byte(raw), &js) != nil || len(js) != 2 || len(js[0].Entries) != 4 || js[0].Entries[2].Actor != "two" || !js[0].Sealed || !strings.Contains(string(js[0].Outcome), `"failed":true`) || len(js[1].Entries) != 0 || strings.Contains(raw, g.Editor) || strings.Contains(raw, key) {
+		t.Fatal(raw)
+	}
+	if p := js[0].Entries[2].Finding.Public; p == nil || p.Claim != "Visible claim" || p.Expected != "later" || js[0].Entries[0].Finding.Public != nil || strings.Count(raw, `"public"`) != 1 {
 		t.Fatal(raw)
 	}
 }

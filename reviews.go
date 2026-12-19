@@ -90,6 +90,16 @@ type discovery struct {
 		Line     int    `json:"line"`
 		Evidence string `json:"evidence"`
 	} `json:"locations"`
+	// The finder's summary for the pull request, kept apart from its
+	// private claim. The factory screens it again before publishing.
+	Public *publicSummary `json:"public,omitempty"`
+}
+
+type publicSummary struct {
+	Claim    string `json:"claim"`
+	Impact   string `json:"impact"`
+	Observed string `json:"observed"`
+	Expected string `json:"expected"`
 }
 
 type ruling struct {

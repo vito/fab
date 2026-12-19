@@ -32,10 +32,23 @@ in the brief before starting work. For branches without a PR, **Planned**
 can show proposed body text, including image paths, not the images. It
 isn't an approval step.
 
-The footer includes trace links, finding locations and dispositions, not
-private notes. Each layer of a stack gets its own
-findings; unattributed ones appear on top. If reusing a ready PR after a
-BLOCK, convert it back to draft on GitHub first.
+The footer includes trace links, then the latest verdict with every open
+finding: an identifier like `R4-F1` (round 4, finding 1), its location at
+the reviewed commit and its status. Earlier rounds are folded below. A
+finding shows a plain-language claim, impact and observed vs expected
+behavior only when its reviewer wrote that summary for publication and it
+passes Fab's screen: no links, note citations or text repeated from the
+brief, steers, builder reports or answers. Otherwise only its location
+and status appear. Statuses never call a finding fixed: "reported fixed"
+is the builder's claim, and "not restated" means a later round didn't
+raise it again. Each layer of a stack gets its own findings; unattributed
+ones appear on top. If reusing a ready PR after a BLOCK, convert it back
+to draft on GitHub first.
+
+Fab rewrites only its own part of a PR description, between hidden
+`fab:start` and `fab:end` markers, when a later round or a stack change
+updates it. Add your own notes above or below them. On descriptions from
+before the markers, Fab keeps only what follows the "Built by fab" line.
 
 Under **Results**, **Final report note** opens the private summary, evidence
 and revision history. **Show final report** expands the sandboxed viewer in

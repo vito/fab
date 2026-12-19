@@ -205,7 +205,7 @@ func TestDemoStackAndReport(t *testing.T) {
 	previews := strings.Split(string(html), "Draft footer")
 	if len(previews) != 3 || !strings.Contains(previews[1], "core.go:12") || strings.Contains(previews[1], "view.elm") ||
 		strings.Contains(previews[1], "README.md") || strings.Contains(previews[2], "core.go") || !strings.Contains(previews[2], "view.elm:30") ||
-		!strings.Contains(previews[2], "#### Unattributed findings\n\n- NIT #3 `README.md:8`") {
+		!strings.Contains(previews[2], "#### Unattributed findings\n\n- **R2-F3 · NIT** · `README.md:8`") || strings.Contains(string(html), "NIT #") {
 		t.Errorf("unexpected demo stack footers: %s", html)
 	}
 	r.Tick(ctx, w.ID)
