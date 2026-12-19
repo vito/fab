@@ -408,17 +408,31 @@ try {
   compareSchema(blockedTask, await read(task));
   compareSchema(asking, await read(question));
   await note({ id: `${task}/previous`, kind: 'RESULT', text: 'Earlier sample', status: 'DROPPED' });
-  await nav('Scopes');
-  await page.locator(`[data-scope="${task}/sample"] .note-mark[aria-label="RESULT"]`).waitFor();
-  await page.locator(`[data-scope="${task}/previous"] .pill:text-is("dropped")`).waitFor();
-  const scope = page.locator(`[data-scope="${task}"]`);
-  await scope.getByText('blocked', { exact: true }).waitFor();
+  const manage = () => page.getByRole('button', {name:'Manage scope'}).click();
+  await nav('Notes');
+  await page.getByTitle('Expand atlas', {exact:true}).press('Enter');
+  const scope = page.locator(`.branch-folder[data-scope="${task}"]`);
+  await scope.waitFor();
+  const results = page.getByTitle(`Results · ${task}`, {exact:true});
+  assert.equal(await results.innerText(), '1');
+  await results.press('Enter');
+  await page.locator(`[data-note="${task}/sample"] .note-mark[aria-label="RESULT"]`).waitFor();
+  assert.equal(await page.locator('article.notes-row').count(), 1);
+  assert.equal(await page.locator('.notes-fields').count(), 0);
+  await page.getByRole('button', {name:'Filters'}).click();
+  await page.getByLabel('Stored state').selectOption('DROPPED');
+  await page.locator(`[data-note="${task}/previous"] .pill:text-is("dropped")`).waitFor();
+  await page.goBack();
+  await results.and(page.locator(':focus')).waitFor();
   await scope.click();
-  await page.locator('summary').filter({ hasText: 'Scope context' }).click();
+  await page.locator(`[data-note="${task}"]`).getByText('blocked', { exact: true }).waitFor();
+  await page.getByRole('button', {name:'Scope brief'}).click();
   const brief = page.locator('pre.brief').filter({ hasText: 'Which format?' });
   await brief.waitFor();
   assert.match(await brief.innerText(), /Use UTC/);
   assert.doesNotMatch(await brief.innerText(), /Skip blanks|Export orders/);
+  await manage();
+  await page.getByRole('button', {name:'Needs you', exact:true}).click();
   await page.locator('.question-sections .section').filter({hasText:'Open questions'}).locator(`[data-note="${question}"]`).waitFor();
   await nav('Home');
   // The question holds up a TASK, not active work: not in Needs you.
@@ -481,43 +495,49 @@ try {
   await note({ id: followUp, kind: 'QUESTION', text: 'Export cancelled?' });
   const labels = ['branch:fab/docs/help/1-document-export'];
   await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
-  await nav('Memory');
-  const memoryForm = page.locator(`[data-note="${followUp}"]`);
-  await memoryForm.getByRole('radio', {name:'Yes'}).check();
+  await visit('/notes?scope=' + followUp);
+  const notesForm = page.locator(`[data-note="${followUp}"]`);
+  await notesForm.getByRole('radio', {name:'Yes'}).check();
   assert.equal((await read(followUp)).note.kind, 'QUESTION');
-  await memoryForm.getByText('Send answer').click();
-  const sampleCard = page.locator('[data-col=results] [data-note="atlas/export/sample"]');
+  await notesForm.getByText('Send answer').click();
+  await page.locator('.notes-row .scope-title').filter({hasText:'Yes'}).waitFor();
+  await visit('/notes?flat=1');
+  const sampleCard = page.locator('.notes-collection [data-note="atlas/export/sample"]');
   assert.match(await sampleCard.innerText(), /4 of 120.*check:recount/s);
   assert.doesNotMatch(await sampleCard.innerText(), /open|done|blocked|answer/i);
-  const decisions = page.locator('[data-col=decisions]');
+  const decisions = page.locator('.notes-collection');
   const decision = decisions.locator(`[data-note="${followUp}"]`);
   await decision.waitFor();
   const historyRequests = [];
   const trackHistory = req => { if (req.url().includes('/v1/notes/')) historyRequests.push(req.url()); };
   page.on('request', trackHistory);
   await page.reload();
-  assert.equal(await decision.locator('.note-card-question').innerText(), 'Include cancelled orders?');
-  assert.equal(await decision.locator('.note-card-text').innerText(), 'Yes');
-  assert.equal(await decision.locator('.label').innerText(), labels[0]);
-  const standalone = page.locator('.mem-board [data-note="atlas/locale"]');
-  assert.equal(await standalone.locator('.note-card-text').innerText(), 'Use UTC');
-  assert.equal(await standalone.locator('.note-card-question').count(), 0);
+  assert.equal(await decision.locator('.prior-question').innerText(), 'Include cancelled orders?');
+  assert.equal(await decision.locator('.scope-title').innerText(), 'Yes');
+  await page.getByRole('button', {name:'Filters'}).click();
+  await page.getByLabel('Label', {exact:true}).selectOption(labels[0]);
+  await decision.waitFor();
+  assert.equal(await decisions.locator('article').count(), 1);
+  await page.getByLabel('Label', {exact:true}).selectOption('');
+  const standalone = page.locator('.notes-collection [data-note="atlas/locale"]');
+  assert.equal(await standalone.locator('.scope-title').innerText(), 'Use UTC');
+  assert.equal(await standalone.locator('.prior-question').count(), 0);
   assert.deepEqual(historyRequests, []);
   page.off('request', trackHistory);
   await note({ id: followUp, kind: 'DECISION', by: 'USER', text: 'Only partials' });
   await page.reload();
-  assert.equal(await decision.locator('.note-card-text').innerText(), 'Only partials');
-  assert.equal(await decision.locator('.note-card-question').count(), 0);
+  assert.equal(await decision.locator('.scope-title').innerText(), 'Only partials');
+  assert.equal(await decision.locator('.prior-question').count(), 0);
   assert.equal((await read(followUp)).history[2].text, 'Yes');
   await decisions.locator('[data-note="fab/ui/theme-default"]').getByText('check:themes').waitFor();
-  await decisions.locator(`[data-note="${question}"]`).click();
+  await decisions.locator(`[data-note="${question}"] .notes-read`).click();
   await page.locator('.history > .note-body').getByText('Which format?').waitFor();
   const reader = page.locator('dialog.reader');
   assert.equal(await reader.locator('.history > .note-body .note-card-text').innerText(), 'CSV');
   await reader.locator('.reader-bar').getByRole('img', {name:'DECISION'}).waitFor();
   await reader.locator('.rev summary').getByRole('img', {name:'QUESTION'}).waitFor();
   await page.keyboard.press('Escape');
-  await decision.click();
+  await decision.locator('.notes-read').click();
   await reader.getByText('Only partials', {exact:true}).waitFor();
   assert.equal(await reader.locator('.history > .note-body .note-card-question').count(), 0);
   const answered = reader.locator('.rev').first();
@@ -525,12 +545,12 @@ try {
   assert.equal(await answered.locator('.note-card-question').innerText(), 'Include cancelled orders?');
   assert.equal(await answered.locator('.note-card-text').innerText(), 'Yes');
   await reader.getByLabel('Close note').click();
-  await standalone.click();
+  await standalone.locator('.notes-read').click();
   await reader.getByText('Use UTC', {exact:true}).waitFor();
   assert.equal(await reader.locator('.note-card-question').count(), 0);
   await page.goBack();
   await reader.waitFor({state:'hidden'});
-  console.log('✔ legacy evidence and answer history in Memory');
+  console.log('✔ legacy evidence and answer history in Notes');
 
   // Read the same question in a button, the answer form and the reader.
   // The owner's choice is literal even after another edit supersedes it.
@@ -549,7 +569,7 @@ try {
   };
   const wrapped = 'docs/help/wrapped';
   await note({ id: wrapped, kind: 'QUESTION', text: 'Should [we][link] **keep\nall files**?\n\n[link]: https://example.org' });
-  await visit('/scopes?scope=' + wrapped);
+  await visit('/notes?q=' + wrapped);
   assert.equal(await page.locator('.scope-title').innerText(), 'Should we keep');
   await visit('/scopes?scope=' + files);
   const rail = page.locator(`.need[data-note="${files}"]`);
@@ -631,7 +651,7 @@ try {
   await checkTask(current);
   await visit('/scopes?scope=' + monthly);
   assert.equal(await page.locator('.scope-title').innerText(), 'Export monthly reports');
-  const scoped = page.locator(`[data-ready="${monthly}"] a[href^="#note="]`);
+  const scoped = page.locator(`[data-ready="${monthly}"] .notes-read`);
   await scoped.click();
   await checkTask(current);
   await reader.getByText('3 waiting').waitFor();
@@ -666,7 +686,7 @@ try {
   await page.locator(`.inbox-pane [data-start="${monthly}"]`).click();
   assert.equal(await page.locator('[name=title]').inputValue(), taskTitle);
   assert.equal(await page.locator('[name=brief]').inputValue(), taskBrief.trim());
-  await visit('/memory');
+  await visit('/notes?flat=1');
   await standalone.waitFor();
   console.log('✔ Ready renders the TASK title and brief separately and preserves both in the composer');
 
@@ -675,8 +695,8 @@ try {
   const dep = id => reader.locator('.dependency').filter({hasText:id});
   for (const source of ['deep link', 'board']) {
     if (source === 'board') {
-      await visit('/memory');
-      await page.locator(`[data-note="${monthly}"] .read-card`).click();
+      await visit('/notes?flat=1');
+      await page.locator(`[data-note="${monthly}"] .notes-read`).click();
     } else {
       await visit('/memory?note=' + encodeURIComponent(monthly));
     }
@@ -713,7 +733,7 @@ try {
       await scope.focus();
       const latest = await reader.evaluate(el => el.scrollTop);
       await scope.press('Enter');
-      await page.locator('.scope-title').waitFor();
+      await page.locator(`.selected[data-scope="${monthly}"]`).waitFor();
       await page.goBack();
       await scope.and(reader.locator(':focus')).waitFor();
       assert.equal(await reader.locator('.indirect[open]').count(), 0);
@@ -743,16 +763,16 @@ try {
   await visit('/memory?note=docs/check');
   assert.equal(await dep('docs/check/one').locator('strong').innerText(), 'May I defer this?');
   await visit('/scopes?scope=docs/check');
-  const segment = page.locator('[data-scope="docs/check/naming"] .note-path');
+  const segment = page.locator('[data-note="docs/check/naming"] .note-path');
   assert(await segment.evaluate(el => el.scrollWidth <= el.clientWidth));
   console.log('✔ history entry isolation, Back/Forward controls, dependency Markdown and scope truncation');
 
-  await visit('/memory');
+  await visit('/notes?flat=1');
   await standalone.waitFor();
-  // The sticky nav stays available far down Memory. Start at the first still.
+  // The sticky nav stays available far down Notes. Start at the first still.
   await page.setViewportSize({ width: 375, height: 680 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  assert(await page.evaluate(() => scrollY > innerHeight), 'expected a long, scrolled Memory page');
+  assert(await page.evaluate(() => scrollY > innerHeight), 'expected a long, scrolled Notes page');
   await nav('How it works');
   const heading = guide.getByRole('heading', { name: 'How it works' });
   await heading.waitFor();
@@ -762,15 +782,16 @@ try {
     return top >= document.querySelector('.topbar').getBoundingClientRect().bottom && bottom <= innerHeight;
   }), 'guide heading must be visible below the mobile nav');
   await page.screenshot({ path: 'screens/how-mobile.png' });
-  console.log('✔ scrolled mobile Memory → How it works opens at the top');
+  console.log('✔ scrolled mobile Notes → How it works opens at the top');
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  // Move is a separate operation in Scopes, not part of the worked example.
+  // Move is a separate operation in Notes, not part of the worked example.
   await note({ id: 'design', kind: 'TASK', text: 'Design the export screen' });
   await note({ id: 'design/layout', kind: 'DECISION', text: 'Show totals above the table.' });
-  await nav('Scopes');
+  await nav('Notes');
   const design = page.locator('[data-scope="design"]');
   await design.click();
+  await manage();
   await page.getByRole('button', { name: 'Move…' }).click();
   const path = page.getByLabel('New full path');
   const move = page.getByRole('button', { name: 'Move scope' });
@@ -789,7 +810,7 @@ try {
   await move.click();
   await page.waitForURL(u => u.searchParams.get('scope') === destination);
   await page.locator(`.selected[data-scope="${destination}"]`).waitFor();
-  await page.locator(`[data-scope="${destination}/layout"]`).waitFor();
+  await page.locator(`[data-note="${destination}/layout"]`).waitFor();
   assert.equal(await design.count(), 0);
   assert.deepEqual(errors, []);
   console.log('✔ Move refuses a collision, follows the new path and moves the subtree');
@@ -807,6 +828,7 @@ try {
     [`/ws/${triage}`, 'workstream', triage],
   ]) {
     await visit(source);
+    if (kind === 'scope') await manage();
     const link = page.getByRole('link', { name: 'Discussions', exact: true });
     const target = `/conversations?path=${encodeURIComponent(ref)}`;
     assert.equal(await link.getAttribute('href'), target);
@@ -816,6 +838,95 @@ try {
   page.off('request', recordWrite);
   assert.deepEqual(writes, []);
   console.log('✔ Discussions links for TASK, QUESTION, DECISION, scope and workstream navigate without writes');
+
+  // A detour can unmount the whole queue, not just the reader.
+  await visit('/notes?scope=fab');
+  await manage();
+  await page.getByText('Needs you', {exact:true}).click();
+  const queueCard = page.locator('.notes-panel [data-note="fab/notes/follow-up"]');
+  await queueCard.getByText('Other', {exact:true}).click();
+  await queueCard.locator('textarea').fill('Not yet');
+  const queueLink = queueCard.locator('.need-head a').first();
+  await queueLink.evaluate(a => a.scrollIntoView({block:'center'}));
+  const queueTop = await page.evaluate(() => scrollY);
+  await queueLink.press('Enter');
+  await reader.getByText('Open scope').click();
+  await reader.waitFor({state:'hidden'});
+  await page.goBack();
+  await reader.locator('.history').waitFor();
+  await page.keyboard.press('Escape');
+  await queueLink.and(page.locator(':focus')).waitFor();
+  assert.equal(await queueCard.locator('textarea').inputValue(), 'Not yet');
+  assert.equal(await page.evaluate(() => scrollY), queueTop);
+  // Ready elsewhere follows a tall queue. Force Ready to arrive first on
+  // Back and check both automatic restoration and a user moving on.
+  await page.setViewportSize({width:360, height:800});
+  const elsewhere = page.locator('.notes-panel [data-start="dagger/engine/agent-events"]');
+  for (const moveFocus of [false, true]) {
+    await visit('/notes?scope=fab&panel=inbox');
+    await elsewhere.scrollIntoViewIfNeeded();
+    const top = await page.evaluate(() => scrollY);
+    assert(top > 800);
+    await elsewhere.press('Enter');
+    await page.locator('#composer-start').waitFor();
+    const resume = Promise.withResolvers();
+    await page.route('**/v1/needs?scope=fab', async route => {
+      await resume.promise;
+      await route.continue();
+    }, {times:1});
+    const ready = page.waitForResponse('**/v1/ready?scope=fab');
+    await page.goBack();
+    await (await ready).finished();
+    const back = page.getByText('Back to notes', {exact:true});
+    await back.waitFor();
+    if (moveFocus) await back.focus();
+    resume.resolve();
+    await elsewhere.waitFor();
+    if (moveFocus) {
+      assert(await back.evaluate(el => el.matches(':focus')));
+    } else {
+      await elsewhere.and(page.locator(':focus')).waitFor();
+      assert.equal(await page.evaluate(() => scrollY), top);
+      assert(await elsewhere.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    }
+  }
+  console.log('✔ Ready elsewhere restores after delayed questions unless focus moved');
+
+  for (const sep of ['?', '#', '?scope=fab&kind=QUESTION#']) {
+    await visit(`/notes${sep}note=fab%2Fnotes%2Ffollow-up`);
+    await reader.getByText('Open scope').click();
+    await reader.waitFor({state:'hidden'});
+    await page.goBack();
+    await reader.locator('.history').waitFor();
+    await page.keyboard.press('Escape');
+    await reader.waitFor({state:'hidden'});
+    const filtered = sep.includes('kind');
+    await page.locator(`.selected[data-scope="${filtered ? 'fab' : 'fab/notes'}"]`).waitFor();
+    await page.locator('.notes-row[data-note="fab/notes/follow-up"]').waitFor();
+    if (filtered) assert.equal(new URL(page.url()).searchParams.get('kind'), 'QUESTION');
+  }
+  console.log('✔ Needs you and cold readers retain parent or explicit filters after a scope detour');
+
+  await visit('/notes?scope=fab');
+  const shortcut = page.getByTitle('Ready to start', {exact:true});
+  await shortcut.click();
+  await page.getByRole('button', {name:'Filters'}).click();
+  for (const state of ['DONE', 'DROPPED']) {
+    await page.getByLabel('Stored state').selectOption(state);
+    await page.locator('.notes-quick .on:text-is("All")').waitFor();
+    assert.equal(new URL(page.url()).searchParams.has('ready'), false);
+    assert.equal(new URL(page.url()).searchParams.get('status'), state);
+    const total = Number((await shortcut.innerText()).split(' ').pop());
+    await shortcut.click();
+    await page.getByLabel('Stored state').selectOption('OPEN');
+    await shortcut.and(page.locator('.on')).waitFor();
+    assert.equal(await page.locator('.notes-row').count(), total);
+    const before = page.url();
+    await shortcut.click();
+    assert.equal(page.url(), before);
+    assert.equal(await page.locator('.notes-row').count(), total);
+  }
+  console.log('✔ Ready preserves Open, releases Done and Dropped and agrees with its target');
 
   // A waiting builder links to the same answer card on both pages.
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -1139,8 +1250,8 @@ try {
   const create = await page.request.post('/v1/workstreams', { data: { path: download, title: titleText, repo: 'sample/atlas', brief: original } });
   assert.equal(create.status(), 201, await create.text());
   await visit(`/scopes?scope=${download}`);
-  const openTask = page.locator(`[data-scope="${download}"] + a`);
-  assert.equal(await openTask.innerText(), 'Full note');
+  const openTask = page.locator(`[data-note="${download}"] .notes-read`);
+  assert.match(await openTask.innerText(), /Do download orders/);
   await openTask.click();
   await reader.getByText('End of task.').waitFor();
   assert.equal(await reader.locator('pre code').innerText().then(s => s.trim()), diagram);
@@ -1186,9 +1297,84 @@ try {
   assert.match(await instructions.locator('.instruction').last().innerText(), /Answer: \*\.\*.*Answer: \*\*\/cache\/\*\*/s);
   await instructions.locator('strong').filter({hasText: 'End of first steer'}).waitFor();
   await visit('/memory?scope=' + download);
-  assert.equal(await page.locator(`[data-note="${download}"] .note-card-text`).innerText(), 'Do download orders');
+  assert.equal(await page.locator(`[data-note="${download}"] .scope-title`).innerText(), 'Do download orders');
   assert.deepEqual(errors, []);
   console.log('✔ mobile long TASK, deep link, diagrams, two full steers and retained draft');
+
+  await visit('/notes?kind=DECISION&q=' + encodeURIComponent('**/cache/**'));
+  assert.equal(await page.locator(`[data-note="${download}/ambiguous"] .scope-title`).innerText(), '**/cache/**');
+
+  // A historical hit is not a current hit. A label must narrow the branch,
+  // not replace it, and a shared string prefix is not a parent path.
+  const finance = ['finance'];
+  const record = (id, text, labels = finance) => note({id, kind:'DECISION', text, labels});
+  const cents = 'ledger/sales/us/rule';
+  await record(cents, 'Invoice totals\n' + 'An example. '.repeat(90) + 'Keep fractional cents until rounding.');
+  await record('ledger/sales/old', 'Old rounding');
+  await record('ledger/sales/old', 'Replaced');
+  await record('ledger/sales/eu/rule', 'Transfer rounding', ['bank']);
+  await record('ledger/sales-tax/us/rule', 'Tax rounding');
+  await record('ledger/shared', 'Inherited rounding');
+  // Both delimiters would be outside a raw-source excerpt. The live
+  // sentence must still match without reviving any of the deleted text.
+  await record('ledger/sales/withdrawn', 'New policy\n\n~~' + 'Old. '.repeat(50) + 'Apply rounding immediately. ' + 'Old. '.repeat(50) + '~~ Keep **precision**.');
+  await visit('/notes?kind=DECISION&q=precision');
+  const withdrawn = page.locator('[data-note="ledger/sales/withdrawn"] .hit-context');
+  assert.match(await withdrawn.innerText(), /Keep precision/);
+  assert.doesNotMatch(await withdrawn.innerText(), /Old|rounding|\*\*/);
+  await visit('/notes?kind=DECISION&q=always+suggested');
+  const pathField = page.locator('[data-note="fab/intake/one-box/path-field"]');
+  await pathField.getByText('you', {exact:true}).waitFor();
+  assert.match(await pathField.locator('.prior-question').innerText(), /always suggested/);
+  await page.locator('#note-search').fill('brief');
+  const questions = page.getByTitle('Questions', {exact:true}).and(page.locator('.notes-quick a'));
+  const count = Number((await questions.innerText()).split(' ').pop());
+  await questions.click();
+  await page.getByLabel('Remove kind: Question', {exact:true}).waitFor();
+  assert.equal(await page.locator('#note-search').inputValue(), 'brief');
+  assert.equal(await page.locator('.notes-row').count(), count);
+  await visit('/notes?scope=ledger/sales');
+  await page.locator('#note-search').waitFor();
+  await page.keyboard.press('/');
+  await page.keyboard.type('ROUNDING');
+  await page.getByRole('button', {name:'Filters'}).click();
+  await page.getByLabel('Kind', {exact:true}).selectOption('DECISION');
+  const matches = page.locator('.notes-row');
+  assert.deepEqual((await matches.evaluateAll(els => els.map(el => el.dataset.note))).sort(), ['ledger/sales/eu/rule', cents]);
+  await page.getByLabel('Label', {exact:true}).selectOption('finance');
+  await page.getByLabel('Stored state').selectOption('OPEN');
+  const context = matches.locator('.hit-context');
+  assert.match(await context.innerText(), /Keep fractional cents until rounding/);
+  assert.equal(await context.locator('mark').innerText(), 'rounding');
+  await matches.locator('.notes-read').press('Enter');
+  await reader.getByText('Link to revision').waitFor();
+  await page.reload();
+  await reader.getByText('Link to revision').waitFor();
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  await context.waitFor();
+  assert.equal(await matches.getAttribute('data-note'), cents);
+  await page.getByLabel('Stored state').selectOption('DONE');
+  await page.getByText('No matching notes.').waitFor();
+  await page.getByLabel('Stored state').selectOption('OPEN');
+  await page.getByText('Search all projects').click();
+  await page.getByText('3 matches').waitFor();
+  assert.equal(await matches.count(), 3);
+  // Type before the root has painted. The old field must not put the
+  // previous scope back in the URL or drop hits in a sibling branch.
+  await page.goBack();
+  await page.locator('.selected[data-scope="ledger/sales"]').waitFor();
+  await context.waitFor();
+  await page.evaluate(() => {
+    document.querySelector('.notes h1 a').click();
+    const input = document.getElementById('note-search');
+    input.value = 'tax rounding';
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  });
+  await page.locator('[data-note="ledger/sales-tax/us/rule"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('scope'), false);
+  assert.deepEqual(errors, []);
+  console.log('✔ complete current-body search, scoped label intersection, excerpts and cold reader return');
 } finally {
   await browser.close();
 }

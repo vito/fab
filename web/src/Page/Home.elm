@@ -11,7 +11,7 @@ import Json.Decode as D
 import Api exposing (CatalogModel, Need, Ready, Summary)
 import Browser.Dom as Dom
 import Delete
-import Page.Memory as Memory
+import NoteReader
 import Dict
 import Html exposing (Html, a, div, form, h1, input, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, id, placeholder, rows, title, value)
@@ -1070,7 +1070,7 @@ reader shared model =
                             ]
 
                     _ -> Ui.none
-                , Memory.embedded shared path direct total history workstream delete
+                , NoteReader.embedded shared path direct total history workstream delete
                 ]
 
         content =

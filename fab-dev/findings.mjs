@@ -143,6 +143,7 @@ try {
   await original.click();
   await page.locator(`#turn-${conversation.id}-1:focus`).waitFor();
   await page.goto('/scopes?scope=atlas%2Fexpiry');
+  await page.getByRole('button', {name:'Manage scope'}).click();
   await page.getByRole('link', { name: 'Discussions', exact: true }).click();
   await page.locator('.chat-results button').filter({ hasText: 'Accepted proposal' }).click();
   await page.locator(`#turn-${conversation.id}-1:focus`).waitFor();
@@ -156,6 +157,7 @@ try {
   const {version} = await post(editor + '/proposals', { turn:1, note:edit });
   await post(editor + '/proposals/accept', { version, note:edit });
   await page.goto('/scopes?scope=atlas%2Fexpiry');
+  await page.getByRole('button', {name:'Manage scope'}).click();
   assert.equal(await original.getAttribute('href'), `/conversations/${conversation.id}?turn=1`);
   await page.goto('/findings');
   await expired.locator('a:has([aria-label="TASK"])').getByText('atlas/expiry').waitFor();

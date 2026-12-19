@@ -109,6 +109,56 @@ customElements.define('note-reader', class extends AppDialog {
   }
 });
 
+// A branch or count link can replace a long index with one short row.
+// Native Back restoration then runs before Elm puts the tall page back.
+// Remember the specific link (a latest note can appear at several levels),
+// not the note data, and wait for the collection on cross-page returns.
+function notesLinks({row, start, href}) {
+  const scope = row ? `.notes [data-note="${CSS.escape(row)}"]` : '.notes';
+  const attr = start ? 'data-start' : 'href';
+  return document.querySelectorAll(`${scope} a[${attr}="${CSS.escape(start || href)}"]`);
+}
+let restoringNotes;
+// A delayed queue may still be loading when the user moves on.
+for (const event of ['pointerdown', 'keydown', 'focusin']) {
+  document.addEventListener(event, e => {
+    if (event !== 'focusin' || e.target.closest('.notes')) restoringNotes?.disconnect();
+  }, true);
+}
+document.addEventListener('click', e => {
+  if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const link = e.target.closest('.notes a[href]:not([target])');
+  if (!link) return;
+  // A prefill URL contains the full brief. Its task ID alone identifies
+  // the button, even if the brief changes before Back.
+  const start = link.dataset.start;
+  const href = start ? undefined : link.getAttribute('href');
+  const row = link.closest('[data-note]')?.dataset.note;
+  const notesPosition = {top:scrollY, start, href, row};
+  notesPosition.index = [...notesLinks(notesPosition)].indexOf(link);
+  history.replaceState({...history.state, notesPosition}, '');
+}, true);
+window.addEventListener('popstate', e => {
+  restoringNotes?.disconnect();
+  const saved = e.state?.notesPosition;
+  if (!saved) return;
+  const entry = location.href;
+  const restore = () => {
+    if (location.href !== entry) return observer.disconnect();
+    const link = notesLinks(saved)[saved.index];
+    if (!link || document.querySelector('dialog[open]')) return;
+    observer.disconnect();
+    link.focus({preventScroll:true});
+    window.scrollTo(0, saved.top);
+    // A fresh queue may have grown or shrunk during the detour.
+    const bounds = link.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > innerHeight) link.scrollIntoView({block:'center'});
+  };
+  const observer = restoringNotes = new MutationObserver(restore);
+  observer.observe(document.body, {childList:true, subtree:true});
+  setTimeout(() => observer.disconnect(), 5000);
+});
+
 // The compact picker owns focus across search, effort and reset. Elm
 // removes the whole menu on selection, cancellation or navigation.
 customElements.define('model-menu', class extends HTMLElement {
@@ -200,6 +250,13 @@ document.addEventListener('keydown', e => {
   if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
       e.target.isContentEditable || e.target.closest?.('input, textarea, select') ||
       document.querySelector('dialog[open], .modal-backdrop, :popover-open, .picker')) return;
+  const search = document.getElementById('note-search');
+  if (search) {
+    e.preventDefault();
+    search.focus();
+    search.select();
+    return;
+  }
   const find = document.getElementById('find-work');
   if (find) {
     e.preventDefault();

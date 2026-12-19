@@ -109,7 +109,7 @@ try {
     await pick.check();
     await context.fill('Keep repo separate, please.');
     await live.getByText('Open scope').click();
-    await page.waitForURL('**/scopes?*');
+    await page.waitForURL('**/notes?*');
     await live.waitFor({state:'detached'});
     await question.waitFor();
     await page.goBack();
@@ -376,7 +376,7 @@ try {
     assert.equal(writes.length, before);
   }
   await reader.getByText('Open scope').click();
-  await page.waitForURL('**/scopes?*');
+  await page.waitForURL('**/notes?*');
   await card.getByRole('radio', {name:'No', checked:true}).waitFor();
   await revise('Changed while away?');
   await refresh();
@@ -412,7 +412,7 @@ try {
   await revise('Another revision?');
   await refresh();
   await card.getByText('Another revision?').waitFor();
-  const reloaded = page.waitForResponse(r => r.url().includes('/v1/notes?'));
+  const reloaded = page.waitForResponse(r => new URL(r.url()).pathname === '/v1/notes');
   await pending.route.fulfill({response:pending.response});
   await reloaded;
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));

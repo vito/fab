@@ -23,7 +23,7 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 - Layout of `web/`:
   - `src/Main.elm`: routes, the shell (nav, live indicator, scheme
     picker), ports.
-  - `src/Page/*.elm`: Home, Workstream, Scopes, Memory, Sessions; each has
+  - `src/Page/*.elm`: Home, Workstream, Notes, Sessions; each has
     `init`, `update`, `view` and `reload` (what a feed entry triggers).
   - `src/Needs.elm` (Needs-you cards), `src/Delete.elm` (the deletion
     dialog), `src/Api.elm` (types, decoders, requests), `src/Ui.elm`
@@ -93,19 +93,17 @@ page and its assets at `/static/`, from `web/dist`, embedded.
     keep every phase visible. The rail still follows agents and Activity,
     even on Done. Use **Task & evidence** above Results for quick access
     to the same citations without scrolling through Activity.
-- **Scopes** (`/scopes?scope=<path>`): the tree of paths (workstreams with
-  their phase, notes by kind, namespaces) with counts over each subtree
-  (open and blocking questions, max leverage, tasks and blocked tasks,
-  done, decisions, workstreams; a ready badge); the selected scope's
-  Needs-you, its Ready list (Start links to Home's composer, prefilled
-  through `/?start=<id>&title=…`), and its brief as an agent there gets
-  it. **Move…** takes a new full path and follows it on success.
+- **Notes** (`/notes`, also `/scopes` and `/memory`): expand the branch
+  index, focus a folder with `?scope=`, or drill into a count. `NoteIndex.elm`
+  groups the current revisions by path; `?q=`, `label`, `kind` and stored
+  `status` intersect. Dropped is opt-in. Ready and Questions keep server
+  rank, excluding external dependencies from local counts. **Start…** opens
+  Home's composer, prefilled. `#note=` and legacy `?note=` open the shared
+  reader (`NoteReader.elm`). The scope has a brief; **…** includes Needs
+  you, Move and Delete. Move takes a new full path and follows it on success.
   `POST /v1/scopes/{path}/move` with `{to}` is owner-only; `scope.moved`
   refreshes every stream. No merges, active workstreams or open questions.
   `move.go` reserves former ids and keeps files at the original path.
-- **Memory** (`/memory?scope=` or `?label=`, `&kind=`, `&status=`,
-  `&note=`): notes in brief()'s columns, with derived badges; a selected
-  note's history in the side panel; the brief, folded.
 - **Sessions** (`/sessions`), in tabs:
   - held sessions and their prompt queues (and why a session has none);
   - every workstream session and its trace;
@@ -116,15 +114,15 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   no scripts, form submissions or remote resources.
 
 **Delete** (`Delete.elm`): on the workstream
-page, the selected scope on Scopes, note cards (Needs-you, Memory) and a
-note's history on Memory (a workstream's TASK note offers to delete the
+page, the selected scope on Notes, Needs-you cards and the Notes
+reader (a workstream's TASK note offers to delete the
 workstream). The dialog shows `DELETE …?preview=1`, sends its token back,
 and shows the new preview if the set changed. Always show the history
 notice: messages and copies can survive deletion. A workstream or scope is
 confirmed by typing its path; GitHub is touched only if ticked. Pages
 reload on the `deleted` feed entry (sent to every stream, `?ws=` too); a
-deleted workstream's page says so, and Scopes and Memory drop a selection
-that is gone.
+deleted workstream's page says so, and Notes marks a missing scope or note rather
+than silently widening a scoped search.
 
 In `/v1` calls a workstream or note id is one segment, slashes escaped
 (`Api.escape`, `Url.percentEncode`); pages take the real path.
@@ -189,7 +187,7 @@ or adjust the rules to fit the drawing.
    `atlas` by default. Check inheritance and sibling exclusion in Brief.
    Compare both blocked tasks before and after CSV, both revisions, a blank
    Repo before selecting `sample/atlas`, adoption at the same path and
-   completion evidence. Reload Memory: only the answering revision pairs
+   completion evidence. Reload Notes: only the answering revision pairs
    the decision with the question.
    The demo reruns a gate and simulates merge, not an automatic kick-back.
 5. Check causes and waits against `factory/rules.dang`, `fab-dev/factory-*`
@@ -202,7 +200,7 @@ or adjust the rules to fit the drawing.
 - Run `fab serve --demo` (`--demo-no-token` shows delivery failing). On a
   fresh fab.db it seeds one workstream with a prompt of every type, and
   scopes (blocking questions, cross-scope `blockedBy`) for Needs-you's
-  ranking and the Scopes page, TASKs ready to start (one readied by a
+  ranking and the Notes page, TASKs ready to start (one readied by a
   seeded answer), and decisions (including a legacy DONE one). Create
   workstreams from the composer to walk the phases.
 - Builders get the browser tools from `[modules.browser]` in this repo's

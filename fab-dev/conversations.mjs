@@ -986,7 +986,7 @@ try {
   await button('Close ×').click();
   await button('Review results').click();
   await panel.getByText('Check readiness →').click();
-  await page.waitForURL('**/scopes?*');
+  await page.waitForURL('**/notes?*');
   await page.goBack();
   await panel.getByText('Start failed: Try again shortly').waitFor();
   await button('Retry Start').click();
@@ -1026,8 +1026,8 @@ try {
   const heldStart = await holdRequest('**/v1/workstreams');
   await button('Retry Start').click();
   const pendingStart = await heldStart.held;
-  await page.getByRole('link', { name: 'Scopes', exact: true }).click();
-  await page.waitForURL('**/scopes');
+  await page.getByRole('link', { name: 'Notes', exact: true }).click();
+  await page.waitForURL('**/notes');
   await pendingStart.fulfill({ status: 503, json: { error: 'Late start failure' } });
   await page.goBack();
   await panel.getByText('Start failed: Late start failure').waitFor();
@@ -1124,8 +1124,8 @@ try {
   const plain = await holdRequest('**/proposals/accept');
   await raceCard.getByText('Accept', { exact: true }).click();
   const oldAccept = await plain.held;
-  await page.getByRole('link', { name: 'Scopes', exact: true }).click();
-  await page.waitForURL('**/scopes');
+  await page.getByRole('link', { name: 'Notes', exact: true }).click();
+  await page.waitForURL('**/notes');
   await page.goBack();
   await button('Proposals · 2').click();
   const newer = await holdRequest('**/proposals/accept');
@@ -1142,7 +1142,7 @@ try {
   await raceCard.getByText('Start failed: Busy').waitFor();
   await page.unroute('**/proposals/accept', keepInterception);
   await raceCard.getByText('Check readiness →').click();
-  await page.waitForURL('**/scopes?*');
+  await page.waitForURL('**/notes?*');
   await page.goBack();
   await raceCard.getByText('Retry Start').waitFor();
   assert.equal(await panel.locator('.proposal').count(), 2);
@@ -1394,7 +1394,7 @@ try {
   await relocate(1, newPath + '/depth', 'Clarify the choice.');
   await reload();
   await button('Proposals · 3').waitFor();
-  await history.getByText(`QUESTION · /${newPath}/depth → Review`).click();
+  await history.getByRole('button', {name:`QUESTION /${newPath}/depth → Review`}).click();
   const child = panel.locator(`[data-path="${newPath}/depth"]`);
   await child.getByText(`Draft moved from /${newPath}/mode: Clarify the choice.`).waitFor();
   assert(await child.getByText('Accept', { exact: true }).isDisabled());
@@ -1402,9 +1402,9 @@ try {
   assert.deepEqual(otherWrites, []);
   for (const id of [oldPath, newPath]) assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(id))).status(), 404);
   await movedCard.getByText('Accept', { exact: true }).click();
-  await history.getByText(`Accepted TASK · /${newPath}`).waitFor();
+  await history.getByRole('link', {name:`Accepted TASK /${newPath}`}).waitFor();
   await child.getByText('Accept', { exact: true }).click();
-  await history.getByText(`Accepted QUESTION · /${newPath}/depth`).waitFor();
+  await history.getByRole('link', {name:`Accepted QUESTION /${newPath}/depth`}).waitFor();
   assert.deepEqual(otherWrites, []);
   console.log('✔ stale start refused; review links, counts and prerequisites follow moved drafts after reload');
 
@@ -1556,7 +1556,7 @@ try {
   const lastOwner = longThread.last();
   const lastChief = history.locator('article:not(.mine)').last();
   assert.equal(await lastOwner.locator('code a').getAttribute('href'), '/ws/fab/intake/triage-box');
-  assert.equal(await lastOwner.locator('strong a').getAttribute('href'), '/scopes?scope=inbox');
+  assert.equal(await lastOwner.locator('strong a').getAttribute('href'), '/notes?scope=inbox');
   assert.equal(await lastChief.locator('code a').getAttribute('href'), '#note=inbox%2Fretention');
   assert.deepEqual(await lastChief.locator('.chat-object').allTextContents(), ['/fab/intake/triage-box', 'inbox/retention']);
   await lastChief.locator('.chat-object [aria-label="DECISION"]').waitFor();

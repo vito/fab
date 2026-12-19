@@ -50,6 +50,10 @@ try {
   });
   for (const path of ['/', `/scopes?scope=${ws}`, `/ws/${ws}`]) {
     await page.goto(path);
+    if (path.startsWith('/scopes')) {
+      await page.getByRole('button', {name:'Manage scope'}).click();
+      await page.getByRole('button', {name:'Needs you', exact:true}).click();
+    }
     const show = n => path === '/' ? select(typeof n === 'number' ? `demo0${n}` : n) : Promise.resolve();
     await show(1);
     assert.equal(await request(1).innerText(), 'View call');

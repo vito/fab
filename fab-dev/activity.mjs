@@ -235,6 +235,10 @@ try {
     await post('notes', bridge);
     await page.goto(route);
     await page.locator('.activity-row').first().waitFor({state:'attached'});
+    if (key === 'scope') {
+      await page.getByRole('button', {name:'Manage scope'}).click();
+      await page.getByRole('button', {name:'Needs you', exact:true}).click();
+    }
     const quiet = reply('Open questions');
     const urgent = reply('Needs you');
     await quiet.fill('One two');

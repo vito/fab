@@ -166,6 +166,7 @@ func webHandlers(mux *http.ServeMux, web fs.FS) {
 	mux.HandleFunc("GET /ws/{ws...}", page)
 	mux.HandleFunc("GET /conversations", page)
 	mux.HandleFunc("GET /conversations/{id}", page)
+	mux.HandleFunc("GET /notes", page)
 	mux.HandleFunc("GET /scopes", page)
 	mux.HandleFunc("GET /findings", page)
 	mux.HandleFunc("GET /sessions", page)

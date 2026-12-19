@@ -389,9 +389,11 @@ try {
   const scopePath = id => `/v1/scopes/${encodeURIComponent(id)}`;
   const openScope = id => hold(`DELETE ${scopePath(id)}?preview=1`, () => page.locator(`[data-delete="scope:${id}"]`).click(), {});
   await navigate(`/scopes?scope=${A}`);
+  await page.getByRole('button', {name:'Manage scope'}).click();
   const oldScope = await openScope(A);
   await navigate(`/scopes?scope=${B}`);
   await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', {name:'Manage scope'}).click();
   const newScope = await openScope(B);
   await newScope(preview(B, 'scope', 6, 'scope'));
   await oldScope({ error: 'old scope' }, 500);
@@ -404,6 +406,90 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   assert.deepEqual(unexpected, []);
   console.log('✔ scope selection change, late preview error and successful confirmation; only expected writes');
+
+  // A busy feed shouldn't invalidate every inventory before it arrives.
+  // Keep the second read pending across scope changes and Back, too.
+  await visit(B);
+  await heading(title(B));
+  let inventories = 0;
+  page.on('request', req => { if (req.url().endsWith('/v1/notes')) inventories++; });
+  const [firstQueue, firstInventory] = await Promise.all([
+    hold('GET /v1/ready'), hold('GET /v1/notes', () => navigate('/notes?flat=1')),
+  ]);
+  await firstQueue({ready:[]});
+  const refreshQueues = await hold('GET /v1/ready', refresh);
+  await refreshQueues({ready:[]});
+  assert.equal(inventories, 1);
+  const trailing = await hold('GET /v1/notes', () => firstInventory(notes(A)));
+  const folder = page.getByTitle(`Explore ${A}`, {exact:true});
+  await folder.press('Enter');
+  await page.locator(`.selected[data-scope="${A}"]`).waitFor();
+  await page.goBack();
+  await folder.and(page.locator(':focus')).waitFor();
+  await trailing(notes(B));
+  await page.getByTitle(`Explore ${B}`, {exact:true}).waitFor();
+  assert.equal(inventories, 2);
+  assert.equal(await folder.count(), 0);
+  assert.deepEqual(unexpected, []);
+  console.log('✔ Notes makes progress during refresh and reuses pending inventory across navigation');
+
+  // A feed refresh isn't a new visit. Never lose the active form or the
+  // last known Ready links on failure, even while a retry is in flight.
+  const inbox = id => `/notes?scope=${id}&panel=inbox`;
+  const queues = (id, trigger) => Promise.all([
+    hold(`GET /v1/needs?scope=${encodeURIComponent(id)}`),
+    hold(`GET /v1/ready?scope=${encodeURIComponent(id)}`, trigger),
+  ]);
+  const question = { id:`${A}/check`, kind:'QUESTION', status:'OPEN', rev:1, text:'Which?', options:['One','Two'] };
+  const snapshot = { needs:[{ kind:'note', note:question }] };
+  const prerequisite = { ready:[{ id:B, title:'Before import', brief:'Export first' }] };
+  const [loadNeeds, loadReady] = await queues(A, () => navigate(inbox(A)));
+  await loadNeeds(snapshot);
+  await loadReady(prerequisite);
+  const pick = page.getByRole('radio', {name:'Two'});
+  const draft = page.locator('.notes-panel textarea');
+  const outside = page.locator(`[data-start="${B}"]`);
+  await pick.check();
+  await draft.fill('Keep this context');
+  const original = await draft.elementHandle();
+  const checkForm = async () => {
+    assert(await original.evaluate(el => el === document.activeElement));
+    assert(await pick.isChecked());
+    assert.equal(await draft.inputValue(), 'Keep this context');
+    assert.equal(await outside.count(), 1);
+    assert.equal(await page.locator('.all-clear').count(), 0);
+  };
+  const fail = reply => reply({error:'offline'}, 503);
+  await Promise.all((await queues(A, refresh)).map(fail));
+  await checkForm();
+  const [retryNeeds, retryReady] = await queues(A, refresh);
+  const warnings = page.locator('.notes .banner-error');
+  assert.equal(await warnings.filter({hasText:'out of date'}).count(), 2);
+  await checkForm();
+  await retryNeeds(snapshot);
+  assert.match(await warnings.innerText(), /Ready/);
+  await retryReady(prerequisite);
+  assert.equal(await warnings.count(), 0);
+  await checkForm();
+
+  // A newer revision still invalidates an old pick under a stale queue.
+  const [inventory, failedNeeds] = await Promise.all([
+    hold('GET /v1/notes'), hold(`GET /v1/needs?scope=${encodeURIComponent(A)}`, refresh),
+  ]);
+  await fail(failedNeeds);
+  await inventory({notes:[{...question, rev:2}]});
+  assert.equal(await draft.count(), 0);
+  assert.match(await page.locator('.notes-panel').innerText(), /newer revision/);
+  await Promise.all((await queues(B, () => navigate(inbox(B)))).map(fail));
+  assert.equal(await warnings.filter({hasText:'unavailable'}).count(), 2);
+  assert.equal(await page.locator('.notes-panel .need, .notes-panel .all-clear, .notes-panel [data-start]').count(), 0);
+  const [emptyNeeds, emptyReady] = await queues(B, refresh);
+  await emptyNeeds({needs:[]});
+  await emptyReady({ready:[]});
+  await page.locator('.notes-panel .all-clear').waitFor();
+  assert.equal(await warnings.count(), 0);
+  assert.deepEqual(unexpected, []);
+  console.log('✔ scoped queues distinguish failure from empty, preserve focus through retry and respect revisions');
 } finally {
   await browser.close();
 }

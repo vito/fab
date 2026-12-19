@@ -14,7 +14,7 @@ import Json.Encode as Encode
 import Needs
 import NoteRef
 import NoteView
-import Page.Memory as Memory
+import NoteReader
 import Page.Conversations as Chat
 import Proposals
 import Process
@@ -310,7 +310,7 @@ cardEvidence url =
 
 note : Note -> Html Model
 note n =
-    Memory.card n [] cardEvidence (revisionText n)
+    NoteReader.card n [] cardEvidence (revisionText n)
 
 
 revisionText : Note -> Html msg
@@ -542,24 +542,24 @@ noteSchema started n =
         ]
 
 
-leader : String -> Memory.Field -> Html msg
+leader : String -> NoteReader.Field -> Html msg
 leader revision field =
     let
         label side copy = span [ class ("leader " ++ side) ] [ text copy ]
     in
     case field of
-        Memory.Path -> label "path" "Unique path"
-        Memory.Content -> label "content" "Content"
-        Memory.Kind -> label "kind" "Kind"
-        Memory.Author -> label "author" "Author"
-        Memory.Revision -> label "history-label" revision
+        NoteReader.Path -> label "path" "Unique path"
+        NoteReader.Content -> label "content" "Content"
+        NoteReader.Kind -> label "kind" "Kind"
+        NoteReader.Author -> label "author" "Author"
+        NoteReader.Revision -> label "history-label" revision
 
 
 inspectNote : Model -> Note -> Html Model
 inspectNote m n =
     div [ class "anatomy" ]
         [ div [ class "latest" ]
-            [ Memory.annotatedCard (leader "Revision") n [] cardEvidence (revisionText n)
+            [ NoteReader.annotatedCard (leader "Revision") n [] cardEvidence (revisionText n)
             ]
         , if n.blocking then
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelledId then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]
@@ -603,7 +603,7 @@ pair m =
             [ if asking then
                 formatQuestion m
               else
-                Memory.card (formatNote m) [] Ui.mono
+                NoteReader.card (formatNote m) [] Ui.mono
                     (div [ class "row" ] [ Ui.btn "ghost" [ onClick { m | scene = Anatomy } ] [ Ui.icon Icon.history, text "rev 2 · just now", Ui.icon Icon.chevronRight ], Needs.answeredLabel ])
             ]
         , Ui.when m.connections
@@ -634,7 +634,7 @@ anatomy m =
     div [ class "anatomy", classList [ ( "spread", m.history ) ] ]
         [ div [ class "prev-rev" ] [ note question ]
         , div [ class "latest" ]
-            [ Memory.annotatedCard (leader "History") (formatNote m) [] Ui.mono
+            [ NoteReader.annotatedCard (leader "History") (formatNote m) [] Ui.mono
                 (div [ class "row" ] [ Ui.btn "" [ onClick { m | history = not m.history }, pressed m.history ]
                     [ Ui.icon Icon.history, text "rev 2 · just now", Ui.icon Icon.chevronDown ] ])
             ]

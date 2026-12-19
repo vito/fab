@@ -1,7 +1,7 @@
 port module Main exposing (main)
 
 {-| fab's web UI: one Elm application over the public /v1 API. The pages
-are Home, Conversations, a workstream, Scopes, Memory, Sessions, Usage and How it works; the shell around them
+are Home, Conversations, a workstream, Notes, Sessions, Usage and How it works; the shell around them
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
@@ -17,14 +17,15 @@ import Html.Attributes exposing (attribute, class, classList, href, placeholder,
 import Html.Events exposing (onClick, onInput)
 import Icon
 import Needs
+import NoteIndex
 import NoteRef
 import Json.Decode as D
 import Page.Conversations as Chats
 import Page.Home as Home
 import Page.HowItWorks as Guide
 import Page.Findings as Findings
-import Page.Memory as Memory
-import Page.Scopes as Scopes
+import NoteReader
+import Page.Notes as Notes
 import Page.Sessions as Sessions
 import Page.Usage as Usage
 import Page.Workstream as Workstream
@@ -106,8 +107,7 @@ type Page
     = Home Home.Model
     | Conversations Chats.Target Int String
     | Workstream Workstream.Model
-    | Scopes Scopes.Model
-    | Memory Memory.Model
+    | Notes Notes.Model
     | Findings Findings.Model
     | Sessions Sessions.Model
     | Usage Usage.Model
@@ -115,11 +115,18 @@ type Page
     | NotFound
 
 
+type ReaderLoad
+    = Idle
+    | Loading
+    | RefreshAgain
+
+
 type alias Model =
     { shared : Shared
     , url : Url
     , reading : Maybe (Result Api.Error Api.NoteHistory)
     , request : Int
+    , readerLoad : ReaderLoad
     , readerCards : Needs.Model
     , depth : Int
     , page : Page
@@ -130,6 +137,7 @@ type alias Model =
     , live : Bool
     , reconnecting : Bool
     , gen : Int
+    , feedScheduled : Bool
     , themes : List Theme
     , theme : String
     , dark : Bool
@@ -167,8 +175,7 @@ type PageMsg
     = NoOp
     | HomeMsg Home.Msg
     | WorkstreamMsg Workstream.Msg
-    | ScopesMsg Scopes.Msg
-    | MemoryMsg Memory.Msg
+    | NotesMsg Notes.Msg
     | FindingsMsg Findings.Msg
     | SessionsMsg Sessions.Msg
     | UsageMsg Usage.Msg
@@ -196,15 +203,33 @@ init raw url key =
         shared =
             { key = key, clock = { now = flags.now, zone = Time.utc } }
 
+        depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0
+
+        -- A cold fragment has no underlying view. A reload of a reader
+        -- pushed over the root index does, even without a query string.
         ( page, cmd ) =
-            route shared url
+            route shared url (if depth == 0 then noteId url else "")
 
         model =
-            { shared = shared, url = url, reading = Nothing, request = 0, readerCards = Needs.init, depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, readerLoad = Idle, readerCards = Needs.init, depth = depth, feedScheduled = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+
+        initial =
+            follow ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
     in
-    ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
-        |> follow
-        |> loadReader
+    case ( page, url.fragment ) of
+        ( Notes m, Just fragment ) ->
+            if depth == 0 && noteId url /= "" && m.filters.scope /= "" && NoteIndex.bare (query url) then
+                -- Make the inferred parent part of this entry so Back from
+                -- Open scope can reconstruct it. UrlChanged loads the reader.
+                let
+                    target = NoteIndex.href m.filters ++ "#" ++ fragment
+                in
+                Tuple.mapSecond (\c -> Cmd.batch [ c, Nav.replaceUrl key target ]) initial
+            else
+                loadReader initial
+
+        _ ->
+            loadReader initial
 
 
 
@@ -232,8 +257,8 @@ query url k =
         |> Maybe.withDefault ""
 
 
-route : Shared -> Url -> ( Page, Cmd PageMsg )
-route shared url =
+route : Shared -> Url -> String -> ( Page, Cmd PageMsg )
+route shared url coldNote =
     let
         q =
             query url
@@ -287,15 +312,11 @@ route shared url =
         in
         ( Workstream m, Cmd.map WorkstreamMsg c )
 
-    else if path == "/scopes" then
-        Scopes.init shared (q "scope") (q "reviewed") |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
+    else if notesPath path then
+        Notes.init (NoteIndex.filters path coldNote q) |> Tuple.mapBoth Notes (Cmd.map NotesMsg)
 
     else if path == "/findings" then
         Findings.init (q "scope") (q "q") (q "all" == "1") |> Tuple.mapBoth Findings (Cmd.map FindingsMsg)
-
-    else if path == "/memory" then
-        Memory.init shared (memoryFilters url)
-            |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
     else if path == "/usage" then
         Usage.init q |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
@@ -307,21 +328,13 @@ route shared url =
         ( NotFound, Cmd.none )
 
 
-memoryFilters : Url -> Memory.Filters
-memoryFilters url =
-    let
-        q =
-            query url
-    in
-    { scope = if q "scope" == "" then q "ws" else q "scope"
-    , label = q "label"
-    , kind = q "kind"
-    , status = q "status"
-    }
+notesPath : String -> Bool
+notesPath path =
+    List.member path [ "/notes", "/scopes", "/memory" ]
 
 
 {-| within keeps the page across a URL change of its own (a selection, a
-filter, a link to another scope in Scopes), and has it follow the URL;
+filter, a link to another scope in Notes), and has it follow the URL;
 Nothing for a change that is another page.
 -}
 within : Page -> Url -> Maybe ( Page, Cmd PageMsg )
@@ -334,16 +347,9 @@ within page url =
             else
                 Nothing
 
-        Scopes m ->
-            if url.path == "/scopes" then
-                Just (Scopes.follow (query url "scope") (query url "reviewed") m |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg))
-
-            else
-                Nothing
-
-        Memory m ->
-            if url.path == "/memory" then
-                Just (Memory.follow (memoryFilters url) m |> Tuple.mapBoth Memory (Cmd.map MemoryMsg))
+        Notes m ->
+            if notesPath url.path then
+                Just (Notes.follow (NoteIndex.filters url.path "" (query url)) m |> Tuple.mapBoth Notes (Cmd.map NotesMsg))
 
             else
                 Nothing
@@ -408,11 +414,8 @@ reload model =
         Workstream m ->
             Workstream.reload m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model
 
-        Scopes m ->
-            setPage model ( model.page, Cmd.map ScopesMsg (Scopes.reload m) )
-
-        Memory m ->
-            setPage model ( model.page, Cmd.map MemoryMsg (Memory.reload m) )
+        Notes m ->
+            Notes.reload m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage model
 
         Sessions m ->
             setPage model ( model.page, Cmd.map SessionsMsg (Sessions.reload m) )
@@ -459,8 +462,8 @@ changeUrl url model =
             Nothing ->
                 let
                     ( fresh, cmd ) =
-                        route model.shared url
-                            |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1 }
+                        route model.shared url ""
+                            |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1, feedScheduled = False }
 
                     ( cards, _ ) = readerState model
                     ( _, store ) = readerState fresh
@@ -477,10 +480,20 @@ loadReader ( model, cmd ) =
         request = model.request + 1
     in
     if id == "" then
-        ( model, cmd )
+        ( { model | readerLoad = Idle }, cmd )
 
     else
-        ( { model | request = request }, Cmd.batch [ cmd, Api.getNote id (ReadNote request) ] )
+        ( { model | request = request, readerLoad = Loading }, Cmd.batch [ cmd, Api.getNote id (ReadNote request) ] )
+
+
+-- Notes can be continuously busy. Coalesce hints for the overlay too,
+-- but always start a new request on navigation or after an answer.
+refreshReader : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+refreshReader ( model, cmd ) =
+    if isNotes model.page && model.readerLoad /= Idle then
+        ( { model | readerLoad = RefreshAgain }, cmd )
+    else
+        loadReader ( model, cmd )
 
 
 closeReader : Model -> Cmd Msg
@@ -493,7 +506,12 @@ closeReader model =
         Nav.back model.shared.key 1
 
     else
-        Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
+        case model.page of
+            Notes m ->
+                Nav.replaceUrl model.shared.key (NoteIndex.href m.filters)
+
+            _ ->
+                Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
 
 
 -- When the same question is also on the page, share its selection,
@@ -502,9 +520,8 @@ readerState : Model -> ( Needs.Model, Needs.Model -> Model )
 readerState model =
     case model.page of
         Home m -> ( m.cards, \cards -> { model | page = Home { m | cards = cards } } )
-        Scopes m -> ( m.cards, \cards -> { model | page = Scopes { m | cards = cards } } )
         Workstream m -> ( m.cards, \cards -> { model | page = Workstream { m | cards = cards } } )
-        Memory m -> ( m.cards, \cards -> { model | page = Memory { m | cards = cards } } )
+        Notes m -> ( m.cards, \cards -> { model | page = Notes { m | cards = cards } } )
         _ -> ( model.readerCards, \cards -> { model | readerCards = cards } )
 
 
@@ -521,12 +538,12 @@ reader model =
 
         scopeHref =
             case model.page of
-                Scopes m -> Scopes.scopeHref m path
+                Notes m -> Notes.scopeHref m path
                 _ -> Api.scopeHref path
 
         delete =
             case model.page of
-                Memory m ->
+                Notes m ->
                     if Delete.isOpen m.delete || model.depth > 1 then Nothing else Just DeleteNote
                 _ -> Nothing
     in
@@ -558,7 +575,7 @@ reader model =
                             Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
 
                     Just (Ok h) ->
-                        Memory.reader model.shared editing scopeHref delete
+                        NoteReader.reader model.shared editing scopeHref delete
                             (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer editing (Tuple.first (readerState model)) h.note)) h
                 ]
             ]
@@ -593,7 +610,12 @@ update msg model =
                 ( next, Cmd.batch [ pushReader ( Url.toString url, depth ), cmd ] )
 
             else
-                ( { model | picker = False, depth = 0 }, Nav.pushUrl shared.key (Url.toString url) )
+                ( { model | picker = False, depth = 0 }
+                , Cmd.batch
+                    [ Nav.pushUrl shared.key (Url.toString url)
+                    , if notesPath url.path then Task.perform (always (OnPage model.visit NoOp)) (Dom.setViewport 0 0) else Cmd.none
+                    ]
+                )
 
         ReaderDepth depth ->
             ( { model | depth = depth }, Cmd.none )
@@ -612,8 +634,9 @@ update msg model =
                         case result of
                             Ok h -> if h.pinned then model else store (Needs.syncNotes [ h.note ] cards)
                             Err _ -> model
+                    done = ( { next | reading = Just result, readerLoad = Idle }, Cmd.none )
                 in
-                ( { next | reading = Just result }, Cmd.none )
+                if model.readerLoad == RefreshAgain then loadReader done else done
 
             else
                 ( model, Cmd.none )
@@ -626,7 +649,12 @@ update msg model =
             if visit /= model.visit then
                 ( model, Cmd.none )
             else if List.member Needs.Reload outs then
-                reload (store next) |> loadReader
+                let
+                    updated = store next
+                in
+                case updated.page of
+                    Notes m -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
+                    _ -> reload updated |> loadReader
             else
                 ( store next, Cmd.map (ReaderAnswer visit) cmd )
 
@@ -636,7 +664,7 @@ update msg model =
         DeleteNote n ->
             let
                 ( next, cmd ) =
-                    update (OnPage model.visit (MemoryMsg (Memory.openDelete n))) model
+                    update (OnPage model.visit (NotesMsg (Notes.openDelete n))) model
             in
             ( next, Cmd.batch [ cmd, closeReader model ] )
 
@@ -647,7 +675,7 @@ update msg model =
             ( { model | shared = { shared | clock = { clock | now = Time.posixToMillis t } } }, Cmd.none )
 
         Refresh _ ->
-            reload model |> loadReader
+            reload model |> refreshReader
 
         Feed "needs.changed" ->
             case model.page of
@@ -668,11 +696,15 @@ update msg model =
                     ( model, Cmd.none )
 
         Feed _ ->
-            ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
+            -- A fixed Notes window still fires if the events never stop.
+            if isNotes model.page && model.feedScheduled then
+                ( model, Cmd.none )
+            else
+                ( { model | gen = model.gen + 1, feedScheduled = True }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
 
         Debounced gen ->
             if gen == model.gen then
-                reload model |> loadReader
+                reload { model | feedScheduled = False } |> refreshReader
 
             else
                 ( model, Cmd.none )
@@ -730,14 +762,11 @@ updatePage shared event page =
         ( WorkstreamMsg m, Workstream p ) ->
             Workstream.update shared m p |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
 
-        ( ScopesMsg m, Scopes p ) ->
-            Scopes.update shared m p |> Tuple.mapBoth Scopes (Cmd.map ScopesMsg)
+        ( NotesMsg m, Notes p ) ->
+            Notes.update shared m p |> Tuple.mapBoth Notes (Cmd.map NotesMsg)
 
         ( FindingsMsg m, Findings p ) ->
             Findings.update shared m p |> Tuple.mapBoth Findings (Cmd.map FindingsMsg)
-
-        ( MemoryMsg m, Memory p ) ->
-            Memory.update shared m p |> Tuple.mapBoth Memory (Cmd.map MemoryMsg)
 
         ( GuideStep m, HowItWorks p ) ->
             Guide.update m p |> Tuple.mapBoth HowItWorks (Cmd.map GuideStep)
@@ -785,14 +814,11 @@ view model =
                 Workstream m ->
                     mapDoc (WorkstreamMsg >> OnPage model.visit) (Workstream.view model.shared m)
 
-                Scopes m ->
-                    mapDoc (ScopesMsg >> OnPage model.visit) (Scopes.view model.shared m)
+                Notes m ->
+                    mapDoc (NotesMsg >> OnPage model.visit) (Notes.view model.shared m)
 
                 Findings m ->
                     mapDoc (FindingsMsg >> OnPage model.visit) (Findings.view m)
-
-                Memory m ->
-                    mapDoc (MemoryMsg >> OnPage model.visit) (Memory.view model.shared m)
 
                 Usage m ->
                     mapDoc (UsageMsg >> OnPage model.visit) (Usage.view m)
@@ -848,8 +874,7 @@ topbar model =
         , nav [ class "nav" ]
             [ link Icon.house "Home" "/" (isHome model.page)
             , link Icon.messageCircle "Conversations" "/conversations" (model.chats.active /= Nothing)
-            , link Icon.folderTree "Scopes" "/scopes" (isScopes model.page)
-            , link Icon.brain "Memory" "/memory" (isMemory model.page)
+            , link Icon.notebookPen "Notes" "/notes" (isNotes model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
             , link Icon.activity "Usage" "/usage" (model.url.path == "/usage")
             , link Icon.circleQuestionMark "How it works" "/how-it-works" (isGuide model.page)
@@ -896,10 +921,10 @@ isHome p =
             False
 
 
-isScopes : Page -> Bool
-isScopes p =
+isNotes : Page -> Bool
+isNotes p =
     case p of
-        Scopes _ ->
+        Notes _ ->
             True
 
         _ ->
@@ -910,16 +935,6 @@ isGuide : Page -> Bool
 isGuide page =
     case page of
         HowItWorks _ ->
-            True
-
-        _ ->
-            False
-
-
-isMemory : Page -> Bool
-isMemory p =
-    case p of
-        Memory _ ->
             True
 
         _ ->

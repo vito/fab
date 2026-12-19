@@ -11,7 +11,7 @@ gets scoped decisions, not your chat history.
 Ask for proposals if you want to review changes first. Accepting a TASK
 records work; it **doesn't start it**. Accept the TASK before its questions.
 The chief can withdraw a superseded draft in the same conversation. The
-draft and reason stay in the chat; nothing changes in Memory. You can
+draft and reason stay in the chat; nothing changes in Notes. You can
 also dismiss a stale proposal and ask for a new one, or explicitly ask
 the chief to write or start directly.
 
@@ -63,7 +63,7 @@ on it doesn't count against it. Check blocking questions under the TASK and
 `blockedBy` dependencies elsewhere. **Needs you** ranks active workstream
 blockers, factory questions and pending prompts by how much they unblock,
 then age. Questions that only block starting work stay open. Browse and
-answer them in **Memory → Open questions** or in their scope. Answering can
+answer them in **Notes → Questions** or in their scope. Answering can
 resume a waiting builder and steer other dependent workstreams. An unblocked
 TASK doesn't start automatically.
 
@@ -83,7 +83,8 @@ When a build finishes, [check the gate and report](review.md) before merging.
 
 ## Reorganize or retire work
 
-**Move** in Scopes takes the full destination including the final name.
+In **Notes**, open the scope and choose **… → Move**. Enter the full
+destination including the final name.
 Moving `atlas/export` to `product/export` includes descendants. Answer all
 open questions in the subtree first. Workstreams inside or enclosing either
 path must be done with no held sessions or pending work. You can't merge

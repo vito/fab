@@ -1,4 +1,4 @@
-module Prose exposing (compact, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText)
+module Prose exposing (compact, compactString, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText, visibleText)
 
 import Api
 import Html exposing (Html, a, div, span, text)
@@ -154,6 +154,38 @@ note editing n =
 
     else
         Html.Lazy.lazy2 document editing n.text
+
+
+-- Search the same blocks as the reader. Flatten only after rendering so
+-- clipping can't turn a deletion into an instruction or expose link URLs.
+visibleText : String -> String -> String
+visibleText kind source =
+    let
+        blocks =
+            if kind == "TASK" then
+                let
+                    ( title, body ) = taskParts source
+                in
+                taskBlocks title body
+            else
+                Markdown.Parser.parse source |> Result.toMaybe
+
+        lines = String.join "\n"
+        plain =
+            { text = identity, codeSpan = identity, link = always String.concat, image = .alt
+            , paragraph = String.concat, strong = String.concat, emphasis = String.concat
+            , strikethrough = always " ", heading = .children >> String.concat
+            , blockQuote = lines, hardLineBreak = "\n", thematicBreak = ""
+            , unorderedList = List.map (\(Block.ListItem _ kids) -> lines kids) >> lines
+            , orderedList = \_ -> List.map lines >> lines
+            , codeBlock = .body, table = lines, tableHeader = lines, tableBody = lines
+            , tableRow = String.join " · ", tableCell = always String.concat, tableHeaderCell = always String.concat
+            , html = Markdown.Html.oneOf []
+            }
+    in
+    case blocks |> Maybe.andThen (Markdown.render plain >> Result.toMaybe) of
+        Just (first :: rest) -> lines (first :: rest)
+        _ -> source
 
 
 document : Bool -> String -> Html msg

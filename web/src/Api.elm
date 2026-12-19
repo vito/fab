@@ -121,7 +121,7 @@ module Api exposing
     , scopeHref
     , isKnowledge
     , revisionKey
-    , memoryHref
+    , notesHref
     , Dependency
     , readHref
     , hasBody
@@ -238,20 +238,16 @@ wsHref id =
     "/ws/" ++ (String.split "/" id |> List.map Url.percentEncode |> String.join "/")
 
 
-{-| scopeHref is a scope's place in the scopes view.
+{-| scopeHref focuses a branch in Notes.
 -}
 scopeHref : String -> String
 scopeHref path =
-    if path == "" then
-        "/scopes"
-
-    else
-        "/scopes" ++ query [ ( "scope", path ) ]
+    notesHref [ ( "scope", path ) ]
 
 
-memoryHref : List ( String, String ) -> String
-memoryHref params =
-    "/memory" ++ query params
+notesHref : List ( String, String ) -> String
+notesHref params =
+    "/notes" ++ query params
 
 
 -- Keep filters, scope and workstream path when opening a reader.
