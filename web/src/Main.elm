@@ -457,9 +457,15 @@ changeUrl url model =
                 setPage next page
 
             Nothing ->
-                route model.shared url
-                    |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1 }
-                    |> follow
+                let
+                    ( fresh, cmd ) =
+                        route model.shared url
+                            |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1 }
+
+                    ( cards, _ ) = readerState model
+                    ( _, store ) = readerState fresh
+                in
+                follow ( store (Needs.nextVisit cards), cmd )
     )
         |> loadReader
 
@@ -646,10 +652,17 @@ update msg model =
         Feed "needs.changed" ->
             case model.page of
                 Workstream m ->
-                    Workstream.reloadNeeds m
-                        |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
-                        |> setPage model
-                        |> loadReader
+                    let
+                        refreshed =
+                            Workstream.reloadNeeds m
+                                |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
+                                |> setPage model
+                    in
+                    -- Pins have no live dependencies. Moves and deletions
+                    -- come through the full refresh below.
+                    case model.reading of
+                        Just (Ok h) -> if h.pinned then refreshed else loadReader refreshed
+                        _ -> loadReader refreshed
 
                 _ ->
                     ( model, Cmd.none )

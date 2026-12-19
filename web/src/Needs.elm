@@ -3,6 +3,7 @@ module Needs exposing
     , Msg
     , Out(..)
     , init
+    , nextVisit
     , justReady
     , sync
     , syncNotes
@@ -160,7 +161,37 @@ questionKey q =
 
 noteKey : Note -> String
 noteKey n =
-    "n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":" ++ String.fromInt n.rev
+    revisionKey n.id n.createdAtRaw n.rev
+
+
+revisionKey : String -> String -> Int -> String
+revisionKey id created rev =
+    "n:" ++ id ++ "@" ++ created ++ ":" ++ String.fromInt rev
+
+
+-- Carry only unsent saved-question edits across page boundaries. Keep the
+-- identity too: a revision seen on return must not silently pick a default.
+nextVisit : Model -> Model
+nextVisit model =
+    let
+        keep id latest acc =
+            let
+                key = revisionKey id latest.created latest.rev
+                pick = Dict.get key model.picks
+                context = Dict.get key model.drafts
+            in
+            if Dict.member key model.sent then
+                acc
+            else if latest.changed || pick /= Nothing || context /= Nothing then
+                { acc
+                    | picks = Dict.update key (always pick) acc.picks
+                    , drafts = Dict.update key (always context) acc.drafts
+                    , seen = Dict.insert id latest acc.seen
+                }
+            else
+                acc
+    in
+    Dict.foldl keep init model.seen
 
 
 {-| sync forgets what was sent for cards no longer waiting, so one asked

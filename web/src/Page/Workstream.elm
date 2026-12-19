@@ -1739,6 +1739,26 @@ phaseToneName p =
 -- RAIL
 
 
+-- Cross-scope invalidations refresh Needs you without reloading detail.
+-- A separate blocker read can also finish late; use the newer revision.
+withNeed : Need -> Dict String Note -> Dict String Note
+withNeed need blockers =
+    case need.item of
+        Api.NeedNote n ->
+            let
+                revision note = ( note.createdAt, note.rev )
+            in
+            case Dict.get n.id blockers of
+                Just old ->
+                    if revision old >= revision n then blockers else Dict.insert n.id n blockers
+
+                Nothing ->
+                    Dict.insert n.id n blockers
+
+        _ ->
+            blockers
+
+
 blockedBy : WorkstreamDetail -> Model -> Html Msg
 blockedBy d model =
     case d.task of
@@ -1746,6 +1766,9 @@ blockedBy d model =
             let
                 others =
                     List.filter (\bid -> not (List.member bid d.ws.waitingOn)) t.blockedOn
+
+                blockers =
+                    if List.isEmpty others then model.blockers else List.foldl withNeed model.blockers model.needs
             in
             Ui.when (not (List.isEmpty others))
                 (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
@@ -1754,7 +1777,7 @@ blockedBy d model =
                             (\bid ->
                                 let
                                     n =
-                                        Dict.get bid model.blockers
+                                        Dict.get bid blockers
                                 in
                                 NoteView.dependency (Maybe.map .kind n |> Maybe.withDefault "") bid
                                     (text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "")) Ui.none
