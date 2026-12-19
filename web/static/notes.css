@@ -13,6 +13,10 @@
 .notes-panel .question-sections { max-width: 820px; margin: auto; }
 .notes [aria-expanded=true].btn, .notes-quick .on, .branch-grid.open { background: color-mix(in srgb, var(--purple) 15%, var(--surface)); }
 .notes-caption { margin: 18px 0 12px; color: var(--fg-muted); font-size: 13px; font-weight: 550; }
+.notes-caption.matches { margin-top: 12px; gap: 6px 10px; }
+.notes-chip { display: inline-flex; align-items: center; min-height: 32px; padding: 4px 9px; gap: 6px; font-size: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; color: var(--fg); }
+.match-actions { display: flex; gap: 12px; margin-left: auto; }
+.notes-chip:hover { background: var(--hover); text-decoration: none; }
 .notes-tools, .notes-fields { font-size: 13px; }
 .note-search, .notes-quick { display: flex; align-items: center; border-radius: 10px; padding: 3px; background: var(--surface); border: 1px solid var(--border); }
 .notes-quick { gap: 2px; justify-content: space-between; }
@@ -37,6 +41,8 @@
 .branch-label, .branch-count, .branch-zero { display: flex; align-items: center; justify-content: center; gap: 5px; }
 .branch-name, .branch-folder, .branch-grid .latest { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .branch-name { gap: 4px; }
+/* Align nested note marks with sibling folder icons, past the chevron slot. */
+.notes-row { --tree-slot: 50px; }
 .branch-name button, .branch-count, .branch-total { display: flex; align-items: center; justify-content: center; border-radius: 7px; color: var(--fg); }
 .branch-name button { flex: none; border: 0; background: transparent; min-height: 40px; width: 32px; cursor: pointer; }
 .branch-name button:hover, .notes-quick a:hover, .branch-total:hover, .branch-count:hover { background: var(--hover); text-decoration: none; }
@@ -64,7 +70,7 @@
 .notes-meta .pill { white-space: normal; }
 .prior-question { display: flex; align-items: start; gap: 6px; margin-top: 4px; font-size: 13px; color: var(--fg-muted); }
 .hit-context { margin-top: 5px; color: var(--fg-muted); }
-.note-preview mark { color: inherit; background: color-mix(in srgb, var(--yellow) 45%, transparent); border-radius: 3px; }
+.notes-read mark { color: inherit; background: color-mix(in srgb, var(--yellow) 45%, transparent); border-radius: 3px; }
 .note-cue { margin: 9px 0 0 23px; color: var(--fg-muted); font-size: 12px; }
 .note-cue > a { max-width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; }
 @media (max-width: 1140px) {
@@ -94,7 +100,7 @@
   .branch-count { font-size: 13px; min-height: 40px; }
   .branch-total { min-width: 32px; min-height: 32px; }
   .branch-count > :is(.note-mark,.icon) { display: inline; color: var(--fg); }
-  .notes-row { align-items: stretch; flex-direction: column; gap: 6px; padding: 12px 14px; }
+  .notes-row { --tree-slot: 44px; align-items: stretch; flex-direction: column; gap: 6px; padding: 12px 14px; }
   .notes-meta { justify-content: start; max-width: none; gap: 7px; padding-left: 23px; }
   .notes-panel { padding: 10px; }
 }

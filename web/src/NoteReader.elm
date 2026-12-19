@@ -1,4 +1,4 @@
-module NoteReader exposing (Field(..), reader, embedded, noteBody, evidence, annotatedCard, card)
+module NoteReader exposing (Field(..), author, reader, embedded, noteBody, evidence, annotatedCard, card)
 
 import Images
 import Api exposing (Note)
@@ -25,13 +25,18 @@ type Field
     | Revision
 
 
+author : Html msg -> Note -> Html msg
+author annotation n =
+    if n.by == "USER" then
+        Ui.pill Muted [] [ Ui.icon Icon.user, text "you", annotation ]
+    else
+        Ui.pill Muted [] [ Ui.icon Icon.bot, text "agent", annotation ]
+
+
 badges : Bool -> (Field -> Html msg) -> Note -> List (Html msg)
 badges editing annotate n =
     List.filter ((/=) Ui.none)
-        [ if n.by == "USER" then
-            Ui.pill Muted [] [ Ui.icon Icon.user, text "you", annotate Author ]
-          else
-            Ui.pill Muted [] [ Ui.icon Icon.bot, text "agent", annotate Author ]
+        [ author (annotate Author) n
         , NoteView.status n
         , Ui.when (n.kind == "QUESTION" && not (List.member n.status [ "OPEN", "DROPPED" ])) (Ui.pill Muted [] [ text (String.toLower n.status) ])
         , if n.blocking && n.status == "OPEN" then Ui.pill Red [] [ text "blocking" ] else Ui.none

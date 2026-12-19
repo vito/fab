@@ -131,7 +131,7 @@ update shared msg model =
                 update shared response model
 
         GotNotes (Ok ns) ->
-            ( { model | index = Just (Index.build ns), cards = Needs.syncNotes ns model.cards }, Cmd.none )
+            ( { model | index = Just (Index.build model.index ns), cards = Needs.syncNotes ns model.cards }, Cmd.none )
 
         GotNotes (Err e) ->
             ( { model | error = e.message }, Cmd.none )
@@ -403,10 +403,13 @@ mark kind =
     if kind == "READY" then Ui.icon Icon.rocket else NoteRef.mark kind
 
 
-controls : Filters -> Index -> List Note -> Html Msg
-controls f index notes =
+controls : Filters -> Index -> Html Msg
+controls f index =
     let
-        base = Index.clear f
+        base = { f | ready = False, kind = "" }
+        ready = { base | ready = True, kind = if f.kind == "TASK" then f.kind else "", status = if f.status == "OPEN" then f.status else "" }
+        questions = { base | kind = "QUESTION" }
+        total target = String.fromInt (List.length (Index.matches index target))
         quick target label children =
             a [ href (Index.href target), classList [ ( "on", target.kind == f.kind && target.ready == f.ready ) ], title label ] children
 
@@ -418,7 +421,6 @@ controls f index notes =
                 ]
 
         labels = Set.insert f.label index.labels |> Set.remove "" |> Set.toList |> List.map (\l -> ( l, l ))
-        narrowed = f.label /= "" || f.status /= "" || f.kind /= ""
     in
     div [ class "notes-controls" ]
         [ div [ class "notes-tools" ]
@@ -429,19 +431,18 @@ controls f index notes =
                 ]
             , div [ class "notes-quick" ]
                 [ quick base "All" [ text "All" ]
-                , quick { base | ready = True } "Ready to start" [ Ui.icon Icon.rocket, text ("Ready " ++ String.fromInt (count "READY" notes)) ]
-                , quick { base | kind = "QUESTION", controls = True } "Questions" [ text ("Questions " ++ String.fromInt (count "QUESTION" notes)) ]
+                , quick ready "Ready to start" [ Ui.icon Icon.rocket, text ("Ready " ++ total ready) ]
+                , quick questions "Questions" [ text ("Questions " ++ total questions) ]
                 ]
-            , Ui.btn "" [ onClick (Filter (\current -> { current | controls = not current.controls })), expanded f.controls ] [ text (if narrowed && not f.controls then "Filters •" else "Filters") ]
+            , Ui.btn "" [ onClick (Filter (\current -> { current | controls = not current.controls })), expanded f.controls ] [ text "Filters" ]
             ]
         , Ui.when f.controls
             (div [ class "notes-fields" ]
-                [ field "Kind" f.kind (\k current -> { current | kind = k })
+                [ field "Kind" f.kind (\k current -> { current | kind = k, ready = current.ready && List.member k [ "", "TASK" ] })
                     [ ( "", "Any" ), ( "QUESTION", "Question" ), ( "DECISION", "Decision" ), ( "TASK", "Task" ), ( "RESULT", "Result" ) ]
                 , field "Stored state" f.status (\s current -> { current | status = s })
                     [ ( "", "Except dropped" ), ( "OPEN", "Open" ), ( "DONE", "Done" ), ( "DROPPED", "Dropped" ) ]
                 , field "Label" f.label (\l current -> { current | label = l }) (( "", "Any" ) :: labels)
-                , Ui.btn "ghost" [ onClick (Filter (\current -> { current | ready = False, flat = False, label = "", status = "", kind = "" })) ] [ text "Reset" ]
                 ]
             )
         ]
@@ -463,7 +464,7 @@ collection shared model index =
         ctx = { shared = shared, model = model, index = index, ready = List.map (\r -> ( r.id, r )) model.ready |> Dict.fromList }
     in
     div [ class "notes-collection" ]
-        [ controls f index notes
+        [ controls f index
         , Ui.when (model.cards.answered /= []) (Html.map NeedsMsg (Needs.receipts model.cards))
         , if Index.listing f then results ctx else browse ctx notes
         ]
@@ -494,14 +495,22 @@ results ctx =
             else hits
         total = List.length hits
         across = { f | scope = "", reviewed = "", expanded = Set.empty }
+        chip name label target =
+            if label == "" then Ui.none else
+                a [ class "notes-chip", href (Index.href target), attribute "aria-label" ("Remove " ++ name ++ ": " ++ label) ] [ text label, Ui.icon Icon.x ]
+        display field = String.left 1 field ++ String.toLower (String.dropLeft 1 field)
     in
     div []
-        [ div [ class "notes-caption" ]
+        [ div [ class "notes-caption matches" ]
             [ Html.strong [] [ text (String.fromInt total ++ (if total == 1 then " match" else " matches")) ]
-            , Ui.when f.ready (a [ href (Index.href { f | ready = False }) ] [ text "Ready ×" ])
-            , span [ class "grow" ] []
-            , Ui.when (f.scope /= "") (a [ href (Index.href across) ] [ text "Search all projects" ])
-            , a [ href (Index.href (Index.clear f)) ] [ text "Clear" ]
+            , chip "kind" (display f.kind) { f | kind = "" }
+            , chip "state" (display f.status) { f | status = "" }
+            , chip "label" f.label { f | label = "" }
+            , Ui.when f.ready (chip "filter" "Ready" { f | ready = False })
+            , span [ class "match-actions" ]
+                [ Ui.when (f.scope /= "") (a [ href (Index.href across) ] [ text "Search all projects" ])
+                , a [ href (Index.href (Index.clear f)) ] [ text "Clear" ]
+                ]
             ]
         , if total == 0 then Ui.empty Icon.search "No matching notes." else rows ctx ordered
         ]
@@ -567,7 +576,7 @@ branch ctx level path =
         cell ( kind, label ) =
             let
                 total = count kind notes
-                target = if kind == "READY" then { base | ready = True } else { base | kind = kind, controls = True }
+                target = if kind == "READY" then { base | ready = True } else { base | kind = kind }
                 name = label ++ " · " ++ path
             in
             if total == 0 then span [ class "branch-zero" ] [ text "–" ] else
@@ -578,11 +587,11 @@ branch ctx level path =
                 Nothing -> Ui.none
                 Just n ->
                     div [ class "latest" ]
-                        [ NoteRef.read n.id [ title ("Read " ++ n.id) ] [ NoteRef.pair n.kind n.id, Index.preview "" n ]
+                        [ NoteRef.read n.id [ title ("Read " ++ n.id) ] [ NoteRef.pair n.kind n.id, span [ class "note-preview scope-title" ] [ Prose.compact n.kind (n.answeredQuestion /= "") n.text ] ]
                         , Ui.timeAgo ctx.shared.clock n.updatedAt
                         ]
         nameCell =
-            div [ class "branch-name", style "padding-left" ("min(" ++ String.fromInt (level * 18) ++ "px, 24%)") ]
+            div [ class "branch-name", indent level ]
                 [ button [ type_ "button", title action, attribute "aria-label" action, expanded open, onClick (Filter (\current -> { current | expanded = toggle path current.expanded })) ]
                     [ Ui.icon (if open then Icon.chevronDown else Icon.chevronRight) ]
                 , folder path
@@ -590,7 +599,8 @@ branch ctx level path =
                 ]
         line = div [ classList [ ( "branch-grid", True ), ( "open", open ), ( "nested", level > 0 ) ] ]
             (nameCell :: List.map cell columns ++ [ latest ])
-        own = Index.at index path |> Maybe.map (row ctx >> List.singleton) |> Maybe.withDefault []
+        depth = if List.isEmpty children then level else level + 1
+        own = Index.at index path |> Maybe.map (row ctx depth >> List.singleton) |> Maybe.withDefault []
     in
     if List.isEmpty children then own else
         ( "branch:" ++ path, line ) :: (if open then own ++ List.concatMap (branch ctx (level + 1)) children else [])
@@ -598,12 +608,18 @@ branch ctx level path =
 
 rows : Context -> List Note -> Html Msg
 rows ctx notes =
-    Keyed.node "div" [ class "notes-box" ] (List.map (row ctx) notes)
+    Keyed.node "div" [ class "notes-box" ] (List.map (row ctx 0) notes)
 
 
-row : Context -> Note -> ( String, Html Msg )
-row ctx n =
+indent : Int -> Html.Attribute msg
+indent level =
+    style "padding-left" ("calc(var(--tree-slot, 0px) + min(" ++ String.fromInt (level * 18) ++ "px, 24%, 66px))")
+
+
+row : Context -> Int -> Note -> ( String, Html Msg )
+row ctx depth n =
     let
+        nesting = if depth == 0 then [] else [ indent depth ]
         f = ctx.model.filters
         path = if Dict.member n.id ctx.index.paths then n.id else Index.parent n.id
         phase = ctx.model.scopes |> Maybe.andThen (Dict.get n.id) |> Maybe.map .phase |> Maybe.withDefault ""
@@ -613,12 +629,11 @@ row ctx n =
         rich = f.scope /= "" || Index.listing f
     in
     ( "note:" ++ n.id
-    , Html.article ([ class "notes-row", attribute "data-note" n.id ] ++ (if n.ready then [ attribute "data-ready" n.id ] else []))
+    , Html.article ([ class "notes-row", attribute "data-note" n.id ] ++ nesting ++ (if n.ready then [ attribute "data-ready" n.id ] else []))
         [ div [ class "grow" ]
             [ NoteRef.read n.id [ class "notes-read", title ("Read " ++ n.id) ]
                 [ NoteRef.pair n.kind n.id
-                , Ui.when (n.answeredQuestion /= "") (span [ class "prior-question" ] [ NoteRef.mark "QUESTION", Prose.summaryText n.answeredQuestion ])
-                , Index.preview f.q n
+                , Index.preview ctx.index f.q n
                 ]
             , if not rich then Ui.none else
                 div []
@@ -628,7 +643,8 @@ row ctx n =
                     ]
             ]
         , div [ class "notes-meta" ]
-            [ NoteView.status n
+            [ Ui.when (n.kind == "DECISION") (NoteReader.author Ui.none n)
+            , NoteView.status n
             , Ui.when (n.blocking && Needs.openQuestion n) (Ui.pill Ui.Red [] [ text "Blocking" ])
             , Ui.when n.workstream
                 (a [ class "pill tone-blue", href (Api.wsHref n.id) ] [ Ui.icon Icon.factory, text (if phase == "" then "Workstream" else "Workstream · " ++ Ui.phaseLabel phase) ])

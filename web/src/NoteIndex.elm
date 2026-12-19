@@ -9,6 +9,7 @@ import Dict exposing (Dict)
 import Html exposing (Html, span, text)
 import Html.Attributes exposing (class)
 import Html.Lazy
+import NoteRef
 import Prose
 import Set exposing (Set)
 
@@ -45,7 +46,7 @@ filters route get =
     , ready = get "ready" == "1"
     , flat = get "flat" == "1"
     , expanded = String.split "," (get "expand") |> List.filter ((/=) "") |> Set.fromList
-    , controls = get "filters" == "1" || (get "filters" /= "0" && (get "kind" /= "" || get "status" /= "" || label /= ""))
+    , controls = get "filters" == "1"
     }
 
 
@@ -56,7 +57,7 @@ href f =
         , ( "q", f.q ), ( "kind", f.kind ), ( "status", f.status ), ( "label", f.label )
         , ( "ready", if f.ready then "1" else "" ), ( "flat", if f.flat then "1" else "" )
         , ( "expand", Set.toList f.expanded |> String.join "," )
-        , ( "filters", if f.controls then "1" else if f.kind /= "" || f.status /= "" || f.label /= "" then "0" else "" )
+        , ( "filters", if f.controls then "1" else "" )
         ]
 
 
@@ -98,8 +99,23 @@ inScope scope path =
     scope == "" || path == scope || String.startsWith (scope ++ "/") path
 
 
+type alias Copy =
+    { body : String, question : String, lower : String }
+
+
+extract : Note -> Copy
+extract n =
+    let
+        answered = n.answeredQuestion /= ""
+        question = if answered then Prose.visibleText "QUESTION" n.answeredQuestion else ""
+        body = if answered then n.text else Prose.visibleText n.kind n.text
+    in
+    { body = body, question = question, lower = String.toLower (String.join "\n" [ n.id, question, body ]) }
+
+
 type alias Index =
     { notes : Dict String Note
+    , copies : Dict String Copy
     , labels : Set String
     , visible : Dict String (List Note)
     , dropped : List Note
@@ -107,9 +123,24 @@ type alias Index =
     }
 
 
-build : List Note -> Index
-build notes =
+build : Maybe Index -> List Note -> Index
+build previous notes =
     let
+        -- Parse only changed documents on refresh, never on keystrokes.
+        document id n =
+            case previous of
+                Nothing -> extract n
+                Just old ->
+                    case ( Dict.get id old.notes, Dict.get id old.copies ) of
+                        ( Just before, Just cached ) ->
+                            if before.kind == n.kind && before.text == n.text && before.answeredQuestion == n.answeredQuestion then
+                                cached
+                            else
+                                extract n
+                        _ -> extract n
+
+        byId = List.map (\n -> ( n.id, n )) notes |> Dict.fromList
+
         -- Insert once at each prefix, newest first. A branch head is in
         -- its own subtree but is not one of its own children.
         insert n path index =
@@ -132,7 +163,7 @@ build notes =
                 insert n n.id index
     in
     List.foldl add
-        { notes = List.map (\n -> ( n.id, n )) notes |> Dict.fromList
+        { notes = byId, copies = Dict.map document byId
         , labels = List.concatMap .labels notes |> Set.fromList
         , visible = Dict.empty, paths = Dict.empty, dropped = []
         }
@@ -161,7 +192,7 @@ matches index f =
         terms = String.words (String.toLower f.q)
         include n =
             let
-                source = String.toLower (n.id ++ "\n" ++ n.text)
+                source = Dict.get n.id index.copies |> Maybe.map .lower |> Maybe.withDefault ""
             in
             (not f.ready || n.ready)
                 && (f.kind == "" || n.kind == f.kind)
@@ -175,18 +206,23 @@ matches index f =
         List.filter include (under index f.scope)
 
 
--- Parse Markdown only for displayed rows, not every note in the tree on
--- every keystroke. A body-only hit needs context beyond the first line.
-preview : String -> Note -> Html msg
-preview query n =
-    Html.Lazy.lazy4 previewText query n.kind (n.answeredQuestion /= "") n.text
+preview : Index -> String -> Note -> Html msg
+preview index query n =
+    case Dict.get n.id index.copies of
+        Just doc ->
+            span []
+                [ if n.answeredQuestion == "" then text "" else
+                    span [ class "prior-question" ] [ NoteRef.mark "QUESTION", Html.Lazy.lazy3 previewText True query doc.question ]
+                , Html.Lazy.lazy3 previewText False query doc.body
+                ]
+        Nothing -> text ""
 
 
-previewText : String -> String -> Bool -> String -> Html msg
-previewText query kind answered source =
+previewText : Bool -> String -> String -> Html msg
+previewText prior query source =
     let
         words = String.words (String.toLower query)
-        summary = Prose.compactString kind answered source |> String.lines |> List.head |> Maybe.withDefault ""
+        summary = String.lines source |> List.filter (String.trim >> (/=) "") |> List.head |> Maybe.withDefault "Deleted text"
         hit terms copy =
             let
                 lower = String.toLower copy
@@ -218,4 +254,7 @@ previewText query kind answered source =
                     in
                     span [ class "hit-context" ] (highlight copy)
     in
-    span [ class "note-preview" ] [ Html.strong [ class "scope-title" ] (highlight short), excerpt ]
+    if prior then
+        span [] (highlight short ++ [ excerpt ])
+    else
+        span [ class "note-preview" ] [ Html.strong [ class "scope-title" ] (highlight short), excerpt ]

@@ -418,6 +418,8 @@ try {
   await results.press('Enter');
   await page.locator(`[data-note="${task}/sample"] .note-mark[aria-label="RESULT"]`).waitFor();
   assert.equal(await page.locator('article.notes-row').count(), 1);
+  assert.equal(await page.locator('.notes-fields').count(), 0);
+  await page.getByRole('button', {name:'Filters'}).click();
   await page.getByLabel('Stored state').selectOption('DROPPED');
   await page.locator(`[data-note="${task}/previous"] .pill:text-is("dropped")`).waitFor();
   await page.goBack();
@@ -1221,6 +1223,24 @@ try {
   await record('ledger/sales/eu/rule', 'Transfer rounding', ['bank']);
   await record('ledger/sales-tax/us/rule', 'Tax rounding');
   await record('ledger/shared', 'Inherited rounding');
+  // Both delimiters would be outside a raw-source excerpt. The live
+  // sentence must still match without reviving any of the deleted text.
+  await record('ledger/sales/withdrawn', 'New policy\n\n~~' + 'Old. '.repeat(50) + 'Apply rounding immediately. ' + 'Old. '.repeat(50) + '~~ Keep **precision**.');
+  await visit('/notes?kind=DECISION&q=precision');
+  const withdrawn = page.locator('[data-note="ledger/sales/withdrawn"] .hit-context');
+  assert.match(await withdrawn.innerText(), /Keep precision/);
+  assert.doesNotMatch(await withdrawn.innerText(), /Old|rounding|\*\*/);
+  await visit('/notes?kind=DECISION&q=always+suggested');
+  const pathField = page.locator('[data-note="fab/intake/one-box/path-field"]');
+  await pathField.getByText('you', {exact:true}).waitFor();
+  assert.match(await pathField.locator('.prior-question').innerText(), /always suggested/);
+  await page.locator('#note-search').fill('brief');
+  const questions = page.getByTitle('Questions', {exact:true}).and(page.locator('.notes-quick a'));
+  const count = Number((await questions.innerText()).split(' ').pop());
+  await questions.click();
+  await page.getByLabel('Remove kind: Question', {exact:true}).waitFor();
+  assert.equal(await page.locator('#note-search').inputValue(), 'brief');
+  assert.equal(await page.locator('.notes-row').count(), count);
   await visit('/notes?scope=ledger/sales');
   await page.locator('#note-search').waitFor();
   await page.keyboard.press('/');
