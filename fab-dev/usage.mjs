@@ -15,7 +15,7 @@ function activity(sparse = false) {
     { provider: 'anthropic', model: 'claude-sonnet-4-5' },
   ];
   if (sparse) paths.push('cedar/paging', 'kite/editor', 'atlas/icons', 'orbit/links', 'cedar/jobs', 'atlas/mobile',
-    'kite/queries', 'cedar/transfers', 'atlas/archive', 'orbit/reader', 'kite/login', 'cedar/cloud');
+    'kite/queries', 'cedar/transfers', 'atlas/archive', 'orbit/reader', 'atlas/export/shipping-labels', 'cedar/cloud');
   const size = sparse ? 10 : 5;
   for (let i = 0; i < paths.length * size; i++) {
     const id = Math.floor(i / size), ws = paths[id];
@@ -162,6 +162,7 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('ws'), 'kite/metrics');
   await columns.first().tap();
   await page.getByRole('link', { name: 'View calls' }).waitFor();
+  await columns.first().and(page.locator(':focus')).waitFor();
   await columns.last().hover();
   await inspector.filter({ hasText: '#5 · Report' }).waitFor();
   await columns.last().click();
@@ -273,6 +274,35 @@ try {
   await columns.last().waitFor();
   assert.equal(await columns.count(), 24);
   assert.equal(new URL(page.url()).searchParams.has('route'), false);
+
+  // Scroll the chart under a stationary mouse, then reverse direction.
+  await page.setViewportSize({ width: 740, height: 950 });
+  await page.goto('/usage?by=agents&scale=share');
+  const wrapping = columns.nth(221);
+  await wrapping.hover();
+  await inspector.filter({ hasText: '#222 · atlas/export/shipping-labels' }).waitFor();
+  const width = (await wrapping.boundingBox()).width;
+  const wheel = async (delta, number) => {
+    await page.mouse.wheel(delta * width, 0);
+    await columns.nth(number - 1).and(page.locator(':hover')).waitFor();
+    await inspector.filter({ hasText: `#${number} ·` }).waitFor();
+  };
+  await wheel(-8, 214);
+  await wheel(8, 222);
+
+  // A long agent description expands on pin. Don't shift the plot out
+  // from under a mouse press before the user releases the button.
+  assert.ok(await inspector.evaluate(el => el.scrollHeight > el.clientHeight));
+  await wrapping.click({ position: { x: width / 2, y: 12 }, delay: 100 });
+  await page.getByText(/API calls · Gate/).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('agent'), 'agent221');
+  await page.goBack();
+  await inspector.filter({ hasText: '#222 · atlas/export/shipping-labels' }).waitFor();
+  await page.locator('.usage-context.pinned').waitFor();
+  await wrapping.hover();
+  await columns.nth(220).focus();
+  await inspector.filter({ hasText: '#221 ·' }).waitFor();
+  await wheel(-8, 214);
 
   // Old links omitted Agents and Tokens. A tap only pins, even on a
   // missing column. Step through neighbours without losing the cursor.

@@ -7,7 +7,7 @@ import Browser.Navigation as Nav
 import Dict
 import Html exposing (Html, a, button, details, div, h1, span, strong, summary, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, style, tabindex, title)
-import Html.Events exposing (on, onClick, onFocus, onInput, onMouseLeave, preventDefaultOn)
+import Html.Events exposing (on, onClick, onFocus, onInput, onMouseEnter, onMouseLeave, preventDefaultOn)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
@@ -56,6 +56,8 @@ type Msg
     | Rank Metric
     | Filter String
     | Hover Int Float Float
+    | Enter Int
+    | Wheel Int
     | Leave
     | Press String
     | Activate Int (Maybe Selection)
@@ -63,7 +65,7 @@ type Msg
     | Step Int
     | Clear
     | Remember String Float
-    | Scrolled
+    | NoOp
 
 
 windows : List String
@@ -121,8 +123,8 @@ follow q m =
 
               else
                 Cmd.batch
-                    [ Task.perform (always Scrolled) (Dom.setViewport 0 0)
-                    , Task.attempt (always Scrolled)
+                    [ Task.perform (always NoOp) (Dom.setViewport 0 0)
+                    , Task.attempt (always NoOp)
                         (Dom.setViewportOf "usage-scroll" (Dict.get (plotKey s) m.offsets |> Maybe.withDefault 0) 0)
                     ]
             )
@@ -139,6 +141,9 @@ update nav msg m =
 
         pin i =
             { m | pins = Dict.insert (plotKey s) i m.pins, hover = Nothing }
+
+        focus i =
+            Task.attempt (always NoOp) (Dom.focus (columnId i))
     in
     case msg of
         Refresh ->
@@ -162,6 +167,15 @@ update nav msg m =
             else
                 ( { m | hover = Just index, lastMouse = Just ( x, y ) }, Cmd.none )
 
+        -- Scrolling moves columns under a stationary mouse. Wheel resumes
+        -- preview after a pin; entry follows the column, not the wheel
+        -- target, which can stay fixed throughout the gesture.
+        Wheel index ->
+            ( { m | hover = Just (Maybe.withDefault index m.hover) }, Cmd.none )
+
+        Enter index ->
+            ( { m | hover = Maybe.map (always index) m.hover }, Cmd.none )
+
         Leave ->
             if m.hover == Nothing then
                 ( m, Cmd.none )
@@ -181,6 +195,7 @@ update nav msg m =
             ( { selected | touchPress = False }
             , case ( m.touchPress, target ) of
                 ( False, Just detail ) -> Nav.pushUrl nav (link detail)
+                ( True, _ ) -> focus i
                 _ -> Cmd.none
             )
 
@@ -188,7 +203,7 @@ update nav msg m =
             ( pin i, Cmd.none )
 
         Step i ->
-            ( pin i, Task.attempt (always Scrolled) (Dom.focus (columnId i)) )
+            ( pin i, focus i )
 
         Clear ->
             ( { m | pins = Dict.remove (plotKey s) m.pins, hover = Nothing }, Cmd.none )
@@ -196,7 +211,7 @@ update nav msg m =
         Remember key offset ->
             ( { m | offsets = Dict.insert key offset m.offsets }, Cmd.none )
 
-        Scrolled ->
+        NoOp ->
             ( m, Cmd.none )
 
 
@@ -683,7 +698,7 @@ plot s series pinned =
             , on "scroll" (D.map (Remember (plotKey s)) (D.at [ "target", "scrollLeft" ] D.float))
             ]
             [ ( plotKey s
-              , div [ class "usage-columns" ]
+              , div [ class "usage-columns", onMouseLeave Leave ]
                     (List.indexedMap (column s.share scale warmScale (Array.length series) pinned) items)
               )
             ]
@@ -715,6 +730,11 @@ column share scale warmScale count pinned index point =
                 ++ " · Uncached per warm call " ++ warmText g ++ " · Configured: " ++ point.configured
                 ++ (if g.agents == 0 then "" else " · " ++ coverage g)
 
+        -- Mouse focus would pin and expand a wrapped readout, moving the
+        -- column out from under the pointer before the click lands.
+        press mouseButton =
+            ( NoOp, mouseButton == 0 && point.target /= Nothing )
+
         -- Keyboard activation has no click count. Older click events
         -- have a count but no pointerType.
         activate pointer clicks =
@@ -744,9 +764,10 @@ column share scale warmScale count pinned index point =
         , attribute "aria-pressed" (if pinned == index then "true" else "false")
         , tabindex (if index == (if pinned < 0 then count - 1 else pinned) then 0 else -1)
         , on "mousemove" (D.map2 (Hover index) (D.field "clientX" D.float) (D.field "clientY" D.float))
-        , onMouseLeave Leave
+        , onMouseEnter (Enter index), on "wheel" (D.succeed (Wheel index))
         , onFocus (Pin index)
         , on "pointerdown" (D.map Press (D.field "pointerType" D.string))
+        , preventDefaultOn "mousedown" (D.map press (D.field "button" D.int))
         , on "click" (D.map2 activate (D.oneOf [ D.field "pointerType" D.string, D.succeed "mouse" ]) (D.field "detail" D.int))
         , preventDefaultOn "keydown" (D.field "key" D.string |> D.andThen move)
         ]
