@@ -358,10 +358,16 @@ type WorkstreamSummary struct {
 
 func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	scope := strings.Trim(r.URL.Query().Get("scope"), "/")
 	wss, err := s.st.Workstreams(ctx)
 	if err != nil {
 		storeError(w, err)
 		return
+	}
+	if scope != "" {
+		wss = slices.DeleteFunc(wss, func(ws Workstream) bool {
+			return !InScope(ws.ID, scope)
+		})
 	}
 	agents, err := s.st.Agents(ctx, "")
 	if err != nil {

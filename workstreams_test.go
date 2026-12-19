@@ -290,6 +290,68 @@ func TestHolderInfoAtPath(t *testing.T) {
 	}
 }
 
+func TestListWorkstreamsScope(t *testing.T) {
+	srv, _ := apiServer(t)
+
+	// Multi-repo umbrella scope with blockedBy dependency, plus a sibling
+	// prefix-colliding scope and an unrelated root.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Engine context", "path": "dagger/agent-context/engine", "repo": "dagger/dagger",
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "SDK context", "path": "dagger/agent-context/sdk", "repo": "dagger/dagger-go-sdk",
+		"blockedBy": []string{"dagger/agent-context/engine"},
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Sibling prefix", "path": "dagger/agent-context-v2/other", "repo": "dagger/dagger",
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Unrelated", "path": "fab/ui/other", "repo": "vito/fab",
+	}, 201, nil)
+
+	idsOf := func(query string) []WorkstreamSummary {
+		var list struct{ Workstreams []WorkstreamSummary }
+		call(t, srv, "GET", "/v1/workstreams"+query, nil, 200, &list)
+		return list.Workstreams
+	}
+	names := func(wss []WorkstreamSummary) []string {
+		out := make([]string, len(wss))
+		for i, w := range wss {
+			out[i] = w.ID
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	if got := names(idsOf("")); len(got) != 4 {
+		t.Fatalf("all workstreams: %v", got)
+	}
+	scoped := idsOf("?scope=" + url.QueryEscape("dagger/agent-context"))
+	if got := names(scoped); !slices.Equal(got, []string{"dagger/agent-context/engine", "dagger/agent-context/sdk"}) {
+		t.Fatalf("scoped workstreams: %v", got)
+	}
+	// Leading/trailing slashes are trimmed, matching /v1/needs and /v1/ready.
+	if got := names(idsOf("?scope=" + url.QueryEscape("/dagger/agent-context/"))); !slices.Equal(got, []string{"dagger/agent-context/engine", "dagger/agent-context/sdk"}) {
+		t.Fatalf("trimmed scoped workstreams: %v", got)
+	}
+	// Exact leaf match returns just that workstream (the UI filters for strict descendants).
+	if got := names(idsOf("?scope=" + url.QueryEscape("dagger/agent-context/sdk"))); !slices.Equal(got, []string{"dagger/agent-context/sdk"}) {
+		t.Fatalf("leaf scoped workstreams: %v", got)
+	}
+	// BlockedOn and Repo are preserved on the scoped response.
+	for _, w := range scoped {
+		if w.ID == "dagger/agent-context/sdk" {
+			if w.Repo != "dagger/dagger-go-sdk" || !w.Blocked || !slices.Equal(w.BlockedOn, []string{"dagger/agent-context/engine"}) {
+				t.Errorf("sdk summary: %+v", w)
+			}
+		}
+	}
+	// Unknown scope returns empty list.
+	if got := idsOf("?scope=nope/empty"); got == nil || len(got) != 0 {
+		t.Fatalf("empty scope: %#v", got)
+	}
+}
+
 // A real holder (the test binary as `fab hold`) holds a workstream's
 // session at a path, and a later fab reattaches to it by that path.
 func TestHolderHoldsPath(t *testing.T) {
