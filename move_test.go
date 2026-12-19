@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -267,4 +268,57 @@ func TestMoveRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse("moved", "next", 409)
+}
+
+func TestMoveRewritesContext(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	r := &Runner{Store: st}
+	put := func(in NoteInput) {
+		t.Helper()
+		if _, err := st.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A note target and a namespace target (no umbrella note at dagger/trace-dsl).
+	put(NoteInput{ID: "dagger/engine/rescue", Kind: "TASK", Text: "Rescue warning"})
+	put(NoteInput{ID: "dagger/engine/rescue/rule", Kind: "DECISION", By: "USER", Text: "Warn on user modules"})
+	put(NoteInput{ID: "dagger/trace-dsl/grammar", Kind: "DECISION", By: "USER", Text: "Shared grammar"})
+	put(NoteInput{ID: "dagger/trace-dsl-other/keep", Kind: "DECISION", By: "USER", Text: "Unrelated sibling namespace"})
+	put(NoteInput{ID: "dang/work", Kind: "TASK", Text: "Dang work", Context: []string{
+		"dagger/engine/rescue", "dagger/trace-dsl", "dagger/trace-dsl-other",
+	}})
+
+	// Move exact note scope.
+	if err := r.MoveScope(ctx, "dagger/engine/rescue", "dagger/core/rescue"); err != nil {
+		t.Fatal(err)
+	}
+	// Move namespace scope.
+	if err := r.MoveScope(ctx, "dagger/trace-dsl", "dagger/dsl"); err != nil {
+		t.Fatal(err)
+	}
+	n, revs, err := st.Note(ctx, "dang/work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"dagger/core/rescue", "dagger/dsl", "dagger/trace-dsl-other"}
+	if !slices.Equal(n.Context, want) || len(revs) != 1 || !slices.Equal(revs[0].Context, want) {
+		t.Fatalf("after move: note.Context=%v revs[0].Context=%v, want %v", n.Context, revs[0].Context, want)
+	}
+	// Moving a parent namespace rewrites child prefixes too.
+	if err := r.MoveScope(ctx, "dagger", "dg"); err != nil {
+		t.Fatal(err)
+	}
+	n, _, err = st.Note(ctx, "dang/work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"dg/core/rescue", "dg/dsl", "dg/trace-dsl-other"}
+	if !slices.Equal(n.Context, want) {
+		t.Fatalf("after parent move: note.Context=%v, want %v", n.Context, want)
+	}
+	b, err := st.Brief(ctx, BriefQuery{Scope: "dang/work", Decisions: true})
+	if err != nil || !strings.Contains(b, "/dg/core/rescue/rule") || !strings.Contains(b, "/dg/dsl/grammar") {
+		t.Fatalf("brief after moves (%v):\n%s", err, b)
+	}
 }

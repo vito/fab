@@ -219,7 +219,7 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	for _, ref := range []struct{ column, field, prefix string }{{"blocked_by", "blockedBy", ""}, {"labels", "labels", "ws:"}} {
+	for _, ref := range []struct{ column, field, prefix string }{{"blocked_by", "blockedBy", ""}, {"context", "context", ""}, {"labels", "labels", "ws:"}} {
 		for _, target := range []struct{ table, column string }{{"notes", ref.column}, {"note_revisions", "record"}, {"feed", "data"}} {
 			array := target.column
 			if target.table != "notes" {

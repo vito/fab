@@ -158,3 +158,46 @@ func TestMoveDraftConflicts(t *testing.T) {
 	refuse(ps[4], "next", "Revision")
 	refuse(ps[0], "next", "Would rewrite a revision") // rollback after updating root
 }
+
+func TestMoveDraftContext(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	id, err := s.accept(ctx, "", "Move context drafts", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	propose := func(in NoteInput) {
+		t.Helper()
+		if _, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: in}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() []proposal {
+		ps, err := s.proposals(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setMoveVersions(ps)
+		return ps
+	}
+	propose(NoteInput{ID: "dagger/old", Kind: "TASK", Text: "Engine side"})
+	propose(NoteInput{ID: "dagger/old/sub/dec", Kind: "DECISION", Text: "Sub decision"})
+	propose(NoteInput{ID: "dang/peer", Kind: "TASK", Text: "Dang peer", Context: []string{"dagger/old", "dagger/old/sub"}})
+
+	ps := list()
+	if _, err := r.changeProposal(ctx, id, "move", proposalRequest{
+		Turn: 1, Version: ps[0].MoveVersion, Note: NoteInput{ID: "dagger/old"}, To: "dagger/new", Reason: "Better name",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := list()
+	if !slices.Equal(after[2].Note.Context, []string{"dagger/new", "dagger/new/sub"}) {
+		t.Fatalf("draft context not remapped: %+v", after[2].Note.Context)
+	}
+	// Moving dang/peer inside its own context target dagger/new is refused.
+	if _, err := r.changeProposal(ctx, id, "move", proposalRequest{
+		Turn: 1, Version: after[2].MoveVersion, Note: NoteInput{ID: "dang/peer"}, To: "dagger/new/peer", Reason: "Bad move",
+	}); !errors.As(err, new(ErrInvalidNote)) {
+		t.Fatalf("moving draft under its own context target should fail: %v", err)
+	}
+}

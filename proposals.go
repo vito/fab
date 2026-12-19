@@ -143,8 +143,11 @@ func (p *proposal) revise(in NoteInput) error {
 	if in.Labels == nil {
 		in.Labels = old.Labels
 	}
-	if in.BlockedBy == nil && !knowledge(in.Kind) {
+	if in.BlockedBy == nil && !knowledge(strings.ToUpper(in.Kind)) {
 		in.BlockedBy = old.BlockedBy
+	}
+	if in.Context == nil && !knowledge(strings.ToUpper(in.Kind)) {
+		in.Context = old.Context
 	}
 	if old.Kind == "QUESTION" && in.Kind == "QUESTION" {
 		if in.Design == nil {
@@ -185,6 +188,7 @@ func (p *proposal) revise(in NoteInput) error {
 		return ErrInvalidNote{"legacy ws: labels can redirect a note"}
 	}
 	n.BlockedBy = nonNil(n.BlockedBy)
+	n.Context = nonNil(n.Context)
 	n.Images = in.Images
 	if n.Images == nil {
 		n.Images = old.Images
@@ -353,7 +357,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		// as PutNote, including any TASKs accepted since this was drafted.
 		n := p.Note
 		in := NoteInput{ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
-			Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Blocking: &n.Blocking,
+			Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Context: n.Context, Blocking: &n.Blocking,
 			Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true}
 		n, err = in.normalize()
 		if err != nil {

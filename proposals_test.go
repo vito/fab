@@ -582,10 +582,81 @@ func TestProposalConflictsAndValidation(t *testing.T) {
 	for _, bad := range []NoteInput{
 		{ID: "other/q", Kind: "QUESTION", Text: "Orphan?"},
 		{ID: "other", Kind: "TASK", Text: "Missing dependency", BlockedBy: []string{"missing"}},
+		{ID: "other-ctx", Kind: "TASK", Text: "Missing context", Context: []string{"missing/scope"}},
 	} {
 		req = proposalRequest{Turn: 1, Note: bad}
 		req.Version = change("propose", req, nil).Version
 		change("accept", req, ErrInvalidNote{})
 		change("dismiss", req, nil)
+	}
+}
+
+func TestProposalContext(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	id, err := s.accept(ctx, "", "Context proposals", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "dagger/dsl/grammar", Kind: "DECISION", By: "USER", Text: "Grammar"})
+
+	// Guardrail fires on propose.
+	if _, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Note: NoteInput{ID: "dang/dsl", Kind: "TASK", Text: "Bad", Context: []string{"dang"}},
+	}); !errors.As(err, new(ErrInvalidNote)) {
+		t.Fatalf("ancestor context on propose: %v", err)
+	}
+
+	// Propose with context, refine text without context (must preserve), then accept.
+	p, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Note: NoteInput{ID: "dang/dsl", Kind: "TASK", Text: "Implement DSL", Context: []string{"dagger/dsl"}},
+	})
+	if err != nil || !slices.Equal(p.Note.Context, []string{"dagger/dsl"}) {
+		t.Fatalf("propose: %+v %v", p.Note, err)
+	}
+	p, err = r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Version: p.Version, Note: NoteInput{ID: "dang/dsl", Kind: "TASK", Text: "Implement DSL v2"},
+	})
+	if err != nil || !slices.Equal(p.Note.Context, []string{"dagger/dsl"}) {
+		t.Fatalf("refine lost context: %+v %v", p.Note, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{
+		Version: p.Version, Note: NoteInput{ID: "dang/dsl"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := s.Note(ctx, "dang/dsl")
+	if err != nil || !slices.Equal(saved.Context, []string{"dagger/dsl"}) {
+		t.Fatalf("accepted note context: %+v %v", saved.Context, err)
+	}
+
+	// Propose a real-note move: previewNoteMove includes notes referencing via context.
+	mv, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Operation: "move", To: "dagger/trace-dsl/grammar", Reason: "Rename",
+		Note: NoteInput{ID: "dagger/dsl/grammar"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mv.Move == nil {
+		t.Fatal("missing move preview")
+	}
+	// Moving the parent scope of a context target includes dang/dsl as a reference.
+	putNotes(t, r, NoteInput{ID: "dagger/dsl", Kind: "TASK", Text: "Umbrella"})
+	mvScope, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Operation: "move", To: "dagger/dsl2", Reason: "Rename scope",
+		Note: NoteInput{ID: "dagger/dsl"},
+	})
+	if err != nil || mvScope.Move == nil || !slices.Contains(mvScope.Move.References, "dang/dsl") {
+		t.Fatalf("move preview missing context reference: %+v %v", mvScope.Move, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{
+		Version: mvScope.Version, Operation: "move", Note: NoteInput{ID: "dagger/dsl"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err = s.Note(ctx, "dang/dsl")
+	if err != nil || !slices.Equal(saved.Context, []string{"dagger/dsl2"}) {
+		t.Fatalf("accepted move did not rewrite context: %+v %v", saved.Context, err)
 	}
 }
