@@ -175,6 +175,11 @@ try {
     await cards.getByText(title).waitFor();
     assert.equal(await cards.count(), 1);
   }
+  await submit('typo', { op: { op: 'open', branch: 'fab/typo/patch-ui', base: 'main', title: 'Patch op proposal', body: 'Via openPullRequest' } });
+  await cards.getByText('Patch op proposal').waitFor();
+  assert.equal(await cards.count(), 1);
+  await submit('typo', { op: { op: 'withdraw', branch: 'fab/typo/patch-ui' } });
+  await cards.getByText('Revised proposal').waitFor();
   await submit('typo', { answer: {round: 1, finding: 1, status:'FIXED', commit:'1234abc', note:'Updated the default'} });
   await page.locator('.round summary').click();
   await page.locator('.answer').getByText('Missing default').waitFor();

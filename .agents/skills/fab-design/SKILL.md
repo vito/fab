@@ -146,7 +146,8 @@ How a phase reacts to an event:
     them from the factory instead. The GitHub tools are contributor's
     **read-only** role, built with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
-  branch) and `delivery/` (`planPullRequests`, `answerFinding`, `finishWithResults`).
+  branch) and `delivery/` (`openPullRequest`, `withdrawPlannedPr`,
+  `updatePullRequest`, `closePullRequest`, `answerFinding`, `finishWithResults`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.
@@ -179,25 +180,36 @@ The sandbox permits inline styles and data images, not scripts or requests.
 
 - For a direct finish the builder supplies the same private report instead
   of a reporter. Publication and TASK completion commit together.
-- For PRs the builder decides the shape and writes each title and body, handed to
-  fab with `planPullRequests(branches bottom-first, titles, bodies)`. The tool
-  submits to fab.db. The latest accepted plan appears immediately on the
-  workstream, not just at settlement. Without a finish or plan after one
+- For PRs the builder uses patch-style delivery tools (`openPullRequest`,
+  `withdrawPlannedPr`, `updatePullRequest`, `closePullRequest`), where
+  omission means "leave untouched". Each call journals durably to fab.db
+  and appears immediately on the workstream. For commit-only updates to an
+  existing owned draft, pushing directly to its branch is sufficient without
+  calling a delivery tool. External or ready-for-review PRs stage on
+  `fab/<ws>/stage-*` in `headRepo` and push via leased `GitRef.push` after
+  Gate. Without a finish or delivery action on a fresh build after one
   reminder, fab checks the default work branch for a single PR; an unpushed
-  branch fails the build. Missing or blank planned bodies get a neutral
-  placeholder; the builder's report stays private.
-- **Stack:** `fab/<ws>/N-<slug>`, each layer based on the one below. fab opens
-  the PRs bottom-up and runs `gh stack link`; exit 9 means stacks are off, and
-  fab adds "Depends on #N" instead. Done when every layer is merged.
-- **Footer:** Cloud trace links, then each gate round's findings folded, each
-  with how it was handled (`answerFinding`: fixed in commit X, declined,
-  deferred), then "Built by fab".
+  branch fails the build. Missing or blank bodies get a neutral placeholder;
+  the builder's report stays private.
+- **Chains & stacks:** Derived automatically from the PR `base` graph. fab
+  executes delivery ops in topological order (base before dependent), links
+  any chain of ≥2 PRs containing a newly created or retargeted PR with
+  `gh stack link` (exit 9 falls back to `Depends on #N` on managed PRs
+  only), and never links parallel PRs off the same base. Workstreams with
+  owned PRs finish when all owned PRs merge (polling owned PRs only);
+  external-only workstreams finish once all delivery ops succeed and heads
+  are verified.
+- **Footer:** On managed PRs only, isolated inside `fab:footer:start..end`:
+  Cloud trace links, then each gate round's findings folded, each with how
+  it was handled (`answerFinding`: fixed in commit X, declined, deferred),
+  then "Built by fab". External (`preserve`) PRs get no footer.
 - **Images:** a Markdown image whose path is in the builder's workspace is
-  uploaded to fab through the plan tool (images only, ≤5 MiB) and attached
-  with `gh … --attach`.
-- **Later rounds** rewrite open PRs (passing `--base` only when it changes),
-  close PRs whose branch the plan dropped, and open a new PR for commits
-  after a merge.
+  uploaded to fab scoped per PR (images only, ≤5 MiB) and attached with
+  `gh … --attach`.
+- **Later rounds** touch only PRs with changed commits, findings, or
+  explicit patch ops; omitting a PR never closes it (explicit
+  `closePullRequest` is required). Historical `plan` journal entries remain
+  readable for replay.
 
 ## 6. Prompts
 

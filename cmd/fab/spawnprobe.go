@@ -24,7 +24,7 @@ import (
 // Twice, since the factory's builder task is the replay's first message: a
 // session whose model is an empty recording spawns a builder, which loads
 // its tools and then fails for want of a reply; its conversation so far,
-// plus writeNote, planPullRequests and a final reply, is the recording a
+// plus writeNote, openPullRequest and a final reply, is the recording a
 // second workstream names as its model (state.workstream.model), in a session
 // whose default is still the empty one. Only the workstream's model calls
 // the real tools. Check the note in the ledger and the plan via HTTP.
@@ -62,18 +62,18 @@ func probeSpawn(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, want := range []string{"planPullRequests", "answerFinding", "writeNote", "brief", "readNote", "noteFile"} {
+		for _, want := range []string{"openPullRequest", "withdrawPlannedPr", "updatePullRequest", "closePullRequest", "answerFinding", "finishWithResults", "writeNote", "brief", "readNote", "noteFile"} {
 			if toolNamed(tools, want) == "" {
 				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
 			}
 		}
-		for _, unwanted := range []string{"note", "answerNote"} {
+		for _, unwanted := range []string{"planPullRequests", "note", "answerNote"} {
 			if name := toolNamed(tools, unwanted); name != "" {
 				return fmt.Errorf("builder %s has unexpected tool %s", h, name)
 			}
 		}
 		writeNote = toolNamed(tools, "writeNote")
-		tool = toolNamed(tools, "planPullRequests")
+		tool = toolNamed(tools, "openPullRequest")
 		fmt.Printf("✔ builder %s spawned by factory { step(created) }, with %d tools (%s, ...); it stopped at the empty recording\n", h, len(tools), tool)
 		seed, err = transcript(ctx, c, h)
 		if err != nil {
@@ -94,9 +94,9 @@ func probeSpawn(ctx context.Context) error {
 		return err
 	}
 
-	// 2. That conversation, then writeNote, planPullRequests and a reply.
+	// 2. That conversation, then writeNote, openPullRequest and a reply.
 	branch := "fab/" + spawnWS + "/spawn-probe"
-	args, _ := json.Marshal(map[string]any{"branches": []string{branch}, "titles": []string{"probe: nothing"}, "bodies": []string{"Nothing changes."}})
+	args, _ := json.Marshal(map[string]any{"branch": branch, "base": "main", "title": "probe: nothing", "body": "Nothing changes."})
 	tail := []map[string]any{
 		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-note", "toolName": writeNote, "arguments": `{"id":"check","kind":"TASK","text":"Test the builder"}`}}},
 		{"role": "USER", "content": []map[string]any{{"kind": "TOOL_RESULT", "callId": "probe-note", "text": "(the real tool's result)"}}},
@@ -153,14 +153,14 @@ func probeSpawn(ctx context.Context) error {
 		defer resp.Body.Close()
 		var got struct {
 			Delivery struct {
-				Plan struct{ Layers []struct{ Branch string } }
+				Ops []struct{ Op, Branch string }
 			}
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 			return err
 		}
-		if layers := got.Delivery.Plan.Layers; len(layers) != 1 || layers[0].Branch != branch {
-			return fmt.Errorf("builder %s called %s, but no plan for %s: %+v", h, tool, branch, layers)
+		if ops := got.Delivery.Ops; len(ops) != 1 || ops[0].Op != "open" || ops[0].Branch != branch {
+			return fmt.Errorf("builder %s called %s, but no open op for %s: %+v", h, tool, branch, ops)
 		}
 		fmt.Printf("✔ builder %s submitted %s through %s\n", h, branch, tool)
 		return nil

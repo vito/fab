@@ -214,8 +214,8 @@ or adjust the rules to fit the drawing.
   `viewScreenshot(run: <handle>, path: "light.png")`.
   Check layout, clipping and contrast; fix issues and recapture as needed.
 - Then mount the images worth showing with `mountArtifacts(run: <handle>,
-  path: "light.png")`. Reference the returned paths in the `planPullRequests`
-  body, e.g. `![Light](tmp/browser/<handle>/light.png)`. Don't commit images.
+  path: "light.png")`. Reference the returned paths in the `openPullRequest`
+  or `updatePullRequest` body, e.g. `![Light](tmp/browser/<handle>/light.png)`. Don't commit images.
 - `fab-dev/inbox-web` checks live selection, answering and large queues.
   `fab-dev/prompts-api` checks the prompt endpoints over the demo,
   `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,

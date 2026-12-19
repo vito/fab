@@ -484,6 +484,45 @@ type FabDev {
   }
 
   """
+  Patch-style delivery ops, cross-fork external PRs, topological delivery,
+  parallel PRs, explicit close, partial-delivery resume, and PR adoption.
+  """
+  factoryPatchOps(source: Workspace!): Void @check {
+    print(checkFactoryPatchOps(factory(ws: source)))
+    null
+  }
+
+  """
+  Internal helper invoked inside an isolated prompt-queued engine session by
+  `fab probe --leased-push` (see factoryLeasedPush).
+  """
+  leasedPushSuite(source: Workspace = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (source == null) { raise "leasedPushSuite needs a workspace" }
+    checkFactoryLeasedPush(source!)
+  }
+
+  """
+  Real Dagger GitRef.push leased delivery against a local bare Git HTTP
+  fixture on an isolated engine (fast-forward, stale lease rejection, non-FF
+  refusal, and rebase force-with-lease).
+  """
+  factoryLeasedPush(
+    source: Workspace!,
+    engineRef: String = null,
+  ): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    print(
+      devClient(source, engineRef)
+        .withExec(["apk", "add", "--no-cache", "git"])
+        .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+        .withWorkdir("/fab")
+        .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+        .withExec(["fab", "probe", "--leased-push"], disableDaggerInDagger: true)
+        .stdout,
+    )
+    null
+  }
+
+  """
   The pull requests' footer: Dagger Cloud trace links, every gate round's
   findings with how each was addressed, "Built by fab"; never the brief,
   never a link to fab.
@@ -515,8 +554,8 @@ type FabDev {
   }
 
   """
-  Images a pull request plan references: carried to a real fab (`fab serve
-  --demo`) by planPullRequests, read back; fakes and missing files refused.
+  Images a pull request body references: carried per-PR to a real fab (`fab serve
+  --demo`) by openPullRequest, read back; fakes and missing files refused.
   """
   factoryImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
     print(checkFactoryImages(source))
@@ -696,7 +735,7 @@ type FabDev {
   decisions, read from a fab the probe serves; under a recorded model
   (recording/…) the builder loads its tools, then, under a recording
   chosen as the workstream's model (not the session's default), calls
-  writeNote and planPullRequests for real. Verify both in the ledger.
+  writeNote and openPullRequest for real. Verify both in the ledger.
   """
   holderSpawnsBuilder(
     source: Workspace!,

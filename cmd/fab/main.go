@@ -365,7 +365,8 @@ func probe(ctx context.Context, args []string) error {
 	factory := fs.Bool("factory", false, "instead, open a workstream session as `fab serve` does, in this directory, and call factory { machine } and { preflight } in it")
 	restart := fs.Bool("restart", false, "instead, check a held session survives its fab: a child fab holds a session (`fab hold`, in $FAB_HOME/sessions), spawns an agent there and exits; this one reattaches, addresses the agent from a new session, then releases it")
 	restartStart := fs.Bool("restart-start", false, "the child half of --restart")
-	spawn := fs.Bool("spawn", false, "instead, open a workstream session as `fab serve` does, in this directory, with a recorded model (a recording/ default_model in a dagger config of its own), and have factory { step } spawn a real builder that loads its tools and calls writeNote and planPullRequests; refuses where a *_MODEL variable would win")
+	spawn := fs.Bool("spawn", false, "instead, open a workstream session as `fab serve` does, in this directory, with a recorded model (a recording/ default_model in a dagger config of its own), and have factory { step } spawn a real builder that loads its tools and calls writeNote and openPullRequest; refuses where a *_MODEL variable would win")
+	leasedPush := fs.Bool("leased-push", false, "instead, open a prompt-queued session in this directory and exercise real Dagger GitRef.push leased delivery (fast-forward, stale lease rejection, non-FF refusal, rebase force-with-lease) against a local Git HTTP fixture")
 	prompts := fs.Bool("prompts", false, "instead, check the prompt queue end to end: hold a `dagger session --prompt-queue` as fab hold does, follow its queue with a runner, ask Query.prompt questions through its port, and answer and cancel them through fab")
 	fs.Parse(args)
 
@@ -374,6 +375,9 @@ func probe(ctx context.Context, args []string) error {
 	}
 	if *spawn {
 		return probeSpawn(ctx)
+	}
+	if *leasedPush {
+		return probeLeasedPush(ctx)
 	}
 	if *prompts {
 		return probePrompts(ctx)
