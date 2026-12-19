@@ -14,8 +14,6 @@ import (
 
 func newTestRunner(t *testing.T, e *fakeGQL) (*Runner, context.Context) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	r := &Runner{
 		Store:        openTestStore(t),
 		Factory:      &EngineFactory{Sessions: e},
@@ -25,6 +23,13 @@ func newTestRunner(t *testing.T, e *fakeGQL) (*Runner, context.Context) {
 		RetryDelay:   10 * time.Millisecond,
 		PollInterval: -1,
 	}
+	// Cleanups run in reverse order. Stop in-flight steps before closing
+	// the store or removing the directories they can still write to.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		r.Stop(time.Second)
+	})
 	return r, ctx
 }
 
