@@ -133,6 +133,7 @@ func (s *server) getRevision(w http.ResponseWriter, r *http.Request, revisions [
 			return
 		}
 	}
+	v.BlockedBy, v.Context = nonNil(v.BlockedBy), nonNil(v.Context)
 	v.Scope = ScopeOf(v.ID)
 	revision := citation(seq, v.Rev)
 	v.Citation = revision

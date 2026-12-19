@@ -134,9 +134,10 @@ var migrations = []string{
 	`ALTER TABLE agents ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE feed ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE feed ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
-	// Scopes: blocking questions, and what a note waits on elsewhere.
+	// Scopes: blocking questions, what a note waits on, and non-blocking context.
 	`ALTER TABLE notes ADD COLUMN blocking INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE notes ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE notes ADD COLUMN context TEXT NOT NULL DEFAULT '[]'`,
 	// Archive titles use the path at session start, even after a move.
 	`ALTER TABLE ws_sessions ADD COLUMN original TEXT NOT NULL DEFAULT ''`,
 	// The model a workstream's agents converse with.
@@ -169,6 +170,9 @@ type Workstream struct {
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	// Context, given at creation only, are non-blocking cross-scope context
+	// paths: its TASK note's context, where they are kept.
+	Context []string `json:"context,omitempty"`
 	// WaitingOn projects state.waitingOn: the builder has stopped for
 	// these notes, distinct from a TASK being blocked while work runs.
 	WaitingOn []string `json:"waitingOn,omitempty"`
@@ -446,7 +450,14 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 	}
 	blockedBy := old.BlockedBy
 	if w.BlockedBy != nil {
-		blockedBy = w.BlockedBy
+		blockedBy = []string{}
+		for _, b := range w.BlockedBy {
+			b = strings.Trim(strings.TrimSpace(b), "/")
+			if b == "" || slices.Contains(blockedBy, b) {
+				continue
+			}
+			blockedBy = append(blockedBy, b)
+		}
 	}
 	for _, b := range blockedBy {
 		var k int
@@ -457,10 +468,38 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 			return ErrInvalidWorkstream{fmt.Sprintf("blockedBy %s: no such note", b)}
 		}
 	}
+	contextRefs := old.Context
+	if w.Context != nil {
+		var cerr error
+		contextRefs, cerr = cleanContextRefs(w.ID, w.Context, blockedBy)
+		if cerr != nil {
+			var inv ErrInvalidNote
+			if errors.As(cerr, &inv) {
+				return ErrInvalidWorkstream{inv.Reason}
+			}
+			return cerr
+		}
+	} else if w.BlockedBy != nil {
+		for _, c := range contextRefs {
+			if slices.Contains(blockedBy, c) {
+				return ErrInvalidWorkstream{fmt.Sprintf("context %s is already in blockedBy (blockedBy already folds its decisions; don't duplicate it in context)", c)}
+			}
+		}
+	}
+	for _, c := range contextRefs {
+		ok, err := contextTargetExists(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrInvalidWorkstream{fmt.Sprintf("context %s: no such note or scope", c)}
+		}
+	}
 	n := Note{ID: w.ID, Kind: "TASK", Text: workstreamTaskText(w), By: "USER", Status: status,
-		Evidence: evidence, Labels: labels, BlockedBy: blockedBy}
+		Evidence: evidence, Labels: labels, BlockedBy: blockedBy, Context: contextRefs}
 	if old.ID != "" && old.Text == n.Text && old.Status == n.Status && slices.Equal(old.Labels, n.Labels) &&
-		slices.Equal(old.Evidence, nonNil(n.Evidence)) && slices.Equal(old.BlockedBy, nonNil(n.BlockedBy)) {
+		slices.Equal(old.Evidence, nonNil(n.Evidence)) && slices.Equal(old.BlockedBy, nonNil(n.BlockedBy)) &&
+		slices.Equal(old.Context, nonNil(n.Context)) {
 		return nil
 	}
 	_, err = putNote(ctx, tx, n, "note.recorded")

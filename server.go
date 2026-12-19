@@ -433,13 +433,14 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkstream starts a workstream: {title, brief, repo, base, path,
-// unique, blockedBy, model, provider, effort}. path is where its TASK note goes and
+// unique, blockedBy, context, model, provider, effort}. path is where its TASK note goes and
 // its id (e.g. "fab/notes/dogfood"); without one, a slug of the title. With
 // unique (a path suggested, not typed), a taken path gets a -2, -3...
-// suffix, as a slug does. blockedBy are notes in other scopes it waits on.
+// suffix, as a slug does. blockedBy are notes in other scopes it waits on;
+// context are non-blocking cross-scope paths whose direct decisions or results it needs.
 // model (and its provider) is what its agents converse with, as Dagger's
 // llm(model:, provider:) takes them (GET /v1/models lists a catalogue);
-// none: the engine's default. 400: a bad path, blockedBy or provider; 409:
+// none: the engine's default. 400: a bad path, blockedBy, context or provider; 409:
 // the path is a workstream's already, or belongs to a non-TASK note.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -447,6 +448,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		AcceptedVersion                string // with path: adopt the accepted TASK as-is
 		Unique                         bool
 		BlockedBy                      []string
+		Context                        []string
 		modelChoice
 	}
 	if !readBody(w, r, &in) {
@@ -454,7 +456,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.AcceptedVersion != "" {
-		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Title != "" || in.Brief != "" || in.Repo != "" {
+		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" {
 			httpError(w, http.StatusBadRequest, errors.New("acceptedVersion requires an exact path and no TASK overrides"))
 			return
 		}
@@ -469,7 +471,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy,
+	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy, Context: in.Context,
 		Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
 	ws, err := s.r.Create(r.Context(), w0)
 	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
@@ -1207,8 +1209,9 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 // brief is the fold agents read: text, ~1-2k tokens. ?scope= is a path
 // ("" or "/": the root, everything); ?label= the notes carrying a label
 // (ws:<id> is the workstream's scope). ?fold=decisions folds only the
-// decisions (the scope's, its ancestors' constraints, and the answers its
-// work waited on elsewhere, blockedBy): empty if none.
+// decisions (the scope's, its ancestors' constraints, the answers its
+// work waited on elsewhere, and one-hop direct child decisions of its
+// blockedBy and context links): empty if none.
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label"), Decisions: q.Get("fold") == "decisions"})

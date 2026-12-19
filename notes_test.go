@@ -1,11 +1,13 @@
 package fab
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -898,5 +900,367 @@ func TestNoteBranchLabels(t *testing.T) {
 		if _, err := put("w/a", "", l); !errors.As(err, new(ErrInvalidNote)) {
 			t.Errorf("label %q: %v, want refused", l, err)
 		}
+	}
+}
+
+func TestContextAndOneHopFolding(t *testing.T) {
+	ctx := t.Context()
+	srv, r, _ := apiServerWith(t)
+	s := r.Store
+	put := func(in NoteInput) Note {
+		t.Helper()
+		n, err := s.PutNote(ctx, in)
+		if err != nil {
+			t.Fatalf("put %s: %v", in.ID, err)
+		}
+		return n
+	}
+
+	// Standing constraints in each product's home scope (must never bleed across).
+	put(NoteInput{ID: "dang/soundness", Kind: "DECISION", By: "USER", Text: "Dang type soundness invariant"})
+	put(NoteInput{ID: "dagger/root-rule", Kind: "DECISION", By: "USER", Text: "Dagger root standing rule"})
+	put(NoteInput{ID: "dagger/engine/rule", Kind: "DECISION", By: "USER", Text: "Dagger engine standing rule"})
+
+	// 1. Dagger -> Dang informed upstream without deadlock:
+	//    dang/rescue has context: ["dagger/engine/rescue"]
+	//    dagger/engine/rescue has blockedBy: ["dang/rescue"]
+	put(NoteInput{ID: "dang/rescue", Kind: "TASK", Text: "Dang rescue syntax", Labels: []string{"repo:vito/dang"}})
+	put(NoteInput{ID: "dagger/engine/rescue", Kind: "TASK", Text: "Warn on untyped rescue", BlockedBy: []string{"dang/rescue"}, Labels: []string{"repo:dagger/dagger"}})
+	put(NoteInput{ID: "dang/rescue", Kind: "TASK", Text: "Dang rescue syntax", Context: []string{"dagger/engine/rescue"}})
+	put(NoteInput{ID: "dang/rescue/api-contract", Kind: "DECISION", By: "USER", Text: "Rescue binds error variable with explicit type"})
+	put(NoteInput{ID: "dagger/engine/rescue/warning-scope", Kind: "DECISION", By: "AGENT", Text: "Warn only on user modules, not stdlib"})
+	put(NoteInput{ID: "dagger/engine/rescue/dropped-dec", Kind: "DECISION", By: "USER", Status: "DROPPED", Text: "Obsolete warning rule"})
+	put(NoteInput{ID: "dagger/engine/rescue/sub/deep-dec", Kind: "DECISION", By: "USER", Text: "Grandchild decision must not fold"})
+
+	x, err := s.NoteIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Blocked("dang/rescue") || !x.Ready("dang/rescue") {
+		t.Fatalf("dang/rescue should be READY, not blocked: blockers=%v", x.Blockers("dang/rescue"))
+	}
+	if !x.Blocked("dagger/engine/rescue") || x.Ready("dagger/engine/rescue") {
+		t.Fatalf("dagger/engine/rescue should be BLOCKED on dang/rescue")
+	}
+	if x.Leverage("dagger/engine/rescue") != 0 || x.Leverage("dang/rescue") != WeightTask {
+		t.Fatalf("unexpected leverage: engine=%d dang=%d", x.Leverage("dagger/engine/rescue"), x.Leverage("dang/rescue"))
+	}
+
+	dangBrief, err := s.Brief(ctx, BriefQuery{Scope: "dang/rescue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"CONTEXT",
+		"↗ /dagger/engine/rescue  Warn on untyped rescue · TASK OPEN",
+		"! /dang/soundness",
+		"~ /dagger/engine/rescue/warning-scope  Warn only on user modules, not stdlib",
+	} {
+		if !strings.Contains(dangBrief, want) {
+			t.Errorf("dang/rescue brief missing %q:\n%s", want, dangBrief)
+		}
+	}
+	for _, nope := range []string{"Dagger root standing rule", "Dagger engine standing rule", "Obsolete warning rule", "Grandchild decision"} {
+		if strings.Contains(dangBrief, nope) {
+			t.Errorf("dang/rescue brief leaked %q:\n%s", nope, dangBrief)
+		}
+	}
+
+	dangDecisions, err := s.Brief(ctx, BriefQuery{Scope: "dang/rescue", Decisions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"! /dang/soundness", "~ /dagger/engine/rescue/warning-scope"} {
+		if !strings.Contains(dangDecisions, want) {
+			t.Errorf("dang/rescue fold=decisions missing %q:\n%s", want, dangDecisions)
+		}
+	}
+	for _, nope := range []string{"CONTEXT", "Warn on untyped rescue", "Dagger root standing rule", "Dagger engine standing rule", "Obsolete warning rule", "Grandchild decision"} {
+		if strings.Contains(dangDecisions, nope) {
+			t.Errorf("dang/rescue fold=decisions leaked %q:\n%s", nope, dangDecisions)
+		}
+	}
+
+	engineBrief, err := s.Brief(ctx, BriefQuery{Scope: "dagger/engine/rescue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"WAITING ON",
+		"⧗ /dang/rescue",
+		"! /dagger/engine/rule",
+		"○ /dang/rescue/api-contract  Rescue binds error variable with explicit type · you",
+	} {
+		if !strings.Contains(engineBrief, want) {
+			t.Errorf("dagger/engine/rescue brief missing %q:\n%s", want, engineBrief)
+		}
+	}
+	if strings.Contains(engineBrief, "Dang type soundness invariant") {
+		t.Errorf("dagger/engine/rescue brief leaked dang/soundness:\n%s", engineBrief)
+	}
+
+	engineDecisions, err := s.Brief(ctx, BriefQuery{Scope: "dagger/engine/rescue", Decisions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(engineDecisions, "○ /dang/rescue/api-contract") || strings.Contains(engineDecisions, "Dang type soundness invariant") {
+		t.Errorf("dagger/engine/rescue fold=decisions unexpected:\n%s", engineDecisions)
+	}
+
+	// Once dang/rescue is DONE, dagger/engine/rescue becomes READY and STILL inherits dang/rescue/api-contract.
+	put(NoteInput{ID: "dang/rescue", Kind: "TASK", Text: "Dang rescue syntax", Status: "DONE", Evidence: []string{"vito/dang#1"}})
+	x, err = s.NoteIndex(ctx)
+	if err != nil || !x.Ready("dagger/engine/rescue") {
+		t.Fatalf("dagger/engine/rescue should be ready once dang/rescue is DONE: %v", err)
+	}
+	if d, err := s.Brief(ctx, BriefQuery{Scope: "dagger/engine/rescue", Decisions: true}); err != nil || !strings.Contains(d, "○ /dang/rescue/api-contract") {
+		t.Errorf("resolved blockedBy lost child decision (%v):\n%s", err, d)
+	}
+
+	// 2. Symmetric parallel context + strict one-hop cap (no transitive hop to third/peer).
+	put(NoteInput{ID: "third/peer", Kind: "TASK", Text: "Third peer"})
+	put(NoteInput{ID: "third/peer/secret", Kind: "DECISION", By: "USER", Text: "Two-hop decision must not bleed"})
+	put(NoteInput{ID: "dang/typed", Kind: "TASK", Text: "Dang typed errors"})
+	put(NoteInput{ID: "dagger/engine/typed", Kind: "TASK", Text: "Engine typed errors", Context: []string{"dang/typed", "third/peer"}})
+	put(NoteInput{ID: "dang/typed", Kind: "TASK", Text: "Dang typed errors", Context: []string{"dagger/engine/typed"}})
+	put(NoteInput{ID: "dang/typed/ast", Kind: "DECISION", By: "USER", Text: "TypedError AST node"})
+	put(NoteInput{ID: "dagger/engine/typed/wire", Kind: "DECISION", By: "USER", Text: "GraphQL error extension key"})
+
+	x, err = s.NoteIndex(ctx)
+	if err != nil || !x.Ready("dang/typed") || !x.Ready("dagger/engine/typed") || x.Blocked("dang/typed") || x.Blocked("dagger/engine/typed") {
+		t.Fatalf("symmetric context should keep both READY: %v", err)
+	}
+	if b, err := s.Brief(ctx, BriefQuery{Scope: "dang/typed"}); err != nil ||
+		!strings.Contains(b, "○ /dagger/engine/typed/wire") ||
+		!strings.Contains(b, "↗ /dagger/engine/typed") ||
+		strings.Contains(b, "Two-hop decision") ||
+		strings.Contains(b, "Dagger engine standing rule") {
+		t.Errorf("dang/typed brief unexpected (%v):\n%s", err, b)
+	}
+	if b, err := s.Brief(ctx, BriefQuery{Scope: "dagger/engine/typed"}); err != nil ||
+		!strings.Contains(b, "○ /dang/typed/ast") ||
+		!strings.Contains(b, "○ /third/peer/secret") ||
+		strings.Contains(b, "Dang type soundness") {
+		t.Errorf("dagger/engine/typed brief unexpected (%v):\n%s", err, b)
+	}
+
+	// 3. Namespace target (no umbrella TASK) + direct DECISION target + direct RESULT target.
+	put(NoteInput{ID: "dagger/trace-dsl/grammar", Kind: "DECISION", By: "USER", Text: "Shared trace DSL grammar"})
+	put(NoteInput{ID: "dagger/trace-dsl/nested/deep", Kind: "DECISION", By: "USER", Text: "Nested under namespace must not fold"})
+	put(NoteInput{ID: "other/standalone-dec", Kind: "DECISION", By: "USER", Text: "Standalone cross-tree choice"})
+	put(NoteInput{ID: "other/bench-task", Kind: "TASK", Text: "Benchmark"})
+	put(NoteInput{ID: "other/bench-task/numbers", Kind: "RESULT", Text: "p99 12ms", Evidence: []string{"run:7"}})
+	put(NoteInput{ID: "dang/trace-dsl", Kind: "TASK", Text: "Implement trace DSL", Context: []string{
+		"dagger/trace-dsl", "other/standalone-dec", "other/bench-task/numbers",
+	}})
+
+	dslBrief, err := s.Brief(ctx, BriefQuery{Scope: "dang/trace-dsl"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"○ /dagger/trace-dsl/grammar  Shared trace DSL grammar · you",
+		"○ /other/standalone-dec  Standalone cross-tree choice · you",
+		"RESULTS",
+		"· /other/bench-task/numbers  p99 12ms · agent",
+	} {
+		if !strings.Contains(dslBrief, want) {
+			t.Errorf("namespace/result brief missing %q:\n%s", want, dslBrief)
+		}
+	}
+	for _, nope := range []string{"Nested under namespace", "Dagger root standing rule"} {
+		if strings.Contains(dslBrief, nope) {
+			t.Errorf("namespace brief leaked %q:\n%s", nope, dslBrief)
+		}
+	}
+
+	dslDec, err := s.Brief(ctx, BriefQuery{Scope: "dang/trace-dsl", Decisions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"○ /dagger/trace-dsl/grammar", "○ /other/standalone-dec"} {
+		if !strings.Contains(dslDec, want) {
+			t.Errorf("fold=decisions missing %q:\n%s", want, dslDec)
+		}
+	}
+	if strings.Contains(dslDec, "RESULTS") || strings.Contains(dslDec, "p99 12ms") {
+		t.Errorf("fold=decisions must not include RESULT:\n%s", dslDec)
+	}
+
+	// 4. Deduplication: decision reachable via BOTH namespace context and direct context (and sibling blockedBy) appears once.
+	put(NoteInput{ID: "dup/work", Kind: "TASK", Text: "Dedup work", Context: []string{"dagger/trace-dsl", "dagger/trace-dsl/grammar"}})
+	put(NoteInput{ID: "dup/work/sub", Kind: "TASK", Text: "Sub", BlockedBy: []string{"dagger/trace-dsl/grammar"}})
+	for _, decisions := range []bool{false, true} {
+		b, err := s.Brief(ctx, BriefQuery{Scope: "dup/work", Decisions: decisions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := strings.Count(b, "/dagger/trace-dsl/grammar"); c != 1 {
+			t.Errorf("decisions=%v: expected 1 occurrence of /dagger/trace-dsl/grammar, got %d:\n%s", decisions, c, b)
+		}
+	}
+
+	// 5. Workstream creation via POST /v1/workstreams preserves adopted TASK context when omitted, clears with [].
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dang/trace-dsl", "title": "Implement trace DSL", "repo": "vito/dang",
+	}, 201, nil)
+	adopted, _, err := s.Note(ctx, "dang/trace-dsl")
+	if err != nil || !slices.Equal(adopted.Context, []string{"dagger/trace-dsl", "other/standalone-dec", "other/bench-task/numbers"}) {
+		t.Fatalf("adopted workstream lost context: %+v %v", adopted.Context, err)
+	}
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dang/typed", "title": "Dang typed errors", "repo": "vito/dang", "context": []string{},
+	}, 201, nil)
+	cleared, _, err := s.Note(ctx, "dang/typed")
+	if err != nil || len(cleared.Context) != 0 {
+		t.Fatalf("workstream context=[] should clear: %+v %v", cleared.Context, err)
+	}
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dang/bad-ctx", "title": "Bad", "repo": "vito/dang", "context": []string{"dang"},
+	}, 400, nil)
+}
+
+func TestContextGuardrails(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	put := func(in NoteInput) (Note, error) { return s.PutNote(ctx, in) }
+	mustPut := func(in NoteInput) Note {
+		t.Helper()
+		n, err := put(in)
+		if err != nil {
+			t.Fatalf("put %s: %v", in.ID, err)
+		}
+		return n
+	}
+
+	mustPut(NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "Task A"})
+	mustPut(NoteInput{ID: "dagger/engine/a/child", Kind: "TASK", Text: "Child"})
+	mustPut(NoteInput{ID: "dagger/engine/b", Kind: "TASK", Text: "Task B"})
+	mustPut(NoteInput{ID: "dang/other", Kind: "TASK", Text: "Other"})
+
+	// Refuse self, ancestor, descendant, blockedBy duplicate, knowledge kinds, missing target, wildcard.
+	cases := []struct {
+		name string
+		in   NoteInput
+		want string
+	}{
+		{"self", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"dagger/engine/a"}}, "itself"},
+		{"ancestor-parent", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"dagger/engine"}}, "ancestor"},
+		{"ancestor-root", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"dagger"}}, "ancestor"},
+		{"descendant", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"dagger/engine/a/child"}}, "inside"},
+		{"blockedBy-dup", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", BlockedBy: []string{"dang/other"}, Context: []string{"dang/other"}}, "already in blockedBy"},
+		{"decision-context", NoteInput{ID: "dagger/engine/d", Kind: "DECISION", Text: "D", Context: []string{"dang/other"}}, "cannot have context"},
+		{"result-context", NoteInput{ID: "dagger/engine/a/r", Kind: "RESULT", Text: "R", Context: []string{"dang/other"}}, "cannot have context"},
+		{"missing", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"nope/missing"}}, "no such note or scope"},
+		{"wildcard", NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"*"}}, "no such note or scope"},
+	}
+	for _, tc := range cases {
+		_, err := put(tc.in)
+		if err == nil || !errors.As(err, new(ErrInvalidNote)) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want ErrInvalidNote containing %q", tc.name, err, tc.want)
+		}
+	}
+
+	// Unrelated sibling TASK in the same parent scope IS allowed.
+	n := mustPut(NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "Task A", Context: []string{"/dagger/engine/b/", "dagger/engine/b"}})
+	if !slices.Equal(n.Context, []string{"dagger/engine/b"}) {
+		t.Fatalf("cleaned/deduped context = %v", n.Context)
+	}
+	if !strings.Contains(n.Receipt(), "context dagger/engine/b") {
+		t.Errorf("receipt missing context: %q", n.Receipt())
+	}
+
+	// Revising text without context preserves it.
+	n = mustPut(NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "Task A v2"})
+	if !slices.Equal(n.Context, []string{"dagger/engine/b"}) {
+		t.Fatalf("revision lost context: %v", n.Context)
+	}
+
+	// Revising blockedBy to duplicate inherited context is refused; revising context to duplicate inherited blockedBy is refused.
+	if _, err := put(NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", BlockedBy: []string{"dagger/engine/b"}}); err == nil || !strings.Contains(err.Error(), "already in blockedBy") {
+		t.Errorf("blockedBy duplicating inherited context: %v", err)
+	}
+	mustPut(NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{}, BlockedBy: []string{"dang/other"}})
+	if _, err := put(NoteInput{ID: "dagger/engine/a", Kind: "TASK", Text: "A", Context: []string{"dang/other"}}); err == nil || !strings.Contains(err.Error(), "already in blockedBy") {
+		t.Errorf("context duplicating inherited blockedBy: %v", err)
+	}
+
+	// QUESTION may have context, and answering it produces a DECISION with empty context.
+	mustPut(NoteInput{ID: "dagger/engine/a/q", Kind: "QUESTION", Text: "Q?", Context: []string{"dagger/engine/b"}})
+	_, d, err := s.AnswerNote(ctx, "dagger/engine/a/q", "Yes")
+	if err != nil || len(d.Context) != 0 {
+		t.Fatalf("answered decision context = %v, err = %v", d.Context, err)
+	}
+}
+
+func TestLegacyDBContextMigration(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create a legacy notes table without the context column.
+	const legacyNotes = `
+CREATE TABLE notes (
+	id          TEXT PRIMARY KEY,
+	rev         INTEGER NOT NULL,
+	kind        TEXT NOT NULL,
+	text        TEXT NOT NULL,
+	by          TEXT NOT NULL,
+	status      TEXT NOT NULL,
+	evidence    TEXT NOT NULL DEFAULT '[]',
+	options     TEXT NOT NULL DEFAULT '[]',
+	recommended TEXT NOT NULL DEFAULT '',
+	design      INTEGER NOT NULL DEFAULT 0,
+	labels      TEXT NOT NULL DEFAULT '[]',
+	agent       TEXT NOT NULL DEFAULT '',
+	created_at  TEXT NOT NULL,
+	updated_at  TEXT NOT NULL,
+	blocking    INTEGER NOT NULL DEFAULT 0,
+	blocked_by  TEXT NOT NULL DEFAULT '[]',
+	images      TEXT NOT NULL DEFAULT 'null',
+	files       TEXT NOT NULL DEFAULT 'null'
+);
+CREATE TABLE note_revisions (
+	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+	id     TEXT NOT NULL,
+	rev    INTEGER NOT NULL,
+	record TEXT NOT NULL,
+	at     TEXT NOT NULL
+);`
+	if _, err := db.ExecContext(ctx, legacyNotes); err != nil {
+		t.Fatal(err)
+	}
+	ts := now()
+	if _, err := db.ExecContext(ctx, `INSERT INTO notes(id,rev,kind,text,by,status,created_at,updated_at) VALUES ('legacy/task',1,'TASK','Legacy work','USER','OPEN',?1,?1)`, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO note_revisions(id,rev,record,at) VALUES ('legacy/task',1,'{"id":"legacy/task","rev":1,"kind":"TASK","text":"Legacy work","by":"USER","status":"OPEN","evidence":[],"options":[],"labels":[],"blockedBy":[]}',?1)`, ts); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening via OpenStore runs additive migrations cleanly.
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore legacy db: %v", err)
+	}
+	defer s.Close()
+
+	n, hist, err := s.Note(ctx, "legacy/task")
+	if err != nil || n.Context == nil || len(n.Context) != 0 || len(hist) != 1 || hist[0].Context == nil {
+		t.Fatalf("migrated legacy note: %+v hist=%+v err=%v", n, hist, err)
+	}
+	if _, err := s.PutNote(ctx, NoteInput{ID: "peer/dec", Kind: "DECISION", By: "USER", Text: "Peer contract"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutNote(ctx, NoteInput{ID: "legacy/task", Kind: "TASK", Text: "Legacy work", Context: []string{"peer"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := s.Brief(ctx, BriefQuery{Scope: "legacy/task", Decisions: true}); err != nil || !strings.Contains(b, "/peer/dec  Peer contract") {
+		t.Fatalf("brief after migration (%v):\n%s", err, b)
 	}
 }
