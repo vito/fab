@@ -389,9 +389,11 @@ try {
   const scopePath = id => `/v1/scopes/${encodeURIComponent(id)}`;
   const openScope = id => hold(`DELETE ${scopePath(id)}?preview=1`, () => page.locator(`[data-delete="scope:${id}"]`).click(), {});
   await navigate(`/scopes?scope=${A}`);
+  await page.getByRole('button', {name:'Manage scope'}).click();
   const oldScope = await openScope(A);
   await navigate(`/scopes?scope=${B}`);
   await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', {name:'Manage scope'}).click();
   const newScope = await openScope(B);
   await newScope(preview(B, 'scope', 6, 'scope'));
   await oldScope({ error: 'old scope' }, 500);
