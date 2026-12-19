@@ -7,7 +7,7 @@ import Browser.Navigation as Nav
 import Dict
 import Html exposing (Html, a, button, details, div, h1, span, strong, summary, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, href, style, tabindex, title)
-import Html.Events exposing (on, onClick, onFocus, onInput, onMouseEnter, onMouseLeave, preventDefaultOn)
+import Html.Events exposing (on, onClick, onFocus, onInput, onMouseLeave, preventDefaultOn)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
@@ -24,6 +24,8 @@ type alias Model =
     , offsets : Dict.Dict String Float
     , pins : Dict.Dict String Int
     , hover : Maybe Int
+    , lastMouse : Maybe ( Float, Float )
+    , touchPress : Bool
     }
 
 
@@ -53,7 +55,10 @@ type Msg
     | Loaded (Result Api.Error UsageSummary)
     | Rank Metric
     | Filter String
-    | Hover (Maybe Int)
+    | Hover Int Float Float
+    | Leave
+    | Press String
+    | Activate Int (Maybe Selection)
     | Pin Int
     | Step Int
     | Clear
@@ -94,7 +99,7 @@ init q =
         s =
             selection q
     in
-    ( Model s s.ws Input Nothing Dict.empty Dict.empty Nothing, Api.getUsage s.window s.ws Loaded )
+    ( Model s s.ws Input Nothing Dict.empty Dict.empty Nothing Nothing False, Api.getUsage s.window s.ws Loaded )
 
 
 plotKey : Selection -> String
@@ -148,8 +153,36 @@ update nav msg m =
         Filter route ->
             ( m, Nav.pushUrl nav (link { s | route = route }) )
 
-        Hover index ->
-            ( { m | hover = index }, Cmd.none )
+        -- A parked mouse can re-enter a different column after Back or
+        -- a tap. WebKit even sends mousemove at the old coordinates.
+        Hover index x y ->
+            if m.lastMouse == Just ( x, y ) then
+                ( m, Cmd.none )
+
+            else
+                ( { m | hover = Just index, lastMouse = Just ( x, y ) }, Cmd.none )
+
+        Leave ->
+            if m.hover == Nothing then
+                ( m, Cmd.none )
+
+            else
+                ( { m | hover = Nothing, lastMouse = Nothing }, Cmd.none )
+
+        -- WebKit can report a tap's compatibility click as a mouse click.
+        -- Remember the initiating pointer, not the device's capabilities.
+        Press pointer ->
+            ( { m | touchPress = pointer /= "mouse" }, Cmd.none )
+
+        Activate i target ->
+            let
+                selected = pin i
+            in
+            ( { selected | touchPress = False }
+            , case ( m.touchPress, target ) of
+                ( False, Just detail ) -> Nav.pushUrl nav (link detail)
+                _ -> Cmd.none
+            )
 
         Pin i ->
             ( pin i, Cmd.none )
@@ -245,7 +278,7 @@ dashboard m data =
             div [ class "card usage-empty" ] [ text "Agent unavailable in this window." ]
 
           else
-            div [ class "card usage-chart" ]
+            div [ classList [ ( "card usage-chart", True ), ( "previewing", m.hover /= Nothing ) ] ]
                 [ controls s data.agent data.total (List.length data.streams)
                 , readout data inspecting (pinned /= Nothing && pinned == inspecting)
                 , if Array.isEmpty data.items then
@@ -546,7 +579,12 @@ readout data inspecting pinned =
                     ( True, Just target ) ->
                         a [ href (link target) ] [ text (if target.agent == "" then "View agents" else "View calls"), Ui.icon Icon.arrowRight ]
 
-                    _ -> span [ class "muted" ] [ text (if pinned then "Pinned" else "Select to pin") ]
+                    ( False, Just target ) ->
+                        span [ class "muted" ] [ text (if target.agent == "" then "Click for agents" else "Click for calls") ]
+
+                    ( True, Nothing ) -> span [ class "muted" ] [ text "Pinned" ]
+                    ( False, Nothing ) ->
+                        span [ class "muted" ] [ text (if last < 0 then "" else if index < 0 then "Tap to pin" else "Click to pin") ]
                 ]
 
         key metricName color count =
@@ -623,24 +661,33 @@ plot s series pinned =
                 |> List.reverse
                 |> List.map (\i -> span [] [ text (if share then String.fromInt (i * 100 // steps) ++ "%" else abbreviate (top * toFloat i / toFloat steps)) ])
 
-        order =
-            if s.agent /= "" then "Recorded call order"
-            else if s.streams && s.ws == "" then "First agent in window"
-            else "First recorded"
+        ( order, hint ) =
+            if s.agent /= "" then
+                ( "Recorded call order", "Click or tap to pin" )
+
+            else if s.streams && s.ws == "" then
+                ( "First agent in window", "Click to view agents · Tap to pin" )
+
+            else
+                ( "First recorded", "Click to view calls · Tap to pin" )
     in
     div [ class "usage-plot" ]
         [ div [ class "usage-axis" ] (ticks scale s.share 4)
         , div [ class "usage-axis usage-lower" ] (ticks warmScale False 2)
         , div [ class "usage-warm-title" ]
             [ strong [] [ text "Uncached input per warm call" ], span [ class "small muted" ] [ text "Mean · tokens" ] ]
-        , div
+        -- Don't carry focus from the clicked column into an unrelated
+        -- button at the same index on the next chart.
+        , Keyed.node "div"
             [ class "usage-scroll", Html.Attributes.id "usage-scroll"
             , on "scroll" (D.map (Remember (plotKey s)) (D.at [ "target", "scrollLeft" ] D.float))
             ]
-            [ div [ class "usage-columns", onMouseLeave (Hover Nothing) ]
-                (List.indexedMap (column s.share scale warmScale (Array.length series) pinned) items)
+            [ ( plotKey s
+              , div [ class "usage-columns" ]
+                    (List.indexedMap (column s.share scale warmScale (Array.length series) pinned) items)
+              )
             ]
-        , div [ class "usage-order small muted" ] [ text (order ++ " · Oldest → Newest"), span [] [ text "Select a column to pin it" ] ]
+        , div [ class "usage-order small muted" ] [ text (order ++ " · Oldest → Newest"), span [] [ text ("Hover to preview · " ++ hint) ] ]
         ]
 
 
@@ -668,6 +715,11 @@ column share scale warmScale count pinned index point =
                 ++ " · Uncached per warm call " ++ warmText g ++ " · Configured: " ++ point.configured
                 ++ (if g.agents == 0 then "" else " · " ++ coverage g)
 
+        -- Keyboard activation has no click count. Older click events
+        -- have a count but no pointerType.
+        activate pointer clicks =
+            Activate index (if pointer == "mouse" && clicks > 0 then point.target else Nothing)
+
         move key =
             case key of
                 "ArrowLeft" -> D.succeed ( Step (max 0 (index - 1)), True )
@@ -691,7 +743,11 @@ column share scale warmScale count pinned index point =
         [ class "usage-column", Html.Attributes.id (columnId index), attribute "aria-label" tip
         , attribute "aria-pressed" (if pinned == index then "true" else "false")
         , tabindex (if index == (if pinned < 0 then count - 1 else pinned) then 0 else -1)
-        , onMouseEnter (Hover (Just index)), onFocus (Pin index), onClick (Pin index)
+        , on "mousemove" (D.map2 (Hover index) (D.field "clientX" D.float) (D.field "clientY" D.float))
+        , onMouseLeave Leave
+        , onFocus (Pin index)
+        , on "pointerdown" (D.map Press (D.field "pointerType" D.string))
+        , on "click" (D.map2 activate (D.oneOf [ D.field "pointerType" D.string, D.succeed "mouse" ]) (D.field "detail" D.int))
         , preventDefaultOn "keydown" (D.field "key" D.string |> D.andThen move)
         ]
         [ span [ class "usage-stack" ] (if g.calls == 0 then [ missing ] else List.map segment metrics)
