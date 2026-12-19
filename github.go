@@ -28,12 +28,24 @@ type GitHub interface {
 
 // GitHubPull is a pull request as GitHub has it now.
 type GitHubPull struct {
-	Number int    `json:"number"`
-	URL    string `json:"url"`
-	State  string `json:"state"` // OPEN, CLOSED or MERGED
-	Draft  bool   `json:"isDraft"`
-	Branch string `json:"headRefName"`
-	Fork   bool   `json:"isCrossRepository"`
+	Number   int    `json:"number"`
+	URL      string `json:"url"`
+	State    string `json:"state"` // OPEN, CLOSED or MERGED
+	Draft    bool   `json:"isDraft"`
+	Branch   string `json:"headRefName"`
+	Fork     bool   `json:"isCrossRepository"`
+	HeadRepo string `json:"headRepo,omitempty"`
+}
+
+func ghHeadSpec(repo, headRepo, branch string) string {
+	hr := repoName(headRepo)
+	if hr == "" || strings.EqualFold(hr, repoName(repo)) {
+		return branch
+	}
+	if owner, _, ok := strings.Cut(hr, "/"); ok && owner != "" {
+		return owner + ":" + branch
+	}
+	return branch
 }
 
 // PullDetails is the full PR metadata resolved at workstream intake.
@@ -122,16 +134,35 @@ func (g GHPulls) MergedHead(ctx context.Context, repo string, number int, branch
 
 func (g GHPulls) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
 	out, err := g.gh(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-		"--json", "number,url,state,isDraft,headRefName,isCrossRepository", "--limit", "100")
+		"--json", "number,url,state,isDraft,headRefName,isCrossRepository,headRepository,headRepositoryOwner", "--limit", "100")
 	if err != nil {
 		return nil, err
 	}
-	var prs []GitHubPull
-	if err := json.Unmarshal(out, &prs); err != nil {
+	var raw []struct {
+		GitHubPull
+		HeadRepository *struct {
+			Name          string `json:"name"`
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"headRepository"`
+		HeadRepositoryOwner *struct {
+			Login string `json:"login"`
+		} `json:"headRepositoryOwner"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("gh pr list --head %s: unexpected output %q", branch, truncate(string(out), 200))
 	}
-	for i := range prs {
-		prs[i].State = strings.ToUpper(prs[i].State)
+	prs := make([]GitHubPull, len(raw))
+	for i, r := range raw {
+		p := r.GitHubPull
+		p.State = strings.ToUpper(p.State)
+		if r.HeadRepository != nil {
+			if r.HeadRepository.NameWithOwner != "" {
+				p.HeadRepo = repoName(r.HeadRepository.NameWithOwner)
+			} else if r.HeadRepository.Name != "" && r.HeadRepositoryOwner != nil && r.HeadRepositoryOwner.Login != "" {
+				p.HeadRepo = r.HeadRepositoryOwner.Login + "/" + r.HeadRepository.Name
+			}
+		}
+		prs[i] = p
 	}
 	return prs, nil
 }
@@ -252,6 +283,10 @@ func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]strin
 
 func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
 	repo = deliveryRepo(repo)
+	wantOwner, wantBranch, hasOwner := strings.Cut(branch, ":")
+	if !hasOwner {
+		wantOwner, wantBranch = "", branch
+	}
 	prs, err := d.demoPRs(ctx)
 	if err != nil {
 		return nil, err
@@ -260,10 +295,28 @@ func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPu
 	defer d.mu.Unlock()
 	out := []GitHubPull{}
 	for _, p := range prs {
-		if p.Repo != repo || p.Branch != branch || p.Number == nil {
+		if p.Repo != repo || p.Branch != wantBranch || p.Number == nil {
 			continue
 		}
-		pr := GitHubPull{Number: *p.Number, URL: p.URL, State: strings.ToUpper(p.State), Draft: p.Draft, Branch: p.Branch}
+		hr := deliveryRepo(p.HeadRepo)
+		if hr == "" {
+			hr = repo
+		}
+		if hasOwner {
+			owner, _, _ := strings.Cut(hr, "/")
+			if !strings.EqualFold(owner, wantOwner) {
+				continue
+			}
+		}
+		pr := GitHubPull{
+			Number:   *p.Number,
+			URL:      p.URL,
+			State:    strings.ToUpper(p.State),
+			Draft:    p.Draft,
+			Branch:   p.Branch,
+			Fork:     !strings.EqualFold(hr, repo),
+			HeadRepo: hr,
+		}
 		if d.closed[fmt.Sprintf("%s#%d", repo, pr.Number)] {
 			pr.State = "CLOSED"
 		}

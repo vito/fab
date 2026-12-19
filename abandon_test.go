@@ -577,6 +577,34 @@ func TestAbandonCrossForkExternalPRNeverOfferedToClose(t *testing.T) {
 	}
 }
 
+func TestAbandonCrossForkOwnedPR(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	clear(gh.pulls)
+	gh.pulls["dagger/dagger#15600"] = GitHubPull{Number: 15600, Branch: "fab/" + ws + "/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"}
+	gh.pulls["dagger/dagger#15509"] = GitHubPull{Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true, HeadRepo: "vito/dagger"}
+	prsJSON := fmt.Sprintf(`[
+		{"id":"pr:dagger/dagger#15600","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fab/%s/prereq","base":"main","number":15600,"url":"https://github.com/dagger/dagger/pull/15600","state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true},
+		{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","base":"fab/%s/prereq","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false}
+	]`, ws, ws)
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo='dagger/dagger', state=json_set(state,'$.workstream.repo','dagger/dagger','$.prs',json(?)) WHERE id=?`, prsJSON, ws); err != nil {
+		t.Fatal(err)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	if len(p.Pulls) != 1 || p.Pulls[0].Number != 15600 || p.Pulls[0].HeadRepo != "vito/dagger" {
+		t.Fatalf("abandon preview pulls = %+v, want only owned fork PR #15600", p.Pulls)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if !slices.Equal(gh.calls, []string{"close dagger/dagger#15600"}) {
+		t.Fatalf("abandon closed %v, want only dagger/dagger#15600", gh.calls)
+	}
+	if phaseOf(t, r, ws) != "abandoned" {
+		t.Fatalf("expected abandoned, got %s", phaseOf(t, r, ws))
+	}
+}
+
 type oldHeldFactory struct{ Factory }
 
 func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {
