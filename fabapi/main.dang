@@ -562,18 +562,31 @@ type Fab {
     finding: String = null,
     by: Author = null, status: Status = null, evidence: [String!] = null,
     options: [String!] = null, recommended: String = null, design: Boolean = null,
-    blocking: Boolean = null, blockedBy: [String!] = null, labels: [String!] = null,
+    blocking: Boolean = null, blockedBy: [String!] = null,
+    """
+    Omit by default. Non-blocking paths outside this scope (and not in
+    blockedBy) whose direct decisions or results this work actually needs;
+    never add ancestors, descendants, blockedBy targets, or loosely related
+    notes.
+    """
+    context: [String!] = null,
+    labels: [String!] = null,
     """Relevant owner image ids from this conversation, in order. Omit to keep; [] clears."""
     imageIds: [String!] = null, captions: [String!] = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
+    let deps = blockedBy
+    let ctxs = context
     let body = JSON.encode({{turn: turnNumber, version: version, finding: finding, note: {{
       id: clean(id), kind: toString(kind), text: text,
       images: noteImages(imageIds, captions),
       by: if (by == null) { null } else { toString(by) },
       status: if (status == null) { "" } else { toString(status) },
       evidence: evidence, options: options, recommended: recommended, design: design,
-      blocking: blocking, blockedBy: blockedBy, labels: labels,
+      blocking: blocking,
+      blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
+      context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
+      labels: labels,
     }}}})
     let saved = decode(post(proposalPath, body))
     "Pending owner review, not written: " + clean(id) + " · version " + str(saved, "version")
@@ -642,6 +655,13 @@ type Fab {
     """
     blockedBy: [String!] = null,
     """
+    Omit by default. Non-blocking paths outside this scope (and not in
+    blockedBy) whose direct decisions or results this work actually needs;
+    never add ancestors, descendants, blockedBy targets, or loosely related
+    notes. Omit to keep the adopted TASK's context; [] clears it.
+    """
+    context: [String!] = null,
+    """
     The model its agents converse with (default: the engine's).
     """
     model: String = null,
@@ -656,13 +676,16 @@ type Fab {
     """
     effort: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let deps = blockedBy
+    let ctxs = context
     let body = JSON.encode({{
       title: title,
       brief: brief,
       path: clean(path ?? ""),
       repo: repo.trimSpace,
       base: base ?? "main",
-      blockedBy: blockedBy.map { b => clean(b) },
+      blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
+      context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
       model: model ?? "",
       provider: provider ?? "",
       effort: effort ?? "",
@@ -779,6 +802,13 @@ type Fab {
     """
     blockedBy: [String!] = null,
     """
+    Omit by default. Non-blocking paths outside this scope (and not in
+    blockedBy) whose direct decisions or results this work actually needs;
+    never add ancestors, descendants, blockedBy targets, or loosely related
+    notes. Never on a DECISION or RESULT. Omit to keep existing; [] clears.
+    """
+    context: [String!] = null,
+    """
     Labels, e.g. "repo:vito/fab" or "pr:vito/fab#12".
     """
     labels: [String!] = null,
@@ -794,6 +824,7 @@ type Fab {
       raise "DONE is for TASKs only. Cite evidence on a DECISION or RESULT without changing its status."
     }
     let deps = blockedBy
+    let ctxs = context
     let question = kind == Kind.QUESTION
     let body = JSON.encode({{
       id: clean(id),
@@ -810,6 +841,7 @@ type Fab {
       design: design,
       blocking: blocking,
       blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
+      context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
       labels: labels ?? [],
     }})
     str(decode(post("/v1/notes", body)), "receipt")

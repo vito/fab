@@ -469,6 +469,24 @@ let checkChief(fabSvc: Service!): String! {
     assert(message: detail) { !detail.contains("unintended") }
   }
 
+  # Cross-scope context: write, readNote display, one-hop decision folding, and workstream adoption.
+  assert { f.writeNote(id: "dang/soundness", kind: FabKind.DECISION, text: "Dang soundness rule").contains("DECISION OPEN") }
+  assert { f.writeNote(id: "dagger/engine/rule", kind: FabKind.DECISION, text: "Engine standing rule").contains("DECISION OPEN") }
+  assert { f.writeNote(id: "dang/rescue", kind: FabKind.TASK, text: "Dang rescue", labels: ["repo:vito/dang"]).contains("TASK OPEN") }
+  assert { f.writeNote(id: "dagger/engine/rescue", kind: FabKind.TASK, text: "Engine rescue warning", blockedBy: ["dang/rescue"], labels: ["repo:dagger/dagger"]).contains("blocked by dang/rescue") }
+  assert { f.writeNote(id: "dang/rescue", kind: FabKind.TASK, text: "Dang rescue", context: ["/dagger/engine/rescue"]).contains("context dagger/engine/rescue") }
+  assert { f.writeNote(id: "dagger/engine/rescue/warning-scope", kind: FabKind.DECISION, text: "User modules only").contains("DECISION OPEN") }
+  let badCtx = f.writeNote(id: "dang/rescue", kind: FabKind.TASK, text: "Dang rescue", context: ["dang"]) rescue { err: Error! => err.message }
+  assert(message: badCtx) { badCtx.contains("ancestor") }
+  let readCtx = f.readNote(id: "dang/rescue").blocks.{{text}}[0]!.text
+  assert(message: readCtx) { readCtx.contains("context dagger/engine/rescue") }
+  let rescueBrief = f.brief(scope: "dang/rescue")
+  assert(message: rescueBrief) { rescueBrief.contains("/dagger/engine/rescue/warning-scope") and rescueBrief.contains("CONTEXT") and !rescueBrief.contains("Engine standing rule") }
+  let startedCtx = f.startWorkstream(path: "dang/rescue", title: "Dang rescue", brief: "", repo: "vito/dang")
+  assert(message: startedCtx) { startedCtx.contains("started dang/rescue") }
+  let keptCtx = f.readNote(id: "dang/rescue").blocks.{{text}}[0]!.text
+  assert(message: keptCtx) { keptCtx.contains("context dagger/engine/rescue") }
+
   # Outside a workstream the waiting agent remains the answer target.
   let solo = f.writeNote(id: "solo", kind: FabKind.TASK, text: "Solo work")
   assert(message: solo) { solo.contains("TASK OPEN") }

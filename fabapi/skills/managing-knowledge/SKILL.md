@@ -47,7 +47,7 @@ not undo a write. If the proposal changed, reread before deciding what to do.
 To rename or relocate a pending **new draft**, use `moveNoteProposal` with
 both full paths, a short reason and the source's `moveVersion` from a fresh
 `noteProposals()` list. It moves pending children and updates whole-path
-`blockedBy` and evidence references in other new drafts here. Keep QUESTIONs
+`blockedBy`, `context` and evidence references in other new drafts here. Keep QUESTIONs
 and RESULTs with their TASK. Reread the list after a move or conflict: any
 proposal change invalidates `moveVersion`. Check prose separately. Don't
 withdraw and recreate the draft. Nothing is accepted or started.
@@ -167,7 +167,56 @@ Check the receipt and `needs()`.
   compete, point the obsolete one to its successor and mark it `DROPPED`
   rather than leaving both active. Recheck affected briefs.
 - `writeNote` adds a revision, not a patch. Carry forward relevant text,
-  evidence and status (defaults to OPEN); omit `blockedBy` to keep existing
-  dependencies. Cite concrete PRs, commits, checks or spans. Only TASKs take
-  `DONE`, with evidence. A DECISION with evidence is still knowledge, even
-  if an older record says DONE. Use `ready()` to find startable work.
+  evidence and status (defaults to OPEN); omit `blockedBy` and `context` to
+  keep existing links (`[]` clears). Cite concrete PRs, commits, checks or
+  spans. Only TASKs take `DONE`, with evidence. A DECISION with evidence is
+  still knowledge, even if an older record says DONE. Use `ready()` to find
+  startable work.
+
+## Cross-scope coordination and home-scope placement
+
+Place every single-repo workstream in the right scope before adding cross-scope
+links:
+
+- **Same product umbrella** (e.g. `dagger/dagger`, `dagger/otel-go`,
+  `dagger/dagger.io` under `dagger/`): file child workstreams under a shared
+  umbrella scope or plain namespace (`dagger/<feature>/...`) so they inherit
+  the initiative's decisions cleanly.
+- **Peer or loosely-coupled products** (e.g. `dagger/` + `dang/`, or `fab/` +
+  `vito/agents`): place each workstream in its **own product's home scope**
+  (`dang/...`, `dagger/engine/...`) so each inherits only its own standing
+  constraints (such as `dang/soundness`) without polluting the other product's
+  brief or history.
+
+Coordinate across trees with `blockedBy` (ordering; blocks `Ready`, drives
+leverage) and `context` (non-blocking; never blocks `Ready`, cycles are safe,
+accepts a note path or an existing namespace path). Both fold direct child
+`DECISION`s one hop only — never ancestor constraints or transitive hops.
+
+**Omit `context` by default.** Add a `context` entry only when it passes all
+three tests:
+
+1. **Outside scope inheritance:** not an ancestor or descendant of this note.
+2. **Not waiting on it:** this work does not block on the target (if it waits,
+   use `blockedBy`, never both).
+3. **Concrete need:** a builder starting this work would miss a specific
+   requirement, contract, decision, or `RESULT` without it.
+
+- **Do:**
+  - Upstream informed by blocked downstream without deadlocking: `dang/rescue`
+    with `context: ["dagger/engine/dang-rescue-warning"]` while the downstream
+    task has `blockedBy: ["dang/rescue"]`.
+  - Parallel peer tasks: `dang/typed-errors` and `dagger/engine/typed-errors`
+    referencing each other in `context`.
+  - Shared initiative namespace: `dang/trace-dsl` with
+    `context: ["dagger/trace-dsl"]` (no dummy umbrella `TASK` needed).
+  - Cross-tree output: pointing `context` at a `RESULT` in another tree so
+    builders see it in `brief()` and can call `readNote`/`noteFile`.
+- **Don't:**
+  - Ancestors (`context: ["fab/delivery"]` on `fab/delivery/pr-model` — already
+    inherited by scope; refused).
+  - Descendants (already inside this scope; refused).
+  - Anything already in `blockedBy` (`blockedBy` already folds its direct child
+    decisions; refused).
+  - Background "related" links that don't carry a concrete contract or result
+    the builder needs.
