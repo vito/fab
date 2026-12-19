@@ -20,7 +20,7 @@ import Icon
 import NoteRef
 import NoteView
 import Page.Findings as Findings
-import Page.Memory as Memory
+import NoteReader
 import Page.Results as Results
 import Json.Decode as D
 import Json.Encode as E
@@ -807,8 +807,7 @@ header shared model d st =
                     (div [ class "menu" ]
                         [ Ui.when (w.phase /= "abandoned") (button [ type_ "button", class "menu-item", onClick Tick, id "tick", title "Step the factory now, as the ticker would" ] [ Ui.icon Icon.refreshCw, text "Tick" ])
                         , a [ class "menu-item", href (Api.usageHref "all" w.id) ] [ Ui.icon Icon.activity, text "Token usage" ]
-                        , a [ class "menu-item", href (Api.scopeHref w.id) ] [ Ui.icon Icon.folderTree, text "Scope" ]
-                        , a [ class "menu-item", href (Api.memoryHref [ ( "scope", w.id ) ]) ] [ Ui.icon Icon.brain, text "Notes" ]
+                        , a [ class "menu-item", href (Api.scopeHref w.id) ] [ Ui.icon Icon.notebookPen, text "Notes" ]
                         , button [ type_ "button", class "menu-item danger", onClick OpenDelete, id "delete" ] [ Ui.icon Icon.trash2, text "Delete…" ]
                         , Ui.when (d.session == "held") (upgradeMenu model.upgrade)
                         ]
@@ -1883,7 +1882,7 @@ taskEvidence task pulls =
                     pullRow pr
 
                 Nothing ->
-                    div [ class "list-item" ] [ Memory.evidence n ref ]
+                    div [ class "list-item" ] [ NoteReader.evidence n ref ]
 
         items =
             Maybe.map (\n -> List.map (item n) n.evidence) task |> Maybe.withDefault []
@@ -1992,7 +1991,7 @@ notesSection model =
             { icon = Icon.notebookPen
             , title = "Notes"
             , count = Just (List.length shown)
-            , aside = [ a [ href (Api.memoryHref [ ( "scope", model.id ) ]) ] [ text "All" ] ]
+            , aside = [ a [ href (Api.notesHref [ ( "scope", model.id ), ( "flat", "1" ) ]) ] [ text "All" ] ]
             }
             [ div [ class "list" ]
                 (List.map

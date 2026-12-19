@@ -119,7 +119,7 @@ view m =
         [ div [ class "page findings" ]
             [ div [ class "page-head" ]
                 [ h1 [ class "page-title" ] [ text "Review findings" ]
-                , a [ href (Api.scopeHref m.scope) ] [ text "Scopes" ]
+                , a [ href (Api.scopeHref m.scope) ] [ text "Notes" ]
                 ]
             , div [ class "muted" ] [ text "Historical observations, including PASS and completed work. Check whether they still reproduce before acting." ]
             , Html.form [ class "filters", onSubmit Search ]

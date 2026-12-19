@@ -897,7 +897,7 @@ inboxCard clock phaseIcon phase nd model =
                 ]
 
 
-{-| viewNoteCard is a QUESTION note's card outside Needs-you (Memory).
+{-| viewNoteCard is a QUESTION note's card outside Needs-you (Notes).
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =

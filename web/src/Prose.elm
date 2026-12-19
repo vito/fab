@@ -1,4 +1,4 @@
-module Prose exposing (compact, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText)
+module Prose exposing (compact, compactString, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText)
 
 import Api
 import Html exposing (Html, a, div, span, text)

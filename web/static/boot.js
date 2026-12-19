@@ -109,6 +109,37 @@ customElements.define('note-reader', class extends AppDialog {
   }
 });
 
+// A branch or count link can replace a long index with one short row.
+// Native Back restoration then runs before Elm puts the tall page back.
+// Remember the specific link (a latest note can appear at several levels),
+// not the note data, and wait for the collection on cross-page returns.
+let restoringNotes;
+document.addEventListener('click', e => {
+  if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const link = e.target.closest('.notes a[href]:not([target])');
+  if (!link) return;
+  const links = document.querySelectorAll(`.notes a[href="${CSS.escape(link.getAttribute('href'))}"]`);
+  const notesPosition = {top:scrollY, href:link.getAttribute('href'), index:[...links].indexOf(link)};
+  history.replaceState({...history.state, notesPosition}, '');
+}, true);
+window.addEventListener('popstate', e => {
+  restoringNotes?.disconnect();
+  const saved = e.state?.notesPosition;
+  if (!saved) return;
+  const entry = location.href;
+  const restore = () => {
+    if (location.href !== entry) return observer.disconnect();
+    const link = document.querySelectorAll(`.notes a[href="${CSS.escape(saved.href)}"]`)[saved.index];
+    if (!link || document.querySelector('dialog[open]')) return;
+    observer.disconnect();
+    link.focus({preventScroll:true});
+    window.scrollTo(0, saved.top);
+  };
+  const observer = restoringNotes = new MutationObserver(restore);
+  observer.observe(document.body, {childList:true, subtree:true});
+  setTimeout(() => observer.disconnect(), 5000);
+});
+
 // The compact picker owns focus across search, effort and reset. Elm
 // removes the whole menu on selection, cancellation or navigation.
 customElements.define('model-menu', class extends HTMLElement {
@@ -200,6 +231,13 @@ document.addEventListener('keydown', e => {
   if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
       e.target.isContentEditable || e.target.closest?.('input, textarea, select') ||
       document.querySelector('dialog[open], .modal-backdrop, :popover-open, .picker')) return;
+  const search = document.getElementById('note-search');
+  if (search) {
+    e.preventDefault();
+    search.focus();
+    search.select();
+    return;
+  }
   const find = document.getElementById('find-work');
   if (find) {
     e.preventDefault();

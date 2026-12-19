@@ -14,7 +14,7 @@ import Icon
 import NoteRef
 import Markdown.Block as Block
 import Markdown.Parser
-import Page.Memory as Memory
+import NoteReader
 import Prose
 import Set exposing (Set)
 import Ui
@@ -203,7 +203,7 @@ reportNote model previous n =
         , Ui.when previous staleBadge
         , droppedBadge n
         , if open then
-            Memory.noteBody 0 False n
+            NoteReader.noteBody 0 False n
 
           else if previous then
             Ui.none
@@ -262,7 +262,7 @@ resultBody open stale n =
             ]
         , if open then
             div [ class "expanded-result" ]
-                [ Memory.noteBody 0 False n
+                [ NoteReader.noteBody 0 False n
                 , a [ class "small", href (Api.readHref n.id) ] [ text "Read note & history" ]
                 ]
 

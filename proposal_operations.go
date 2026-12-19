@@ -35,7 +35,7 @@ func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, p *proposal, req
 			return err
 		}
 		if len(wss) != 0 {
-			return ErrInvalidNote{"move workstreams separately in Scopes"}
+			return ErrInvalidNote{"move workstreams separately in Notes"}
 		}
 		preview, err := previewNoteMove(ctx, tx, from, to)
 		if err != nil {

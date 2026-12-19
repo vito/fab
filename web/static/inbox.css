@@ -74,7 +74,7 @@
 .choice-copy > span:first-child { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-choices label:has(:checked) { border-color: var(--accent); }
 .inbox-choices input { margin: 3px 0 0; flex: none; accent-color: var(--accent); }
-.mem-board .inbox-choices { flex-direction: column; gap: 6px; }
+.notes-collection .inbox-choices { flex-direction: column; gap: 6px; }
 .inbox-choices .pill, .inbox .work-detail .pill { color: color-mix(in srgb, var(--tone) 40%, var(--fg)); }
 .inbox-question .need-holds > .icon { color: inherit; }
 .inbox-question .input::placeholder { color: var(--secondary); }
