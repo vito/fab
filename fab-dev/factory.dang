@@ -4917,7 +4917,8 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   assert { ownedMerged.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]] }
 
   # Also check unsupported fallback DOES write "Depends on #20" when the upper
-  # PR is managed (not preserve).
+  # PR is managed (not preserve), AND preserves live human GitHub prose when
+  # the adopted PR has empty Pull.body (never overwriting with "(No description supplied.)").
   let managedInsertDeliver = insertDeliver.replace(`"ownership":"external"`, `"ownership":"owned"`).replace(`"descriptionPolicy":"preserve"`, `"descriptionPolicy":"managed"`)
   let managedInsertGh = directory.withNewFile("gh", '''
     #!/bin/sh
@@ -4925,14 +4926,20 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       'extension install '*) ;;
       'pr list '*) ;;
       'api '*'/heads/fab/ins/prereq '*) echo p1 ;;
+      'api '*'/heads/feat-existing '*) echo e2 ;;
       'pr create '*--base\ main\ --head\ fab/ins/prereq*) echo u20 ;;
       'pr view u20 '*) echo 20 ;;
       'pr view 20 '*headRefOid*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
       'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
-      'pr view 10 '*--json\ body*) printf 'Existing body.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr view 10 '*--json\ body*) printf 'Existing human PR body.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
       'pr edit 10 --repo vito/fab --base fab/ins/prereq --body-file /tmp/body.md') ;;
       'pr edit 10 --repo vito/fab --body-file /tmp/body.md')
-        grep -q 'Depends on #20' /tmp/body.md || { echo "missing Depends on #20 on managed upper PR" >&2; exit 1; }
+        grep -q '^Depends on #20$' /tmp/body.md || { echo "missing Depends on #20 on managed upper PR" >&2; exit 1; }
+        grep -q 'Existing human PR body.' /tmp/body.md || { echo "clobbered live human PR body: $(cat /tmp/body.md)" >&2; exit 1; }
+        if grep -q 'No description supplied' /tmp/body.md; then
+          echo "FORBIDDEN: wrote placeholder over live human PR body" >&2
+          exit 1
+        fi
         ;;
       'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te2\tfab/ins/prereq\n' ;;
       'api -X DELETE repos/vito/fab/git/refs/heads/fab/ins/stage-1') ;;
@@ -5032,7 +5039,300 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   let adoptedDeliver = parsed(stepOf(f, adoptedState, ev("tick"), extObsRaw))
   assert { adoptedDeliver.transitions.isEmpty and adoptedDeliver.state.workstream.phase == "deliver" }
 
-  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, parallel PRs, cycles, resume progress, and adoption"
+  # 9. Regression tests for round-3 review findings (#1, #2, #3, #5, #6, #7, #8, #9, #10, #11):
+
+  # Reg #1a: Gate kick-back carries over staged update ops and refreshes fromHead
+  # when builder pushes fixes to the staging branch without re-calling updatePullRequest.
+  let extBlocked = nextState(stepOf(f, extSettled, ev("tick"), gateSaid("2222222222222222222222222222222222222222", blockReport)))
+  let extRepaired = nextState(stepOf(f, extBlocked, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Fixed on stage-1.","baseHead":"b0",
+     "branchHeads":[{"repo":"vito/dagger","branch":"fab/dagger/receiver-fix/stage-1","head":"3333333333333333333333333333333333333333"}]}
+  '''))
+  let extRepairedOps: {{pendingOps: [{{op: String!, from: String!, fromHead: String!}}!]!, plan: {{layers: [{{head: String!}}!]!}}}}! = JSON.decode(extRepaired)
+  assert(message: extRepaired) {
+    phaseOf(extRepaired) == "gate"
+      and extRepairedOps.pendingOps.length == 1
+      and extRepairedOps.pendingOps[0]!.from == "fab/dagger/receiver-fix/stage-1"
+      and extRepairedOps.pendingOps[0]!.fromHead == "3333333333333333333333333333333333333333"
+      and extRepairedOps.plan!.layers[0]!.head == "3333333333333333333333333333333333333333"
+  }
+  # Reg #1b: Multi-PR kick-back (prereq open + #10 staged update) where round 2
+  # adds/updates an open op MUST NOT drop #10's carried staged update.
+  let insBlockedPending = nextState(stepOf(f, insertBuilt, ev("tick"), gateSaid("e2", blockReport)))
+  let insBlocked = nextState(stepOf(f, insBlockedPending, ev("tick"), none))
+  assert { phaseOf(insBlocked) == "build" }
+  let insRepaired = nextState(stepOf(f, insBlocked, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Updated prereq title and pushed stage-1.","baseHead":"b0",
+     "ops":[{"op":"open","branch":"fab/ins/prereq","base":"main","title":"prereq: v2","body":"Updated helper."}],
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/ins/prereq","head":"p2"},
+       {"repo":"vito/fab","branch":"fab/ins/stage-1","head":"e3"}
+     ]}
+  '''))
+  let insRepairedOps: {{pendingOps: [{{op: String!, branch: String!, from: String!, fromHead: String!, base: String}}!]!}}! = JSON.decode(insRepaired)
+  assert(message: insRepaired) {
+    insRepairedOps.pendingOps.length == 2
+      and insRepairedOps.pendingOps[0]!.op == "open"
+      and insRepairedOps.pendingOps[0]!.fromHead == "p2"
+      and insRepairedOps.pendingOps[1]!.op == "update"
+      and insRepairedOps.pendingOps[1]!.branch == "feat-existing"
+      and insRepairedOps.pendingOps[1]!.from == "fab/ins/stage-1"
+      and insRepairedOps.pendingOps[1]!.fromHead == "e3"
+      and insRepairedOps.pendingOps[1]!.base == "fab/ins/prereq"
+  }
+
+  # Reg #2a: Interrupted Step 3 (staging delete fails after Step 2 succeeded)
+  # recovers cleanly on Retry without failing with "no pull request was opened".
+  let failDeleteGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger '*headRefOid*)
+        printf '15509\thttps://github.com/dagger/dagger/pull/15509\tOPEN\tfalse\t2222222222222222222222222222222222222222\tmain\n' ;;
+      'api -X DELETE repos/vito/dagger/git/refs/heads/fab/dagger/receiver-fix/stage-1')
+        echo "HTTP 502 deleting ref" >&2; exit 1 ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let failDelObs = f.deliverWith(state: extDeliver, gh: failDeleteGh)
+  let failDelState = nextState(stepOf(f, extDeliver, ev("tick"), failDelObs))
+  assert(message: failDelObs) { phaseOf(failDelState) == "failed" }
+  let retryDelState = nextState(stepOf(f, failDelState, answerEv("Q-1", "Retry"), none))
+  let cleanOnlyGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api -X DELETE repos/vito/dagger/git/refs/heads/fab/dagger/receiver-fix/stage-1') ;;
+      *) echo "FORBIDDEN: expected only staging branch delete on retry, got: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let retryDelObs = f.deliverWith(state: retryDelState, gh: cleanOnlyGh)
+  let retryDelDone = parsed(stepOf(f, retryDelState, ev("tick"), retryDelObs))
+  assert(message: retryDelObs) {
+    retryDelDone.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]]
+  }
+  # Reg #2b: Failure inside finishDelivery (Depends on rewrite) still returns
+  # opProgress so completed pushes are preserved across Retry.
+  let failDepGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'extension install '*) ;;
+      'pr list '*) ;;
+      'api '*'/heads/fab/ins/prereq '*) echo p1 ;;
+      'api '*'/heads/feat-existing '*) echo e2 ;;
+      'pr create '*--base\ main\ --head\ fab/ins/prereq*) echo u20 ;;
+      'pr view u20 '*) echo 20 ;;
+      'pr view 20 '*headRefOid*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
+      'pr view 10 '*--json\ body*) printf 'Existing.\n' ;;
+      'pr edit 10 --repo vito/fab --base fab/ins/prereq --body-file /tmp/body.md') ;;
+      'pr edit 10 --repo vito/fab --body-file /tmp/body.md') echo "HTTP 502 dep write" >&2; exit 1 ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te2\tfab/ins/prereq\n' ;;
+      'api -X DELETE repos/vito/fab/git/refs/heads/fab/ins/stage-1') ;;
+      'stack link --base main u20 u10') exit 9 ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let failDepObsRaw = f.deliverWith(state: managedInsertDeliver, gh: failDepGh, link: true)
+  let failDepObs: {{error: String, opProgress: [{{op: String!, pushed: Boolean!, applied: Boolean!, cleaned: Boolean!}}!]!}}! = JSON.decode(failDepObsRaw)
+  assert(message: failDepObsRaw) {
+    failDepObs.error != null
+      and failDepObs.opProgress.length == 2
+      and failDepObs.opProgress.all { op => op.pushed and op.applied and op.cleaned }
+  }
+
+  # Reg #3: On stack == "unsupported", pushing only layer 3 MUST NOT duplicate
+  # "Depends on #11" into layer 2's Layer.body or trigger an "edit" on untouched layer 2.
+  let unsupThree = '''
+    {"schema":1,
+     "workstream":{"id":"u3","title":"Unsupported 3","brief":"Edit layer 3 only.","repo":"vito/fab","base":"main","phase":"build"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":1,"kickbacks":0},
+     "synced":1,
+     "stack":"unsupported",
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/u3/core","base":"main","title":"core","body":"Core.","head":"h1"},
+       {"layer":2,"branch":"fab/u3/api","base":"fab/u3/core","title":"api","body":"API.","head":"h2"},
+       {"layer":3,"branch":"fab/u3/ui","base":"fab/u3/api","title":"ui","body":"UI.","head":"h3"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u3/core","base":"main","layer":1,"title":"core","body":"Core.","number":11,"url":"u11","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#12","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u3/api","base":"fab/u3/core","layer":2,"title":"api","body":"Depends on #11\n\nAPI.","number":12,"url":"u12","state":"OPEN","draft":true,"head":"h2","pinnedHead":"h2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h2","lastSyncedHead":"h2","lastSyncedRound":1},
+       {"id":"pr:vito/fab#13","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u3/ui","base":"fab/u3/api","layer":3,"title":"ui","body":"Depends on #12\n\nUI.","number":13,"url":"u13","state":"OPEN","draft":true,"head":"h3","pinnedHead":"h3","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h3","lastSyncedHead":"h3","lastSyncedRound":1}
+     ]}
+  '''
+  let unsupBuilt = nextState(stepOf(f, unsupThree, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Only updated layer 3.","baseHead":"b0",
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/u3/core","head":"h1"},
+       {"repo":"vito/fab","branch":"fab/u3/api","head":"h2"},
+       {"repo":"vito/fab","branch":"fab/u3/ui","head":"h3b"}
+     ]}
+  '''))
+  let unsupDeliver = nextState(stepOf(f, unsupBuilt, ev("tick"), reviewPass("h3b")))
+  let unsupPlan = deliverPlanOf(f, unsupDeliver, "")
+  assert(message: toString(unsupPlan.map { a => [a.branch, a.action, a.description] })) {
+    unsupPlan.map { a => [a.branch, a.action] } == [["fab/u3/core", "view"], ["fab/u3/api", "view"], ["fab/u3/ui", "footer"]]
+      and !unsupPlan[1]!.description.contains("Depends on #11\n\nDepends on #11")
+  }
+
+  # Reg #5: Non-staged update in pendingOps enforces check_heads BEFORE gh pr edit.
+  let directEditBuilt = nextState(stepOf(f, threeDrafts, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Renamed layer 2.","baseHead":"b0",
+     "ops":[{"op":"update","pr":"#12","title":"api: renamed"}],
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/stack3/core","head":"h1"},
+       {"repo":"vito/fab","branch":"fab/stack3/api","head":"h2"},
+       {"repo":"vito/fab","branch":"fab/stack3/ui","head":"h3"}
+     ]}
+  '''))
+  let directEditDeliver = nextState(stepOf(f, directEditBuilt, ev("tick"), reviewPass("h3")))
+  let movedBranchGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 11 '*headRefOid*) printf '11\tu11\tOPEN\ttrue\th1\tmain\n' ;;
+      'pr view 12 '*state,isDraft,baseRefName*) echo OPEN true fab/stack3/core ;;
+      'api repos/vito/fab/git/ref/heads/fab/stack3/api '*) echo h_UNREVIEWED ;;
+      'pr edit '*) echo "FORBIDDEN: edited PR whose branch moved after Gate" >&2; exit 1 ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let movedObsRaw = f.deliverWith(state: directEditDeliver, gh: movedBranchGh)
+  let movedObs: {{error: String}}! = JSON.decode(movedObsRaw)
+  assert(message: movedObsRaw) { movedObs.error != null and movedObs.error!.contains("moved after review") }
+
+  # Reg #6: Seeded draft PR adopted with manageDescription: true preserves live
+  # GitHub body on direct-push delivery (action="footer", not "edit" with placeholder).
+  let seededDraft = '''
+    {"schema":1,
+     "workstream":{"id":"adp","title":"Adopt managed","brief":"Fix bug.","repo":"vito/fab","base":"main","phase":"build"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":0,"kickbacks":0},
+     "prs":[{
+       "id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"feat-adopted","base":"main",
+       "title":"Human title","number":10,"url":"u10","state":"OPEN","draft":true,"head":"e1","pinnedHead":"e1",
+       "ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"lastReviewedHead":"e1","lastSyncedHead":"e1","lastSyncedRound":0
+     }]}
+  '''
+  let adpManaged = nextState(stepOf(f, seededDraft, JSON.encode({{kind: "adopt", pr: "#10", manageDescription: true}}), none))
+  let adpBuilt = nextState(stepOf(f, adpManaged, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Pushed fix.","baseHead":"b0",
+     "branchHeads":[{"repo":"vito/fab","branch":"feat-adopted","head":"e2"}]}
+  '''))
+  let adpDeliver = nextState(stepOf(f, adpBuilt, ev("tick"), reviewPass("e2")))
+  let adpActs = deliverPlanOf(f, adpDeliver, "")
+  assert(message: toString(adpActs.map { a => [a.branch, a.action, a.description] })) {
+    adpActs.map { a => [a.branch, a.action] } == [["feat-adopted", "footer"]]
+  }
+
+  # Reg #7: Partial delivery failure prunes stale new:<branch> placeholder once
+  # #20 opened, so steering and calling updatePullRequest(#20) emits update, not open.
+  let steeredAfterPartial = nextState(stepOf(f, interrupted, steerEv("Revise prereq title"), none))
+  let steeredBuilt = nextState(stepOf(f, steeredAfterPartial, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Updated #20 title.","baseHead":"b0",
+     "ops":[{"op":"update","pr":"#20","title":"prereq: revised"}],
+     "branchHeads":[{"repo":"vito/fab","branch":"fab/ins/prereq","head":"p1"}]}
+  '''))
+  let steeredOps: {{pendingOps: [{{op: String!, branch: String!, title: String}}!]!}}! = JSON.decode(steeredBuilt)
+  assert(message: steeredBuilt) {
+    steeredOps.pendingOps.length == 1
+      and steeredOps.pendingOps[0]!.op == "update"
+      and steeredOps.pendingOps[0]!.branch == "fab/ins/prereq"
+      and steeredOps.pendingOps[0]!.title == "prereq: revised"
+  }
+
+  # Reg #8: Gate BLOCK enforces draftOnly BEFORE pushStagedBranch on owned
+  # non-draft preserve PRs (e.g. adopt: true ready PR).
+  let blockedOwnedReady = '''
+    {"schema":1,
+     "workstream":{"id":"blk","title":"Blocked ready","brief":"Fix","repo":"dagger/dagger","base":"main","phase":"deliver"},
+     "round":{"build":1,"gate":1,"kickbacks":2},
+     "synced":0,
+     "lastGate":{"round":1,"head":"h2","verdict":"BLOCK","branches":["fix-ext"]},
+     "gates":[{"round":1,"head":"h2","verdict":"BLOCK","branches":["fix-ext"]}],
+     "prs":[{
+       "id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","base":"main",
+       "title":"Ready adopted","number":15509,"url":"u15509","state":"OPEN","draft":false,"head":"h1","pinnedHead":"h1",
+       "ownership":"owned","descriptionPolicy":"preserve","createdBranch":false,"lastReviewedHead":"h2","lastSyncedHead":"h1","lastSyncedRound":0
+     }],
+     "pendingOps":[{
+       "op":"update","id":"pr:dagger/dagger#15509","branch":"fix-ext","repo":"dagger/dagger","headRepo":"vito/dagger",
+       "number":15509,"from":"fab/blk/stage-1","fromHead":"h2","expectedHead":"h1","rebase":false
+     }]}
+  '''
+  let readyCheckGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
+      'api -X DELETE '*) echo "FORBIDDEN: deleted staging branch on refused BLOCK push" >&2; exit 1 ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let blkObsRaw = f.deliverWith(state: blockedOwnedReady, gh: readyCheckGh)
+  let blkObs: {{error: String}}! = JSON.decode(blkObsRaw)
+  assert(message: blkObsRaw) { blkObs.error != null and blkObs.error!.contains("Gate BLOCK: convert PR #15509 to draft") }
+
+  # Reg #9a: Closing the last surviving PR of a half-merged stack clears plan so
+  # Gate takes the close-only fast path without diffing the merged branch.
+  let closeLastHalf = nextState(stepOf(f, halfMerged, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Closing #12.","baseHead":"b0",
+     "ops":[{"op":"close","pr":"#12","reason":"No longer needed."}]}
+  '''))
+  let closeLastCheck: {{plan: Decoded, pendingOps: [{{op: String!}}!]!}}! = JSON.decode(closeLastHalf)
+  assert(message: closeLastHalf) {
+    phaseOf(closeLastHalf) == "gate"
+      and closeLastCheck.plan == null
+      and closeLastCheck.pendingOps.map { o => o.op } == ["close"]
+  }
+  # Reg #9b: Opening a fresh standalone PR after a full 2-PR stack merged MUST NOT
+  # prepend the retired stack layers into state.plan.
+  let allMergedStack = halfMerged.replace(`"state":"OPEN","draft":true,"head":"h2"`, `"state":"MERGED","draft":false,"head":"h2"`).replace(`"phase":"build"`, `"phase":"done"`)
+  let afterFullSteer = nextState(stepOf(f, allMergedStack, steerEv("Follow-up"), none))
+  let freshAfterFull = nextState(stepOf(f, afterFullSteer, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Opened fresh PR.","baseHead":"b0",
+     "ops":[{"op":"open","branch":"fab/grow/followup","base":"main","title":"follow-up","body":"Fresh."}],
+     "branchHeads":[{"repo":"vito/fab","branch":"fab/grow/followup","head":"h9"}]}
+  '''))
+  let freshPlan: {{plan: {{layers: [{{branch: String!}}!]!}}}}! = JSON.decode(freshAfterFull)
+  assert(message: freshAfterFull) { freshPlan.plan!.layers.map { l => l.branch } == ["fab/grow/followup"] }
+
+  # Reg #10: adopt succeeds during active gateWork (preserving reviewer waits)
+  # and during a parked build (waitingOn non-empty).
+  let gatedAdoptSeed = '''
+    {"schema":1,
+     "workstream":{"id":"adpg","title":"Adopt in gate","brief":"x","repo":"dagger/dagger","base":"main","phase":"gate"},
+     "gateWork":{"run":"r1","base":"b0","briefing":"b","decisions":"","environments":{},"agents":[{"handle":"finder-1","name":"finder-general","waiting":true}]},
+     "prs":[{
+       "id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","base":"main",
+       "number":15509,"state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false
+     }]}
+  '''
+  let gatedAdopted = stepOf(f, gatedAdoptSeed, JSON.encode({{kind: "adopt", pr: "#15509"}}), none)
+  let gatedAdoptedPRs: {{prs: [{{ownership: String!}}!]!}}! = JSON.decode(nextState(gatedAdopted))
+  assert(message: gatedAdopted) {
+    gatedAdoptedPRs.prs[0]!.ownership == "owned"
+      and parsed(gatedAdopted).waits.map { w => w.agent } == ["finder-1"]
+  }
+  let parkedAdoptSeed = '''
+    {"schema":1,
+     "workstream":{"id":"adpp","title":"Adopt parked","brief":"x","repo":"dagger/dagger","base":"main","phase":"build"},
+     "waitingOn":["adpp/q1"],
+     "prs":[{
+       "id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","base":"main",
+       "number":15509,"state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false
+     }]}
+  '''
+  let parkedAdopted = stepOf(f, parkedAdoptSeed, JSON.encode({{kind: "adopt", pr: "#15509"}}), none)
+  let parkedAdoptedPRs: {{prs: [{{ownership: String!}}!]!, waitingOn: [String!]!}}! = JSON.decode(nextState(parkedAdopted))
+  assert(message: parkedAdopted) {
+    parkedAdoptedPRs.prs[0]!.ownership == "owned"
+      and parkedAdoptedPRs.waitingOn == ["adpp/q1"]
+      and parsed(parkedAdopted).waits.isEmpty
+  }
+
+  # Reg #11: Unnumbered pending open on top of existing PR is selected as tip.
+  let topTask = f.replacementTask(state: grownBuilt, kickback: false, resuming: true)
+  assert(message: topTask) { topTask.contains("head of fab/grow/ui") }
+
+  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, parallel PRs, cycles, resume progress, adoption, and round-3 regressions"
 }
 
 # Real local Git HTTP fixture test for leased staged pushes via Dagger's
@@ -5211,6 +5511,23 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert(message: rebaseObsRaw) { rebaseObs.error == null and rebaseObs.pulls[0]!.head == rebased }
   assert(message: "rebased leased push did not update bare git repo") { remoteRef("fix-inline-module-receiver") == rebased }
 
+  # 4. Gate BLOCK on an owned non-draft preserve PR refuses BEFORE pushing,
+  #    leaving the real bare git repo completely untouched!
+  let blockedReadyState = makeDeliverState("fab/ext-pr/stage-1", staged, rebased, true)
+    .replace(`"verdict":"PASS"`, `"verdict":"BLOCK"`)
+    .replace(`"ownership":"external"`, `"ownership":"owned"`)
+  let blockedReadyGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
+      *) echo "FORBIDDEN gh call after blocked ready refusal: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let blkRealRaw = f.deliverWith(state: blockedReadyState, gh: blockedReadyGh, gitServer: server, gitCredential: cred)
+  let blkReal: {{error: String}}! = JSON.decode(blkRealRaw)
+  assert(message: blkRealRaw) { blkReal.error != null and blkReal.error!.contains("Gate BLOCK: convert PR #15509 to draft") }
+  assert(message: "Gate BLOCK pushed onto ready owned PR!") { remoteRef("fix-inline-module-receiver") == rebased }
+
   server.stop
-  "leased-push: real GitRef.push fast-forward, stale lease rejection, non-FF refusal, and rebase force-with-lease verified against bare Git HTTP fixture"
+  "leased-push: real GitRef.push fast-forward, stale lease rejection, non-FF refusal, rebase force-with-lease, and BLOCK draft-only guard verified against bare Git HTTP fixture"
 }

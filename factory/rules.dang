@@ -344,11 +344,21 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   let phase = s.workstream.phase
+  if (phase == "abandoned") { return d }
   let work = s.gateWork
+  # Adopting an external PR is a pure policy flip that works in any active
+  # phase, including during a running gate or a parked build, without
+  # disturbing live waits.
+  if (e.kind == "adopt") {
+    let res = adopted(d, e)
+    if (work != null) {
+      res.waits = work.agents.filter { a => a.waiting }.map { a => Wait(agent: a.handle) }
+    }
+    return res
+  }
   if (work != null and e.kind != "steer" and (e.kind != "tick" or !work.again)) {
     return advanceReviewer(s, work, e)
   }
-  if (phase == "abandoned") { return d }
   if (e.kind == "abandon" and (phase == "deliver" or phase == "failed" or (phase == "build" and !s.waitingOn.isEmpty) or (phase == "gate" and s.questions.any { q => q.kind == "gate-cap" }))) {
     d.state.prs = s.prs.map { p =>
       let update = e.retired.find { x => x.number == p.number and x.branch == p.branch }
@@ -377,9 +387,6 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
   }
   if (e.kind == "steer") {
     return steered(d, e, o)
-  }
-  if (e.kind == "adopt") {
-    return adopted(d, e)
   }
   d.note(`unknown event kind "${e.kind}": ignored`)
 }
@@ -523,7 +530,8 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   # Patch-style delivery ops (or direct-push / external-PR workstreams without
   # a legacy wholesale plan submission).
   let hasActiveTracked = !activeOpenPulls(r.state).isEmpty
-  let usesPatchOps = !o.ops.isEmpty or (o.plan == null and (hasActiveTracked and (r.state.plan == null or !o.branchHeads.isEmpty or isExternalOnly(r.state))))
+  let hasCarriedOps = r.state.round.repairGate != null and !r.state.pendingOps.isEmpty
+  let usesPatchOps = !o.ops.isEmpty or (o.plan == null and ((hasActiveTracked and (r.state.plan == null or !o.branchHeads.isEmpty or isExternalOnly(r.state))) or hasCarriedOps))
   if (usesPatchOps) {
     return buildingPatchOps(r, b, o, n, reply, waitingOn)
   }
@@ -831,9 +839,12 @@ let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: Strin
   r.state.prs = nextPRs
   r.state.pendingOps = nextOps
 
-  # Keep state.plan synchronized with the active PR graph in topological order
-  # (preserving any merged prefix layers for stack history).
-  let prefix = mergedPrefix(r.state)
+  # Keep state.plan synchronized with the active PR graph in topological order.
+  # Only retain mergedPrefix when continuing an in-progress partially-merged
+  # stack (not after full stack merger, and not on close-only rounds).
+  let priorActiveBranches = activeLayers(r.state).map { l => l.branch }
+  let keepPrefix = !completedStack(r.state) and !topo.order.isEmpty and topo.order.any { br => priorActiveBranches.contains(br) }
+  let prefix = if (keepPrefix) { mergedPrefix(r.state) } else { [] }
   let activeLayersList: [Layer!]! = []
   topo.order.each { br, idx =>
     let layerNum = prefix.length + idx + 1
@@ -859,8 +870,10 @@ let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: Strin
         let effHead = if (sh != null and sh!.head != "") { sh!.head } else { p!.head }
         let priorLayer = if (r.state.plan != null) { r.state.plan!.layers.find { x => x.branch == br } } else { null }
         let title = if (u != null and u.title != null) { u.title! } else if (p!.title != "") { p!.title } else if (priorLayer != null) { priorLayer!.title } else { "" }
-        let body = if (u != null and u.body != null) { u.body! } else if (p!.body != "") { p!.body } else if (priorLayer != null) { priorLayer!.body } else { "" }
-        let imgs = if (u != null and u.body != null) { u.images } else if (p!.images != "") { p!.images } else if (priorLayer != null) { priorLayer!.images } else { "" }
+        # Prefer priorLayer.body (raw description without generated "Depends on #N")
+        # over Pull.body (which stores the synced description including Depends on).
+        let body = if (u != null and u.body != null) { u.body! } else if (priorLayer != null and priorLayer!.body != "") { priorLayer!.body } else if (p!.body != "") { stripDependsPrefix(p!.body) } else { "" }
+        let imgs = if (u != null and u.body != null) { u.images } else if (priorLayer != null and priorLayer!.images != "") { priorLayer!.images } else if (p!.images != "") { p!.images } else { "" }
         activeLayersList += [Layer(
           layer: layerNum,
           branch: br,
@@ -874,12 +887,14 @@ let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: Strin
     }
   }
   let allLayers = prefix + activeLayersList
-  if (!allLayers.isEmpty) {
+  if (!activeLayersList.isEmpty) {
     r.state.plan = Plan(
       layers: allLayers,
       byBuilder: true,
       images: if (r.state.plan != null) { r.state.plan!.images } else { "" },
     )
+  } else {
+    r.state.plan = null
   }
   let tipLayer = activeLayersList.takeLast[0]
   let tipHead = if (tipLayer != null) { tipLayer!.head } else { o.head ?? "" }
@@ -1122,6 +1137,11 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
       d.state = withPulls(d.state, predecessors + receiptsSynced)
       if (d.state.pendingOps.isEmpty) {
         d.state.prs = placeholders(d.state)
+      } else {
+        # Prune unnumbered placeholders whose branch now has a numbered PR so a
+        # subsequent steer cannot revive the stale placeholder as a new open.
+        let numBranches = d.state.prs.filter { p => p.number != null }.map { p => p.branch }
+        d.state.prs = d.state.prs.reject { p => p.number == null and numBranches.contains(p.branch) }
       }
       # Reopening a known number doesn't change the stack. Only a new
       # receipt or retarget can make a later poll responsible for linking.
@@ -1150,7 +1170,8 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
     return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
   }
   let pulled = o.pulls
-  if (pulled.isEmpty and !allOwnedMerged(d.state) and !(isExternalOnly(d.state) and d.state.pendingOps.isEmpty)) {
+  let allOpsCompleted = !o.opProgress.isEmpty and o.opProgress.all { op => op.pushed and op.applied and op.cleaned }
+  if (pulled.isEmpty and !allOpsCompleted and !allOwnedMerged(d.state) and !(isExternalOnly(d.state) and d.state.pendingOps.isEmpty)) {
     return d.fail("deliver", "no pull request was opened")
   }
   # Delivered is not done for owned PRs: the owner marks them ready and
@@ -1235,6 +1256,28 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
     }
     r = withMergedPull(r, synced)
     after = r.state
+  }
+  # Finalize sync metadata for ops whose PR write already succeeded in an
+  # earlier interrupted attempt (e.g. Retry finished staging cleanup only).
+  if (!o.opProgress.isEmpty) {
+    r.state.prs = r.state.prs.map { p =>
+      let doneOp = o.opProgress.find { op => op.pushed and op.applied and op.cleaned and ((op.pid != "" and op.pid == p.pid) or (p.number != null and op.number == p.number) or op.branch == p.branch) }
+      if (doneOp != null and !pulled.any { q => q.number != null and q.number == p.number }) {
+        let q = p
+        if (doneOp!.op == "close") {
+          q.state = "CLOSED"
+          q.retired = true
+        } else {
+          q.lastSyncedRound = r.state.round.gate
+          if (doneOp!.fromHead != "") {
+            q.head = doneOp!.fromHead
+            q.pinnedHead = doneOp!.fromHead
+            q.lastSyncedHead = doneOp!.fromHead
+          }
+        }
+        q
+      } else { p }
+    }
   }
   r.state.pendingOps = []
   # Drop unnumbered placeholders that now have numbered PRs.
@@ -1569,13 +1612,20 @@ let prHasNewFindings(s: State!, l: Layer!, syncedRound: Int!): Boolean! {
 }
 
 let prTextChanged(s: State!, l: Layer!, p: Pull!): Boolean! {
+  let hasTitle = l.title.trimSpace != ""
+  let hasBody = l.body.trimSpace != ""
   let wantTitle = layerTitle(s, l)
   let wantDesc = layerDescription(s, l)
   let wantImages = layerImages(s, l)
   let wantBase = layerBaseFor(s, l)
   let baseChanged = p.base != "" and wantBase != p.base
-  wantTitle != p.title or
-    wantDesc != p.body or
+  # For an already-numbered PR without a Fab-authored body/title (e.g. a
+  # seeded PR adopted with manageDescription: true), never treat empty text
+  # or "(No description supplied.)" as a text change that wipes GitHub prose.
+  let titleDiffers = if (p.number != null and !hasTitle) { false } else { wantTitle != p.title }
+  let bodyDiffers = if (p.number != null and !hasBody) { false } else { wantDesc != p.body }
+  titleDiffers or
+    bodyDiffers or
     (wantImages != "" and wantImages != p.images) or
     (s.stack == "unsupported" and baseChanged)
 }
@@ -1908,7 +1958,7 @@ let layerTitle(s: State!, l: Layer!): String! {
 }
 
 let layerDescriptionForBase(s: State!, l: Layer!, baseBr: String!, rawBody: String!): String! {
-  let own = rawBody.trimSpace
+  let own = stripDependsPrefix(rawBody.trimSpace).trimSpace
   let text = if (own != "") { own } else { "(No description supplied.)" }
   let parts: [String!]! = []
   if (s.stack == "unsupported") {

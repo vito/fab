@@ -622,8 +622,8 @@ type Factory {
     if (w == "gate") {
       if (completedStack(s) and s.pendingOps.isEmpty) { return Observed() }
       # Close-only delivery round: no active code branches remain to diff.
-      let activeNonClose = activeLayers(s).filter { l => !s.pendingOps.any { op => op.op == "close" and op.branch == l.branch } }
-      if (activeNonClose.isEmpty and !s.pendingOps.isEmpty and s.pendingOps.all { op => op.op == "close" }) {
+      let closeOnly = !s.pendingOps.isEmpty and s.pendingOps.all { op => op.op == "close" } and (s.plan == null or activeLayers(s).all { l => s.pendingOps.any { op => op.op == "close" and op.branch == l.branch } })
+      if (closeOnly) {
         let rev = Review(run: "close-only", complete: true, answered: 0, emptyRange: true, findings: [], body: "Explicit PR close only; no code changes.")
         return Observed(head: "", review: rev, checkpointed: true)
       }
@@ -651,19 +651,41 @@ type Factory {
     }
     # A committed verdict is about the pinned heads, not whatever the
     # branch names point at when the server comes back. Check the whole
-    # surviving plan before any handoff, not during a later merge poll.
+    # surviving plan (including non-staged updates and direct-pushed sibling
+    # PRs) before any handoff, not during a later merge poll.
     if (w == "kickback" or (w == "deliver" and s.synced < s.round.gate)) {
       if (!s.pendingOps.isEmpty) {
+        let checked: [String!]! = []
         s.pendingOps.each { op =>
           if (op.op == "open" and !op.applied and op.fromHead != "") {
+            checked += [op.branch]
             let now = lsRemote(op.headRepo, "refs/heads/" + op.branch)
             if (now != op.fromHead) {
               raise `${op.branch} moved since Gate (reviewed ${op.fromHead}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
             }
           } else if (op.op == "update" and op.from != "" and !op.pushed and op.fromHead != "") {
+            checked += [op.branch]
             let now = lsRemote(op.headRepo, "refs/heads/" + op.from)
             if (now != op.fromHead) {
               raise `${op.from} moved since Gate (reviewed ${op.fromHead}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+            }
+          } else if (op.op == "update" and op.from == "" and !op.applied and op.fromHead != "") {
+            checked += [op.branch]
+            let now = lsRemote(op.headRepo, "refs/heads/" + op.branch)
+            if (now != op.fromHead) {
+              raise `${op.branch} moved since Gate (reviewed ${op.fromHead}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+            }
+          }
+        }
+        # Also verify any direct-pushed owned sibling layers not in pendingOps.
+        activeLayers(s).each { l =>
+          if (!checked.contains(l.branch) and l.head != "") {
+            let pr = latestPull(s, l.branch)
+            if (pr != null and !pr.retired and isOwnedPull(pr) and !s.pendingOps.any { op => op.branch == l.branch }) {
+              let now = lsRemote(prHeadRepo(s, pr), "refs/heads/" + l.branch)
+              if (now != l.head) {
+                raise `${l.branch} moved since Gate (reviewed ${l.head}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+              }
             }
           }
         }
@@ -680,7 +702,7 @@ type Factory {
             if (tracked != null and (tracked.number ?? 0) > 0 and layer.head != "") {
               let merged = pullAction(s, LayerAction(layer: layer.layer, repo: prRepo(s, tracked), headRepo: prHeadRepo(s, tracked), branch: layer.branch, base: tracked.base, title: tracked.title, number: tracked.number, action: "view"))
               if (merged.number == tracked.number and merged.state == "MERGED" and merged.head == layer.head) {
-                return finishDelivery(s, prov, [merged], false, [], [], null, false)
+                return finishDelivery(s, prov, [merged], false, [], [], [], null, false)
               }
             }
           }
@@ -793,7 +815,7 @@ type Factory {
     }
     let reply = a.snapshot.lastReply rescue { err: Error! => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
-    let useOps = !submitted.ops.isEmpty or (submitted.plan == null and !activeOpenPulls(s).isEmpty)
+    let useOps = !submitted.ops.isEmpty or (submitted.plan == null and (!activeOpenPulls(s).isEmpty or (s.round.repairGate != null and !s.pendingOps.isEmpty)))
     if (useOps) {
       let folded = foldDeliveryOps(s, submitted.ops)
       let heads: [BranchHead!]! = []
@@ -870,14 +892,20 @@ type Factory {
     # the waiting-on-questions check.
     let s = replacementState(prior, submitted.plan)
     let checkoutSlug = builderHeadRepo(s)
-    let activeSeeded = orderedActivePulls(s).filter { p => p.number != null }
+    # Include both numbered PRs and unnumbered pending opens so respawns/kick-backs
+    # start on the actual top branch of the graph (matching builderTask).
+    let activeOrdered = orderedActivePulls(s)
     let head = ""
     let resuming = false
-    if (!activeSeeded.isEmpty) {
-      let tip = activeSeeded[activeSeeded.length - 1]!
+    if (!activeOrdered.isEmpty) {
+      let tip = activeOrdered[activeOrdered.length - 1]!
       let pin = if (tip.pinnedHead != "") { tip.pinnedHead } else { tip.head }
       let op = pendingOpForPull(s, tip)
-      if (s.round.build == 0 and pin != "") {
+      if (tip.number == null) {
+        head = lsRemote(checkoutSlug, "refs/heads/" + tip.branch)
+        if (head == "") { head = pin }
+        resuming = head != ""
+      } else if (s.round.build == 0 and pin != "") {
         head = pin
       } else if (op != null and op.from != "") {
         head = lsRemote(checkoutSlug, "refs/heads/" + op.from)
@@ -897,12 +925,13 @@ type Factory {
     }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
-      raise `cannot find ${s.workstream.base} in ${checkoutSlug}`
+      raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
     # A detached checkout: a push must name its branch, so nothing lands on
-    # base by accident. When working on a fork PR (headRepo != repo), check out
-    # headRepo at the pinned tip so committer pushes go to headRepo.
-    let ws = repoFor(s, checkoutSlug).ref(start).asWorkspace
+    # base by accident. When working on a fork PR (headRepo != repo) and head
+    # was resolved in headRepo, check out headRepo; when falling back to
+    # upstream baseHead, check out from workstreamRepo (which holds that SHA).
+    let ws = if (head != "") { repoFor(s, checkoutSlug).ref(start).asWorkspace } else { workstreamRepo(s).ref(start).asWorkspace }
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent")
     # Read-only GitHub tools: the token is the owner's, and nothing a builder
@@ -1060,6 +1089,26 @@ type Factory {
     null
   }
 
+  let checkPullIsDraft(a: LayerAction!, fakeGh: File = null): Void {
+    let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
+    if (tok == null) {
+      raise "fab needs a GitHub token to check pull request draft status"
+    }
+    let slug = repoSlug(a.repo)
+    let withGh = if (fakeGh != null) { ghTools.withFile("/usr/local/bin/gh", fakeGh!, permissions: 493) } else { ghTools }
+    let ctr = withGh
+      .withEnvVariable("REPO", slug)
+      .withEnvVariable("NUM", toString(a.number ?? 0))
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withSecretVariable("GH_TOKEN", tok)
+    let out = scriptOutput(ctr, draftCheckScript).trimSpace
+    let parts = out.split("\t")
+    if ((parts[0] ?? "").toUpper == "OPEN" and (parts[1] ?? "") != "true") {
+      raise `Gate BLOCK: convert PR #${toString(a.number ?? 0)} to draft before retrying delivery`
+    }
+    null
+  }
+
   let deleteStagingBranch(headRepo: String!, branch: String!, prBranch: String!, baseBranch: String!, fakeGh: File = null): Void {
     if (branch == "" or branch == prBranch or branch == baseBranch) {
       raise `refusing to delete non-staging branch "${branch}"`
@@ -1128,21 +1177,36 @@ type Factory {
         let stepApplied = a.applied
         let stepCleaned = a.cleaned
         # Step 1: Leased push from staging branch to PR branch in headRepo.
+        # On Gate BLOCK for an owned PR, verify the PR is still a draft on
+        # GitHub BEFORE pushing blocked commits onto the live branch.
         if (a.from != "" and !stepPushed) {
-          if (fakeGh == null or gitServer != null) {
-            let pushErr = {
-              pushStagedBranch(a, gitServer, gitCredential)
+          let g = s.lastGate
+          let mustBeDraft = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and a.ownership != "external" and a.number != null
+          if (mustBeDraft) {
+            let draftErr = {
+              checkPullIsDraft(a, fakeGh)
               ""
             } rescue { err: Error! => plain(err.message) }
-            if (pushErr != "") {
-              failure = pushErr
+            if (draftErr != "") {
+              failure = draftErr
+            }
+          }
+          if (failure == "") {
+            if (fakeGh == null or gitServer != null) {
+              let pushErr = {
+                pushStagedBranch(a, gitServer, gitCredential)
+                ""
+              } rescue { err: Error! => plain(err.message) }
+              if (pushErr != "") {
+                failure = pushErr
+              } else {
+                stepPushed = true
+                updateProgress(a, true, stepApplied, stepCleaned, a.number)
+              }
             } else {
               stepPushed = true
               updateProgress(a, true, stepApplied, stepCleaned, a.number)
             }
-          } else {
-            stepPushed = true
-            updateProgress(a, true, stepApplied, stepCleaned, a.number)
           }
         }
         # Step 2: Apply GitHub PR action (create, edit, footer, close, verify head, or view).
@@ -1218,7 +1282,7 @@ type Factory {
     }
     if (failure != "") { return Observed(pulls: pulls, opProgress: progress, error: failure) }
     if (pollError != "") { return Observed(pulls: pulls, opProgress: progress, pollError: pollError) }
-    finishDelivery(s, prov, pulls, opened, linkedTriggers, notes, fakeGh, linkFake, reopen) rescue {
+    finishDelivery(s, prov, pulls, opened, linkedTriggers, notes, progress, fakeGh, linkFake, reopen) rescue {
       err: Error! => Observed(pulls: pulls, opProgress: progress, error: plain(err.message))
     }
   }
@@ -1230,14 +1294,15 @@ type Factory {
     opened: Boolean!,
     linkedTriggers: [String!]!,
     notes: [String!]!,
-    fakeGh: File,
+    progress: [PendingOp!]! = [],
+    fakeGh: File = null,
     linkFake: Boolean! = false,
     reopen: Boolean! = false,
   ): Observed! {
     # A refused delivery cannot register a reporter's grant or wait. Check
-    # before linking or spawning, retaining receipts for Retry and Abandon.
+    # before linking or spawning, retaining receipts and opProgress for Retry.
     let moved = deliveryHeadError(s, pulls, reopen)
-    if (moved != null) { return Observed(error: moved, pulls: pulls) }
+    if (moved != null) { return Observed(error: moved, pulls: pulls, opProgress: progress) }
     let runLinks = fakeGh == null or linkFake or s.stack == "unsupported"
     let after = withPulls(s, pulls)
     let link: String = null
@@ -1265,8 +1330,11 @@ type Factory {
               chain.dropFirst(1).each { p =>
                 if (p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "") {
                   let l = layersOf(marked).find { x => x.branch == p.branch } ?? Layer(layer: p.layer, branch: p.branch, base: p.base, title: p.title, body: p.body, head: p.head, images: p.images)
-                  let desc = layerDescriptionForBase(marked, l, p.base, l.body)
-                  if (s.stack != "unsupported" or p.body != desc) {
+                  let hasOwnBody = l.body.trimSpace != ""
+                  let bp = latestPull(marked, p.base)
+                  let depHeader = if (bp != null and bp.number != null) { dependsLine(bp.number!) } else { "" }
+                  let desc = if (hasOwnBody) { layerDescriptionForBase(marked, l, p.base, l.body) } else { "" }
+                  if (s.stack != "unsupported" or (hasOwnBody and p.body != desc) or (!hasOwnBody and depHeader != "")) {
                     let foot = footerFor(marked, prov, l, null)
                     let updated = pullAction(marked, LayerAction(
                       pid: p.pid,
@@ -1278,7 +1346,7 @@ type Factory {
                       action: "body",
                       number: p.number,
                       title: layerTitle(marked, l),
-                      body: [desc, "", foot].join("\n"),
+                      body: if (hasOwnBody) { [desc, "", foot].join("\n") } else { depHeader },
                       description: desc,
                       footer: foot,
                       descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
@@ -1302,11 +1370,11 @@ type Factory {
           }
         }
         if (rewriteError != "") {
-          return Observed(error: rewriteError, pulls: pulls, stackLink: link)
+          return Observed(error: rewriteError, pulls: pulls, opProgress: progress, stackLink: link)
         }
       }
     }
-    let o = Observed(pulls: pulls, stackLink: link, notes: notes)
+    let o = Observed(pulls: pulls, opProgress: progress, stackLink: link, notes: notes)
     # The final report, once the pull requests are open/updated/merged, for a
     # round that has none; a failed spawn is noted, never a failed delivery.
     let closedOwned = activeOwnedLatestPulls(after).any { p => p.state == "CLOSED" }
@@ -1348,8 +1416,8 @@ type Factory {
     # PR's scoped nonce (falling back to Plan.images for historical plans).
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
-    let writesFullBody = (a.action == "open" or a.action == "body" or (a.action == "edit" and doBody and (a.description != "" or a.body != "")))
-    let writes = writesFullBody or a.action == "footer" or (a.action == "edit" and (doTitle or doBody or doBase))
+    let writesFullBody = (a.action == "open" or (a.action == "body" and (a.description != "" or !a.body.hasPrefix("Depends on #"))) or (a.action == "edit" and doBody and (a.description != "" or a.body != "")))
+    let writes = writesFullBody or a.action == "footer" or a.action == "push" or a.action == "body" or (a.action == "edit" and (doTitle or doBody or doBase))
     let imgSource = if (a.description != "") { a.description } else if (a.body != "" and a.action != "footer" and a.action != "close") { a.body } else if (mine != null) { mine.body } else { "" }
     let imgVersion = if (a.images != "") { a.images } else if (mine != null and mine.images != "") { mine.images } else { p.images }
     let images = if (writesFullBody and (p.byBuilder or a.images != "") and imgSource != "") { Dagger.delivery(workstream: s.workstream.wsid).attachable(imgSource) } else { [] :: [String!]! }
@@ -1369,17 +1437,22 @@ type Factory {
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
     let g = s.lastGate
     let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and owner != "external" and (writes or a.action == "reopen")
-    # Recheck reviewed heads immediately before writes (excluding staged PRs
-    # whose lease push was just verified against headRepo).
-    let refs = if (s.round.gate > 0 and a.from == "" and s.pendingOps.isEmpty) {
-      activeLayers(s).map { l =>
-        let lpr = latestPull(s, l.branch)
-        prHeadRepo(s, lpr) + " " + l.branch + " " + l.head
-      }
-    } else if (s.round.gate > 0 and a.from == "" and a.action == "open" and a.fromHead != "") {
-      [headSlug + " " + a.branch + " " + a.fromHead]
+    # Recheck reviewed heads immediately before non-staged writes (staged PRs
+    # are verified and pushed under a SHA lease in pushStagedBranch).
+    let expectedRef = if (a.fromHead != "") { a.fromHead } else if (mine != null) { mine.head } else { "" }
+    let refs = if (s.round.gate > 0 and a.from == "" and (writes or a.action == "reopen")) {
+      if (s.pendingOps.isEmpty) {
+        activeLayers(s).map { l =>
+          let lpr = latestPull(s, l.branch)
+          prHeadRepo(s, lpr) + " " + l.branch + " " + l.head
+        }
+      } else if (expectedRef != "") {
+        [headSlug + " " + a.branch + " " + expectedRef]
+      } else { [] }
     } else { [] }
-    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push") { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
+    let dependsOnly = a.action == "body" and a.description == "" and a.body.hasPrefix("Depends on #")
+    let dependsHeader = if (dependsOnly) { a.body } else { "" }
+    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push" or dependsOnly) { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
     let footText = if (policy == "preserve" or a.action == "close" or a.action == "push") { "" } else if (a.footer != "") { a.footer } else if (a.action == "footer") { a.body } else { "" }
     let waitHead = if (a.from != "" and a.fromHead != "" and fake == null) { a.fromHead } else { "" }
     let ctr = withGh
@@ -1390,6 +1463,7 @@ type Factory {
       .withEnvVariable("UPDATE_TITLE", if (doTitle) { "1" } else { "0" })
       .withEnvVariable("UPDATE_BODY", if (doBody) { "1" } else { "0" })
       .withEnvVariable("UPDATE_BASE", if (doBase) { "1" } else { "0" })
+      .withEnvVariable("DEPENDS_LINE", dependsHeader)
       .withEnvVariable("WAIT_HEAD", waitHead)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
@@ -2053,8 +2127,24 @@ let pullScript: String! = """
       fi
       check_heads
       if [ "$ACTION" = body ]; then
-        compose_full "$num"
-        gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+        if [ -n "$DEPENDS_LINE" ]; then
+          compose_footer "$num"
+          # Prepend/update Depends on #N atop the live human PR prose without
+          # replacing it with a placeholder.
+          awk 'NR == 1 && $0 ~ /^Depends on #[0-9]+$/ { skip = 1; next } skip && $0 == "" { skip = 0; next } { skip = 0; print }' /tmp/before.md > /tmp/before_nodep.md
+          {
+            echo "$DEPENDS_LINE"
+            if [ -s /tmp/before_nodep.md ]; then
+              echo
+              cat /tmp/before_nodep.md
+            fi
+          } > /tmp/dep_top.md
+          assemble_body /tmp/dep_top.md /tmp/after.md
+          gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md >&2
+        else
+          compose_full "$num"
+          gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+        fi
       else
         gh pr reopen "$num" --repo "$REPO" >&2
       fi
@@ -2083,6 +2173,12 @@ let pullScript: String! = """
     gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid,baseRefName --jq '[.number, .url, .state, .isDraft, .headRefOid, .baseRefName] | @tsv'
   fi
 """
+
+let draftCheckScript: String! = '''
+  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
+  export GH_TOKEN
+  gh pr view "$NUM" --repo "$REPO" --json state,isDraft --jq '[.state,.isDraft] | @tsv'
+'''
 
 let deleteBranchScript: String! = '''
   GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')

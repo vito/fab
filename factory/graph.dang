@@ -180,6 +180,10 @@ let lookupBranchHead(heads: [BranchHead!]!, repo: String!, branch: String!): Str
   null
 }
 
+let stripDependsPrefix(body: String!): String! {
+  body.replaceMatches(`^Depends on #[0-9]+\r?\n+`, with: "")
+}
+
 # Fold a build round's chronological DeliveryOps against state.prs into
 # pending opens, merged updates, explicit closes, and withdrawals.
 let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
@@ -191,11 +195,13 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
   let withdrawn: [String!]! = []
 
   # Preserve unsubmitted (number == null) planned drafts from earlier rounds
-  # unless explicitly withdrawn or superseded by openPullRequest on the same branch.
-  s.prs.filter { p => p.number == null and !p.retired and p.branch != "" }.each { p =>
+  # unless already opened as a numbered PR, explicitly withdrawn, or superseded
+  # by openPullRequest on the same branch.
+  let openNumberedBranches = s.prs.filter { p => p.number != null and !p.retired and (p.state == "" or p.state == "OPEN") }.map { p => p.branch }
+  s.prs.filter { p => p.number == null and !p.retired and p.branch != "" and !openNumberedBranches.contains(p.branch) }.each { p =>
     let l = if (s.plan != null) { s.plan!.layers.find { x => x.branch == p.branch } } else { null }
     let title: String = if (p.title != "") { p.title } else if (l != null and l.title != "") { l.title } else { null }
-    let body: String = if (p.body != "") { p.body } else if (l != null) { l.body } else { "" }
+    let body: String = if (l != null and l.body != "") { l.body } else { stripDependsPrefix(p.body) }
     let base: String = if (p.base != "") { p.base } else if (l != null and l.base != "") { l.base } else { s.workstream.base }
     let imgs = if (p.images != "") { p.images } else if (l != null and l.images != "") { l.images } else if (l != null) { layerImages(s, l) } else { "" }
     opens += [PendingOp(
@@ -211,6 +217,31 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
       pushed: true,
       cleaned: true,
     )]
+  }
+
+  # On a gate kick-back (repairGate != null), carry forward undelivered update
+  # and close ops from s.pendingOps so observeBuilder refreshes their staging
+  # branches and round-2 ops merge onto them rather than dropping them.
+  if (s.round.repairGate != null) {
+    s.pendingOps.each { op =>
+      if (!op.applied) {
+        if (op.op == "update") {
+          let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
+          if (pr != null) {
+            let carried = op
+            carried.pushed = op.from == ""
+            carried.applied = false
+            carried.cleaned = op.from == ""
+            updates += [carried]
+          }
+        } else if (op.op == "close") {
+          let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
+          if (pr != null) {
+            closes += [op]
+          }
+        }
+      }
+    }
   }
 
   let err = ""
