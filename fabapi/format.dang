@@ -359,11 +359,13 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   let cloud = obj(top, "cloud")
   let round = obj(st, "round") ?? [:]
   let model = str(w, "model")
+  let effort = str(w, "effort")
   let head = [
     `WORKSTREAM ${str(w, "id")} — ${str(w, "title")}`,
     [`phase ${str(w, "phase")}`, `${str(w, "repo")}@${str(w, "base")}`]
       .join(" · ")
       + (if (model != "") { ` · model ${model}` } else { "" })
+      + (if (effort != "") { ` · effort ${effort}` } else { "" })
       + ` · session ${str(top, "session")}`
       + ` · round: build ${toString(num(round, "build"))}, gate ${toString(num(round, "gate"))}, kick-backs ${toString(num(round, "kickbacks"))}`,
     `created ${when(str(w, "createdAt"))} · updated ${when(str(w, "updatedAt"))}`,
