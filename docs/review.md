@@ -45,10 +45,14 @@ raise it again. Each layer of a stack gets its own findings; unattributed
 ones appear on top. If reusing a ready PR after a BLOCK, convert it back
 to draft on GitHub first.
 
-Fab rewrites only its own part of a PR description, between hidden
-`fab:start` and `fab:end` markers, when a later round or a stack change
-updates it. Add your own notes above or below them. On descriptions from
-before the markers, Fab keeps only what follows the "Built by fab" line.
+On managed PRs, Fab owns only the generated footer inside hidden
+`fab:footer:start` and `fab:footer:end` markers. When only findings or
+traces change after a gate round, Fab refreshes the footer without
+rewriting the PR title, description, or screenshots, so manual edits stay
+intact. Existing PRs with legacy `fab:start`/`fab:end` markers or a
+pre-marker "Built by fab" footer migrate cleanly without losing prose
+outside the markers. External (`preserve`) PRs keep their title and
+description with no injected footer.
 
 Under **Results**, **Final report note** opens the private summary, evidence
 and revision history. **Show final report** expands the sandboxed viewer in

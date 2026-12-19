@@ -163,9 +163,10 @@ func (plan planHeads) mergedPrefix(prs []trackedPull) int {
 	return n
 }
 
-// A continuation can omit the merged prefix, not pick arbitrary layer
-// numbers or silently replace a surviving PR. Check after replay detection:
-// an acknowledged submission remains valid across subsequent merges.
+// A continuation can omit the merged prefix and optionally append new layers,
+// without dropping/replacing surviving PRs or reusing merged branch names.
+// Check after replay detection: an acknowledged submission remains valid
+// across subsequent merges.
 func (cur deliveryState) acceptsPlan(layers []proposedLayer) bool {
 	prior := cur.Plan.Layers
 	n := cur.Plan.mergedPrefix(cur.PRs)
@@ -191,18 +192,33 @@ func (cur deliveryState) acceptsPlan(layers []proposedLayer) bool {
 		}
 		return true
 	}
-	if layers[0].Layer != 1 {
-		prior = prior[n:]
-	}
-	if len(prior) != len(layers) {
-		return false
-	}
-	for i, l := range layers {
-		if prior[i].Branch != l.Branch {
-			return false
+	firstLayer := layers[0].Layer
+	for omitted := 0; omitted <= n; omitted++ {
+		if firstLayer != 1 && firstLayer != omitted+1 {
+			continue
 		}
+		suffix := prior[omitted:]
+		if len(layers) < len(suffix) || omitted+len(layers) > 8 {
+			continue
+		}
+		match := true
+		for i := range suffix {
+			if suffix[i].Branch != layers[i].Branch {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		for _, l := range layers[len(suffix):] {
+			if p := latestPull(cur.PRs, l.Branch); p != nil && p.State == "MERGED" {
+				return false
+			}
+		}
+		return true
 	}
-	return true
+	return false
 }
 
 type deliveryState struct {
@@ -213,7 +229,7 @@ type deliveryState struct {
 	PRs            []trackedPull
 	Questions      []json.RawMessage
 	ResultEvidence []string
-	Workstream     struct{ Phase string }
+	Workstream     struct{ Phase, Base string }
 	WaitingOn      []string
 	Report         *struct {
 		Handle, Status string
@@ -264,7 +280,17 @@ func deliveryBranch(ws, branch string, layer int) bool {
 	return strings.HasPrefix(branch, prefix) && branch != prefix && planBranch.MatchString(branch) && !strings.Contains(branch, "..") && !strings.HasSuffix(branch, "/") && !strings.HasSuffix(branch, ".lock")
 }
 
-func (in deliveryInput) value(ws string) (string, any, error) {
+func validPlanBranch(branch, base string) bool {
+	if branch == "" || (base != "" && branch == base) {
+		return false
+	}
+	return planBranch.MatchString(branch) &&
+		!strings.HasPrefix(branch, "/") && !strings.HasPrefix(branch, ".") && !strings.HasPrefix(branch, "-") &&
+		!strings.HasSuffix(branch, "/") && !strings.HasSuffix(branch, ".") && !strings.HasSuffix(branch, ".lock") &&
+		!strings.Contains(branch, "..") && !strings.Contains(branch, "//") && !strings.Contains(branch, "/.") && !strings.Contains(branch, ".lock/")
+}
+
+func (in deliveryInput) value(ws, base string) (string, any, error) {
 	bad := errors.New("invalid delivery submission")
 	if (in.Finish || in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Answer != nil) {
 		return "", nil, bad
@@ -278,10 +304,12 @@ func (in deliveryInput) value(ws string) (string, any, error) {
 		if first < 1 || first > 9-len(in.Layers) {
 			return "", nil, bad
 		}
+		seenBranch := map[string]bool{}
 		for i, l := range in.Layers {
-			if l.Layer != first+i || !deliveryBranch(ws, l.Branch, l.Layer) || strings.TrimSpace(l.Title) == "" {
+			if l.Layer != first+i || !validPlanBranch(l.Branch, base) || seenBranch[l.Branch] || strings.TrimSpace(l.Title) == "" {
 				return "", nil, bad
 			}
+			seenBranch[l.Branch] = true
 			seen := map[string]bool{}
 			for _, m := range markdownImage.FindAllStringSubmatch(l.Body, -1) {
 				if externalImage.MatchString(m[1]) {
@@ -419,8 +447,12 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 	var slot string
 	var payload []byte
 	if !pin {
+		base := cur.Workstream.Base
+		if base == "" {
+			base = "main"
+		}
 		var v any
-		slot, v, err = in.value(ws)
+		slot, v, err = in.value(ws, base)
 		if err != nil || !validNonce.MatchString(in.Nonce) {
 			httpError(w, 400, errors.New("invalid delivery submission"))
 			return
@@ -444,7 +476,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if slot == "plan" && !cur.acceptsPlan(in.Layers) {
-		httpError(w, 400, errors.New("start a new plan at 1 with fresh names, or retain the surviving branches of the existing stack in order"))
+		httpError(w, 400, errors.New("start a new plan at 1 with fresh names, or retain the surviving branches of the existing stack in order (optionally appending new layers)"))
 		return
 	}
 	if busy {

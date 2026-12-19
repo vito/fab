@@ -95,7 +95,7 @@ func probeSpawn(ctx context.Context) error {
 	}
 
 	// 2. That conversation, then writeNote, planPullRequests and a reply.
-	branch := "fab/" + spawnWS + "/1-spawn-probe"
+	branch := "fab/" + spawnWS + "/spawn-probe"
 	args, _ := json.Marshal(map[string]any{"branches": []string{branch}, "titles": []string{"probe: nothing"}, "bodies": []string{"Nothing changes."}})
 	tail := []map[string]any{
 		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-note", "toolName": writeNote, "arguments": `{"id":"check","kind":"TASK","text":"Test the builder"}`}}},

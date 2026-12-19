@@ -15,15 +15,15 @@
 # docs on `step`.
 #
 # Delivery: the builder decides the shape (one pull request, or a stack of
-# them on fab/<ws>/1-<slug>, fab/<ws>/2-<slug>, ...) and writes each pull
-# request's title and body. It hands fab that plan, and its answers to the
-# gate's findings, with two narrow tools (delivery/: planPullRequests,
-# answerFinding); the runner snapshots accepted submissions in the event.
-# fab opens the pull requests itself, with
-# its own token, bottom-up, links a stack, and appends a deterministic
-# footer: all trace links, this layer's findings with how each was
-# addressed, and "Built by fab". A reporter agent then writes the final
-# report (report.html, kept by the runner) for the owner.
+# them, e.g. on fab/<ws>/<slug>) and writes each pull request's title and
+# body. It hands fab that plan, and its answers to the gate's findings, with
+# narrow tools (delivery/: planPullRequests, answerFinding); the runner
+# snapshots accepted submissions in the event. fab opens the pull requests
+# itself, with its own token, bottom-up, links a stack, and manages only the
+# deterministic footer inside fab:footer:start..fab:footer:end markers: all
+# trace links, this layer's findings with how each was addressed, and "Built
+# by fab". A reporter agent then writes the final report (report.html, kept
+# by the runner) for the owner.
 #
 # Structure: `step` first observes (effects: spawn a builder, read the
 # builder, its plan and the branches, run the reviewer gate, open or read
@@ -262,25 +262,27 @@ type Factory {
     -> "gate-incomplete"; no completed finder -> failed.
   - tick in deliver: for each layer, bottom-up, opens a draft pull request
     with gh (based on the layer below's branch; or finds the open one),
-    rewrites an open one's title and body after a later gate round (and its
-    base when it differs: a stacked one keeps its base, noted), or reads
-    its state into state.prs (state "OPEN" | "MERGED" | "CLOSED", draft,
-    head). Each body is the builder's, then fab's footer: Dagger
-    Cloud trace links (builders, each gate round's agents), this layer's
-    open findings with their screened public summaries, earlier rounds
-    folded with how each finding was addressed, "Built by fab".
-    Unattributed findings appear separately on the top pull request.
-    Never the brief, never a link to fab. A rewrite keeps the owner's text
-    outside fab's fab:start/fab:end markers. A stack is linked with `gh
-    stack link`; where stacks are not enabled (exit 9) each body above the bottom
-    starts "Depends on #N". Then a reporter agent writes the final report
-    (a delivered round without one), waited on in deliver and done; its
-    report comes back as report.html. Merging is the owner's: every
-    layer merged -> done. A merged stack prefix stays retired even if its
-    refs move; after full merger a steer starts on fresh names. A single-PR
-    plan can get a new PR on the same branch for work past the merged head.
-    One closed without merging -> a "pr-closed" question. A
-    poll gh cannot read is noted and retried; 5 in a row fail the delivery.
+    rewrites an open managed one's title and body when its planned text or
+    attachments changed (and its base when it differs: a stacked one keeps its
+    base, noted), refreshes only the footer inside fab:footer:start/end
+    markers when only findings, traces, or reviewed head changed (preserving
+    manual edits to title, body, and screenshots), or reads its state without
+    editing when untouched or `preserve`. Each footer holds Dagger Cloud trace
+    links (builders, each gate round's agents), this layer's open findings
+    with their screened public summaries, earlier rounds folded with how each
+    finding was addressed, and "Built by fab". Unattributed findings appear
+    separately on the top pull request. Never the brief, never a link to fab.
+    Legacy fab:start/fab:end and pre-marker descriptions are migrated cleanly
+    without losing owner prose. A stack is linked with `gh stack link`; where
+    stacks are not enabled (exit 9) each body above the bottom starts "Depends
+    on #N". Then a reporter agent writes the final report (a delivered round
+    without one), waited on in deliver and done; its report comes back as
+    report.html. Merging is the owner's: every layer merged -> done. A merged
+    stack prefix stays retired even if its refs move; after full merger a
+    steer starts on fresh names. A single-PR plan can get a new PR on the same
+    branch for work past the merged head. One closed without merging -> a
+    "pr-closed" question. A poll gh cannot read is noted and retried; 5 in a
+    row fail the delivery.
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
   - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
@@ -320,7 +322,7 @@ type Factory {
   runs (no spawn, gate, gh or send) and the step decides from these.
   """
   step(state: String!, event: String!, observed: String = null, provenance: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     if (s.schema != 1) {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
@@ -338,10 +340,11 @@ type Factory {
     }
     self.writer = e.writer
     self.submitted = e.delivery ?? Submissions()
+    let prov = provenanceOf(provenance)
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
-      return JSON.encode(decide(s, e, fake))
+      return JSON.encode(decide(s, e, fake, prov))
     }
     if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
       raise "runner did not supply a delivery snapshot"
@@ -349,9 +352,8 @@ type Factory {
     # A periodic tick is a liveness check until the builder settles. Do
     # not let even repo visibility discovery interrupt a live assignment.
     let busy = busyBuilder(s, e)
-    if (busy != null) { return JSON.encode(decide(s, e, busy)) }
+    if (busy != null) { return JSON.encode(decide(s, e, busy, prov)) }
     self.environments = e.environments
-    let prov = provenanceOf(provenance)
     let o = {
       # Discover once on intake, or on resuming a pre-existing workstream.
       # Don't make a PR poll or an idle tick depend on a new Git request.
@@ -372,7 +374,7 @@ type Factory {
         Observed(error: plain(err.message))
       }
     }
-    let d = decide(s, e, o)
+    let d = decide(s, e, o, prov)
     # Retire the single-use seats when the round ends, including a steer
     # superseding a paused reviewer. Only settlement events determine the
     # outcome; release must not turn an IDLE result into a failed review.
@@ -424,7 +426,7 @@ type Factory {
   For the runner's diagnostics and fab-dev's live check.
   """
   preflight(state: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     let tw = toolsWs.id
     # Builders' GitHub tools are builderGithub's, reported as builderGithub.
     let uris = ["dag://editor/agent", "dag://committer/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
@@ -475,7 +477,7 @@ type Factory {
   to false for a fresh checkout. Spawned builders get this directly, not via step.sends.
   """
   replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true): String! {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     if (!kickback and s.failure.phase == "build" and (s.ownerRepair != null or !(s.failure.steers ?? []).isEmpty)) {
       return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
     }
@@ -490,7 +492,7 @@ type Factory {
 
   """Preview the prior findings and author context passed to review."""
   reviewTask(state: String!): String! {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     let g = rechecks(s, s.lastGate)
     let previous = if (g == null) { "" } else { priorContext(g) }
     previous + "\n" + gateBriefing(s)
@@ -498,21 +500,22 @@ type Factory {
 
   """Preview the reporter's private assignment for the delivery checks."""
   reportTask(state: String!): String! {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     reporterTask(s, [])
   }
 
   """
   What a tick in deliver would do with gh, decided from the state alone (no
   effects): for each layer of the stack, bottom first, the action ("open",
-  "edit", "view", "reopen" or "merged"), the pull request's number, base,
-  and the title and body gh would write (with `provenance`'s trace links in
-  the footer). Pass `reopen: true` to preview a Reopen answer. An ordinary
-  tick also honors Reopen choices saved across an interrupted poll in this
-  delivery. JSON: [LayerAction...]. For diagnostics and fab-dev's checks.
+  "edit", "footer", "view", "reopen" or "merged"), the pull request's number,
+  base, and the title, description and footer gh would write (with
+  `provenance`'s trace links in the footer). Pass `reopen: true` to preview a
+  Reopen answer. An ordinary tick also honors Reopen choices saved across an
+  interrupted poll in this delivery. JSON: [LayerAction...]. For diagnostics
+  and fab-dev's checks.
   """
   deliverPlan(state: String!, provenance: String = null, reopen: Boolean! = false): String! {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     JSON.encode(deliverActions(s, provenanceOf(provenance), reopen))
   }
 
@@ -523,7 +526,7 @@ type Factory {
   checks of pullScript against a fake gh.
   """
   pullWith(state: String!, action: String!, gh: File!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     let a: LayerAction! = JSON.decode(action)
     let pr = pullAction(s, a, gh) rescue { err: Error! => return "ERROR: " + plain(err.message) }
     JSON.encode(pr)
@@ -534,13 +537,13 @@ type Factory {
   a reporter. Returns an observation for a canned step, like pullWith.
   """
   deliverWith(state: String!, gh: File!, reopen: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     JSON.encode(observeDeliver(s, Provenance(), reopen, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
   }
 
   """Exercise pre-observation merge discovery with fake gh, before a canned step."""
   refreshWith(state: String!, event: String!, gh: File!, builderState: String! = ""): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let s: State! = JSON.decode(state)
+    let s = decodeState(state)
     let e: Event! = JSON.decode(event)
     if (busyBuilder(s, e, builderState) != null) { return state }
     JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, gh))
@@ -813,7 +816,7 @@ type Factory {
       # relative to it, and its brief is of it.
       base = Dagger.notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)]).agent(base)
     }
-    base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).agent(base: base)
+    base = Dagger.delivery(workstream: s.workstream.wsid, base: s.workstream.base, fab: fabSvc, writer: writer).agent(base: base)
     let decided = scopeDecisions(s)
     let media = builderMedia(s.workstream.images, s.workstream.imageGroups)
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
@@ -933,13 +936,13 @@ type Factory {
     let opened = s.stackPending
     acts.each { planned =>
       if (pollError == "" and failure == "") {
-        # A lower edit may have found a merge since Gate. Derive the
-        # next base and dependency line from what GitHub just returned,
+        # A lower layer may have merged since Gate. Recompute this layer's
+        # action, base, and dependency line from what GitHub just returned,
         # including when retrying with an old ledger snapshot.
-        let a = planned
-        if (a.layer > 1) {
-          a.base = layerBase(after, a.layer)
-          a.body = layerBody(after, layersOf(after)[a.layer - 1]!, prov)
+        let a = if (planned.layer > 1) {
+          layerDeliverAction(after, layersOf(after)[planned.layer - 1]!, prov, reopen)
+        } else {
+          planned
         }
         let pr = pullAction(after, a, fakeGh) rescue {
           err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
@@ -960,7 +963,7 @@ type Factory {
           # Rewritten but left on another base: GitHub refuses to change
           # the base of a pull request in a stack (pullScript goes on with
           # its title and body).
-          if ((a.action == "open" or a.action == "edit") and pr.state == "OPEN" and pr.base != a.base) {
+          if ((a.action == "open" or a.action == "edit" or a.action == "footer") and pr.state == "OPEN" and pr.base != a.base) {
             notes += [`${pullLabel(pr)} stays based on ${pr.base}, not ${a.base}: GitHub does not let fab change the base of a pull request in a stack; change it there if it matters`]
           }
           # Merged, while a later round delivers (a steer's round finished
@@ -1021,15 +1024,34 @@ type Factory {
         let rewriteError = ""
         layersOf(marked).filter { l => l.layer > 1 }.each { l =>
           let p = latestPull(marked, l.branch)
-          if (p != null and p.state == "OPEN" and rewriteError == "") {
-            let updated = pullAction(marked, LayerAction(layer: l.layer, branch: l.branch, base: layerBase(marked, l.layer), action: "body", number: p.number, title: layerTitle(marked, l), body: layerBody(marked, l, prov)), fakeGh) rescue {
-              err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
-            }
-            if (updated.state == "ERROR") {
-              rewriteError = updated.url ?? "could not write stack dependency"
-            } else {
-              pulls += [updated]
-              rewriteError = deliveryHeadError(s, [updated]) ?? ""
+          if (p != null and p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "") {
+            let desc = layerDescription(marked, l)
+            # Only rewrite upper layers when stacks just became unsupported or
+            # this PR's description actually differs (e.g. missing/changed
+            # "Depends on #N"), so growing a stack never clobbers untouched layers.
+            if (s.stack != "unsupported" or p.body != desc) {
+              let foot = footerFor(marked, prov, l, null)
+              let updated = pullAction(marked, LayerAction(
+                pid: p.pid,
+                layer: l.layer,
+                branch: l.branch,
+                base: layerBase(marked, l.layer),
+                action: "body",
+                number: p.number,
+                title: layerTitle(marked, l),
+                body: [desc, "", foot].join("\n"),
+                description: desc,
+                footer: foot,
+                descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
+              ), fakeGh) rescue {
+                err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
+              }
+              if (updated.state == "ERROR") {
+                rewriteError = updated.url ?? "could not write stack dependency"
+              } else {
+                pulls += [updated]
+                rewriteError = deliveryHeadError(s, [updated]) ?? ""
+              }
             }
           }
         }
@@ -1057,24 +1079,28 @@ type Factory {
 
   # A layer's pull request, with gh: "open" opens the draft (or finds the
   # branch's open one and rewrites it), "edit" rewrites an open one's title,
-  # body and base (a stacked one keeps its base: see pullScript), "body" its
-  # body only, "reopen" reopens it, "view" reads it; each returns its
-  # number, URL, state, whether it is a draft, its head and base. A fakeGh
-  # (pullWith's) never sees the factory's token.
+  # body and base (a stacked one keeps its base: see pullScript), "footer"
+  # refreshes only the fab:footer block without touching title/body/screenshots,
+  # "body" rewrites its body only, "reopen" reopens it, "view" reads it; each
+  # returns its number, URL, state, whether it is a draft, its head and base.
+  # A fakeGh (pullWith's) never sees the factory's token.
   let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
     let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
     if (tok == null) {
       raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'"
     }
-    let slug = repoSlug(s.workstream.repo)
+    let existing = if (a.number != null) { s.prs.find { p => p.number == a.number } } else { latestPull(s, a.branch) }
+    let slug = repoSlug(if (existing != null and existing.repo != "") { existing.repo } else { s.workstream.repo })
+    let policy = if (a.descriptionPolicy != "") { a.descriptionPolicy } else if (existing != null and existing.descriptionPolicy != "") { existing.descriptionPolicy } else { "managed" }
     # The images the builder's own body references: fetched from fab, where
     # its planPullRequests carried them, for gh to attach in their place.
-    # Only when gh writes the body, and only from a plan the builder gave
-    # (planProblems checked those paths).
+    # Only when gh writes the full description (never on footer-only updates),
+    # and only from a plan the builder gave (planProblems checked those paths).
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
-    let writes = a.action == "open" or a.action == "edit" or a.action == "body"
-    let images = if (writes and p.byBuilder and mine != null) { Dagger.delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
+    let writesBody = a.action == "open" or a.action == "edit" or a.action == "body"
+    let writes = writesBody or a.action == "footer"
+    let images = if (writesBody and policy != "preserve" and p.byBuilder and mine != null) { Dagger.delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
     let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
       let f = fabSvc
       if (f == null) {
@@ -1094,15 +1120,20 @@ type Factory {
     # Attachments and earlier layers can take time. Recheck the surviving
     # plan immediately before each write, including a requested reopen.
     let refs = if (s.round.gate > 0) { activeLayers(s).map { l => l.branch + " " + l.head } } else { [] }
+    let descText = if (a.action == "footer" or a.action == "close") { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
+    let footText = if (policy == "preserve" or a.action == "close") { "" } else if (a.footer != "") { a.footer } else if (a.action == "footer") { a.body } else { "" }
     let ctr = withGh
       .withEnvVariable("REVIEWED", refs.join("\n"))
       .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
+      .withEnvVariable("POLICY", policy)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
       .withEnvVariable("BRANCH", a.branch)
       .withEnvVariable("BASE", a.base)
       .withEnvVariable("TITLE", a.title)
+      .withNewFile("/tmp/desc.md", descText)
+      .withNewFile("/tmp/footer.md", footText)
       .withNewFile("/tmp/body.md", a.body)
       .withEnvVariable("FAB_NONCE", Random.string)
       .withSecretVariable("GH_TOKEN", tok)
@@ -1113,16 +1144,22 @@ type Factory {
       raise `Gate BLOCK: convert PR #${n} to draft before retrying delivery`
     }
     Pull(
+      pid: `pr:${slug}#${toString(n)}`,
       repo: slug,
+      headRepo: if (existing != null and existing.headRepo != "") { existing.headRepo } else { slug },
       branch: a.branch,
       base: fields[5] ?? a.base,
       layer: a.layer,
       title: a.title,
+      body: if (writesBody and policy != "preserve") { descText } else { "" },
       number: n,
       url: fields[1] ?? "",
       state: (fields[2] ?? "").toUpper,
       draft: (fields[3] ?? "") == "true",
       head: fields[4] ?? "",
+      ownership: if (existing != null and existing.ownership != "") { existing.ownership } else { "owned" },
+      descriptionPolicy: policy,
+      createdBranch: if (existing != null and existing.createdBranch != null) { existing.createdBranch } else { true },
     )
   }
 
@@ -1239,6 +1276,12 @@ let checkoutRepo(url: String!, token: Secret, privateRepo: Boolean, service: Ser
       .withRemote(name: "origin", url: url)
   }
   git(url, experimentalServiceHost: service)
+}
+
+# Decode state JSON and apply schema-1 legacy migration on every entrypoint.
+let decodeState(raw: String!): State! {
+  let s: State! = JSON.decode(raw)
+  migrateState(s)
 }
 
 # state with these pull requests recorded, as decide would.
@@ -1432,40 +1475,165 @@ let pullScript: String! = """
       exit 1
     fi
   }
-  # fab's part of a body sits between these lines; whatever the owner
-  # writes above or below them stays when fab rewrites its part.
-  START='<!-- fab:start · edits between fab:start and fab:end are replaced; write above or below -->'
-  END='<!-- fab:end -->'
-  wrap() {
-    echo "$START"
-    # Markers copied into a plan body would nest.
-    grep -v -e '^<!-- fab:start' -e '^<!-- fab:end' /tmp/body.md || true
-    echo
-    echo "$END"
+  # Fab owns only the generated footer inside fab:footer:start..fab:footer:end.
+  # Title, body, and screenshots stay outside the markers so manual owner edits
+  # survive footer refreshes. Legacy fab:start..fab:end and pre-marker bodies
+  # migrate cleanly without losing owner prose.
+  FOOTER_START='<!-- fab:footer:start -->'
+  FOOTER_END='<!-- fab:footer:end -->'
+  trim_trailing_blanks() {
+    tr -d '\r' | awk '{ line[NR] = $0 } END { n = NR; while (n > 0 && line[n] == "") n--; for (i = 1; i <= n; i++) print line[i] }'
   }
-  # The new body of pull request $1, in /tmp/body.md: the current body
-  # outside the markers, fab's part between them. A body written before
-  # the markers keeps what follows its last "Built by fab." line.
-  compose() {
+  strip_markers() {
+    grep -v -e '^<!-- fab:start' -e '^<!-- fab:end' -e '^<!-- fab:footer:start' -e '^<!-- fab:footer:end' || true
+  }
+  wrap_footer() {
+    strip_markers < /tmp/footer.md | trim_trailing_blanks > /tmp/footer_clean.md
+    if [ -s /tmp/footer_clean.md ]; then
+      echo "$FOOTER_START"
+      cat /tmp/footer_clean.md
+      echo "$FOOTER_END"
+    fi
+  }
+  # Split a legacy body containing <sub>Built by fab.</sub> into $2 (before
+  # footer) and $3 (after footer). Preserves body prose and custom "---" rules
+  # by matching only the last "---" before "Built by fab." whose next non-blank
+  # line is a fab footer header.
+  split_legacy_footer() {
+    awk -v pre="$2" -v post="$3" '
+      { line[NR] = $0 }
+      index($0, "<sub>Built by fab.</sub>") == 1 { last = NR }
+      END {
+        if (!last) {
+          n = NR
+          while (n > 0 && line[n] == "") n--
+          for (i = 1; i <= n; i++) print line[i] > pre
+          printf "" > post
+          exit
+        }
+        start = last
+        for (i = last - 1; i >= 1; i--) {
+          if (line[i] == "---") {
+            j = i + 1
+            while (j <= last && line[j] == "") j++
+            if (index(line[j], "Traces: ") == 1 ||
+                index(line[j], "**Review gate round ") == 1 ||
+                index(line[j], "The review gate reached no verdict") == 1 ||
+                index(line[j], "<sub>Built by fab.</sub>") == 1) {
+              start = i
+              break
+            }
+          }
+        }
+        n = start - 1
+        while (n > 0 && line[n] == "") n--
+        for (i = 1; i <= n; i++) print line[i] > pre
+        printf "" > post
+        for (i = last + 1; i <= NR; i++) print line[i] > post
+      }
+    ' "$1"
+  }
+  # Assemble /tmp/body.md from $1 (top), wrapped /tmp/footer.md, and $2 (after).
+  assemble_body() {
+    trim_trailing_blanks < "$1" > /tmp/top_clean.md
+    wrap_footer > /tmp/foot_wrapped.md
+    : > /tmp/full.md
+    if [ -s /tmp/top_clean.md ]; then
+      cat /tmp/top_clean.md >> /tmp/full.md
+      if [ -s /tmp/foot_wrapped.md ]; then
+        echo >> /tmp/full.md
+      fi
+    fi
+    if [ -s /tmp/foot_wrapped.md ]; then
+      cat /tmp/foot_wrapped.md >> /tmp/full.md
+    fi
+    if [ -s "$2" ]; then
+      cat "$2" >> /tmp/full.md
+    fi
+    mv /tmp/full.md /tmp/body.md
+  }
+  compose_create() {
+    strip_markers < /tmp/desc.md | trim_trailing_blanks > /tmp/desc_clean.md
+    : > /tmp/empty_after.md
+    assemble_body /tmp/desc_clean.md /tmp/empty_after.md
+  }
+  read_live_body() {
     gh pr view "$1" --repo "$REPO" --json body --jq .body > /tmp/raw.md || exit 1
-    # Without its trailing blank lines, which gh adds to on every read.
-    tr -d '\r' < /tmp/raw.md | awk '{ line[NR] = $0 } END { n = NR; while (n > 0 && line[n] == "") n--; for (i = 1; i <= n; i++) print line[i] }' > /tmp/current.md
+    trim_trailing_blanks < /tmp/raw.md > /tmp/current.md
+  }
+  # Footer-only edit: keep the live PR body (including owner edits and uploaded
+  # screenshots) and replace/append only the fab:footer:start..end block.
+  compose_footer() {
+    read_live_body "$1"
+    : > /tmp/before.md
+    : > /tmp/after.md
+    if grep -q '^<!-- fab:footer:start' /tmp/current.md && grep -q '^<!-- fab:footer:end' /tmp/current.md; then
+      awk 'index($0, "<!-- fab:footer:start") == 1 { exit } { print }' /tmp/current.md > /tmp/before.md
+      awk 'done { print } index($0, "<!-- fab:footer:start") == 1 { inside = 1 } inside && index($0, "<!-- fab:footer:end") == 1 { done = 1; inside = 0 }' /tmp/current.md > /tmp/after.md
+    elif grep -q '^<!-- fab:start' /tmp/current.md && grep -q '^<!-- fab:end' /tmp/current.md; then
+      awk 'index($0, "<!-- fab:start") == 1 { exit } { print }' /tmp/current.md | trim_trailing_blanks > /tmp/leg_before.md
+      awk 'index($0, "<!-- fab:start") == 1 { inside = 1; next } inside && index($0, "<!-- fab:end") == 1 { inside = 0; exit } inside { print }' /tmp/current.md > /tmp/leg_inside.md
+      awk 'done { print } index($0, "<!-- fab:start") == 1 { inside = 1 } inside && index($0, "<!-- fab:end") == 1 { done = 1; inside = 0 }' /tmp/current.md > /tmp/leg_after.md
+      split_legacy_footer /tmp/leg_inside.md /tmp/in_pre.md /tmp/in_post.md
+      {
+        if [ -s /tmp/leg_before.md ]; then
+          cat /tmp/leg_before.md
+          if [ -s /tmp/in_pre.md ]; then echo; fi
+        fi
+        if [ -s /tmp/in_pre.md ]; then
+          cat /tmp/in_pre.md
+        fi
+      } > /tmp/before.md
+      # Trim blank-only padding inside legacy markers before combining with leg_after.
+      awk 'NF { seen = 1 } seen { print }' /tmp/in_post.md | trim_trailing_blanks > /tmp/in_post_clean.md
+      {
+        if [ -s /tmp/in_post_clean.md ]; then
+          cat /tmp/in_post_clean.md
+        fi
+        if [ -s /tmp/leg_after.md ]; then
+          cat /tmp/leg_after.md
+        fi
+      } > /tmp/after.md
+    elif grep -q '^<sub>Built by fab[.]</sub>' /tmp/current.md; then
+      split_legacy_footer /tmp/current.md /tmp/before.md /tmp/after.md
+    else
+      cp /tmp/current.md /tmp/before.md
+    fi
+    assemble_body /tmp/before.md /tmp/after.md
+  }
+  # Full edit (explicit title/body revision): write the new description outside
+  # markers and the footer inside fab:footer:start..end, preserving owner prose
+  # outside legacy fab:start..fab:end or after fab:footer:end / Built by fab.
+  compose_full() {
+    read_live_body "$1"
     : > /tmp/before.md
     : > /tmp/after.md
     if grep -q '^<!-- fab:start' /tmp/current.md && grep -q '^<!-- fab:end' /tmp/current.md; then
-      awk 'index($0, "<!-- fab:start") == 1 { exit } { print }' /tmp/current.md > /tmp/before.md
+      awk 'index($0, "<!-- fab:start") == 1 { exit } { print }' /tmp/current.md | trim_trailing_blanks > /tmp/before.md
       awk 'done { print } index($0, "<!-- fab:start") == 1 { inside = 1 } inside && index($0, "<!-- fab:end") == 1 { done = 1; inside = 0 }' /tmp/current.md > /tmp/after.md
-    else
+    elif grep -q '^<!-- fab:footer:start' /tmp/current.md && grep -q '^<!-- fab:footer:end' /tmp/current.md; then
+      awk 'done { print } index($0, "<!-- fab:footer:start") == 1 { inside = 1 } inside && index($0, "<!-- fab:footer:end") == 1 { done = 1; inside = 0 }' /tmp/current.md > /tmp/after.md
+    elif grep -q '^<sub>Built by fab[.]</sub>' /tmp/current.md; then
       awk '{ line[NR] = $0 } index($0, "<sub>Built by fab.</sub>") == 1 { last = NR } END { if (last) for (i = last + 1; i <= NR; i++) print line[i] }' /tmp/current.md > /tmp/after.md
     fi
-    { cat /tmp/before.md; wrap; cat /tmp/after.md; } > /tmp/full.md
-    mv /tmp/full.md /tmp/body.md
+    strip_markers < /tmp/desc.md | trim_trailing_blanks > /tmp/desc_clean.md
+    {
+      if [ -s /tmp/before.md ]; then
+        cat /tmp/before.md
+        if [ -s /tmp/desc_clean.md ]; then echo; fi
+      fi
+      if [ -s /tmp/desc_clean.md ]; then
+        cat /tmp/desc_clean.md
+      fi
+    } > /tmp/combined_top.md
+    assemble_body /tmp/combined_top.md /tmp/after.md
   }
   # Rewrite pull request $1's title and body (the rest: --attach args), and
   # its base only when that differs: GitHub refuses any base update to a
   # pull request in a stack, even to the base it has. A stacked one keeps
   # its base (the factory notes it), and gets its title and body.
   rewrite() {
+    [ "$POLICY" = preserve ] && return 0
     n=$1
     shift
     info=$(gh pr view "$n" --repo "$REPO" --json state,isDraft,baseRefName --jq '[.state,.isDraft,.baseRefName] | @tsv')
@@ -1475,7 +1643,7 @@ let pullScript: String! = """
     [ "$state" = OPEN ] || return 0
     check_draft "$n" "$draft"
     check_heads
-    compose "$n"
+    compose_full "$n"
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -1486,14 +1654,36 @@ let pullScript: String! = """
     fi
     gh pr edit "$n" --repo "$REPO" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
   }
+  # Footer-only update on pull request $1: never touches title, body prose, or
+  # screenshots; updates base only when it differs (keeping stacked base).
+  footer_edit() {
+    [ "$POLICY" = preserve ] && return 0
+    n=$1
+    info=$(gh pr view "$n" --repo "$REPO" --json state,isDraft,baseRefName --jq '[.state,.isDraft,.baseRefName] | @tsv')
+    read -r state draft cur <<EOF
+  $info
+  EOF
+    [ "$state" = OPEN ] || return 0
+    check_draft "$n" "$draft"
+    check_heads
+    compose_footer "$n"
+    if [ "$cur" != "$BASE" ]; then
+      if gh pr edit "$n" --repo "$REPO" --base "$BASE" --body-file /tmp/body.md >/tmp/edit.log 2>&1; then
+        cat /tmp/edit.log >&2
+        return 0
+      fi
+      cat /tmp/edit.log >&2
+      grep -q 'part of a stack' /tmp/edit.log || return 1
+    fi
+    gh pr edit "$n" --repo "$REPO" --body-file /tmp/body.md >&2
+  }
   num="$NUM"
   case "$ACTION" in
   open)
     num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
     if [ -z "$num" ]; then
       check_heads
-      wrap > /tmp/full.md
-      mv /tmp/full.md /tmp/body.md
+      compose_create
       url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
@@ -1503,17 +1693,24 @@ let pullScript: String! = """
   edit)
     rewrite "$num" "$@"
     ;;
+  footer)
+    footer_edit "$num"
+    ;;
   body|reopen)
-    if [ "$DRAFT_ONLY" = 1 ]; then
-      draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
-      check_draft "$num" "$draft"
-    fi
-    check_heads
-    if [ "$ACTION" = body ]; then
-      compose "$num"
-      gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+    if [ "$ACTION" = body ] && [ "$POLICY" = preserve ]; then
+      :
     else
-      gh pr reopen "$num" --repo "$REPO" >&2
+      if [ "$DRAFT_ONLY" = 1 ]; then
+        draft=$(gh pr view "$num" --repo "$REPO" --json isDraft --jq .isDraft)
+        check_draft "$num" "$draft"
+      fi
+      check_heads
+      if [ "$ACTION" = body ]; then
+        compose_full "$num"
+        gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md "$@" >&2
+      else
+        gh pr reopen "$num" --repo "$REPO" >&2
+      fi
     fi
     ;;
   close)

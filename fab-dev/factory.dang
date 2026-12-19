@@ -22,7 +22,7 @@ let briefText: String! = "README says 'fabb'"
 
 let builderH: String! = "builder-handle-1"
 let reporterH: String! = "reporter-handle-1"
-let branch1: String! = "fab/typo/1-fix-the-typo-in-readme"
+let branch1: String! = "fab/typo/fix-the-typo-in-readme"
 
 let ev(kind: String!): String! {
   JSON.encode({{kind}})
@@ -114,11 +114,11 @@ let checkAgainstMachine(f: Dagger.Factory!, before: String!, out: String!): Bool
 }
 
 # What a tick in deliver would do, per deliverPlan.
-let deliverPlanOf(f: Dagger.Factory!, s: String!, provenance: String!): [{{layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!}}!]! {
+let deliverPlanOf(f: Dagger.Factory!, s: String!, provenance: String!): [{{id: String!, layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!, description: String!, footer: String!, descriptionPolicy: String!}}!]! {
   JSON.decode(f.deliverPlan(state: s, provenance: provenance))
 }
 
-let plan(f: Dagger.Factory!, s: String!): {{layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!}}! {
+let plan(f: Dagger.Factory!, s: String!): {{id: String!, layer: Int!, branch: String!, base: String!, action: String!, number: Int, title: String!, body: String!, description: String!, footer: String!, descriptionPolicy: String!}}! {
   deliverPlanOf(f, s, "")[0]!
 }
 
@@ -223,7 +223,7 @@ let checkFactoryPreflight(source: Workspace!): String! {
   let p: {{repo: String!, branch: String!, baseHead: String!, branchHead: String!, tools: [String!]!, gateMaxRounds: Int!, builderGithub: String!}}! = JSON.decode(
     f.preflight(state),
   )
-  assert { p.repo == "vito/fab" and p.branch == "fab/preflight/1-preflight-probe" }
+  assert { p.repo == "vito/fab" and p.branch == "fab/preflight/preflight-probe" }
   assert { p.baseHead.length == 40 }
   assert { p.branchHead == "" }
   assert(message: p.tools.join(", ")) { p.tools.length == 6 }
@@ -725,8 +725,12 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
     "h2",
   )))
   let atDeliver = nextState(stepOf(f, round2, ev("tick"), gateSaid("h2", passReport)))
-  # Round 2 delivers: the open one is rewritten (title, body), not reopened.
-  assert { plan(f, atDeliver).action == "edit" and plan(f, atDeliver).number == 7 }
+  # Round 2 delivers: same title/body -> footer-only update, not full rewrite or reopen.
+  assert { plan(f, atDeliver).action == "footer" and plan(f, atDeliver).number == 7 }
+  # Explicit text revision -> full edit.
+  let revisedText = nextState(stepOf(f, steered, settledEv(builderH), idle("footer", "h2").replace("Fixes README.", "Fixes README and footer.")))
+  let atRevised = nextState(stepOf(f, revisedText, ev("tick"), gateSaid("h2", passReport)))
+  assert { plan(f, atRevised).action == "edit" and plan(f, atRevised).number == 7 }
   let late = JSON.encode({{
     pulls: [
       {{
@@ -937,9 +941,15 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
     "",
   )))
   assert { unpushed.state.failure!.error.contains("without pushing to fab/typo/2-docs") }
-  let bad = stackPlan("s1", "s2").replace("fab/typo/2-docs", "feature/docs")
+  # Arbitrary valid branch names are accepted; invalid git refs and base are refused.
+  let arbitrary = stackPlan("s1", "s2").replace("fab/typo/2-docs", "feature/docs")
+  assert { parsed(stepOf(f, started, settledEv(builderH), arbitrary)).transitions.map { t => [t.from, t.to] } == [["build", "gate"]] }
+  let bad = stackPlan("s1", "s2").replace("fab/typo/2-docs", "feature..docs")
   let rb = parsed(stepOf(f, started, settledEv(builderH), bad))
-  assert(message: rb.state.failure!.error) { rb.state.failure!.error.contains("plan is unusable") and rb.state.failure!.error.contains("fab/typo/2-") }
+  assert(message: rb.state.failure!.error) { rb.state.failure!.error.contains("plan is unusable") and rb.state.failure!.error.contains("valid git branch name") }
+  let baseBranchPlan = stackPlan("s1", "s2").replace("fab/typo/1-core", "main")
+  let rbase = parsed(stepOf(f, started, settledEv(builderH), baseBranchPlan))
+  assert(message: rbase.state.failure!.error) { rbase.state.failure!.error.contains("plan is unusable") and rbase.state.failure!.error.contains("base branch main") }
 
   # Gate PASS -> deliver: two drafts, bottom-up, each on the layer below.
   let inDeliver = nextState(stepOf(f, nextState(o1), ev("tick"), gateSaid(
@@ -1399,6 +1409,7 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
       'api '*'/heads/fab/typo/2-docs '*) echo s4 ;;
       'pr create '*--base\ main*) echo u13 ;;
       'pr create '*--base\ fab/typo/1-revised*)
+        grep -q 'Depends on #13' /tmp/body.md || exit 1
         grep -q 'Revised docs.' /tmp/body.md || exit 1
         echo u14 ;;
       'pr view u13 '*) echo 13 ;;
@@ -1408,26 +1419,24 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
         head=s4
         if [ "$ACTION" = race ]; then head=moved; fi
         printf '14\tu14\tOPEN\ttrue\t%s\tfab/typo/1-revised\n' "$head" ;;
-      'pr edit 14 '*) grep -q 'Depends on #13' /tmp/body.md ;;
       'pr view 11 '*headRefOid*) printf '11\tu11\tCLOSED\ttrue\ts1\tmain\n' ;;
       'pr view 11 '*) echo OPEN ;;
       'pr close 11 '*) ;;
       *) echo "unexpected: $*" >&2; exit 1 ;;
     esac
   ''').file("gh")
-  # Race the final PR read on creation and, separately, on the dependency
-  # rewrite. Reject in the observer before reporting, not just at commit.
-  ["open", "body"].each { action =>
-    let script = revisedGh.contents.replace("= race", "= " + action)
-    let raced = f.deliverWith(state: changedRound, gh: directory.withNewFile(
-      "gh",
-      script,
-    ).file("gh"))
-    let obs: {{error: String, pulls: [{{number: Int!}}!]!}}! = JSON.decode(raced)
-    assert(message: raced) { (obs.error ?? "").contains("2-docs moved after review") and obs.pulls.length == (if (action == "open") { 3 } else { 4 }) }
-    let refused = parsed(stepOf(f, changedRound, ev("tick"), raced)).state
-    assert { refused.workstream.phase == "failed" and refused.synced < 2 and refused.prs.any { p => p.number == 14 } }
-  }
+  # Race the final PR read on creation (Depends on #13 is already written at
+  # create time on an unsupported stack, so no redundant body rewrite runs).
+  # Reject in the observer before reporting, not just at commit.
+  let script = revisedGh.contents.replace("= race", "= open")
+  let raced = f.deliverWith(state: changedRound, gh: directory.withNewFile(
+    "gh",
+    script,
+  ).file("gh"))
+  let obs: {{error: String, pulls: [{{number: Int!}}!]!}}! = JSON.decode(raced)
+  assert(message: raced) { (obs.error ?? "").contains("2-docs moved after review") and obs.pulls.length == 3 }
+  let refused = parsed(stepOf(f, changedRound, ev("tick"), raced)).state
+  assert { refused.workstream.phase == "failed" and refused.synced < 2 and refused.prs.any { p => p.number == 14 } }
   let redelivered = stepOf(f, changedRound, ev("tick"), f.deliverWith(
     state: changedRound,
     gh: revisedGh,
@@ -1917,6 +1926,356 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
     parsed(stepOf(f, resteered, settledEv(builderH), suffix.replace("2-docs", "2-other"))).state.workstream.phase == "failed"
   }
 
+  # 3-PR stack: when round 2 only changes layer 2 (and rebases layer 3),
+  # deliver makes ZERO gh pr edit calls on layer 1, updates only the footer on
+  # layers 2 and 3 (preserving manual owner edits), and keeps layer 1's
+  # lastSyncedRound at 1 until a later round actually affects layer 1.
+  let threePlan(h1: String!, h2: String!, h3: String!, t2: String! = "api: add endpoint"): String! {
+    JSON.encode({{
+      builderState: "IDLE",
+      builderReply: "Built 3 layers.",
+      baseHead: "b0",
+      head: h3,
+      plan: {{
+        byBuilder: true,
+        layers: [
+          {{layer: 1, branch: "fab/typo/core", title: "core: base types", body: "Core types.", head: h1}},
+          {{layer: 2, branch: "fab/typo/api", title: t2, body: "API layer.", head: h2}},
+          {{layer: 3, branch: "fab/typo/ui", title: "ui: render view", body: "UI layer.", head: h3}},
+        ]
+      }}
+    }})
+  }
+  let threeBuilt = nextState(stepOf(f, started, settledEv(builderH), threePlan("h1", "h2", "h3")))
+  let reviewOf(head: String!, findings: [String!]!): String! {
+    `{"head":"${head}","review":{"run":"${head}","answered":2,"complete":true,"body":"ok","findings":[${findings.join(",")}]}}`
+  }
+  let threeGate1 = nextState(stepOf(f, threeBuilt, ev("tick"), reviewOf("h3", [])))
+  let threeOpened = nextState(stepOf(f, threeGate1, ev("tick"), JSON.encode({{
+    pulls: [
+      {{repo: "vito/fab", branch: "fab/typo/core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", draft: true, head: "h1"}},
+      {{repo: "vito/fab", branch: "fab/typo/api", base: "fab/typo/core", layer: 2, number: 12, url: "u12", state: "OPEN", draft: true, head: "h2"}},
+      {{repo: "vito/fab", branch: "fab/typo/ui", base: "fab/typo/api", layer: 3, number: 13, url: "u13", state: "OPEN", draft: true, head: "h3"}},
+    ],
+    stackLink: "linked"
+  }})))
+  # Steer: only layer 2 commits change (h2 -> h2b) and layer 3 rebases (h3 -> h3b).
+  let threeSteered = nextState(stepOf(f, threeOpened, steerEv("Fix layer 2"), none))
+  let threeBuilt2 = nextState(stepOf(f, threeSteered, settledEv(builderH), threePlan("h1", "h2b", "h3b")))
+  let threeDeliver2 = nextState(stepOf(f, threeBuilt2, ev("tick"), reviewOf("h3b", [])))
+  let plan2 = deliverPlanOf(f, threeDeliver2, "")
+  assert(message: toString(plan2.map { a => [a.branch, a.action] })) {
+    plan2.map { a => [a.branch, a.action] } == [["fab/typo/core", "view"], ["fab/typo/api", "footer"], ["fab/typo/ui", "footer"]]
+  }
+  # If layer 2 ALSO revised its title, layer 1 is still "view", layer 2 is "edit", layer 3 is "footer".
+  let threeBuilt2Text = nextState(stepOf(f, threeSteered, settledEv(builderH), threePlan("h1", "h2b", "h3b", "api: revised title")))
+  let threeDeliver2Text = nextState(stepOf(f, threeBuilt2Text, ev("tick"), reviewOf("h3b", [])))
+  assert {
+    deliverPlanOf(f, threeDeliver2Text, "").map { a => [a.branch, a.action] } == [["fab/typo/core", "view"], ["fab/typo/api", "edit"], ["fab/typo/ui", "footer"]]
+  }
+  # Run observeDeliver against a strict fake gh that FAILS if `pr edit 11` is
+  # ever called, and verifies layers 2 and 3 receive footer-only edits (no --title)
+  # that preserve manual owner edits to their bodies.
+  let noEditLayer1Gh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/fab/typo/core '*) echo h1 ;;
+      'api '*'/heads/fab/typo/api '*) echo h2b ;;
+      'api '*'/heads/fab/typo/ui '*) echo h3b ;;
+      'pr edit 11 '*) echo "FORBIDDEN: edited untouched layer 1" >&2; exit 1 ;;
+      'pr view 11 '*headRefOid*) printf '11\tu11\tOPEN\ttrue\th1\tmain\n' ;;
+      'pr view 12 '*state,isDraft,baseRefName*) echo OPEN true fab/typo/core ;;
+      'pr view 12 '*--json\ body*) printf 'Owner manual edit on PR 12.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 12 '*--title*) echo "FORBIDDEN: footer-only edit passed --title on PR 12" >&2; exit 1 ;;
+      'pr edit 12 '*)
+        grep -q 'Owner manual edit on PR 12.' /tmp/body.md || { echo "lost owner edit on PR 12" >&2; exit 1; }
+        grep -q 'Review gate round 2: PASS' /tmp/body.md || { echo "missing round 2 footer on PR 12" >&2; exit 1; }
+        ;;
+      'pr view 12 '*headRefOid*) printf '12\tu12\tOPEN\ttrue\th2b\tfab/typo/core\n' ;;
+      'pr view 13 '*state,isDraft,baseRefName*) echo OPEN true fab/typo/api ;;
+      'pr view 13 '*--json\ body*) printf 'Owner manual edit on PR 13.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 13 '*--title*) echo "FORBIDDEN: footer-only edit passed --title on PR 13" >&2; exit 1 ;;
+      'pr edit 13 '*)
+        grep -q 'Owner manual edit on PR 13.' /tmp/body.md || { echo "lost owner edit on PR 13" >&2; exit 1; }
+        grep -q 'Review gate round 2: PASS' /tmp/body.md || { echo "missing round 2 footer on PR 13" >&2; exit 1; }
+        ;;
+      'pr view 13 '*headRefOid*) printf '13\tu13\tOPEN\ttrue\th3b\tfab/typo/api\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let obs2 = f.deliverWith(state: threeDeliver2, gh: noEditLayer1Gh)
+  let threeSynced2 = nextState(stepOf(f, threeDeliver2, ev("tick"), obs2))
+  let prMeta: {{prs: [{{id: String!, headRepo: String!, ownership: String!, descriptionPolicy: String!, createdBranch: Boolean!, lastReviewedHead: String!, lastSyncedHead: String!, lastSyncedRound: Int!}}!]!}}! = JSON.decode(threeSynced2)
+  assert(message: threeSynced2) {
+    prMeta.prs.map { p => [p.id, p.headRepo, p.ownership, p.descriptionPolicy, toString(p.createdBranch), p.lastSyncedHead, toString(p.lastSyncedRound)] } == [
+      ["pr:vito/fab#11", "vito/fab", "owned", "managed", "true", "h1", "1"],
+      ["pr:vito/fab#12", "vito/fab", "owned", "managed", "true", "h2b", "2"],
+      ["pr:vito/fab#13", "vito/fab", "owned", "managed", "true", "h3b", "2"],
+    ]
+  }
+  # Round 3: a finding attributed to layer 1 (without changing layer 1's commits
+  # or text) triggers a footer-only update on layer 1 (not view, not edit).
+  let threeSteered3 = nextState(stepOf(f, threeSynced2, steerEv("Check again"), none))
+  let threeBuilt3 = nextState(stepOf(f, threeSteered3, settledEv(builderH), threePlan("h1", "h2b", "h3b")))
+  let layer1Finding = JSON.encode({{
+    path: "core.go", layer: 1, severity: "NIT", line: 5, claim: "nit on core",
+    evidence: "q", worth: "w", fix: "f", fixKind: "change", reproduction: "",
+    anchored: true, causedByChange: true, finders: ["one"], sources: [1]
+  }})
+  let threeDeliver3 = nextState(stepOf(f, threeBuilt3, ev("tick"), reviewOf("h3b", [layer1Finding])))
+  assert {
+    deliverPlanOf(f, threeDeliver3, "").map { a => [a.branch, a.action] } == [["fab/typo/core", "footer"], ["fab/typo/api", "view"], ["fab/typo/ui", "view"]]
+  }
+
+  # Regression #1: once s.synced == s.round.gate, an untouched layer that stayed
+  # at an older lastSyncedRound (e.g. L1=1, L2=1, L3=2, synced=2) must remain
+  # strictly read-only ("view") during merge polls even when a lower layer merges
+  # and the owner rebases L2 onto main (or on stack == "unsupported").
+  let syncedStaggered = JSON.encode({{
+    schema: 1,
+    workstream: {{id: "typo", title: "Fix", repo: "vito/fab", base: "main", phase: "deliver"}},
+    round: {{build: 2, gate: 2}},
+    synced: 2,
+    stack: "unsupported",
+    lastGate: {{round: 2, head: "h3b", verdict: "PASS", branches: ["fab/typo/core", "fab/typo/api", "fab/typo/ui"], boundaries: ["h1", "h2"]}},
+    gates: [
+      {{round: 1, head: "h3", verdict: "PASS", branches: ["fab/typo/core", "fab/typo/api", "fab/typo/ui"], boundaries: ["h1", "h2"]}},
+      {{round: 2, head: "h3b", verdict: "PASS", branches: ["fab/typo/core", "fab/typo/api", "fab/typo/ui"], boundaries: ["h1", "h2"]}},
+    ],
+    plan: {{
+      byBuilder: true,
+      layers: [
+        {{layer: 1, branch: "fab/typo/core", title: "core", body: "Core.", head: "h1"}},
+        {{layer: 2, branch: "fab/typo/api", title: "api", body: "API.", head: "h2"}},
+        {{layer: 3, branch: "fab/typo/ui", title: "ui", body: "UI.", head: "h3b"}},
+      ]
+    }},
+    prs: [
+      {{id: "pr:vito/fab#11", repo: "vito/fab", headRepo: "vito/fab", branch: "fab/typo/core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", draft: true, head: "h1", title: "core", body: "Core.", ownership: "owned", descriptionPolicy: "managed", createdBranch: true, lastSyncedHead: "h1", lastSyncedRound: 1}},
+      {{id: "pr:vito/fab#12", repo: "vito/fab", headRepo: "vito/fab", branch: "fab/typo/api", base: "fab/typo/core", layer: 2, number: 12, url: "u12", state: "OPEN", draft: true, head: "h2", title: "api", body: "Depends on #11\n\nAPI.", ownership: "owned", descriptionPolicy: "managed", createdBranch: true, lastSyncedHead: "h2", lastSyncedRound: 1}},
+      {{id: "pr:vito/fab#13", repo: "vito/fab", headRepo: "vito/fab", branch: "fab/typo/ui", base: "fab/typo/api", layer: 3, number: 13, url: "u13", state: "OPEN", draft: true, head: "h3b", title: "ui", body: "Depends on #12\n\nUI.", ownership: "owned", descriptionPolicy: "managed", createdBranch: true, lastSyncedHead: "h3b", lastSyncedRound: 2}},
+    ]
+  }})
+  let ownerRebasedPollGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr edit '*) echo "FORBIDDEN: edit during read-only merge poll: $*" >&2; exit 1 ;;
+      'pr view 11 '*headRefOid*) printf '11\tu11\tMERGED\tfalse\th1\tmain\n' ;;
+      'pr view 12 '*headRefOid*) printf '12\tu12\tOPEN\ttrue\th2_owner_rebased\tmain\n' ;;
+      'pr view 13 '*headRefOid*) printf '13\tu13\tOPEN\ttrue\th3b\tfab/typo/api\n' ;;
+      *) echo "unexpected gh call during poll: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let rebasedPollObs = f.deliverWith(state: syncedStaggered, gh: ownerRebasedPollGh)
+  let rebasedPollRes = parsed(stepOf(f, syncedStaggered, ev("tick"), rebasedPollObs))
+  assert(message: rebasedPollObs) {
+    rebasedPollRes.state.workstream.phase == "deliver"
+      and rebasedPollRes.state.prs.map { p => p.state } == ["MERGED", "OPEN", "OPEN"]
+  }
+  assert { deliverPlanOf(f, nextState(stepOf(f, syncedStaggered, ev("tick"), rebasedPollObs)), "").map { a => a.action } == ["merged", "view", "view"] }
+  # A preserve/external PR merged at an owner-updated head must resolve as "merged", never "open".
+  let preserveMerged = JSON.encode({{
+    schema: 1,
+    workstream: {{id: "typo", title: "Fix", repo: "vito/fab", base: "main", phase: "deliver"}},
+    round: {{build: 1, gate: 1}},
+    synced: 1,
+    plan: {{byBuilder: true, layers: [{{layer: 1, branch: "ext/pr", title: "Ext", body: "Ext.", head: "e1"}}]}},
+    prs: [{{
+      id: "pr:vito/fab#55", repo: "vito/fab", headRepo: "other/fab", branch: "ext/pr", base: "main",
+      layer: 1, number: 55, url: "u55", state: "MERGED", draft: false, head: "e_owner_rebased",
+      ownership: "external", descriptionPolicy: "preserve", createdBranch: false, lastSyncedRound: 0
+    }}]
+  }})
+  assert { deliverPlanOf(f, preserveMerged, "").map { a => a.action } == ["merged"] }
+
+  # Regression #2: on stack == "unsupported", growing a stack by opening a new
+  # top layer (#13) must NOT rewrite untouched layer 2 (#12) in finishDelivery.
+  let growUnsupported = JSON.encode({{
+    schema: 1,
+    workstream: {{id: "typo", title: "Fix", repo: "vito/fab", base: "main", phase: "deliver"}},
+    round: {{build: 2, gate: 2}},
+    synced: 1,
+    stack: "unsupported",
+    lastGate: {{round: 2, head: "h3", verdict: "PASS", branches: ["fab/typo/core", "fab/typo/api", "fab/typo/ui"], boundaries: ["h1", "h2"]}},
+    gates: [
+      {{round: 1, head: "h2", verdict: "PASS", branches: ["fab/typo/core", "fab/typo/api"], boundaries: ["h1"]}},
+      {{round: 2, head: "h3", verdict: "PASS", branches: ["fab/typo/core", "fab/typo/api", "fab/typo/ui"], boundaries: ["h1", "h2"]}},
+    ],
+    plan: {{
+      byBuilder: true,
+      layers: [
+        {{layer: 1, branch: "fab/typo/core", title: "core", body: "Core.", head: "h1"}},
+        {{layer: 2, branch: "fab/typo/api", title: "api", body: "API.", head: "h2"}},
+        {{layer: 3, branch: "fab/typo/ui", title: "ui", body: "UI.", head: "h3"}},
+      ]
+    }},
+    prs: [
+      {{id: "pr:vito/fab#11", repo: "vito/fab", headRepo: "vito/fab", branch: "fab/typo/core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", draft: true, head: "h1", title: "core", body: "Core.", ownership: "owned", descriptionPolicy: "managed", createdBranch: true, lastSyncedHead: "h1", lastSyncedRound: 1}},
+      {{id: "pr:vito/fab#12", repo: "vito/fab", headRepo: "vito/fab", branch: "fab/typo/api", base: "fab/typo/core", layer: 2, number: 12, url: "u12", state: "OPEN", draft: true, head: "h2", title: "api", body: "Depends on #11\n\nAPI.", ownership: "owned", descriptionPolicy: "managed", createdBranch: true, lastSyncedHead: "h2", lastSyncedRound: 1}},
+    ]
+  }})
+  assert { deliverPlanOf(f, growUnsupported, "").map { a => a.action } == ["view", "view", "open"] }
+  let growUnsupportedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/fab/typo/core '*) echo h1 ;;
+      'api '*'/heads/fab/typo/api '*) echo h2 ;;
+      'api '*'/heads/fab/typo/ui '*) echo h3 ;;
+      'pr edit 11 '*|'pr edit 12 '*) echo "FORBIDDEN: rewrote untouched layer on unsupported stack: $*" >&2; exit 1 ;;
+      'pr view 11 '*headRefOid*) printf '11\tu11\tOPEN\ttrue\th1\tmain\n' ;;
+      'pr view 12 '*headRefOid*) printf '12\tu12\tOPEN\ttrue\th2\tfab/typo/core\n' ;;
+      'pr list '*) ;;
+      'pr create '*)
+        grep -q 'Depends on #12' /tmp/body.md || { echo "missing Depends on #12 on new layer 3" >&2; exit 1; }
+        echo u13 ;;
+      'pr view u13 '*) echo 13 ;;
+      'pr view 13 '*headRefOid*) printf '13\tu13\tOPEN\ttrue\th3\tfab/typo/api\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let growUnsupportedObs = f.deliverWith(state: growUnsupported, gh: growUnsupportedGh)
+  let growUnsupportedDone = nextState(stepOf(f, growUnsupported, ev("tick"), growUnsupportedObs))
+  let growMeta: {{prs: [{{number: Int!, lastSyncedRound: Int!}}!]!}}! = JSON.decode(growUnsupportedDone)
+  assert(message: growUnsupportedObs) {
+    growMeta.prs.map { p => [toString(p.number), toString(p.lastSyncedRound)] } == [["11", "1"], ["12", "1"], ["13", "2"]]
+  }
+
+  # Regression #3: legacy schema-1 state upgraded with an unsynced round
+  # (synced < round.gate or round.build > synced) must NOT backfill the new
+  # round's plan into prs[].body/images, so deliver emits "edit" and preserves
+  # revised descriptions and screenshots.
+  let legacyUnsynced = JSON.encode({{
+    schema: 1,
+    workstream: {{id: "typo", title: "Fix", repo: "vito/fab", base: "main", phase: "deliver"}},
+    round: {{build: 2, gate: 2}},
+    synced: 1,
+    lastGate: {{round: 2, head: "h2", verdict: "PASS", branches: ["fab/typo/1-core"]}},
+    gates: [
+      {{round: 1, head: "h1", verdict: "PASS", branches: ["fab/typo/1-core"]}},
+      {{round: 2, head: "h2", verdict: "PASS", branches: ["fab/typo/1-core"]}},
+    ],
+    plan: {{
+      byBuilder: true,
+      images: "new-shots",
+      layers: [{{layer: 1, branch: "fab/typo/1-core", title: "Revised title", body: "Revised body.\n![shot](tmp/shot.png)", head: "h2"}}]
+    }},
+    prs: [
+      {{repo: "vito/fab", branch: "fab/typo/1-core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", draft: true, head: "h1"}}
+    ]
+  }})
+  assert { deliverPlanOf(f, legacyUnsynced, "").map { a => a.action } == ["edit"] }
+
+  # Partially merged stack can grow by appending a new layer (with an arbitrary
+  # branch name) on top of surviving layers, while still refusing merged branch reuse.
+  let growBuilt = stepOf(f, resteered, settledEv(builderH), JSON.encode({{
+    builderState: "IDLE",
+    builderReply: "Added a third layer on top of surviving layer 2.",
+    baseHead: "b0",
+    head: "s4",
+    plan: {{
+      byBuilder: true,
+      layers: [
+        {{layer: 1, branch: "fab/typo/2-docs", title: "docs: say fab, not fabb", body: "Fixes README.", head: "s3"}},
+        {{layer: 2, branch: "feature/extra", title: "extra: follow-up layer", body: "Builds on docs.", head: "s4"}},
+      ]
+    }}
+  }}))
+  let rGrow = parsed(growBuilt)
+  assert(message: rGrow.state.failure.error ?? "") {
+    rGrow.transitions.map { t => [t.from, t.to] } == [["build", "gate"]]
+      and rGrow.state.plan!.layers.map { l => [toString(l.layer), l.branch, l.head] } == [
+        ["1", "fab/typo/1-core", "s1"],
+        ["2", "fab/typo/2-docs", "s3"],
+        ["3", "feature/extra", "s4"],
+      ]
+  }
+  let growDeliver = nextState(stepOf(f, nextState(growBuilt), ev("tick"), reviewOf("s4", [])))
+  let growActs = deliverPlanOf(f, growDeliver, "")
+  assert(message: toString(growActs.map { a => [a.branch, a.base, a.action] })) {
+    growActs.map { a => [a.branch, a.base, a.action] } == [
+      ["fab/typo/1-core", "main", "merged"],
+      ["fab/typo/2-docs", "main", "edit"],
+      ["feature/extra", "fab/typo/2-docs", "open"],
+    ]
+  }
+  # Appending an already-merged branch name is still refused.
+  let reuseMerged = parsed(stepOf(f, resteered, settledEv(builderH), JSON.encode({{
+    builderState: "IDLE",
+    baseHead: "b0",
+    head: "s4",
+    plan: {{
+      byBuilder: true,
+      layers: [
+        {{layer: 1, branch: "fab/typo/2-docs", title: "docs", body: "b", head: "s3"}},
+        {{layer: 2, branch: "fab/typo/1-core", title: "reused", body: "b", head: "s4"}},
+      ]
+    }}
+  }})))
+  assert { reuseMerged.state.workstream.phase == "failed" and reuseMerged.state.failure!.error.contains("reusing merged") }
+
+  # Schema-1 legacy state decodes cleanly, migrates per-PR defaults, polls
+  # without editing, and skips untouched layers on a subsequent round.
+  let legacySchema1 = JSON.encode({{
+    schema: 1,
+    workstream: {{id: "typo", title: "Fix", repo: "vito/fab", base: "main", phase: "deliver"}},
+    agents: [{{handle: builderH, role: "builder", unit: "U1"}}],
+    round: {{build: 1, gate: 1}},
+    synced: 1,
+    stack: "linked",
+    lastGate: {{round: 1, head: "s2", verdict: "PASS", branches: ["fab/typo/1-core", "fab/typo/2-docs"], boundaries: ["s1"]}},
+    gates: [{{round: 1, head: "s2", verdict: "PASS", branches: ["fab/typo/1-core", "fab/typo/2-docs"], boundaries: ["s1"]}}],
+    plan: {{
+      byBuilder: true,
+      layers: [
+        {{layer: 1, branch: "fab/typo/1-core", title: "core", body: "Core.", head: "s1"}},
+        {{layer: 2, branch: "fab/typo/2-docs", title: "docs", body: "Docs.", head: "s2"}},
+      ]
+    }},
+    prs: [
+      {{repo: "vito/fab", branch: "fab/typo/1-core", base: "main", layer: 1, number: 11, url: "u11", state: "OPEN", draft: true, head: "s1"}},
+      {{repo: "vito/fab", branch: "fab/typo/2-docs", base: "fab/typo/1-core", layer: 2, number: 12, url: "u12", state: "OPEN", draft: true, head: "s2"}},
+    ]
+  }})
+  assert { deliverPlanOf(f, legacySchema1, "").map { a => a.action } == ["view", "view"] }
+  let legacyPolled = nextState(stepOf(f, legacySchema1, ev("tick"), stackPulls("OPEN", "OPEN", "")))
+  let migratedMeta: {{prs: [{{id: String!, headRepo: String!, ownership: String!, descriptionPolicy: String!, createdBranch: Boolean!, lastSyncedRound: Int!, lastSyncedHead: String!}}!]!}}! = JSON.decode(legacyPolled)
+  assert(message: legacyPolled) {
+    migratedMeta.prs.map { p => [p.id, p.headRepo, p.ownership, p.descriptionPolicy, toString(p.createdBranch), toString(p.lastSyncedRound), p.lastSyncedHead] } == [
+      ["pr:vito/fab#11", "vito/fab", "owned", "managed", "true", "1", "s1"],
+      ["pr:vito/fab#12", "vito/fab", "owned", "managed", "true", "1", "s2"],
+    ]
+  }
+  # External / preserve PR: never receives a footer or edit during routine sync,
+  # and is never auto-closed when omitted from a plan.
+  let externalState = JSON.encode({{
+    schema: 1,
+    workstream: {{id: "typo", title: "Fix", repo: "vito/fab", base: "main", phase: "deliver"}},
+    round: {{build: 2, gate: 2}},
+    synced: 1,
+    lastGate: {{round: 2, head: "e2", verdict: "PASS", branches: ["ext/pr"]}},
+    gates: [{{round: 2, head: "e2", verdict: "PASS", branches: ["ext/pr"]}}],
+    plan: {{
+      byBuilder: true,
+      layers: [{{layer: 1, branch: "ext/pr", title: "External", body: "Body.", head: "e2"}}]
+    }},
+    prs: [
+      {{
+        id: "pr:vito/fab#55", repo: "vito/fab", headRepo: "other/fab", branch: "ext/pr", base: "main",
+        layer: 1, number: 55, url: "u55", state: "OPEN", draft: false, head: "e1",
+        ownership: "external", descriptionPolicy: "preserve", createdBranch: false, lastSyncedRound: 1, lastSyncedHead: "e1"
+      }},
+      {{
+        id: "pr:vito/fab#56", repo: "vito/fab", headRepo: "other/fab", branch: "ext/other", base: "main",
+        layer: 0, number: 56, url: "u56", state: "OPEN", draft: false, head: "x1",
+        ownership: "external", descriptionPolicy: "preserve", createdBranch: false, lastSyncedRound: 1, lastSyncedHead: "x1"
+      }},
+    ]
+  }})
+  let extActs = deliverPlanOf(f, externalState, "")
+  assert(message: toString(extActs.map { a => [a.branch, a.action, a.footer] })) {
+    extActs.length == 1 and extActs[0]!.branch == "ext/pr" and extActs[0]!.action == "view" and extActs[0]!.footer == "" and extActs[0]!.descriptionPolicy == "preserve"
+  }
+
   # A steer turns the single pull request into a stack: the new layers
   # open, then the old one is closed, and done needs only the new ones.
   let single = nextState(stepOf(
@@ -2333,9 +2692,13 @@ let checkStackFooters(f: Dagger.Factory!): String! {
   acts.each { a =>
     assert(message: a.body) { !a.body.contains("private") and !a.body.contains(briefText) and a.body.contains("BLOCK · whole stack") }
     assert { ["build", "fix", "first", "second"].all { name => a.body.contains("https://dagger.cloud/" + name) } }
-    # gh finds an existing draft for this branch and rewrites its body.
+    # gh finds an existing draft for this branch and rewrites its description
+    # outside markers and its footer inside fab:footer:start..fab:footer:end.
     let got = ghEdited(f, JSON.encode(a), fakeGh(a.base, true, ""))
-    assert(message: got.url) { got.url.contains(a.body.replace("\n", ";")) }
+    assert(message: got.url) {
+      got.url.contains(a.description.replace("\n", ";"))
+        and got.url.contains("<!-- fab:footer:start -->;" + a.footer.replace("\n", ";") + ";<!-- fab:footer:end -->")
+    }
   }
   let unsupported = nextState(stepOf(f, ready, ev("tick"), stackPulls(
     "OPEN",
@@ -2434,6 +2797,9 @@ let checkPublicFindings(f: Dagger.Factory!): String! {
   let body = acts[0]!.body
   let h = publicHeads
   let blob = "https://github.com/vito/dagger/blob/"
+  # Legacy schema-1 state upgraded mid-round (synced: 3 < gate: 4): Pass 2 must
+  # not backfill Round 4's plan into prs[0].body, so deliver emits "edit" rather
+  # than dropping any revised description/screenshots.
   assert(message: body) { acts[0]!.action == "edit" and body.hasPrefix("Builder description.\n") }
   # The latest verdict and what is open come first, unfolded.
   assert(message: body) { body.contains("**Review gate round 4: PASS** at 4debfdc · 5 open findings\n") }
@@ -2624,66 +2990,62 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
 # or answer is the agent's tool error, not a failed step later.
 let checkFactoryTools(source: Workspace!): String! {
   let svc = deliveryFixture(source)
-  let d = Dagger.delivery(workstream: "typo", fab: svc, writer: "test-typo")
+  let d = Dagger.delivery(workstream: "typo", base: "main", fab: svc, writer: "test-typo")
   let ok = d.planPullRequests(
     ws: source,
-    branches: ["fab/typo/1-core", "fab/typo/2-docs"],
+    branches: ["fab/typo/core", "feature/docs"],
     titles: ["core: x", "docs: y"],
     bodies: ["x, with a [link](https://example.com) and ![a remote image](https://example.com/a.png)", "y"],
   )
   assert(message: ok) { ok.contains("a stack of 2 pull requests") and !ok.contains("image") }
-  ["0-core", "9-docs"].each { name =>
-    let problem = d.planPullRequests(
-      ws: source,
-      branches: ["fab/typo/" + name],
-      titles: ["a"],
-      bodies: ["x"],
-    ) rescue {
-      e: Error! => e.message
-    }
-    assert(message: problem) { problem.contains("layer " + name.split("-")[0]! + ": layer numbers must be in 1–8") and !problem.contains("pull requests: at most") }
-  }
-  let overflow = d.planPullRequests(
+  let tooMany = d.planPullRequests(
     ws: source,
-    branches: ["fab/typo/8-a", "fab/typo/9-b"],
-    titles: ["a", "b"],
-    bodies: ["x", "y"],
+    branches: ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9"],
+    titles: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+    bodies: ["a", "b", "c", "d", "e", "f", "g", "h", "i"],
   ) rescue {
     e: Error! => e.message
   }
-  assert(message: overflow) { overflow.contains("layers 8–9: layer numbers must be in 1–8") }
+  assert(message: tooMany) { tooMany.contains("9 pull requests: at most 8") }
   let refused = [
-    d.planPullRequests(
-      ws: source,
-      branches: ["fab/typo/2-core"],
-      titles: ["a"],
-      bodies: ["x"],
-    ) rescue {
+    d.planPullRequests(ws: source, branches: ["main"], titles: ["a"], bodies: ["x"]) rescue {
+      e: Error! => "refused: " + e.message
+    },
+    d.planPullRequests(ws: source, branches: ["bad..branch"], titles: ["a"], bodies: ["x"]) rescue {
+      e: Error! => "refused: " + e.message
+    },
+    d.planPullRequests(ws: source, branches: ["-leading"], titles: ["a"], bodies: ["x"]) rescue {
+      e: Error! => "refused: " + e.message
+    },
+    d.planPullRequests(ws: source, branches: ["trailing/"], titles: ["a"], bodies: ["x"]) rescue {
+      e: Error! => "refused: " + e.message
+    },
+    d.planPullRequests(ws: source, branches: ["bad.lock"], titles: ["a"], bodies: ["x"]) rescue {
       e: Error! => "refused: " + e.message
     },
     d.planPullRequests(
       ws: source,
-      branches: ["fab/typo/1-a", "fab/typo/2-b"],
+      branches: ["fab/typo/a", "fab/typo/b"],
       titles: ["a"],
       bodies: ["x", "y"],
     ) rescue {
       e: Error! => "refused: " + e.message
     },
-    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: [" "], bodies: ["x"]) rescue {
+    d.planPullRequests(ws: source, branches: ["fab/typo/a"], titles: [" "], bodies: ["x"]) rescue {
       e: Error! => "refused: " + e.message
     },
-    d.planPullRequests(ws: source, branches: ["fab/other/1-a"], titles: ["a"], bodies: ["x"]) rescue {
+    d.planPullRequests(ws: source, branches: ["fab/typo/a", "fab/typo/a"], titles: ["a", "b"], bodies: ["x", "y"]) rescue {
       e: Error! => "refused: " + e.message
     },
     # Images: a path out of the workspace, not an image, and (with no fab
     # to carry it) a fine one.
-    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](../secret.png)"]) rescue {
+    d.planPullRequests(ws: source, branches: ["fab/typo/a"], titles: ["a"], bodies: ["![x](../secret.png)"]) rescue {
       e: Error! => "refused: " + e.message
     },
-    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](README.md)"]) rescue {
+    d.planPullRequests(ws: source, branches: ["fab/typo/a"], titles: ["a"], bodies: ["![x](README.md)"]) rescue {
       e: Error! => "refused: " + e.message
     },
-    d.planPullRequests(ws: source, branches: ["fab/typo/1-a"], titles: ["a"], bodies: ["![x](tmp/shot.png)"]) rescue {
+    d.planPullRequests(ws: source, branches: ["fab/typo/a"], titles: ["a"], bodies: ["![x](tmp/shot.png)"]) rescue {
       e: Error! => "refused: " + e.message
     },
     d.answerFinding(round: 1, finding: 1, status: DeliveryFindingStatus.FIXED) rescue {
@@ -2705,10 +3067,13 @@ let checkFactoryTools(source: Workspace!): String! {
   assert(message: fixed) { fixed.contains("round 1 #1 FIXED in abc1234") }
   # The factory's rules and pull requests use the same plan rules.
   assert {
-    d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: false).isEmpty
+    d.planProblems(branches: ["feature/any-branch"], titles: [""], bodies: ["x"], byBuilder: false).isEmpty
   }
   assert {
-    !d.planProblems(branches: ["fab/typo/1-a"], titles: [""], bodies: ["x"], byBuilder: true).isEmpty
+    !d.planProblems(branches: ["feature/any-branch"], titles: [""], bodies: ["x"], byBuilder: true).isEmpty
+  }
+  assert {
+    !d.planProblems(branches: ["main"], titles: ["t"], bodies: ["x"], byBuilder: true, base: "main").isEmpty
   }
   assert { d.attachable(body: "![a](tmp/a.png) ![b](../b.png) ![c](https://x/c.png) ![d](notes.md) ![a](tmp/a.png)") == ["tmp/a.png"] }
   let r = Dagger.delivery(workstream: "sample", fab: svc, writer: "test-sample").reportTools
@@ -2824,23 +3189,91 @@ let fakeGhScript: String! = '''
   esac
 '''
 
-# Owner text above and below fab's part survives a rewrite, rewriting the
-# result again changes nothing, and a body from before the markers keeps
-# what follows its "Built by fab." line.
+# Footer-only markers (fab:footer:start..fab:footer:end): footer refreshes
+# never touch title, body prose, or uploaded screenshots; legacy fab:start..end
+# and pre-marker "Built by fab." PRs migrate cleanly without losing owner prose;
+# preserve PRs never inject a footer or call gh pr edit.
 let checkOwnerContent(f: Dagger.Factory!, edit: String!): Void {
-  let start = "<!-- fab:start · edits between fab:start and fab:end are replaced; write above or below -->"
-  let composed = "Owner intro.\n\n" + start + "\nb\n\n<!-- fab:end -->\nOwner outro.\n"
-  let spliced = composed.replace("\n", ";")
-  let edited = composed.replace("\nb\n", "\nold fab text\n")
-  let first = ghEdited(f, edit, fakeGhWithBody(edited)).url
-  assert(message: first) { first.contains(spliced) and !first.contains("old fab text") }
-  let again = ghEdited(f, edit, fakeGhWithBody(composed)).url
-  assert(message: again) { again.contains(spliced) and again.split(start).length == 2 and again.split("Owner outro.").length == 2 }
-  let legacy = ghEdited(f, edit, fakeGhWithBody("Old fab body\n\n<sub>Built by fab.</sub>\n\nOwner appendix.")).url
-  assert(message: legacy) { legacy.contains(start + ";b;;<!-- fab:end -->;;Owner appendix.;") and !legacy.contains("Old fab body") }
-  # A plan body that copied the markers doesn't nest them.
-  let copied = ghEdited(f, edit.replace(`"body":"b"`, `"body":` + JSON.encode(start + "\nb\n<!-- fab:end -->")), fakeGhWithBody(composed)).url
-  assert(message: copied) { copied.contains(spliced) and copied.split(start).length == 2 }
+  let fStart = "<!-- fab:footer:start -->"
+  let fEnd = "<!-- fab:footer:end -->"
+  let legStart = "<!-- fab:start · edits between fab:start and fab:end are replaced; write above or below -->"
+  let oldFooter = "---\n\n**Review gate round 1: PASS** at h1 · no open findings\n\n<sub>Built by fab.</sub>"
+  let newFooter = "---\n\n**Review gate round 2: PASS** at h2 · no open findings\n\n<sub>Built by fab.</sub>"
+  let footerAction = JSON.encode({{
+    layer: 1,
+    branch: branch1,
+    base: "runner",
+    action: "footer",
+    number: 3,
+    title: "SHOULD NOT BE SENT",
+    body: newFooter,
+    footer: newFooter,
+    descriptionPolicy: "managed"
+  }})
+
+  # 1. Fresh fab:footer PR: manual owner edits to title, body, uploaded
+  # screenshots, and outro below footer survive a footer-only refresh.
+  let freshLive = "Manual owner body edit!\n![shot](https://github.com/user-attachments/assets/abc)\n\n" + fStart + "\n" + oldFooter + "\n" + fEnd + "\n\nOwner outro.\n"
+  let freshExpected = "Manual owner body edit!;![shot](https://github.com/user-attachments/assets/abc);;" + fStart + ";" + newFooter.replace("\n", ";") + ";" + fEnd + ";;Owner outro.;"
+  let fresh = ghEdited(f, footerAction, fakeGhWithBody(freshLive)).url
+  assert(message: fresh) { !fresh.contains("--title") and fresh.contains(freshExpected) and !fresh.contains("round 1") }
+  # Idempotent: refreshing again with the same footer produces the exact same body.
+  let freshUpdated = "Manual owner body edit!\n![shot](https://github.com/user-attachments/assets/abc)\n\n" + fStart + "\n" + newFooter + "\n" + fEnd + "\n\nOwner outro.\n"
+  let again = ghEdited(f, footerAction, fakeGhWithBody(freshUpdated)).url
+  assert(message: again) { again.contains(freshExpected) and again.split(fStart).length == 2 and again.split("Owner outro.").length == 2 }
+
+  # 2. Legacy fab:start..fab:end PR: footer-only refresh migrates markers to
+  # fab:footer:start..end while preserving owner intro, owner body edits, a
+  # custom horizontal rule in the body, and owner outro.
+  let legacyMarked = "Owner intro.\n\n" + legStart + "\nOwner edited description.\n\n---\n\nCustom rule section.\n\n" + oldFooter + "\n\n<!-- fab:end -->\nOwner outro.\n"
+  let migrated = ghEdited(f, footerAction, fakeGhWithBody(legacyMarked)).url
+  assert(message: migrated) {
+    !migrated.contains("--title")
+      and !migrated.contains("fab:start")
+      and !migrated.contains("fab:end")
+      and !migrated.contains("round 1")
+      and migrated.contains("Owner intro.;;Owner edited description.;;---;;Custom rule section.;;" + fStart + ";" + newFooter.replace("\n", ";") + ";" + fEnd + ";Owner outro.;")
+  }
+
+  # 3. Pre-marker legacy PR with "<sub>Built by fab.</sub>": footer-only
+  # refresh preserves body prose and owner appendix after Built by fab.
+  let preMarker = "Pre-marker body edited by owner.\n\n" + oldFooter + "\n\nOwner appendix.\n"
+  let migratedPre = ghEdited(f, footerAction, fakeGhWithBody(preMarker)).url
+  assert(message: migratedPre) {
+    !migratedPre.contains("--title")
+      and !migratedPre.contains("round 1")
+      and migratedPre.contains("Pre-marker body edited by owner.;;" + fStart + ";" + newFooter.replace("\n", ";") + ";" + fEnd + ";;Owner appendix.;")
+  }
+
+  # 4. Full edit (explicit title/body revision) writes description outside
+  # markers and footer inside fab:footer:start..end, preserving legacy owner
+  # intro/outro and preventing nested markers.
+  let fullEdit = JSON.encode({{
+    layer: 1,
+    branch: branch1,
+    base: "runner",
+    action: "edit",
+    number: 3,
+    title: "Revised title",
+    body: "Revised body.\n\n" + newFooter,
+    description: "Revised body.",
+    footer: newFooter,
+    descriptionPolicy: "managed"
+  }})
+  let fullMigrated = ghEdited(f, fullEdit, fakeGhWithBody(legacyMarked)).url
+  assert(message: fullMigrated) {
+    fullMigrated.contains("--title Revised title")
+      and !fullMigrated.contains("fab:start")
+      and fullMigrated.contains("Owner intro.;;Revised body.;;" + fStart + ";" + newFooter.replace("\n", ";") + ";" + fEnd + ";Owner outro.;")
+  }
+  let copiedEdit = fullEdit.replace(`"Revised body."`, JSON.encode(fStart + "\nRevised body.\n" + fEnd))
+  let copied = ghEdited(f, copiedEdit, fakeGhWithBody(freshUpdated)).url
+  assert(message: copied) { copied.split(fStart).length == 2 and copied.split(fEnd).length == 2 }
+
+  # 5. Preserve PR: never calls gh pr edit or injects a footer.
+  let preserveAction = footerAction.replace(`"managed"`, `"preserve"`)
+  let preserved = ghEdited(f, preserveAction, fakeGhWithBody("External PR body.")).url
+  assert(message: preserved) { !preserved.contains("pr edit") and !preserved.contains("fab:footer") }
 }
 
 let ghEdited(f: Dagger.Factory!, action: String!, gh: File!): {{base: String!, url: String!}}! {
@@ -3048,6 +3481,24 @@ let checkFactoryHandoff(source: Workspace!): String! {
     bodies: ["updated"],
   )
   assert { remaining.contains("2-docs") and remaining.contains("push only changes") }
+  # Partially merged stack can append a new layer with an arbitrary branch name.
+  let grown = partial.planPullRequests(
+    ws: source,
+    branches: ["fab/partial/2-docs", "feature/extra"],
+    titles: ["docs", "extra"],
+    bodies: ["updated", "new layer"],
+  )
+  assert { grown.contains("2-docs") and grown.contains("feature/extra") }
+  # Reusing the merged branch as an appended layer is refused.
+  let reusedMerged = partial.planPullRequests(
+    ws: source,
+    branches: ["fab/partial/2-docs", "fab/partial/1-core"],
+    titles: ["docs", "reused"],
+    bodies: ["updated", "bad"],
+  ) rescue {
+    err: Error! => "refused"
+  }
+  assert { reusedMerged == "refused" }
   let invalid = partial.planPullRequests(
     ws: source,
     branches: ["fab/partial/2-other"],
