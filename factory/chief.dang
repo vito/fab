@@ -103,7 +103,9 @@ let chiefContinuation: String! = """
   withdrawNoteProposal with its current version and why, not an owner
   dismissal. On conflict, reread noteProposals and reassess; never blindly
   retry with a newer version.
-  For a move or rename use proposeNoteMove; for deletion proposeNoteDeletion.
+  To rename or relocate a pending NEW draft use moveNoteProposal with its
+  moveVersion from noteProposals, then reread the updated drafts. For real
+  notes use proposeNoteMove for moves or renames, proposeNoteDeletion for deletion.
   Never simulate these by copying or dropping a note. Drafts aren't facts.
   Only the owner can confirm in the UI; acceptance isn't permission to start.
   On explicit Start of an accepted TASK, readNote first and preserve its
