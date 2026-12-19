@@ -1,11 +1,11 @@
 module Page.Notes exposing (Model, Msg, afterWrite, follow, init, openDelete, reload, scopeHref, update, view)
 
-import Api exposing (Need, Note, Ready, Scope)
+import Api exposing (Need, Note, Pull, Ready, Scope, Summary)
 import Delete
 import Dict exposing (Dict)
 import Discuss
 import Html exposing (Html, a, button, div, h1, input, option, pre, select, span, text)
-import Html.Attributes as Attr exposing (attribute, class, classList, href, style, title, type_, value)
+import Html.Attributes as Attr exposing (attribute, class, classList, href, rel, style, target, title, type_, value)
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
@@ -16,7 +16,7 @@ import NoteRef
 import NoteView
 import Page.Findings as Findings
 import Prose
-import Set
+import Set exposing (Set)
 import Shared exposing (Shared)
 import Ui
 import Url.Builder as B
@@ -27,6 +27,7 @@ type Source
     | Scopes
     | Questions
     | Tasks
+    | Workstreams
     | ScopeBrief
 
 
@@ -57,6 +58,8 @@ type alias Model =
     , scopes : Maybe (Dict String Scope)
     , needs : Queue Need
     , ready : Queue Ready
+    , workstreams : Queue Summary
+    , showCompleted : Bool
     , brief : String
     , error : String
     , generation : Int
@@ -73,9 +76,11 @@ type Msg
     | GotScopes (Result Api.Error (List Scope))
     | GotNeeds (Result Api.Error (List Need))
     | GotReady (Result Api.Error (List Ready))
+    | GotWorkstreams (Result Api.Error (List Summary))
     | GotBrief (Result Api.Error String)
     | Filter (Filters -> Filters)
     | Toggle Panel
+    | ToggleCompleted
     | OpenMove
     | CancelMove
     | EditPath String
@@ -94,8 +99,9 @@ scopeHref model path =
 init : Filters -> ( Model, Cmd Msg )
 init f =
     reload
-        { filters = f, index = Nothing, scopes = Nothing, needs = loading, ready = loading, brief = ""
-        , error = "", generation = 0, pending = [], cards = Needs.init, delete = Delete.init, move = Nothing
+        { filters = f, index = Nothing, scopes = Nothing, needs = loading, ready = loading, workstreams = loading
+        , showCompleted = False, brief = "", error = "", generation = 0, pending = [], cards = Needs.init
+        , delete = Delete.init, move = Nothing
         }
 
 
@@ -103,7 +109,7 @@ follow : Filters -> Model -> ( Model, Cmd Msg )
 follow f model =
     if model.filters.scope /= f.scope then
         load (scoped f)
-            { model | filters = f, ready = loading, needs = loading, brief = "", move = Nothing
+            { model | filters = f, ready = loading, needs = loading, workstreams = loading, showCompleted = False, brief = "", move = Nothing
             , pending = List.filter (\r -> List.member r.source global) model.pending
             , delete = Delete.dismiss model.delete, cards = Needs.dismissAbandon model.cards
             }
@@ -120,7 +126,9 @@ global =
 
 scoped : Filters -> List Source
 scoped f =
-    if f.panel == Just Brief then [ Questions, Tasks, ScopeBrief ] else [ Questions, Tasks ]
+    [ Questions, Tasks ]
+        ++ (if f.scope /= "" then [ Workstreams ] else [])
+        ++ (if f.panel == Just Brief then [ ScopeBrief ] else [])
 
 
 reload : Model -> ( Model, Cmd Msg )
@@ -147,6 +155,7 @@ load sources model =
                 Scopes -> Api.getScopes GotScopes
                 Questions -> Api.getNeeds scope GotNeeds
                 Tasks -> Api.getReady scope GotReady
+                Workstreams -> Api.getWorkstreamsIn scope GotWorkstreams
                 ScopeBrief -> Api.getBrief [ ( "scope", scope ) ] GotBrief
 
         fresh = List.filter (\s -> not (List.any (\r -> r.source == s) model.pending)) sources
@@ -219,6 +228,9 @@ update shared msg model =
         GotReady result ->
             ( { model | ready = queueResult result model.ready }, Cmd.none )
 
+        GotWorkstreams result ->
+            ( { model | workstreams = queueResult result model.workstreams }, Cmd.none )
+
         GotBrief (Ok t) ->
             ( { model | brief = t }, Cmd.none )
 
@@ -240,6 +252,9 @@ update shared msg model =
                 target = { f | panel = if f.panel == Just panel then Nothing else Just panel }
             in
             ( model, Ui.replace shared.key (Index.href target) )
+
+        ToggleCompleted ->
+            ( { model | showCompleted = not model.showCompleted }, Cmd.none )
 
         OpenMove ->
             ( { model | move = Just { path = path, saving = False, error = "" } }, Cmd.none )
@@ -324,6 +339,7 @@ view shared model =
             , Ui.when (model.error /= "") (Ui.errorBanner model.error)
             , queueWarning "Needs you" model.needs
             , queueWarning "Ready" model.ready
+            , Ui.when (path /= "") (queueWarning "Workstreams" model.workstreams)
             , if gone then
                 div [ class "notes-caption" ]
                     [ text "Scope not found. It may have moved or been deleted. "
@@ -633,6 +649,7 @@ browse ctx notes =
                       else rows ctx [ n ]
                     ]
             Nothing -> Ui.none
+        , rollup ctx
         , if List.isEmpty branches then Ui.none else
             div []
                 [ caption "By scope"
@@ -642,6 +659,336 @@ browse ctx notes =
             div [] [ caption ("Notes here · " ++ String.fromInt (List.length local)), rows ctx local ]
         , Ui.when (List.isEmpty notes) (Ui.empty Icon.folderTree "No notes here. Check Filters for dropped notes.")
         ]
+
+
+rollup : Context -> Html Msg
+rollup ctx =
+    let
+        path = ctx.model.filters.scope
+        prefix = path ++ "/"
+        descendants =
+            if path == "" then
+                []
+            else
+                Maybe.withDefault [] ctx.model.workstreams.items
+                    |> List.filter (\s -> String.startsWith prefix s.ws.id)
+    in
+    if List.isEmpty descendants then
+        Ui.none
+    else
+        let
+            descendantIds =
+                List.map (.ws >> .id) descendants |> Set.fromList
+
+            isOpenPr pr =
+                let
+                    st = String.toUpper pr.state
+                in
+                st /= "MERGED" && st /= "CLOSED"
+
+            isCompleted s =
+                (s.ws.phase == "done" || s.ws.phase == "abandoned")
+                    && not (List.any isOpenPr s.prs)
+
+            ( completedRaw, activeRaw ) =
+                List.partition isCompleted descendants
+
+            active =
+                topoSort ctx.index activeRaw
+
+            completed =
+                topoSort ctx.index completedRaw
+
+            repos =
+                descendants
+                    |> List.filterMap (\s -> if s.ws.repo == "" then Nothing else Just s.ws.repo)
+                    |> Set.fromList
+                    |> Set.size
+
+            allPrs =
+                List.concatMap .prs descendants |> List.filter (\pr -> pr.number > 0)
+
+            countPr pred =
+                List.filter pred allPrs |> List.length
+
+            prCounts =
+                [ ( countPr (\p -> isOpenPr p && not p.draft), "open" )
+                , ( countPr (\p -> isOpenPr p && p.draft), "draft" )
+                , ( countPr (\p -> String.toUpper p.state == "MERGED"), "merged" )
+                , ( countPr (\p -> String.toUpper p.state == "CLOSED"), "closed" )
+                ]
+                    |> List.filterMap (\( n, label ) -> if n > 0 then Just (String.fromInt n ++ " " ++ label) else Nothing)
+
+            summaryParts =
+                (if repos > 1 then [ Ui.plural repos "repo" ] else []) ++ prCounts
+
+            foldThreshold =
+                (not (List.isEmpty active) && (List.length completed > 3 || (List.length descendants > 6 && not (List.isEmpty completed))))
+                    || (List.isEmpty active && List.length completed > 5)
+
+            ( visibleRows, hiddenRows, foldNoun ) =
+                if not foldThreshold then
+                    ( active ++ completed, [], "" )
+                else if not (List.isEmpty active) then
+                    ( active, completed, "completed" )
+                else
+                    ( List.take 5 completed, List.drop 5 completed, "more completed" )
+
+            hiddenMerged =
+                List.concatMap .prs hiddenRows
+                    |> List.filter (\p -> p.number > 0 && String.toUpper p.state == "MERGED")
+                    |> List.length
+
+            foldLabel =
+                if ctx.model.showCompleted then
+                    "Hide " ++ String.fromInt (List.length hiddenRows) ++ " " ++ foldNoun
+                else
+                    "Show "
+                        ++ String.fromInt (List.length hiddenRows)
+                        ++ " "
+                        ++ foldNoun
+                        ++ (if hiddenMerged > 0 then " · " ++ Ui.plural hiddenMerged "merged PR" else "")
+
+            foldRow =
+                if List.isEmpty hiddenRows then
+                    []
+                else
+                    [ ( "rollup:fold"
+                      , button
+                            [ type_ "button"
+                            , class "rollup-fold"
+                            , attribute "data-rollup-fold" ""
+                            , expanded ctx.model.showCompleted
+                            , onClick ToggleCompleted
+                            ]
+                            [ Ui.icon (if ctx.model.showCompleted then Icon.chevronDown else Icon.chevronRight)
+                            , text foldLabel
+                            ]
+                      )
+                    ]
+
+            renderList =
+                List.map (\s -> ( "ws:" ++ s.ws.id, rollupRow ctx path prefix descendantIds (isCompleted s) s ))
+        in
+        div [ class "rollup-section", attribute "data-rollup" "workstreams" ]
+            [ div [ class "notes-caption rollup-head" ]
+                [ span [ class "rollup-title" ]
+                    [ Ui.icon Icon.factory
+                    , text "Workstreams & PRs"
+                    , span [ class "branch-total" ] [ text (String.fromInt (List.length descendants)) ]
+                    ]
+                , span [ class "grow" ] []
+                , Ui.when (summaryParts /= [])
+                    (span [ class "rollup-summary" ] [ text (String.join " · " summaryParts) ])
+                ]
+            , Keyed.node "div" [ class "notes-box rollup-box" ]
+                (renderList visibleRows
+                    ++ foldRow
+                    ++ (if ctx.model.showCompleted then renderList hiddenRows else [])
+                )
+            ]
+
+
+phaseRank : String -> Int
+phaseRank p =
+    case p of
+        "deliver" -> 0
+        "gate" -> 1
+        "build" -> 2
+        "intake" -> 3
+        "failed" -> 4
+        "done" -> 5
+        "abandoned" -> 6
+        _ -> 7
+
+
+depsOf : Index -> Summary -> List String
+depsOf index s =
+    let
+        declared =
+            Dict.get s.ws.id index.notes
+                |> Maybe.map .blockedBy
+                |> Maybe.withDefault []
+
+        addUnique id acc =
+            if List.member id acc then acc else acc ++ [ id ]
+    in
+    List.foldl addUnique declared s.blockedOn
+
+
+topoSort : Index -> List Summary -> List Summary
+topoSort index items =
+    let
+        memberIds =
+            List.map (.ws >> .id) items |> Set.fromList
+
+        inGroupDeps s =
+            depsOf index s
+                |> List.filter (\d -> d /= s.ws.id && Set.member d memberIds)
+
+        tieKey s =
+            ( phaseRank s.ws.phase, s.ws.id )
+
+        step placed remaining acc =
+            if List.isEmpty remaining then
+                acc
+            else
+                let
+                    isReady s =
+                        List.all (\d -> Set.member d placed) (inGroupDeps s)
+
+                    ( ready, waiting ) =
+                        List.partition isReady remaining
+                in
+                case List.sortBy tieKey ready of
+                    [] ->
+                        case List.sortBy tieKey waiting of
+                            [] -> acc
+                            next :: rest ->
+                                step (Set.insert next.ws.id placed) rest (acc ++ [ next ])
+
+                    ordered ->
+                        let
+                            nextPlaced =
+                                List.foldl (\s p -> Set.insert s.ws.id p) placed ordered
+                        in
+                        step nextPlaced waiting (acc ++ ordered)
+    in
+    step Set.empty items []
+
+
+rollupRow : Context -> String -> String -> Set String -> Bool -> Summary -> Html Msg
+rollupRow ctx scopePath prefix descendantIds completed s =
+    let
+        relPath id =
+            if String.startsWith prefix id then String.dropLeft (String.length prefix) id else id
+
+        shortPath =
+            relPath s.ws.id
+
+        allDeps =
+            depsOf ctx.index s
+
+        siblingDeps =
+            List.filter (\d -> Set.member d descendantIds) allDeps
+
+        externalBlockers =
+            List.filter (\d -> not (Set.member d descendantIds)) s.blockedOn
+
+        hasUnresolved =
+            List.any (\d -> List.member d s.blockedOn) siblingDeps || not (List.isEmpty externalBlockers)
+
+        depChip dep =
+            let
+                unresolved = List.member dep s.blockedOn
+            in
+            if Set.member dep descendantIds then
+                a
+                    [ classList [ ( "rollup-dep mono", True ), ( "waiting", unresolved ), ( "done", not unresolved ) ]
+                    , href (Api.wsHref dep)
+                    , title (if unresolved then "Blocked by " ++ dep else "After " ++ dep ++ " (done)")
+                    ]
+                    [ Ui.icon (if unresolved then Icon.clock else Icon.check)
+                    , text (relPath dep)
+                    ]
+            else
+                a
+                    [ class "rollup-dep waiting mono"
+                    , href (Api.readHref dep)
+                    , title ("Blocked on " ++ dep)
+                    ]
+                    [ Ui.icon Icon.ban
+                    , text (relPath dep)
+                    ]
+
+        -- Only include declared blockedBy for sibling workstreams, plus live external blockers.
+        shownDeps =
+            siblingDeps ++ externalBlockers
+
+        secondaryState =
+            if s.blocked then
+                Ui.pill Ui.Red [ title ("Blocked on " ++ String.join ", " s.blockedOn) ] [ Ui.icon Icon.ban, text "Blocked" ]
+            else if not (List.isEmpty s.ws.waitingOn) || s.openQuestions > 0 || s.prompts > 0 then
+                Ui.pill Ui.Orange [] [ Ui.icon Icon.inbox, text "Needs you" ]
+            else if List.any (\a -> a.state == "RUNNING") s.agents then
+                Ui.pill Ui.Blue [] [ Ui.liveDot Ui.Blue True, text "Running" ]
+            else if List.any (\a -> a.state == "PAUSED") s.agents then
+                Ui.pill Ui.Yellow [] [ text "Paused" ]
+            else
+                Ui.none
+
+        showTitle =
+            s.ws.title /= "" && String.toLower s.ws.title /= String.toLower shortPath
+    in
+    Html.article
+        [ classList [ ( "rollup-row", True ), ( "is-completed", completed ) ]
+        , attribute "data-ws" s.ws.id
+        , attribute "data-scope-parent" scopePath
+        ]
+        [ div [ class "rollup-main" ]
+            [ div [ class "rollup-id-line" ]
+                [ a [ class "rollup-path mono", href (Api.wsHref s.ws.id), title s.ws.id ]
+                    [ text shortPath ]
+                , Ui.when (s.ws.repo /= "")
+                    (span [ class "rollup-repo mono" ] [ text s.ws.repo ])
+                ]
+            , Ui.when showTitle
+                (div [ class "rollup-ws-title" ] [ text s.ws.title ])
+            , Ui.when (not (List.isEmpty shownDeps))
+                (div [ class "rollup-deps", attribute "data-deps" (String.join "," shownDeps) ]
+                    (span [ class "rollup-deps-label" ] [ text (if hasUnresolved then "Blocked by" else "After") ]
+                        :: List.map depChip shownDeps
+                    )
+                )
+            ]
+        , div [ class "rollup-side" ]
+            [ div [ class "rollup-status" ]
+                [ Ui.phasePill s.ws.phase
+                , secondaryState
+                ]
+            , Ui.when (not (List.isEmpty s.prs))
+                (div [ class "rollup-prs chips" ] (List.map (rollupPr s.ws.repo) s.prs))
+            ]
+        ]
+
+
+rollupPr : String -> Pull -> Html msg
+rollupPr fallbackRepo pr =
+    if pr.number > 0 && pr.url /= "" then
+        let
+            repo =
+                (if pr.repo /= "" then pr.repo else fallbackRepo)
+                    |> String.replace "github.com/" ""
+
+            state =
+                String.toUpper pr.state
+
+            ( i, tone, label ) =
+                if state == "MERGED" then
+                    ( Icon.gitMerge, "merged", "merged" )
+                else if state == "CLOSED" then
+                    ( Icon.gitPullRequestClosed, "closed", "closed" )
+                else if pr.draft then
+                    ( Icon.gitPullRequestDraft, "draft", "draft" )
+                else
+                    ( Icon.gitPullRequest, "open", "open" )
+
+            tip =
+                String.join " · " (List.filter ((/=) "") [ repo ++ " #" ++ String.fromInt pr.number, label, pr.title ])
+        in
+        a
+            [ class ("chip chip-" ++ tone ++ " rollup-pr")
+            , href pr.url
+            , target "_blank"
+            , rel "noopener"
+            , title tip
+            ]
+            [ Ui.icon i
+            , span [ class "mono" ] [ text (repo ++ " #" ++ String.fromInt pr.number) ]
+            , span [ class "rollup-pr-state" ] [ text label ]
+            ]
+    else
+        Ui.prChip pr
 
 
 folder : String -> Html msg
