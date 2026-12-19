@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -39,19 +40,34 @@ type finishSnapshot struct {
 	Problem    string   `json:"problem,omitempty"`
 }
 
+type deliveryOp struct {
+	Op     string  `json:"op"`
+	PR     string  `json:"pr,omitempty"`
+	Branch string  `json:"branch,omitempty"`
+	Base   *string `json:"base,omitempty"`
+	From   *string `json:"from,omitempty"`
+	Title  *string `json:"title,omitempty"`
+	Body   *string `json:"body,omitempty"`
+	Rebase *bool   `json:"rebase,omitempty"`
+	Reason string  `json:"reason,omitempty"`
+	Images string  `json:"images,omitempty"`
+}
+
 type deliverySnapshot struct {
 	Finish     *finishSnapshot   `json:"finish,omitempty"`
 	Plan       json.RawMessage   `json:"plan,omitempty"`
+	Ops        []deliveryOp      `json:"ops"`
 	Answers    []json.RawMessage `json:"answers"`
 	Submitted  bool              `json:"submitted"`
 	Submission string            `json:"submission,omitempty"`
 	HTML       string            `json:"html,omitempty"` // for already-held factories
 }
 
-// Plans and dispositions carry forward across builder replacements. Reports
-// belong only to the reporter for the delivery being observed.
+// Plans, patch ops for the current build round, and dispositions carry
+// forward across builder replacements. Reports belong only to the reporter
+// for the delivery being observed.
 func (s *Store) delivery(ctx context.Context, ws string, state State, private bool) (deliverySnapshot, error) {
-	out := deliverySnapshot{Answers: []json.RawMessage{}}
+	out := deliverySnapshot{Ops: []deliveryOp{}, Answers: []json.RawMessage{}}
 	var cur deliveryState
 	if err := json.Unmarshal(state, &cur); err != nil {
 		return out, err
@@ -62,6 +78,7 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		return out, err
 	}
 	defer rows.Close()
+	buildPrefix := fmt.Sprintf("op:%d:", cur.Round.Build)
 	for rows.Next() {
 		var slot, h, attempt, nonce string
 		var payload []byte
@@ -71,14 +88,22 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		if !json.Valid(payload) {
 			return out, errors.New("unreadable delivery submission")
 		}
-		switch slot {
-		case "plan":
+		switch {
+		case slot == "plan":
 			// A rejected revision is still journaled for exact replay. Leave
 			// the factory's settled plan in force until the next submission.
 			if nonce != cur.RejectedPlan {
 				out.Plan = payload
 			}
-		case "finish":
+		case strings.HasPrefix(slot, "op:"):
+			if strings.HasPrefix(slot, buildPrefix) {
+				var op deliveryOp
+				if err := json.Unmarshal(payload, &op); err != nil {
+					return out, err
+				}
+				out.Ops = append(out.Ops, op)
+			}
+		case slot == "finish":
 			if private && cur.allows(h, "builder", nil) && attempt == cur.attempt() {
 				var doc reportSubmission
 				if err := json.Unmarshal(payload, &doc); err != nil {
@@ -86,7 +111,7 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 				}
 				out.Finish = &finishSnapshot{Submission: nonce, Evidence: doc.Evidence}
 			}
-		case "report":
+		case slot == "report":
 			if cur.allows(h, "report", nil) && attempt == cur.attempt() {
 				out.Submitted = true
 				if private {
@@ -229,7 +254,7 @@ type deliveryState struct {
 	PRs            []trackedPull
 	Questions      []json.RawMessage
 	ResultEvidence []string
-	Workstream     struct{ Phase, Base string }
+	Workstream     struct{ Phase, Base, Repo string }
 	WaitingOn      []string
 	Report         *struct {
 		Handle, Status string
@@ -259,6 +284,7 @@ type deliveryInput struct {
 	Attempt     string          `json:"attempt"`
 	Nonce       string          `json:"nonce"`
 	Layers      []proposedLayer `json:"layers"`
+	Op          *deliveryOp     `json:"op"`
 	Answer      *disposition    `json:"answer"`
 	Finish      bool            `json:"finish,omitempty"`
 	HTML        string          `json:"html"`
@@ -273,6 +299,8 @@ var (
 	externalImage = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.-]*:|/|#)`)
 	fixSHA        = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 	unsafeReport  = regexp.MustCompile(`(?i)<script|<link\b|<iframe\b|<meta\b[^>]*http-equiv|@import|\bsrc\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//)|<[^>]*\bhref\s*=\s*["']?[^"'\s#]`)
+	prURLRE       = regexp.MustCompile(`^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
+	prRefRE       = regexp.MustCompile(`^(?:pr:)?(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([1-9][0-9]*)$`)
 )
 
 func deliveryBranch(ws, branch string, layer int) bool {
@@ -290,13 +318,270 @@ func validPlanBranch(branch, base string) bool {
 		!strings.Contains(branch, "..") && !strings.Contains(branch, "//") && !strings.Contains(branch, "/.") && !strings.Contains(branch, ".lock/")
 }
 
+func checkBodyImages(body string) (bool, error) {
+	seen := map[string]bool{}
+	for _, m := range markdownImage.FindAllStringSubmatch(body, -1) {
+		if externalImage.MatchString(m[1]) {
+			continue
+		}
+		seen[m[1]] = true
+		if _, err := checkAttachmentPath(m[1]); err != nil || len(seen) > 20 {
+			return false, errors.New("invalid attachment in body")
+		}
+	}
+	return len(seen) > 0, nil
+}
+
+func buildOfAttempt(attempt string) (int, bool) {
+	first, _, ok := strings.Cut(attempt, ":")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(first)
+	return n, err == nil && n >= 0
+}
+
+func parsePRSelectorNumber(sel string) (repo string, num int, ok bool) {
+	sel = strings.TrimSpace(sel)
+	if m := prURLRE.FindStringSubmatch(sel); m != nil {
+		n, err := strconv.Atoi(m[2])
+		return m[1], n, err == nil && n > 0
+	}
+	if m := prRefRE.FindStringSubmatch(sel); m != nil {
+		n, err := strconv.Atoi(m[2])
+		return m[1], n, err == nil && n > 0
+	}
+	return "", 0, false
+}
+
+// resolveActivePR matches a PR selector (URL, pid, #N, owner/repo#N, or branch)
+// against active open tracked PRs and pending new draft branches.
+func resolveActivePR(prs []trackedPull, pendingOpens map[string]bool, selector string) (*trackedPull, string) {
+	sel := strings.TrimSpace(selector)
+	if sel == "" {
+		return nil, ""
+	}
+	trimmedURL := strings.TrimSuffix(sel, "/")
+	wantRepo, wantNum, hasNum := parsePRSelectorNumber(sel)
+	for i := len(prs) - 1; i >= 0; i-- {
+		p := &prs[i]
+		if p.Number == nil || *p.Number <= 0 || p.Retired {
+			continue
+		}
+		st := strings.ToUpper(p.State)
+		if st != "" && st != "OPEN" {
+			continue
+		}
+		if p.ID != "" && p.ID == sel {
+			return p, ""
+		}
+		if p.URL != "" && strings.TrimSuffix(p.URL, "/") == trimmedURL {
+			return p, ""
+		}
+		if hasNum && *p.Number == wantNum && (wantRepo == "" || strings.EqualFold(repoName(p.Repo), wantRepo)) {
+			return p, ""
+		}
+	}
+	for i := len(prs) - 1; i >= 0; i-- {
+		p := &prs[i]
+		if p.Number == nil || *p.Number <= 0 || p.Retired {
+			continue
+		}
+		st := strings.ToUpper(p.State)
+		if st != "" && st != "OPEN" {
+			continue
+		}
+		if p.Branch == sel {
+			return p, ""
+		}
+	}
+	branch := strings.TrimPrefix(sel, "new:")
+	if pendingOpens[branch] {
+		return nil, branch
+	}
+	return nil, ""
+}
+
+func (cur deliveryState) pendingOpens(prior []deliveryOp) map[string]bool {
+	opens := map[string]bool{}
+	for _, p := range cur.PRs {
+		if p.Number == nil && !p.Retired && p.Branch != "" {
+			opens[p.Branch] = true
+		}
+	}
+	for _, op := range prior {
+		switch op.Op {
+		case "open":
+			opens[op.Branch] = true
+		case "withdraw":
+			delete(opens, op.Branch)
+		}
+	}
+	return opens
+}
+
+func (cur deliveryState) validateOp(op deliveryOp, prior []deliveryOp) error {
+	opens := cur.pendingOpens(prior)
+	activeCount := len(opens)
+	openByBranch := map[string]*trackedPull{}
+	for i := range cur.PRs {
+		p := &cur.PRs[i]
+		if p.Number != nil && *p.Number > 0 && !p.Retired {
+			st := strings.ToUpper(p.State)
+			if st == "" || st == "OPEN" {
+				openByBranch[p.Branch] = p
+			}
+		}
+	}
+	activeCount += len(openByBranch)
+
+	switch op.Op {
+	case "open":
+		if p := openByBranch[op.Branch]; p != nil {
+			return fmt.Errorf("branch %s already has open pull request #%d; use updatePullRequest instead", op.Branch, *p.Number)
+		}
+		if p := latestPull(cur.PRs, op.Branch); p != nil && strings.EqualFold(p.State, "MERGED") {
+			return fmt.Errorf("branch %s already merged; use a fresh branch name", op.Branch)
+		}
+		if !opens[op.Branch] && activeCount >= 8 {
+			return errors.New("at most 8 active pull requests per workstream")
+		}
+		return nil
+	case "withdraw":
+		if p := openByBranch[op.Branch]; p != nil {
+			return fmt.Errorf("branch %s is already open as #%d; use closePullRequest to close it", op.Branch, *p.Number)
+		}
+		if !opens[op.Branch] {
+			return fmt.Errorf("no pending planned pull request for branch %s", op.Branch)
+		}
+		return nil
+	case "update":
+		pr, pending := resolveActivePR(cur.PRs, opens, op.PR)
+		if pr == nil && pending == "" {
+			return fmt.Errorf("no active tracked pull request matching %q", op.PR)
+		}
+		targetBranch := pending
+		if pr != nil {
+			targetBranch = pr.Branch
+		}
+		if op.Base != nil && *op.Base == targetBranch {
+			return fmt.Errorf("cannot retarget %s onto its own branch", targetBranch)
+		}
+		if op.From != nil {
+			if pr == nil {
+				return fmt.Errorf("from is only for updating an existing pull request; push directly to %s for a new draft", targetBranch)
+			}
+			if *op.From == targetBranch {
+				return fmt.Errorf("from staging branch must differ from pull request branch %s", targetBranch)
+			}
+		}
+		return nil
+	case "close":
+		pr, pending := resolveActivePR(cur.PRs, opens, op.PR)
+		if pr == nil && pending != "" {
+			return fmt.Errorf("%s has not been opened yet; use withdrawPlannedPr instead", pending)
+		}
+		if pr == nil {
+			return fmt.Errorf("no open tracked pull request matching %q", op.PR)
+		}
+		return nil
+	}
+	return errors.New("invalid delivery operation")
+}
+
 func (in deliveryInput) value(ws, base string) (string, any, error) {
 	bad := errors.New("invalid delivery submission")
-	if (in.Finish || in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Answer != nil) {
+	if (in.Finish || in.Description != "" || in.Evidence != nil) && (in.Layers != nil || in.Op != nil || in.Answer != nil) {
 		return "", nil, bad
 	}
 	switch {
-	case in.Layers != nil && in.Answer == nil && in.HTML == "":
+	case in.Op != nil && in.Layers == nil && in.Answer == nil && in.HTML == "":
+		build, ok := buildOfAttempt(in.Attempt)
+		if !ok {
+			return "", nil, bad
+		}
+		op := *in.Op
+		switch op.Op {
+		case "open":
+			op.Branch = strings.TrimSpace(op.Branch)
+			if op.Base == nil || op.Title == nil || op.Body == nil || op.From != nil || op.Rebase != nil || op.PR != "" || op.Reason != "" {
+				return "", nil, bad
+			}
+			b := strings.TrimSpace(*op.Base)
+			t := strings.TrimSpace(*op.Title)
+			op.Base, op.Title = &b, &t
+			if !validPlanBranch(op.Branch, base) || !validPlanBranch(b, "") || b == op.Branch || t == "" {
+				return "", nil, bad
+			}
+			hasImg, err := checkBodyImages(*op.Body)
+			if err != nil {
+				return "", nil, bad
+			}
+			if hasImg {
+				op.Images = in.Nonce
+			} else {
+				op.Images = ""
+			}
+		case "withdraw":
+			op.Branch = strings.TrimSpace(op.Branch)
+			if !validPlanBranch(op.Branch, "") || op.Base != nil || op.From != nil || op.Title != nil || op.Body != nil || op.Rebase != nil || op.PR != "" || op.Reason != "" {
+				return "", nil, bad
+			}
+			op.Images = ""
+		case "update":
+			op.PR = strings.TrimSpace(op.PR)
+			if op.PR == "" || op.Branch != "" || op.Reason != "" {
+				return "", nil, bad
+			}
+			if op.From == nil && op.Base == nil && op.Title == nil && op.Body == nil && op.Rebase == nil {
+				return "", nil, bad
+			}
+			if op.From != nil {
+				f := strings.TrimSpace(*op.From)
+				op.From = &f
+				if !validPlanBranch(f, base) {
+					return "", nil, bad
+				}
+			}
+			if op.Base != nil {
+				b := strings.TrimSpace(*op.Base)
+				op.Base = &b
+				if !validPlanBranch(b, "") {
+					return "", nil, bad
+				}
+			}
+			if op.Title != nil {
+				t := strings.TrimSpace(*op.Title)
+				op.Title = &t
+				if t == "" {
+					return "", nil, bad
+				}
+			}
+			if op.Body != nil {
+				hasImg, err := checkBodyImages(*op.Body)
+				if err != nil {
+					return "", nil, bad
+				}
+				if hasImg {
+					op.Images = in.Nonce
+				} else {
+					op.Images = ""
+				}
+			} else {
+				op.Images = ""
+			}
+		case "close":
+			op.PR = strings.TrimSpace(op.PR)
+			op.Reason = strings.TrimSpace(op.Reason)
+			if op.PR == "" || op.Reason == "" || op.Branch != "" || op.Base != nil || op.From != nil || op.Title != nil || op.Body != nil || op.Rebase != nil {
+				return "", nil, bad
+			}
+			op.Images = ""
+		default:
+			return "", nil, bad
+		}
+		return fmt.Sprintf("op:%d:%s", build, in.Nonce), op, nil
+	case in.Layers != nil && in.Op == nil && in.Answer == nil && in.HTML == "":
 		if len(in.Layers) == 0 || len(in.Layers) > 8 {
 			return "", nil, bad
 		}
@@ -310,19 +595,12 @@ func (in deliveryInput) value(ws, base string) (string, any, error) {
 				return "", nil, bad
 			}
 			seenBranch[l.Branch] = true
-			seen := map[string]bool{}
-			for _, m := range markdownImage.FindAllStringSubmatch(l.Body, -1) {
-				if externalImage.MatchString(m[1]) {
-					continue
-				}
-				seen[m[1]] = true
-				if _, err := checkAttachmentPath(m[1]); err != nil || len(seen) > 20 {
-					return "", nil, bad
-				}
+			if _, err := checkBodyImages(l.Body); err != nil {
+				return "", nil, bad
 			}
 		}
 		return "plan", map[string]any{"layers": in.Layers, "byBuilder": true, "images": in.Nonce}, nil
-	case in.Answer != nil && in.Layers == nil && in.HTML == "":
+	case in.Answer != nil && in.Layers == nil && in.Op == nil && in.HTML == "":
 		a := in.Answer
 		if a.Round < 1 || a.Finding < 1 {
 			return "", nil, bad
@@ -340,7 +618,7 @@ func (in deliveryInput) value(ws, base string) (string, any, error) {
 			return "", nil, bad
 		}
 		return fmt.Sprintf("answer:%d:%d", a.Round, a.Finding), a, nil
-	case in.Layers == nil && in.Answer == nil:
+	case in.Layers == nil && in.Op == nil && in.Answer == nil:
 		lower := strings.ToLower(in.HTML)
 		if (!strings.Contains(lower, "<html") && !strings.Contains(lower, "<!doctype")) || unsafeReport.MatchString(in.HTML) || utf8.RuneCountInString(in.HTML) > 400000 {
 			return "", nil, bad
@@ -405,6 +683,28 @@ func (cur deliveryState) allows(h, role string, a *disposition) bool {
 	return false
 }
 
+func readBuildOps(ctx context.Context, tx *sql.Tx, ws string, build int) ([]deliveryOp, error) {
+	prefix := fmt.Sprintf("op:%d:%%", build)
+	rows, err := tx.QueryContext(ctx, `SELECT payload FROM submissions WHERE ws=? AND slot LIKE ? ORDER BY seq`, ws, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ops []deliveryOp
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var op deliveryOp
+		if err := json.Unmarshal(raw, &op); err != nil {
+			return nil, err
+		}
+		ops = append(ops, op)
+	}
+	return ops, rows.Err()
+}
+
 // Pin the attempt before carrying any images. A reused builder gets the
 // current build and gate, never authority to revise a historical finding.
 func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
@@ -446,6 +746,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 	pin := r.PathValue("op") == "attempt"
 	var slot string
 	var payload []byte
+	var normalizedOp *deliveryOp
 	if !pin {
 		base := cur.Workstream.Base
 		if base == "" {
@@ -456,6 +757,9 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !validNonce.MatchString(in.Nonce) {
 			httpError(w, 400, errors.New("invalid delivery submission"))
 			return
+		}
+		if op, ok := v.(deliveryOp); ok {
+			normalizedOp = &op
 		}
 		payload, _ = json.Marshal(v)
 		// An exact replay acknowledges the original commit even after another
@@ -496,6 +800,17 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 409, conflict)
 		return
 	}
+	if normalizedOp != nil {
+		priorOps, err := readBuildOps(ctx, tx, ws, cur.Round.Build)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		if err := cur.validateOp(*normalizedOp, priorOps); err != nil {
+			httpError(w, 400, err)
+			return
+		}
+	}
 	if in.Finish {
 		f := &finishSnapshot{Evidence: in.Evidence}
 		if err := checkFinish(ctx, tx, ws, cur, f); err != nil {
@@ -510,7 +825,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 			httpError(w, 409, conflict)
 			return
 		}
-	} else if slot == "plan" {
+	} else if slot == "plan" || normalizedOp != nil {
 		var finishing bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND slot='finish' AND handle=? AND attempt=?)`, ws, h, attempt).Scan(&finishing)
 		if err != nil {
@@ -532,6 +847,15 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if kind == "plan" {
 		info["count"] = len(in.Layers)
+	}
+	if normalizedOp != nil {
+		kind = normalizedOp.Op
+		if normalizedOp.Branch != "" {
+			info["branch"] = normalizedOp.Branch
+		}
+		if normalizedOp.PR != "" {
+			info["pr"] = normalizedOp.PR
+		}
 	}
 	if err == nil {
 		err = addFeed(ctx, tx, ws, "delivery."+kind, info)

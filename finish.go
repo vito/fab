@@ -3,6 +3,7 @@ package fab
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -14,6 +15,38 @@ func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, 
 	var planned bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND slot='plan')`, ws).Scan(&planned); err != nil {
 		return err
+	}
+	if !planned {
+		rows, err := tx.QueryContext(ctx, `SELECT payload FROM submissions WHERE ws=? AND slot LIKE 'op:%' ORDER BY seq`, ws)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		opens := map[string]bool{}
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				return err
+			}
+			var op deliveryOp
+			if err := json.Unmarshal(raw, &op); err != nil {
+				return err
+			}
+			switch op.Op {
+			case "open":
+				opens[op.Branch] = true
+			case "withdraw":
+				delete(opens, op.Branch)
+			case "update", "close":
+				planned = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(opens) > 0 {
+			planned = true
+		}
 	}
 	for _, pr := range cur.PRs {
 		planned = planned || pr.Number != nil

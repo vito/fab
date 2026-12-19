@@ -53,14 +53,17 @@ type trackedPull struct {
 	HeadRepo          string `json:"headRepo,omitempty"`
 	Branch            string `json:"branch"`
 	Base              string `json:"base,omitempty"`
+	Title             string `json:"title,omitempty"`
 	Number            *int   `json:"number"`
 	URL               string `json:"url"`
 	State             string `json:"state"`
 	Draft             bool   `json:"draft"`
 	Head              string `json:"head,omitempty"`
+	PinnedHead        string `json:"pinnedHead,omitempty"`
 	Ownership         string `json:"ownership,omitempty"`
 	DescriptionPolicy string `json:"descriptionPolicy,omitempty"`
 	CreatedBranch     *bool  `json:"createdBranch,omitempty"`
+	Retired           bool   `json:"retired,omitempty"`
 	LastReviewedHead  string `json:"lastReviewedHead,omitempty"`
 	LastSyncedHead    string `json:"lastSyncedHead,omitempty"`
 	LastSyncedRound   *int   `json:"lastSyncedRound,omitempty"`
@@ -108,20 +111,26 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, w Workstream) bool {
 	var st struct {
 		Workstream struct{ Repo string } `json:"workstream"`
 		PRs        []trackedPull         `json:"prs"`
+		PendingOps []json.RawMessage     `json:"pendingOps"`
 		// PollErrors counts the factory's failed reads in a row; only its
 		// next good read resets it, so that one must reach the factory.
 		PollErrors int `json:"pollErrors"`
 	}
-	if json.Unmarshal(raw, &st) != nil || len(st.PRs) == 0 || st.PollErrors > 0 {
+	if json.Unmarshal(raw, &st) != nil || len(st.PRs) == 0 || len(st.PendingOps) > 0 || st.PollErrors > 0 {
 		return false
 	}
+	polled := 0
 	for _, p := range st.PRs {
+		if p.Retired || p.Ownership == "external" {
+			continue // poll owned PRs only
+		}
 		if p.Number == nil {
 			return false
 		}
 		if !strings.EqualFold(p.State, "OPEN") {
 			continue // merged earlier: settled
 		}
+		polled++
 		repo := p.Repo
 		if repo == "" {
 			repo = st.Workstream.Repo
@@ -137,6 +146,9 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, w Workstream) bool {
 		if got != "OPEN" {
 			return false
 		}
+	}
+	if polled == 0 {
+		return false
 	}
 	r.mu.Lock()
 	delete(r.pullErrs, w.ID)
