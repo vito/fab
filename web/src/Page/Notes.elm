@@ -1,6 +1,6 @@
 module Page.Notes exposing (Model, Msg, afterWrite, follow, init, openDelete, reload, scopeHref, update, view)
 
-import Api exposing (Need, Note, Pull, Ready, Scope, Summary)
+import Api exposing (Need, Note, Pull, Ready, Scope, ScopeLink, Summary)
 import Delete
 import Dict exposing (Dict)
 import Discuss
@@ -666,19 +666,48 @@ rollup ctx =
     let
         path = ctx.model.filters.scope
         prefix = path ++ "/"
-        descendants =
+        allFetched =
             if path == "" then
                 []
             else
                 Maybe.withDefault [] ctx.model.workstreams.items
-                    |> List.filter (\s -> String.startsWith prefix s.ws.id)
+
+        isDescendant s =
+            String.startsWith prefix s.ws.id
+
+        isLinked s =
+            s.ws.id /= path && not (isDescendant s) && not (List.isEmpty s.scopeLinks)
+
+        -- Strict path descendants first, plus deduplicated cross-scope linked workstreams.
+        rollupItems =
+            let
+                ( desc, rest ) =
+                    List.partition isDescendant allFetched
+
+                seenDesc =
+                    List.map (.ws >> .id) desc |> Set.fromList
+
+                linked =
+                    rest
+                        |> List.filter isLinked
+                        |> List.foldl
+                            (\s ( seen, acc ) ->
+                                if Set.member s.ws.id seen then
+                                    ( seen, acc )
+                                else
+                                    ( Set.insert s.ws.id seen, acc ++ [ s ] )
+                            )
+                            ( seenDesc, [] )
+                        |> Tuple.second
+            in
+            desc ++ linked
     in
-    if List.isEmpty descendants then
+    if List.isEmpty rollupItems then
         Ui.none
     else
         let
-            descendantPhases =
-                List.map (\s -> ( s.ws.id, s.ws.phase )) descendants |> Dict.fromList
+            knownPhases =
+                List.map (\s -> ( s.ws.id, s.ws.phase )) allFetched |> Dict.fromList
 
             isOpenPr pr =
                 pr.number > 0
@@ -693,7 +722,7 @@ rollup ctx =
                     && not (List.any isOpenPr s.prs)
 
             ( completedRaw, activeRaw ) =
-                List.partition isCompleted descendants
+                List.partition isCompleted rollupItems
 
             active =
                 topoSort ctx.index activeRaw
@@ -702,13 +731,18 @@ rollup ctx =
                 topoSort ctx.index completedRaw
 
             repos =
-                descendants
+                rollupItems
                     |> List.filterMap (\s -> if s.ws.repo == "" then Nothing else Just s.ws.repo)
                     |> Set.fromList
                     |> Set.size
 
+            linkedCount =
+                rollupItems
+                    |> List.filter (\s -> not (List.isEmpty s.scopeLinks))
+                    |> List.length
+
             allPrs =
-                List.concatMap .prs descendants |> List.filter (\pr -> pr.number > 0)
+                List.concatMap .prs rollupItems |> List.filter (\pr -> pr.number > 0)
 
             countPr pred =
                 List.filter pred allPrs |> List.length
@@ -722,10 +756,12 @@ rollup ctx =
                     |> List.filterMap (\( n, label ) -> if n > 0 then Just (String.fromInt n ++ " " ++ label) else Nothing)
 
             summaryParts =
-                (if repos > 1 then [ Ui.plural repos "repo" ] else []) ++ prCounts
+                (if repos > 1 then [ Ui.plural repos "repo" ] else [])
+                    ++ (if linkedCount > 0 then [ String.fromInt linkedCount ++ " linked" ] else [])
+                    ++ prCounts
 
             foldThreshold =
-                (not (List.isEmpty active) && (List.length completed > 3 || (List.length descendants > 6 && not (List.isEmpty completed))))
+                (not (List.isEmpty active) && (List.length completed > 3 || (List.length rollupItems > 6 && not (List.isEmpty completed))))
                     || (List.isEmpty active && List.length completed > 5)
 
             ( visibleRows, hiddenRows, foldNoun ) =
@@ -770,14 +806,14 @@ rollup ctx =
                     ]
 
             renderList =
-                List.map (\s -> ( "ws:" ++ s.ws.id, rollupRow ctx path prefix descendantPhases (isCompleted s) s ))
+                List.map (\s -> ( "ws:" ++ s.ws.id, rollupRow ctx path prefix knownPhases (isCompleted s) s ))
         in
         div [ class "rollup-section", attribute "data-rollup" "workstreams" ]
             [ div [ class "notes-caption rollup-head" ]
                 [ span [ class "rollup-title" ]
                     [ Ui.icon Icon.factory
                     , text "Workstreams & PRs"
-                    , span [ class "branch-total" ] [ text (String.fromInt (List.length descendants)) ]
+                    , span [ class "branch-total" ] [ text (String.fromInt (List.length rollupItems)) ]
                     ]
                 , span [ class "grow" ] []
                 , Ui.when (summaryParts /= [])
@@ -829,7 +865,7 @@ topoSort index items =
                 |> List.filter (\d -> d /= s.ws.id && Set.member d memberIds)
 
         tieKey s =
-            ( phaseRank s.ws.phase, s.ws.id )
+            ( phaseRank s.ws.phase, if List.isEmpty s.scopeLinks then 0 else 1, s.ws.id )
 
         step placed remaining acc =
             if List.isEmpty remaining then
@@ -956,19 +992,54 @@ rollupRow ctx scopePath prefix descendantPhases completed s =
 
         showTitle =
             s.ws.title /= "" && String.toLower s.ws.title /= String.toLower shortPath
+
+        isLinked =
+            not (List.isEmpty s.scopeLinks)
+
+        edgeKinds =
+            [ "blockedBy", "context" ]
+                |> List.filter (\k -> List.any (\l -> l.kind == k) s.scopeLinks)
+
+        describeLink : ScopeLink -> String
+        describeLink l =
+            if l.kind == "blockedBy" then
+                l.source ++ " is blocked by " ++ l.target
+            else
+                l.source ++ " draws context from " ++ l.target
+
+        edgePill kind =
+            let
+                matching =
+                    List.filter (\l -> l.kind == kind) s.scopeLinks
+
+                tip =
+                    matching |> List.map describeLink |> String.join "; "
+
+                ( cls, icon ) =
+                    if kind == "blockedBy" then
+                        ( "rollup-edge rollup-edge-blocked mono", Icon.ban )
+                    else
+                        ( "rollup-edge rollup-edge-context mono", Icon.layers )
+            in
+            span [ class cls, title tip, attribute "data-edge" kind ]
+                [ Ui.icon icon, text kind ]
     in
     Html.article
-        [ classList [ ( "rollup-row", True ), ( "is-completed", completed ) ]
-        , attribute "data-ws" s.ws.id
-        , attribute "data-scope-parent" scopePath
-        ]
+        ([ classList [ ( "rollup-row", True ), ( "is-completed", completed ), ( "is-linked", isLinked ) ]
+         , attribute "data-ws" s.ws.id
+         , attribute "data-scope-parent" scopePath
+         ]
+            ++ (if isLinked then [ attribute "data-linked" (String.join "," edgeKinds) ] else [])
+        )
         [ div [ class "rollup-main" ]
             [ div [ class "rollup-id-line" ]
-                [ a [ class "rollup-path mono", href (Api.wsHref s.ws.id), title s.ws.id ]
+                ([ a [ class "rollup-path mono", href (Api.wsHref s.ws.id), title s.ws.id ]
                     [ text shortPath ]
-                , Ui.when (s.ws.repo /= "")
+                 , Ui.when (s.ws.repo /= "")
                     (span [ class "rollup-repo mono" ] [ text s.ws.repo ])
-                ]
+                 ]
+                    ++ List.map edgePill edgeKinds
+                )
             , Ui.when showTitle
                 (div [ class "rollup-ws-title" ] [ text s.ws.title ])
             , Ui.when (not (List.isEmpty shownDeps))

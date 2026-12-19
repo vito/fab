@@ -63,6 +63,7 @@ module Api exposing
     , Rule
     , Rules
     , Scope
+    , ScopeLink
     , SendResult
     , Sessions
     , Summary
@@ -500,6 +501,26 @@ rounds =
     D.map2 Rounds (int "build") (int "gate")
 
 
+{-| ScopeLink describes a cross-scope blockedBy or context edge that brought
+a workstream outside the focused scope into its rollup.
+-}
+type alias ScopeLink =
+    { kind : String
+    , direction : String
+    , source : String
+    , target : String
+    }
+
+
+scopeLink : Decoder ScopeLink
+scopeLink =
+    D.map4 ScopeLink
+        (str "kind")
+        (str "direction")
+        (str "source")
+        (str "target")
+
+
 {-| Summary is a workstream as the board lists it.
 -}
 type alias Summary =
@@ -512,6 +533,7 @@ type alias Summary =
     , verdicts : Dict Int String
     , blocked : Bool
     , blockedOn : List String
+    , scopeLinks : List ScopeLink
     }
 
 
@@ -527,6 +549,7 @@ summary =
         |> andMap (opt "gates" (D.list (D.map2 Tuple.pair (int "round") (str "verdict"))) [] |> D.map Dict.fromList)
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
+        |> andMap (opt "scopeLinks" (D.list scopeLink) [])
 
 
 getWorkstreams : (Result Error (List Summary) -> msg) -> Cmd msg
