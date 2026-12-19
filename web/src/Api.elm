@@ -109,6 +109,7 @@ module Api exposing
     , getSessions
     , getWorkstream
     , getWorkstreams
+    , getWorkstreamsIn
     , sendToAgent
     , steer
     , previewUpgrade
@@ -531,6 +532,11 @@ summary =
 getWorkstreams : (Result Error (List Summary) -> msg) -> Cmd msg
 getWorkstreams =
     get "/v1/workstreams" (D.field "workstreams" (D.list summary))
+
+
+getWorkstreamsIn : String -> (Result Error (List Summary) -> msg) -> Cmd msg
+getWorkstreamsIn inScope =
+    get ("/v1/workstreams" ++ query [ ( "scope", inScope ) ]) (D.field "workstreams" (D.list summary))
 
 
 createWorkstream :
