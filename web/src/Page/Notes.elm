@@ -1,4 +1,4 @@
-module Page.Notes exposing (Model, Msg, follow, init, openDelete, reload, scopeHref, update, view)
+module Page.Notes exposing (Model, Msg, afterWrite, follow, init, openDelete, reload, scopeHref, update, view)
 
 import Api exposing (Need, Note, Ready, Scope)
 import Delete
@@ -10,7 +10,7 @@ import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
 import Needs
-import NoteIndex as Index exposing (Filters, Index)
+import NoteIndex as Index exposing (Filters, Index, Panel(..))
 import NoteReader
 import NoteRef
 import NoteView
@@ -22,22 +22,28 @@ import Ui
 import Url.Builder as B
 
 
-type Panel
-    = Brief
-    | Manage
-    | Inbox
+type Source
+    = Inventory
+    | Scopes
+    | Questions
+    | Tasks
+    | ScopeBrief
+
+
+type alias Read =
+    { source : Source, generation : Int, again : Bool }
 
 
 type alias Model =
     { filters : Filters
     , index : Maybe Index
     , scopes : Maybe (Dict String Scope)
-    , needs : List Need
-    , ready : List Ready
+    , needs : Maybe (List Need)
+    , ready : Maybe (List Ready)
     , brief : String
     , error : String
     , generation : Int
-    , panel : Maybe Panel
+    , pending : List Read
     , cards : Needs.Model
     , move : Maybe { path : String, saving : Bool, error : String }
     , delete : Delete.Model
@@ -45,7 +51,7 @@ type alias Model =
 
 
 type Msg
-    = Loaded Int Msg
+    = Loaded Source Int Msg
     | GotNotes (Result Api.Error (List Note))
     | GotScopes (Result Api.Error (List Scope))
     | GotNeeds (Result Api.Error (List Need))
@@ -71,44 +77,67 @@ scopeHref model path =
 init : Filters -> ( Model, Cmd Msg )
 init f =
     reload
-        { filters = f, index = Nothing, scopes = Nothing, needs = [], ready = [], brief = ""
-        , error = "", generation = 0, panel = Nothing, cards = Needs.init, delete = Delete.init, move = Nothing
+        { filters = f, index = Nothing, scopes = Nothing, needs = Nothing, ready = Nothing, brief = ""
+        , error = "", generation = 0, pending = [], cards = Needs.init, delete = Delete.init, move = Nothing
         }
 
 
 follow : Filters -> Model -> ( Model, Cmd Msg )
 follow f model =
     if model.filters.scope /= f.scope then
-        reload
-            { model | filters = f, ready = [], needs = [], brief = "", panel = Nothing, move = Nothing
+        load (scoped f)
+            { model | filters = f, ready = Nothing, needs = Nothing, brief = "", move = Nothing
+            , pending = List.filter (\r -> List.member r.source global) model.pending
             , delete = Delete.dismiss model.delete, cards = Needs.dismissAbandon model.cards
             }
-    else if f /= model.filters then
-        ( { model | filters = f, panel = Nothing }, Cmd.none )
+    else if f.panel == Just Brief && f.panel /= model.filters.panel then
+        load [ ScopeBrief ] { model | filters = f }
     else
-        ( model, Cmd.none )
+        ( { model | filters = f }, Cmd.none )
 
 
-getBrief : String -> Cmd Msg
-getBrief path =
-    Api.getBrief [ ( "scope", path ) ] GotBrief
+global : List Source
+global =
+    [ Inventory, Scopes ]
+
+
+scoped : Filters -> List Source
+scoped f =
+    if f.panel == Just Brief then [ Questions, Tasks, ScopeBrief ] else [ Questions, Tasks ]
 
 
 reload : Model -> ( Model, Cmd Msg )
 reload model =
+    load (global ++ scoped model.filters) { model | error = "" }
+
+
+-- A successful write fences pre-write responses, unlike a feed hint.
+afterWrite : Model -> ( Model, Cmd Msg )
+afterWrite model =
+    reload { model | pending = [] }
+
+
+-- One read and at most one trailing refresh per source. A slow inventory
+-- can keep making progress without delaying the scoped queues or brief.
+load : List Source -> Model -> ( Model, Cmd Msg )
+load sources model =
     let
         scope = model.filters.scope
         generation = model.generation + 1
+        request source =
+            case source of
+                Inventory -> Api.getNotes [] GotNotes
+                Scopes -> Api.getScopes GotScopes
+                Questions -> Api.getNeeds scope GotNeeds
+                Tasks -> Api.getReady scope GotReady
+                ScopeBrief -> Api.getBrief [ ( "scope", scope ) ] GotBrief
+
+        fresh = List.filter (\s -> not (List.any (\r -> r.source == s) model.pending)) sources
+        startRead s = { source = s, generation = generation, again = False }
+        queue r = { r | again = r.again || List.member r.source sources }
     in
-    ( { model | generation = generation, error = "" }
-    , Cmd.batch
-        [ Api.getNotes [] GotNotes
-        , Api.getScopes GotScopes
-        , Api.getNeeds scope GotNeeds
-        , Api.getReady scope GotReady
-        , if model.panel == Just Brief then getBrief scope else Cmd.none
-        ]
-        |> Cmd.map (Loaded generation)
+    ( { model | generation = generation, pending = List.map startRead fresh ++ List.map queue model.pending }
+    , Cmd.batch (List.map (\s -> Cmd.map (Loaded s generation) (request s)) fresh)
     )
 
 
@@ -123,12 +152,25 @@ update shared msg model =
         path = model.filters.scope
     in
     case msg of
-        Loaded generation response ->
-            -- A feed refresh can see the move before our POST returns.
-            if generation /= model.generation || Maybe.map .saving model.move == Just True then
-                ( model, Cmd.none )
-            else
-                update shared response model
+        Loaded source generation response ->
+            case List.partition (\r -> r.source == source && r.generation == generation) model.pending of
+                ( [], _ ) ->
+                    ( model, Cmd.none )
+
+                ( read :: _, rest ) ->
+                    let
+                        done = { model | pending = rest }
+                    in
+                    -- A feed refresh can see the move before our POST returns.
+                    if Maybe.map .saving model.move == Just True then
+                        ( done, Cmd.none )
+                    else if read.again then
+                        let
+                            ( next, cmd ) = update shared response done
+                        in
+                        load [ source ] next |> Tuple.mapSecond (\c -> Cmd.batch [ cmd, c ])
+                    else
+                        update shared response done
 
         GotNotes (Ok ns) ->
             ( { model | index = Just (Index.build model.index ns), cards = Needs.syncNotes ns model.cards }, Cmd.none )
@@ -149,16 +191,16 @@ update shared msg model =
             ( { model | error = e.message }, Cmd.none )
 
         GotNeeds (Ok ns) ->
-            ( { model | needs = ns, cards = Needs.sync ns model.cards }, Cmd.none )
+            ( { model | needs = Just ns, cards = Needs.sync ns model.cards }, Cmd.none )
 
         GotNeeds (Err e) ->
-            ( { model | error = e.message }, Cmd.none )
+            ( { model | needs = Just [], error = e.message }, Cmd.none )
 
         GotReady (Ok rs) ->
-            ( { model | ready = rs }, Cmd.none )
+            ( { model | ready = Just rs }, Cmd.none )
 
         GotReady (Err e) ->
-            ( { model | ready = [], error = e.message }, Cmd.none )
+            ( { model | ready = Just [], error = e.message }, Cmd.none )
 
         GotBrief (Ok t) ->
             ( { model | brief = t }, Cmd.none )
@@ -170,17 +212,17 @@ update shared msg model =
             -- A keystroke can arrive between navigation and the next
             -- paint. Change only its field, never restore the old scope.
             let
-                f = apply model.filters
+                current = model.filters
+                f = apply { current | panel = Nothing }
             in
-            ( { model | filters = f, panel = Nothing }, Ui.replace shared.key (Index.href f) )
+            ( { model | filters = f }, Ui.replace shared.key (Index.href f) )
 
         Toggle panel ->
-            if model.panel == Just panel then
-                ( { model | panel = Nothing }, Cmd.none )
-            else
-                ( { model | panel = Just panel }
-                , if panel == Brief then Cmd.map (Loaded model.generation) (getBrief path) else Cmd.none
-                )
+            let
+                f = model.filters
+                target = { f | panel = if f.panel == Just panel then Nothing else Just panel }
+            in
+            ( model, Ui.replace shared.key (Index.href target) )
 
         OpenMove ->
             ( { model | move = Just { path = path, saving = False, error = "" } }, Cmd.none )
@@ -206,16 +248,15 @@ update shared msg model =
 
         Moved from result ->
             if from /= path then
-                reload model
+                afterWrite model
             else
                 case result of
                     Ok dest ->
-                        ( { model | move = Nothing, panel = Nothing, index = Nothing, scopes = Nothing }
-                        , Ui.replace shared.key (Api.scopeHref dest)
-                        )
+                        load global { model | pending = [], move = Nothing, index = Nothing, scopes = Nothing }
+                            |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ui.replace shared.key (Api.scopeHref dest) ])
 
                     Err e ->
-                        reload { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }
+                        afterWrite { model | move = Maybe.map (\m -> { m | saving = False, error = e.message }) model.move }
 
         OpenDelete kind root ->
             if kind == "scope" && (root == "" || root /= path) then
@@ -232,7 +273,7 @@ update shared msg model =
                         add = Tuple.mapSecond (\c -> Cmd.batch [ pending, c ])
                     in
                     case out of
-                        Needs.Reload -> add (reload next)
+                        Needs.Reload -> add (afterWrite next)
                         Needs.ShowAgent ws h -> add ( next, Ui.navigate shared.key (Api.wsHref ws ++ "?agent=" ++ h) )
                         Needs.Delete kind root -> add (update shared (OpenDelete kind root) next)
             in
@@ -243,7 +284,7 @@ update shared msg model =
                 ( d, cmd, out ) = Delete.update m model.delete
                 next = { model | delete = d }
             in
-            if out == Nothing then ( next, Cmd.map DeleteMsg cmd ) else reload next
+            if out == Nothing then ( next, Cmd.map DeleteMsg cmd ) else afterWrite next
 
 
 -- VIEW
@@ -272,7 +313,7 @@ view shared model =
               else
                 div []
                     [ panelView shared model scope
-                    , if model.panel == Just Inbox then Ui.none else
+                    , if model.filters.panel == Just Inbox then Ui.none else
                         case model.index of
                             Nothing -> Ui.loading
                             Just index -> collection shared model index
@@ -303,7 +344,7 @@ header model scope =
                     , a [ classList [ ( "mono", True ), ( "selected", p == path ) ], attribute "data-scope" p, href (scopeHref model p) ] [ text (Index.leaf p) ]
                     ]
         toggle panel label content =
-            Ui.btn "" [ title label, attribute "aria-label" label, expanded (model.panel == Just panel), onClick (Toggle panel) ] content
+            Ui.btn "" [ title label, attribute "aria-label" label, expanded (model.filters.panel == Just panel), onClick (Toggle panel) ] content
     in
     div [ class "notes-heading" ]
         [ h1 [ class "page-title" ] (crumb path)
@@ -325,7 +366,7 @@ panelView shared model scope =
     let
         path = model.filters.scope
     in
-    case model.panel of
+    case model.filters.panel of
         Nothing -> Ui.none
         Just Brief ->
             div [ class "notes-panel" ]
@@ -335,7 +376,9 @@ panelView shared model scope =
         Just Inbox ->
             div [ class "notes-panel" ]
                 [ Ui.btn "ghost" [ onClick (Toggle Inbox) ] [ Ui.icon Icon.arrowLeft, text "Back to notes" ]
-                , Html.map NeedsMsg (Needs.view shared.clock True model.needs model.cards)
+                , case model.needs of
+                    Nothing -> Ui.loading
+                    Just needs -> Html.map NeedsMsg (Needs.view shared.clock True needs model.cards)
                 , outsideReady model
                 ]
         Just Manage ->
@@ -358,7 +401,7 @@ panelView shared model scope =
 outsideReady : Model -> Html Msg
 outsideReady model =
     let
-        outside = List.filter (not << Index.inScope model.filters.scope << .id) model.ready
+        outside = List.filter (not << Index.inScope model.filters.scope << .id) (Maybe.withDefault [] model.ready)
         line r =
             div [ class "list-item ready-line", attribute "data-ready" r.id ]
                 [ NoteRef.read r.id [ class "grow" ] [ NoteView.readyRow r ]
@@ -461,7 +504,7 @@ collection shared model index =
     let
         f = model.filters
         notes = Index.under index f.scope
-        ctx = { shared = shared, model = model, index = index, ready = List.map (\r -> ( r.id, r )) model.ready |> Dict.fromList }
+        ctx = { shared = shared, model = model, index = index, ready = List.map (\r -> ( r.id, r )) (Maybe.withDefault [] model.ready) |> Dict.fromList }
     in
     div [ class "notes-collection" ]
         [ controls f index
@@ -489,10 +532,12 @@ results ctx =
                 Api.NeedNote n -> Just n.id
                 _ -> Nothing
         hits = Index.matches ctx.index f
+        -- Don't mount links in provisional newest-first order. A later
+        -- DOM reorder can blur the link restored by Back.
         ordered =
-            if f.ready then rank (List.map .id ctx.model.ready) hits
-            else if f.kind == "QUESTION" then rank (List.filterMap question ctx.model.needs) hits
-            else hits
+            if f.ready then Maybe.map (List.map .id >> (\ids -> rank ids hits)) ctx.model.ready
+            else if f.kind == "QUESTION" then Maybe.map (List.filterMap question >> (\ids -> rank ids hits)) ctx.model.needs
+            else Just hits
         total = List.length hits
         across = { f | scope = "", reviewed = "", expanded = Set.empty }
         chip name label target =
@@ -512,7 +557,10 @@ results ctx =
                 , a [ href (Index.href (Index.clear f)) ] [ text "Clear" ]
                 ]
             ]
-        , if total == 0 then Ui.empty Icon.search "No matching notes." else rows ctx ordered
+        , case ordered of
+            Nothing -> Ui.loading
+            Just [] -> Ui.empty Icon.search "No matching notes."
+            Just ranked -> rows ctx ranked
         ]
 
 

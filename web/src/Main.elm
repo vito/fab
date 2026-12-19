@@ -115,11 +115,18 @@ type Page
     | NotFound
 
 
+type ReaderLoad
+    = Idle
+    | Loading
+    | RefreshAgain
+
+
 type alias Model =
     { shared : Shared
     , url : Url
     , reading : Maybe (Result Api.Error Api.NoteHistory)
     , request : Int
+    , readerLoad : ReaderLoad
     , readerCards : Needs.Model
     , depth : Int
     , page : Page
@@ -130,6 +137,7 @@ type alias Model =
     , live : Bool
     , reconnecting : Bool
     , gen : Int
+    , feedScheduled : Bool
     , themes : List Theme
     , theme : String
     , dark : Bool
@@ -195,11 +203,15 @@ init raw url key =
         shared =
             { key = key, clock = { now = flags.now, zone = Time.utc } }
 
+        depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0
+
+        -- A cold fragment has no underlying view. A reload of a reader
+        -- pushed over the root index does, even without a query string.
         ( page, cmd ) =
-            route shared url
+            route shared url (if depth == 0 then noteId url else "")
 
         model =
-            { shared = shared, url = url, reading = Nothing, request = 0, readerCards = Needs.init, depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, readerLoad = Idle, readerCards = Needs.init, depth = depth, feedScheduled = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -231,8 +243,8 @@ query url k =
         |> Maybe.withDefault ""
 
 
-route : Shared -> Url -> ( Page, Cmd PageMsg )
-route shared url =
+route : Shared -> Url -> String -> ( Page, Cmd PageMsg )
+route shared url coldNote =
     let
         q =
             query url
@@ -287,7 +299,7 @@ route shared url =
         ( Workstream m, Cmd.map WorkstreamMsg c )
 
     else if notesPath path then
-        Notes.init (NoteIndex.filters path q) |> Tuple.mapBoth Notes (Cmd.map NotesMsg)
+        Notes.init (NoteIndex.filters path coldNote q) |> Tuple.mapBoth Notes (Cmd.map NotesMsg)
 
     else if path == "/findings" then
         Findings.init (q "scope") (q "q") (q "all" == "1") |> Tuple.mapBoth Findings (Cmd.map FindingsMsg)
@@ -323,7 +335,7 @@ within page url =
 
         Notes m ->
             if notesPath url.path then
-                Just (Notes.follow (NoteIndex.filters url.path (query url)) m |> Tuple.mapBoth Notes (Cmd.map NotesMsg))
+                Just (Notes.follow (NoteIndex.filters url.path "" (query url)) m |> Tuple.mapBoth Notes (Cmd.map NotesMsg))
 
             else
                 Nothing
@@ -436,8 +448,8 @@ changeUrl url model =
             Nothing ->
                 let
                     ( fresh, cmd ) =
-                        route model.shared url
-                            |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1 }
+                        route model.shared url ""
+                            |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1, feedScheduled = False }
 
                     ( cards, _ ) = readerState model
                     ( _, store ) = readerState fresh
@@ -454,10 +466,20 @@ loadReader ( model, cmd ) =
         request = model.request + 1
     in
     if id == "" then
-        ( model, cmd )
+        ( { model | readerLoad = Idle }, cmd )
 
     else
-        ( { model | request = request }, Cmd.batch [ cmd, Api.getNote id (ReadNote request) ] )
+        ( { model | request = request, readerLoad = Loading }, Cmd.batch [ cmd, Api.getNote id (ReadNote request) ] )
+
+
+-- Notes can be continuously busy. Coalesce hints for the overlay too,
+-- but always start a new request on navigation or after an answer.
+refreshReader : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+refreshReader ( model, cmd ) =
+    if isNotes model.page && model.readerLoad /= Idle then
+        ( { model | readerLoad = RefreshAgain }, cmd )
+    else
+        loadReader ( model, cmd )
 
 
 closeReader : Model -> Cmd Msg
@@ -598,8 +620,9 @@ update msg model =
                         case result of
                             Ok h -> if h.pinned then model else store (Needs.syncNotes [ h.note ] cards)
                             Err _ -> model
+                    done = ( { next | reading = Just result, readerLoad = Idle }, Cmd.none )
                 in
-                ( { next | reading = Just result }, Cmd.none )
+                if model.readerLoad == RefreshAgain then loadReader done else done
 
             else
                 ( model, Cmd.none )
@@ -612,7 +635,12 @@ update msg model =
             if visit /= model.visit then
                 ( model, Cmd.none )
             else if List.member Needs.Reload outs then
-                reload (store next) |> loadReader
+                let
+                    updated = store next
+                in
+                case updated.page of
+                    Notes m -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
+                    _ -> reload updated |> loadReader
             else
                 ( store next, Cmd.map (ReaderAnswer visit) cmd )
 
@@ -633,7 +661,7 @@ update msg model =
             ( { model | shared = { shared | clock = { clock | now = Time.posixToMillis t } } }, Cmd.none )
 
         Refresh _ ->
-            reload model |> loadReader
+            reload model |> refreshReader
 
         Feed "needs.changed" ->
             case model.page of
@@ -654,11 +682,15 @@ update msg model =
                     ( model, Cmd.none )
 
         Feed _ ->
-            ( { model | gen = model.gen + 1 }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
+            -- A fixed Notes window still fires if the events never stop.
+            if isNotes model.page && model.feedScheduled then
+                ( model, Cmd.none )
+            else
+                ( { model | gen = model.gen + 1, feedScheduled = True }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
 
         Debounced gen ->
             if gen == model.gen then
-                reload model |> loadReader
+                reload { model | feedScheduled = False } |> refreshReader
 
             else
                 ( model, Cmd.none )

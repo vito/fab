@@ -1,4 +1,4 @@
-module NoteIndex exposing (Filters, Index, at, build, children, clear, filters, focus, href, inScope, leaf, listing, matches, parent, preview, under)
+module NoteIndex exposing (Filters, Index, Panel(..), at, build, children, clear, filters, focus, href, inScope, leaf, listing, matches, parent, preview, under)
 
 {-| One complete set of current revisions. Neither the agent's brief nor
 scoped Ready/Needs responses are inventories: they include outside context.
@@ -14,8 +14,15 @@ import Prose
 import Set exposing (Set)
 
 
+type Panel
+    = Brief
+    | Manage
+    | Inbox
+
+
 type alias Filters =
     { scope : String
+    , panel : Maybe Panel
     , reviewed : String
     , q : String
     , kind : String
@@ -28,16 +35,23 @@ type alias Filters =
     }
 
 
-filters : String -> (String -> String) -> Filters
-filters route get =
+filters : String -> String -> (String -> String) -> Filters
+filters route coldNote get =
     let
         explicit = if get "scope" == "" then get "ws" else get "scope"
         label = String.trim (get "label")
         legacy = route == "/memory" && explicit == "" && String.startsWith "ws:" label
-        bare = List.all (\key -> get key == "") [ "scope", "ws", "q", "kind", "label", "status", "ready", "flat", "expand" ]
-        path = if bare then parent (get "note") else explicit
+        bare = List.all (\key -> get key == "") [ "scope", "ws", "q", "kind", "label", "status", "ready", "flat", "expand", "panel", "filters" ]
+        path = if bare then parent (if coldNote == "" then get "note" else coldNote) else explicit
+        panel =
+            case get "panel" of
+                "brief" -> Just Brief
+                "manage" -> Just Manage
+                "inbox" -> Just Inbox
+                _ -> Nothing
     in
     { scope = (if legacy then String.dropLeft 3 label else String.trim path) |> segments |> String.join "/"
+    , panel = panel
     , reviewed = get "reviewed"
     , q = get "q"
     , kind = String.toUpper (get "kind")
@@ -52,8 +66,16 @@ filters route get =
 
 href : Filters -> String
 href f =
+    let
+        panel =
+            case f.panel of
+                Just Brief -> "brief"
+                Just Manage -> "manage"
+                Just Inbox -> "inbox"
+                Nothing -> ""
+    in
     Api.notesHref
-        [ ( "scope", f.scope ), ( "reviewed", f.reviewed )
+        [ ( "scope", f.scope ), ( "reviewed", f.reviewed ), ( "panel", panel )
         , ( "q", f.q ), ( "kind", f.kind ), ( "status", f.status ), ( "label", f.label )
         , ( "ready", if f.ready then "1" else "" ), ( "flat", if f.flat then "1" else "" )
         , ( "expand", Set.toList f.expanded |> String.join "," )
@@ -63,7 +85,7 @@ href f =
 
 clear : Filters -> Filters
 clear f =
-    { f | q = "", kind = "", status = "", label = "", ready = False, flat = False, controls = False }
+    { f | panel = Nothing, q = "", kind = "", status = "", label = "", ready = False, flat = False, controls = False }
 
 
 focus : Filters -> String -> Filters

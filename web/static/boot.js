@@ -113,13 +113,23 @@ customElements.define('note-reader', class extends AppDialog {
 // Native Back restoration then runs before Elm puts the tall page back.
 // Remember the specific link (a latest note can appear at several levels),
 // not the note data, and wait for the collection on cross-page returns.
+function notesLinks({row, start, href}) {
+  const scope = row ? `.notes [data-note="${CSS.escape(row)}"]` : '.notes';
+  const attr = start ? 'data-start' : 'href';
+  return document.querySelectorAll(`${scope} a[${attr}="${CSS.escape(start || href)}"]`);
+}
 let restoringNotes;
 document.addEventListener('click', e => {
   if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const link = e.target.closest('.notes a[href]:not([target])');
   if (!link) return;
-  const links = document.querySelectorAll(`.notes a[href="${CSS.escape(link.getAttribute('href'))}"]`);
-  const notesPosition = {top:scrollY, href:link.getAttribute('href'), index:[...links].indexOf(link)};
+  // A prefill URL contains the full brief. Its task ID alone identifies
+  // the button, even if the brief changes before Back.
+  const start = link.dataset.start;
+  const href = start ? undefined : link.getAttribute('href');
+  const row = link.closest('[data-note]')?.dataset.note;
+  const notesPosition = {top:scrollY, start, href, row};
+  notesPosition.index = [...notesLinks(notesPosition)].indexOf(link);
   history.replaceState({...history.state, notesPosition}, '');
 }, true);
 window.addEventListener('popstate', e => {
@@ -129,7 +139,7 @@ window.addEventListener('popstate', e => {
   const entry = location.href;
   const restore = () => {
     if (location.href !== entry) return observer.disconnect();
-    const link = document.querySelectorAll(`.notes a[href="${CSS.escape(saved.href)}"]`)[saved.index];
+    const link = notesLinks(saved)[saved.index];
     if (!link || document.querySelector('dialog[open]')) return;
     observer.disconnect();
     link.focus({preventScroll:true});

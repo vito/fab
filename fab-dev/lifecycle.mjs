@@ -839,6 +839,34 @@ try {
   assert.deepEqual(writes, []);
   console.log('✔ Discussions links for TASK, QUESTION, DECISION, scope and workstream navigate without writes');
 
+  // A detour can unmount the whole queue, not just the reader.
+  await visit('/notes?scope=fab');
+  await manage();
+  await page.getByText('Needs you', {exact:true}).click();
+  const queueCard = page.locator('.notes-panel [data-note="fab/notes/follow-up"]');
+  await queueCard.getByText('Other', {exact:true}).click();
+  await queueCard.locator('textarea').fill('Not yet');
+  const queueLink = queueCard.locator('.need-head a').first();
+  await queueLink.evaluate(a => a.scrollIntoView({block:'center'}));
+  const queueTop = await page.evaluate(() => scrollY);
+  await queueLink.press('Enter');
+  await reader.getByText('Open scope').click();
+  await reader.waitFor({state:'hidden'});
+  await page.goBack();
+  await reader.locator('.history').waitFor();
+  await page.keyboard.press('Escape');
+  await queueLink.and(page.locator(':focus')).waitFor();
+  assert.equal(await queueCard.locator('textarea').inputValue(), 'Not yet');
+  assert.equal(await page.evaluate(() => scrollY), queueTop);
+  for (const sep of ['?', '#']) {
+    await visit(`/notes${sep}note=fab%2Fnotes%2Ffollow-up`);
+    await reader.locator('.history').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.selected[data-scope="fab/notes"]').waitFor();
+    await page.locator('.notes-row[data-note="fab/notes/follow-up"]').waitFor();
+  }
+  console.log('✔ Needs you survives a scope detour; cold readers close to the same parent');
+
   // A waiting builder links to the same answer card on both pages.
   await page.setViewportSize({ width: 1440, height: 960 });
   await visit('/');
@@ -1211,6 +1239,9 @@ try {
   assert.equal(await page.locator(`[data-note="${download}"] .scope-title`).innerText(), 'Do download orders');
   assert.deepEqual(errors, []);
   console.log('✔ mobile long TASK, deep link, diagrams, two full steers and retained draft');
+
+  await visit('/notes?kind=DECISION&q=' + encodeURIComponent('**/cache/**'));
+  assert.equal(await page.locator(`[data-note="${download}/ambiguous"] .scope-title`).innerText(), '**/cache/**');
 
   // A historical hit is not a current hit. A label must narrow the branch,
   // not replace it, and a shared string prefix is not a parent path.

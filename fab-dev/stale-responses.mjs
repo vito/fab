@@ -406,6 +406,32 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   assert.deepEqual(unexpected, []);
   console.log('✔ scope selection change, late preview error and successful confirmation; only expected writes');
+
+  // A busy feed shouldn't invalidate every inventory before it arrives.
+  // Keep the second read pending across scope changes and Back, too.
+  await visit(B);
+  await heading(title(B));
+  let inventories = 0;
+  page.on('request', req => { if (req.url().endsWith('/v1/notes')) inventories++; });
+  const [firstQueue, firstInventory] = await Promise.all([
+    hold('GET /v1/ready'), hold('GET /v1/notes', () => navigate('/notes?flat=1')),
+  ]);
+  await firstQueue({ready:[]});
+  const refreshQueues = await hold('GET /v1/ready', refresh);
+  await refreshQueues({ready:[]});
+  assert.equal(inventories, 1);
+  const trailing = await hold('GET /v1/notes', () => firstInventory(notes(A)));
+  const folder = page.getByTitle(`Explore ${A}`, {exact:true});
+  await folder.press('Enter');
+  await page.locator(`.selected[data-scope="${A}"]`).waitFor();
+  await page.goBack();
+  await folder.and(page.locator(':focus')).waitFor();
+  await trailing(notes(B));
+  await page.getByTitle(`Explore ${B}`, {exact:true}).waitFor();
+  assert.equal(inventories, 2);
+  assert.equal(await folder.count(), 0);
+  assert.deepEqual(unexpected, []);
+  console.log('✔ Notes makes progress during refresh and reuses pending inventory across navigation');
 } finally {
   await browser.close();
 }
