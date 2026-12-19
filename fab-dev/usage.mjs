@@ -15,7 +15,7 @@ function activity(sparse = false) {
     { provider: 'anthropic', model: 'claude-sonnet-4-5' },
   ];
   if (sparse) paths.push('cedar/paging', 'kite/editor', 'atlas/icons', 'orbit/links', 'cedar/jobs', 'atlas/mobile',
-    'kite/queries', 'cedar/transfers', 'atlas/archive', 'orbit/reader', 'kite/login', 'cedar/cloud');
+    'kite/queries', 'cedar/transfers', 'atlas/archive', 'orbit/reader', 'atlas/export/shipping-labels', 'cedar/cloud');
   const size = sparse ? 10 : 5;
   for (let i = 0; i < paths.length * size; i++) {
     const id = Math.floor(i / size), ws = paths[id];
@@ -56,7 +56,8 @@ function activity(sparse = false) {
 
 const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
 try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070' });
+  // Exercise both inputs on the same chart, independent of viewport size.
+  const page = await browser.newPage({ baseURL: 'http://fab:7070', hasTouch: true });
   page.setDefaultTimeout(7000);
   const post = async (path, data) => {
     const res = await page.request.post('/v1/' + path, { data });
@@ -94,15 +95,23 @@ try {
     assert.deepEqual(await part.locator('.usage-number').allInnerTexts(), ['6,310', '18,000', '0', '692']);
   }
   assert.equal(await columns.count(), 4);
-  await page.locator('.usage-column[aria-label*="Gate round 2"]').click();
+  const gate = page.locator('.usage-column[aria-label*="Gate round 2"]');
   const inspector = page.locator('.usage-context');
+  await gate.hover();
+  await inspector.filter({ hasText: 'Gate round 2' }).waitFor();
+  assert.match(await page.locator('.usage-actions').innerText(), /Click for calls/);
   assert.match(await inspector.innerText(), /Configured: openrouter \/ vendor\/model/);
-  await page.getByRole('link', { name: 'View calls' }).click();
+  assert.equal(await gate.getAttribute('aria-pressed'), 'false');
+  await gate.click();
   await page.getByText(/2 API calls/).waitFor();
   assert.equal(await columns.count(), 2);
+  assert.match(await page.locator('.usage-order').innerText(), /Click or tap to pin/);
+  const callsURL = page.url();
+  await columns.first().click();
   await page.mouse.move(1, 1);
-  await columns.first().focus();
   await page.getByText(/#1 · No cache reads/).waitFor();
+  assert.equal(page.url(), callsURL);
+  assert.equal(await columns.first().getAttribute('aria-pressed'), 'true');
   assert.deepEqual(await metrics.allTextContents(), ['2,100', '0', '0', '80', '—']);
   await columns.last().hover();
   await page.getByText(/#2 · Warm call/).waitFor();
@@ -135,17 +144,36 @@ try {
   await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
   assert.match(await columns.first().getAttribute('aria-label'), /#1 · atlas\/search/);
   assert.equal(await columns.count(), 12);
+  assert.match(await page.locator('.usage-order').innerText(), /Click to view agents · Tap to pin/);
+
+  // WebKit can label a tap's compatibility click as mouse. Only the
+  // subsequent real mouse click on that same column should drill down.
+  const streamsURL = page.url();
+  await columns.nth(8).evaluate(el => el.addEventListener('click', event => {
+    Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+    el.dataset.clicked = 'yes';
+  }, { capture: true, once: true }));
+  await columns.nth(8).tap();
+  await page.locator('.usage-column[data-clicked=yes][aria-pressed=true]').waitFor();
+  await page.getByRole('link', { name: 'View agents' }).waitFor();
+  assert.equal(page.url(), streamsURL);
   await columns.nth(8).click();
-  await page.getByRole('link', { name: 'View agents' }).click();
   await page.getByText('5 agents', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('ws'), 'kite/metrics');
+  await columns.first().tap();
+  await page.getByRole('link', { name: 'View calls' }).waitFor();
+  await columns.first().and(page.locator(':focus')).waitFor();
+  await columns.last().hover();
+  await inspector.filter({ hasText: '#5 · Report' }).waitFor();
   await columns.last().click();
-  await page.getByRole('link', { name: 'View calls' }).click();
   await page.getByText(/API calls · Report/).waitFor();
   await columns.nth(4).focus();
   await page.getByText(/#5 · Counters unavailable/).waitFor();
   assert.deepEqual(await metrics.allTextContents(), Array(5).fill('—'));
   await page.goBack();
   await page.getByText('5 agents', { exact: true }).waitFor();
+  await inspector.filter({ hasText: '#5 · Report' }).waitFor();
+  assert.equal(await columns.last().getAttribute('aria-pressed'), 'true');
   await page.getByText('All workstreams', { exact: true }).click();
   await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
   assert.match(await columns.first().getAttribute('aria-label'), /#1 · atlas\/search/);
@@ -186,6 +214,18 @@ try {
   const stackHeight = i => columns.nth(i).locator('.usage-stack:first-child').evaluate(el =>
     Array.from(el.children).reduce((sum, part) => sum + part.getBoundingClientRect().height, 0));
   assert.ok(await stackHeight(12) > 2 * await stackHeight(0));
+  // Narrow window, real mouse. Back should restore the clicked workstream
+  // and the chart's horizontal scroll, not preview beneath a parked mouse.
+  await columns.nth(6).hover();
+  await inspector.filter({ hasText: '#7 · orbit/retry' }).waitFor();
+  const left = await page.locator('.usage-scroll').evaluate(el => el.scrollLeft);
+  assert.ok(left < 0);
+  await columns.nth(6).click();
+  await page.getByText('10 agents', { exact: true }).waitFor();
+  await page.goBack();
+  await page.waitForFunction(x => document.querySelector('.usage-scroll').scrollLeft === x, left);
+  await inspector.filter({ hasText: '#7 · orbit/retry' }).waitFor();
+  assert.equal(await columns.nth(6).getAttribute('aria-pressed'), 'true');
   await page.getByRole('link', { name: '100%', exact: true }).click();
   await page.locator('.usage-period a.on').filter({ hasText: '100%' }).waitFor();
   assert.ok(Math.abs(await stackHeight(12) - await stackHeight(0)) < 1);
@@ -213,7 +253,10 @@ try {
   await columns.last().focus();
   await page.keyboard.press('ArrowLeft');
   await inspector.filter({ hasText: '#3 · cedar/jobs' }).waitFor();
-  await page.getByRole('link', { name: 'View agents' }).click();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+Tab');
+  await page.getByRole('link', { name: 'View agents' }).and(page.locator(':focus')).waitFor();
+  await page.keyboard.press('Enter');
   await page.getByText('10 agents', { exact: true }).waitFor();
   await page.goBack();
   await inspector.filter({ hasText: '#3 · cedar/jobs' }).waitFor();
@@ -231,6 +274,35 @@ try {
   await columns.last().waitFor();
   assert.equal(await columns.count(), 24);
   assert.equal(new URL(page.url()).searchParams.has('route'), false);
+
+  // Scroll the chart under a stationary mouse, then reverse direction.
+  await page.setViewportSize({ width: 740, height: 950 });
+  await page.goto('/usage?by=agents&scale=share');
+  const wrapping = columns.nth(221);
+  await wrapping.hover();
+  await inspector.filter({ hasText: '#222 · atlas/export/shipping-labels' }).waitFor();
+  const width = (await wrapping.boundingBox()).width;
+  const wheel = async (delta, number) => {
+    await page.mouse.wheel(delta * width, 0);
+    await columns.nth(number - 1).and(page.locator(':hover')).waitFor();
+    await inspector.filter({ hasText: `#${number} ·` }).waitFor();
+  };
+  await wheel(-8, 214);
+  await wheel(8, 222);
+
+  // A long agent description expands on pin. Don't shift the plot out
+  // from under a mouse press before the user releases the button.
+  assert.ok(await inspector.evaluate(el => el.scrollHeight > el.clientHeight));
+  await wrapping.click({ position: { x: width / 2, y: 12 }, delay: 100 });
+  await page.getByText(/API calls · Gate/).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('agent'), 'agent221');
+  await page.goBack();
+  await inspector.filter({ hasText: '#222 · atlas/export/shipping-labels' }).waitFor();
+  await page.locator('.usage-context.pinned').waitFor();
+  await wrapping.hover();
+  await columns.nth(220).focus();
+  await inspector.filter({ hasText: '#221 ·' }).waitFor();
+  await wheel(-8, 214);
 
   // Old links omitted Agents and Tokens. A tap only pins, even on a
   // missing column. Step through neighbours without losing the cursor.
