@@ -861,22 +861,15 @@ func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]GitHubPull
 	if g.failPulls {
 		return nil, fmt.Errorf("gh pr list --head %s: HTTP 502", branch)
 	}
-	wantOwner, wantBranch, hasOwner := strings.Cut(branch, ":")
-	if !hasOwner {
-		wantOwner, wantBranch = "", branch
+	// Match real `gh pr list --head`: "<owner>:<branch>" syntax is not supported.
+	if strings.Contains(branch, ":") {
+		return []GitHubPull{}, nil
 	}
 	out := []GitHubPull{}
 	for k, p := range g.pulls {
-		if !strings.HasPrefix(k, repo+"#") || p.Branch != wantBranch {
-			continue
+		if strings.HasPrefix(k, repo+"#") && p.Branch == branch {
+			out = append(out, p)
 		}
-		if hasOwner && p.HeadRepo != "" {
-			owner, _, _ := strings.Cut(p.HeadRepo, "/")
-			if !strings.EqualFold(owner, wantOwner) {
-				continue
-			}
-		}
-		out = append(out, p)
 	}
 	return out, nil
 }
@@ -1102,12 +1095,14 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 	g := &fakeGitHub{
 		branches: map[string]bool{
 			"vito/dagger:fab/xfork/prereq":              true,
+			"vito/dagger:fab/xfork/stage-1":             true,
 			"vito/dagger:fix-inline-module-receiver":    true,
 			"other/dagger:fab/xfork/prereq":             true,
 		},
 		pulls: map[string]GitHubPull{
 			"dagger/dagger#15600": {Number: 15600, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"},
 			"dagger/dagger#15601": {Number: 15601, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "other/dagger"},
+			"dagger/dagger#15602": {Number: 15602, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: false, HeadRepo: "dagger/dagger"},
 			"dagger/dagger#15509": {Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true, HeadRepo: "vito/dagger"},
 		},
 	}
@@ -1126,20 +1121,29 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 	if len(p.GitHub.Pulls) != 1 || p.GitHub.Pulls[0].Number != 15600 || p.GitHub.Pulls[0].HeadRepo != "vito/dagger" {
 		t.Fatalf("delete preview pulls = %+v, want only #15600 from vito/dagger", p.GitHub.Pulls)
 	}
-	if len(p.GitHub.Branches) != 1 || p.GitHub.Branches[0].Repo != "vito/dagger" || p.GitHub.Branches[0].Name != "fab/xfork/prereq" || !p.GitHub.Branches[0].Deletable {
-		t.Fatalf("delete preview branches = %+v, want deletable vito/dagger:fab/xfork/prereq", p.GitHub.Branches)
+	var bNames []string
+	for _, b := range p.GitHub.Branches {
+		if b.Repo != "vito/dagger" || !b.Deletable {
+			t.Fatalf("unexpected branch entry: %+v", b)
+		}
+		bNames = append(bNames, b.Name)
+	}
+	slices.Sort(bNames)
+	if !slices.Equal(bNames, []string{"fab/xfork/prereq", "fab/xfork/stage-1"}) {
+		t.Fatalf("delete preview branches = %v, want owned prereq and orphaned fork staging branch", bNames)
 	}
 	res, err := r.Delete(ctx, "workstream", w.ID, DeleteOptions{Token: p.Token, CloseDraftPRs: true, DeleteBranches: true})
 	if err != nil || len(res.Errors) != 0 {
 		t.Fatalf("delete failed: %v %+v", err, res.Errors)
 	}
-	if g.branches["vito/dagger:fab/xfork/prereq"] {
-		t.Fatal("owned fork branch was not deleted from vito/dagger")
+	if g.branches["vito/dagger:fab/xfork/prereq"] || g.branches["vito/dagger:fab/xfork/stage-1"] {
+		t.Fatalf("owned/staging fork branches were not deleted from vito/dagger: %+v", g.branches)
 	}
 	if !g.branches["vito/dagger:fix-inline-module-receiver"] || !g.branches["other/dagger:fab/xfork/prereq"] {
 		t.Fatalf("unrelated or external fork branch was deleted: %+v", g.branches)
 	}
-	if !slices.Equal(g.calls, []string{"close dagger/dagger#15600", "delete fab/xfork/prereq"}) {
+	slices.Sort(g.calls)
+	if !slices.Equal(g.calls, []string{"close dagger/dagger#15600", "delete fab/xfork/prereq", "delete fab/xfork/stage-1"}) {
 		t.Fatalf("unexpected github calls: %v", g.calls)
 	}
 }

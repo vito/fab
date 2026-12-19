@@ -64,13 +64,14 @@ func blockingIndex(ctx context.Context, tx *sql.Tx, wss []Workstream) (*NoteInde
 }
 
 type abandonPreview struct {
-	Shared     []string     `json:"shared"`
-	Token      string       `json:"token"`
-	Pulls      []DeletePull `json:"pulls"`
-	Questions  []string     `json:"questions"`
-	unresolved []string
-	allowed    map[string]bool
-	headRepos  map[string]string
+	Shared        []string     `json:"shared"`
+	Token         string       `json:"token"`
+	Pulls         []DeletePull `json:"pulls"`
+	Questions     []string     `json:"questions"`
+	unresolved    []string
+	allowed       map[string]bool
+	headRepos     map[string]string
+	forkHeadRepos []string
 }
 
 // Limit retirement to questions belonging directly to this TASK. In
@@ -255,6 +256,9 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 	p.headRepos = map[string]string{}
 	excluded := map[string]bool{}
 	for _, t := range st.PRs {
+		if hr := deliveryRepo(t.HeadRepo); hr != "" && !strings.EqualFold(hr, repo) && !slices.Contains(p.forkHeadRepos, hr) {
+			p.forkHeadRepos = append(p.forkHeadRepos, hr)
+		}
 		if inScope(t) {
 			p.allowed[t.Branch] = true
 			if hr := deliveryRepo(t.HeadRepo); hr != "" && !strings.EqualFold(hr, repo) {
@@ -323,15 +327,21 @@ func (lookup deliveryLookup) checkUnresolved(w Workstream, p abandonPreview) err
 		if !p.allowed[branch] && !deliveryLayer(w.ID, branch) && !ownBranch(w.ID, branch) {
 			return fmt.Errorf("cannot verify unresolved delivery branch %s", branch)
 		}
-		matches, err := lookup(p.headRepos[branch], branch)
-		if err != nil {
-			return err
+		checkHeadRepos := []string{p.headRepos[branch]}
+		if p.headRepos[branch] == "" && len(p.forkHeadRepos) > 0 {
+			checkHeadRepos = append(checkHeadRepos, p.forkHeadRepos...)
 		}
-		for _, match := range matches {
-			if match.State == "CLOSED" || match.State == "MERGED" || slices.Contains(p.Pulls, match) {
-				continue
+		for _, hr := range checkHeadRepos {
+			matches, err := lookup(hr, branch)
+			if err != nil {
+				return err
 			}
-			return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, branch)
+			for _, match := range matches {
+				if match.State == "CLOSED" || match.State == "MERGED" || slices.Contains(p.Pulls, match) {
+					continue
+				}
+				return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, branch)
+			}
 		}
 	}
 	return nil

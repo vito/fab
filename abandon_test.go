@@ -605,6 +605,25 @@ func TestAbandonCrossForkOwnedPR(t *testing.T) {
 	}
 }
 
+func TestAbandonUnresolvedCrossForkDraftRefused(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	clear(gh.pulls)
+	// An unresolved fork open whose placeholder was dropped after a steer:
+	// Abandon must check fork headRepo too and refuse when an unaccounted-for
+	// open PR exists on that branch in the fork.
+	gh.pulls["dagger/dagger#15605"] = GitHubPull{Number: 15605, Branch: "fab/" + ws + "/lost-open", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"}
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo='dagger/dagger', phase='failed', state=json_set(state,
+		'$.workstream.repo','dagger/dagger',
+		'$.workstream.phase','failed',
+		'$.prs',json('[{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","number":15509,"state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false}]'),
+		'$.unresolvedOpens',json(?)) WHERE id=?`, fmt.Sprintf(`["fab/%s/lost-open"]`, ws), ws); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", url, nil, 409, nil)
+}
+
 type oldHeldFactory struct{ Factory }
 
 func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {

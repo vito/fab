@@ -37,17 +37,6 @@ type GitHubPull struct {
 	HeadRepo string `json:"headRepo,omitempty"`
 }
 
-func ghHeadSpec(repo, headRepo, branch string) string {
-	hr := repoName(headRepo)
-	if hr == "" || strings.EqualFold(hr, repoName(repo)) {
-		return branch
-	}
-	if owner, _, ok := strings.Cut(hr, "/"); ok && owner != "" {
-		return owner + ":" + branch
-	}
-	return branch
-}
-
 // PullDetails is the full PR metadata resolved at workstream intake.
 type PullDetails struct {
 	Repo     string `json:"repo"`     // base PR repository ("owner/name")
@@ -282,11 +271,11 @@ func (d *DemoGitHub) Branches(ctx context.Context, repo, prefix string) ([]strin
 }
 
 func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
-	repo = deliveryRepo(repo)
-	wantOwner, wantBranch, hasOwner := strings.Cut(branch, ":")
-	if !hasOwner {
-		wantOwner, wantBranch = "", branch
+	// Match real `gh pr list --head`: "<owner>:<branch>" syntax is not supported.
+	if strings.Contains(branch, ":") {
+		return []GitHubPull{}, nil
 	}
+	repo = deliveryRepo(repo)
 	prs, err := d.demoPRs(ctx)
 	if err != nil {
 		return nil, err
@@ -295,18 +284,12 @@ func (d *DemoGitHub) Pulls(ctx context.Context, repo, branch string) ([]GitHubPu
 	defer d.mu.Unlock()
 	out := []GitHubPull{}
 	for _, p := range prs {
-		if p.Repo != repo || p.Branch != wantBranch || p.Number == nil {
+		if p.Repo != repo || p.Branch != branch || p.Number == nil {
 			continue
 		}
 		hr := deliveryRepo(p.HeadRepo)
 		if hr == "" {
 			hr = repo
-		}
-		if hasOwner {
-			owner, _, _ := strings.Cut(hr, "/")
-			if !strings.EqualFold(owner, wantOwner) {
-				continue
-			}
 		}
 		pr := GitHubPull{
 			Number:   *p.Number,
