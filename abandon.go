@@ -69,6 +69,7 @@ type abandonPreview struct {
 	Pulls      []DeletePull `json:"pulls"`
 	Questions  []string     `json:"questions"`
 	unresolved []string
+	allowed    map[string]bool
 }
 
 // Limit retirement to questions belonging directly to this TASK. In
@@ -246,9 +247,25 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		legacy = append(legacy, st.PRs...)
 	}
 	inScope := func(t trackedPull) bool {
-		return deliveryLayer(w.ID, t.Branch) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
+		return t.isOwned(w.ID) && t.isCreatedBranch(w.ID) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
 	}
-	p.unresolved = slices.Clone(st.UnresolvedOpens)
+	p.allowed = map[string]bool{}
+	excluded := map[string]bool{}
+	for _, t := range st.PRs {
+		if inScope(t) {
+			p.allowed[t.Branch] = true
+		} else if t.Ownership != "" || t.CreatedBranch != nil {
+			excluded[t.Branch] = true
+		}
+	}
+	for _, b := range st.UnresolvedOpens {
+		if !excluded[b] {
+			if validPlanBranch(b, "") {
+				p.allowed[b] = true
+			}
+			p.unresolved = append(p.unresolved, b)
+		}
+	}
 	for _, t := range st.PRs {
 		if !inScope(t) {
 			continue
@@ -264,7 +281,7 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		p.Pulls = append(p.Pulls, pr)
 	}
 	for _, t := range legacy {
-		if !inScope(t) {
+		if !inScope(t) || excluded[t.Branch] {
 			continue
 		}
 		// A held factory could discover a merge and create a replacement
@@ -272,6 +289,7 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		if t.Number == nil || t.State == "CLOSED" || t.State == "MERGED" || !slices.ContainsFunc(p.Pulls, func(pr DeletePull) bool {
 			return pr.Branch == t.Branch && pr.Number == *t.Number && pr.State == "OPEN"
 		}) {
+			p.allowed[t.Branch] = true
 			p.unresolved = append(p.unresolved, t.Branch)
 		}
 	}
@@ -289,7 +307,7 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 func (lookup deliveryLookup) checkUnresolved(w Workstream, p abandonPreview) error {
 	repo := deliveryRepo(w.Repo)
 	for _, branch := range p.unresolved {
-		if !deliveryLayer(w.ID, branch) {
+		if !p.allowed[branch] && !deliveryLayer(w.ID, branch) && !ownBranch(w.ID, branch) {
 			return fmt.Errorf("cannot verify unresolved delivery branch %s", branch)
 		}
 		matches, err := lookup(branch)

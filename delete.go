@@ -694,7 +694,24 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 			}
 		}
 		existing := map[key]bool{}
+		excluded := map[key]bool{}
+		var ownedTracked []key
 		repo := repoName(w.Repo)
+		for _, pr := range st.PRs {
+			rp := repoName(pr.Repo)
+			if rp == "" {
+				rp = repo
+			}
+			k := key{rp, pr.Branch}
+			if !pr.isOwned(w.ID) || !pr.isCreatedBranch(w.ID) {
+				excluded[k] = true
+				if hr := repoName(pr.HeadRepo); hr != "" && hr != rp {
+					excluded[key{hr, pr.Branch}] = true
+				}
+				continue
+			}
+			ownedTracked = append(ownedTracked, k)
+		}
 		if r.GitHub != nil && repo != "" {
 			gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			names, err := r.GitHub.Branches(gctx, repo, "fab/"+w.ID+"/")
@@ -703,18 +720,29 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 				errs = append(errs, err.Error())
 			}
 			for _, b := range names {
-				if ownBranch(w.ID, b) {
-					existing[key{repo, b}] = true
-					add(key{repo, b})
+				k := key{repo, b}
+				if ownBranch(w.ID, b) && !excluded[k] {
+					existing[k] = true
+					add(k)
 				}
 			}
 		}
-		for _, pr := range st.PRs {
-			rp := repoName(pr.Repo)
-			if rp == "" {
-				rp = repo
+		for _, k := range ownedTracked {
+			add(k)
+			if r.GitHub != nil && !existing[k] && k.repo != "" && k.branch != "" {
+				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				names, err := r.GitHub.Branches(gctx, k.repo, k.branch)
+				cancel()
+				if err != nil {
+					errs = append(errs, err.Error())
+				}
+				for _, b := range names {
+					if b == k.branch {
+						existing[k] = true
+						break
+					}
+				}
 			}
-			add(key{rp, pr.Branch})
 		}
 		for _, k := range branches {
 			var pulls []DeletePull
@@ -727,6 +755,9 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 				}
 			} else {
 				for _, pr := range st.PRs {
+					if !pr.isOwned(w.ID) || !pr.isCreatedBranch(w.ID) {
+						continue
+					}
 					rp := repoName(pr.Repo)
 					if rp == "" {
 						rp = repo
@@ -800,12 +831,33 @@ func ruleOnlyFor(rule PromptRule, gone map[string]bool, kept []string) bool {
 	}
 	for _, s := range rule.Subject {
 		ws, wild, ok := ruleBranchWorkstream(s)
-		if !ok || !gone[ws] {
+		if ok {
+			if !gone[ws] {
+				return false
+			}
+			// A glob right after the path matches the branches of
+			// workstreams inside it too.
+			if wild && slices.ContainsFunc(kept, func(k string) bool { return InScope(k, ws) }) {
+				return false
+			}
+			continue
+		}
+		if strings.Contains(s, "{ws}") {
 			return false
 		}
-		// A glob right after the path matches the branches of
-		// workstreams inside it too.
-		if wild && slices.ContainsFunc(kept, func(k string) bool { return InScope(k, ws) }) {
+		_, rest, found := strings.Cut(s, "refs/heads/fab/")
+		if !found {
+			return false
+		}
+		branch := "fab/" + rest
+		matched := false
+		for id := range gone {
+			if ownBranch(id, branch) {
+				matched = true
+				break
+			}
+		}
+		if !matched || slices.ContainsFunc(kept, func(k string) bool { return ownBranch(k, branch) }) {
 			return false
 		}
 	}
