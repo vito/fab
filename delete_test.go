@@ -894,6 +894,93 @@ func TestDeleteGitHub(t *testing.T) {
 	}
 }
 
+// Delete previews and cleanup exclude PRs and branches with ownership:"external"
+// or createdBranch:false (even under fab/<ws>/), while including owned records
+// with createdBranch:true on arbitrary branch names.
+func TestDeleteGitHubOwnership(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	if _, err := r.Create(ctx, Workstream{ID: "own", Title: "Own", Repo: "https://github.com/vito/fab"}); err != nil {
+		t.Fatal(err)
+	}
+	g := &fakeGitHub{
+		branches: map[string]bool{
+			"vito/fab:feature/owned-custom": true,
+			"vito/fab:fab/own/1-external":   true,
+			"vito/fab:fab/own/2-shared":     true,
+			"vito/fab:fab/own/3-legacy":     true,
+		},
+		pulls: map[string]GitHubPull{
+			"vito/fab#10": {Number: 10, State: "OPEN", Draft: true, Branch: "feature/owned-custom"},
+			"vito/fab#11": {Number: 11, State: "OPEN", Draft: true, Branch: "fab/own/1-external"},
+			"vito/fab#12": {Number: 12, State: "OPEN", Draft: true, Branch: "fab/own/2-shared"},
+			"vito/fab#13": {Number: 13, State: "OPEN", Draft: true, Branch: "fab/own/3-legacy"},
+		},
+	}
+	prsJSON := `[
+		{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"feature/owned-custom","number":10,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true},
+		{"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/own/1-external","number":11,"state":"OPEN","draft":true,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false},
+		{"id":"pr:vito/fab#12","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/own/2-shared","number":12,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":false},
+		{"repo":"vito/fab","branch":"fab/own/3-legacy","number":13,"state":"OPEN","draft":true}
+	]`
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs',json(?)) WHERE id='own'`, prsJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	// Offline preview (r.GitHub == nil) also excludes external and createdBranch:false.
+	r.GitHub = nil
+	offline, err := r.PreviewDelete(ctx, "workstream", "own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offNums []int
+	for _, pr := range offline.GitHub.Pulls {
+		offNums = append(offNums, pr.Number)
+	}
+	slices.Sort(offNums)
+	if !slices.Equal(offNums, []int{10, 13}) {
+		t.Fatalf("offline delete preview pulls = %v, want [10 13]", offNums)
+	}
+
+	// Online preview & deletion.
+	r.GitHub = g
+	p, err := r.PreviewDelete(ctx, "workstream", "own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pullNums []int
+	for _, pr := range p.GitHub.Pulls {
+		pullNums = append(pullNums, pr.Number)
+	}
+	slices.Sort(pullNums)
+	if !slices.Equal(pullNums, []int{10, 13}) {
+		t.Fatalf("delete preview pulls = %v, want [10 13]", pullNums)
+	}
+	var branchNames []string
+	for _, b := range p.GitHub.Branches {
+		branchNames = append(branchNames, b.Name)
+	}
+	slices.Sort(branchNames)
+	if !slices.Equal(branchNames, []string{"fab/own/3-legacy", "feature/owned-custom"}) {
+		t.Fatalf("delete preview branches = %v, want [fab/own/3-legacy feature/owned-custom]", branchNames)
+	}
+	res, err := r.Delete(ctx, "workstream", "own", DeleteOptions{Token: p.Token, CloseDraftPRs: true, DeleteBranches: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected errors: %v", res.Errors)
+	}
+	slices.Sort(g.calls)
+	wantCalls := []string{"close vito/fab#10", "close vito/fab#13", "delete fab/own/3-legacy", "delete feature/owned-custom"}
+	if !slices.Equal(g.calls, wantCalls) {
+		t.Fatalf("github calls = %v, want %v", g.calls, wantCalls)
+	}
+	if !g.branches["vito/fab:fab/own/1-external"] || !g.branches["vito/fab:fab/own/2-shared"] {
+		t.Fatalf("excluded branches were deleted: %+v", g.branches)
+	}
+}
+
 // Rules only a deleted workstream's branches match; {ws} rules never.
 func TestRuleOnlyFor(t *testing.T) {
 	gone := map[string]bool{"fab/junk": true}

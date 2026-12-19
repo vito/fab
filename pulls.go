@@ -48,12 +48,44 @@ func (g GHPulls) PullState(ctx context.Context, repo string, number int) (string
 
 // trackedPull is a pull request in the factory's state.prs.
 type trackedPull struct {
-	Repo   string `json:"repo"`
-	Branch string `json:"branch"`
-	Number *int   `json:"number"`
-	URL    string `json:"url"`
-	State  string `json:"state"`
-	Draft  bool   `json:"draft"`
+	ID                string `json:"id,omitempty"`
+	Repo              string `json:"repo"`
+	HeadRepo          string `json:"headRepo,omitempty"`
+	Branch            string `json:"branch"`
+	Base              string `json:"base,omitempty"`
+	Number            *int   `json:"number"`
+	URL               string `json:"url"`
+	State             string `json:"state"`
+	Draft             bool   `json:"draft"`
+	Head              string `json:"head,omitempty"`
+	Ownership         string `json:"ownership,omitempty"`
+	DescriptionPolicy string `json:"descriptionPolicy,omitempty"`
+	CreatedBranch     *bool  `json:"createdBranch,omitempty"`
+	LastReviewedHead  string `json:"lastReviewedHead,omitempty"`
+	LastSyncedHead    string `json:"lastSyncedHead,omitempty"`
+	LastSyncedRound   *int   `json:"lastSyncedRound,omitempty"`
+	Images            string `json:"images,omitempty"`
+}
+
+// isOwned reports whether fab owns this pull request. Legacy schema-1 records
+// without an explicit ownership field fall back to the fab/<ws>/<N>-<slug> prefix.
+func (t trackedPull) isOwned(ws string) bool {
+	if t.Ownership != "" {
+		return t.Ownership == "owned"
+	}
+	return deliveryLayer(ws, t.Branch)
+}
+
+// isCreatedBranch reports whether fab created this pull request's branch.
+// Legacy schema-1 records without createdBranch fall back to ownership / prefix.
+func (t trackedPull) isCreatedBranch(ws string) bool {
+	if t.CreatedBranch != nil {
+		return *t.CreatedBranch
+	}
+	if t.Ownership != "" {
+		return t.Ownership == "owned"
+	}
+	return deliveryLayer(ws, t.Branch)
 }
 
 // mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,

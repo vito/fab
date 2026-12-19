@@ -494,6 +494,44 @@ func TestAbandonUnresolvedLayer(t *testing.T) {
 	}
 }
 
+func TestAbandonExplicitOwnership(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	clear(gh.pulls)
+	// Mix:
+	// - #601: owned + createdBranch=true on an arbitrary (non-fab/<ws>/<N>-) branch -> INCLUDED
+	// - #602: ownership=external even on a fab/<ws>/1-... branch -> EXCLUDED
+	// - #603: ownership=owned but createdBranch=false even on a fab/<ws>/2-... branch -> EXCLUDED
+	// - #604: legacy schema-1 record (no ownership/createdBranch) on fab/<ws>/3-legacy -> INCLUDED
+	gh.pulls["sample/shop#601"] = GitHubPull{Number: 601, Branch: "feature/custom-owned", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#602"] = GitHubPull{Number: 602, Branch: "fab/" + ws + "/1-ext", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#603"] = GitHubPull{Number: 603, Branch: "fab/" + ws + "/2-shared", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#604"] = GitHubPull{Number: 604, Branch: "fab/" + ws + "/3-legacy", State: "OPEN", Draft: true}
+	prsJSON := fmt.Sprintf(`[
+		{"id":"pr:sample/shop#601","repo":"sample/shop","headRepo":"sample/shop","branch":"feature/custom-owned","number":601,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true},
+		{"id":"pr:sample/shop#602","repo":"sample/shop","headRepo":"sample/shop","branch":"fab/%s/1-ext","number":602,"state":"OPEN","draft":true,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false},
+		{"id":"pr:sample/shop#603","repo":"sample/shop","headRepo":"sample/shop","branch":"fab/%s/2-shared","number":603,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":false},
+		{"repo":"sample/shop","branch":"fab/%s/3-legacy","number":604,"state":"OPEN","draft":true}
+	]`, ws, ws, ws)
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs',json(?)) WHERE id=?`, prsJSON, ws); err != nil {
+		t.Fatal(err)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	var nums []int
+	for _, pr := range p.Pulls {
+		nums = append(nums, pr.Number)
+	}
+	if !slices.Equal(nums, []int{601, 604}) {
+		t.Fatalf("abandon preview pulls = %v (full: %+v), want [601, 604]", nums, p.Pulls)
+	}
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 200, nil)
+	if !slices.Equal(gh.calls, []string{"close sample/shop#601", "close sample/shop#604"}) {
+		t.Fatalf("abandon closed %v, want only #601 and #604", gh.calls)
+	}
+}
+
 type oldHeldFactory struct{ Factory }
 
 func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {
