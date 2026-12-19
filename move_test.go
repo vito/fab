@@ -322,3 +322,59 @@ func TestMoveRewritesContext(t *testing.T) {
 		t.Fatalf("brief after moves (%v):\n%s", err, b)
 	}
 }
+
+func TestMoveContextGuardrailsAndNamespaces(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	r := &Runner{Store: st}
+	put := func(in NoteInput) {
+		t.Helper()
+		if _, err := st.PutNote(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	convID, err := st.accept(ctx, "", "Move context checks", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	put(NoteInput{ID: "dagger/trace-dsl/grammar", Kind: "DECISION", By: "USER", Text: "Grammar"})
+	put(NoteInput{ID: "dang/work", Kind: "TASK", Text: "Dang work", Context: []string{"dagger/trace-dsl"}})
+
+	// Moving the sole note out of a referenced namespace is refused (both direct move and proposeNoteMove).
+	if err := r.MoveScope(ctx, "dagger/trace-dsl/grammar", "dagger/dsl/grammar"); !errors.Is(err, errMoveConflict) || !strings.Contains(err.Error(), "empties context namespace dagger/trace-dsl") {
+		t.Fatalf("moving sole note out of referenced namespace: got %v", err)
+	}
+	if _, err := r.changeProposal(ctx, convID, "propose", proposalRequest{
+		Turn: 1, Operation: "move", To: "dagger/dsl/grammar", Reason: "Relocate",
+		Note: NoteInput{ID: "dagger/trace-dsl/grammar"},
+	}); !errors.Is(err, errMoveConflict) {
+		t.Fatalf("proposeNoteMove emptying context namespace: got %v", err)
+	}
+
+	// Moving a note INSIDE its own context target (ancestor violation) is refused.
+	if err := r.MoveScope(ctx, "dang/work", "dagger/trace-dsl/work"); !errors.Is(err, errMoveConflict) || !strings.Contains(err.Error(), "ancestor") {
+		t.Fatalf("moving note inside its context target: got %v", err)
+	}
+	if _, err := r.changeProposal(ctx, convID, "propose", proposalRequest{
+		Turn: 1, Operation: "move", To: "dagger/trace-dsl/work", Reason: "Nest",
+		Note: NoteInput{ID: "dang/work"},
+	}); !errors.Is(err, errMoveConflict) {
+		t.Fatalf("proposeNoteMove violating ancestor guardrail: got %v", err)
+	}
+
+	// Moving a context target INSIDE its referencing note (descendant violation) is refused.
+	if err := r.MoveScope(ctx, "dagger/trace-dsl", "dang/work/dsl"); !errors.Is(err, errMoveConflict) || !strings.Contains(err.Error(), "inside") {
+		t.Fatalf("moving context target inside referrer: got %v", err)
+	}
+
+	// Once a second note keeps dagger/trace-dsl non-empty, moving grammar out succeeds.
+	put(NoteInput{ID: "dagger/trace-dsl/extra", Kind: "DECISION", By: "USER", Text: "Extra"})
+	if err := r.MoveScope(ctx, "dagger/trace-dsl/grammar", "dagger/dsl/grammar"); err != nil {
+		t.Fatalf("moving one of two notes in referenced namespace should succeed: %v", err)
+	}
+	// And dang/work remains revisable without errors.
+	if _, err := st.PutNote(ctx, NoteInput{ID: "dang/work", Kind: "TASK", Text: "Dang work v2"}); err != nil {
+		t.Fatalf("revising dang/work after move: %v", err)
+	}
+}
