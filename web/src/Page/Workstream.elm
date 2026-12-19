@@ -1,4 +1,4 @@
-module Page.Workstream exposing (Model, Msg, init, reload, reloadNeeds, update, view)
+module Page.Workstream exposing (Model, Msg, init, loadedBlockers, reload, reloadNeeds, update, view)
 
 {-| A workstream: where it is, its agents (with their transcripts, and
 your pause, resume, stop and messages), what happened, what needs you, and what
@@ -180,18 +180,23 @@ scrollTo handle =
         |> Task.attempt (\_ -> NoOp)
 
 
-reloadNeeds : Model -> ( Model, Cmd Msg )
-reloadNeeds model =
+loadedBlockers : Int -> Result Api.Error Api.NoteHistory -> Msg
+loadedBlockers request result =
+    Loaded request (GotBlockers result)
+
+
+reloadNeeds : Bool -> Model -> ( Model, Cmd Msg )
+reloadNeeds sharingTask model =
     let
         -- External prerequisites can reopen even when none are currently
-        -- blocking. Only skip the TASK read if it declares no dependencies.
+        -- blocking. The live reader may already be fetching this TASK.
         dependencies =
             case Maybe.andThen .task model.detail |> Maybe.map .blockedBy of
                 Just [] ->
                     Cmd.none
 
                 _ ->
-                    Api.getNote model.id GotBlockers
+                    if sharingTask then Cmd.none else Api.getNote model.id GotBlockers
     in
     startRead model (Cmd.batch [ Api.getNeeds model.id GotNeeds, dependencies ])
 

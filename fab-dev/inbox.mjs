@@ -65,6 +65,28 @@ try {
     const res = await page.request.post('/v1/notes', {data:{id:blocker, kind, text, options, recommended, status}});
     assert(res.ok(), await res.text());
   };
+  const checkoutNote = '**/v1/notes/' + encodeURIComponent(checkout);
+  await page.locator('.task-link').click();
+  await live.getByText('Estimate shipping').waitFor();
+  let taskReads = 0;
+  await page.route(checkoutNote, route => { taskReads++; return route.continue(); });
+  await updateRates('Estimate freight');
+  await live.getByText('Estimate freight').waitFor();
+  await rates.getByText('Estimate freight').waitFor();
+  assert.equal(taskReads, 1);
+  await page.unroute(checkoutNote);
+  // Closing the reader must not cancel the rail's share of the response.
+  const pendingTask = Promise.withResolvers();
+  await page.route(checkoutNote, route => pendingTask.resolve(route), {times:1});
+  const taskRead = page.waitForRequest(checkoutNote);
+  await updateRates('Estimate postage');
+  await taskRead;
+  await page.keyboard.press('Escape');
+  await live.waitFor({state:'detached'});
+  await (await pendingTask.promise).continue();
+  await rates.getByText('Estimate postage').waitFor();
+  assert.equal(await live.count(), 0);
+  console.log('✔ the live TASK reader shares one refresh with the rail and can close independently');
   await rates.press('Enter');
   await live.locator('.reader-bar').getByText(prerequisite).waitFor();
   await setBlocker('DROPPED');
@@ -105,7 +127,6 @@ try {
   page.on('request', watch);
   // Delay one real snapshot until after both its title and membership are stale.
   const pendingBlockers = Promise.withResolvers();
-  const checkoutNote = '**/v1/notes/' + encodeURIComponent(checkout);
   await page.route(checkoutNote, route => pendingBlockers.resolve(route), {times:1});
   const invalidated = Promise.all([page.waitForRequest(checkoutNote), page.waitForResponse(r => r.url().includes('/v1/needs'))]);
   const unrelated = await page.request.post('/v1/notes', {data:{id:'elsewhere/choice', kind:'DECISION', text:'Unrelated'}});
