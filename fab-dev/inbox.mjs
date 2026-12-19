@@ -571,6 +571,9 @@ try {
   const recorded = (await (await current).json()).question;
   assert.equal(recorded.instance, next.instance);
   assert.equal(recorded.answer, next.options[0]);
+  // The next jump reuses this fragment. Let the answer refresh remove
+  // the old card before the browser can focus it instead of the fixture.
+  await pane.locator('[data-q]').waitFor({state:'detached'});
   console.log('✔ factory action required; reused Q-1 rejects stale Send, resets choice and accepts fresh reply');
 
   // A gate-cap repair accepts guidance. Switching to delivery must not
