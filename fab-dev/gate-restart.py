@@ -33,8 +33,8 @@ patch('factory', 'self.writer = e.writer', '''self.writer = e.writer
     }
     ''')
 patch('factory', 'return observeDeliver(s, prov, false)', 'return Observed(notes: ["Delivered once"])')
-patch('factory', 'let d = decide(s, e, o)', '''if (o.notes.contains("Delivered once")) { return JSON.encode(Step(state: s).note("Delivered once")) }
-    let d = decide(s, e, o)''')
+patch('factory', 'let d = decide(s, e, o, prov)', '''if (o.notes.contains("Delivered once")) { return JSON.encode(Step(state: s).note("Delivered once")) }
+    let d = decide(s, e, o, prov)''')
 patch('factory', 'l.head = lsRemote(slug, "refs/heads/" + l.branch)',
       'l.head = if (s.workstream.wsid.hasPrefix("deleted")) { "" } else if (s.workstream.wsid.hasPrefix("drift") and s.round.gate > 0) { "new-head" } else { "322af2b1bd70168d4f02790e80e902518eb307fc" }')
 patch('factory', 'let tok = if (fakeGh != null)', '''if (s.workstream.wsid.hasPrefix("deleted")) {
