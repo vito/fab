@@ -1129,10 +1129,25 @@ func TestAgentsCannotDelete(t *testing.T) {
 		t.Fatalf("no notes module to read (%v)", files)
 	}
 	method := regexp.MustCompile(`(?i)\bdelete\b|-X\s*"?DELETE|/v1/scopes/`)
+	// factory/main.dang may clean up throwaway GitHub staging refs
+	// (repos/$HEAD_REPO/git/refs/heads/$FROM_BRANCH), never fab's own /v1 API.
+	ghStagingDelete := regexp.MustCompile(`gh api -X DELETE "repos/\$HEAD_REPO/git/refs/heads/\$FROM_BRANCH"`)
+	fabDelete := regexp.MustCompile(`(?i)(DELETE\s+/v1/|/v1/scopes/|callback\.request[^\n]*DELETE)`)
 	for _, f := range files {
 		src, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if f == filepath.Join("factory", "main.dang") {
+			if m := fabDelete.Find(src); m != nil {
+				t.Errorf("%s says %q: factory must not delete fab resources", f, m)
+			}
+			// Any -X DELETE in factory/main.dang must only be the staging ref cleanup.
+			scrubbed := ghStagingDelete.ReplaceAll(src, nil)
+			if m := regexp.MustCompile(`(?i)-X\s*"?DELETE`).Find(scrubbed); m != nil {
+				t.Errorf("%s has unexpected %q outside staging branch cleanup", f, m)
+			}
+			continue
 		}
 		if m := method.Find(src); m != nil {
 			t.Errorf("%s says %q: agents must not delete", f, m)

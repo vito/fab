@@ -17,7 +17,8 @@
 # Delivery: the builder decides the shape (one pull request, or a stack of
 # them, e.g. on fab/<ws>/<slug>) and writes each pull request's title and
 # body. It hands fab that plan, and its answers to the gate's findings, with
-# narrow tools (delivery/: planPullRequests, answerFinding); the runner
+# narrow patch-style tools (delivery/: openPullRequest, withdrawPlannedPr,
+# updatePullRequest, closePullRequest, answerFinding); the runner
 # snapshots accepted submissions in the event. fab opens the pull requests
 # itself, with its own token, bottom-up, links a stack, and manages only the
 # deterministic footer inside fab:footer:start..fab:footer:end markers: all
@@ -233,7 +234,7 @@ type Factory {
     scope and above it (fab's decisions fold, when fab is tunneled in).
     -> build, waits on it. For PR delivery the builder pushes fab/<ws>/1-<slug>
     or a stack of branches fab/<ws>/<n>-<slug> and hands fab its plan
-    (planPullRequests: branches bottom-up, a title and body each).
+    (openPullRequest, withdrawPlannedPr, updatePullRequest, closePullRequest).
     For an agreed result without a PR, it cites saved RESULT revisions and
     submits its private report with the assignment ID in its instructions.
     Build retries and steers advance round.assignment even within a round.
@@ -533,12 +534,21 @@ type Factory {
   }
 
   """
-  Exercise bottom-up delivery against fake gh, without linking or spawning
-  a reporter. Returns an observation for a canned step, like pullWith.
+  Exercise bottom-up topological delivery against fake gh (and optionally a
+  local Git HTTP server for leased pushes), without spawning a reporter.
+  Set `link: true` to also run automatic stack linking against fake gh.
+  Never passes the factory's own token to a caller-supplied gitServer.
   """
-  deliverWith(state: String!, gh: File!, reopen: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  deliverWith(
+    state: String!,
+    gh: File!,
+    reopen: Boolean! = false,
+    gitServer: Service = null,
+    gitCredential: Secret = null,
+    link: Boolean! = false,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
-    JSON.encode(observeDeliver(s, Provenance(), reopen, gh)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
+    JSON.encode(observeDeliver(s, Provenance(), reopen, gh, gitServer, gitCredential, link)) rescue { err: Error! => JSON.encode(Observed(error: plain(err.message))) }
   }
 
   """Exercise pre-observation merge discovery with fake gh, before a canned step."""
@@ -610,14 +620,20 @@ type Factory {
       return observeBuilder(if (retry) { forRetry(beforeBatch(s)) } else { s }, guidance, retry)
     }
     if (w == "gate") {
-      if (completedStack(s)) { return Observed() }
+      if (completedStack(s) and s.pendingOps.isEmpty) { return Observed() }
+      # Close-only delivery round: no active code branches remain to diff.
+      let activeNonClose = activeLayers(s).filter { l => !s.pendingOps.any { op => op.op == "close" and op.branch == l.branch } }
+      if (activeNonClose.isEmpty and !s.pendingOps.isEmpty and s.pendingOps.all { op => op.op == "close" }) {
+        let rev = Review(run: "close-only", complete: true, answered: 0, emptyRange: true, findings: [], body: "Explicit PR close only; no code changes.")
+        return Observed(head: "", review: rev, checkpointed: true)
+      }
       # A retry can follow a restack with no intervening builder settle.
       let snapshot = s
       let saved = s.gateWork
       let plan = if (saved == null) { refreshHeads(s, s.plan ?? Plan(layers: layersOf(s))) } else { s.plan! }
       snapshot.plan = plan
       let missing = activeLayers(snapshot).find { l => l.head == "" }
-      if (missing != null) { raise missing.branch + " does not exist in " + repoSlug(s.workstream.repo) }
+      if (missing != null) { raise missing.branch + " does not exist in " + builderHeadRepo(s) }
       let head = plan.layers.takeLast[0]!.head
       let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
       self.environments = work.environments
@@ -637,26 +653,42 @@ type Factory {
     # branch names point at when the server comes back. Check the whole
     # surviving plan before any handoff, not during a later merge poll.
     if (w == "kickback" or (w == "deliver" and s.synced < s.round.gate)) {
-      let plan = s.plan
-      if (plan != null and !completedStack(s)) {
-        let current = refreshHeads(s, plan)
-        # A merged single PR may lose its branch immediately. Unlike a
-        # stack prefix it can also have follow-up work on the same name.
-        # Only the matching numbered merge can replace a missing ref.
-        if (w == "deliver" and plan.layers.length == 1 and current.layers[0]!.head == "") {
-          let layer = plan.layers[0]!
-          let tracked = latestPull(s, layer.branch)
-          if (tracked != null and (tracked.number ?? 0) > 0 and layer.head != "") {
-            let merged = pullAction(s, LayerAction(layer: layer.layer, branch: layer.branch, base: tracked.base, title: tracked.title, number: tracked.number, action: "view"))
-            if (merged.number == tracked.number and merged.state == "MERGED" and merged.head == layer.head) {
-              return finishDelivery(s, prov, [merged], false, [], null)
+      if (!s.pendingOps.isEmpty) {
+        s.pendingOps.each { op =>
+          if (op.op == "open" and !op.applied and op.fromHead != "") {
+            let now = lsRemote(op.headRepo, "refs/heads/" + op.branch)
+            if (now != op.fromHead) {
+              raise `${op.branch} moved since Gate (reviewed ${op.fromHead}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+            }
+          } else if (op.op == "update" and op.from != "" and !op.pushed and op.fromHead != "") {
+            let now = lsRemote(op.headRepo, "refs/heads/" + op.from)
+            if (now != op.fromHead) {
+              raise `${op.from} moved since Gate (reviewed ${op.fromHead}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
             }
           }
         }
-        activeLayers(s).each { l =>
-          let now = current.layers.find { x => x.branch == l.branch }.head ?? ""
-          if (l.head != "" and l.head != now) {
-            raise `${l.branch} moved since Gate (reviewed ${l.head}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+      } else {
+        let plan = s.plan
+        if (plan != null and !completedStack(s)) {
+          let current = refreshHeads(s, plan)
+          # A merged single PR may lose its branch immediately. Unlike a
+          # stack prefix it can also have follow-up work on the same name.
+          # Only the matching numbered merge can replace a missing ref.
+          if (w == "deliver" and plan.layers.length == 1 and current.layers[0]!.head == "") {
+            let layer = plan.layers[0]!
+            let tracked = latestPull(s, layer.branch)
+            if (tracked != null and (tracked.number ?? 0) > 0 and layer.head != "") {
+              let merged = pullAction(s, LayerAction(layer: layer.layer, repo: prRepo(s, tracked), headRepo: prHeadRepo(s, tracked), branch: layer.branch, base: tracked.base, title: tracked.title, number: tracked.number, action: "view"))
+              if (merged.number == tracked.number and merged.state == "MERGED" and merged.head == layer.head) {
+                return finishDelivery(s, prov, [merged], false, [], [], null, false)
+              }
+            }
+          }
+          activeLayers(s).each { l =>
+            let now = current.layers.find { x => x.branch == l.branch }.head ?? ""
+            if (l.head != "" and l.head != now) {
+              raise `${l.branch} moved since Gate (reviewed ${l.head}, now ${now}). Restore the reviewed head before Retry or steer the builder to review the changed plan.`
+            }
           }
         }
       }
@@ -761,6 +793,42 @@ type Factory {
     }
     let reply = a.snapshot.lastReply rescue { err: Error! => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
+    let useOps = !submitted.ops.isEmpty or (submitted.plan == null and !activeOpenPulls(s).isEmpty)
+    if (useOps) {
+      let folded = foldDeliveryOps(s, submitted.ops)
+      let heads: [BranchHead!]! = []
+      let seen: [String!]! = []
+      let readHead(hr: String!, br: String!): Void {
+        let k = hr.toLower + ":" + br
+        if (!seen.contains(k) and br != "") {
+          seen += [k]
+          heads += [BranchHead(repo: hr, branch: br, head: lsRemote(hr, "refs/heads/" + br))]
+        }
+        null
+      }
+      folded.opens.each { op => readHead(op.headRepo, op.branch) }
+      folded.updates.each { op =>
+        if (op.from != "") {
+          readHead(op.headRepo, op.from)
+        } else {
+          readHead(op.headRepo, op.branch)
+        }
+      }
+      activeOpenPulls(s).filter { p => p.number != null and isOwnedPull(p) and p.draft }.each { p =>
+        readHead(prHeadRepo(s, p), p.branch)
+      }
+      let topHead = if (!heads.isEmpty) { heads[heads.length - 1]!.head } else { "" }
+      return Observed(
+        builderState: st,
+        builderReply: reply,
+        builderError: why,
+        head: topHead,
+        baseHead: baseHead(s),
+        ops: submitted.ops,
+        branchHeads: heads,
+        answers: submitted.answers,
+      )
+    }
     let planned = refreshHeads(s, submitted.plan ?? planAt(s, ""))
     let top = planned.layers.takeLast[0] ?? Layer(branch: "")
     Observed(
@@ -775,11 +843,22 @@ type Factory {
   }
 
   let refreshHeads(s: State!, planned: Plan!): Plan! {
-    let slug = repoSlug(s.workstream.repo)
+    let wsSlug = repoSlug(s.workstream.repo)
     let plan = continuedPlan(s, planned)
     let work = proposedWork(s, plan).map { l => l.branch }
     plan.layers = plan.layers.map { l =>
-      if (work.contains(l.branch)) { l.head = lsRemote(slug, "refs/heads/" + l.branch) }
+      if (work.contains(l.branch)) {
+        let op = pendingOpForBranch(s, l.branch)
+        let pr = latestPull(s, l.branch)
+        let hr = if (op != null and op.headRepo != "") { op.headRepo } else { prHeadRepo(s, pr) }
+        if (op != null and op.from != "") {
+          l.head = lsRemote(hr, "refs/heads/" + op.from)
+        } else if (pr != null and pr.ownership == "external" and op == null) {
+          # Leave untouched external PR at its pinned head.
+        } else {
+          l.head = lsRemote(hr, "refs/heads/" + l.branch)
+        }
+      }
       l
     }
     plan
@@ -790,17 +869,40 @@ type Factory {
     # Resume on that stack without changing the last settled heads used by
     # the waiting-on-questions check.
     let s = replacementState(prior, submitted.plan)
-    let slug = repoSlug(s.workstream.repo)
-    let head = if (completedStack(s)) { "" } else { branchHead(s) }
+    let checkoutSlug = builderHeadRepo(s)
+    let activeSeeded = orderedActivePulls(s).filter { p => p.number != null }
+    let head = ""
+    let resuming = false
+    if (!activeSeeded.isEmpty) {
+      let tip = activeSeeded[activeSeeded.length - 1]!
+      let pin = if (tip.pinnedHead != "") { tip.pinnedHead } else { tip.head }
+      let op = pendingOpForPull(s, tip)
+      if (s.round.build == 0 and pin != "") {
+        head = pin
+      } else if (op != null and op.from != "") {
+        head = lsRemote(checkoutSlug, "refs/heads/" + op.from)
+        if (head == "") { head = pin }
+        resuming = true
+      } else if (isOwnedPull(tip) and tip.draft) {
+        head = lsRemote(checkoutSlug, "refs/heads/" + tip.branch)
+        if (head == "") { head = pin }
+        resuming = head != ""
+      } else {
+        head = pin
+        resuming = s.round.build > 0
+      }
+    } else if (!completedStack(s)) {
+      head = lsRemote(checkoutSlug, "refs/heads/" + branchOf(s))
+      resuming = head != ""
+    }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
-      raise `cannot find ${s.workstream.base} in ${slug}`
+      raise `cannot find ${s.workstream.base} in ${checkoutSlug}`
     }
     # A detached checkout: a push must name its branch, so nothing lands on
-    # base by accident. The editor and committer tools come from fab's own
-    # tools workspace, the GitHub tools from builderGithub; all operate on
-    # the checkout they are bound to.
-    let ws = workstreamRepo(s).ref(start).asWorkspace
+    # base by accident. When working on a fork PR (headRepo != repo), check out
+    # headRepo at the pinned tip so committer pushes go to headRepo.
+    let ws = repoFor(s, checkoutSlug).ref(start).asWorkspace
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/agent")
     # Read-only GitHub tools: the token is the owner's, and nothing a builder
@@ -822,7 +924,7 @@ type Factory {
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, head != "", guidance, decided, kickback), content: media).ref
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, resuming, guidance, decided, kickback), content: media).ref
     handle
   }
 
@@ -877,8 +979,9 @@ type Factory {
   }
 
   let runGate(s: State!, head: String!, work: GateWork!, grants: String!): Dagger.ReviewerGateRun! {
-    let repo = workstreamRepo(s)
-    let tip = repo.ref(head)
+    let baseRepo = workstreamRepo(s)
+    let headRepo = repoFor(s, builderHeadRepo(s))
+    let tip = headRepo.ref(head)
     let base = work.base
     if (base == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
@@ -890,7 +993,7 @@ type Factory {
     if (g != null) {
       if (g.head != "") {
         # Even identical top trees can redistribute changes across PRs.
-        if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = repo.ref(g.head) }
+        if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = headRepo.ref(g.head) }
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
@@ -913,7 +1016,7 @@ type Factory {
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
-      base: repo.ref(base),
+      base: baseRepo.ref(base),
       checkpoint: JSON.encode(work), grants: grants,
       decisions: work.decisions,
       briefing: work.briefing,
@@ -925,133 +1028,275 @@ type Factory {
     )
   }
 
-  # Deliver: open, rewrite or read each layer's pull request, bottom-up;
-  # link a stack; then ask for the final report.
-  let observeDeliver(s: State!, prov: Provenance!, reopen: Boolean!, fakeGh: File = null): Observed! {
+  # Push `from` (reviewed at `fromHead`) -> `branch` in `headRepo` via Dagger's
+  # GitRef.push with a SHA lease (expectedRemoteSha). Enforces fast-forward only
+  # unless `rebase: true`, so concurrent external pushes are never overwritten.
+  let pushStagedBranch(a: LayerAction!, gitServer: Service = null, gitCredential: Secret = null): Void {
+    let hr = repoSlug(if (a.headRepo != "") { a.headRepo } else { a.repo })
+    let dest = pushRepoFor(hr, gitServer, gitCredential)
+    let liveFrom = dest.branch(a.from, noLock: true).commitSha rescue {
+      err: Error! => raise `staging branch ${a.from} in ${hr} is unavailable: ${plain(err.message)}`
+    }
+    if (a.fromHead != "" and liveFrom != a.fromHead) {
+      raise `staging branch ${a.from} in ${hr} moved after review (reviewed ${short(a.fromHead)}, now ${short(liveFrom)}). Restore the reviewed head or steer for a new review.`
+    }
+    let fromRef = dest.ref(if (a.fromHead != "") { a.fromHead } else { liveFrom })
+    let expected = a.expectedHead.trimSpace
+    if (expected == "") {
+      raise `missing pinned head lease for ${a.branch} in ${hr}: refusing unleased push`
+    }
+    if (!a.rebase) {
+      let isFF = fromRef.contains(other: dest.ref(expected)) rescue { err: Error! => false }
+      if (!isFF) {
+        raise `cannot fast-forward ${a.branch} in ${hr} from ${short(expected)} to ${short(fromRef.commitSha)} without rebase: true`
+      }
+    }
+    let pushed = fromRef.push(to: dest, branch: a.branch, expectedRemoteSha: expected).{{disposition, sha}} rescue {
+      err: Error! => raise `leased push ${a.from} -> ${a.branch} in ${hr} (expected ${short(expected)}) rejected: ${plain(err.message)}. The remote branch may have received external commits; steer to rebase onto the latest head or retry after restoring it.`
+    }
+    if (a.fromHead != "" and pushed.sha != a.fromHead) {
+      raise `leased push ${a.from} -> ${a.branch} in ${hr} pushed ${short(pushed.sha)}, expected ${short(a.fromHead)}`
+    }
+    null
+  }
+
+  let deleteStagingBranch(headRepo: String!, branch: String!, prBranch: String!, baseBranch: String!, fakeGh: File = null): Void {
+    if (branch == "" or branch == prBranch or branch == baseBranch) {
+      raise `refusing to delete non-staging branch "${branch}"`
+    }
+    let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
+    if (tok == null) {
+      raise "fab needs a GitHub token to delete staging branches"
+    }
+    let withGh = if (fakeGh != null) { ghTools.withFile("/usr/local/bin/gh", fakeGh!, permissions: 493) } else { ghTools }
+    let ctr = withGh
+      .withEnvVariable("HEAD_REPO", repoSlug(headRepo))
+      .withEnvVariable("FROM_BRANCH", branch)
+      .withEnvVariable("FAB_NONCE", Random.string)
+      .withSecretVariable("GH_TOKEN", tok)
+    let out = scriptOutput(ctr, deleteBranchScript)
+    null
+  }
+
+  # Deliver: execute delivery actions in topological dependency order
+  # (base before dependent, explicit closes last), recording per-PR progress
+  # so an interrupted delivery resumes without repeating completed pushes.
+  let observeDeliver(
+    s: State!,
+    prov: Provenance!,
+    reopen: Boolean!,
+    fakeGh: File = null,
+    gitServer: Service = null,
+    gitCredential: Secret = null,
+    linkFake: Boolean! = false,
+  ): Observed! {
     let acts = deliverActions(s, prov, reopen).filter { a => a.action != "merged" }
     let after = s
     let pulls: [Pull!]! = []
     let notes: [String!]! = []
+    let progress = s.pendingOps
+    let linkedTriggers: [String!]! = []
     let failure = ""
     let pollError = ""
     let opened = s.stackPending
+    let updateProgress(a: LayerAction!, pushed: Boolean!, applied: Boolean!, cleaned: Boolean!, num: Int): Void {
+      progress = progress.map { op =>
+        let match = (a.pid != "" and op.pid == a.pid) or (a.number != null and op.number == a.number) or (op.branch == a.branch and ((op.op == "close") == (a.action == "close")))
+        if (match) {
+          let q = op
+          if (pushed) { q.pushed = true }
+          if (applied) { q.applied = true }
+          if (cleaned) { q.cleaned = true }
+          if (num != null) { q.number = num; q.pid = `pr:${repoSlug(if (a.repo != "") { a.repo } else { s.workstream.repo })}#${toString(num!)}` }
+          q
+        } else { op }
+      }
+      null
+    }
     acts.each { planned =>
       if (pollError == "" and failure == "") {
-        # A lower layer may have merged since Gate. Recompute this layer's
-        # action, base, and dependency line from what GitHub just returned,
-        # including when retrying with an old ledger snapshot.
-        let a = if (planned.layer > 1) {
-          layerDeliverAction(after, layersOf(after)[planned.layer - 1]!, prov, reopen)
+        # Recompute from `after` so a lower PR that just opened or merged in
+        # an earlier iteration updates this PR's base or "Depends on #N" line.
+        let a = if (!s.pendingOps.isEmpty) {
+          let op = progress.find { x => (planned.pid != "" and x.pid == planned.pid) or (x.branch == planned.branch and ((x.op == "close") == (planned.action == "close"))) }
+          if (op != null and op!.op != "close") { pendingOpDeliverAction(after, op!, planned.layer, prov, reopen) } else { planned }
         } else {
-          planned
+          let recomputeLayer = if (planned.layer > 1) { layersOf(after).find { x => x.branch == planned.branch } } else { null }
+          if (recomputeLayer != null) { layerDeliverAction(after, recomputeLayer!, prov, reopen) } else { planned }
         }
-        let pr = pullAction(after, a, fakeGh) rescue {
-          err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
-        }
-        if (pr.state == "ERROR") {
-          # A failed read is not a failed delivery: noted, and retried by
-          # the next tick (deliver fails after maxPollErrors in a row).
-          if (a.action != "view") {
-            failure = `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+        let stepPushed = a.pushed
+        let stepApplied = a.applied
+        let stepCleaned = a.cleaned
+        # Step 1: Leased push from staging branch to PR branch in headRepo.
+        if (a.from != "" and !stepPushed) {
+          if (fakeGh == null or gitServer != null) {
+            let pushErr = {
+              pushStagedBranch(a, gitServer, gitCredential)
+              ""
+            } rescue { err: Error! => plain(err.message) }
+            if (pushErr != "") {
+              failure = pushErr
+            } else {
+              stepPushed = true
+              updateProgress(a, true, stepApplied, stepCleaned, a.number)
+            }
           } else {
-            pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
+            stepPushed = true
+            updateProgress(a, true, stepApplied, stepCleaned, a.number)
           }
-        } else {
-          if (a.action == "open") {
-            opened = true
+        }
+        # Step 2: Apply GitHub PR action (create, edit, footer, close, verify head, or view).
+        if (failure == "" and !stepApplied) {
+          let pr = pullAction(after, a, fakeGh) rescue {
+            err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
           }
-          pulls += [pr]
-          # Rewritten but left on another base: GitHub refuses to change
-          # the base of a pull request in a stack (pullScript goes on with
-          # its title and body).
-          if ((a.action == "open" or a.action == "edit" or a.action == "footer") and pr.state == "OPEN" and pr.base != a.base) {
-            notes += [`${pullLabel(pr)} stays based on ${pr.base}, not ${a.base}: GitHub does not let fab change the base of a pull request in a stack; change it there if it matters`]
-          }
-          # Merged, while a later round delivers (a steer's round finished
-          # after the merge), at a head the branch has since moved past:
-          # the new commits need a new one. The branch as it is now, not
-          # as the builder left it: the owner may have updated it before
-          # merging.
-          let later = s.synced < s.round.gate
-          after = withPulls(after, [pr])
-          if (fakeGh == null and later and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != "") {
-            let extra = {
-              let rest = a
-              rest.action = "open"
-              let current = lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + a.branch)
-              if (current != "" and current != pr.head) {
-                pullAction(s, rest)
-              } else { null }
-            } rescue { err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message)) }
-            if (extra != null) {
-              if (extra.state == "ERROR") {
-                failure = extra.url ?? "could not open a replacement draft"
-              } else {
-                pulls += [extra]
-                after = withPulls(after, [extra])
-                opened = true
+          if (pr.state == "ERROR") {
+            # A failed read is not a failed delivery: noted, and retried by
+            # the next tick (deliver fails after maxPollErrors in a row).
+            if (a.action != "view") {
+              failure = `gh could not ${a.action} the pull request for ${a.branch}: ${pr.url ?? ""}`
+            } else {
+              pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
+            }
+          } else if (a.from != "" and pr.state == "OPEN" and a.fromHead != "" and pr.head != "" and pr.head != a.fromHead) {
+            failure = `PR ${pullLabel(pr)} head on GitHub (${short(pr.head)}) does not match pushed commit ${short(a.fromHead)}`
+          } else {
+            stepApplied = true
+            updateProgress(a, stepPushed, true, stepCleaned, pr.number)
+            if (a.action == "open" or a.updateBase) {
+              opened = true
+              if (!linkedTriggers.contains(a.branch)) { linkedTriggers += [a.branch] }
+            }
+            pulls += [pr]
+            # Rewritten but left on another base: GitHub refuses to change
+            # the base of a pull request in a stack (pullScript goes on with
+            # its title and body).
+            if ((a.action == "open" or a.action == "edit" or a.action == "footer") and pr.state == "OPEN" and a.base != "" and pr.base != a.base) {
+              notes += [`${pullLabel(pr)} stays based on ${pr.base}, not ${a.base}: GitHub does not let fab change the base of a pull request in a stack; change it there if it matters`]
+            }
+            # Merged, while a later round delivers (a steer's round finished
+            # after the merge), at a head the branch has since moved past:
+            # the new commits need a new one.
+            let later = s.synced < s.round.gate
+            after = withPulls(after, [pr])
+            if (fakeGh == null and later and s.pendingOps.isEmpty and !completedStack(after) and a.branch == branchOf(s) and pr.state == "MERGED" and pr.head != "") {
+              let extra = {
+                let rest = a
+                rest.action = "open"
+                let current = lsRemote(repoSlug(if (a.headRepo != "") { a.headRepo } else { s.workstream.repo }), "refs/heads/" + a.branch)
+                if (current != "" and current != pr.head) {
+                  pullAction(s, rest)
+                } else { null }
+              } rescue { err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message)) }
+              if (extra != null) {
+                if (extra.state == "ERROR") {
+                  failure = extra.url ?? "could not open a replacement draft"
+                } else {
+                  pulls += [extra]
+                  after = withPulls(after, [extra])
+                  opened = true
+                  if (!linkedTriggers.contains(a.branch)) { linkedTriggers += [a.branch] }
+                }
               }
             }
           }
         }
+        # Step 3: Delete staging branch in headRepo after PR head is verified.
+        if (failure == "" and pollError == "" and a.from != "" and !stepCleaned) {
+          let delErr = {
+            deleteStagingBranch(if (a.headRepo != "") { a.headRepo } else { s.workstream.repo }, a.from, a.branch, s.workstream.base, fakeGh)
+            ""
+          } rescue { err: Error! => `could not delete staging branch ${a.from}: ${plain(err.message)}` }
+          if (delErr != "") {
+            failure = delErr
+          } else {
+            stepCleaned = true
+            updateProgress(a, stepPushed, stepApplied, true, a.number)
+          }
+        }
       }
     }
-    if (failure != "") { return Observed(pulls: pulls, error: failure) }
-    if (pollError != "") { return Observed(pulls: pulls, pollError: pollError) }
-    finishDelivery(s, prov, pulls, opened, notes, fakeGh) rescue {
-      err: Error! => Observed(pulls: pulls, error: plain(err.message))
+    if (failure != "") { return Observed(pulls: pulls, opProgress: progress, error: failure) }
+    if (pollError != "") { return Observed(pulls: pulls, opProgress: progress, pollError: pollError) }
+    finishDelivery(s, prov, pulls, opened, linkedTriggers, notes, fakeGh, linkFake, reopen) rescue {
+      err: Error! => Observed(pulls: pulls, opProgress: progress, error: plain(err.message))
     }
   }
 
-  let finishDelivery(s: State!, prov: Provenance!, pulls: [Pull!]!, opened: Boolean!, notes: [String!]!, fakeGh: File): Observed! {
+  let finishDelivery(
+    s: State!,
+    prov: Provenance!,
+    pulls: [Pull!]!,
+    opened: Boolean!,
+    linkedTriggers: [String!]!,
+    notes: [String!]!,
+    fakeGh: File,
+    linkFake: Boolean! = false,
+    reopen: Boolean! = false,
+  ): Observed! {
     # A refused delivery cannot register a reporter's grant or wait. Check
     # before linking or spawning, retaining receipts for Retry and Abandon.
-    let moved = deliveryHeadError(s, pulls)
+    let moved = deliveryHeadError(s, pulls, reopen)
     if (moved != null) { return Observed(error: moved, pulls: pulls) }
-    if (fakeGh != null and s.stack != "unsupported") { return Observed(pulls: pulls, notes: notes) }
+    let runLinks = fakeGh == null or linkFake or s.stack == "unsupported"
     let after = withPulls(s, pulls)
     let link: String = null
-    let open = currentPulls(after).filter { p => p.state == "OPEN" }
-    if (opened and open.length > 1) {
-      let said = if (s.stack == "unsupported") { "unsupported" } else { linkStack(s, open) }
-      if (said != "linked") {
-        link = said
+    if (runLinks and opened) {
+      let openPulls = activeOpenPulls(after).filter { p => p.number != null and p.state == "OPEN" }
+      let chains = chainsOf(openPulls).filter { c =>
+        c.length >= 2 and (s.stackPending or c.any { p => linkedTriggers.contains(p.branch) })
       }
-      if (said == "unsupported") {
-        # "Depends on #N" atop each body above the bottom, now that the
-        # numbers are known.
-        let marked = after
-        marked.stack = "unsupported"
+      if (!chains.isEmpty) {
         let rewriteError = ""
-        layersOf(marked).filter { l => l.layer > 1 }.each { l =>
-          let p = latestPull(marked, l.branch)
-          if (p != null and p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "") {
-            let desc = layerDescription(marked, l)
-            # Only rewrite upper layers when stacks just became unsupported or
-            # this PR's description actually differs (e.g. missing/changed
-            # "Depends on #N"), so growing a stack never clobbers untouched layers.
-            if (s.stack != "unsupported" or p.body != desc) {
-              let foot = footerFor(marked, prov, l, null)
-              let updated = pullAction(marked, LayerAction(
-                pid: p.pid,
-                layer: l.layer,
-                branch: l.branch,
-                base: layerBase(marked, l.layer),
-                action: "body",
-                number: p.number,
-                title: layerTitle(marked, l),
-                body: [desc, "", foot].join("\n"),
-                description: desc,
-                footer: foot,
-                descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
-              ), fakeGh) rescue {
-                err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
-              }
-              if (updated.state == "ERROR") {
-                rewriteError = updated.url ?? "could not write stack dependency"
-              } else {
-                pulls += [updated]
-                rewriteError = deliveryHeadError(s, [updated]) ?? ""
+        chains.each { chain =>
+          if (rewriteError == "") {
+            let chainBase = if (chain[0]!.base != "") { chain[0]!.base } else { s.workstream.base }
+            let said = if (s.stack == "unsupported") { "unsupported" } else { linkStack(s, chain, chainBase, fakeGh) }
+            if (said != "linked") {
+              link = said
+            } else if (link == null) {
+              link = "linked"
+            }
+            if (said == "unsupported") {
+              # "Depends on #N" atop each managed PR above the chain root.
+              # Preserve/external PRs are never edited by fallback linking.
+              let marked = after
+              marked.stack = "unsupported"
+              chain.dropFirst(1).each { p =>
+                if (p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "") {
+                  let l = layersOf(marked).find { x => x.branch == p.branch } ?? Layer(layer: p.layer, branch: p.branch, base: p.base, title: p.title, body: p.body, head: p.head, images: p.images)
+                  let desc = layerDescriptionForBase(marked, l, p.base, l.body)
+                  if (s.stack != "unsupported" or p.body != desc) {
+                    let foot = footerFor(marked, prov, l, null)
+                    let updated = pullAction(marked, LayerAction(
+                      pid: p.pid,
+                      layer: l.layer,
+                      repo: prRepo(marked, p),
+                      headRepo: prHeadRepo(marked, p),
+                      branch: p.branch,
+                      base: p.base,
+                      action: "body",
+                      number: p.number,
+                      title: layerTitle(marked, l),
+                      body: [desc, "", foot].join("\n"),
+                      description: desc,
+                      footer: foot,
+                      descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
+                      ownership: p.ownership,
+                      fromHead: l.head,
+                      updateBody: true,
+                      images: layerImages(marked, l),
+                    ), fakeGh) rescue {
+                      err: Error! => Pull(repo: "", branch: p.branch, state: "ERROR", url: plain(err.message))
+                    }
+                    if (updated.state == "ERROR") {
+                      rewriteError = updated.url ?? "could not write stack dependency"
+                    } else {
+                      pulls += [updated]
+                      rewriteError = deliveryHeadError(s, [updated], reopen) ?? ""
+                    }
+                  }
+                }
               }
             }
           }
@@ -1060,14 +1305,12 @@ type Factory {
           return Observed(error: rewriteError, pulls: pulls, stackLink: link)
         }
       }
-      if (said == "linked") {
-        link = "linked"
-      }
     }
     let o = Observed(pulls: pulls, stackLink: link, notes: notes)
-    # The final report, once the pull requests are open (or merged), for a
+    # The final report, once the pull requests are open/updated/merged, for a
     # round that has none; a failed spawn is noted, never a failed delivery.
-    if (fakeGh == null and needsReport(s) and currentPulls(after).all { p => p.state != "CLOSED" }) {
+    let closedOwned = activeOwnedLatestPulls(after).any { p => p.state == "CLOSED" }
+    if (fakeGh == null and needsReport(s) and !closedOwned) {
       let h = spawnReporter(after, pulls) rescue { err: Error! => "FAILED: " + plain(err.message) }
       if (h.hasPrefix("FAILED: ")) {
         o.reporterError = h.trimPrefix("FAILED: ")
@@ -1078,30 +1321,38 @@ type Factory {
     o
   }
 
-  # A layer's pull request, with gh: "open" opens the draft (or finds the
-  # branch's open one and rewrites it), "edit" rewrites an open one's title,
-  # body and base (a stacked one keeps its base: see pullScript), "footer"
-  # refreshes only the fab:footer block without touching title/body/screenshots,
-  # "body" rewrites its body only, "reopen" reopens it, "view" reads it; each
-  # returns its number, URL, state, whether it is a draft, its head and base.
-  # A fakeGh (pullWith's) never sees the factory's token.
+  # A pull request action with gh: "open" creates the draft (or finds the
+  # open one on headSpec and rewrites it), "push" verifies the PR head after
+  # a staged git push (zero gh pr edit calls), "edit" selectively updates
+  # requested title/body/base fields, "footer" refreshes only fab:footer,
+  # "body" rewrites body only, "reopen" reopens, "close" closes with comment,
+  # "view" reads state. A fakeGh never sees the factory's token.
   let pullAction(s: State!, a: LayerAction!, fakeGh: File = null): Pull! {
     let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
     if (tok == null) {
       raise "fab needs a GitHub token to open and follow pull requests: dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'"
     }
     let existing = if (a.number != null) { s.prs.find { p => p.number == a.number } } else { latestPull(s, a.branch) }
-    let slug = repoSlug(if (existing != null and existing.repo != "") { existing.repo } else { s.workstream.repo })
+    let slug = repoSlug(if (a.repo != "") { a.repo } else if (existing != null and existing.repo != "") { existing.repo } else { s.workstream.repo })
+    let headSlug = repoSlug(if (a.headRepo != "") { a.headRepo } else if (existing != null and existing.headRepo != "") { existing.headRepo } else { slug })
+    let headSpec = ghHeadSpec(slug, headSlug, a.branch)
     let policy = if (a.descriptionPolicy != "") { a.descriptionPolicy } else if (existing != null and existing.descriptionPolicy != "") { existing.descriptionPolicy } else { "managed" }
-    # The images the builder's own body references: fetched from fab, where
-    # its planPullRequests carried them, for gh to attach in their place.
-    # Only when gh writes the full description (never on footer-only updates),
-    # and only from a plan the builder gave (planProblems checked those paths).
+    let owner = if (a.ownership != "") { a.ownership } else if (existing != null and existing.ownership != "") { existing.ownership } else { "owned" }
+    # Selective edit flags: default to full title+body+base when a hand-crafted
+    # LayerAction (e.g. pullWith tests) didn't set the explicit patch flags.
+    let implicitEdit = a.action == "edit" and !a.updateTitle and !a.updateBody and !a.updateBase
+    let doTitle = a.updateTitle or a.action == "open" or (implicitEdit and a.title != "")
+    let doBody = a.updateBody or a.action == "open" or a.action == "body" or a.action == "footer" or (implicitEdit and (a.description != "" or a.body != ""))
+    let doBase = a.updateBase or a.action == "open" or implicitEdit or a.action == "footer"
+    # Images referenced by the body being written: fetched from fab using this
+    # PR's scoped nonce (falling back to Plan.images for historical plans).
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
-    let writesBody = a.action == "open" or a.action == "edit" or a.action == "body"
-    let writes = writesBody or a.action == "footer"
-    let images = if (writesBody and policy != "preserve" and p.byBuilder and mine != null) { Dagger.delivery(workstream: s.workstream.wsid).attachable(mine.body) } else { [] :: [String!]! }
+    let writesFullBody = (a.action == "open" or a.action == "body" or (a.action == "edit" and doBody and (a.description != "" or a.body != "")))
+    let writes = writesFullBody or a.action == "footer" or (a.action == "edit" and (doTitle or doBody or doBase))
+    let imgSource = if (a.description != "") { a.description } else if (a.body != "" and a.action != "footer" and a.action != "close") { a.body } else if (mine != null) { mine.body } else { "" }
+    let imgVersion = if (a.images != "") { a.images } else if (mine != null and mine.images != "") { mine.images } else { p.images }
+    let images = if (writesFullBody and (p.byBuilder or a.images != "") and imgSource != "") { Dagger.delivery(workstream: s.workstream.wsid).attachable(imgSource) } else { [] :: [String!]! }
     let base = if (images.isEmpty) { ghTools.withEnvVariable("ATTACH", "") } else {
       let f = fabSvc
       if (f == null) {
@@ -1110,27 +1361,41 @@ type Factory {
       let path = `/v1/workstreams/${s.workstream.wsid.replace("/", "%2F")}/attachments`
       let files = directory
       images.each { image =>
-        files = files.withFile(image, callback.request(fab: f, path: path + "?path=" + image + "&version=" + p.images))
+        files = files.withFile(image, callback.request(fab: f, path: path + "?path=" + image + "&version=" + imgVersion))
       }
       ghTools.withDirectory("/work", files).withEnvVariable("ATTACH", images.join("\n"))
     }
     let fake = fakeGh
     let withGh = if (fake != null) { base.withFile("/usr/local/bin/gh", fake, permissions: 493) } else { base }
     let g = s.lastGate
-    let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and (writes or a.action == "reopen")
-    # Attachments and earlier layers can take time. Recheck the surviving
-    # plan immediately before each write, including a requested reopen.
-    let refs = if (s.round.gate > 0) { activeLayers(s).map { l => l.branch + " " + l.head } } else { [] }
-    let descText = if (a.action == "footer" or a.action == "close") { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
-    let footText = if (policy == "preserve" or a.action == "close") { "" } else if (a.footer != "") { a.footer } else if (a.action == "footer") { a.body } else { "" }
+    let draftOnly = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and owner != "external" and (writes or a.action == "reopen")
+    # Recheck reviewed heads immediately before writes (excluding staged PRs
+    # whose lease push was just verified against headRepo).
+    let refs = if (s.round.gate > 0 and a.from == "" and s.pendingOps.isEmpty) {
+      activeLayers(s).map { l =>
+        let lpr = latestPull(s, l.branch)
+        prHeadRepo(s, lpr) + " " + l.branch + " " + l.head
+      }
+    } else if (s.round.gate > 0 and a.from == "" and a.action == "open" and a.fromHead != "") {
+      [headSlug + " " + a.branch + " " + a.fromHead]
+    } else { [] }
+    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push") { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
+    let footText = if (policy == "preserve" or a.action == "close" or a.action == "push") { "" } else if (a.footer != "") { a.footer } else if (a.action == "footer") { a.body } else { "" }
+    let waitHead = if (a.from != "" and a.fromHead != "" and fake == null) { a.fromHead } else { "" }
     let ctr = withGh
       .withEnvVariable("REVIEWED", refs.join("\n"))
       .withEnvVariable("DRAFT_ONLY", if (draftOnly) { "1" } else { "0" })
       .withEnvVariable("ACTION", a.action)
       .withEnvVariable("POLICY", policy)
+      .withEnvVariable("UPDATE_TITLE", if (doTitle) { "1" } else { "0" })
+      .withEnvVariable("UPDATE_BODY", if (doBody) { "1" } else { "0" })
+      .withEnvVariable("UPDATE_BASE", if (doBase) { "1" } else { "0" })
+      .withEnvVariable("WAIT_HEAD", waitHead)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
+      .withEnvVariable("HEAD_REPO", headSlug)
       .withEnvVariable("BRANCH", a.branch)
+      .withEnvVariable("HEAD_SPEC", headSpec)
       .withEnvVariable("BASE", a.base)
       .withEnvVariable("TITLE", a.title)
       .withNewFile("/tmp/desc.md", descText)
@@ -1147,34 +1412,37 @@ type Factory {
     Pull(
       pid: `pr:${slug}#${toString(n)}`,
       repo: slug,
-      headRepo: if (existing != null and existing.headRepo != "") { existing.headRepo } else { slug },
+      headRepo: headSlug,
       branch: a.branch,
       base: fields[5] ?? a.base,
       layer: a.layer,
-      title: a.title,
-      body: if (writesBody and policy != "preserve") { descText } else { "" },
+      title: if (doTitle) { a.title } else if (existing != null) { existing.title } else { a.title },
+      body: if (writesFullBody and (policy != "preserve" or doBody)) { descText } else { "" },
       number: n,
       url: fields[1] ?? "",
       state: (fields[2] ?? "").toUpper,
       draft: (fields[3] ?? "") == "true",
       head: fields[4] ?? "",
-      ownership: if (existing != null and existing.ownership != "") { existing.ownership } else { "owned" },
+      pinnedHead: fields[4] ?? "",
+      ownership: owner,
       descriptionPolicy: policy,
-      createdBranch: if (existing != null and existing.createdBranch != null) { existing.createdBranch } else { true },
+      createdBranch: if (existing != null and existing.createdBranch != null) { existing.createdBranch } else { owner == "owned" },
     )
   }
 
   # `gh stack link --base <base> <url...>`: "linked", "unsupported" (exit
   # 9: stacked pull requests are not enabled on the repository), or what
   # went wrong.
-  let linkStack(s: State!, pulls: [Pull!]!): String! {
-    let tok = token
+  let linkStack(s: State!, pulls: [Pull!]!, baseBranch: String! = "", fakeGh: File = null): String! {
+    let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
     if (tok == null) {
       return "no GitHub token"
     }
-    ghTools
+    let withGh = if (fakeGh != null) { ghTools.withFile("/usr/local/bin/gh", fakeGh!, permissions: 493) } else { ghTools }
+    let b = if (baseBranch != "") { baseBranch } else { s.workstream.base }
+    withGh
       .withEnvVariable("REPO", repoSlug(s.workstream.repo))
-      .withEnvVariable("BASE", s.workstream.base)
+      .withEnvVariable("BASE", b)
       .withEnvVariable("URLS", pulls.map { p => p.url ?? "" }.filter { u => u != "" }.join(" "))
       .withEnvVariable("FAB_NONCE", Random.string)
       .withSecretVariable("GH_TOKEN", tok)
@@ -1186,15 +1454,15 @@ type Factory {
   # The reporter: an agent with read-only tools on a copy of the top of the
   # stack, and the one tool that hands fab its report.
   let spawnReporter(s: State!, pulls: [Pull!]!): String! {
-    let slug = repoSlug(s.workstream.repo)
+    let checkoutSlug = builderHeadRepo(s)
     # When merger itself ended Gate, inspect the merged code, not a
     # deleted or subsequently moved PR branch.
-    let head = if (s.mergedBefore != "") { "" } else { branchHead(s) }
+    let head = if (s.mergedBefore != "") { "" } else { lsRemote(checkoutSlug, "refs/heads/" + branchOf(s)) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
-      raise `cannot find ${s.workstream.base} in ${slug}`
+      raise `cannot find ${s.workstream.base} in ${checkoutSlug}`
     }
-    let ws = workstreamRepo(s).ref(start).asWorkspace
+    let ws = if (head != "") { repoFor(s, checkoutSlug).ref(start).asWorkspace } else { workstreamRepo(s).ref(start).asWorkspace }
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
     let reporting = project(agentLLM(s.workstream), ws, "report")
@@ -1223,8 +1491,30 @@ type Factory {
     checkoutRepo(repoUrl(s.workstream.repo), token, s.privateRepo)
   }
 
+  let repoFor(s: State!, slug: String!): GitRepository! {
+    let target = repoSlug(slug)
+    let priv: Boolean = if (target.toLower == repoSlug(s.workstream.repo).toLower) { s.privateRepo } else { null }
+    checkoutRepo(repoUrl(target), token, priv)
+  }
+
+  let pushRepoFor(slug: String!, gitServer: Service = null, gitCredential: Secret = null): GitRepository! {
+    if (gitServer != null) {
+      let port = gitServer!.ports.{{port}}[0]!.port
+      let url = `http://${gitServer!.hostname}:${toString(port)}/cgi-bin/git/${repoSlug(slug)}.git`
+      if (gitCredential != null) {
+        return git(url, httpAuthUsername: "x-access-token", httpAuthToken: gitCredential, experimentalServiceHost: gitServer)
+      }
+      return git(url, experimentalServiceHost: gitServer)
+    }
+    let url = repoUrl(slug)
+    if (token != null) {
+      return git(url, httpAuthUsername: "x-access-token", httpAuthToken: token)
+    }
+    git(url)
+  }
+
   let branchHead(s: State!): String! {
-    lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + branchOf(s))
+    lsRemote(builderHeadRepo(s), "refs/heads/" + branchOf(s))
   }
 
   let baseHead(s: State!): String! {
@@ -1455,9 +1745,14 @@ let pullScript: String! = """
     set -- "$@" --attach "$p"
   done
   check_heads() {
-    while read -r branch expected; do
-      [ -n "$branch" ] || continue
-      actual=$(gh api "repos/$REPO/git/ref/heads/$branch" --jq '.object.sha') || exit 1
+    while read -r hrepo branch expected; do
+      [ -n "$hrepo" ] || continue
+      if [ -z "$expected" ]; then
+        expected="$branch"
+        branch="$hrepo"
+        hrepo="$REPO"
+      fi
+      actual=$(gh api "repos/$hrepo/git/ref/heads/$branch" --jq '.object.sha') || exit 1
       if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
         echo "$branch moved after review ($expected to $actual). Restore the reviewed head or steer for a new review." >&2
         exit 1
@@ -1629,12 +1924,11 @@ let pullScript: String! = """
     } > /tmp/combined_top.md
     assemble_body /tmp/combined_top.md /tmp/after.md
   }
-  # Rewrite pull request $1's title and body (the rest: --attach args), and
-  # its base only when that differs: GitHub refuses any base update to a
-  # pull request in a stack, even to the base it has. A stacked one keeps
-  # its base (the factory notes it), and gets its title and body.
+  # Selectively edit pull request $1: only sends --title when UPDATE_TITLE=1,
+  # --body-file when UPDATE_BODY=1 (and for preserve PRs, raw desc without
+  # fab footer), and --base when UPDATE_BASE=1 and base differs (keeping a
+  # stacked PR's base if GitHub refuses base edits).
   rewrite() {
-    [ "$POLICY" = preserve ] && return 0
     n=$1
     shift
     info=$(gh pr view "$n" --repo "$REPO" --json state,isDraft,baseRefName --jq '[.state,.isDraft,.baseRefName] | @tsv')
@@ -1644,16 +1938,65 @@ let pullScript: String! = """
     [ "$state" = OPEN ] || return 0
     check_draft "$n" "$draft"
     check_heads
-    compose_full "$n"
-    if [ "$cur" != "$BASE" ]; then
-      if gh pr edit "$n" --repo "$REPO" --base "$BASE" --title "$TITLE" --body-file /tmp/body.md "$@" >/tmp/edit.log 2>&1; then
-        cat /tmp/edit.log >&2
+    want_base=0
+    if [ "$UPDATE_BASE" = 1 ] && [ -n "$BASE" ] && [ "$cur" != "$BASE" ]; then
+      want_base=1
+    fi
+    if [ "$POLICY" = preserve ]; then
+      if [ "$UPDATE_TITLE" != 1 ] && [ "$UPDATE_BODY" != 1 ] && [ "$want_base" != 1 ]; then
         return 0
       fi
-      cat /tmp/edit.log >&2
-      grep -q 'part of a stack' /tmp/edit.log || return 1
+      if [ "$UPDATE_BODY" = 1 ]; then
+        cp /tmp/desc.md /tmp/body.md
+      fi
+    else
+      if [ "$UPDATE_BODY" = 1 ]; then
+        if [ -s /tmp/desc.md ]; then
+          compose_full "$n"
+        else
+          compose_footer "$n"
+        fi
+      fi
     fi
-    gh pr edit "$n" --repo "$REPO" --title "$TITLE" --body-file /tmp/body.md "$@" >&2
+    run_edit() {
+      with_base=$1
+      shift
+      set -- pr edit "$n" --repo "$REPO"
+      if [ "$with_base" = 1 ]; then
+        set -- "$@" --base "$BASE"
+      fi
+      if [ "$UPDATE_TITLE" = 1 ]; then
+        set -- "$@" --title "$TITLE"
+      fi
+      if [ "$UPDATE_BODY" = 1 ]; then
+        set -- "$@" --body-file /tmp/body.md
+        for p in $ATTACH; do
+          set -- "$@" --attach "$p"
+        done
+      fi
+      if [ "$with_base" = 1 ]; then
+        if gh "$@" >/tmp/edit.log 2>&1; then
+          cat /tmp/edit.log >&2
+          return 0
+        fi
+        cat /tmp/edit.log >&2
+        grep -q 'part of a stack' /tmp/edit.log || return 1
+        return 2
+      fi
+      gh "$@" >&2
+    }
+    if [ "$want_base" = 1 ]; then
+      rc=0
+      run_edit 1 || rc=$?
+      [ "$rc" -eq 0 ] && return 0
+      [ "$rc" -ne 2 ] && return "$rc"
+      if [ "$UPDATE_TITLE" != 1 ] && [ "$UPDATE_BODY" != 1 ]; then
+        return 0
+      fi
+    fi
+    if [ "$UPDATE_TITLE" = 1 ] || [ "$UPDATE_BODY" = 1 ]; then
+      run_edit 0
+    fi
   }
   # Footer-only update on pull request $1: never touches title, body prose, or
   # screenshots; updates base only when it differs (keeping stacked base).
@@ -1681,15 +2024,18 @@ let pullScript: String! = """
   num="$NUM"
   case "$ACTION" in
   open)
-    num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+    num=$(gh pr list --repo "$REPO" --head "$HEAD_SPEC" --state open --json number --jq '.[0].number // empty')
     if [ -z "$num" ]; then
       check_heads
       compose_create
-      url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
+      url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$HEAD_SPEC" --draft --title "$TITLE" --body-file /tmp/body.md "$@")
       num=$(gh pr view "$url" --repo "$REPO" --json number --jq .number)
     else
       rewrite "$num" "$@"
     fi
+    ;;
+  push)
+    :
     ;;
   edit)
     rewrite "$num" "$@"
@@ -1720,8 +2066,34 @@ let pullScript: String! = """
     fi
     ;;
   esac
-  gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid,baseRefName --jq '[.number, .url, .state, .isDraft, .headRefOid, .baseRefName] | @tsv'
+  if [ -n "$WAIT_HEAD" ]; then
+    i=0
+    while [ "$i" -lt 6 ]; do
+      out=$(gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid,baseRefName --jq '[.number, .url, .state, .isDraft, .headRefOid, .baseRefName] | @tsv')
+      got=$(printf '%s\n' "$out" | cut -f5)
+      if [ "$got" = "$WAIT_HEAD" ]; then
+        printf '%s\n' "$out"
+        exit 0
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+    printf '%s\n' "$out"
+  else
+    gh pr view "$num" --repo "$REPO" --json number,url,state,isDraft,headRefOid,baseRefName --jq '[.number, .url, .state, .isDraft, .headRefOid, .baseRefName] | @tsv'
+  fi
 """
+
+let deleteBranchScript: String! = '''
+  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
+  export GH_TOKEN
+  if out=$(gh api -X DELETE "repos/$HEAD_REPO/git/refs/heads/$FROM_BRANCH" 2>&1); then
+    exit 0
+  fi
+  echo "$out" | grep -qiE 'Reference does not exist|Not Found|404' && exit 0
+  echo "$out" >&2
+  exit 1
+'''
 
 # Always exits 0: what `gh stack link` said is the output.
 let linkScript: String! = '''
