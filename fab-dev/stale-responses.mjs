@@ -247,12 +247,17 @@ try {
   // The rail and the transcript can lag behind detail independently.
   const agent = { handle: 'builder-1', ws: B, role: 'builder', state: 'RUNNING' };
   const blocker = 'atlas/format';
-  const liveDetail = n => ({ ...detail(B, `Export ${n}`), agents: [agent], task: { id: B, blockedOn: [blocker] } });
+  const blockers = n => [
+    { id: blocker, kind: 'TASK', title: `Blocker ${n}` },
+    ...(n === 5 ? [{ id: 'atlas/temporary', kind: 'TASK', title: 'Temporary wait' }] : []),
+  ];
+  const liveDetail = n => ({ ...detail(B, `Export ${n}`), agents: [agent],
+    task: { id: B, blockedBy: [blocker, 'atlas/question'], blockedOn: blockers(n).map(b => b.id) } });
   const transcript = n => ({ agent, messages: [{ role: 'assistant', blocks: [{ kind: 'TEXT', text: `Message ${n}` }] }] });
   const agentRead = `GET /v1/agents/${agent.handle}`;
   const loadBlocker = async (release, n) => {
-    const respond = await hold(`GET /v1/notes/${encodeURIComponent(blocker)}`, () => release(liveDetail(n)));
-    return () => respond({ note: { id: blocker, text: `Blocker ${n}` } });
+    const respond = await hold(`GET /v1/notes/${encodeURIComponent(B)}`, () => release(liveDetail(n)));
+    return () => respond({ note: { id: B, kind: 'TASK' }, blockers: blockers(n) });
   };
   const initial = await hold(`GET ${path(B)}`, () => visit(B));
   const nextRead = await hold(`GET ${path(B)}`, refresh);
@@ -308,17 +313,55 @@ try {
     older = newer;
   }
   const olderBlocker = await older.detail();
+  assert.equal(await page.locator('.rail .dependency').count(), 2);
   const newest = await liveRead(6);
   const newestBlocker = await newest.detail();
   // New detail must not invalidate the previous blocker while its own is pending.
   await olderBlocker();
   assert.equal(await page.getByText('Blocker 5', { exact: true }).count(), 1);
+  assert.equal(await page.locator('.rail .dependency').count(), 1);
+  assert.equal(await page.locator('.page-head [title^="blocked on "]').getAttribute('title'), 'blocked on ' + blocker);
   await newest.rest();
   await newestBlocker();
   await older.rest();
   await initialBlocker();
   await checkLive(6);
   await shot('live-refresh');
+
+  // A successful Needs read can refresh wording, never membership. Try
+  // both response orders and a delayed Need after a newer TASK snapshot.
+  const filtered = async () => {
+    const [task, needs] = await Promise.all([
+      hold(`GET /v1/notes/${encodeURIComponent(B)}`),
+      hold(`GET /v1/needs?scope=${encodeURIComponent(B)}`),
+      page.evaluate(() => window.feed.dispatchEvent(new Event('needs.changed'))),
+    ]);
+    return {task, needs};
+  };
+  const blockingQuestion = {id:'atlas/question', kind:'QUESTION', status:'OPEN'};
+  const ask = text => ({needs:[{kind:'note', note:{...blockingQuestion, text}}]});
+  const taskSnapshot = title => ({note:{id:B, kind:'TASK'}, blockers:[...blockers(6), {...blockingQuestion, title}]});
+  const added = await filtered();
+  await added.task(taskSnapshot('Original?'));
+  await added.needs(ask('Original?'));
+  const revised = await filtered();
+  await revised.task({error:'Unavailable'}, 503);
+  await revised.needs(ask('Revised?'));
+  const dependencies = page.locator('.rail .dependency');
+  assert.equal(await dependencies.getByText('Revised?').count(), 1);
+  assert.equal(await dependencies.getByText('Blocker 6').count(), 1);
+  const slow = await filtered();
+  await slow.needs(ask('Again?'));
+  await slow.task({error:'Unavailable'}, 503);
+  assert.equal(await dependencies.getByText('Again?').count(), 1);
+  const late = await filtered();
+  const currentTask = await filtered();
+  await currentTask.task(taskSnapshot('Latest?'));
+  await late.needs(ask('Older?'));
+  await late.task(taskSnapshot('Older?'));
+  assert.equal(await dependencies.getByText('Latest?').count(), 1);
+  await currentTask.needs(ask('Latest?'));
+  console.log('✔ independent question summaries survive a failed TASK read without overwriting newer titles');
   await visit(B);
   await heading(title(B));
   await page.locator('.need-text').waitFor();

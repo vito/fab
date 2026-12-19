@@ -152,6 +152,7 @@ type Msg
     | ReaderDepth Int
     | OnPage Int PageMsg
     | ReadNote Int (Result Api.Error Api.NoteHistory)
+    | ReadTask { visit : Int, rail : Int, reader : Int } (Result Api.Error Api.NoteHistory)
     | ReaderAnswer Int Needs.Msg
     | CloseNote
     | DeleteNote Api.Note
@@ -626,6 +627,17 @@ update msg model =
         UrlChanged url ->
             changeUrl url model
 
+        ReadTask requests result ->
+            -- Closing or switching the reader need not invalidate the rail.
+            let
+                ( next, pageCmd ) =
+                    update (OnPage requests.visit (WorkstreamMsg (Workstream.loadedBlockers requests.rail result))) model
+
+                ( final, readerCmd ) =
+                    update (ReadNote requests.reader result) next
+            in
+            ( final, Cmd.batch [ pageCmd, readerCmd ] )
+
         ReadNote request result ->
             if request == model.request && noteId model.url /= "" then
                 let
@@ -681,16 +693,28 @@ update msg model =
             case model.page of
                 Workstream m ->
                     let
-                        refreshed =
-                            Workstream.reloadNeeds m
-                                |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
-                                |> setPage model
+                        sharingTask =
+                            noteId model.url == m.id
+
+                        ( rail, needs ) =
+                            Workstream.reloadNeeds sharingTask m
+
+                        ( next, cmd ) =
+                            setPage model ( Workstream rail, Cmd.map WorkstreamMsg needs )
                     in
-                    -- Pins have no live dependencies. Moves and deletions
-                    -- come through the full refresh below.
-                    case model.reading of
-                        Just (Ok h) -> if h.pinned then refreshed else loadReader refreshed
-                        _ -> loadReader refreshed
+                    if sharingTask then
+                        let
+                            requests =
+                                { visit = model.visit, rail = rail.readSequence, reader = model.request + 1 }
+                        in
+                        ( { next | request = requests.reader }, Cmd.batch [ cmd, Api.getNote m.id (ReadTask requests) ] )
+
+                    else
+                        -- Pins have no live dependencies. Moves and deletions
+                        -- come through the full refresh below.
+                        case model.reading of
+                            Just (Ok h) -> if h.pinned then ( next, cmd ) else loadReader ( next, cmd )
+                            _ -> loadReader ( next, cmd )
 
                 _ ->
                     ( model, Cmd.none )

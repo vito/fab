@@ -37,7 +37,65 @@ try {
   const blocker = 'fab/intake/repo-discovery';
   const rail = page.locator(`.need[data-note="${blocker}"]`);
   const live = page.locator('dialog.reader');
-  await page.goto('/ws/fab/notes/dogfood');
+  const prerequisite = 'shipping/rates';
+  const checkout = 'shop/checkout';
+  const updateRates = async (text, status = 'OPEN') => {
+    const res = await page.request.post('/v1/notes', {data:{id:prerequisite, kind:'TASK', text, status}});
+    assert(res.ok(), await res.text());
+  };
+  await updateRates('Estimate shipping');
+  const started = await page.request.post('/v1/workstreams', {data:{path:checkout, title:'Checkout', repo:'sample/shop',
+    blockedBy:[blocker, prerequisite]}});
+  assert(started.ok(), await started.text());
+  await page.goto('/ws/' + checkout);
+  // Let the demo settle at the gate before testing only filtered events.
+  await page.locator('.rail').getByText('Rerun the gate', {exact:true}).waitFor();
+  const transcript = page.waitForResponse(r => r.url().includes('/v1/agents/'));
+  await page.locator('.agent-toggle').last().click();
+  await transcript;
+  const draft = page.locator('.steer-input');
+  await draft.fill('Keep this draft');
+  const rates = page.locator('.rail .dependency').filter({hasText:prerequisite});
+  const badge = page.locator('.page-title-row [title^="blocked on "]');
+  await rates.getByText('Estimate shipping').waitFor();
+  const dependency = page.locator('.rail .dependency').filter({hasText:blocker});
+  const originalBlocker = (await (await page.request.get('/v1/notes/' + encodeURIComponent(blocker))).json()).note;
+  const setBlocker = async status => {
+    const {kind, text, options, recommended} = originalBlocker;
+    const res = await page.request.post('/v1/notes', {data:{id:blocker, kind, text, options, recommended, status}});
+    assert(res.ok(), await res.text());
+  };
+  const checkoutNote = '**/v1/notes/' + encodeURIComponent(checkout);
+  await page.locator('.task-link').click();
+  await live.getByText('Estimate shipping').waitFor();
+  let taskReads = 0;
+  await page.route(checkoutNote, route => { taskReads++; return route.continue(); });
+  await updateRates('Estimate freight');
+  await live.getByText('Estimate freight').waitFor();
+  await rates.getByText('Estimate freight').waitFor();
+  assert.equal(taskReads, 1);
+  await page.unroute(checkoutNote);
+  // Closing the reader must not cancel the rail's share of the response.
+  const pendingTask = Promise.withResolvers();
+  await page.route(checkoutNote, route => pendingTask.resolve(route), {times:1});
+  const taskRead = page.waitForRequest(checkoutNote);
+  await updateRates('Estimate postage');
+  await taskRead;
+  await page.keyboard.press('Escape');
+  await live.waitFor({state:'detached'});
+  await (await pendingTask.promise).continue();
+  await rates.getByText('Estimate postage').waitFor();
+  assert.equal(await live.count(), 0);
+  console.log('✔ the live TASK reader shares one refresh with the rail and can close independently');
+  await rates.press('Enter');
+  await live.locator('.reader-bar').getByText(prerequisite).waitFor();
+  await setBlocker('DROPPED');
+  await dependency.waitFor({state:'detached'});
+  await page.keyboard.press('Escape');
+  await rates.and(page.locator(':focus')).waitFor();
+  await setBlocker('OPEN');
+  await dependency.waitFor();
+  console.log('✔ Escape returns to the surviving blocker after a preceding row disappears');
   await rail.locator('a[href^="#note="]').first().click();
   await live.getByRole('radio', {name:'Always ask'}).check();
   await live.getByLabel('Answer', {exact:true}).fill('Old context');
@@ -50,7 +108,6 @@ try {
   assert.equal(await live.getByRole('radio', {checked:true}).count(), 0);
   assert.equal(await live.getByLabel('Answer', {exact:true}).inputValue(), '');
   assert(await live.getByText('Send answer').isDisabled());
-  const dependency = page.locator('.dependency').filter({hasText:blocker});
   await dependency.getByText('Ask before looking up the repo?').waitFor();
   console.log('✔ cross-scope revision reaches Needs you, Blocked by and reader over SSE and requires reselection');
 
@@ -63,10 +120,41 @@ try {
     pinReads++;
     return route.fulfill({status:503, json:{error:'Unexpected pin refresh'}});
   });
-  const invalidated = page.waitForResponse(r => r.url().includes('/v1/needs'));
+  const fullReads = [];
+  const watch = r => {
+    if (/\/v1\/(workstreams|agents)\//.test(r.url())) fullReads.push(r.url());
+  };
+  page.on('request', watch);
+  // Delay one real snapshot until after both its title and membership are stale.
+  const pendingBlockers = Promise.withResolvers();
+  await page.route(checkoutNote, route => pendingBlockers.resolve(route), {times:1});
+  const invalidated = Promise.all([page.waitForRequest(checkoutNote), page.waitForResponse(r => r.url().includes('/v1/needs'))]);
   const unrelated = await page.request.post('/v1/notes', {data:{id:'elsewhere/choice', kind:'DECISION', text:'Unrelated'}});
   assert(unrelated.ok(), await unrelated.text());
   await invalidated;
+  const delayed = await pendingBlockers.promise;
+  const snapshot = await delayed.fetch();
+  await updateRates('Calculate **shipping** costs');
+  await rates.getByText('Calculate shipping costs').waitFor();
+  const drop = await page.request.post('/v1/notes', {data:{id:blocker, kind:'QUESTION',
+    text:'Ask before looking up the repo?', status:'DROPPED'}});
+  assert(drop.ok(), await drop.text());
+  await rail.waitFor({state:'detached'});
+  await dependency.waitFor({state:'detached'});
+  const delivered = page.waitForEvent('requestfinished', r => r === delayed.request());
+  await delayed.fulfill({response:snapshot});
+  await delivered;
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await dependency.count(), 0);
+  assert(await rates.getByText('Calculate shipping costs').isVisible());
+  assert.equal(await badge.getAttribute('title'), 'blocked on ' + prerequisite);
+  await updateRates('Calculate shipping costs', 'DROPPED');
+  await rates.waitFor({state:'detached'});
+  assert.equal(await badge.count(), 0);
+  assert.equal(await draft.inputValue(), 'Keep this draft');
+  page.off('request', watch);
+  assert.deepEqual(fullReads, []);
+  console.log('✔ filtered events update TASK titles and retire blockers and badge without reloading the workstream');
   assert.equal(pinReads, 0);
   assert(await live.getByText('pinned').isVisible());
   await page.unroute('**' + pin);

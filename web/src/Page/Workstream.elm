@@ -1,4 +1,4 @@
-module Page.Workstream exposing (Model, Msg, init, reload, reloadNeeds, update, view)
+module Page.Workstream exposing (Model, Msg, init, loadedBlockers, reload, reloadNeeds, update, view)
 
 {-| A workstream: where it is, its agents (with their transcripts, and
 your pause, resume, stop and messages), what happened, what needs you, and what
@@ -35,6 +35,10 @@ import Ui exposing (Tone(..))
 import When
 
 
+type alias BlockerSummary =
+    { request : Int, kind : String, title : String }
+
+
 type alias Model =
     { id : String
     , readSequence : Int
@@ -50,7 +54,7 @@ type alias Model =
     , notes : List Note
     , needs : List Need
     , queues : List Api.Queue
-    , blockers : Dict String Note
+    , blockers : { request : Int, paths : List String, byId : Dict String BlockerSummary }
     , cards : Needs.Model
     , results : Results.Model
     , findings : Findings.Model
@@ -90,7 +94,7 @@ type Read
     | GotNotes (Result Api.Error (List Note))
     | GotNeeds (Result Api.Error (List Need))
     | GotQueues (Result Api.Error (List Api.Queue))
-    | GotBlocker String (Result Api.Error Api.NoteHistory)
+    | GotBlockers (Result Api.Error Api.NoteHistory)
     | GotTranscript String (Result Api.Error AgentDetail)
 
 
@@ -142,7 +146,7 @@ init _ wsId agent =
             , notes = []
             , needs = []
             , queues = []
-            , blockers = Dict.empty
+            , blockers = { request = 0, paths = [], byId = Dict.empty }
             , cards = Needs.init
             , results = Results.init
             , findings = Findings.inline wsId
@@ -176,9 +180,25 @@ scrollTo handle =
         |> Task.attempt (\_ -> NoOp)
 
 
-reloadNeeds : Model -> ( Model, Cmd Msg )
-reloadNeeds model =
-    startRead model (Api.getNeeds model.id GotNeeds)
+loadedBlockers : Int -> Result Api.Error Api.NoteHistory -> Msg
+loadedBlockers request result =
+    Loaded request (GotBlockers result)
+
+
+reloadNeeds : Bool -> Model -> ( Model, Cmd Msg )
+reloadNeeds sharingTask model =
+    let
+        -- External prerequisites can reopen even when none are currently
+        -- blocking. The live reader may already be fetching this TASK.
+        dependencies =
+            case Maybe.andThen .task model.detail |> Maybe.map .blockedBy of
+                Just [] ->
+                    Cmd.none
+
+                _ ->
+                    if sharingTask then Cmd.none else Api.getNote model.id GotBlockers
+    in
+    startRead model (Cmd.batch [ Api.getNeeds model.id GotNeeds, dependencies ])
 
 
 reload : Model -> ( Model, Cmd Msg )
@@ -235,8 +255,8 @@ readKey response =
         GotQueues _ ->
             "queues"
 
-        GotBlocker bid _ ->
-            "blocker:" ++ bid
+        GotBlockers _ ->
+            "blockers"
 
         GotTranscript h _ ->
             transcriptKey h
@@ -258,6 +278,17 @@ canAbandon d =
         || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap" && q.answer == Nothing && q.closedAt == Nothing) d.questions)
 
 
+-- Both Needs and TASK reads can supply a question's wording. Neither
+-- should roll back a title already received from the other.
+rememberSummary : String -> BlockerSummary -> Dict String BlockerSummary -> Dict String BlockerSummary
+rememberSummary path fresh summaries =
+    if fresh.request < Maybe.withDefault 0 (Maybe.map .request (Dict.get path summaries)) then
+        summaries
+
+    else
+        Dict.insert path fresh summaries
+
+
 applyRead : Int -> Read -> Model -> ( Model, Cmd Msg )
 applyRead request response model =
     case response of
@@ -269,8 +300,23 @@ applyRead request response model =
                 ( { model | error = "Received a different workstream." }, Cmd.none )
 
             else
+                let
+                    paths =
+                        Maybe.map .blockedOn d.task |> Maybe.withDefault []
+
+                    -- A filtered TASK read can overtake the full detail. Otherwise
+                    -- show the current paths even while their summaries load.
+                    refresh =
+                        request > model.blockers.request
+                in
                 ( { model
                     | detail = Just d
+                    , blockers =
+                        if refresh then
+                            { request = request, paths = paths, byId = model.blockers.byId }
+
+                        else
+                            model.blockers
                     , gone = False
                     , error = ""
                     , cards =
@@ -281,11 +327,10 @@ applyRead request response model =
                         else
                             model.cards
                   }
-                , Maybe.map .blockedOn d.task
-                    |> Maybe.withDefault []
-                    |> List.map (\b -> Api.getNote b (GotBlocker b))
-                    |> (::) (if (stateOf d.state).round.gate > 0 then Api.getFindings model.findings.applied GotFindings else Cmd.none)
-                    |> Cmd.batch
+                , Cmd.batch
+                    [ if refresh && not (List.isEmpty paths) then Api.getNote model.id GotBlockers else Cmd.none
+                    , if (stateOf d.state).round.gate > 0 then Api.getFindings model.findings.applied GotFindings else Cmd.none
+                    ]
                     |> Cmd.map (Loaded request)
                 )
 
@@ -303,7 +348,29 @@ applyRead request response model =
             ( model, Cmd.none )
 
         GotNeeds (Ok ns) ->
-            ( { model | needs = ns, cards = Needs.sync ns model.cards }, Cmd.none )
+            let
+                blockers =
+                    model.blockers
+
+                withQuestion need summaries =
+                    case need.item of
+                        Api.NeedNote note ->
+                            if List.member note.id blockers.paths then
+                                rememberSummary note.id (BlockerSummary request note.kind note.text) summaries
+
+                            else
+                                summaries
+
+                        _ ->
+                            summaries
+            in
+            ( { model
+                | needs = ns
+                , cards = Needs.sync ns model.cards
+                , blockers = { blockers | byId = List.foldl withQuestion blockers.byId ns }
+              }
+            , Cmd.none
+            )
 
         GotNeeds (Err _) ->
             ( model, Cmd.none )
@@ -314,10 +381,33 @@ applyRead request response model =
         GotQueues (Err _) ->
             ( model, Cmd.none )
 
-        GotBlocker bid (Ok h) ->
-            ( { model | blockers = Dict.insert bid h.note model.blockers }, Cmd.none )
+        GotBlockers (Ok h) ->
+            let
+                -- lastRead guards summaries. A faster full detail can already
+                -- have newer membership, but carries no titles of its own.
+                paths =
+                    if request < model.blockers.request then
+                        model.blockers.paths
 
-        GotBlocker _ (Err _) ->
+                    else
+                        List.map .id h.blockers
+
+                withTitle row =
+                    rememberSummary row.id (BlockerSummary request row.kind row.title)
+            in
+            ( { model
+                | blockers =
+                    { request = max request model.blockers.request
+                    , paths = paths
+                    , byId =
+                        List.foldl withTitle model.blockers.byId h.blockers
+                            |> Dict.filter (\path _ -> List.member path paths)
+                    }
+              }
+            , Cmd.none
+            )
+
+        GotBlockers (Err _) ->
             ( model, Cmd.none )
 
         GotTranscript h r ->
@@ -696,6 +786,9 @@ page shared model d =
         ( results, context ) =
             Results.splitNotes model.id model.notes
 
+        blockers =
+            List.filter (\bid -> not (List.member bid d.ws.waitingOn)) model.blockers.paths
+
         needs =
             -- Detail can settle before the separate Needs you response.
             let
@@ -710,7 +803,7 @@ page shared model d =
             List.filter current model.needs
     in
     div [ Needs.background model.delete model.cards ]
-        [ header shared model d st
+        [ header shared model d st blockers
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
@@ -721,7 +814,7 @@ page shared model d =
                 ]
             , Html.aside [ class "rail" ]
                 [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, stale = False } needs model.cards)
-                , blockedBy d model
+                , blockedBy blockers model.blockers.byId
                 , taskEvidence d.task st.prs
                 , delivery d st
                 , gates model.findings d st
@@ -750,8 +843,8 @@ page shared model d =
         ]
 
 
-header : Shared -> Model -> WorkstreamDetail -> State -> Html Msg
-header shared model d st =
+header : Shared -> Model -> WorkstreamDetail -> State -> List String -> Html Msg
+header shared model d st blockers =
     let
         w =
             d.ws
@@ -783,12 +876,8 @@ header shared model d st =
             [ h1 [ class "page-title" ] [ Prose.heading w.title w.brief ]
             , Ui.phasePill w.phase
             , Needs.waitingOn w
-            , case d.task of
-                Just t ->
-                    Ui.when (List.any (\bid -> not (List.member bid w.waitingOn)) t.blockedOn) (Ui.pill Red [ title ("blocked on " ++ String.join ", " t.blockedOn) ] [ Ui.icon Icon.ban, text "blocked" ])
-
-                Nothing ->
-                    Ui.none
+            , Ui.when (not (List.isEmpty blockers))
+                (Ui.pill Red [ title ("blocked on " ++ String.join ", " blockers) ] [ Ui.icon Icon.ban, text "blocked" ])
             , span [ class "grow" ] []
             , Ui.when (canAbandon d && not (Abandon.finished w.id model.cards.abandon))
                 (Ui.btn "ghost" [ onClick (NeedsMsg (Needs.openAbandon w.id)) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
@@ -1738,56 +1827,21 @@ phaseToneName p =
 -- RAIL
 
 
--- Cross-scope invalidations refresh Needs you without reloading detail.
--- A separate blocker read can also finish late; use the newer revision.
-withNeed : Need -> Dict String Note -> Dict String Note
-withNeed need blockers =
-    case need.item of
-        Api.NeedNote n ->
-            let
-                revision note = ( note.createdAt, note.rev )
-            in
-            case Dict.get n.id blockers of
-                Just old ->
-                    if revision old >= revision n then blockers else Dict.insert n.id n blockers
+blockedBy : List String -> Dict String BlockerSummary -> Html Msg
+blockedBy paths byId =
+    let
+        entry path =
+            case Dict.get path byId of
+                Just row ->
+                    NoteView.dependency row.kind path (Prose.compact row.kind False row.title) Ui.none
 
                 Nothing ->
-                    Dict.insert n.id n blockers
-
-        _ ->
-            blockers
-
-
-blockedBy : WorkstreamDetail -> Model -> Html Msg
-blockedBy d model =
-    case d.task of
-        Just t ->
-            let
-                others =
-                    List.filter (\bid -> not (List.member bid d.ws.waitingOn)) t.blockedOn
-
-                blockers =
-                    if List.isEmpty others then model.blockers else List.foldl withNeed model.blockers model.needs
-            in
-            Ui.when (not (List.isEmpty others))
-                (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
-                    [ div [ class "list" ]
-                        (List.map
-                            (\bid ->
-                                let
-                                    n =
-                                        Dict.get bid blockers
-                                in
-                                NoteView.dependency (Maybe.map .kind n |> Maybe.withDefault "") bid
-                                    (text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "")) Ui.none
-                            )
-                            others
-                        )
-                    ]
-                )
-
-        Nothing ->
-            Ui.none
+                    NoteView.dependency "" path Ui.none Ui.none
+    in
+    Ui.when (not (List.isEmpty paths))
+        (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
+            [ Keyed.node "div" [ class "list" ] (List.map (\path -> ( path, entry path )) paths) ]
+        )
 
 
 withSubmissions : D.Value -> State -> State
