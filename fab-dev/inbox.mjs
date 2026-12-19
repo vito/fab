@@ -50,7 +50,74 @@ try {
   assert.equal(await live.getByRole('radio', {checked:true}).count(), 0);
   assert.equal(await live.getByLabel('Answer', {exact:true}).inputValue(), '');
   assert(await live.getByText('Send answer').isDisabled());
-  console.log('✔ cross-scope revision reaches rail and reader over SSE and requires reselection');
+  const dependency = page.locator('.dependency').filter({hasText:blocker});
+  await dependency.getByText('Ask before looking up the repo?').waitFor();
+  console.log('✔ cross-scope revision reaches Needs you, Blocked by and reader over SSE and requires reselection');
+
+  // The same filtered feed must not re-read a loaded immutable revision.
+  await live.getByText('Link to revision').first().click();
+  await live.getByText('pinned').waitFor();
+  const pin = '/v1/notes/' + new URL(page.url()).hash.slice('#note='.length);
+  let pinReads = 0;
+  await page.route('**' + pin, route => {
+    pinReads++;
+    return route.fulfill({status:503, json:{error:'Unexpected pin refresh'}});
+  });
+  const invalidated = page.waitForResponse(r => r.url().includes('/v1/needs'));
+  const unrelated = await page.request.post('/v1/notes', {data:{id:'elsewhere/choice', kind:'DECISION', text:'Unrelated'}});
+  assert(unrelated.ok(), await unrelated.text());
+  await invalidated;
+  assert.equal(pinReads, 0);
+  assert(await live.getByText('pinned').isVisible());
+  await page.unroute('**' + pin);
+  // Full feed events still resolve the citation at its new path or retire it.
+  const {note:source} = await (await page.request.get('/v1/notes/elsewhere%2Fchoice')).json();
+  await page.goto('/ws/fab/notes/dogfood#note=' + encodeURIComponent(source.citation));
+  await live.getByText('pinned').waitFor();
+  const moved = await page.request.post('/v1/scopes/elsewhere%2Fchoice/move', {data:{to:'elsewhere/moved'}});
+  assert(moved.ok(), await moved.text());
+  await live.locator('.reader-bar').getByText('elsewhere/moved').waitFor();
+  const movedPath = '/v1/notes/elsewhere%2Fmoved';
+  const plan = await (await page.request.delete(movedPath + '?preview=1', {data:{}})).json();
+  const removed = await page.request.delete(movedPath, {data:{token:plan.preview.token}});
+  assert(removed.ok(), await removed.text());
+  await live.getByText('The cited revision or image is unavailable.').waitFor();
+  console.log('✔ pinned evidence ignores unrelated needs changes but follows moves and deletion');
+
+  const shape = 'fab/intake/triage-box/shape';
+  const question = page.locator(`[id="answer-${shape}"]`);
+  const checkJump = async card => {
+    await card.and(page.locator(':focus')).waitFor();
+    assert.equal(await card.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    await page.keyboard.press('Tab');
+    await card.locator(':focus-visible').waitFor();
+    assert.notEqual(await card.locator(':focus-visible').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    assert.equal(await card.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+  };
+  await page.goto('/#answer-' + shape);
+  await checkJump(question);
+  await page.goto('/ws/fab/intake/triage-box');
+  await page.locator(`.waiting-on a[href="#answer-${shape}"]`).first().click();
+  await checkJump(question);
+  console.log('✔ Inbox and waiting-on jumps focus the question; Tab highlights only its control');
+
+  for (const boardClick of [true, false]) {
+    await page.goto('/memory?' + (boardClick ? 'scope=' : 'note=') + encodeURIComponent(shape));
+    if (boardClick) await question.locator('a[href^="#note="]').first().click();
+    const pick = live.getByRole('radio', {name:'A box per field'});
+    const context = live.getByLabel('Answer', {exact:true});
+    await pick.check();
+    await context.fill('Keep repo separate, please.');
+    await live.getByText('Open scope').click();
+    await page.waitForURL('**/scopes?*');
+    await live.waitFor({state:'detached'});
+    await question.waitFor();
+    await page.goBack();
+    await live.locator('a:focus').filter({hasText:'Open scope'}).waitFor();
+    assert.equal(await context.inputValue(), 'Keep repo separate, please.');
+    assert(await pick.isChecked());
+  }
+  console.log('✔ Memory reader → scope → Back keeps context and choice from board and deep link');
 
   // Control refresh boundaries without changing the questions or answer endpoint.
   await page.addInitScript(() => { window.EventSource = class extends EventTarget {
@@ -147,12 +214,12 @@ try {
   console.log('✔ phone deep link, revision conflict, reselect and real answer receipt');
 
   // Navigate a real indirect wait while drafting on the phone.
-  const shape = 'fab/intake/triage-box/shape';
   const unavailable = route => route.fulfill({status:503, json:{error:'Try later'}});
   await page.route('**/v1/notes/' + encodeURIComponent(shape), unavailable, {times:1});
   await page.goto('/#answer-' + shape);
   const closeDetail = page.getByRole('dialog', {name:'Details'}).getByRole('button', {name:'Close', exact:true});
   await closeDetail.waitFor();
+  await checkJump(question);
   const header = await closeDetail.boundingBox();
   assert(header.height >= 44 && header.width >= 44);
   const choice = pane.getByRole('radio', {name:'A box per field'});
@@ -308,7 +375,18 @@ try {
     assert(await submit.isEnabled());
     assert.equal(writes.length, before);
   }
-  console.log('✔ replacement questions require fresh selection on Memory, Scopes and reader');
+  await reader.getByText('Open scope').click();
+  await page.waitForURL('**/scopes?*');
+  await card.getByRole('radio', {name:'No', checked:true}).waitFor();
+  await revise('Changed while away?');
+  await refresh();
+  await card.getByText(/Question changed/).waitFor();
+  await page.goBack();
+  await reader.getByText(/Question changed/).waitFor();
+  assert.equal(await reader.getByRole('radio', {checked:true}).count(), 0);
+  assert.equal(await reader.getByLabel('Answer', {exact:true}).inputValue(), '');
+  assert(await reader.getByText('Send answer').isDisabled());
+  console.log('✔ replacement questions require fresh selection on Memory, Scopes and reader, even across visits');
 
   await page.goto(board);
   const receipt = page.locator(`[data-answered="${id}"]`);
@@ -404,6 +482,7 @@ try {
   await page.route('**/v1/needs', route => route.fulfill({json:{needs:[{kind:'question',id:cap.id,ws,question:cap}]}}));
   await page.route('**/v1/questions/*/answer', route => route.fulfill({json:{}}));
   await page.goto('/#answer-' + cap.id);
+  await checkJump(pane.locator('[data-q]'));
   await pane.getByRole('radio',{name:/Kick back/}).check();
   await answer.fill('Focus on API compatibility');
   await pane.getByRole('radio',{name:/Accept risk/}).check();
