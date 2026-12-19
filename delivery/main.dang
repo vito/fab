@@ -31,6 +31,7 @@ type Delivery {
   The workstream the builder works for.
   """
   workstream: String!
+  let baseBranch: String! = ""
   let fabSvc: Service = null
   let writer: String! = ""
 
@@ -44,9 +45,14 @@ type Delivery {
     """
     fab: Service = null,
     writer: String! = "",
+    """
+    The workstream's base branch, which no pull request may deliver on.
+    """
+    base: String! = "",
   ) {
     self.writer = writer
     self.workstream = workstream
+    self.baseBranch = base
     self.fabSvc = fab
     self
   }
@@ -66,14 +72,15 @@ type Delivery {
   }
 
   """
-  What is wrong with a plan for this workstream, if anything: layer i on
-  fab/<workstream>/<i>-<slug>, at most 8 layers, distinct branches, and
+  What is wrong with a plan for this workstream, if anything: valid git
+  branch names (never `base`), at most 8 layers, distinct branches, and
   (byBuilder) a title for each pull request; at most 20 images a body, each
   a plain relative path to an image. Plumbing: the factory's rules check a
   plan with it too.
   """
-  planProblems(branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!): [String!]! {
-    problemsOf(workstream, branches, titles, bodies, byBuilder)
+  planProblems(branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!, base: String! = ""): [String!]! {
+    let b = if (base != "") { base } else { baseBranch }
+    problemsOf(workstream, branches, titles, bodies, byBuilder, b)
   }
 
   """
@@ -128,9 +135,9 @@ type Delivery {
   planPullRequests(
     ws: Workspace!,
     """
-    Start at 1, bottom first: layer N is fab/<workstream>/N-<slug>, pushed.
-    After lower PRs merge, list only the surviving branches in order,
-    retaining their original names and numbers.
+    List branches bottom first (e.g. fab/<workstream>/<slug> for new branches),
+    pushed. After lower PRs merge, retain the surviving branches in order (and
+    append any new layers on top).
     """
     branches: [String!]!,
     """
@@ -142,12 +149,7 @@ type Delivery {
     """
     bodies: [String!]!,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    # Keep original layer numbers. The runner checks a non-1 start
-    # against the current plan and numbered merged PRs on submission,
-    # even for a builder whose tools predate the merge.
-    let prefix = `fab/${workstream}/`
-    let first = ((branches[0] ?? "").trimPrefix(prefix).split("-")[0] ?? "").toInt rescue { e: Error! => 1 }
-    let problems = problemsOf(workstream, branches, titles, bodies, true, first)
+    let problems = problemsOf(workstream, branches, titles, bodies, true, baseBranch)
     if (!problems.isEmpty) {
       raise "planPullRequests: " + problems.join("; ")
     }
@@ -155,7 +157,7 @@ type Delivery {
     let attempt = pin(fabSvc, workstream, writer)
     let nonce = Random.string
     let carried = carryImages(ws, images, nonce)
-    let layers = branches.map { b, i => {{layer: i + first, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
+    let layers = branches.map { b, i => {{layer: i + 1, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
     let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, layers: layers}}))
     let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
     `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; verify all listed branches are pushed; push only changes."
@@ -312,10 +314,10 @@ let deliveryGuide: String! = """
   For a new or revised plan, call planPullRequests before your final reply
   with the pushed branches (bottom first) and a title and body for each PR.
   Reuse an existing plan and screenshots without resubmitting if unchanged.
-  After lower PRs merge, push only changes to surviving branches. If revising
-  PR text, preserve published screenshot URLs from gh pr view --json body
-  when temporary files are absent; don't copy the generated footer or the
-  owner's text outside the fab:start/fab:end markers. If the
+  After lower PRs merge, push only changes to surviving branches (or append
+  new layers on top). If revising PR text, preserve published screenshot URLs
+  from gh pr view --json body when temporary files are absent; don't copy the
+  generated footer (between fab:footer:start and fab:footer:end markers). If the
   images aren't available, keep the existing plan and report the limitation.
   On a kick-back, use answerFinding for
   each finding in the assigned round. Historical reports are context, not
@@ -336,27 +338,33 @@ let maxLayers: Int! = 8
 let maxImages: Int! = 20
 let maxImageBytes: Int! = 5242880
 
-# What is wrong with a plan, if anything: layer i on fab/<ws>/<i>-<slug>,
+let validBranch(b: String!): Boolean! {
+  b != "" and
+    b.containsMatch(`^[A-Za-z0-9._/-]+$`) and
+    !b.hasPrefix("/") and !b.hasPrefix(".") and !b.hasPrefix("-") and
+    !b.hasSuffix("/") and !b.hasSuffix(".") and !b.hasSuffix(".lock") and
+    !b.contains("..") and !b.contains("//") and !b.contains("/.") and !b.contains(".lock/")
+}
+
+# What is wrong with a plan, if anything: valid git branch names (never base),
 # at most maxLayers, distinct branches, and (from the builder) a title for
 # each pull request.
-let problemsOf(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!, first: Int! = 1): [String!]! {
+let problemsOf(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!, base: String! = ""): [String!]! {
   let out: [String!]! = []
   if (branches.isEmpty) {
     out += ["no pull requests"]
   }
   if (branches.length > maxLayers) {
     out += [`${toString(branches.length)} pull requests: at most ${toString(maxLayers)}`]
-  } else if (!branches.isEmpty and (first < 1 or first > maxLayers - branches.length + 1)) {
-    let range = if (branches.length == 1) { `layer ${first}` } else { `layers ${first}–${first + branches.length - 1}` }
-    out += [`${range}: layer numbers must be in 1–${maxLayers}`]
   }
   if (byBuilder and (titles.length != branches.length or bodies.length != branches.length)) {
     out += [`${toString(branches.length)} branches, ${toString(titles.length)} titles and ${toString(bodies.length)} bodies: give one of each per pull request`]
   }
   branches.each { b, i =>
-    let want = `fab/${wsid}/${toString(i + first)}-`
-    if (!b.hasPrefix(want) or b.length == want.length or !b.containsMatch(`^[A-Za-z0-9._/-]+$`) or b.contains("..") or b.hasSuffix("/") or b.hasSuffix(".lock")) {
-      out += [`branch ${toString(i + 1)} is "${b}": layer ${toString(i + first)} goes on ${want}<slug> (letters, digits, . _ -)`]
+    if (!validBranch(b)) {
+      out += [`branch ${toString(i + 1)} is "${b}": give a valid git branch name (e.g. fab/${wsid}/<slug>)`]
+    } else if (base != "" and b == base) {
+      out += [`branch ${toString(i + 1)} is "${b}": cannot deliver on base branch ${base}`]
     }
     if (byBuilder) {
       if ((titles[i] ?? "").trimSpace == "") {

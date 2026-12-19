@@ -16,9 +16,26 @@ func TestStackContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	upper := []proposedLayer{{Layer: 2, Branch: "2-b"}}
+	upperAt1 := []proposedLayer{{Layer: 1, Branch: "2-b"}}
+	grown := []proposedLayer{{Layer: 1, Branch: "2-b"}, {Layer: 2, Branch: "feature/c"}}
+	grownFull := []proposedLayer{{Layer: 1, Branch: "1-a"}, {Layer: 2, Branch: "2-b"}, {Layer: 3, Branch: "feature/c"}}
+	reusedAppend := []proposedLayer{{Layer: 1, Branch: "2-b"}, {Layer: 2, Branch: "1-a"}}
 	fresh := []proposedLayer{{Layer: 1, Branch: "1-new"}}
-	if !cur.acceptsPlan(upper) || cur.acceptsPlan(fresh) {
+	if !cur.acceptsPlan(upper) || !cur.acceptsPlan(upperAt1) || cur.acceptsPlan(fresh) {
 		t.Fatal("must continue the surviving stack")
+	}
+	if !cur.acceptsPlan(grown) || !cur.acceptsPlan(grownFull) {
+		t.Fatal("partially merged stack must allow appending new layers on top of surviving PRs")
+	}
+	if cur.acceptsPlan(reusedAppend) {
+		t.Fatal("must refuse reusing an already-merged branch name for an appended layer")
+	}
+	overflow := []proposedLayer{
+		{Layer: 1, Branch: "2-b"}, {Layer: 2, Branch: "c"}, {Layer: 3, Branch: "d"}, {Layer: 4, Branch: "e"},
+		{Layer: 5, Branch: "f"}, {Layer: 6, Branch: "g"}, {Layer: 7, Branch: "h"}, {Layer: 8, Branch: "i"},
+	}
+	if cur.acceptsPlan(overflow) {
+		t.Fatal("must refuse growing a partially merged stack past 8 total layers")
 	}
 	cur.PRs[1].State = "MERGED"
 	if cur.acceptsPlan(upper) || !cur.acceptsPlan(fresh) {
@@ -28,6 +45,22 @@ func TestStackContinuation(t *testing.T) {
 	reused := []proposedLayer{{Layer: 1, Branch: "1-a"}, {Layer: 2, Branch: "2-new"}}
 	if cur.acceptsPlan(reused) || !cur.acceptsPlan(reused[:1]) {
 		t.Fatal("a merged single PR cannot become the retired base of a new stack")
+	}
+}
+
+func TestDeliveryBranchValidation(t *testing.T) {
+	for _, ok := range []string{"fab/ws/fix", "fab/ws/1-fix", "feature/my-branch", "fix_1.2"} {
+		if !validPlanBranch(ok, "main") {
+			t.Errorf("expected %q to be valid", ok)
+		}
+	}
+	for _, bad := range []string{"", "main", "bad..branch", "-dash", "/leading", "trailing/", "foo.lock", "a//b", "a/.b", "a b"} {
+		if validPlanBranch(bad, "main") {
+			t.Errorf("expected %q to be invalid", bad)
+		}
+	}
+	if validPlanBranch("develop", "develop") {
+		t.Error("must refuse delivering on custom base branch")
 	}
 }
 
