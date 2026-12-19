@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -69,6 +70,18 @@ func moveDraft(ctx context.Context, tx *sql.Tx, id, from string, req proposalReq
 	}
 	if taken {
 		return moved, fmt.Errorf("%w: source or destination overlaps real work or a reserved path", errMoveConflict)
+	}
+	// Do not move a pending draft that an already-accepted note relies on in context.
+	var referrer string
+	err = tx.QueryRowContext(ctx, `SELECT n.id FROM notes n, json_each(n.context) c
+		WHERE (c.value = ?1 OR c.value GLOB ?1 || '/*' OR ?1 GLOB c.value || '/*')
+		  AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.id = c.value OR (length(t.id) > length(c.value) AND substr(t.id, 1, length(c.value) + 1) = c.value || '/'))
+		LIMIT 1`, from).Scan(&referrer)
+	if err == nil {
+		return moved, fmt.Errorf("%w: accepted note /%s references /%s in context; update it or accept the draft first", errMoveConflict, referrer, from)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return moved, err
 	}
 	owners, err := taskOwnership(ctx, tx)
 	if err != nil {

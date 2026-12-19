@@ -205,7 +205,8 @@ three tests:
 - **Do:**
   - Upstream informed by blocked downstream without deadlocking: `dang/rescue`
     with `context: ["dagger/engine/dang-rescue-warning"]` while the downstream
-    task has `blockedBy: ["dang/rescue"]`.
+    task has `blockedBy: ["dang/rescue"]` (when drafting both in one turn,
+    accept `dang/rescue` first, then the downstream task).
   - Parallel peer tasks: `dang/typed-errors` and `dagger/engine/typed-errors`
     referencing each other in `context`.
   - Shared initiative namespace: `dang/trace-dsl` with

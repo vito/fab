@@ -146,9 +146,10 @@ type NoteInput struct {
 
 	Images      []ImageRef    `json:"images"`
 	Uploads     []ImageUpload `json:"uploads,omitempty"`
-	nonce       string        // keyed callback route only
-	batch       *fileBatch    // only from the binary route, never client-supplied references
-	ID          string        `json:"id"`
+	nonce              string        // keyed callback route only
+	batch              *fileBatch    // only from the binary route, never client-supplied references
+	pendingContextConv string        // proposal accept only: conversation whose pending drafts may satisfy context
+	ID                 string        `json:"id"`
 	Kind        string        `json:"kind"`
 	Text        string        `json:"text"`
 	By          string        `json:"by"`
@@ -308,6 +309,22 @@ func cleanContextRefs(id string, raw, blockedBy []string) ([]string, error) {
 func contextTargetExists(ctx context.Context, tx *sql.Tx, target string) (bool, error) {
 	var ok bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1 OR (length(id) > length(?1) AND substr(id, 1, length(?1) + 1) = ?1 || '/'))`, target).Scan(&ok)
+	return ok, err
+}
+
+// pendingContextTargetExists reports whether conversation convID has a
+// pending note draft (not a move/deletion operation, and not selfID) at
+// target or under target/. Used on proposal acceptance so mutually
+// referencing drafts can be accepted sequentially without deadlocking.
+func pendingContextTargetExists(ctx context.Context, tx *sql.Tx, convID, selfID, target string) (bool, error) {
+	var ok bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM conversation_proposals
+		WHERE conversation = ?1 AND pending
+		  AND json_extract(record, '$.operation') IS NULL
+		  AND target <> ?2
+		  AND (target = ?3 OR (length(target) > length(?3) AND substr(target, 1, length(?3) + 1) = ?3 || '/'))
+	)`, convID, selfID, target).Scan(&ok)
 	return ok, err
 }
 
@@ -536,9 +553,18 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 			}
 		}
 		for _, c := range n.Context {
+			if in.Context == nil && slices.Contains(old.Context, c) {
+				continue
+			}
 			ok, err := contextTargetExists(ctx, tx, c)
 			if err != nil {
 				return n, err
+			}
+			if !ok && in.pendingContextConv != "" {
+				ok, err = pendingContextTargetExists(ctx, tx, in.pendingContextConv, n.ID, c)
+				if err != nil {
+					return n, err
+				}
 			}
 			if !ok {
 				return n, ErrInvalidNote{fmt.Sprintf("context %s: no such note or scope", c)}

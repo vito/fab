@@ -68,6 +68,25 @@ func (s *Store) proposals(ctx context.Context, id string) ([]proposal, error) {
 	return readProposals(ctx, s.db, id, "")
 }
 
+func normalizeStoredNote(n *Note) {
+	n.Evidence = nonNil(n.Evidence)
+	n.Options = nonNil(n.Options)
+	n.Labels = nonNil(n.Labels)
+	n.BlockedBy = nonNil(n.BlockedBy)
+	n.Context = nonNil(n.Context)
+}
+
+func unmarshalProposal(raw []byte, p *proposal) error {
+	if err := json.Unmarshal(raw, p); err != nil {
+		return err
+	}
+	normalizeStoredNote(&p.Note)
+	if p.Base != nil {
+		normalizeStoredNote(p.Base)
+	}
+	return nil
+}
+
 // When checking a proposed TASK's dependents, resolve only pending descendants.
 func readProposals(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -86,7 +105,7 @@ func readProposals(ctx context.Context, db interface {
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		if err := unmarshalProposal([]byte(raw), &p); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -251,7 +270,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=? AND target=? ORDER BY seq DESC LIMIT 1`, id, target).Scan(&raw)
 	if err == nil {
-		err = json.Unmarshal([]byte(raw), &p)
+		err = unmarshalProposal([]byte(raw), &p)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, err
@@ -358,7 +377,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		n := p.Note
 		in := NoteInput{ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
 			Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Context: n.Context, Blocking: &n.Blocking,
-			Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true}
+			Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true, pendingContextConv: id}
 		n, err = in.normalize()
 		if err != nil {
 			return p, err
@@ -406,7 +425,71 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 	if p.State == "accepted" {
 		p.AcceptedFrom = p.Version
 	}
-	return saveDraft(ctx, tx, id, target, p, fresh)
+	saved, err := saveDraft(ctx, tx, id, target, p, fresh)
+	if err != nil {
+		return saved, err
+	}
+	// If a pending new draft is retired, strip any context links on already-accepted
+	// notes that depended solely on this draft so no dangling context remains.
+	if retire && p.Operation == "" && p.Base == nil {
+		if err := pruneUnfulfilledContext(ctx, tx, id, target); err != nil {
+			return saved, err
+		}
+	}
+	return saved, nil
+}
+
+func pruneUnfulfilledContext(ctx context.Context, tx *sql.Tx, convID, retired string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+noteCols+` FROM notes WHERE context <> '[]'`)
+	if err != nil {
+		return err
+	}
+	var affected []Note
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if slices.ContainsFunc(n.Context, func(c string) bool { return InScope(retired, c) }) {
+			affected = append(affected, n)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, n := range affected {
+		var kept []string
+		changed := false
+		for _, c := range n.Context {
+			if InScope(retired, c) {
+				exists, err := contextTargetExists(ctx, tx, c)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					pending, err := pendingContextTargetExists(ctx, tx, convID, n.ID, c)
+					if err != nil {
+						return err
+					}
+					if !pending {
+						changed = true
+						continue
+					}
+				}
+			}
+			kept = append(kept, c)
+		}
+		if changed {
+			n.Context = nonNil(kept)
+			if _, err := putNote(ctx, tx, n, "note.recorded"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, fresh bool) (proposal, error) {
