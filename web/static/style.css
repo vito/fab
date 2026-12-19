@@ -771,7 +771,8 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .waiting-on { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .waiting-on a { position: relative; font: 12px var(--mono); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
 .need[id] { scroll-margin-top: 90px; }
-.need:target, .need[id]:focus { outline: 2px solid var(--orange); outline-offset: 2px; }
+/* Fragment jumps focus the container; only its controls need rings. */
+.need[id^="answer-"][tabindex="-1"] { outline: none; }
 
 .ready-card { display: flex; flex-direction: column; gap: 6px; padding: 13px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-soft); box-shadow: var(--shadow-sm); }
 .ready-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--fg-muted); }

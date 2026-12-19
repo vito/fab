@@ -168,7 +168,6 @@ html:has(.inbox-dialog[open]) { overflow: hidden; }
 }
 .detail-bar .inbox-close { min-height: 44px; width: 44px; }
 .inbox-detail > .inbox-pane { padding: 20px 18px; }
-.inbox-pane .need:is(:target, [id]:focus) { outline-offset: 8px; }
 .inbox-dialog.inbox-queues[open] {
   display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; gap: 12px;
   width: min(96vw, 1240px); max-height: 94dvh; padding: 16px 18px 18px;
