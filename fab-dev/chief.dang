@@ -138,7 +138,10 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   # Keep CLI discovery (and its tool prefixes), but bind the disposable
   # service and drop the host login before resolving any expertise.
   let fixture = "dag://fab-dev/chief-skills-service"
-  let project = source.withConfigEnvironment("chief")
+  # A remote --workspace can reuse the session's default expertise. Discover
+  # from a fresh checkout snapshot so the chief environment takes effect.
+  let project = source.directory("/", exclude: ["mnt/", "tmp/"]).asWorkspace
+    .withConfigEnvironment("chief")
     .withConfigValue("modules.fab.settings.fab", fixture)
     .withoutConfigValue("modules.fab.settings.githubToken")
   assert { project.configRead("modules.fab.settings.fab", effective: true) == fixture }

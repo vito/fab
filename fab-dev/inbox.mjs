@@ -47,8 +47,17 @@ try {
   const started = await page.request.post('/v1/workstreams', {data:{path:checkout, title:'Checkout', repo:'sample/shop',
     blockedBy:[blocker, prerequisite]}});
   assert(started.ok(), await started.text());
+  // Start from a settled gate. Otherwise the question can land between
+  // the initial Needs you read and the filtered SSE subscription.
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    const activity = await (await page.request.get('/v1/activity')).json();
+    if (activity.some(event => event.id === checkout + ':Q-1')) break;
+    assert(Date.now() < deadline, 'checkout did not reach the gate question');
+    await page.waitForTimeout(100);
+  }
   await page.goto('/ws/' + checkout);
-  // Let the demo settle at the gate before testing only filtered events.
+  await page.locator('.live.up').waitFor();
   await page.locator('.rail').getByText('Rerun the gate', {exact:true}).waitFor();
   const transcript = page.waitForResponse(r => r.url().includes('/v1/agents/'));
   await page.locator('.agent-toggle').last().click();
