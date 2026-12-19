@@ -260,6 +260,9 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 	}
 	for _, b := range st.UnresolvedOpens {
 		if !excluded[b] {
+			if validPlanBranch(b, "") {
+				p.allowed[b] = true
+			}
 			p.unresolved = append(p.unresolved, b)
 		}
 	}

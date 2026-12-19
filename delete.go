@@ -831,12 +831,33 @@ func ruleOnlyFor(rule PromptRule, gone map[string]bool, kept []string) bool {
 	}
 	for _, s := range rule.Subject {
 		ws, wild, ok := ruleBranchWorkstream(s)
-		if !ok || !gone[ws] {
+		if ok {
+			if !gone[ws] {
+				return false
+			}
+			// A glob right after the path matches the branches of
+			// workstreams inside it too.
+			if wild && slices.ContainsFunc(kept, func(k string) bool { return InScope(k, ws) }) {
+				return false
+			}
+			continue
+		}
+		if strings.Contains(s, "{ws}") {
 			return false
 		}
-		// A glob right after the path matches the branches of
-		// workstreams inside it too.
-		if wild && slices.ContainsFunc(kept, func(k string) bool { return InScope(k, ws) }) {
+		_, rest, found := strings.Cut(s, "refs/heads/fab/")
+		if !found {
+			return false
+		}
+		branch := "fab/" + rest
+		matched := false
+		for id := range gone {
+			if ownBranch(id, branch) {
+				matched = true
+				break
+			}
+		}
+		if !matched || slices.ContainsFunc(kept, func(k string) bool { return ownBranch(k, branch) }) {
 			return false
 		}
 	}

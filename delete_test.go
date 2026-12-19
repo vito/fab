@@ -990,12 +990,17 @@ func TestRuleOnlyFor(t *testing.T) {
 		want    bool
 	}{
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/1-x"}, nil, true},
+		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/fix-typo"}, nil, true},
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/1-x", "git@github.com:o/r @ refs/heads/fab/fab/junk/2-y"}, nil, true},
+		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/fix-typo", "git@github.com:o/r @ refs/heads/fab/fab/junk/docs"}, nil, true},
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/1-x", "https://github.com/o/r @ refs/heads/main"}, nil, false},
+		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/fix-typo", "https://github.com/o/r @ refs/heads/main"}, nil, false},
 		{[]string{"https://github.com/{repo} @ refs/heads/fab/{ws}/*"}, nil, false},
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/*"}, nil, true},
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/*"}, []string{"fab/junk/child"}, false},
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/child/1-x"}, nil, false},
+		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/child/fix-typo"}, nil, false},
+		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk/child/fix-typo"}, []string{"fab/junk/child"}, false},
 		{[]string{"https://github.com/o/r @ refs/heads/fab/fab/junk"}, nil, false},
 		{nil, nil, false},
 	} {

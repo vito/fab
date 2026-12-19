@@ -532,6 +532,27 @@ func TestAbandonExplicitOwnership(t *testing.T) {
 	}
 }
 
+func TestAbandonUnresolvedArbitraryBranchAfterSteer(t *testing.T) {
+	srv, r, gh := deliveredDrafts(t, false)
+	const ws = abandonWS
+	url := wsURL(ws) + "/abandon"
+	clear(gh.pulls)
+	// A failed open on an arbitrary branch left it in unresolvedOpens, and a
+	// subsequent steer replaced state.prs with a different branch.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='failed', state=json_set(state,
+		'$.workstream.phase','failed',
+		'$.prs',json('[{"id":"new:feature/new-attempt","repo":"sample/shop","headRepo":"sample/shop","branch":"feature/new-attempt","ownership":"owned","descriptionPolicy":"managed","createdBranch":true}]'),
+		'$.unresolvedOpens',json('["feature/old-attempt"]')) WHERE id=?`, ws); err != nil {
+		t.Fatal(err)
+	}
+	var p abandonPreview
+	call(t, srv, "GET", url, nil, 200, &p)
+	call(t, srv, "POST", url, DeleteOptions{Token: p.Token}, 200, nil)
+	if phaseOf(t, r, ws) != "abandoned" {
+		t.Fatalf("expected abandoned, got %s", phaseOf(t, r, ws))
+	}
+}
+
 type oldHeldFactory struct{ Factory }
 
 func (f oldHeldFactory) Machine(ctx context.Context, ws string) (Machine, error) {
