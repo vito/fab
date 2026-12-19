@@ -1026,27 +1026,32 @@ type Factory {
           let p = latestPull(marked, l.branch)
           if (p != null and p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "") {
             let desc = layerDescription(marked, l)
-            let foot = footerFor(marked, prov, l, null)
-            let updated = pullAction(marked, LayerAction(
-              pid: p.pid,
-              layer: l.layer,
-              branch: l.branch,
-              base: layerBase(marked, l.layer),
-              action: "body",
-              number: p.number,
-              title: layerTitle(marked, l),
-              body: [desc, "", foot].join("\n"),
-              description: desc,
-              footer: foot,
-              descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
-            ), fakeGh) rescue {
-              err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
-            }
-            if (updated.state == "ERROR") {
-              rewriteError = updated.url ?? "could not write stack dependency"
-            } else {
-              pulls += [updated]
-              rewriteError = deliveryHeadError(s, [updated]) ?? ""
+            # Only rewrite upper layers when stacks just became unsupported or
+            # this PR's description actually differs (e.g. missing/changed
+            # "Depends on #N"), so growing a stack never clobbers untouched layers.
+            if (s.stack != "unsupported" or p.body != desc) {
+              let foot = footerFor(marked, prov, l, null)
+              let updated = pullAction(marked, LayerAction(
+                pid: p.pid,
+                layer: l.layer,
+                branch: l.branch,
+                base: layerBase(marked, l.layer),
+                action: "body",
+                number: p.number,
+                title: layerTitle(marked, l),
+                body: [desc, "", foot].join("\n"),
+                description: desc,
+                footer: foot,
+                descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
+              ), fakeGh) rescue {
+                err: Error! => Pull(repo: "", branch: l.branch, state: "ERROR", url: plain(err.message))
+              }
+              if (updated.state == "ERROR") {
+                rewriteError = updated.url ?? "could not write stack dependency"
+              } else {
+                pulls += [updated]
+                rewriteError = deliveryHeadError(s, [updated]) ?? ""
+              }
             }
           }
         }
@@ -1146,6 +1151,7 @@ type Factory {
       base: fields[5] ?? a.base,
       layer: a.layer,
       title: a.title,
+      body: if (writesBody and policy != "preserve") { descText } else { "" },
       number: n,
       url: fields[1] ?? "",
       state: (fields[2] ?? "").toUpper,

@@ -823,13 +823,23 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
     }
   }
   if (link == "unsupported") {
-    # finishDelivery wrote "Depends on #N" onto open managed upper layers.
+    # finishDelivery wrote "Depends on #N" onto open managed upper layers
+    # whose description needed updating (newly unsupported or changed dependency).
     r.state.prs = r.state.prs.map { p =>
       let l = layersOf(r.state).find { x => x.branch == p.branch }
       if (l != null and l.layer > 1 and p.state == "OPEN" and p.descriptionPolicy != "preserve" and pulled.any { q => q.number == p.number }) {
-        let q = p
-        q.body = layerDescription(r.state, l)
-        q
+        let wantDesc = layerDescription(r.state, l)
+        let was = tracked(before, p)
+        if (before.stack != "unsupported" or was == null or was.body != wantDesc or pulled.any { q => q.number == p.number and q.body != "" }) {
+          let q = p
+          q.body = wantDesc
+          q.lastSyncedRound = r.state.round.gate
+          q.lastSyncedHead = if (l.head != "") { l.head } else { q.head }
+          q.lastSyncedFooter = footerFor(r.state, prov, l, null)
+          q
+        } else {
+          p
+        }
       } else {
         p
       }
@@ -1001,11 +1011,14 @@ let migrateState(s: State!): State! {
     }
     q
   }
-  # Pass 2: populate missing synced title/body/images on legacy synced PRs.
+  # Pass 2: populate missing synced title/body/images on legacy synced PRs,
+  # but only when no newer build or gate has occurred since syncedRound (so an
+  # upgraded running workstream never mistakes a new round's plan for already-
+  # synced PR text).
   next.prs = next.prs.map { p =>
     let syncedRound = p.lastSyncedRound ?? 0
     let layer = if (next.plan != null) { next.plan!.layers.find { l => l.branch == p.branch } } else { null }
-    if (syncedRound > 0 and layer != null) {
+    if (syncedRound > 0 and syncedRound >= next.round.gate and next.round.build <= syncedRound and p.descriptionPolicy != "preserve" and layer != null) {
       let q = p
       if (q.title == "") { q.title = layerTitle(next, layer) }
       if (q.body == "") { q.body = layerDescription(next, layer) }
@@ -1022,9 +1035,9 @@ let isMergedLayer(s: State!, l: Layer!): Boolean! {
   let p = latestPull(s, l.branch)
   if (p == null or p.state != "MERGED") { return false }
   let prSynced = p.lastSyncedRound ?? s.synced
-  # An owner update can change the merged SHA. Never infer new work
-  # from a mismatch in a retired prefix, even in a later round.
-  if (prSynced >= s.round.gate or l.layer <= mergedPrefix(s).length) {
+  # An owner update can change the merged SHA. Never infer new work from a
+  # mismatch once this round is synced, in a retired prefix, or on an external PR.
+  if (s.synced >= s.round.gate or prSynced >= s.round.gate or l.layer <= mergedPrefix(s).length or p.ownership == "external") {
     return true
   }
   p.head != "" and l.head == p.head
@@ -1091,6 +1104,7 @@ let prTextChanged(s: State!, l: Layer!, p: Pull!): Boolean! {
 }
 
 let prNeedsFooter(s: State!, l: Layer!, p: Pull!): Boolean! {
+  if (s.synced >= s.round.gate) { return false }
   let syncedRound = p.lastSyncedRound ?? s.synced
   if (syncedRound >= s.round.gate) { return false }
   let headChanged = l.head != "" and (p.lastSyncedHead == "" or l.head != p.lastSyncedHead)
@@ -1118,7 +1132,8 @@ let prNeedsFooter(s: State!, l: Layer!, p: Pull!): Boolean! {
 #   unsupported-stack dependency changed since last sync;
 # - "footer": it is open (managed) and only findings, traces, base, or head
 #   changed since last sync (footer-only update; preserves title/body edits);
-# - "view": it is open and untouched (or `preserve`): read its state only;
+# - "view": it is open and untouched (or `preserve`, or round already synced):
+#   read its state only;
 # - "merged": delivered, including every retired stack layer. After the
 #   entire stack merges a new plan starts with fresh branch names.
 let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
@@ -1132,7 +1147,7 @@ let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
   if (p.state == "CLOSED") {
     return if (reopen or s.pendingReopens.contains(p.number!)) { "reopen" } else { "open" }
   }
-  if (p.descriptionPolicy == "preserve") {
+  if (p.descriptionPolicy == "preserve" or s.synced >= s.round.gate) {
     return "view"
   }
   let syncedRound = p.lastSyncedRound ?? s.synced
@@ -1270,6 +1285,7 @@ let mergePull(s: State!, existing: Pull, incoming: Pull!): Pull! {
   if (incoming.base != "") { out.base = incoming.base }
   if (incoming.layer != 0) { out.layer = incoming.layer }
   if (incoming.title != "" and out.title == "") { out.title = incoming.title }
+  if (incoming.body != "") { out.body = incoming.body }
   if (incoming.number != null) { out.number = incoming.number }
   if (incoming.url != null and incoming.url != "") { out.url = incoming.url }
   if (incoming.state != "") { out.state = incoming.state }
