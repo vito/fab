@@ -338,11 +338,11 @@ try {
     ]);
     return {task, needs};
   };
-  const question = {id:'atlas/question', kind:'QUESTION', status:'OPEN'};
-  const ask = text => ({needs:[{kind:'note', note:{...question, text}}]});
-  const snapshot = title => ({note:{id:B, kind:'TASK'}, blockers:[...blockers(6), {...question, title}]});
+  const blockingQuestion = {id:'atlas/question', kind:'QUESTION', status:'OPEN'};
+  const ask = text => ({needs:[{kind:'note', note:{...blockingQuestion, text}}]});
+  const taskSnapshot = title => ({note:{id:B, kind:'TASK'}, blockers:[...blockers(6), {...blockingQuestion, title}]});
   const added = await filtered();
-  await added.task(snapshot('Original?'));
+  await added.task(taskSnapshot('Original?'));
   await added.needs(ask('Original?'));
   const revised = await filtered();
   await revised.task({error:'Unavailable'}, 503);
@@ -356,9 +356,9 @@ try {
   assert.equal(await dependencies.getByText('Again?').count(), 1);
   const late = await filtered();
   const currentTask = await filtered();
-  await currentTask.task(snapshot('Latest?'));
+  await currentTask.task(taskSnapshot('Latest?'));
   await late.needs(ask('Older?'));
-  await late.task(snapshot('Older?'));
+  await late.task(taskSnapshot('Older?'));
   assert.equal(await dependencies.getByText('Latest?').count(), 1);
   await currentTask.needs(ask('Latest?'));
   console.log('✔ independent question summaries survive a failed TASK read without overwriting newer titles');
