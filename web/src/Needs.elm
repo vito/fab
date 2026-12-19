@@ -473,8 +473,8 @@ update msg model =
 
 {-| Both sections share answer state so changing urgency isn't a new card.
 -}
-view : Clock -> Bool -> List Need -> Model -> Html Msg
-view clock showWs needs model =
+view : Clock -> { showWs : Bool, stale : Bool } -> List Need -> Model -> Html Msg
+view clock { showWs, stale } needs model =
     let
         answeredKeys =
             Set.fromList (List.map (.note >> noteKey) model.answered)
@@ -501,7 +501,9 @@ view clock showWs needs model =
     div [ class "question-sections" ]
         [ Ui.when (not (List.isEmpty model.answered)) (receipts model)
         , Ui.section { icon = Icon.inbox, title = "Needs you", count = Just (List.length urgent), aside = [] }
-            [ if List.isEmpty urgent then
+            [ if List.isEmpty urgent && stale then
+                div [ class "hint" ] [ text "No urgent items at the last successful refresh." ]
+              else if List.isEmpty urgent then
                 div [ class "all-clear" ] [ Ui.icon Icon.sparkles, span [] [ text "Nothing needs you here." ] ]
               else
                 cards urgent

@@ -858,6 +858,40 @@ try {
   await queueLink.and(page.locator(':focus')).waitFor();
   assert.equal(await queueCard.locator('textarea').inputValue(), 'Not yet');
   assert.equal(await page.evaluate(() => scrollY), queueTop);
+  // Ready elsewhere follows a tall queue. Force Ready to arrive first on
+  // Back and check both automatic restoration and a user moving on.
+  await page.setViewportSize({width:360, height:800});
+  const elsewhere = page.locator('.notes-panel [data-start="dagger/engine/agent-events"]');
+  for (const moveFocus of [false, true]) {
+    await visit('/notes?scope=fab&panel=inbox');
+    await elsewhere.scrollIntoViewIfNeeded();
+    const top = await page.evaluate(() => scrollY);
+    assert(top > 800);
+    await elsewhere.press('Enter');
+    await page.locator('#composer-start').waitFor();
+    const resume = Promise.withResolvers();
+    await page.route('**/v1/needs?scope=fab', async route => {
+      await resume.promise;
+      await route.continue();
+    }, {times:1});
+    const ready = page.waitForResponse('**/v1/ready?scope=fab');
+    await page.goBack();
+    await (await ready).finished();
+    const back = page.getByText('Back to notes', {exact:true});
+    await back.waitFor();
+    if (moveFocus) await back.focus();
+    resume.resolve();
+    await elsewhere.waitFor();
+    if (moveFocus) {
+      assert(await back.evaluate(el => el.matches(':focus')));
+    } else {
+      await elsewhere.and(page.locator(':focus')).waitFor();
+      assert.equal(await page.evaluate(() => scrollY), top);
+      assert(await elsewhere.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    }
+  }
+  console.log('✔ Ready elsewhere restores after delayed questions unless focus moved');
+
   for (const sep of ['?', '#']) {
     await visit(`/notes${sep}note=fab%2Fnotes%2Ffollow-up`);
     await reader.locator('.history').waitFor();

@@ -720,7 +720,7 @@ page shared model d =
                 , activity shared model d
                 ]
             , Html.aside [ class "rail" ]
-                [ Html.map NeedsMsg (Needs.view shared.clock False needs model.cards)
+                [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, stale = False } needs model.cards)
                 , blockedBy d model
                 , taskEvidence d.task st.prs
                 , delivery d st

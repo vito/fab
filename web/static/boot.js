@@ -119,6 +119,12 @@ function notesLinks({row, start, href}) {
   return document.querySelectorAll(`${scope} a[${attr}="${CSS.escape(start || href)}"]`);
 }
 let restoringNotes;
+// A delayed queue may still be loading when the user moves on.
+for (const event of ['pointerdown', 'keydown', 'focusin']) {
+  document.addEventListener(event, e => {
+    if (event !== 'focusin' || e.target.closest('.notes')) restoringNotes?.disconnect();
+  }, true);
+}
 document.addEventListener('click', e => {
   if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const link = e.target.closest('.notes a[href]:not([target])');
@@ -144,6 +150,9 @@ window.addEventListener('popstate', e => {
     observer.disconnect();
     link.focus({preventScroll:true});
     window.scrollTo(0, saved.top);
+    // A fresh queue may have grown or shrunk during the detour.
+    const bounds = link.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > innerHeight) link.scrollIntoView({block:'center'});
   };
   const observer = restoringNotes = new MutationObserver(restore);
   observer.observe(document.body, {childList:true, subtree:true});

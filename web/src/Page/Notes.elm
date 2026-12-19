@@ -34,12 +34,29 @@ type alias Read =
     { source : Source, generation : Int, again : Bool }
 
 
+-- Keep the last successful snapshot through retries, but never across scopes.
+type alias Queue a =
+    { items : Maybe (List a), error : Maybe String }
+
+
+loading : Queue a
+loading =
+    { items = Nothing, error = Nothing }
+
+
+queueResult : Result Api.Error (List a) -> Queue a -> Queue a
+queueResult result queue =
+    case result of
+        Ok items -> { items = Just items, error = Nothing }
+        Err e -> { queue | error = Just e.message }
+
+
 type alias Model =
     { filters : Filters
     , index : Maybe Index
     , scopes : Maybe (Dict String Scope)
-    , needs : Maybe (List Need)
-    , ready : Maybe (List Ready)
+    , needs : Queue Need
+    , ready : Queue Ready
     , brief : String
     , error : String
     , generation : Int
@@ -77,7 +94,7 @@ scopeHref model path =
 init : Filters -> ( Model, Cmd Msg )
 init f =
     reload
-        { filters = f, index = Nothing, scopes = Nothing, needs = Nothing, ready = Nothing, brief = ""
+        { filters = f, index = Nothing, scopes = Nothing, needs = loading, ready = loading, brief = ""
         , error = "", generation = 0, pending = [], cards = Needs.init, delete = Delete.init, move = Nothing
         }
 
@@ -86,7 +103,7 @@ follow : Filters -> Model -> ( Model, Cmd Msg )
 follow f model =
     if model.filters.scope /= f.scope then
         load (scoped f)
-            { model | filters = f, ready = Nothing, needs = Nothing, brief = "", move = Nothing
+            { model | filters = f, ready = loading, needs = loading, brief = "", move = Nothing
             , pending = List.filter (\r -> List.member r.source global) model.pending
             , delete = Delete.dismiss model.delete, cards = Needs.dismissAbandon model.cards
             }
@@ -190,17 +207,17 @@ update shared msg model =
         GotScopes (Err e) ->
             ( { model | error = e.message }, Cmd.none )
 
-        GotNeeds (Ok ns) ->
-            ( { model | needs = Just ns, cards = Needs.sync ns model.cards }, Cmd.none )
+        GotNeeds result ->
+            let
+                cards =
+                    case result of
+                        Ok ns -> Needs.sync ns model.cards
+                        Err _ -> model.cards
+            in
+            ( { model | needs = queueResult result model.needs, cards = cards }, Cmd.none )
 
-        GotNeeds (Err e) ->
-            ( { model | needs = Just [], error = e.message }, Cmd.none )
-
-        GotReady (Ok rs) ->
-            ( { model | ready = Just rs }, Cmd.none )
-
-        GotReady (Err e) ->
-            ( { model | ready = Just [], error = e.message }, Cmd.none )
+        GotReady result ->
+            ( { model | ready = queueResult result model.ready }, Cmd.none )
 
         GotBrief (Ok t) ->
             ( { model | brief = t }, Cmd.none )
@@ -305,6 +322,8 @@ view shared model =
         [ div [ class "notes", Needs.background model.delete model.cards ]
             [ header model scope
             , Ui.when (model.error /= "") (Ui.errorBanner model.error)
+            , queueWarning "Needs you" model.needs
+            , queueWarning "Ready" model.ready
             , if gone then
                 div [ class "notes-caption" ]
                     [ text "Scope not found. It may have moved or been deleted. "
@@ -323,6 +342,20 @@ view shared model =
         , Html.map DeleteMsg (Delete.view model.delete)
         ]
     }
+
+
+queueWarning : String -> Queue a -> Html msg
+queueWarning name queue =
+    case queue.error of
+        Nothing -> Ui.none
+        Just message ->
+            let
+                status =
+                    case queue.items of
+                        Nothing -> " unavailable. "
+                        Just _ -> " may be out of date. "
+            in
+            div [ attribute "role" "alert" ] [ Ui.errorBanner (name ++ status ++ message) ]
 
 
 expanded : Bool -> Html.Attribute msg
@@ -376,10 +409,13 @@ panelView shared model scope =
         Just Inbox ->
             div [ class "notes-panel" ]
                 [ Ui.btn "ghost" [ onClick (Toggle Inbox) ] [ Ui.icon Icon.arrowLeft, text "Back to notes" ]
-                , case model.needs of
-                    Nothing -> Ui.loading
-                    Just needs -> Html.map NeedsMsg (Needs.view shared.clock True needs model.cards)
-                , outsideReady model
+                , case model.needs.items of
+                    Nothing -> Ui.when (model.needs.error == Nothing) Ui.loading
+                    Just needs ->
+                        Html.map NeedsMsg (Needs.view shared.clock { showWs = True, stale = model.needs.error /= Nothing } needs model.cards)
+                -- Back restores the Start link as soon as it mounts. Wait
+                -- for the preceding cards so they can't push it offscreen.
+                , if model.needs == loading then Ui.none else outsideReady model
                 ]
         Just Manage ->
             div [ class "notes-panel card" ]
@@ -401,7 +437,7 @@ panelView shared model scope =
 outsideReady : Model -> Html Msg
 outsideReady model =
     let
-        outside = List.filter (not << Index.inScope model.filters.scope << .id) (Maybe.withDefault [] model.ready)
+        outside = List.filter (not << Index.inScope model.filters.scope << .id) (Maybe.withDefault [] model.ready.items)
         line r =
             div [ class "list-item ready-line", attribute "data-ready" r.id ]
                 [ NoteRef.read r.id [ class "grow" ] [ NoteView.readyRow r ]
@@ -504,7 +540,7 @@ collection shared model index =
     let
         f = model.filters
         notes = Index.under index f.scope
-        ctx = { shared = shared, model = model, index = index, ready = List.map (\r -> ( r.id, r )) (Maybe.withDefault [] model.ready) |> Dict.fromList }
+        ctx = { shared = shared, model = model, index = index, ready = List.map (\r -> ( r.id, r )) (Maybe.withDefault [] model.ready.items) |> Dict.fromList }
     in
     div [ class "notes-collection" ]
         [ controls f index
@@ -532,11 +568,15 @@ results ctx =
                 Api.NeedNote n -> Just n.id
                 _ -> Nothing
         hits = Index.matches ctx.index f
-        -- Don't mount links in provisional newest-first order. A later
-        -- DOM reorder can blur the link restored by Back.
+        -- Wait for rank before mounting links for Back. If the first
+        -- request fails, the inventory can still supply unranked hits.
+        rankedBy ids queue =
+            case queue.items of
+                Just items -> Just (rank (ids items) hits)
+                Nothing -> if queue.error == Nothing then Nothing else Just hits
         ordered =
-            if f.ready then Maybe.map (List.map .id >> (\ids -> rank ids hits)) ctx.model.ready
-            else if f.kind == "QUESTION" then Maybe.map (List.filterMap question >> (\ids -> rank ids hits)) ctx.model.needs
+            if f.ready then rankedBy (List.map .id) ctx.model.ready
+            else if f.kind == "QUESTION" then rankedBy (List.filterMap question) ctx.model.needs
             else Just hits
         total = List.length hits
         across = { f | scope = "", reviewed = "", expanded = Set.empty }
