@@ -340,19 +340,28 @@ applyRead request response model =
             ( model, Cmd.none )
 
         GotBlockers (Ok h) ->
-            if request < model.blockers.request then
-                ( model, Cmd.none )
+            let
+                -- lastRead guards summaries. A faster full detail can already
+                -- have newer membership, but carries no titles of its own.
+                paths =
+                    if request < model.blockers.request then
+                        model.blockers.paths
 
-            else
-                ( { model
-                    | blockers =
-                        { request = request
-                        , paths = List.map .id h.blockers
-                        , byId = Dict.fromList (List.map (\row -> ( row.id, row )) h.blockers)
-                        }
-                  }
-                , Cmd.none
-                )
+                    else
+                        List.map .id h.blockers
+
+                summaries =
+                    Dict.fromList (List.map (\row -> ( row.id, row )) h.blockers)
+            in
+            ( { model
+                | blockers =
+                    { request = max request model.blockers.request
+                    , paths = paths
+                    , byId = Dict.union summaries model.blockers.byId |> Dict.filter (\path _ -> List.member path paths)
+                    }
+              }
+            , Cmd.none
+            )
 
         GotBlockers (Err _) ->
             ( model, Cmd.none )
