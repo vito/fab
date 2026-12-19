@@ -354,6 +354,10 @@ type WorkstreamSummary struct {
 	// by what.
 	Blocked   bool     `json:"blocked"`
 	BlockedOn []string `json:"blockedOn"`
+	// ScopeLinks describes cross-scope blockedBy/context edges that included
+	// a workstream outside ?scope= in this response; empty for in-scope
+	// workstreams and unscoped requests.
+	ScopeLinks []ScopeLink `json:"scopeLinks,omitempty"`
 }
 
 func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
@@ -364,9 +368,16 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	x, err := s.st.NoteIndex(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	var scopeLinks map[string][]ScopeLink
 	if scope != "" {
+		scopeLinks = x.ScopeLinks(scope)
 		wss = slices.DeleteFunc(wss, func(ws Workstream) bool {
-			return !InScope(ws.ID, scope)
+			return !InScope(ws.ID, scope) && len(scopeLinks[ws.ID]) == 0
 		})
 	}
 	agents, err := s.st.Agents(ctx, "")
@@ -389,11 +400,6 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	x, err := s.st.NoteIndex(ctx)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
 	out := make([]WorkstreamSummary, len(wss))
 	for i, ws := range wss {
 		var st struct {
@@ -412,7 +418,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 			st.Round = json.RawMessage("{}")
 		}
 		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round, Gates: st.Gates,
-			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID)}
+			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID), ScopeLinks: scopeLinks[ws.ID]}
 		for _, a := range agents {
 			if a.WS == ws.ID {
 				out[i].Agents = append(out[i].Agents, a)

@@ -334,12 +334,33 @@ func TestListWorkstreamsScope(t *testing.T) {
 	if got := names(idsOf("?scope=" + url.QueryEscape("/dagger/agent-context/"))); !slices.Equal(got, []string{"dagger/agent-context/engine", "dagger/agent-context/sdk"}) {
 		t.Fatalf("trimmed scoped workstreams: %v", got)
 	}
-	// Exact leaf match returns just that workstream (the UI filters for strict descendants).
-	if got := names(idsOf("?scope=" + url.QueryEscape("dagger/agent-context/sdk"))); !slices.Equal(got, []string{"dagger/agent-context/sdk"}) {
-		t.Fatalf("leaf scoped workstreams: %v", got)
+	// Unlinked leaf match returns just that workstream (the UI omits self from the rollup).
+	if got := names(idsOf("?scope=" + url.QueryEscape("fab/ui/other"))); !slices.Equal(got, []string{"fab/ui/other"}) {
+		t.Fatalf("unlinked leaf scoped workstreams: %v", got)
 	}
-	// BlockedOn and Repo are preserved on the scoped response.
+	// Leaf with outgoing blockedBy includes its linked blocker with ScopeLinks.
+	sdkScoped := idsOf("?scope=" + url.QueryEscape("dagger/agent-context/sdk"))
+	if got := names(sdkScoped); !slices.Equal(got, []string{"dagger/agent-context/engine", "dagger/agent-context/sdk"}) {
+		t.Fatalf("linked leaf scoped workstreams: %v", got)
+	}
+	for _, w := range sdkScoped {
+		if w.ID == "dagger/agent-context/engine" {
+			want := []ScopeLink{{Kind: "blockedBy", Direction: "outgoing", Source: "dagger/agent-context/sdk", Target: "dagger/agent-context/engine"}}
+			if !slices.Equal(w.ScopeLinks, want) {
+				t.Errorf("engine scopeLinks = %+v, want %+v", w.ScopeLinks, want)
+			}
+		}
+		if w.ID == "dagger/agent-context/sdk" && len(w.ScopeLinks) != 0 {
+			t.Errorf("in-scope sdk should not have scopeLinks: %+v", w.ScopeLinks)
+		}
+	}
+	// BlockedOn and Repo are preserved on the scoped response, and in-scope
+	// workstreams reachable by both path and blockedBy are never duplicated
+	// or tagged as cross-scope links.
 	for _, w := range scoped {
+		if len(w.ScopeLinks) != 0 {
+			t.Errorf("in-scope %s should not have scopeLinks: %+v", w.ID, w.ScopeLinks)
+		}
 		if w.ID == "dagger/agent-context/sdk" {
 			if w.Repo != "dagger/dagger-go-sdk" || !w.Blocked || !slices.Equal(w.BlockedOn, []string{"dagger/agent-context/engine"}) {
 				t.Errorf("sdk summary: %+v", w)
@@ -349,6 +370,154 @@ func TestListWorkstreamsScope(t *testing.T) {
 	// Unknown scope returns empty list.
 	if got := idsOf("?scope=nope/empty"); got == nil || len(got) != 0 {
 		t.Fatalf("empty scope: %#v", got)
+	}
+}
+
+func TestListWorkstreamsCrossScope(t *testing.T) {
+	srv, _ := apiServer(t)
+
+	// Scenario 1: shared initiative namespace (dagger/trace-dsl) with two
+	// child workstreams plus an external workstream pointing context at it,
+	// and a 2-hop transitive workstream that must NOT be pulled in.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Trace DSL engine", "path": "dagger/trace-dsl/engine", "repo": "dagger/dagger",
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Trace DSL cloud", "path": "dagger/trace-dsl/cloud", "repo": "dagger/dagger-cloud",
+		"blockedBy": []string{"dagger/trace-dsl/engine"},
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Trace DSL syntax", "path": "dang/trace-dsl", "repo": "vito/dang",
+		"context": []string{"dagger/trace-dsl"},
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Transitive docs", "path": "docs/trace-dsl", "repo": "dagger/dagger.io",
+		"context": []string{"dang/trace-dsl"},
+	}, 201, nil)
+
+	// Scenario 2: direct peer pair (dagger/engine/rescue blockedBy dang/rescue,
+	// dang/rescue context dagger/engine/rescue).
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Dang rescue syntax", "path": "dang/rescue", "repo": "vito/dang",
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Engine rescue runtime", "path": "dagger/engine/rescue", "repo": "dagger/dagger",
+		"blockedBy": []string{"dang/rescue"},
+	}, 201, nil)
+	// Add mutual context back-link on dang/rescue's TASK note? Workstream TASKs
+	// are owned by fab, so put context on a child QUESTION or create dang/rescue
+	// with context pointing to the pre-existing TASK; test the direct peer pair
+	// by pre-creating the TASK notes first.
+	call(t, srv, "POST", "/v1/notes", map[string]any{
+		"id": "dagger/engine/peer-a", "kind": "TASK", "text": "Peer A",
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Peer B", "path": "dang/peer-b", "repo": "vito/dang",
+		"context": []string{"dagger/engine/peer-a"},
+	}, 201, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Peer A", "path": "dagger/engine/peer-a", "repo": "dagger/dagger",
+		"blockedBy": []string{"dang/peer-b"},
+	}, 201, nil)
+
+	// Leaf workstream with no descendants and no links.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"title": "Isolated leaf", "path": "fab/isolated", "repo": "vito/fab",
+	}, 201, nil)
+
+	byID := func(scope string) map[string]WorkstreamSummary {
+		var list struct{ Workstreams []WorkstreamSummary }
+		call(t, srv, "GET", "/v1/workstreams?scope="+url.QueryEscape(scope), nil, 200, &list)
+		out := make(map[string]WorkstreamSummary, len(list.Workstreams))
+		for _, w := range list.Workstreams {
+			if _, dup := out[w.ID]; dup {
+				t.Fatalf("scope %q returned duplicate workstream %q", scope, w.ID)
+			}
+			out[w.ID] = w
+		}
+		return out
+	}
+	keys := func(m map[string]WorkstreamSummary) []string {
+		out := make([]string, 0, len(m))
+		for k := range m {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	// 1a. Shared initiative namespace: children + incoming context workstream, no 2-hop docs/trace-dsl.
+	traceScope := byID("dagger/trace-dsl")
+	if got := keys(traceScope); !slices.Equal(got, []string{"dagger/trace-dsl/cloud", "dagger/trace-dsl/engine", "dang/trace-dsl"}) {
+		t.Fatalf("dagger/trace-dsl = %v", got)
+	}
+	if len(traceScope["dagger/trace-dsl/engine"].ScopeLinks) != 0 || len(traceScope["dagger/trace-dsl/cloud"].ScopeLinks) != 0 {
+		t.Errorf("in-scope children should have no scopeLinks: %+v", traceScope)
+	}
+	wantTraceLink := []ScopeLink{{Kind: "context", Direction: "incoming", Source: "dang/trace-dsl", Target: "dagger/trace-dsl"}}
+	if !slices.Equal(traceScope["dang/trace-dsl"].ScopeLinks, wantTraceLink) {
+		t.Errorf("dang/trace-dsl scopeLinks = %+v, want %+v", traceScope["dang/trace-dsl"].ScopeLinks, wantTraceLink)
+	}
+
+	// 1b. Focusing dang/trace-dsl resolves outgoing context namespace to both dagger/trace-dsl/* workstreams
+	// plus incoming context from docs/trace-dsl.
+	dangTrace := byID("dang/trace-dsl")
+	if got := keys(dangTrace); !slices.Equal(got, []string{"dagger/trace-dsl/cloud", "dagger/trace-dsl/engine", "dang/trace-dsl", "docs/trace-dsl"}) {
+		t.Fatalf("dang/trace-dsl = %v", got)
+	}
+	if len(dangTrace["dang/trace-dsl"].ScopeLinks) != 0 {
+		t.Errorf("in-scope dang/trace-dsl should have no scopeLinks")
+	}
+	for _, child := range []string{"dagger/trace-dsl/engine", "dagger/trace-dsl/cloud"} {
+		want := []ScopeLink{{Kind: "context", Direction: "outgoing", Source: "dang/trace-dsl", Target: "dagger/trace-dsl"}}
+		if !slices.Equal(dangTrace[child].ScopeLinks, want) {
+			t.Errorf("%s scopeLinks = %+v, want %+v", child, dangTrace[child].ScopeLinks, want)
+		}
+	}
+
+	// 2a. Direct peer pair: focusing dagger/engine/peer-a shows dang/peer-b once with both edges.
+	peerA := byID("dagger/engine/peer-a")
+	if got := keys(peerA); !slices.Equal(got, []string{"dagger/engine/peer-a", "dang/peer-b"}) {
+		t.Fatalf("dagger/engine/peer-a = %v", got)
+	}
+	wantPeerALinks := []ScopeLink{
+		{Kind: "blockedBy", Direction: "outgoing", Source: "dagger/engine/peer-a", Target: "dang/peer-b"},
+		{Kind: "context", Direction: "incoming", Source: "dang/peer-b", Target: "dagger/engine/peer-a"},
+	}
+	if !slices.Equal(peerA["dang/peer-b"].ScopeLinks, wantPeerALinks) {
+		t.Errorf("peerA -> peerB scopeLinks = %+v, want %+v", peerA["dang/peer-b"].ScopeLinks, wantPeerALinks)
+	}
+
+	// 2b. Direct peer pair: focusing dang/peer-b shows dagger/engine/peer-a once with both edges.
+	peerB := byID("dang/peer-b")
+	if got := keys(peerB); !slices.Equal(got, []string{"dagger/engine/peer-a", "dang/peer-b"}) {
+		t.Fatalf("dang/peer-b = %v", got)
+	}
+	wantPeerBLinks := []ScopeLink{
+		{Kind: "blockedBy", Direction: "incoming", Source: "dagger/engine/peer-a", Target: "dang/peer-b"},
+		{Kind: "context", Direction: "outgoing", Source: "dang/peer-b", Target: "dagger/engine/peer-a"},
+	}
+	if !slices.Equal(peerB["dagger/engine/peer-a"].ScopeLinks, wantPeerBLinks) {
+		t.Errorf("peerB -> peerA scopeLinks = %+v, want %+v", peerB["dagger/engine/peer-a"].ScopeLinks, wantPeerBLinks)
+	}
+
+	// 3. Asymmetric blockedBy: focusing dang/rescue shows dagger/engine/rescue via incoming blockedBy.
+	dangRescue := byID("dang/rescue")
+	if got := keys(dangRescue); !slices.Equal(got, []string{"dagger/engine/rescue", "dang/rescue"}) {
+		t.Fatalf("dang/rescue = %v", got)
+	}
+	wantRescueLink := []ScopeLink{{Kind: "blockedBy", Direction: "incoming", Source: "dagger/engine/rescue", Target: "dang/rescue"}}
+	if !slices.Equal(dangRescue["dagger/engine/rescue"].ScopeLinks, wantRescueLink) {
+		t.Errorf("dang/rescue -> dagger/engine/rescue scopeLinks = %+v, want %+v", dangRescue["dagger/engine/rescue"].ScopeLinks, wantRescueLink)
+	}
+
+	// 4. Isolated leaf returns only itself with no scopeLinks.
+	isolated := byID("fab/isolated")
+	if got := keys(isolated); !slices.Equal(got, []string{"fab/isolated"}) {
+		t.Fatalf("fab/isolated = %v", got)
+	}
+	if len(isolated["fab/isolated"].ScopeLinks) != 0 {
+		t.Errorf("fab/isolated scopeLinks = %+v", isolated["fab/isolated"].ScopeLinks)
 	}
 }
 

@@ -391,6 +391,153 @@ func (x *NoteIndex) LeverageOnTask(task string) int {
 	return x.Weight(task) + x.Leverage(task)
 }
 
+// ScopeLink describes a cross-scope blockedBy or context edge connecting an
+// external workstream to a focused scope.
+type ScopeLink struct {
+	Kind      string `json:"kind"`                // "blockedBy" or "context"
+	Direction string `json:"direction,omitempty"` // "outgoing" (scope -> ws) or "incoming" (ws -> scope)
+	Source    string `json:"source,omitempty"`    // note carrying the edge
+	Target    string `json:"target,omitempty"`    // target path named on the edge
+}
+
+// ScopeLinks returns the cross-scope workstreams linked to scope via one-hop
+// blockedBy or context edges (both outgoing from notes in scope and incoming
+// from external workstreams pointing at scope or a note in scope). Workstreams
+// inside scope (InScope(wsID, scope)) are excluded: they are path members, not
+// cross-scope links.
+func (x *NoteIndex) ScopeLinks(scope string) map[string][]ScopeLink {
+	scope = strings.Trim(scope, "/")
+	if scope == "" || len(x.WS) == 0 {
+		return nil
+	}
+	wsIDs := make([]string, 0, len(x.WS))
+	for id := range x.WS {
+		wsIDs = append(wsIDs, id)
+	}
+	slices.Sort(wsIDs)
+
+	ownerWorkstream := func(id string) string {
+		if _, ok := x.WS[id]; ok {
+			return id
+		}
+		for _, anc := range Ancestors(id) {
+			if _, ok := x.WS[anc]; ok {
+				return anc
+			}
+		}
+		return ""
+	}
+
+	targetWorkstreams := func(target string) []string {
+		// When target is an ancestor of scope, never expand it into sibling
+		// subtrees under that ancestor; only match target itself if it is a
+		// workstream outside scope.
+		if InScope(scope, target) {
+			if _, ok := x.WS[target]; ok && !InScope(target, scope) {
+				return []string{target}
+			}
+			return nil
+		}
+		var out []string
+		hasAnyUnderTarget := false
+		for _, wsID := range wsIDs {
+			if InScope(wsID, target) {
+				hasAnyUnderTarget = true
+				if !InScope(wsID, scope) {
+					out = append(out, wsID)
+				}
+			}
+		}
+		if hasAnyUnderTarget {
+			return out
+		}
+		if owner := ownerWorkstream(target); owner != "" && !InScope(owner, scope) {
+			return []string{owner}
+		}
+		return nil
+	}
+
+	noteIDs := make([]string, 0, len(x.Notes))
+	for id := range x.Notes {
+		noteIDs = append(noteIDs, id)
+	}
+	slices.Sort(noteIDs)
+
+	links := map[string][]ScopeLink{}
+	add := func(wsID string, l ScopeLink) {
+		if wsID == "" || InScope(wsID, scope) {
+			return
+		}
+		if !slices.Contains(links[wsID], l) {
+			links[wsID] = append(links[wsID], l)
+		}
+	}
+
+	for _, id := range noteIDs {
+		n := x.Notes[id]
+		if n.Status == "DROPPED" {
+			if _, isWS := x.WS[n.ID]; !isWS {
+				continue
+			}
+		}
+		if InScope(n.ID, scope) {
+			for _, target := range n.BlockedBy {
+				for _, wsID := range targetWorkstreams(target) {
+					add(wsID, ScopeLink{Kind: "blockedBy", Direction: "outgoing", Source: n.ID, Target: target})
+				}
+			}
+			for _, target := range n.Context {
+				for _, wsID := range targetWorkstreams(target) {
+					add(wsID, ScopeLink{Kind: "context", Direction: "outgoing", Source: n.ID, Target: target})
+				}
+			}
+		} else {
+			wsID := ownerWorkstream(n.ID)
+			if wsID == "" || InScope(wsID, scope) {
+				continue
+			}
+			for _, target := range n.BlockedBy {
+				if InScope(target, scope) {
+					add(wsID, ScopeLink{Kind: "blockedBy", Direction: "incoming", Source: n.ID, Target: target})
+				}
+			}
+			for _, target := range n.Context {
+				if InScope(target, scope) {
+					add(wsID, ScopeLink{Kind: "context", Direction: "incoming", Source: n.ID, Target: target})
+				}
+			}
+		}
+	}
+
+	kindRank := func(k string) int {
+		if k == "blockedBy" {
+			return 0
+		}
+		return 1
+	}
+	dirRank := func(d string) int {
+		if d == "outgoing" {
+			return 0
+		}
+		return 1
+	}
+	for wsID := range links {
+		slices.SortFunc(links[wsID], func(a, b ScopeLink) int {
+			if c := cmp.Compare(kindRank(a.Kind), kindRank(b.Kind)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(dirRank(a.Direction), dirRank(b.Direction)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.Source, b.Source); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Target, b.Target)
+		})
+	}
+	return links
+}
+
 // NoteIndex builds the index from the ledger as it is now.
 func (s *Store) NoteIndex(ctx context.Context) (*NoteIndex, error) {
 	notes, err := s.Notes(ctx, NoteQuery{})
