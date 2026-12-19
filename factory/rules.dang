@@ -796,11 +796,9 @@ let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: Strin
   }
   orderedOps += folded.closes
 
-  let nextOps = if (orderedOps.isEmpty and o.ops.isEmpty and r.state.round.repairGate != null) {
-    r.state.pendingOps
-  } else {
-    orderedOps
-  }
+  # foldDeliveryOps already carries forward valid undelivered update/close ops
+  # during repairGate while dropping ops whose target PR merged or retired.
+  let nextOps = orderedOps
 
   # Update state.prs: drop withdrawn unnumbered placeholders, update heads of
   # direct-pushed owned drafts, and add/update unnumbered placeholders for opens.
@@ -1259,9 +1257,17 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
   }
   # Finalize sync metadata for ops whose PR write already succeeded in an
   # earlier interrupted attempt (e.g. Retry finished staging cleanup only).
+  # Match numbered PRs strictly by pid/number so historical merged/closed PRs
+  # on the same branch are never mutated.
   if (!o.opProgress.isEmpty) {
     r.state.prs = r.state.prs.map { p =>
-      let doneOp = o.opProgress.find { op => op.pushed and op.applied and op.cleaned and ((op.pid != "" and op.pid == p.pid) or (p.number != null and op.number == p.number) or op.branch == p.branch) }
+      let doneOp = o.opProgress.find { op =>
+        op.pushed and op.applied and op.cleaned and (
+          (op.pid != "" and op.pid == p.pid) or
+          (p.number != null and op.number != null and op.number == p.number) or
+          (p.number == null and op.op == "open" and op.branch == p.branch)
+        )
+      }
       if (doneOp != null and !pulled.any { q => q.number != null and q.number == p.number }) {
         let q = p
         if (doneOp!.op == "close") {
@@ -1273,6 +1279,20 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
             q.head = doneOp!.fromHead
             q.pinnedHead = doneOp!.fromHead
             q.lastSyncedHead = doneOp!.fromHead
+          }
+          if (doneOp!.title != null and doneOp!.title! != "") {
+            q.title = doneOp!.title!
+          }
+          if (doneOp!.base != null and doneOp!.base! != "") {
+            q.base = resolveBaseBranch(r.state, doneOp!.base!)
+          }
+          let l = layersOf(r.state).find { x => x.branch == q.branch }
+          if (doneOp!.body != null) {
+            q.body = if (q.descriptionPolicy == "preserve") { doneOp!.body! } else if (l != null) { layerDescriptionForBase(r.state, l!, q.base, doneOp!.body!) } else { doneOp!.body! }
+            if (doneOp!.images != "") { q.images = doneOp!.images }
+          }
+          if (q.descriptionPolicy != "preserve" and l != null) {
+            q.lastSyncedFooter = footerFor(r.state, prov, l!, null)
           }
         }
         q
@@ -1301,11 +1321,16 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
     r.state.prs = r.state.prs.map { p =>
       let l = layersOf(r.state).find { x => x.branch == p.branch }
       if (l != null and p.state == "OPEN" and !p.retired and p.descriptionPolicy != "preserve" and pulled.any { q => q.number == p.number }) {
-        let wantDesc = layerDescription(r.state, l)
+        let hasOwnBody = l.body.trimSpace != ""
+        let wantDesc = if (hasOwnBody) { layerDescription(r.state, l) } else { "" }
         let was = tracked(before, p)
-        if (before.stack != "unsupported" or was == null or was.body != wantDesc or pulled.any { q => q.number == p.number and q.body != "" }) {
+        if (before.stack != "unsupported" or was == null or (hasOwnBody and was.body != wantDesc) or pulled.any { q => q.number == p.number and q.body != "" }) {
           let q = p
-          q.body = wantDesc
+          # Keep q.body empty when Fab does not own the PR body (adopted
+          # managed PRs keep their live human GitHub prose intact).
+          if (hasOwnBody) {
+            q.body = wantDesc
+          }
           q.lastSyncedRound = r.state.round.gate
           q.lastSyncedHead = if (l.head != "") { l.head } else { q.head }
           q.lastSyncedFooter = footerFor(r.state, prov, l, null)
@@ -1538,8 +1563,8 @@ let migrateState(s: State!): State! {
     let layer = if (next.plan != null) { next.plan!.layers.find { l => l.branch == p.branch } } else { null }
     if (syncedRound > 0 and syncedRound >= next.round.gate and next.round.build <= syncedRound and p.descriptionPolicy != "preserve" and layer != null) {
       let q = p
-      if (q.title == "") { q.title = layerTitle(next, layer) }
-      if (q.body == "") { q.body = layerDescription(next, layer) }
+      if (q.title == "" and layer.title.trimSpace != "") { q.title = layerTitle(next, layer) }
+      if (q.body == "" and layer.body.trimSpace != "") { q.body = layerDescription(next, layer) }
       if (q.images == "") { q.images = layerImages(next, layer) }
       q
     } else {
@@ -1624,10 +1649,11 @@ let prTextChanged(s: State!, l: Layer!, p: Pull!): Boolean! {
   # or "(No description supplied.)" as a text change that wipes GitHub prose.
   let titleDiffers = if (p.number != null and !hasTitle) { false } else { wantTitle != p.title }
   let bodyDiffers = if (p.number != null and !hasBody) { false } else { wantDesc != p.body }
+  let depBodyDiffers = s.stack == "unsupported" and baseChanged and (p.number == null or hasBody)
   titleDiffers or
     bodyDiffers or
     (wantImages != "" and wantImages != p.images) or
-    (s.stack == "unsupported" and baseChanged)
+    depBodyDiffers
 }
 
 let prNeedsFooter(s: State!, l: Layer!, p: Pull!): Boolean! {
@@ -1697,9 +1723,12 @@ let layerDeliverAction(s: State!, l: Layer!, p: Provenance!, reopen: Boolean!): 
   let owner = if (pr != null and pr.ownership != "") { pr.ownership } else { "owned" }
   let n: Int = if (pr != null and (a == "edit" or a == "footer" or a == "view" or a == "reopen")) { pr.number } else { null }
   let pid = if (pr != null and pr.pid != "") { pr.pid } else { `new:${l.branch}` }
-  let desc = layerDescription(s, l)
+  # Never synthesize "(No description supplied.)" as a replacement description
+  # for an already-numbered PR whose body was not authored by Fab.
+  let hasOwnBody = pr == null or pr.number == null or l.body.trimSpace != ""
+  let desc = if (hasOwnBody) { layerDescription(s, l) } else { "" }
   let foot = if (policy == "preserve") { "" } else { footerFor(s, p, l, if (a == "view") { pr } else { null }) }
-  let full = if (foot == "") { desc } else { [desc, "", foot].join("\n") }
+  let full = if (foot == "") { desc } else if (desc == "") { foot } else { [desc, "", foot].join("\n") }
   let baseBr = layerBaseFor(s, l)
   let imgs = layerImages(s, l)
   LayerAction(

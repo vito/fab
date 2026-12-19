@@ -335,7 +335,13 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
               number: target.number,
               expectedHead: if (target.pinnedHead != "") { target.pinnedHead } else { target.head },
             )
-            if (fr != null) { merged.from = fr! }
+            if (fr != null) {
+              merged.from = fr!
+              if (fr! != "") {
+                merged.pushed = false
+                merged.cleaned = false
+              }
+            }
             if (bs != null) { merged.base = bs }
             if (op.title != null) { merged.title = op.title!.trimSpace }
             if (op.body != null) { merged.body = op.body; merged.images = op.images }

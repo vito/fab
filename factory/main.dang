@@ -1451,7 +1451,18 @@ type Factory {
       } else { [] }
     } else { [] }
     let dependsOnly = a.action == "body" and a.description == "" and a.body.hasPrefix("Depends on #")
-    let dependsHeader = if (dependsOnly) { a.body } else { "" }
+    # For an adopted managed PR (empty Fab-authored body) on stack=="unsupported"
+    # whose base changed (e.g. prereq PR merged into main or retargeted onto an
+    # open PR), update or strip the leading Depends on #N atop live GitHub prose
+    # during footer_edit instead of rewriting the body with a placeholder.
+    let footerDepUpdate = a.action == "footer" and s.stack == "unsupported" and existing != null and existing.number != null and (mine == null or mine.body.trimSpace == "") and a.base != "" and a.base != existing.base
+    let footerParent = if (footerDepUpdate) { latestPull(s, a.base) } else { null }
+    let dependsHeader = if (dependsOnly) {
+      a.body
+    } else if (footerDepUpdate and footerParent != null and footerParent!.state == "OPEN" and !footerParent!.retired and footerParent!.number != null) {
+      dependsLine(footerParent!.number!)
+    } else { "" }
+    let stripDepends = footerDepUpdate and dependsHeader == ""
     let descText = if (a.action == "footer" or a.action == "close" or a.action == "push" or dependsOnly) { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
     let footText = if (policy == "preserve" or a.action == "close" or a.action == "push") { "" } else if (a.footer != "") { a.footer } else if (a.action == "footer") { a.body } else { "" }
     let waitHead = if (a.from != "" and a.fromHead != "" and fake == null) { a.fromHead } else { "" }
@@ -1464,6 +1475,7 @@ type Factory {
       .withEnvVariable("UPDATE_BODY", if (doBody) { "1" } else { "0" })
       .withEnvVariable("UPDATE_BASE", if (doBase) { "1" } else { "0" })
       .withEnvVariable("DEPENDS_LINE", dependsHeader)
+      .withEnvVariable("STRIP_DEPENDS", if (stripDepends) { "1" } else { "0" })
       .withEnvVariable("WAIT_HEAD", waitHead)
       .withEnvVariable("NUM", toString(a.number ?? 0))
       .withEnvVariable("REPO", slug)
@@ -2072,6 +2084,23 @@ let pullScript: String! = """
       run_edit 0
     fi
   }
+  # Update or strip a leading Depends on #N line atop live human PR prose
+  # without replacing the live body with a placeholder.
+  apply_depends_live() {
+    awk 'NR == 1 && $0 ~ /^Depends on #[0-9]+$/ { skip = 1; next } skip && $0 == "" { skip = 0; next } { skip = 0; print }' /tmp/before.md > /tmp/before_nodep.md
+    if [ -n "$DEPENDS_LINE" ]; then
+      {
+        echo "$DEPENDS_LINE"
+        if [ -s /tmp/before_nodep.md ]; then
+          echo
+          cat /tmp/before_nodep.md
+        fi
+      } > /tmp/dep_top.md
+      assemble_body /tmp/dep_top.md /tmp/after.md
+    else
+      assemble_body /tmp/before_nodep.md /tmp/after.md
+    fi
+  }
   # Footer-only update on pull request $1: never touches title, body prose, or
   # screenshots; updates base only when it differs (keeping stacked base).
   footer_edit() {
@@ -2085,6 +2114,9 @@ let pullScript: String! = """
     check_draft "$n" "$draft"
     check_heads
     compose_footer "$n"
+    if [ -n "$DEPENDS_LINE" ] || [ "$STRIP_DEPENDS" = 1 ]; then
+      apply_depends_live
+    fi
     if [ "$cur" != "$BASE" ]; then
       if gh pr edit "$n" --repo "$REPO" --base "$BASE" --body-file /tmp/body.md >/tmp/edit.log 2>&1; then
         cat /tmp/edit.log >&2
@@ -2098,7 +2130,13 @@ let pullScript: String! = """
   num="$NUM"
   case "$ACTION" in
   open)
-    num=$(gh pr list --repo "$REPO" --head "$HEAD_SPEC" --state open --json number --jq '.[0].number // empty')
+    # `gh pr list --head` does not support "<owner>:<branch>"; pass plain
+    # branch name and filter cross-fork PRs by headRepository/isCrossRepository.
+    if [ "$(printf '%s' "$HEAD_REPO" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')" ]; then
+      num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number,isCrossRepository,headRepository,headRepositoryOwner --jq "[.[] | select(.isCrossRepository == true and (((.headRepository.nameWithOwner // ((.headRepositoryOwner.login // \"\") + \"/\" + (.headRepository.name // \"\"))) | ascii_downcase) == (\"$HEAD_REPO\" | ascii_downcase)))][0].number // empty")
+    else
+      num=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+    fi
     if [ -z "$num" ]; then
       check_heads
       compose_create
@@ -2129,17 +2167,7 @@ let pullScript: String! = """
       if [ "$ACTION" = body ]; then
         if [ -n "$DEPENDS_LINE" ]; then
           compose_footer "$num"
-          # Prepend/update Depends on #N atop the live human PR prose without
-          # replacing it with a placeholder.
-          awk 'NR == 1 && $0 ~ /^Depends on #[0-9]+$/ { skip = 1; next } skip && $0 == "" { skip = 0; next } { skip = 0; print }' /tmp/before.md > /tmp/before_nodep.md
-          {
-            echo "$DEPENDS_LINE"
-            if [ -s /tmp/before_nodep.md ]; then
-              echo
-              cat /tmp/before_nodep.md
-            fi
-          } > /tmp/dep_top.md
-          assemble_body /tmp/dep_top.md /tmp/after.md
+          apply_depends_live
           gh pr edit "$num" --repo "$REPO" --body-file /tmp/body.md >&2
         else
           compose_full "$num"
