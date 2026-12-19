@@ -148,7 +148,7 @@ export =
     { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
     , rev = 1, by = "AGENT", agent = "", images = [], files = [], answeredQuestion = "", labels = [], citation = "", links = [], evidence = [], options = [], recommended = ""
     , createdAtRaw = "", createdAt = 60000, updatedAt = 60000, design = False, workstream = False, ready = False
-    , blocking = False, blocked = False, blockedOn = [], blockedBy = [], blocks = [], leverage = 0
+    , blocking = False, blocked = False, blockedOn = [], blockedBy = [], context = [], blocks = [], leverage = 0
     }
 
 
