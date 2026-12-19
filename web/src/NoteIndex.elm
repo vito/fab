@@ -1,4 +1,4 @@
-module NoteIndex exposing (Filters, Index, Panel(..), at, build, children, clear, filters, focus, href, inScope, leaf, listing, matches, parent, preview, under)
+module NoteIndex exposing (Filters, Index, Panel(..), at, bare, build, children, clear, filters, focus, href, inScope, leaf, listing, matches, parent, preview, under)
 
 {-| One complete set of current revisions. Neither the agent's brief nor
 scoped Ready/Needs responses are inventories: they include outside context.
@@ -35,14 +35,18 @@ type alias Filters =
     }
 
 
+bare : (String -> String) -> Bool
+bare get =
+    List.all (\key -> get key == "") [ "scope", "ws", "q", "kind", "label", "status", "ready", "flat", "expand", "panel", "filters" ]
+
+
 filters : String -> String -> (String -> String) -> Filters
 filters route coldNote get =
     let
         explicit = if get "scope" == "" then get "ws" else get "scope"
         label = String.trim (get "label")
         legacy = route == "/memory" && explicit == "" && String.startsWith "ws:" label
-        bare = List.all (\key -> get key == "") [ "scope", "ws", "q", "kind", "label", "status", "ready", "flat", "expand", "panel", "filters" ]
-        path = if bare then parent (if coldNote == "" then get "note" else coldNote) else explicit
+        path = if bare get then parent (if coldNote == "" then get "note" else coldNote) else explicit
         panel =
             case get "panel" of
                 "brief" -> Just Brief

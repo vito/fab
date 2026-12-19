@@ -212,10 +212,24 @@ init raw url key =
 
         model =
             { shared = shared, url = url, reading = Nothing, request = 0, readerLoad = Idle, readerCards = Needs.init, depth = depth, feedScheduled = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+
+        initial =
+            follow ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
     in
-    ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
-        |> follow
-        |> loadReader
+    case ( page, url.fragment ) of
+        ( Notes m, Just fragment ) ->
+            if depth == 0 && noteId url /= "" && m.filters.scope /= "" && NoteIndex.bare (query url) then
+                -- Make the inferred parent part of this entry so Back from
+                -- Open scope can reconstruct it. UrlChanged loads the reader.
+                let
+                    target = NoteIndex.href m.filters ++ "#" ++ fragment
+                in
+                Tuple.mapSecond (\c -> Cmd.batch [ c, Nav.replaceUrl key target ]) initial
+            else
+                loadReader initial
+
+        _ ->
+            loadReader initial
 
 
 

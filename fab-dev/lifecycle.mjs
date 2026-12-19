@@ -892,14 +892,41 @@ try {
   }
   console.log('✔ Ready elsewhere restores after delayed questions unless focus moved');
 
-  for (const sep of ['?', '#']) {
+  for (const sep of ['?', '#', '?scope=fab&kind=QUESTION#']) {
     await visit(`/notes${sep}note=fab%2Fnotes%2Ffollow-up`);
+    await reader.getByText('Open scope').click();
+    await reader.waitFor({state:'hidden'});
+    await page.goBack();
     await reader.locator('.history').waitFor();
     await page.keyboard.press('Escape');
-    await page.locator('.selected[data-scope="fab/notes"]').waitFor();
+    await reader.waitFor({state:'hidden'});
+    const filtered = sep.includes('kind');
+    await page.locator(`.selected[data-scope="${filtered ? 'fab' : 'fab/notes'}"]`).waitFor();
     await page.locator('.notes-row[data-note="fab/notes/follow-up"]').waitFor();
+    if (filtered) assert.equal(new URL(page.url()).searchParams.get('kind'), 'QUESTION');
   }
-  console.log('✔ Needs you survives a scope detour; cold readers close to the same parent');
+  console.log('✔ Needs you and cold readers retain parent or explicit filters after a scope detour');
+
+  await visit('/notes?scope=fab');
+  const shortcut = page.getByTitle('Ready to start', {exact:true});
+  await shortcut.click();
+  await page.getByRole('button', {name:'Filters'}).click();
+  for (const state of ['DONE', 'DROPPED']) {
+    await page.getByLabel('Stored state').selectOption(state);
+    await page.locator('.notes-quick .on:text-is("All")').waitFor();
+    assert.equal(new URL(page.url()).searchParams.has('ready'), false);
+    assert.equal(new URL(page.url()).searchParams.get('status'), state);
+    const total = Number((await shortcut.innerText()).split(' ').pop());
+    await shortcut.click();
+    await page.getByLabel('Stored state').selectOption('OPEN');
+    await shortcut.and(page.locator('.on')).waitFor();
+    assert.equal(await page.locator('.notes-row').count(), total);
+    const before = page.url();
+    await shortcut.click();
+    assert.equal(page.url(), before);
+    assert.equal(await page.locator('.notes-row').count(), total);
+  }
+  console.log('✔ Ready preserves Open, releases Done and Dropped and agrees with its target');
 
   // A waiting builder links to the same answer card on both pages.
   await page.setViewportSize({ width: 1440, height: 960 });

@@ -490,7 +490,7 @@ controls f index =
         questions = { base | kind = "QUESTION" }
         total target = String.fromInt (List.length (Index.matches index target))
         quick target label children =
-            a [ href (Index.href target), classList [ ( "on", target.kind == f.kind && target.ready == f.ready ) ], title label ] children
+            a [ href (Index.href target), classList [ ( "on", target == f ) ], title label ] children
 
         field label current change options =
             Html.label []
@@ -519,7 +519,7 @@ controls f index =
             (div [ class "notes-fields" ]
                 [ field "Kind" f.kind (\k current -> { current | kind = k, ready = current.ready && List.member k [ "", "TASK" ] })
                     [ ( "", "Any" ), ( "QUESTION", "Question" ), ( "DECISION", "Decision" ), ( "TASK", "Task" ), ( "RESULT", "Result" ) ]
-                , field "Stored state" f.status (\s current -> { current | status = s })
+                , field "Stored state" f.status (\s current -> { current | status = s, ready = current.ready && List.member s [ "", "OPEN" ] })
                     [ ( "", "Except dropped" ), ( "OPEN", "Open" ), ( "DONE", "Done" ), ( "DROPPED", "Dropped" ) ]
                 , field "Label" f.label (\l current -> { current | label = l }) (( "", "Any" ) :: labels)
                 ]
