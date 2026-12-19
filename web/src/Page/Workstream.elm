@@ -35,6 +35,10 @@ import Ui exposing (Tone(..))
 import When
 
 
+type alias BlockerSummary =
+    { request : Int, kind : String, title : String }
+
+
 type alias Model =
     { id : String
     , readSequence : Int
@@ -50,7 +54,7 @@ type alias Model =
     , notes : List Note
     , needs : List Need
     , queues : List Api.Queue
-    , blockers : { request : Int, paths : List String, byId : Dict String Api.Dependency }
+    , blockers : { request : Int, paths : List String, byId : Dict String BlockerSummary }
     , cards : Needs.Model
     , results : Results.Model
     , findings : Findings.Model
@@ -269,6 +273,17 @@ canAbandon d =
         || (w.phase == "gate" && List.any (\q -> q.kind == "gate-cap" && q.answer == Nothing && q.closedAt == Nothing) d.questions)
 
 
+-- Both Needs and TASK reads can supply a question's wording. Neither
+-- should roll back a title already received from the other.
+rememberSummary : String -> BlockerSummary -> Dict String BlockerSummary -> Dict String BlockerSummary
+rememberSummary path fresh summaries =
+    if fresh.request < Maybe.withDefault 0 (Maybe.map .request (Dict.get path summaries)) then
+        summaries
+
+    else
+        Dict.insert path fresh summaries
+
+
 applyRead : Int -> Read -> Model -> ( Model, Cmd Msg )
 applyRead request response model =
     case response of
@@ -328,7 +343,29 @@ applyRead request response model =
             ( model, Cmd.none )
 
         GotNeeds (Ok ns) ->
-            ( { model | needs = ns, cards = Needs.sync ns model.cards }, Cmd.none )
+            let
+                blockers =
+                    model.blockers
+
+                withQuestion need summaries =
+                    case need.item of
+                        Api.NeedNote note ->
+                            if List.member note.id blockers.paths then
+                                rememberSummary note.id (BlockerSummary request note.kind note.text) summaries
+
+                            else
+                                summaries
+
+                        _ ->
+                            summaries
+            in
+            ( { model
+                | needs = ns
+                , cards = Needs.sync ns model.cards
+                , blockers = { blockers | byId = List.foldl withQuestion blockers.byId ns }
+              }
+            , Cmd.none
+            )
 
         GotNeeds (Err _) ->
             ( model, Cmd.none )
@@ -350,14 +387,16 @@ applyRead request response model =
                     else
                         List.map .id h.blockers
 
-                summaries =
-                    Dict.fromList (List.map (\row -> ( row.id, row )) h.blockers)
+                withTitle row =
+                    rememberSummary row.id (BlockerSummary request row.kind row.title)
             in
             ( { model
                 | blockers =
                     { request = max request model.blockers.request
                     , paths = paths
-                    , byId = Dict.union summaries model.blockers.byId |> Dict.filter (\path _ -> List.member path paths)
+                    , byId =
+                        List.foldl withTitle model.blockers.byId h.blockers
+                            |> Dict.filter (\path _ -> List.member path paths)
                     }
               }
             , Cmd.none
@@ -1783,7 +1822,7 @@ phaseToneName p =
 -- RAIL
 
 
-blockedBy : List String -> Dict String Api.Dependency -> Html Msg
+blockedBy : List String -> Dict String BlockerSummary -> Html Msg
 blockedBy paths byId =
     let
         entry path =
@@ -1796,7 +1835,7 @@ blockedBy paths byId =
     in
     Ui.when (not (List.isEmpty paths))
         (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
-            [ div [ class "list" ] (List.map entry paths) ]
+            [ Keyed.node "div" [ class "list" ] (List.map (\path -> ( path, entry path )) paths) ]
         )
 
 

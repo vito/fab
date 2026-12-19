@@ -58,6 +58,22 @@ try {
   const rates = page.locator('.rail .dependency').filter({hasText:prerequisite});
   const badge = page.locator('.page-title-row [title^="blocked on "]');
   await rates.getByText('Estimate shipping').waitFor();
+  const dependency = page.locator('.rail .dependency').filter({hasText:blocker});
+  const originalBlocker = (await (await page.request.get('/v1/notes/' + encodeURIComponent(blocker))).json()).note;
+  const setBlocker = async status => {
+    const {kind, text, options, recommended} = originalBlocker;
+    const res = await page.request.post('/v1/notes', {data:{id:blocker, kind, text, options, recommended, status}});
+    assert(res.ok(), await res.text());
+  };
+  await rates.press('Enter');
+  await live.locator('.reader-bar').getByText(prerequisite).waitFor();
+  await setBlocker('DROPPED');
+  await dependency.waitFor({state:'detached'});
+  await page.keyboard.press('Escape');
+  await rates.and(page.locator(':focus')).waitFor();
+  await setBlocker('OPEN');
+  await dependency.waitFor();
+  console.log('✔ Escape returns to the surviving blocker after a preceding row disappears');
   await rail.locator('a[href^="#note="]').first().click();
   await live.getByRole('radio', {name:'Always ask'}).check();
   await live.getByLabel('Answer', {exact:true}).fill('Old context');
@@ -70,7 +86,6 @@ try {
   assert.equal(await live.getByRole('radio', {checked:true}).count(), 0);
   assert.equal(await live.getByLabel('Answer', {exact:true}).inputValue(), '');
   assert(await live.getByText('Send answer').isDisabled());
-  const dependency = page.locator('.rail .dependency').filter({hasText:blocker});
   await dependency.getByText('Ask before looking up the repo?').waitFor();
   console.log('✔ cross-scope revision reaches Needs you, Blocked by and reader over SSE and requires reselection');
 

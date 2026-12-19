@@ -251,7 +251,8 @@ try {
     { id: blocker, kind: 'TASK', title: `Blocker ${n}` },
     ...(n === 5 ? [{ id: 'atlas/temporary', kind: 'TASK', title: 'Temporary wait' }] : []),
   ];
-  const liveDetail = n => ({ ...detail(B, `Export ${n}`), agents: [agent], task: { id: B, blockedOn: blockers(n).map(b => b.id) } });
+  const liveDetail = n => ({ ...detail(B, `Export ${n}`), agents: [agent],
+    task: { id: B, blockedBy: [blocker, 'atlas/question'], blockedOn: blockers(n).map(b => b.id) } });
   const transcript = n => ({ agent, messages: [{ role: 'assistant', blocks: [{ kind: 'TEXT', text: `Message ${n}` }] }] });
   const agentRead = `GET /v1/agents/${agent.handle}`;
   const loadBlocker = async (release, n) => {
@@ -326,6 +327,41 @@ try {
   await initialBlocker();
   await checkLive(6);
   await shot('live-refresh');
+
+  // A successful Needs read can refresh wording, never membership. Try
+  // both response orders and a delayed Need after a newer TASK snapshot.
+  const filtered = async () => {
+    const [task, needs] = await Promise.all([
+      hold(`GET /v1/notes/${encodeURIComponent(B)}`),
+      hold(`GET /v1/needs?scope=${encodeURIComponent(B)}`),
+      page.evaluate(() => window.feed.dispatchEvent(new Event('needs.changed'))),
+    ]);
+    return {task, needs};
+  };
+  const question = {id:'atlas/question', kind:'QUESTION', status:'OPEN'};
+  const ask = text => ({needs:[{kind:'note', note:{...question, text}}]});
+  const snapshot = title => ({note:{id:B, kind:'TASK'}, blockers:[...blockers(6), {...question, title}]});
+  const added = await filtered();
+  await added.task(snapshot('Original?'));
+  await added.needs(ask('Original?'));
+  const revised = await filtered();
+  await revised.task({error:'Unavailable'}, 503);
+  await revised.needs(ask('Revised?'));
+  const dependencies = page.locator('.rail .dependency');
+  assert.equal(await dependencies.getByText('Revised?').count(), 1);
+  assert.equal(await dependencies.getByText('Blocker 6').count(), 1);
+  const slow = await filtered();
+  await slow.needs(ask('Again?'));
+  await slow.task({error:'Unavailable'}, 503);
+  assert.equal(await dependencies.getByText('Again?').count(), 1);
+  const late = await filtered();
+  const currentTask = await filtered();
+  await currentTask.task(snapshot('Latest?'));
+  await late.needs(ask('Older?'));
+  await late.task(snapshot('Older?'));
+  assert.equal(await dependencies.getByText('Latest?').count(), 1);
+  await currentTask.needs(ask('Latest?'));
+  console.log('✔ independent question summaries survive a failed TASK read without overwriting newer titles');
   await visit(B);
   await heading(title(B));
   await page.locator('.need-text').waitFor();
