@@ -677,14 +677,16 @@ rollup ctx =
         Ui.none
     else
         let
-            descendantIds =
-                List.map (.ws >> .id) descendants |> Set.fromList
+            descendantPhases =
+                List.map (\s -> ( s.ws.id, s.ws.phase )) descendants |> Dict.fromList
 
             isOpenPr pr =
-                let
-                    st = String.toUpper pr.state
-                in
-                st /= "MERGED" && st /= "CLOSED"
+                pr.number > 0
+                    && (let
+                            st = String.toUpper pr.state
+                        in
+                        st /= "MERGED" && st /= "CLOSED"
+                       )
 
             isCompleted s =
                 (s.ws.phase == "done" || s.ws.phase == "abandoned")
@@ -768,7 +770,7 @@ rollup ctx =
                     ]
 
             renderList =
-                List.map (\s -> ( "ws:" ++ s.ws.id, rollupRow ctx path prefix descendantIds (isCompleted s) s ))
+                List.map (\s -> ( "ws:" ++ s.ws.id, rollupRow ctx path prefix descendantPhases (isCompleted s) s ))
         in
         div [ class "rollup-section", attribute "data-rollup" "workstreams" ]
             [ div [ class "notes-caption rollup-head" ]
@@ -857,8 +859,8 @@ topoSort index items =
     step Set.empty items []
 
 
-rollupRow : Context -> String -> String -> Set String -> Bool -> Summary -> Html Msg
-rollupRow ctx scopePath prefix descendantIds completed s =
+rollupRow : Context -> String -> String -> Dict String String -> Bool -> Summary -> Html Msg
+rollupRow ctx scopePath prefix descendantPhases completed s =
     let
         relPath id =
             if String.startsWith prefix id then String.dropLeft (String.length prefix) id else id
@@ -870,25 +872,46 @@ rollupRow ctx scopePath prefix descendantIds completed s =
             depsOf ctx.index s
 
         siblingDeps =
-            List.filter (\d -> Set.member d descendantIds) allDeps
+            List.filter (\d -> Dict.member d descendantPhases) allDeps
 
         externalBlockers =
-            List.filter (\d -> not (Set.member d descendantIds)) s.blockedOn
+            List.filter (\d -> not (Dict.member d descendantPhases)) s.blockedOn
 
         hasUnresolved =
             List.any (\d -> List.member d s.blockedOn) siblingDeps || not (List.isEmpty externalBlockers)
+
+        isDepDone dep =
+            (Dict.get dep ctx.index.notes |> Maybe.map .status) == Just "DONE"
+                || Dict.get dep descendantPhases == Just "done"
 
         depChip dep =
             let
                 unresolved = List.member dep s.blockedOn
             in
-            if Set.member dep descendantIds then
+            if Dict.member dep descendantPhases then
+                let
+                    depDone = not unresolved && isDepDone dep
+                in
                 a
-                    [ classList [ ( "rollup-dep mono", True ), ( "waiting", unresolved ), ( "done", not unresolved ) ]
+                    [ classList [ ( "rollup-dep mono", True ), ( "waiting", unresolved ), ( "done", depDone ) ]
                     , href (Api.wsHref dep)
-                    , title (if unresolved then "Blocked by " ++ dep else "After " ++ dep ++ " (done)")
+                    , title
+                        (if unresolved then
+                            "Blocked by " ++ dep
+                         else if depDone then
+                            "After " ++ dep ++ " (done)"
+                         else
+                            "After " ++ dep
+                        )
                     ]
-                    [ Ui.icon (if unresolved then Icon.clock else Icon.check)
+                    [ Ui.icon
+                        (if unresolved then
+                            Icon.clock
+                         else if depDone then
+                            Icon.check
+                         else
+                            Icon.arrowRight
+                        )
                     , text (relPath dep)
                     ]
             else
@@ -905,17 +928,31 @@ rollupRow ctx scopePath prefix descendantIds completed s =
         shownDeps =
             siblingDeps ++ externalBlockers
 
-        secondaryState =
-            if s.blocked then
-                Ui.pill Ui.Red [ title ("Blocked on " ++ String.join ", " s.blockedOn) ] [ Ui.icon Icon.ban, text "Blocked" ]
-            else if not (List.isEmpty s.ws.waitingOn) || s.openQuestions > 0 || s.prompts > 0 then
-                Ui.pill Ui.Orange [] [ Ui.icon Icon.inbox, text "Needs you" ]
+        needsYou =
+            not (List.isEmpty s.ws.waitingOn) || s.openQuestions > 0 || s.prompts > 0
+
+        otherBlockers =
+            List.filter (\bid -> not (List.member bid s.ws.waitingOn)) s.blockedOn
+
+        activityPills =
+            if needsYou || not (List.isEmpty otherBlockers) then
+                []
             else if List.any (\a -> a.state == "RUNNING") s.agents then
-                Ui.pill Ui.Blue [] [ Ui.liveDot Ui.Blue True, text "Running" ]
+                [ Ui.pill Ui.Blue [] [ Ui.liveDot Ui.Blue True, text "Running" ] ]
             else if List.any (\a -> a.state == "PAUSED") s.agents then
-                Ui.pill Ui.Yellow [] [ text "Paused" ]
+                [ Ui.pill Ui.Yellow [] [ text "Paused" ] ]
             else
-                Ui.none
+                []
+
+        statusPills =
+            [ Ui.phasePill s.ws.phase ]
+                ++ (if needsYou then [ Ui.pill Ui.Orange [] [ Ui.icon Icon.inbox, text "Needs you" ] ] else [])
+                ++ (if not (List.isEmpty otherBlockers) then
+                        [ Ui.pill Ui.Red [ title ("Blocked on " ++ String.join ", " otherBlockers) ] [ Ui.icon Icon.ban, text "Blocked" ] ]
+                    else
+                        []
+                   )
+                ++ activityPills
 
         showTitle =
             s.ws.title /= "" && String.toLower s.ws.title /= String.toLower shortPath
@@ -942,10 +979,7 @@ rollupRow ctx scopePath prefix descendantIds completed s =
                 )
             ]
         , div [ class "rollup-side" ]
-            [ div [ class "rollup-status" ]
-                [ Ui.phasePill s.ws.phase
-                , secondaryState
-                ]
+            [ div [ class "rollup-status" ] statusPills
             , Ui.when (not (List.isEmpty s.prs))
                 (div [ class "rollup-prs chips" ] (List.map (rollupPr s.ws.repo) s.prs))
             ]

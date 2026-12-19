@@ -74,6 +74,7 @@ try {
       [path(A)]: detail(A), [path(B)]: detail(B), '/v1/notes': notes(id),
       '/v1/needs': { needs: [{ kind: 'note', note }] }, '/v1/prompt-queues': { queues: [] },
       '/v1/conversations': { conversations: [] }, '/v1/scopes': { scopes: [{ path: A }, { path: B }] },
+      '/v1/workstreams': { workstreams: [] },
     };
     return route.fulfill({ json: data[pathname] ?? {} });
   });
