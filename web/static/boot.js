@@ -10,7 +10,104 @@ class AppDialog extends HTMLElement {
   }
 }
 customElements.define('app-dialog', AppDialog);
-customElements.define('note-reader', class extends AppDialog {});
+// On popstate the URL has already changed, but the departing reader is
+// still mounted. Keep its final position by entry until the next visit.
+const departingReaders = new Map();
+customElements.define('note-reader', class extends AppDialog {
+  static observedAttributes = ['data-id'];
+  connectedCallback() {
+    super.connectedCallback();
+    const dialog = this.querySelector('dialog');
+    // Back to #answer-… can scroll the underlying dialog to the top
+    // of the question, hiding the very link we restore focus to.
+    this.scrolls = [];
+    for (let el = this.opener; el; el = el.parentElement) {
+      if (el.scrollTop) this.scrolls.push([el, el.scrollTop]);
+    }
+    const origin = this.opener?.closest('.inline-note');
+    if (origin && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const from = origin.getBoundingClientRect();
+      const to = dialog.getBoundingClientRect();
+      const x = from.left + from.width / 2 - to.left - to.width / 2;
+      const y = from.top + from.height / 2 - to.top - to.height / 2;
+      dialog.animate([
+        {transform: `translate(${x}px,${y}px) scale(${from.width/to.width},${from.height/to.height})`, opacity: .45},
+        {transform: 'none', opacity: 1}
+      ], {duration: 185, easing: 'ease-out'});
+    }
+    // Nested citations replace the contents, not the dialog. Remember only
+    // presentation state; Elm always requests the actual revision again.
+    this.restorePosition(dialog);
+    const position = target => {
+      const link = target?.closest('a[href]');
+      return {
+        top: dialog.scrollTop, href: link?.href,
+        occurrence: link ? [...dialog.querySelectorAll('a')].filter(a => a.href === link.href).indexOf(link) : -1,
+        summary: target?.closest('summary')?.parentElement.dataset.fold,
+        folds: [...dialog.querySelectorAll('details[open]')].map(el => el.dataset.fold)
+      };
+    };
+    this.addEventListener('click', e => {
+      // Save before Elm pushes either a nested citation or another page
+      // (Open scope, Discussions, etc.). Neither push fires popstate.
+      if (e.target.closest('a[href]:not([target="_blank"])')) {
+        history.replaceState({...history.state, position: position(e.target)}, '');
+      }
+    }, {capture:true});
+    // Sample synchronously on traversal, not on every scroll or Tab and
+    // not on deferred toggle/scrollend events that may arrive too late.
+    this.leaving = () => {
+      if (!this.restoring && dialog.querySelector('.history')) {
+        departingReaders.set(this.visit, position(document.activeElement));
+        // A new branch can discard forward entries without revisiting them.
+        if (departingReaders.size > 100) departingReaders.delete(departingReaders.keys().next().value);
+      }
+    };
+    window.addEventListener('popstate', this.leaving, true);
+  }
+  attributeChangedCallback(_, previous, id) {
+    if (!previous || previous === id) return;
+    this.restore?.disconnect();
+    const dialog = this.querySelector('dialog');
+    dialog.scrollTop = 0;
+    dialog.querySelector('button').focus({preventScroll:true});
+    this.restorePosition(dialog);
+  }
+  restorePosition(dialog) {
+    const state = history.state || {};
+    this.visit = state.readerVisit || crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const saved = departingReaders.get(this.visit) || state.position;
+    if (!state.readerVisit || departingReaders.delete(this.visit)) {
+      history.replaceState({...state, readerVisit:this.visit, position:saved}, '');
+    }
+    this.restoring = !!saved;
+    if (!saved) return;
+    const apply = () => {
+      if (!this.restoring || !dialog.querySelector('.history')) return;
+      this.restore.disconnect();
+      for (const fold of dialog.querySelectorAll('[data-fold]')) {
+        fold.open = saved.folds.includes(fold.dataset.fold);
+      }
+      dialog.scrollTop = saved.top;
+      const links = [...dialog.querySelectorAll('a')].filter(a => a.href === saved.href);
+      const summary = saved.summary && dialog.querySelector(`[data-fold="${CSS.escape(saved.summary)}"] > summary`);
+      (summary || links[saved.occurrence])?.focus({preventScroll:true});
+      this.restoring = false;
+    };
+    this.restore = new MutationObserver(apply);
+    this.restore.observe(dialog, {childList:true, subtree:true});
+    // A fast response can arrive before Elm's first paint of the dialog.
+    queueMicrotask(apply);
+  }
+  disconnectedCallback() {
+    window.removeEventListener('popstate', this.leaving, true);
+    this.restore?.disconnect();
+    super.disconnectedCallback();
+    if (this.opener?.isConnected) {
+      for (const [el, top] of this.scrolls) el.scrollTop = top;
+    }
+  }
+});
 
 // The compact picker owns focus across search, effort and reset. Elm
 // removes the whole menu on selection, cancellation or navigation.
@@ -83,12 +180,12 @@ document.addEventListener('focusin', ({target}) => {
 // question, a navigation or an explicit change of focus.
 document.addEventListener('focusin', ({target}) => {
   const rail = target.closest('.question-sections');
-  if (!rail || !target.matches('[data-note] input[data-answer-key]')) return;
+  if (!rail || !target.matches('[data-note] textarea[data-answer-key]')) return;
   const key = target.dataset.answerKey;
   const observer = new MutationObserver(records => {
     if (document.activeElement !== document.body ||
         !records.some(r => Array.from(r.removedNodes).some(node => node.contains(target)))) return;
-    const field = rail.querySelector(`input[data-answer-key="${CSS.escape(key)}"]`);
+    const field = rail.querySelector(`textarea[data-answer-key="${CSS.escape(key)}"]`);
     if (!field?.isConnected || field.value !== target.value) return;
     observer.disconnect();
     field.focus();
@@ -385,9 +482,15 @@ document.addEventListener('keydown', e => {
 
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
-        flags: { themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
+        flags: { readerDepth: history.state?.readerDepth || 0, themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
           documentId: crypto.getRandomValues(new Uint32Array(4)).join("-") },
       });
+      // Reader pushes retain the public deep link. Traversing an entry
+      // restores its own depth and presentation, even for A → B → A.
+      app.ports.pushReader.subscribe(([url, readerDepth]) => {
+        history.pushState({readerDepth}, '', url);
+      });
+      window.addEventListener('popstate', e => app.ports.readerDepth.send(e.state?.readerDepth || 0));
       // A cached document has an older Elm model than the tab's storage.
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());

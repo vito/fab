@@ -11,6 +11,7 @@ import Html.Events exposing (onClick)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
+import NoteRef
 import Markdown.Block as Block
 import Markdown.Parser
 import Page.Memory as Memory
@@ -191,11 +192,15 @@ reportNote model previous n =
         lead =
             Prose.summary n.text
 
+        reference =
+            if n.citation == "" then n.id else n.citation
+
         label =
             if previous then "Previous report note" else "Final report note"
     in
     div [ class "report-note" ]
-        [ Ui.when previous staleBadge
+        [ NoteRef.read reference [] [ NoteRef.pair n.kind n.id ]
+        , Ui.when previous staleBadge
         , droppedBadge n
         , if open then
             Memory.noteBody 0 False n
@@ -208,7 +213,7 @@ reportNote model previous n =
         , div [ class "report-note-tools" ]
             [ toggle open (Expand (not open) [ n.id ]) "link-btn"
                 [ text (if open then "Less" else "Read full note") ]
-            , a [ href (Api.readHref n.id) ] [ text (label ++ " · r" ++ String.fromInt n.rev) ]
+            , NoteRef.read reference [] [ text (label ++ " · r" ++ String.fromInt n.rev) ]
             ]
         ]
 
@@ -249,7 +254,8 @@ resultBody open stale n =
     div [ class "result-row" ]
         [ toggle open (Expand (not open) [ n.id ]) "result-toggle"
             [ span [ class "grow" ]
-                [ Html.strong [] [ text (if open then n.id else heading) ]
+                [ NoteRef.pair n.kind n.id
+                , Ui.when (not open && heading /= n.id) (Html.strong [] [ text heading ])
                 , Ui.when (not open && String.trim excerpt /= "") (span [ class "result-excerpt" ] [ text excerpt ])
                 ]
             , span [ class "muted small" ] [ Ui.when stale staleBadge, droppedBadge n, text ("r" ++ String.fromInt n.rev) ]

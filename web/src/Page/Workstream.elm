@@ -17,6 +17,8 @@ import Html.Attributes exposing (attribute, class, classList, disabled, href, id
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Html.Keyed as Keyed
 import Icon
+import NoteRef
+import NoteView
 import Page.Findings as Findings
 import Page.Memory as Memory
 import Page.Results as Results
@@ -791,7 +793,7 @@ header shared model d st =
             , Ui.when (canAbandon d && not (Abandon.finished w.id model.cards.abandon))
                 (Ui.btn "ghost" [ onClick (NeedsMsg (Needs.openAbandon w.id)) ] [ Ui.icon Icon.circleStop, text "Abandon…" ])
             , Discuss.past w.id
-            , Discuss.link "workstream" w.id
+            , Discuss.origin [] d.origin
             , case current |> Maybe.andThen (\s -> Api.cloudUrl d.cloud s.traceId "") of
                 Just url ->
                     a [ class "btn btn-ghost", href url, target "_blank", rel "noopener", title "its session's trace in Dagger Cloud" ] [ Ui.icon Icon.cloud, text "Trace" ]
@@ -938,7 +940,7 @@ instructions d =
             case d.task of
                 Just n ->
                     a [ class "task-link", href (Api.readHref n.id) ]
-                        [ Ui.icon Icon.listTodo
+                        [ NoteRef.pair n.kind n.id
                         , text (if n.evidence /= [] then "Task & evidence" else if Api.hasBody n.text then "Read task" else "Task · title only")
                         ]
 
@@ -1599,13 +1601,13 @@ story roles questions e =
             Just ( Icon.notebookPen, "tone-muted", [ span [ class "muted" ] [ text (D.decodeValue D.string d |> Result.withDefault (E.encode 0 d)) ] ] )
 
         "note.recorded" ->
-            Just ( Icon.notebookPen, "tone-purple", [ b [] [ text (String.toLower (fieldStr "kind" d)) ], text " ", a [ class "mono", href (Api.readHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
+            Just ( Icon.notebookPen, "tone-muted", [ NoteRef.link (fieldStr "kind" d) (fieldStr "id" d), text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
 
         "note.answered" ->
-            Just ( Icon.check, "tone-green", [ text "You decided ", span [ class "mono" ] [ text (fieldStr "id" d) ], text ": ", quote 200 (fieldStr "text" d) ] )
+            Just ( Icon.check, "tone-green", [ text "You decided ", NoteRef.link "DECISION" (fieldStr "id" d), text ": ", quote 200 (fieldStr "text" d) ] )
 
         "note.ready" ->
-            Just ( Icon.rocket, "tone-green", [ a [ class "mono", href (Api.readHref (fieldStr "id" d)) ] [ text (fieldStr "id" d) ], text " is ready to start, unblocked by your answer" ] )
+            Just ( Icon.rocket, "tone-green", [ NoteRef.link "TASK" (fieldStr "id" d), text " is ready to start, unblocked by your answer" ] )
 
         "note.relay-failed" ->
             Just ( Icon.circleAlert, "tone-red", [ text ("Your answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
@@ -1737,6 +1739,26 @@ phaseToneName p =
 -- RAIL
 
 
+-- Cross-scope invalidations refresh Needs you without reloading detail.
+-- A separate blocker read can also finish late; use the newer revision.
+withNeed : Need -> Dict String Note -> Dict String Note
+withNeed need blockers =
+    case need.item of
+        Api.NeedNote n ->
+            let
+                revision note = ( note.createdAt, note.rev )
+            in
+            case Dict.get n.id blockers of
+                Just old ->
+                    if revision old >= revision n then blockers else Dict.insert n.id n blockers
+
+                Nothing ->
+                    Dict.insert n.id n blockers
+
+        _ ->
+            blockers
+
+
 blockedBy : WorkstreamDetail -> Model -> Html Msg
 blockedBy d model =
     case d.task of
@@ -1744,6 +1766,9 @@ blockedBy d model =
             let
                 others =
                     List.filter (\bid -> not (List.member bid d.ws.waitingOn)) t.blockedOn
+
+                blockers =
+                    if List.isEmpty others then model.blockers else List.foldl withNeed model.blockers model.needs
             in
             Ui.when (not (List.isEmpty others))
                 (Ui.section { icon = Icon.ban, title = "Blocked by", count = Nothing, aside = [] }
@@ -1752,13 +1777,10 @@ blockedBy d model =
                             (\bid ->
                                 let
                                     n =
-                                        Dict.get bid model.blockers
+                                        Dict.get bid blockers
                                 in
-                                div [ class "list-item" ]
-                                    [ Ui.pill Red [] [ text (Maybe.map (.kind >> String.toLower) n |> Maybe.withDefault "note") ]
-                                    , a [ class "mono", href (Api.readHref bid) ] [ text bid ]
-                                    , span [ class "muted ellipsis" ] [ text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "") ]
-                                    ]
+                                NoteView.dependency (Maybe.map .kind n |> Maybe.withDefault "") bid
+                                    (text (Maybe.map Prose.noteSummary n |> Maybe.withDefault "")) Ui.none
                             )
                             others
                         )
@@ -1962,13 +1984,6 @@ gates findings d st =
 notesSection : Model -> Html Msg
 notesSection model =
     let
-        rel n =
-            if String.startsWith (model.id ++ "/") n.id then
-                String.dropLeft (String.length model.id + 1) n.id
-
-            else
-                n.id
-
         shown =
             List.filter (\n -> n.id /= model.id && not (n.kind == "QUESTION" && n.status == "OPEN")) model.notes
     in
@@ -1987,13 +2002,11 @@ notesSection model =
                                 Prose.noteSummary n
                         in
                         div [] [ a [ class "list-item note-line", href (Api.readHref n.id), title summary ]
-                            [ noteIcon n
-                            , span [ class "note-line-text" ]
+                            [ NoteRef.row n.kind n.id
                                 [ Ui.when (n.answeredQuestion /= "") (span [ class "ellipsis muted" ] [ text (Prose.summary n.answeredQuestion) ])
                                 , span [ class "ellipsis" ] [ text summary ]
-                                , span [ class "mono faint" ] [ text (rel n), text (if Api.hasBody n.text then " · more" else if n.kind == "TASK" then " · title only" else "") ]
                                 ]
-                            , Ui.when n.blocked (Ui.pill Red [] [ text "blocked" ])
+                            , NoteView.status n
                             ]
                             , Images.gallery n.images ]
                     )
@@ -2001,33 +2014,6 @@ notesSection model =
                 )
             ]
         )
-
-
-noteIcon : Note -> Html msg
-noteIcon n =
-    let
-        ( i, tone ) =
-            if n.kind == "TASK" && n.status == "DONE" then
-                ( Icon.circleCheck, "tone-green" )
-
-            else if n.status == "DROPPED" then
-                ( Icon.circleX, "tone-muted" )
-
-            else
-                case n.kind of
-                    "TASK" ->
-                        ( Icon.listTodo, "tone-blue" )
-
-                    "RESULT" ->
-                        ( Icon.fileText, "tone-cyan" )
-
-                    "DECISION" ->
-                        ( Icon.lightbulb, if n.by == "USER" then "tone-orange" else "tone-purple" )
-
-                    _ ->
-                        ( Icon.circleQuestionMark, "tone-orange" )
-    in
-    span [ class "note-icon", class tone, title (String.toLower n.kind ++ (if Api.isKnowledge n && n.status /= "DROPPED" then "" else " · " ++ String.toLower n.status) ++ (if n.by == "USER" then " · by you" else " · by an agent")) ] [ Ui.icon i ]
 
 
 detailsSection : Shared -> Model -> WorkstreamDetail -> Html Msg

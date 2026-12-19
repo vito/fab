@@ -3,6 +3,7 @@ module Icon exposing
     , activity
     , archive
     , archiveRestore
+    , arrowLeft
     , arrowRight
     , ban
     , bot
@@ -107,6 +108,11 @@ archive =
 archiveRestore : Icon
 archiveRestore =
     L.archiveRestoreIcon
+
+
+arrowLeft : Icon
+arrowLeft =
+    L.arrowLeftIcon
 
 
 arrowRight : Icon

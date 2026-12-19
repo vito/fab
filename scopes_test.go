@@ -292,6 +292,10 @@ func TestReady(t *testing.T) {
 	if f := byID["fab/first"]; f.Leverage != 3 || f.Waiting != 3 || !slices.Equal(f.Unblocks, []string{"fab/later", "fab/q-after"}) {
 		t.Errorf("fab/first: %+v", f)
 	}
+	_, waits := x.dependencies("fab/first")
+	if len(waits) != 3 || waits[0].Via != "" || waits[1].Kind != "QUESTION" || waits[2].ID != "fab/deep" || waits[2].Via != "fab/q-after" || waits[2].ViaKind != "QUESTION" {
+		t.Errorf("waits: %+v", waits)
+	}
 	if r := byID["fab/titled"]; r.Title != "Titled work" || r.Brief != "The body,\nkept." || !slices.Equal(r.Repos, []string{"vito/fab", "vito/agents"}) || r.Scope != "fab" {
 		t.Errorf("fab/titled: %+v", r)
 	}

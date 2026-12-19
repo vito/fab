@@ -6,6 +6,7 @@ import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, class, href, title)
 import Html.Events
 import Icon
+import NoteRef
 import Json.Decode as D
 import Regex
 import Ui
@@ -19,11 +20,6 @@ protect editing =
 
     else
         []
-
-
-noteHref : Related -> String
-noteHref ref =
-    if ref.kind == "scope" then Api.scopeHref ref.path else Api.memoryHref [ ( "note", ref.path ) ]
 
 
 type alias Index =
@@ -57,21 +53,23 @@ actionLink editing links path target =
 objectLink : Bool -> Related -> String -> Html msg
 objectLink editing ref token =
     let
-        ( kind, icon, destination ) =
-            if ref.workstream then
-                ( "Workstream", Icon.gitBranch, Api.wsHref ref.path )
+        attrs kind =
+            let
+                label = kind ++ " /" ++ ref.path
+            in
+            [ class "chat-object", title label, attribute "aria-label" label ]
 
-            else if ref.kind == "scope" then
-                ( "Scope", Icon.folder, noteHref ref )
-
-            else
-                ( ref.kind, Icon.fileText, noteHref ref )
-
-        label =
-            kind ++ " /" ++ ref.path
+        leave kind icon destination =
+            a (href destination :: attrs kind ++ protect editing) [ Ui.icon icon, text token ]
     in
-    a ([ class "chat-object", href destination, title label, attribute "aria-label" label ] ++ protect editing)
-        [ Ui.icon icon, text token ]
+    if ref.workstream then
+        leave "Workstream" Icon.gitBranch (Api.wsHref ref.path)
+
+    else if ref.kind == "scope" then
+        leave "Scope" Icon.folder (Api.scopeHref ref.path)
+
+    else
+        NoteRef.read ref.path (class "inline-note" :: attrs ref.kind) [ NoteRef.pair ref.kind token ]
 
 
 -- Scan Markdown text leaves only. Consume URLs and whole path-like tokens
@@ -163,7 +161,10 @@ view thread opened editing links =
 
         item { primary, others } =
             div [ class "row" ]
-                [ a (href (noteHref primary) :: protect editing) [ text (primary.kind ++ " /" ++ primary.path) ]
+                [ if primary.kind == "scope" then
+                    a (href (Api.scopeHref primary.path) :: protect editing) [ text ("Scope /" ++ primary.path) ]
+                  else
+                    NoteRef.read primary.path [] [ NoteRef.pair primary.kind ("/" ++ primary.path) ]
                 , Ui.when primary.workstream (a (href (Api.wsHref primary.path) :: protect editing) [ Ui.icon Icon.gitBranch, text "Workstream" ])
                 , span [ class "muted" ] [ text primary.relation ]
                 , source primary

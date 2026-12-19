@@ -3,8 +3,10 @@ module Needs exposing
     , Msg
     , Out(..)
     , init
+    , nextVisit
     , justReady
     , sync
+    , syncNotes
     , update
     , view
     , viewNoteCard
@@ -15,7 +17,10 @@ module Needs exposing
     , dismissAbandon
     , openAbandon
     , dialog
-    , optionButtons
+    , choices
+    , readerAnswer
+    , openQuestion
+    , deleteNote
     , cardKey
     , receipts
     , inboxCard
@@ -43,7 +48,10 @@ import Html.Attributes exposing (attribute, checked, class, classList, disabled,
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
 import Icon
+import NoteRef
+import NoteView
 import Prose
+import Related
 import Set exposing (Set)
 import Ui exposing (Tone(..))
 import When exposing (Clock)
@@ -57,6 +65,7 @@ type alias Model =
     , sent : Dict String String
     , errors : Dict String String
     , answered : List AnsweredNote
+    , seen : Dict String { created : String, rev : Int, changed : Bool }
     , abandon : Abandon.Model
     , rules : Dict String RuleBox
     , ready : Dict String String
@@ -87,6 +96,7 @@ init =
     , sent = Dict.empty
     , errors = Dict.empty
     , answered = []
+    , seen = Dict.empty
     , abandon = Abandon.init
     , rules = Dict.empty
     , ready = Dict.empty
@@ -108,7 +118,7 @@ type Msg
     | AnswerQuestion Question String
     | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
-    | AnswerNote Note String
+    | AnswerNote Note
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
     | NoteAnswered Note String (Result Api.Error Api.NoteAnswered)
@@ -151,7 +161,37 @@ questionKey q =
 
 noteKey : Note -> String
 noteKey n =
-    "n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":" ++ String.fromInt n.rev
+    revisionKey n.id n.createdAtRaw n.rev
+
+
+revisionKey : String -> String -> Int -> String
+revisionKey id created rev =
+    "n:" ++ id ++ "@" ++ created ++ ":" ++ String.fromInt rev
+
+
+-- Carry only unsent saved-question edits across page boundaries. Keep the
+-- identity too: a revision seen on return must not silently pick a default.
+nextVisit : Model -> Model
+nextVisit model =
+    let
+        keep id latest acc =
+            let
+                key = revisionKey id latest.created latest.rev
+                pick = Dict.get key model.picks
+                context = Dict.get key model.drafts
+            in
+            if Dict.member key model.sent then
+                acc
+            else if latest.changed || pick /= Nothing || context /= Nothing then
+                { acc
+                    | picks = Dict.update key (always pick) acc.picks
+                    , drafts = Dict.update key (always context) acc.drafts
+                    , seen = Dict.insert id latest acc.seen
+                }
+            else
+                acc
+    in
+    Dict.foldl keep init model.seen
 
 
 {-| sync forgets what was sent for cards no longer waiting, so one asked
@@ -163,21 +203,53 @@ sync needs model =
         keys =
             Set.fromList (List.map cardKey needs)
 
-        supersedes receipt need =
-            case need.item of
-                NeedNote n ->
-                    -- Deleting and recreating a path restarts its revisions.
-                    n.id == receipt.note.id && (n.createdAtRaw /= receipt.note.createdAtRaw || n.rev > receipt.note.rev)
+        -- The reader may show a question outside this rail's scope.
+        -- Its revision-specific pick and send guard still apply.
+        keep k _ = String.startsWith "n:" k || Set.member k keys
 
-                _ ->
-                    False
+        question need =
+            case need.item of
+                NeedNote n -> Just n
+                _ -> Nothing
     in
-    { model
-        | sent = Dict.filter (\k _ -> Set.member k keys) model.sent
-        , answered = List.filter (\receipt -> not (List.any (supersedes receipt) needs)) model.answered
-        , abandon = Abandon.sync needs model.abandon
-        , picks = Dict.filter (\k _ -> Set.member k keys) model.picks
-    }
+    syncNotes (List.filterMap question needs)
+        { model
+            | sent = Dict.filter keep model.sent
+            , abandon = Abandon.sync needs model.abandon
+            , picks = Dict.filter keep model.picks
+        }
+
+
+-- A replacement question must not inherit permission to send the default
+-- answer. Retain only identities, including when a filter hides the card,
+-- so late receipts and a reader refresh obey the same revision boundary.
+syncNotes : List Note -> Model -> Model
+syncNotes notes model =
+    let
+        observe n seen =
+            if not (openQuestion n) then
+                seen
+            else
+                case Dict.get n.id seen of
+                    Just old ->
+                        if n.createdAtRaw == old.created && n.rev <= old.rev then
+                            seen
+                        else
+                            Dict.insert n.id { created = n.createdAtRaw, rev = n.rev, changed = True } seen
+
+                    Nothing ->
+                        Dict.insert n.id { created = n.createdAtRaw, rev = n.rev, changed = False } seen
+
+        next = { model | seen = List.foldl observe model.seen notes }
+    in
+    { next | answered = List.filter (\x -> current next x.note) model.answered }
+
+
+current : Model -> Note -> Bool
+current model n =
+    case Dict.get n.id model.seen of
+        Just latest -> latest.created == n.createdAtRaw && latest.rev == n.rev
+        Nothing -> True
 
 
 draft : String -> Model -> String
@@ -267,8 +339,11 @@ update msg model =
             in
             ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, if reload then [ Reload ] else [] )
 
-        AnswerNote n answer ->
-            if String.trim answer == "" then
+        AnswerNote n ->
+            let
+                answer = (selection model n).answer
+            in
+            if not (openQuestion n && current model n) || String.trim answer == "" || Dict.member (noteKey n) model.sent then
                 ( model, Cmd.none, [] )
 
             else
@@ -303,8 +378,12 @@ update msg model =
             ( { model
                 | sending = Set.remove key model.sending
                 , drafts = Dict.remove key model.drafts
-                , answered = { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
-                , ready = List.foldl (\id -> Dict.insert id n.id) model.ready outcome.ready
+                , answered =
+                    if current model n then
+                        { note = n, answer = answer, outcome = outcome } :: List.filter (\x -> x.note.id /= n.id) model.answered
+                    else
+                        model.answered
+                , ready = if current model n then List.foldl (\id -> Dict.insert id n.id) model.ready outcome.ready else model.ready
               }
             , Cmd.none
             , [ Reload ]
@@ -397,15 +476,15 @@ update msg model =
 view : Clock -> Bool -> List Need -> Model -> Html Msg
 view clock showWs needs model =
     let
-        answeredIds =
-            Set.fromList (List.map (.note >> .id) model.answered)
+        answeredKeys =
+            Set.fromList (List.map (.note >> noteKey) model.answered)
 
         waiting =
             List.filter
                 (\nd ->
                     case nd.item of
                         NeedNote n ->
-                            not (Set.member n.id answeredIds)
+                            not (Set.member (noteKey n) answeredKeys)
 
                         _ ->
                             True
@@ -508,9 +587,14 @@ holds nd =
             [ Ui.icon Icon.layers
             , span [ title (String.join ", " nd.blocks) ]
                 [ text "Holds up "
-                , a [ href (Api.scopeHref (List.head nd.blocks |> Maybe.withDefault "")) ] [ text (List.head nd.blocks |> Maybe.withDefault "") ]
+                , case ( nd.item, nd.blocks ) of
+                    ( NeedNote _, path :: _ ) -> NoteRef.read path [ class "mono" ] [ text path ]
+                    ( _, path :: _ ) -> a [ href (Api.scopeHref path) ] [ text path ]
+                    _ -> Ui.none
                 , if nd.waiting > 1 then
-                    span [ class "muted" ] [ text (" +" ++ String.fromInt (nd.waiting - 1) ++ " more") ]
+                    case nd.item of
+                        NeedNote n -> NoteRef.read n.id [] [ text (" · " ++ String.fromInt nd.waiting ++ " waiting →") ]
+                        _ -> span [ class "muted" ] [ text (" +" ++ String.fromInt (nd.waiting - 1) ++ " more") ]
 
                   else
                     Ui.none
@@ -654,57 +738,132 @@ receipts model =
     div [] (List.map viewAnswered model.answered)
 
 
-{-| The Inbox separates choosing from sending. Keep the same answer
-messages, previews, prompt safeguards and receipts as the smaller cards.
--}
+otherLabel : List String -> String
+otherLabel options =
+    if List.member "Other" options then "Write my own answer" else "Other"
+
+
+choices : String -> List String -> String -> Maybe String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
+choices group options recommended pick select context send unavailable =
+    let
+        radio option =
+            label []
+                [ input [ type_ "radio", name group, value option, checked (pick == Just option), onClick (select option) ] []
+                , span [ class "choice-copy" ]
+                    [ span [] [ text (if option == "" then otherLabel options else option) ]
+                    , Ui.when (option /= "" && option == recommended) (Ui.pill Green [] [ text "Recommended" ])
+                    ]
+                ]
+    in
+    div [ class "need-actions" ]
+        [ Ui.when (options /= []) (div [ class "inbox-choices" ] (List.map radio options))
+        , context
+        , div [ class "row" ]
+            [ Ui.btn "primary" [ onClick send, disabled unavailable ] [ text "Send answer", Ui.icon Icon.arrowRight ] ]
+        ]
+
+
+answerText : String -> String -> String -> Html Msg
+answerText key context hint =
+    textarea
+        [ class "input", rows 2, value context, onInput (Draft key), attribute "aria-label" "Answer"
+        , attribute "data-answer-key" key, placeholder hint
+        ] []
+
+
+openQuestion : Note -> Bool
+openQuestion n =
+    n.kind == "QUESTION" && List.member n.status [ "OPEN", "BLOCKED" ]
+
+
+-- Read the final choice from the model at Send, even if the previous
+-- animation frame still shows an earlier selection.
+selection : Model -> Note -> { pick : Maybe String, context : String, answer : String }
+selection model n =
+    let
+        key = noteKey n
+        context = draft key model
+        changed = Dict.get n.id model.seen |> Maybe.map .changed |> Maybe.withDefault False
+        pick =
+            if changed then
+                Dict.get key model.picks
+            else
+                Just (Dict.get key model.picks |> Maybe.withDefault (if n.options == [] then "" else n.recommended))
+
+        answer =
+            case pick of
+                Just option ->
+                    if option == "" then String.trim context else withNote option context
+
+                Nothing ->
+                    if n.options == [] then String.trim context else ""
+    in
+    { pick = pick, context = context, answer = answer }
+
+
+noteControls : String -> Model -> Note -> Html Msg
+noteControls surface model n =
+    let
+        key = noteKey n
+        { pick, context, answer } = selection model n
+        options = if List.isEmpty n.options then [] else n.options ++ [ "" ]
+        hint =
+            case pick of
+                Nothing -> if options == [] then "Write your answer…" else "Select an answer above…"
+                Just "" -> "Write your answer…"
+                Just _ -> "Add context (optional)…"
+
+        field = answerText key context hint
+    in
+    Keyed.node "div" []
+        [ ( "change"
+          , Ui.when (current model n && pick == Nothing)
+                (div [ class "need-warn", attribute "role" "alert" ]
+                    [ text (if options == [] then "Question changed. Review it before answering." else "Question changed. Review it and select an answer again.") ])
+          )
+        , ( key
+          , if not (current model n) then
+                div [ class "need-warn", attribute "role" "alert" ] [ text "A newer revision is available. Refresh before answering." ]
+            else if Dict.member key model.sent then
+                Ui.none
+            else
+                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
+          )
+        , ( "status", status key model )
+        ]
+
+
+readerAnswer : Bool -> Model -> Note -> Html Msg
+readerAnswer editing model n =
+    let
+        matches x =
+            noteKey x.note == noteKey n ||
+                (n.id == x.note.id && n.createdAtRaw == x.note.createdAtRaw && n.rev == x.note.rev + 1 && n.kind == "DECISION")
+    in
+    case List.filter matches model.answered of
+        receipt :: _ -> receiptView editing (n.kind == "DECISION") receipt
+        [] -> if openQuestion n then noteControls "reader:" model n else Ui.none
+
+
+-- Factory answers are actions, not suggestions. An unknown first line
+-- can run a default action (e.g. rerun the gate).
 inboxCard : Clock -> Html Msg -> String -> Need -> Model -> Html Msg
 inboxCard clock phaseIcon phase nd model =
     let
         key = cardKey nd
 
-        controls question send =
+        controls q =
             let
-                options = question.options
-                -- Factory answers are actions, not suggestions. An unknown
-                -- first line can run a default action (e.g. rerun the gate).
-                free =
-                    case nd.item of
-                        NeedNote _ -> True
-                        _ -> False
-
-                pick = Dict.get key model.picks |> Maybe.withDefault (if free then question.recommended else "")
-
+                pick = Dict.get key model.picks |> Maybe.withDefault ""
                 guidance =
-                    case nd.item of
-                        NeedQuestion q ->
-                            List.head options == Just pick
-                                && (q.kind == "gate-cap" || (q.kind == "failed" && String.startsWith "build failed:" q.text))
-
-                        _ -> False
-
-                context = if free || guidance then draft key model else ""
-                answer =
-                    if List.member pick options then withNote pick context
-                    else if free then String.trim context
-                    else ""
-                radio option =
-                    label []
-                        [ input [ type_ "radio", name key, checked (pick == option), onClick (Pick key option) ] []
-                        , text (if option == "" then "Other" else option)
-                        , Ui.when (option /= "" && option == question.recommended) (Ui.pill Green [] [ text "Recommended" ])
-                        ]
+                    List.head q.options == Just pick
+                        && (q.kind == "gate-cap" || (q.kind == "failed" && String.startsWith "build failed:" q.text))
+                context = if guidance then draft key model else ""
+                answer = if List.member pick q.options then withNote pick context else ""
             in
-            div [ class "need-actions" ]
-                [ Ui.when (not (List.isEmpty options)) (div [ class "inbox-choices" ] (List.map radio (if free then options ++ [ "" ] else options)))
-                , Ui.when (free || guidance)
-                    (textarea
-                        [ class "input", rows 2, value context, onInput (Draft key), attribute "aria-label" "Answer"
-                        , placeholder (if guidance then "Guidance for the builder (optional)…" else if pick == "" then "Write your answer…" else "Add context, or select Other to write a different answer…")
-                        ] []
-                    )
-                , div [ class "row" ]
-                    [ Ui.btn "primary" [ onClick (send answer), disabled (String.trim answer == "" || Set.member key model.sending) ] [ text "Send answer", Ui.icon Icon.arrowRight ] ]
-                ]
+            choices key q.options q.recommended (Just pick) (Pick key)
+                (Ui.when guidance (answerText key context "Guidance for the builder (optional)…"))
+                (AnswerQuestion q answer) (String.trim answer == "" || Set.member key model.sending)
 
         card attrs question body extra =
             div (class "need inbox-question" :: Html.Attributes.id ("answer-" ++ nd.id) :: Html.Attributes.tabindex -1 :: attrs)
@@ -729,18 +888,12 @@ inboxCard clock phaseIcon phase nd model =
             promptCard clock True model nd links pr
 
         NeedQuestion q ->
-            card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q (AnswerQuestion q)) ]
+            card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q) ]
 
         NeedNote n ->
-            card [ attribute "data-note" n.id ] n (Prose.markdown n.text)
-                [ Images.gallery n.images
-                , if Dict.member key model.sent then Ui.none else controls n (AnswerNote n)
-                , div [ class "need-foot" ]
-                    [ a [ class "mono", href (Api.readHref n.id) ] [ text (n.id ++ " · Read note") ]
-                    , Ui.when n.blocking (Ui.pill Red [] [ text "blocking" ])
-                    , span [ class "grow" ] []
-                    , button [ type_ "button", class "link-btn", onClick (DeleteNote n.id), title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
-                    ]
+            questionShell True clock n (NoteRef.pair n.kind n.id)
+                [ Ui.when (nd.idle /= []) (Ui.pill Orange [] [ Ui.icon Icon.clock, text ("Agent waiting · " ++ String.join ", " nd.idle) ])
+                , noteControls "" model n
                 ]
 
 
@@ -748,9 +901,9 @@ inboxCard clock phaseIcon phase nd model =
 -}
 viewNoteCard : Clock -> Model -> Note -> Html Msg
 viewNoteCard clock model n =
-    case List.filter (\x -> x.note.id == n.id) model.answered of
-        x :: _ ->
-            viewAnswered x
+    case List.filter (\x -> noteKey x.note == noteKey n) model.answered of
+        _ :: _ ->
+            Ui.none
 
         [] ->
             noteCard clock model Nothing n
@@ -784,48 +937,42 @@ waitingLinks attrs root w =
 
 noteCard : Clock -> Model -> Maybe Need -> Note -> Html Msg
 noteCard clock model nd n =
-    let
-        key =
-            noteKey n
-
-        busy =
-            Set.member key model.sending
-    in
-    questionNote clock n
-        (a [ class "need-where", href (Api.scopeHref n.scope), title ("asked in " ++ n.scope) ] [ text n.scope ])
+    questionShell False clock n (NoteRef.link n.kind n.id)
         [ Maybe.map holds nd |> Maybe.withDefault Ui.none
-        , div [ class "need-actions" ]
-            [ optionButtons key n.options n.recommended (\o -> AnswerNote n (withNote o (draft key model))) busy
-            , freeText key "Or answer in your own words…" model (AnswerNote n)
-            ]
-        , status key model
+        , noteControls "" model n
         , div [ class "need-foot" ]
-            [ a [ class "mono", title n.id, href (Api.readHref n.id) ] [ text (lastSeg n.id ++ " · Read note") ]
-            , span [ class "grow" ] []
-            , button [ type_ "button", class "link-btn", onClick (DeleteNote n.id), title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
+            [ NoteView.inspect n.id
+            , Ui.when (n.scope /= "") (a [ class "need-where", href (Api.scopeHref n.scope) ] [ text ("In " ++ n.scope) ])
+            , deleteNote n
             ]
         ]
 
 
+deleteNote : Note -> Html Msg
+deleteNote n =
+    button [ type_ "button", class "link-btn danger", onClick (DeleteNote n.id), attribute "aria-label" "Delete note…", title "delete this note: a preview first" ] [ Ui.icon Icon.trash2 ]
+
+
 questionNote : Clock -> Note -> Html msg -> List (Html msg) -> Html msg
-questionNote clock n location controls =
-    div [ class "need", classList [ ( "need-design", n.design ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
-        (head clock
-            (kindLabel Icon.messageCircle "Question" Orange)
-            [ Ui.when (n.scope /= "") location
-            , Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
-            , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
+questionNote =
+    questionShell False
+
+
+questionShell : Bool -> Clock -> Note -> Html msg -> List (Html msg) -> Html msg
+questionShell inbox clock n location controls =
+    div [ class "need", classList [ ( "need-design", n.design ), ( "inbox-question", inbox ) ], attribute "data-note" n.id, Html.Attributes.id ("answer-" ++ n.id), Html.Attributes.tabindex -1 ]
+        (div [ class "need-head" ]
+            [ location
+            , span [ class "note-meta" ]
+                [ Ui.when n.design (Ui.pill Purple [ title "yours to decide" ] [ text "design" ])
+                , Ui.when n.blocking (Ui.pill Red [ title "its scope's work waits on the answer" ] [ text "blocking" ])
+                , Ui.timeAgo clock n.createdAt
+                ]
             ]
-            n.createdAt
             :: div [ class "need-text" ] [ Prose.markdown n.text ]
             :: Images.gallery n.images
             :: controls
         )
-
-
-lastSeg : String -> String
-lastSeg id =
-    String.split "/" id |> List.reverse |> List.head |> Maybe.withDefault id
 
 
 answeredLabel : Html msg
@@ -834,7 +981,12 @@ answeredLabel =
 
 
 viewAnswered : AnsweredNote -> Html Msg
-viewAnswered x =
+viewAnswered =
+    receiptView False False
+
+
+receiptView : Bool -> Bool -> AnsweredNote -> Html Msg
+receiptView editing compact x =
     let
         o =
             x.outcome
@@ -842,28 +994,29 @@ viewAnswered x =
         others =
             List.filter (\u -> not (List.member u o.ready)) o.unblocked
 
-        links hrefOf ids =
-            List.intersperse (text ", ") (List.map (\id -> a [ href (hrefOf id), class "mono" ] [ text id ]) ids)
+        links attrs hrefOf ids =
+            List.intersperse (text ", ") (List.map (\id -> a (href (hrefOf id) :: class "mono" :: attrs) [ text id ]) ids)
 
-        line i label ids hrefOf =
+        line i label ids attrs hrefOf =
             if List.isEmpty ids then
                 Ui.none
 
             else
-                div [ class "outcome" ] (Ui.icon i :: span [ class "muted" ] [ text label ] :: links hrefOf ids)
+                div [ class "outcome" ] (Ui.icon i :: span [ class "muted" ] [ text label ] :: links attrs hrefOf ids)
     in
     div [ class "need need-done", attribute "data-answered" x.note.id ]
         [ div [ class "need-head" ]
-            [ answeredLabel
+            [ Ui.when (not compact) (NoteRef.link "DECISION" x.note.id)
+            , answeredLabel
             , span [ class "grow" ] []
             , button [ type_ "button", class "link-btn", onClick (Dismiss x.note.id), title "dismiss" ] [ Ui.icon Icon.x ]
             ]
-        , div [ class "need-text muted" ] [ Prose.markdown x.note.text ]
-        , Images.gallery x.note.images
-        , div [ class "answer-quote" ] [ text x.answer ]
-        , line Icon.navigation "Steered into " o.steered Api.wsHref
-        , line Icon.rocket "Ready to start: " o.ready Api.scopeHref
-        , line Icon.zap "Unblocked: " others Api.scopeHref
+        , Ui.when (not compact) (div [ class "need-text muted" ] [ (if editing then Prose.prose True (Related.index []) else Prose.markdown) x.note.text ])
+        , Ui.when (not compact) (Images.gallery x.note.images)
+        , Ui.when (not compact) (div [ class "answer-quote" ] [ text x.answer ])
+        , line Icon.navigation "Steered into " o.steered (Related.protect editing) Api.wsHref
+        , Ui.when (o.ready /= []) (div [ class "outcome" ] (Ui.icon Icon.rocket :: text "Ready to start: " :: List.map (NoteRef.link "TASK") o.ready))
+        , line Icon.zap "Unblocked: " others [] Api.readHref
         , if List.isEmpty o.sentTo then
             Ui.none
 

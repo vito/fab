@@ -27,6 +27,12 @@ try {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow after ${name}`);
   };
+  const choose = async name => {
+    await guide.getByRole('radio', { name: new RegExp('^' + name) }).press('Space');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await btn('Send answer').isEnabled());
+    await press('Send answer');
+  };
   const active = guide.locator('.station.active');
   const phase = async expected => {
     assert.equal(await active.getAttribute('data-phase'), expected);
@@ -93,7 +99,8 @@ try {
   await press('Card');
   await press('Answer');
   const answerCard = guide.locator('.answer-slot [data-note="atlas/export/format"]');
-  assert.match(await answerCard.innerText(), /Question.*blocking/s);
+  await answerCard.getByRole('img', {name:'QUESTION'}).waitFor();
+  assert.match(await answerCard.innerText(), /blocking/);
   assert.match(await guide.locator('.task-slot').innerText(), /blocked/);
   const tether = async () => {
     const box = selector => guide.locator(selector).boundingBox();
@@ -105,8 +112,9 @@ try {
   };
   await press('Show connections');
   await tether();
-  await press('CSV');
-  assert.match(await answerCard.innerText(), /CSV.*decision.*you.*rev 2/s);
+  await choose('CSV');
+  await answerCard.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await answerCard.innerText(), /CSV.*you.*rev 2/s);
   assert.match(await guide.locator('.task-slot').innerText(), /Ready.*Not started/s);
   await tether();
   assert.match(await guide.locator('.scope-tree').innerText(), /locale.*inherited.*import\/dates.*outside/s);
@@ -121,7 +129,7 @@ try {
   assert.deepEqual(await schema(), resolved);
   await press('Card');
   await press('rev 2 · just now');
-  assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*question.*rev 1/s);
+  assert.match(await guide.locator('.prev-rev').innerText(), /Which format.*rev 1/s);
   assert.equal(await guide.locator('.anatomy [data-note="atlas/export/format"]').count(), 2);
   await press('Back to task');
   await press('Start…');
@@ -231,7 +239,7 @@ try {
       ['No verdict','Deliver anyway as a draft','deliver'],
       ['PR closed','Abandon','abandoned'], ['Failure','Retry','build'], ['Failure','Abandon','abandoned']]) {
     await press(scenario);
-    await press(action);
+    if (action === 'Yes') await choose(action); else await press(action);
     await phase(to);
     if (scenario === 'PR closed' && to === 'abandoned') await dropped('deliver','Abandon');
     if (scenario === 'Failure' && to === 'abandoned') await dropped('failed','Abandon');
@@ -241,7 +249,10 @@ try {
       await press('Next frame');
       await override('No verdict · deliver');
     }
-    if (action === 'Yes') assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes.*decision/s);
+    if (action === 'Yes') {
+      await activity.getByRole('img', {name:'DECISION'}).waitFor();
+      assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes/s);
+    }
   }
   assert.match(await activity.innerText(), /Ready/);
   await page.setViewportSize({width: 375, height: 800});
@@ -264,8 +275,9 @@ try {
   await guide.getByLabel('Task title').fill(title);
   await press('Notes');
   await press('Answer');
-  await press('JSON');
-  assert.match(await answerCard.innerText(), /Which format.*JSON.*decision/s);
+  await choose('JSON');
+  await answerCard.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await answerCard.innerText(), /Which format.*JSON/s);
   await press('Conversations');
   assert.equal(await guide.getByLabel('Task title').inputValue(), title);
   // Previewing a run with a pending edit must not attach its evidence to
@@ -304,11 +316,13 @@ try {
   await press('Notes');
   await press('Answer');
   await phase('build');
-  await press('No');
+  await choose('No');
   await phase('build');
-  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*decision.*you/s);
+  await cancelled.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*you/s);
   await press('Notes');
-  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*decision.*you/s);
+  await cancelled.getByRole('img', {name:'DECISION'}).waitFor();
+  assert.match(await cancelled.innerText(), /Include cancelled orders\?.*No.*you/s);
   await press('Workstreams');
   await phase('build');
   for (let i = 0; i < 3; i++) await press('Next frame');
@@ -395,8 +409,8 @@ try {
   compareSchema(asking, await read(question));
   await note({ id: `${task}/previous`, kind: 'RESULT', text: 'Earlier sample', status: 'DROPPED' });
   await nav('Scopes');
-  await page.locator(`[data-scope="${task}/sample"] .node-icon.tone-cyan[title="result"]`).waitFor();
-  await page.locator(`[data-scope="${task}/previous"] .node-icon.tone-muted[title*="dropped"]`).waitFor();
+  await page.locator(`[data-scope="${task}/sample"] .note-mark[aria-label="RESULT"]`).waitFor();
+  await page.locator(`[data-scope="${task}/previous"] .pill:text-is("dropped")`).waitFor();
   const scope = page.locator(`[data-scope="${task}"]`);
   await scope.getByText('blocked', { exact: true }).waitFor();
   await scope.click();
@@ -447,6 +461,7 @@ try {
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   const adopted = await read(task);
   assert(adopted.note.workstream);
+  assert((await read('docs/help')).note.blocked, 'starting work does not release dependents');
   assert.deepEqual(adopted.history.map(n => [n.rev, n.by, n.labels]), [[1, 'AGENT', []], [2, 'USER', ['repo:sample/atlas']]]);
   // The demo deliberately asks for a rerun and simulates the owner merge.
   await page.locator('[data-q]').getByText('Rerun the gate', { exact: true }).click();
@@ -467,7 +482,10 @@ try {
   const labels = ['branch:fab/docs/help/1-document-export'];
   await note({ id: followUp, kind: 'QUESTION', text: 'Include cancelled orders?', options: ['Yes', 'No'], labels });
   await nav('Memory');
-  await page.locator(`[data-note="${followUp}"]`).getByText('Yes', { exact: true }).click();
+  const memoryForm = page.locator(`[data-note="${followUp}"]`);
+  await memoryForm.getByRole('radio', {name:'Yes'}).check();
+  assert.equal((await read(followUp)).note.kind, 'QUESTION');
+  await memoryForm.getByText('Send answer').click();
   const sampleCard = page.locator('[data-col=results] [data-note="atlas/export/sample"]');
   assert.match(await sampleCard.innerText(), /4 of 120.*check:recount/s);
   assert.doesNotMatch(await sampleCard.innerText(), /open|done|blocked|answer/i);
@@ -496,6 +514,8 @@ try {
   await page.locator('.history > .note-body').getByText('Which format?').waitFor();
   const reader = page.locator('dialog.reader');
   assert.equal(await reader.locator('.history > .note-body .note-card-text').innerText(), 'CSV');
+  await reader.locator('.reader-bar').getByRole('img', {name:'DECISION'}).waitFor();
+  await reader.locator('.rev summary').getByRole('img', {name:'QUESTION'}).waitFor();
   await page.keyboard.press('Escape');
   await decision.click();
   await reader.getByText('Only partials', {exact:true}).waitFor();
@@ -531,6 +551,26 @@ try {
   await note({ id: wrapped, kind: 'QUESTION', text: 'Should [we][link] **keep\nall files**?\n\n[link]: https://example.org' });
   await visit('/scopes?scope=' + wrapped);
   assert.equal(await page.locator('.scope-title').innerText(), 'Should we keep');
+  await visit('/scopes?scope=' + files);
+  const rail = page.locator(`.need[data-note="${files}"]`);
+  await rail.getByRole('radio', {name:'*', exact:true}).check();
+  await rail.getByLabel('Answer', {exact:true}).fill('context');
+  await rail.getByRole('link', {name:'Read note & history'}).click();
+  const field = reader.getByLabel('Answer', {exact:true});
+  assert.equal(await field.inputValue(), 'context');
+  assert(await reader.getByRole('radio', {name:'*', exact:true}).isChecked());
+  await reader.getByRole('radio', {name:'Other'}).check();
+  await field.fill('free text');
+  await reader.getByText('Link to revision').click();
+  await reader.getByText('pinned').waitFor();
+  assert.equal(await reader.locator('textarea, input, [data-delete]').count(), 0);
+  await page.goBack();
+  assert.equal(await field.inputValue(), 'free text');
+  assert(await reader.getByRole('radio', {name:'Other'}).isChecked());
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  assert.equal(await rail.getByLabel('Answer', {exact:true}).inputValue(), 'free text');
+  assert.equal((await read(files)).note.kind, 'QUESTION');
   await visit('/#answer-' + files);
   assert.equal(await page.locator(`[data-item^="n:${wrapped}@"] strong`).innerText(), 'Should we keep');
   const compact = page.locator(`[data-item^="n:${files}@"]`);
@@ -557,12 +597,30 @@ try {
   await checkProse(answered.locator('.note-card-question'));
   assert.equal(await answered.locator('.note-card-text').innerText(), '*.*');
   await reader.getByLabel('Close note').click();
-  console.log('✔ Markdown questions, literal wildcard choices, and revision-specific answer context');
+  await visit('/memory?note=' + wrapped);
+  await field.fill('Use the defaults');
+  const answeredHere = reader.getByText('Send answer');
+  const recorded = page.waitForRequest(req => req.url().endsWith('/answer') && req.method() === 'POST');
+  await answeredHere.click();
+  assert.equal((await recorded).postDataJSON().answer, 'Use the defaults');
+  await reader.locator('[data-answered]').waitFor();
+  await reader.locator('.reader-bar [aria-label="DECISION"]').waitFor();
+  assert.equal(await answeredHere.count(), 0);
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'hidden'});
+  console.log('✔ Markdown questions, literal wildcard choices, shared reader draft and live answer receipt');
 
   const monthly = 'docs/monthly';
   const taskTitle = 'Export **monthly** [reports][guide]';
   const taskBrief = '    orders.csv\n    returns.csv\n\n- *Exclude* refunds\n\n[guide]: https://example.org/reports';
   await note({ id: monthly, kind: 'TASK', text: `${taskTitle}\n\n${taskBrief}` });
+  // Two direct waits converge on one indirect wait. The help task has a
+  // second independent blocker. Don't double-count or guess a route.
+  const relatedTask = (id, blockedBy) => note({ id, kind: 'TASK', text: 'Follow-up: ' + id, blockedBy });
+  await relatedTask('docs/template', []);
+  await relatedTask('docs/manual', [monthly, 'docs/template']);
+  await relatedTask('docs/check', [monthly]);
+  await relatedTask('docs/translate', ['docs/manual', 'docs/check']);
   await visit('/memory?note=' + monthly);
   const checkTask = async el => {
     assert.equal(await el.locator('h2 strong').innerText(), 'monthly');
@@ -573,6 +631,12 @@ try {
   await checkTask(current);
   await visit('/scopes?scope=' + monthly);
   assert.equal(await page.locator('.scope-title').innerText(), 'Export monthly reports');
+  const scoped = page.locator(`[data-ready="${monthly}"] a[href^="#note="]`);
+  await scoped.click();
+  await checkTask(current);
+  await reader.getByText('3 waiting').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator(`[data-ready="${monthly}"] a:focus`).waitFor();
   await visit('/');
   await page.locator('[data-queue="Ready"]').first().click();
   const readyRow = page.locator(`[data-item="ready:${monthly}"]`);
@@ -580,6 +644,25 @@ try {
   assert.equal(await readyRow.locator('strong').innerText(), 'Export monthly reports');
   assert.equal(await readyRow.locator('a').count(), 0);
   await checkTask(page.locator(`.inbox-pane [data-ready="${monthly}"] .task-prose`));
+  const pane = page.locator('.inbox-pane');
+  await pane.getByText('3 waiting').waitFor();
+  await pane.getByText('2 directly').waitFor();
+  await pane.getByText('1 more indirectly').click();
+  const indirect = pane.locator('.indirect .dependency');
+  assert.equal(await indirect.locator('.note-path').textContent(), 'docs/translate');
+  await indirect.press('Enter');
+  await reader.getByText('Waiting on 2').waitFor();
+  await reader.locator('.dependency').filter({hasText:'docs/manual'}).click();
+  await reader.getByText('docs/template', {exact:true}).waitFor();
+  await page.goBack();
+  await reader.locator('.dependency:focus').filter({hasText:'docs/manual'}).waitFor();
+  await page.keyboard.press('Escape');
+  await pane.locator('.indirect[open] .dependency:focus').waitFor();
+  assert.equal(await readyRow.getAttribute('aria-pressed'), 'true');
+  await pane.getByText('History & evidence').click();
+  await pane.getByText('Link to revision').waitFor();
+  assert.equal(await reader.count(), 0);
+  assert.equal(await pane.locator('.task-prose').count(), 1);
   await page.locator(`.inbox-pane [data-start="${monthly}"]`).click();
   assert.equal(await page.locator('[name=title]').inputValue(), taskTitle);
   assert.equal(await page.locator('[name=brief]').inputValue(), taskBrief.trim());
@@ -587,6 +670,85 @@ try {
   await standalone.waitFor();
   console.log('✔ Ready renders the TASK title and brief separately and preserves both in the composer');
 
+  // A repeat visit to the same note must not overwrite the original
+  // entry's focus, folds and scroll. Forward is still nested inspection.
+  const dep = id => reader.locator('.dependency').filter({hasText:id});
+  for (const source of ['deep link', 'board']) {
+    if (source === 'board') {
+      await visit('/memory');
+      await page.locator(`[data-note="${monthly}"] .read-card`).click();
+    } else {
+      await visit('/memory?note=' + encodeURIComponent(monthly));
+    }
+    await reader.getByText('1 more indirectly').click();
+    await dep('docs/translate').focus();
+    const top = await reader.evaluate(el => el.scrollTop);
+    await page.keyboard.press('Enter');
+    await dep('docs/manual').click();
+    assert.equal(await dep(monthly).locator('strong').innerText(), 'Export monthly reports');
+    await dep(monthly).click();
+    await reader.getByText('1 more indirectly').waitFor();
+    if (await reader.locator('.indirect[open]').count()) await reader.getByText('1 more indirectly').click();
+    await dep('docs/check').click();
+    await dep(monthly).waitFor();
+    await page.goBack();
+    await dep('docs/check').and(reader.locator(':focus')).waitFor();
+    await page.goForward();
+    await dep(monthly).waitFor();
+    assert.equal(await reader.locator('[data-delete]').count(), 0);
+    await reader.getByRole('button', {name:'Back'}).waitFor();
+    await page.keyboard.press('Escape');
+    await dep('docs/check').waitFor();
+    for (const focus of [monthly, 'docs/manual', 'docs/translate']) {
+      await page.goBack();
+      await reader.locator('.dependency:focus').filter({hasText:focus}).waitFor();
+    }
+    await reader.locator('.indirect[open]').waitFor();
+    assert.equal(await reader.evaluate(el => el.scrollTop), top);
+    await reader.locator('[data-delete]').waitFor();
+    if (source === 'deep link') {
+      // Leaving through an ordinary page link pushes, unlike Back/Escape.
+      await reader.locator('.indirect summary').click();
+      const scope = reader.getByRole('link', {name:'Open scope'});
+      await scope.focus();
+      const latest = await reader.evaluate(el => el.scrollTop);
+      await scope.press('Enter');
+      await page.locator('.scope-title').waitFor();
+      await page.goBack();
+      await scope.and(reader.locator(':focus')).waitFor();
+      assert.equal(await reader.locator('.indirect[open]').count(), 0);
+      assert.equal(await reader.evaluate(el => el.scrollTop), latest);
+    } else {
+      const fold = reader.locator('.indirect summary');
+      await fold.click();
+      await reader.locator('.indirect:not([open])').waitFor();
+      await page.goBack();
+      await reader.waitFor({state:'hidden'});
+      await page.goForward();
+      await reader.locator('.indirect:not([open]) summary:focus').waitFor();
+      // Forward should also reflect a later visit ending on a direct
+      // dependency without activating it or changing any disclosure.
+      await dep('docs/manual').focus();
+      await reader.evaluate(el => { el.scrollTop = 0; });
+      await page.goBack();
+      await reader.waitFor({state:'hidden'});
+      await page.goForward();
+      await reader.locator('.dependency:focus').filter({hasText:'docs/manual'}).waitFor();
+      assert.equal(await reader.evaluate(el => el.scrollTop), 0);
+      assert.equal(await reader.locator('.indirect[open]').count(), 0);
+    }
+  }
+  await note({ id:'docs/check/one', kind:'QUESTION', blocking:true, text:'May I ~~publish this\nnow~~ defer this?' });
+  await note({ id:'docs/check/naming', kind:'QUESTION', text:'A long title '.repeat(60) });
+  await visit('/memory?note=docs/check');
+  assert.equal(await dep('docs/check/one').locator('strong').innerText(), 'May I defer this?');
+  await visit('/scopes?scope=docs/check');
+  const segment = page.locator('[data-scope="docs/check/naming"] .note-path');
+  assert(await segment.evaluate(el => el.scrollWidth <= el.clientWidth));
+  console.log('✔ history entry isolation, Back/Forward controls, dependency Markdown and scope truncation');
+
+  await visit('/memory');
+  await standalone.waitFor();
   // The sticky nav stays available far down Memory. Start at the first still.
   await page.setViewportSize({ width: 375, height: 680 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
@@ -632,7 +794,7 @@ try {
   assert.deepEqual(errors, []);
   console.log('✔ Move refuses a collision, follows the new path and moves the subtree');
 
-  // Discuss stops at navigation. The same path is a TASK, scope and workstream.
+  // Discussions stops at navigation. The same path is a TASK, scope and workstream.
   const triage = 'fab/intake/triage-box';
   const writes = [];
   const recordWrite = req => { if (req.method() !== 'GET') writes.push(req.url()); };
@@ -645,15 +807,15 @@ try {
     [`/ws/${triage}`, 'workstream', triage],
   ]) {
     await visit(source);
-    const link = page.getByRole('link', { name: 'Discuss', exact: true });
-    const target = `/conversations?kind=${kind}&ref=${encodeURIComponent(ref)}`;
+    const link = page.getByRole('link', { name: 'Discussions', exact: true });
+    const target = `/conversations?path=${encodeURIComponent(ref)}`;
     assert.equal(await link.getAttribute('href'), target);
     await link.click();
     await page.waitForURL(target);
   }
   page.off('request', recordWrite);
   assert.deepEqual(writes, []);
-  console.log('✔ Discuss links for TASK, QUESTION, DECISION, scope and workstream navigate without writes');
+  console.log('✔ Discussions links for TASK, QUESTION, DECISION, scope and workstream navigate without writes');
 
   // A waiting builder links to the same answer card on both pages.
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -679,7 +841,9 @@ try {
     await page.locator('.need:target').waitFor();
     assert.equal(await page.locator('.need:target').getAttribute('data-note'), `${triage}/shape`);
   }
-  await shape.getByText('One box', { exact: true }).click();
+  await shape.getByRole('radio', { name: /One box/ }).check();
+  assert.equal((await read(triage + '/shape')).note.kind, 'QUESTION');
+  await shape.getByText('Send answer').click();
   await page.locator('.page-title-row').getByText('Gate', { exact: true }).waitFor();
   assert.equal(await page.locator('.waiting-on').count(), 0);
   assert.deepEqual(errors, []);
@@ -694,7 +858,11 @@ try {
   uploads[3].data = uploads[4].data = await clip(390, 844);
   uploads[3].caption = 'A longer explanation of the first alternative that wraps across multiple lines on a phone.';
   await note({ id: 'gallery', kind: 'TASK', text: 'Review screenshots' });
-  await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?', options: ['Last layout'], blocking: true, uploads });
+  // Give the choice list enough height to place Send under the
+  // backdrop, not under the image, in the compact phone reader.
+  await note({ id: 'gallery/layout', kind: 'QUESTION', text: 'Which layout?',
+    options: ['First layout with separate tabs', 'Second layout with a sidebar', 'Third layout with cards', 'Last layout'],
+    blocking: true, uploads });
   await page.setViewportSize({width: 390, height: 760});
   await visit('/');
   await page.locator('[data-queue="Questions"]').click();
@@ -877,7 +1045,7 @@ try {
   await gallery.getByRole('radio', { name: /Last layout/ }).check();
   const lastLayout = gallery.getByText('Send answer');
   const spot = await lastLayout.evaluate(button => {
-    scrollBy(0, button.getBoundingClientRect().top - 610);
+    button.closest('dialog').scrollBy(0, button.getBoundingClientRect().top - 610);
     const rect = button.getBoundingClientRect();
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
     if (!button.contains(document.elementFromPoint(x, y))) throw Error('answer not exposed');
@@ -932,8 +1100,8 @@ try {
   const moved = await page.request.post('/v1/scopes/gallery%2Fexport/move', { data: { to: 'archive/export' } });
   assert.equal(moved.status(), 200, await moved.text());
   await visit('/memory?note=archive%2Fexport');
-  await reader.getByRole('link', { name: 'docs/view · rev 1' }).click();
-  await reader.getByRole('link', { name: 'archive/export/check · rev 3 · image #2' }).click();
+  await reader.getByRole('link', { name: 'DECISION docs/view · rev 1' }).click();
+  await reader.getByRole('link', { name: /archive\/export\/check · rev 3 · image #2/ }).click();
   const checkLanding = async () => {
     await reader.locator('.pinned-image img').evaluate(img => img.decode());
     assert(await reader.evaluate(el => {

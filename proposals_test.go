@@ -61,6 +61,11 @@ func TestConversationProposal(t *testing.T) {
 	call(t, srv, "POST", path+"/accept", req, 200, nil)
 	call(t, srv, "POST", path+"/accept", req, 409, nil)
 	call(t, srv, "POST", path, req, 409, nil)
+	var detail struct{ Origin string }
+	call(t, srv, "GET", "/v1/notes/atlas%2Fexport", nil, 200, &detail)
+	if detail.Origin != "/conversations/"+id+"?turn=1" {
+		t.Fatalf("expected original proposal turn, got %q", detail.Origin)
+	}
 	n, hist, err := st.Note(ctx, "atlas/export")
 	if err != nil || len(hist) != 1 || n.Text != "Export\nOnly public archives" || n.By != "USER" || !slices.Equal(n.Evidence, []string{"pr#1"}) {
 		t.Fatal(hist, err)

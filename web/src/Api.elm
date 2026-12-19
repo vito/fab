@@ -122,7 +122,7 @@ module Api exposing
     , isKnowledge
     , revisionKey
     , memoryHref
-    , noteHref
+    , Dependency
     , readHref
     , hasBody
     , short
@@ -263,18 +263,6 @@ readHref path =
 hasBody : String -> Bool
 hasBody =
     String.trim >> String.contains "\n"
-
-
-{-| noteHref is where a note leads: its workstream's page, or the scopes
-view at it.
--}
-noteHref : String -> Bool -> String
-noteHref id isWorkstream =
-    if isWorkstream then
-        wsHref id
-
-    else
-        scopeHref id
 
 
 {-| cloudUrl is the Dagger Cloud link to a trace (and a span in it), as
@@ -748,6 +736,7 @@ feedEntry =
 type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
+    , origin : String
     , steers : List String
     , resultsSince : Int
     , parents : List String
@@ -769,6 +758,7 @@ workstreamDetail =
     D.succeed WorkstreamDetail
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
+        |> andMap (str "origin")
         |> andMap (strs "steers")
         |> andMap (time "resultsSince")
         |> andMap (strs "parents")
@@ -1474,7 +1464,7 @@ alwaysAllow p ruleScope save =
 
 
 type alias NoteLink =
-    { ref : String, id : String, rev : Int, image : Int }
+    { ref : String, id : String, rev : Int, image : Int, kind : String }
 
 
 type alias NoteFile =
@@ -1505,6 +1495,7 @@ type alias Note =
     , updatedAt : Int
     , scope : String
     , workstream : Bool
+    , ready : Bool
     , blocked : Bool
     , blockedOn : List String
     , blockedBy : List String
@@ -1518,7 +1509,7 @@ note =
     D.succeed Note
         |> andMap (str "citation")
         |> andMap (opt "files" (D.list (D.map5 NoteFile (str "name") (int "size") (str "type") (str "caption") (str "sha256"))) [])
-        |> andMap (opt "links" (D.list (D.map4 NoteLink (str "ref") (str "id") (int "rev") (int "image"))) [])
+        |> andMap (opt "links" (D.list (D.map5 NoteLink (str "ref") (str "id") (int "rev") (int "image") (str "kind"))) [])
         |> andMap (opt "images" Images.decoder [])
         |> andMap (str "answeredQuestion")
         |> andMap (str "id")
@@ -1539,6 +1530,7 @@ note =
         |> andMap (time "updatedAt")
         |> andMap (str "scope")
         |> andMap (bool "workstream")
+        |> andMap (bool "ready")
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
         |> andMap (strs "blockedBy")
@@ -1587,19 +1579,32 @@ getNotes params =
     get ("/v1/notes" ++ query params) (D.field "notes" (D.list note))
 
 
+type alias Dependency =
+    { id : String, kind : String, title : String, blockers : Int, via : String, viaKind : String }
+
+
+dependencies : String -> Decoder (List Dependency)
+dependencies field =
+    opt field (D.list (D.map6 Dependency (str "id") (str "kind") (str "title") (int "blockers") (str "via") (str "viaKind"))) []
+
+
 type alias NoteHistory =
     { note : Note
+    , blockers : List Dependency
+    , waiting : List Dependency
     , history : List Note
     , pinned : Bool
     , image : Int
     , revisionCitation : String
+    , origin : String
     }
 
 
 getNote : String -> (Result Error NoteHistory -> msg) -> Cmd msg
 getNote id =
     get ("/v1/notes/" ++ escape id)
-        (D.map5 NoteHistory (D.field "note" note) (opt "history" (D.list note) []) (bool "pinned") (int "image") (str "revisionCitation"))
+        (D.map8 NoteHistory (D.field "note" note) (dependencies "blockers") (dependencies "waiting")
+            (opt "history" (D.list note) []) (bool "pinned") (int "image") (str "revisionCitation") (str "origin"))
 
 
 {-| NoteAnswered is where an answer to a QUESTION note went.
@@ -1750,6 +1755,7 @@ type alias Scope =
     , status : String
     , title : String
     , titleSource : String
+    , origin : String
     , hasBody : Bool
     , answered : Bool
     , phase : String
@@ -1775,6 +1781,7 @@ scope =
         |> andMap (str "status")
         |> andMap (str "title")
         |> andMap (str "titleSource")
+        |> andMap (str "origin")
         |> andMap (bool "hasBody")
         |> andMap (bool "answered")
         |> andMap (str "phase")

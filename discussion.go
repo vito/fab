@@ -3,11 +3,45 @@ package fab
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
+
+// Match the first turn of an accepted creation, never a mention or a
+// subsequent edit. Check the note instance as paths can be reused after
+// deletion. Resolve moves and require the conversation still to exist.
+// An empty path fetches the whole Scopes projection in one query.
+func (s *server) origins(r *http.Request, path string, notes map[string]Note) (map[string]string, error) {
+	if r.Header.Get("X-Fab-Client") == "chief" {
+		return nil, nil
+	}
+	rows, err := s.st.db.QueryContext(r.Context(), `SELECT coalesce(f.id,p.target), p.record ->> '$.note.createdAt', t.id, t.turn
+		FROM conversation_proposals p LEFT JOIN former_paths f ON f.old=p.target
+		JOIN conversation_turns t ON t.id=p.conversation AND t.turn=p.record ->> '$.turns[0]'
+		WHERE (?1='' OR coalesce(f.id,p.target)=?1) AND NOT p.pending
+		AND p.record ->> '$.state'='accepted' AND p.record ->> '$.operation' IS NULL
+		AND p.record ->> '$.note.rev'=1 AND p.record ->> '$.base' IS NULL`, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	links := map[string]string{}
+	for rows.Next() {
+		var id, created string
+		var t turn
+		if err := rows.Scan(&id, &created, &t.ID, &t.Number); err != nil {
+			return nil, err
+		}
+		if n, ok := notes[id]; ok && n.CreatedAt.Format(time.RFC3339Nano) == created {
+			links[id] = t.source()
+		}
+	}
+	return links, rows.Err()
+}
 
 // Resolve paths against current objects, not against a copy of notes made
 // when the conversation ran. A TASK and its execution share a single path.

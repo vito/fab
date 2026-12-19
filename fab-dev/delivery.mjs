@@ -133,12 +133,12 @@ try {
   const toggle = withdrawn.locator('.result-toggle');
   await toggle.getByText('Dropped').waitFor();
   await page.evaluate(() => document.fonts.ready);
-  assert.equal(await toggle.locator('strong').innerText(), 'orders/one');
+  assert.equal(await toggle.locator('.note-ref:has([aria-label="RESULT"])').innerText(), 'orders/one');
   assert.match(await toggle.locator('.result-excerpt').innerText(), /March sales/);
   assert((await toggle.boundingBox()).height < 130);
   const headings = page.locator('.result-toggle strong');
   const excerpts = page.locator('.result-toggle .result-excerpt');
-  assert.deepEqual((await headings.allTextContents()).slice(1), [paragraph, 'Title', paragraph]);
+  assert.deepEqual(await headings.allTextContents(), [paragraph, 'Title', paragraph]);
   assert.deepEqual((await excerpts.allTextContents()).slice(1), ['Still current.', 'Results.', 'More results.']);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await toggle.click();

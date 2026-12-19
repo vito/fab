@@ -527,6 +527,11 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	origins, err := s.origins(r, id, x.Notes)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	// Its TASK note, with what holds it up (derived), and the workstreams
 	// enclosing it, nearest first.
 	var task *NoteView
@@ -584,6 +589,7 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"resultsSince": resultsSince,
 		"steers":       steers,
 		"task":         task,
+		"origin":       origins[id],
 		"parents":      parents,
 		"workstream":   ws,
 		"session":      session,
@@ -964,7 +970,13 @@ func (s *server) getNote(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"note": view, "history": hist})
+	origins, err := s.origins(r, n.ID, map[string]Note{n.ID: n})
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	blockers, waiting := x.dependencies(n.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"origin": origins[n.ID], "note": view, "history": hist, "blockers": blockers, "waiting": waiting})
 }
 
 // needs returns active waits and, separately, all other open questions.
@@ -1056,21 +1068,19 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 	for i, v := range decisions {
 		scopes[positions[i]].Answered = v.AnsweredQuestion != ""
 	}
+	origins, err := s.origins(r, "", x.Notes)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	for i := range scopes {
 		node := &scopes[i]
+		node.Origin = origins[node.Path]
 		if node.Answered || !node.HasBody {
 			continue
 		}
-		// Usually only the opening paragraph can affect a label. A link
-		// reference in it can use a definition anywhere in the document.
-		body := x.Notes[node.Path].Text
-		if strings.Contains(node.Title, "[") && strings.Contains(body, "]:") {
-			node.TitleSource = body
-		} else if node.Kind != "TASK" {
-			lead, _, _ := strings.Cut(body, "\n\n")
-			if lead != node.Title {
-				node.TitleSource = lead
-			}
+		if source := titleSource(x.Notes[node.Path]); source != node.Title {
+			node.TitleSource = source
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"scopes": scopes})

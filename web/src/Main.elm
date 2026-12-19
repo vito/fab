@@ -10,10 +10,14 @@ import Api
 import Browser
 import Browser.Dom as Dom
 import Browser.Navigation as Nav
+import Delete
+import Dict
 import Html exposing (Html, a, button, div, input, nav, span, text)
 import Html.Attributes exposing (attribute, class, classList, href, placeholder, style, title, type_, value)
 import Html.Events exposing (onClick, onInput)
 import Icon
+import Needs
+import NoteRef
 import Json.Decode as D
 import Page.Conversations as Chats
 import Page.Home as Home
@@ -34,6 +38,12 @@ import Url exposing (Url)
 
 
 -- PORTS (see static/boot.js)
+
+
+port pushReader : ( String, Int ) -> Cmd msg
+
+
+port readerDepth : (Int -> msg) -> Sub msg
 
 
 port setTheme : String -> Cmd msg
@@ -110,7 +120,8 @@ type alias Model =
     , url : Url
     , reading : Maybe (Result Api.Error Api.NoteHistory)
     , request : Int
-    , pushedReader : Bool
+    , readerCards : Needs.Model
+    , depth : Int
     , page : Page
     , visit : Int
     , chats : Chats.Model
@@ -130,8 +141,10 @@ type alias Model =
 type Msg
     = UrlRequested Browser.UrlRequest
     | UrlChanged Url
+    | ReaderDepth Int
     | OnPage Int PageMsg
     | ReadNote Int (Result Api.Error Api.NoteHistory)
+    | ReaderAnswer Int Needs.Msg
     | CloseNote
     | DeleteNote Api.Note
     | GotZone Time.Zone
@@ -187,7 +200,7 @@ init raw url key =
             route shared url
 
         model =
-            { shared = shared, url = url, reading = Nothing, request = 0, pushedReader = False, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
+            { shared = shared, url = url, reading = Nothing, request = 0, readerCards = Needs.init, depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0, page = page, visit = 0, chats = Chats.init raw, stream = Nothing, activity = Activity.init, live = False, reconnecting = False, gen = 0, themes = flags.themes, theme = flags.theme, dark = flags.dark, picker = False, filter = "" }
     in
     ( model, Cmd.batch [ Cmd.map (OnPage model.visit) cmd, Task.perform GotZone Time.here ] )
         |> follow
@@ -430,7 +443,7 @@ changeUrl : Url -> Model -> ( Model, Cmd Msg )
 changeUrl url model =
     let
         next =
-            { model | url = url, reading = Nothing, picker = False, pushedReader = model.pushedReader && overlay && noteId url /= "" }
+            { model | url = url, reading = Nothing, picker = False, depth = if noteId url == "" then 0 else model.depth }
 
         overlay =
             (noteId url /= "" || noteId model.url /= "") && url.path == model.url.path && url.query == model.url.query
@@ -444,9 +457,15 @@ changeUrl url model =
                 setPage next page
 
             Nothing ->
-                route model.shared url
-                    |> setPage { next | visit = model.visit + 1, gen = model.gen + 1 }
-                    |> follow
+                let
+                    ( fresh, cmd ) =
+                        route model.shared url
+                            |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1 }
+
+                    ( cards, _ ) = readerState model
+                    ( _, store ) = readerState fresh
+                in
+                follow ( store (Needs.nextVisit cards), cmd )
     )
         |> loadReader
 
@@ -470,11 +489,23 @@ closeReader model =
         url = model.url
         params = Maybe.withDefault "" url.query |> String.split "&" |> List.filter (not << String.startsWith "note=") |> String.join "&"
     in
-    if model.pushedReader then
+    if model.depth > 0 then
         Nav.back model.shared.key 1
 
     else
         Nav.replaceUrl model.shared.key (Url.toString { url | fragment = Nothing, query = if params == "" then Nothing else Just params })
+
+
+-- When the same question is also on the page, share its selection,
+-- context, in-flight guard and receipt with the overlay.
+readerState : Model -> ( Needs.Model, Needs.Model -> Model )
+readerState model =
+    case model.page of
+        Home m -> ( m.cards, \cards -> { model | page = Home { m | cards = cards } } )
+        Scopes m -> ( m.cards, \cards -> { model | page = Scopes { m | cards = cards } } )
+        Workstream m -> ( m.cards, \cards -> { model | page = Workstream { m | cards = cards } } )
+        Memory m -> ( m.cards, \cards -> { model | page = Memory { m | cards = cards } } )
+        _ -> ( model.readerCards, \cards -> { model | readerCards = cards } )
 
 
 reader : Model -> Html Msg
@@ -486,23 +517,36 @@ reader model =
                 Just (Ok h) -> h.note.id
                 _ -> id
 
+        editing = not (Dict.isEmpty model.chats.review.edits)
+
+        scopeHref =
+            case model.page of
+                Scopes m -> Scopes.scopeHref m path
+                _ -> Api.scopeHref path
+
         delete =
             case model.page of
-                Memory _ -> Just DeleteNote
+                Memory m ->
+                    if Delete.isOpen m.delete || model.depth > 1 then Nothing else Just DeleteNote
                 _ -> Nothing
     in
     if id == "" then
         Ui.none
 
     else
-        Html.node "note-reader" []
+        Html.node "note-reader" [ attribute "data-id" id ]
             [ Html.node "dialog"
                 [ class "reader", attribute "aria-label" ("Note " ++ path)
                 , Html.Events.preventDefaultOn "cancel" (D.succeed ( CloseNote, True ))
                 ]
                 [ div [ class "reader-bar" ]
-                    [ Ui.icon Icon.notebookPen
-                    , span [ class "mono grow" ] [ text path ]
+                    [ Ui.when (model.depth > 0)
+                        (button [ class "btn btn-ghost", onClick CloseNote, attribute "aria-label" "Back" ] [ Ui.icon Icon.arrowLeft ])
+                    , span [ class "grow" ]
+                        [ case model.reading of
+                            Just (Ok h) -> NoteRef.pair h.note.kind path
+                            _ -> Ui.mono path
+                        ]
                     , button [ class "btn btn-ghost", onClick CloseNote, attribute "aria-label" "Close note" ] [ Ui.icon Icon.x ]
                     ]
                 , case model.reading of
@@ -513,7 +557,9 @@ reader model =
                         else
                             Ui.errorBanner (if e.status == 404 then "Note not found. It may have moved or been deleted." else e.message)
 
-                    Just (Ok h) -> Memory.reader model.shared delete h
+                    Just (Ok h) ->
+                        Memory.reader model.shared editing scopeHref delete
+                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer editing (Tuple.first (readerState model)) h.note)) h
                 ]
             ]
 
@@ -535,10 +581,22 @@ update msg model =
             if String.startsWith "/v1/" url.path || String.startsWith "/r/" url.path || String.startsWith "/static/" url.path then
                 ( model, Nav.load (Url.toString url) )
 
+            else if url == model.url && noteId url /= "" then
+                ( model, Cmd.none )
+
+            else if noteId url /= "" && url.path == model.url.path && url.query == model.url.query then
+                let
+                    -- A deep link has no Back button but is still a parent.
+                    depth = if noteId model.url == "" then 1 else max 1 model.depth + 1
+                    ( next, cmd ) = changeUrl url { model | depth = depth }
+                in
+                ( next, Cmd.batch [ pushReader ( Url.toString url, depth ), cmd ] )
+
             else
-                ( { model | picker = False, pushedReader = noteId url /= "" && noteId model.url == "" }
-                , Nav.pushUrl shared.key (Url.toString url)
-                )
+                ( { model | picker = False, depth = 0 }, Nav.pushUrl shared.key (Url.toString url) )
+
+        ReaderDepth depth ->
+            ( { model | depth = depth }, Cmd.none )
 
         UrlRequested (Browser.External href) ->
             ( model, Nav.load href )
@@ -548,10 +606,29 @@ update msg model =
 
         ReadNote request result ->
             if request == model.request && noteId model.url /= "" then
-                ( { model | reading = Just result }, Cmd.none )
+                let
+                    ( cards, store ) = readerState model
+                    next =
+                        case result of
+                            Ok h -> if h.pinned then model else store (Needs.syncNotes [ h.note ] cards)
+                            Err _ -> model
+                in
+                ( { next | reading = Just result }, Cmd.none )
 
             else
                 ( model, Cmd.none )
+
+        ReaderAnswer visit event ->
+            let
+                ( cards, store ) = readerState model
+                ( next, cmd, outs ) = Needs.update event cards
+            in
+            if visit /= model.visit then
+                ( model, Cmd.none )
+            else if List.member Needs.Reload outs then
+                reload (store next) |> loadReader
+            else
+                ( store next, Cmd.map (ReaderAnswer visit) cmd )
 
         CloseNote ->
             ( model, closeReader model )
@@ -575,7 +652,17 @@ update msg model =
         Feed "needs.changed" ->
             case model.page of
                 Workstream m ->
-                    Workstream.reloadNeeds m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg) |> setPage model
+                    let
+                        refreshed =
+                            Workstream.reloadNeeds m
+                                |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg)
+                                |> setPage model
+                    in
+                    -- Pins have no live dependencies. Moves and deletions
+                    -- come through the full refresh below.
+                    case model.reading of
+                        Just (Ok h) -> if h.pinned then refreshed else loadReader refreshed
+                        _ -> loadReader refreshed
 
                 _ ->
                     ( model, Cmd.none )
@@ -672,6 +759,7 @@ subscriptions model =
         , case model.page of
             Home _ -> Sub.map (HomeMsg >> OnPage model.visit) Home.subscriptions
             _ -> Sub.none
+        , readerDepth ReaderDepth
         , feed Feed
         , live Live
         , Sub.map ActivityMsg (Activity.subscriptions model.live)
