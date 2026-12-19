@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
@@ -582,10 +583,239 @@ func TestProposalConflictsAndValidation(t *testing.T) {
 	for _, bad := range []NoteInput{
 		{ID: "other/q", Kind: "QUESTION", Text: "Orphan?"},
 		{ID: "other", Kind: "TASK", Text: "Missing dependency", BlockedBy: []string{"missing"}},
+		{ID: "other-ctx", Kind: "TASK", Text: "Missing context", Context: []string{"missing/scope"}},
 	} {
 		req = proposalRequest{Turn: 1, Note: bad}
 		req.Version = change("propose", req, nil).Version
 		change("accept", req, ErrInvalidNote{})
 		change("dismiss", req, nil)
+	}
+}
+
+func TestProposalContext(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	id, err := s.accept(ctx, "", "Context proposals", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "dagger/dsl/grammar", Kind: "DECISION", By: "USER", Text: "Grammar"})
+
+	// Guardrail fires on propose.
+	if _, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Note: NoteInput{ID: "dang/dsl", Kind: "TASK", Text: "Bad", Context: []string{"dang"}},
+	}); !errors.As(err, new(ErrInvalidNote)) {
+		t.Fatalf("ancestor context on propose: %v", err)
+	}
+
+	// Propose with context, refine text without context (must preserve), then accept.
+	p, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Note: NoteInput{ID: "dang/dsl", Kind: "TASK", Text: "Implement DSL", Context: []string{"dagger/dsl"}},
+	})
+	if err != nil || !slices.Equal(p.Note.Context, []string{"dagger/dsl"}) {
+		t.Fatalf("propose: %+v %v", p.Note, err)
+	}
+	p, err = r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Version: p.Version, Note: NoteInput{ID: "dang/dsl", Kind: "TASK", Text: "Implement DSL v2"},
+	})
+	if err != nil || !slices.Equal(p.Note.Context, []string{"dagger/dsl"}) {
+		t.Fatalf("refine lost context: %+v %v", p.Note, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{
+		Version: p.Version, Note: NoteInput{ID: "dang/dsl"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := s.Note(ctx, "dang/dsl")
+	if err != nil || !slices.Equal(saved.Context, []string{"dagger/dsl"}) {
+		t.Fatalf("accepted note context: %+v %v", saved.Context, err)
+	}
+
+	// Moving the sole note out of a referenced context namespace is refused.
+	if _, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Operation: "move", To: "dagger/trace-dsl/grammar", Reason: "Rename",
+		Note: NoteInput{ID: "dagger/dsl/grammar"},
+	}); !errors.Is(err, errMoveConflict) {
+		t.Fatalf("expected conflict when moving sole note out of context namespace, got %v", err)
+	}
+	// Moving the parent scope of a context target includes dang/dsl as a reference.
+	putNotes(t, r, NoteInput{ID: "dagger/dsl", Kind: "TASK", Text: "Umbrella"})
+	mvScope, err := r.changeProposal(ctx, id, "propose", proposalRequest{
+		Turn: 1, Operation: "move", To: "dagger/dsl2", Reason: "Rename scope",
+		Note: NoteInput{ID: "dagger/dsl"},
+	})
+	if err != nil || mvScope.Move == nil || !slices.Contains(mvScope.Move.References, "dang/dsl") {
+		t.Fatalf("move preview missing context reference: %+v %v", mvScope.Move, err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{
+		Version: mvScope.Version, Operation: "move", Note: NoteInput{ID: "dagger/dsl"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err = s.Note(ctx, "dang/dsl")
+	if err != nil || !slices.Equal(saved.Context, []string{"dagger/dsl2"}) {
+		t.Fatalf("accepted move did not rewrite context: %+v %v", saved.Context, err)
+	}
+}
+
+func TestProposalMutualContextAcceptance(t *testing.T) {
+	ctx := t.Context()
+	srv, r, _ := apiServerWith(t)
+	s := r.Store
+	id, err := s.accept(ctx, "", "Mutual context", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	propose := func(in NoteInput) proposal {
+		t.Helper()
+		p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: in})
+		if err != nil {
+			t.Fatalf("propose %s: %v", in.ID, err)
+		}
+		return p
+	}
+	readiness := func() map[string]string {
+		t.Helper()
+		var out struct {
+			Reasons map[string]string `json:"reasons"`
+		}
+		call(t, srv, "GET", chats+"/"+id+"/proposals?readiness=", nil, 200, &out)
+		return out.Reasons
+	}
+
+	// 1. Flagship informed-upstream + blocked downstream drafted in one turn.
+	up := propose(NoteInput{ID: "dang/rescue", Kind: "TASK", Text: "Dang rescue", Labels: []string{"repo:vito/dang"}, Context: []string{"dagger/engine/rescue"}})
+	down := propose(NoteInput{ID: "dagger/engine/rescue", Kind: "TASK", Text: "Engine rescue", Labels: []string{"repo:dagger/dagger"}, BlockedBy: []string{"dang/rescue"}})
+
+	reasons := readiness()
+	if reasons[up.Version] != "Missing context target" {
+		t.Fatalf("upstream readiness = %q, want Missing context target", reasons[up.Version])
+	}
+	if reasons[down.Version] != "Blocked by dependencies" {
+		t.Fatalf("downstream readiness = %q, want Blocked by dependencies", reasons[down.Version])
+	}
+
+	// Accept upstream first (satisfied by pending downstream draft in same conversation).
+	acceptedUp, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: up.Version, Note: NoteInput{ID: "dang/rescue"}})
+	if err != nil {
+		t.Fatalf("accept upstream: %v", err)
+	}
+	// Starting upstream before downstream is accepted is refused.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{"path": "dang/rescue", "acceptedVersion": acceptedUp.Version}, 400, nil)
+	// Moving the still-pending downstream draft while accepted upstream references it is refused.
+	ps, err := s.proposals(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setMoveVersions(ps)
+	var downMoveVer string
+	for _, p := range ps {
+		if p.Note.ID == "dagger/engine/rescue" {
+			downMoveVer = p.MoveVersion
+		}
+	}
+	if _, err := r.changeProposal(ctx, id, "move", proposalRequest{
+		Turn: 1, Version: downMoveVer, Note: NoteInput{ID: "dagger/engine/rescue"}, To: "dagger/core/rescue", Reason: "Move",
+	}); !errors.Is(err, errMoveConflict) {
+		t.Fatalf("moving referenced pending draft should fail with conflict, got %v", err)
+	}
+	// Editing accepted upstream text (omitting context) while downstream is pending succeeds.
+	if _, err := s.PutNote(ctx, NoteInput{ID: "dang/rescue", Kind: "TASK", Text: "Dang rescue v2"}); err != nil {
+		t.Fatalf("edit upstream while peer draft pending: %v", err)
+	}
+
+	// Accept downstream second; now both exist and upstream is READY.
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: down.Version, Note: NoteInput{ID: "dagger/engine/rescue"}}); err != nil {
+		t.Fatalf("accept downstream: %v", err)
+	}
+	x, err := s.NoteIndex(ctx)
+	if err != nil || !x.Ready("dang/rescue") || !x.Blocked("dagger/engine/rescue") {
+		t.Fatalf("after accepting both: ready=%v blocked=%v err=%v", x.Ready("dang/rescue"), x.Blocked("dagger/engine/rescue"), err)
+	}
+
+	// 2. Symmetric parallel context peers drafted in one turn.
+	pA := propose(NoteInput{ID: "dang/typed", Kind: "TASK", Text: "Dang typed", Labels: []string{"repo:vito/dang"}, Context: []string{"dagger/engine/typed"}})
+	pB := propose(NoteInput{ID: "dagger/engine/typed", Kind: "TASK", Text: "Engine typed", Labels: []string{"repo:dagger/dagger"}, Context: []string{"dang/typed"}})
+	reasons = readiness()
+	if reasons[pA.Version] != "Missing context target" || reasons[pB.Version] != "Missing context target" {
+		t.Fatalf("symmetric readiness before accept: %+v", reasons)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: pA.Version, Note: NoteInput{ID: "dang/typed"}}); err != nil {
+		t.Fatalf("accept peer A: %v", err)
+	}
+	// Once A is accepted, B's context target exists so B is ready.
+	if r := readiness()[pB.Version]; r != "" {
+		t.Fatalf("peer B readiness after A accepted = %q, want empty (ready)", r)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: pB.Version, Note: NoteInput{ID: "dagger/engine/typed"}}); err != nil {
+		t.Fatalf("accept peer B: %v", err)
+	}
+
+	// 3. Dismissing a referenced pending draft cleans up the accepted note's unfulfilled context.
+	p1 := propose(NoteInput{ID: "dang/drop-test", Kind: "TASK", Text: "Drop test", Context: []string{"dagger/drop-peer"}})
+	p2 := propose(NoteInput{ID: "dagger/drop-peer", Kind: "TASK", Text: "Peer to dismiss"})
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: p1.Version, Note: NoteInput{ID: "dang/drop-test"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.changeProposal(ctx, id, "dismiss", proposalRequest{Version: p2.Version, Note: NoteInput{ID: "dagger/drop-peer"}}); err != nil {
+		t.Fatal(err)
+	}
+	cleaned, hist, err := s.Note(ctx, "dang/drop-test")
+	if err != nil || len(cleaned.Context) != 0 || len(hist) != 2 {
+		t.Fatalf("dismissing referenced draft should prune dangling context: context=%v revs=%d err=%v", cleaned.Context, len(hist), err)
+	}
+}
+
+func TestLegacyProposalWithoutContextField(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	id, err := s.accept(ctx, "", "Legacy proposal", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := s.PutNote(ctx, NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Insert a pre-change pending revision proposal whose JSON omits "context" on both base and note.
+	legacyNoteJSON := func(n Note) string {
+		raw, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "context")
+		out, _ := json.Marshal(m)
+		return string(out)
+	}
+	draft := base
+	draft.Text = "Export orders as CSV"
+	record := `{"version":"legacy-v1","state":"pending","turns":[1],"base":` + legacyNoteJSON(base) + `,"note":` + legacyNoteJSON(draft) + `}`
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO conversation_proposals(conversation,target,pending,record) VALUES(?,?,1,?)`, id, base.ID, record); err != nil {
+		t.Fatal(err)
+	}
+
+	ps, err := s.proposals(ctx, id)
+	if err != nil || len(ps) != 1 || ps[0].Base == nil || ps[0].Base.Context == nil || ps[0].Note.Context == nil {
+		t.Fatalf("legacy proposal read: %+v %v", ps, err)
+	}
+	// Edit and accept must NOT fail with 409 errBaseChanged.
+	edited, err := r.changeProposal(ctx, id, "edit", proposalRequest{
+		Version: ps[0].Version, Note: NoteInput{ID: base.ID, Kind: "TASK", Text: "Export orders as CSV (edited)", By: "USER"},
+	})
+	if err != nil {
+		t.Fatalf("edit legacy proposal: %v", err)
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", proposalRequest{
+		Version: edited.Version, Note: NoteInput{ID: base.ID},
+	}); err != nil {
+		t.Fatalf("accept legacy proposal: %v", err)
+	}
+	saved, _, err := s.Note(ctx, base.ID)
+	if err != nil || saved.Text != "Export orders as CSV (edited)" {
+		t.Fatalf("accepted legacy proposal note: %+v %v", saved, err)
 	}
 }

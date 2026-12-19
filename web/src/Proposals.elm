@@ -834,6 +834,7 @@ diff base n =
         , change "By" .by
         , change "Status" (\v -> if Api.isKnowledge v && v.status == "OPEN" then "Active" else v.status)
         , items "Blocked by" .blockedBy
+        , items "Context" .context
         , change "Blocking" (flag .blocking)
         , change "Design" (flag .design)
         , items "Options" .options
@@ -947,6 +948,7 @@ editor busy p =
             , choice "Status" (if n.kind == "TASK" then [ "OPEN", "DONE", "DROPPED" ] else [ "OPEN", "DROPPED" ]) n.status (\s -> { n | status = s })
             ]
         , Ui.when (not (Api.isKnowledge n)) (list "Blocked by" n.blockedBy (\xs -> { n | blockedBy = xs }))
+        , Ui.when (not (Api.isKnowledge n)) (list "Context" n.context (\xs -> { n | context = xs }))
         , Ui.when (n.kind == "QUESTION")
             (div []
                 [ toggle "Blocking" n.blocking (\b -> { n | blocking = b })

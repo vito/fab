@@ -117,6 +117,16 @@ let checkNotes(source: Workspace!): String! {
   assert(message: blockingTask) { blockingTask.contains("refused") and blockingTask.contains("QUESTIONs only") }
   let blockedDecision = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/d", kind: NotesKind.DECISION, text: "x", blockedBy: ["t/b"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: blockedDecision) { blockedDecision.contains("refused") and blockedDecision.contains("never blocked") }
+  let ctxDecision = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/d", kind: NotesKind.DECISION, text: "x", context: ["other/x"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: ctxDecision) { ctxDecision.contains("refused") and ctxDecision.contains("cannot have context") }
+  let ctxSelf = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/a", kind: NotesKind.TASK, text: "x", context: ["t/a"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: ctxSelf) { ctxSelf.contains("refused") and ctxSelf.contains("itself") }
+  let ctxAnc = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/a", kind: NotesKind.TASK, text: "x", context: ["t"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: ctxAnc) { ctxAnc.contains("refused") and ctxAnc.contains("ancestor") }
+  let ctxDesc = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/a", kind: NotesKind.TASK, text: "x", context: ["t/a/sub"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: ctxDesc) { ctxDesc.contains("refused") and ctxDesc.contains("inside") }
+  let ctxDup = Dagger.notes.writeNote(ws: directory.asWorkspace, id: "t/a", kind: NotesKind.TASK, text: "x", blockedBy: ["other/b"], context: ["other/b"]) rescue { e: Error! => "refused: " + e.message }
+  assert(message: ctxDup) { ctxDup.contains("refused") and ctxDup.contains("already in blockedBy") }
   # Ids are relative to the session's scope; "/" starts an absolute one. A
   # ws: label (as fab passed it before scopes) names the scope too.
   let scoped = Dagger.notes(scope: "fab/notes")
@@ -162,6 +172,11 @@ let checkNotes(source: Workspace!): String! {
   assert(message: later) { later.contains("noted u/later") and later.contains("blocked by t/shape") }
   let missing = n.writeNote(ws: directory.asWorkspace, id: "/u/other", kind: NotesKind.TASK, text: "x", blockedBy: ["nope"]) rescue { e: Error! => "refused: " + e.message }
   assert(message: missing) { missing.contains("refused") and missing.contains("no such note") }
+  # Non-blocking cross-scope context folds direct child decisions one hop without blocking.
+  let peerTask = n.writeNote(ws: directory.asWorkspace, id: "/peer/work", kind: NotesKind.TASK, text: "Peer work", context: ["/t"])
+  assert(message: peerTask) { peerTask.contains("noted peer/work") and peerTask.contains("context t") }
+  let peerBrief = n.brief(scope: "/peer/work")
+  assert(message: peerBrief) { peerBrief.contains("CONTEXT") and peerBrief.contains("↗ /t") and peerBrief.contains("/t/key") }
   # Unscoped, a brief is of the session's own scope.
   let b = n.brief
   assert(message: b) { b.contains("BRIEF · t ") and b.contains("BLOCKED on shape") and b.contains("OPEN QUESTIONS") and b.contains("? parked") }

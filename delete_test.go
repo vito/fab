@@ -727,6 +727,106 @@ func TestDeleteScope(t *testing.T) {
 	}
 }
 
+func TestDeleteCleansUpContext(t *testing.T) {
+	ctx := t.Context()
+	_, r, _ := apiServerWith(t)
+	putNotes(t, r,
+		NoteInput{ID: "dagger/target", Kind: "TASK", Text: "Target task"},
+		NoteInput{ID: "dagger/ns/a", Kind: "DECISION", By: "USER", Text: "NS decision A"},
+		NoteInput{ID: "dagger/ns/b", Kind: "DECISION", By: "USER", Text: "NS decision B"},
+		NoteInput{ID: "dagger/solo/only", Kind: "DECISION", By: "USER", Text: "Only decision in solo"},
+		NoteInput{ID: "dagger/keep", Kind: "TASK", Text: "Keep"},
+		NoteInput{ID: "dang/work", Kind: "TASK", Text: "Dang work",
+			BlockedBy: []string{"dagger/target"},
+			Context:   []string{"dagger/ns", "dagger/solo", "dagger/keep"}},
+		NoteInput{ID: "dang/peer", Kind: "TASK", Text: "Peer",
+			Context: []string{"dagger/target", "dagger/keep"}},
+	)
+
+	// Deleting one of two notes in namespace dagger/ns keeps dagger/ns intact.
+	p, err := r.PreviewDelete(ctx, "note", "dagger/ns/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Context) != 0 {
+		t.Fatalf("expected no context drop while dagger/ns/b survives, got %+v", p.Context)
+	}
+	if _, err := r.Delete(ctx, "note", "dagger/ns/a", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deleting the last note in namespace dagger/solo empties the namespace and drops it from dang/work.
+	p, err = r.PreviewDelete(ctx, "note", "dagger/solo/only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Context) != 1 || p.Context[0].ID != "dang/work" || !slices.Equal(p.Context[0].Drops, []string{"dagger/solo"}) || p.Counts.References != 1 {
+		t.Fatalf("solo namespace preview: context=%+v refs=%d", p.Context, p.Counts.References)
+	}
+	if _, err := r.Delete(ctx, "note", "dagger/solo/only", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	work, hist, err := r.Store.Note(ctx, "dang/work")
+	if err != nil || !slices.Equal(work.Context, []string{"dagger/ns", "dagger/keep"}) || len(hist) != 2 {
+		t.Fatalf("after solo delete: context=%v revs=%d err=%v", work.Context, len(hist), err)
+	}
+
+	// Deleting note dagger/target cleans up blockedBy on dang/work AND context on dang/peer.
+	p, err = r.PreviewDelete(ctx, "note", "dagger/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.BlockedBy) != 1 || p.BlockedBy[0].ID != "dang/work" ||
+		len(p.Context) != 1 || p.Context[0].ID != "dang/peer" || !slices.Equal(p.Context[0].Drops, []string{"dagger/target"}) {
+		t.Fatalf("target preview: blockedBy=%+v context=%+v", p.BlockedBy, p.Context)
+	}
+	if _, err := r.Delete(ctx, "note", "dagger/target", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	peer, _, err := r.Store.Note(ctx, "dang/peer")
+	if err != nil || !slices.Equal(peer.Context, []string{"dagger/keep"}) {
+		t.Fatalf("after target delete: peer.Context=%v err=%v", peer.Context, err)
+	}
+
+	// Deleting scope dagger/ns cleans up incoming namespace context on dang/work.
+	p, err = r.PreviewDelete(ctx, "scope", "dagger/ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Context) != 1 || p.Context[0].ID != "dang/work" || !slices.Equal(p.Context[0].Drops, []string{"dagger/ns"}) {
+		t.Fatalf("scope preview: context=%+v", p.Context)
+	}
+	if _, err := r.Delete(ctx, "scope", "dagger/ns", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	work, _, err = r.Store.Note(ctx, "dang/work")
+	if err != nil || !slices.Equal(work.Context, []string{"dagger/keep"}) {
+		t.Fatalf("after scope delete: work.Context=%v err=%v", work.Context, err)
+	}
+
+	// Deleting one scope that drops BOTH blockedBy and context from the same note
+	// records a single revision removing both edges.
+	putNotes(t, r,
+		NoteInput{ID: "combo/wait", Kind: "TASK", Text: "Blocker"},
+		NoteInput{ID: "combo/ns/dec", Kind: "DECISION", By: "USER", Text: "Shared"},
+		NoteInput{ID: "dang/both", Kind: "TASK", Text: "Both", BlockedBy: []string{"combo/wait"}, Context: []string{"combo/ns"}},
+	)
+	p, err = r.PreviewDelete(ctx, "scope", "combo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.BlockedBy) != 1 || len(p.Context) != 1 || p.Counts.References != 2 {
+		t.Fatalf("combo preview: blockedBy=%+v context=%+v refs=%d", p.BlockedBy, p.Context, p.Counts.References)
+	}
+	if _, err := r.Delete(ctx, "scope", "combo", DeleteOptions{Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	both, bothHist, err := r.Store.Note(ctx, "dang/both")
+	if err != nil || len(both.BlockedBy) != 0 || len(both.Context) != 0 || len(bothHist) != 2 {
+		t.Fatalf("after combo delete: blockedBy=%v context=%v revs=%d err=%v", both.BlockedBy, both.Context, len(bothHist), err)
+	}
+}
+
 // fakeGitHub is GitHub with branches and pull requests, recording what is
 // done to them.
 type fakeGitHub struct {

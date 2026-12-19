@@ -77,6 +77,7 @@ func previewNoteMove(ctx context.Context, tx *sql.Tx, from, to string) (*movePre
 	rows, err := tx.QueryContext(ctx, `SELECT id, (SELECT coalesce(max(seq),0) FROM note_revisions WHERE id=n.id)
 		FROM notes n WHERE id=?1 OR id GLOB ?1 || '/*'
 		OR EXISTS (SELECT 1 FROM json_each(blocked_by) WHERE value=?1 OR value GLOB ?1 || '/*')
+		OR EXISTS (SELECT 1 FROM json_each(context) WHERE value=?1 OR value GLOB ?1 || '/*')
 		OR EXISTS (SELECT 1 FROM json_each(labels) WHERE value='ws:' || ?1 OR value GLOB 'ws:' || ?1 || '/*')
 		ORDER BY id`, from)
 	if err != nil {

@@ -157,6 +157,14 @@ type Notes {
     """
     blockedBy: [String!] = null,
     """
+    Omit by default. Non-blocking paths outside this scope (and not in
+    blockedBy) whose direct decisions or results this work actually needs;
+    never add ancestors, descendants, blockedBy targets, or loosely related
+    notes. Never on a DECISION or RESULT. Unset keeps what the last revision
+    said; [] clears.
+    """
+    context: [String!] = null,
+    """
     More labels, e.g. "pr:dagger#15372" or "repo:vito/fab". branch: is
     added for sessions fab starts; a note names one branch:, and one given
     here replaces the session's.
@@ -172,7 +180,7 @@ type Notes {
     fileCaptions: [String!] = null,
     ws: Workspace = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, labels)
+    let rec = record(id, kind, text, by, status, evidence, options, recommended, design, blocking, blockedBy, context, labels)
     let f = fab
     if (images != null or captions != null or files != null or fileCaptions != null) {
       if (f == null) { raise "Attachments need a service" }
@@ -193,10 +201,12 @@ type Notes {
   What matters for a scope, ~1-2k tokens, so the rest doesn't distract
   you: everything in the scope's subtree; only DECISIONs from the scopes
   above it (constraints); only questions in it or holding it up; what it
-  waits on elsewhere; nothing from sibling scopes. In order: what needs the
-  owner's answer (most leverage first), what it waits on, constraints,
-  owner decisions, open and completed tasks, results, agents' readings, recent sessions, live
-  agents. Read it before deciding something that may already be decided.
+  waits on or references in context elsewhere (including one-hop direct
+  child decisions); nothing from unrelated sibling scopes. In order: what
+  needs the owner's answer (most leverage first), what it waits on, context
+  links, constraints, owner decisions, open and completed tasks, results,
+  agents' readings, recent sessions, live agents. Read it before deciding
+  something that may already be decided.
   For a clipped note, use readNote(id) with the absolute path or an id
   relative to your own scope, not the scope you asked about.
   """
@@ -277,6 +287,7 @@ type Notes {
     design: Boolean,
     blocking: Boolean,
     blockedBy: [String!],
+    context: [String!],
     labels: [String!],
   ): NoteRecord! {
     if (id.trimSpace == "") {
@@ -303,6 +314,10 @@ type Notes {
     if ((kind == Kind.DECISION or kind == Kind.RESULT) and blockedBy != null) {
       raise `note: a ${toString(kind)} is never blocked`
     }
+    let ctxs = context
+    if ((kind == Kind.DECISION or kind == Kind.RESULT) and ctxs != null and !ctxs.isEmpty) {
+      raise `note: a ${toString(kind)} cannot have context links`
+    }
     let rec = recommended ?? ""
     if (rec != "" and !opts.isEmpty and !opts.contains(rec)) {
       raise `note: recommended "${rec}" is not one of the options`
@@ -311,6 +326,23 @@ type Notes {
     let resolved = if (deps != null) { deps.map { b => resolve(b, "blockedBy") } } else { null }
     if (resolved != null and resolved.contains(nid)) {
       raise `note: ${nid} can't be blocked by itself`
+    }
+    let resolvedCtx = if (ctxs != null) { ctxs.map { c => resolve(c, "context") }.uniq } else { null }
+    if (resolvedCtx != null) {
+      resolvedCtx.each { c =>
+        if (c == nid) {
+          raise `note: ${nid} can't list itself in context`
+        }
+        if (inScope(nid, c)) {
+          raise `note: context ${c} is an ancestor of ${nid} (already inherited by scope; omit it)`
+        }
+        if (inScope(c, nid)) {
+          raise `note: context ${c} is inside ${nid} (already in this scope; omit it)`
+        }
+        if (resolved != null and resolved.contains(c)) {
+          raise `note: context ${c} is already in blockedBy (blockedBy already folds its decisions; don't duplicate it in context)`
+        }
+      }
     }
     let given = (labels ?? []).map { l => l.trimSpace }.filter { l => l != "" }
     # A branch: given here (a note on another layer of the stack) replaces
@@ -337,6 +369,7 @@ type Notes {
       design: kind == Kind.QUESTION and (design ?? true),
       blocking: blocking,
       blockedBy: resolved,
+      context: resolvedCtx,
       labels: ls,
     )
   }
@@ -366,6 +399,10 @@ type NoteRecord {
   null keeps the last revision's.
   """
   blockedBy: [String!]
+  """
+  null keeps the last revision's.
+  """
+  context: [String!]
   labels: [String!]!
 }
 
@@ -379,12 +416,20 @@ let guide: String! = """
   Record with writeNote() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by
-  AGENT when it is your reading), a TASK (work split off, which may wait
-  on notes elsewhere with blockedBy), or a RESULT (what the work produced).
-  Record work first, then put its QUESTION and named RESULTs under that
-  TASK's path. A workstream already has a TASK: use relative slugs inside
-  it. Only decisions guide future work. Only a TASK takes DONE, with evidence.
+  AGENT when it is your reading), a TASK (work split off, filed in its own
+  product/repo's home scope, which may wait on notes elsewhere with blockedBy),
+  or a RESULT (what the work produced). Omit context by default; use it only
+  for non-blocking cross-scope paths whose direct decisions or results the
+  work genuinely needs (never ancestors, descendants, blockedBy targets, or
+  loosely related notes). Record work first, then put its QUESTION and named
+  RESULTs under that TASK's path. A workstream already has a TASK: use relative
+  slugs inside it. Only decisions guide future work. Only a TASK takes DONE,
+  with evidence.
 """
+
+let inScope(id: String!, scope: String!): Boolean! {
+  scope == "" or id == scope or id.hasPrefix(scope + "/")
+}
 
 # A path's segments: lowercase letters and digits, runs joined by single
 # dots, dashes or underscores (as fab checks them).

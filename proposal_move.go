@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -70,6 +71,18 @@ func moveDraft(ctx context.Context, tx *sql.Tx, id, from string, req proposalReq
 	if taken {
 		return moved, fmt.Errorf("%w: source or destination overlaps real work or a reserved path", errMoveConflict)
 	}
+	// Do not move a pending draft that an already-accepted note relies on in context.
+	var referrer string
+	err = tx.QueryRowContext(ctx, `SELECT n.id FROM notes n, json_each(n.context) c
+		WHERE (c.value = ?1 OR c.value GLOB ?1 || '/*' OR ?1 GLOB c.value || '/*')
+		  AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.id = c.value OR (length(t.id) > length(c.value) AND substr(t.id, 1, length(c.value) + 1) = c.value || '/'))
+		LIMIT 1`, from).Scan(&referrer)
+	if err == nil {
+		return moved, fmt.Errorf("%w: accepted note /%s references /%s in context; update it or accept the draft first", errMoveConflict, referrer, from)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return moved, err
+	}
 	owners, err := taskOwnership(ctx, tx)
 	if err != nil {
 		return moved, err
@@ -101,8 +114,9 @@ func moveDraft(ctx context.Context, tx *sql.Tx, id, from string, req proposalReq
 		old := p.Note.ID
 		dest, relocating := paths[old]
 		dependencies := remapDraftRefs(p.Note.BlockedBy, paths)
+		contexts := remapDraftContextRefs(p.Note.Context, from, to)
 		evidence := remapDraftRefs(p.Note.Evidence, paths)
-		if !relocating && !dependencies && !evidence {
+		if !relocating && !dependencies && !contexts && !evidence {
 			continue
 		}
 		if p.Base != nil || p.Operation != "" {
@@ -136,6 +150,9 @@ func moveDraft(ctx context.Context, tx *sql.Tx, id, from string, req proposalReq
 		if slices.Contains(p.Note.BlockedBy, p.Note.ID) {
 			return moved, ErrInvalidNote{"move would block /" + p.Note.ID + " on itself"}
 		}
+		if err := validateContextRefs(p.Note.ID, p.Note.Context, p.Note.BlockedBy); err != nil {
+			return moved, err
+		}
 		if !slices.Contains(p.Turns, req.Turn) {
 			p.Turns = append(p.Turns, req.Turn)
 		}
@@ -158,6 +175,20 @@ func remapDraftRefs(refs []string, paths map[string]string) bool {
 		path := strings.TrimPrefix(ref, "/")
 		if dest, ok := paths[path]; ok {
 			refs[i] = strings.TrimSuffix(ref, path) + dest
+			changed = true
+		}
+	}
+	return changed
+}
+
+// Context entries may name either a moved draft note or a moved namespace
+// prefix under from.
+func remapDraftContextRefs(refs []string, from, to string) bool {
+	changed := false
+	for i, ref := range refs {
+		path := strings.TrimPrefix(ref, "/")
+		if InScope(path, from) {
+			refs[i] = strings.TrimSuffix(ref, path) + to + strings.TrimPrefix(path, from)
 			changed = true
 		}
 	}

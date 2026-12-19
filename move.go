@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -106,7 +107,70 @@ func (r *Runner) planMove(ctx context.Context, tx *sql.Tx, from, to string) ([]s
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	if err := validateMoveContext(ctx, tx, from, to); err != nil {
+		return nil, err
+	}
 	return wss, nil
+}
+
+// validateMoveContext verifies that moving from -> to neither violates post-move
+// context redundancy guardrails nor leaves any surviving note with an emptied
+// context namespace.
+func validateMoveContext(ctx context.Context, tx *sql.Tx, from, to string) error {
+	notes, err := readNotes(ctx, tx, NoteQuery{})
+	if err != nil {
+		return err
+	}
+	remap := func(p string) string {
+		if InScope(p, from) {
+			return to + strings.TrimPrefix(p, from)
+		}
+		return p
+	}
+	beforeIDs := make([]string, 0, len(notes))
+	afterIDs := make([]string, 0, len(notes))
+	for _, n := range notes {
+		beforeIDs = append(beforeIDs, n.ID)
+		afterIDs = append(afterIDs, remap(n.ID))
+	}
+	for _, n := range notes {
+		if len(n.Context) == 0 {
+			continue
+		}
+		newID := remap(n.ID)
+		newBlocked := make([]string, len(n.BlockedBy))
+		changed := newID != n.ID
+		for i, b := range n.BlockedBy {
+			rb := remap(b)
+			newBlocked[i] = rb
+			if rb != b {
+				changed = true
+			}
+		}
+		newContext := make([]string, len(n.Context))
+		for i, c := range n.Context {
+			rc := remap(c)
+			newContext[i] = rc
+			if rc != c {
+				changed = true
+			}
+		}
+		if changed {
+			if err := validateContextRefs(newID, newContext, newBlocked); err != nil {
+				return fmt.Errorf("%w: %s", errMoveConflict, err.Error())
+			}
+		}
+		for i, c := range n.Context {
+			rc := newContext[i]
+			existedBefore := slices.ContainsFunc(beforeIDs, func(id string) bool { return InScope(id, c) })
+			existsAfter := slices.ContainsFunc(afterIDs, func(id string) bool { return InScope(id, rc) })
+			if existedBefore && !existsAfter {
+				return fmt.Errorf("%w: moving %s empties context namespace %s referenced by %s (move %s itself or update %s's context first)",
+					errMoveConflict, from, c, newID, c, newID)
+			}
+		}
+	}
+	return nil
 }
 
 func applyMove(ctx context.Context, tx *sql.Tx, from, to string, wss []string) error {
@@ -219,7 +283,7 @@ func moveNotes(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	for _, ref := range []struct{ column, field, prefix string }{{"blocked_by", "blockedBy", ""}, {"labels", "labels", "ws:"}} {
+	for _, ref := range []struct{ column, field, prefix string }{{"blocked_by", "blockedBy", ""}, {"context", "context", ""}, {"labels", "labels", "ws:"}} {
 		for _, target := range []struct{ table, column string }{{"notes", ref.column}, {"note_revisions", "record"}, {"feed", "data"}} {
 			array := target.column
 			if target.table != "notes" {

@@ -827,8 +827,9 @@ type Factory {
   }
 
   # What is decided in the workstream's scope and above it: fab's fold of
-  # the scope's DECISIONs, its ancestors' constraints, and the answers its
-  # work waited on elsewhere (blockedBy) (GET /v1/brief?fold=decisions),
+  # the scope's DECISIONs, its ancestors' constraints, the answers its
+  # work waited on elsewhere, and one-hop direct child decisions of its
+  # blockedBy and context links (GET /v1/brief?fold=decisions),
   # for the builder's opening task and refreshed for each gate attempt.
   # "" without fab, when nothing is decided, or when fab can't be reached:
   # the builder still has brief().

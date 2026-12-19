@@ -1062,7 +1062,7 @@ reviewProposal thread action p token =
                 , ( "kind", E.string n.kind ), ( "text", E.string n.text )
                 , ( "status", E.string n.status ), ( "by", E.string n.by )
                 , ( "evidence", items n.evidence ), ( "labels", items n.labels )
-                , ( "blockedBy", items n.blockedBy ), ( "blocking", E.bool n.blocking )
+                , ( "blockedBy", items n.blockedBy ), ( "context", items n.context ), ( "blocking", E.bool n.blocking )
                 , ( "design", E.bool n.design ), ( "options", items n.options )
                 , ( "recommended", E.string n.recommended )
                 ]
@@ -1503,6 +1503,7 @@ type alias Note =
     , blocked : Bool
     , blockedOn : List String
     , blockedBy : List String
+    , context : List String
     , blocks : List String
     , leverage : Int
     }
@@ -1538,6 +1539,7 @@ note =
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
         |> andMap (strs "blockedBy")
+        |> andMap (strs "context")
         |> andMap (strs "blocks")
         |> andMap (int "leverage")
 
@@ -2065,9 +2067,13 @@ deletePreviewDecoder =
                 (str "id") (int "rev") (str "target") (int "targetRev") (int "image")
 
         refs =
-            D.map3 (\edges labels citations -> edges ++ labels ++ citations)
+            D.map4 (\edges contexts labels citations -> edges ++ contexts ++ labels ++ citations)
                 (opt "blockedBy"
                     (D.list (D.map2 (\id drops -> id ++ " stops waiting on " ++ String.join ", " drops) (str "id") (strs "drops")))
+                    []
+                )
+                (opt "context"
+                    (D.list (D.map2 (\id drops -> id ++ " loses context " ++ String.join ", " drops) (str "id") (strs "drops")))
                     []
                 )
                 (opt "labelled" (D.list (D.map2 (\id l -> id ++ " loses its label " ++ l) (str "id") (str "label"))) [])

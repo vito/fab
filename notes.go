@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS notes (
 	created_at  TEXT NOT NULL,
 	updated_at  TEXT NOT NULL,
 	blocking    INTEGER NOT NULL DEFAULT 0, -- a QUESTION its scope's work waits on
-	blocked_by  TEXT NOT NULL DEFAULT '[]'  -- notes (in other scopes) it waits on
+	blocked_by  TEXT NOT NULL DEFAULT '[]', -- notes (in other scopes) it waits on
+	context     TEXT NOT NULL DEFAULT '[]'  -- non-blocking cross-scope context paths
 );
 CREATE INDEX IF NOT EXISTS notes_open_questions ON notes (id) WHERE kind='QUESTION' AND status IN ('OPEN','BLOCKED');
 CREATE TABLE IF NOT EXISTS note_revisions (
@@ -93,7 +94,11 @@ type Note struct {
 	Blocking bool `json:"blocking"`
 	// BlockedBy are notes in other scopes this TASK (or follow-on
 	// QUESTION) waits on, written when it is created. Never on knowledge.
-	BlockedBy []string  `json:"blockedBy"`
+	BlockedBy []string `json:"blockedBy"`
+	// Context are non-blocking paths (notes or namespaces) outside this
+	// scope whose direct decisions or results this TASK (or QUESTION) needs.
+	// Never on knowledge.
+	Context   []string  `json:"context"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -133,7 +138,7 @@ func (n Note) WS() string {
 }
 
 // NoteInput is a note as posted. Design is a pointer: an unflagged
-// QUESTION is the owner's. Blocking and BlockedBy left out of a new
+// QUESTION is the owner's. Blocking, BlockedBy and Context left out of a new
 // revision keep the last one's.
 type NoteInput struct {
 	Conversation string `json:"conversation,omitempty"` // source of new image references
@@ -141,9 +146,10 @@ type NoteInput struct {
 
 	Images      []ImageRef    `json:"images"`
 	Uploads     []ImageUpload `json:"uploads,omitempty"`
-	nonce       string        // keyed callback route only
-	batch       *fileBatch    // only from the binary route, never client-supplied references
-	ID          string        `json:"id"`
+	nonce              string        // keyed callback route only
+	batch              *fileBatch    // only from the binary route, never client-supplied references
+	pendingContextConv string        // proposal accept only: conversation whose pending drafts may satisfy context
+	ID                 string        `json:"id"`
 	Kind        string        `json:"kind"`
 	Text        string        `json:"text"`
 	By          string        `json:"by"`
@@ -157,6 +163,7 @@ type NoteInput struct {
 	KeepAgent   bool          `json:"keepAgent"` // edit an open question without changing the answer recipient
 	Blocking    *bool         `json:"blocking"`
 	BlockedBy   []string      `json:"blockedBy"`
+	Context     []string      `json:"context"`
 }
 
 // ErrInvalidNote is a note that breaks the rules.
@@ -229,6 +236,16 @@ func (in NoteInput) normalize() (Note, error) {
 			n.BlockedBy = append(n.BlockedBy, b)
 		}
 	}
+	if in.Context != nil {
+		if knowledge(n.Kind) && len(in.Context) > 0 {
+			return bad("a %s cannot have context links", n.Kind)
+		}
+		cleaned, err := cleanContextRefs(n.ID, in.Context, n.BlockedBy)
+		if err != nil {
+			return Note{}, err
+		}
+		n.Context = cleaned
+	}
 	n.Labels = mergeLabels(nil, in.Labels)
 	// A note is on one branch: the one it was last revised on.
 	branch := ""
@@ -244,6 +261,71 @@ func (in NoteInput) normalize() (Note, error) {
 		}
 	}
 	return n, nil
+}
+
+func validateContextRef(id, c string, blockedBy []string) error {
+	if c == id {
+		return ErrInvalidNote{fmt.Sprintf("%s can't list itself in context", id)}
+	}
+	if InScope(id, c) {
+		return ErrInvalidNote{fmt.Sprintf("context %s is an ancestor of %s (already inherited by scope; omit it)", c, id)}
+	}
+	if InScope(c, id) {
+		return ErrInvalidNote{fmt.Sprintf("context %s is inside %s (already in this scope; omit it)", c, id)}
+	}
+	if slices.Contains(blockedBy, c) {
+		return ErrInvalidNote{fmt.Sprintf("context %s is already in blockedBy (blockedBy already folds its decisions; don't duplicate it in context)", c)}
+	}
+	return nil
+}
+
+func validateContextRefs(id string, contextRefs, blockedBy []string) error {
+	for _, c := range contextRefs {
+		if err := validateContextRef(id, c, blockedBy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cleanContextRefs(id string, raw, blockedBy []string) ([]string, error) {
+	out := []string{}
+	for _, c := range raw {
+		c = strings.Trim(strings.TrimSpace(c), "/")
+		if c == "" || slices.Contains(out, c) {
+			continue
+		}
+		if err := validateContextRef(id, c, blockedBy); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// contextTargetExists reports whether target names an existing note or a
+// namespace containing at least one note. Use substr instead of GLOB/LIKE so
+// metacharacters cannot match unrelated paths.
+func contextTargetExists(ctx context.Context, tx *sql.Tx, target string) (bool, error) {
+	var ok bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1 OR (length(id) > length(?1) AND substr(id, 1, length(?1) + 1) = ?1 || '/'))`, target).Scan(&ok)
+	return ok, err
+}
+
+// pendingContextTargetExists reports whether conversation convID has a
+// pending note draft (not a move/deletion operation, and not selfID) at
+// target or under target/. Used on proposal acceptance so mutually
+// referencing drafts can be accepted sequentially without deadlocking.
+func pendingContextTargetExists(ctx context.Context, tx *sql.Tx, convID, selfID, target string) (bool, error) {
+	var ok bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM conversation_proposals
+		WHERE conversation = ?1 AND pending
+		  AND json_extract(record, '$.operation') IS NULL
+		  AND target <> ?2
+		  AND (target = ?3 OR (length(target) > length(?3) AND substr(target, 1, length(?3) + 1) = ?3 || '/'))
+	)`, convID, selfID, target).Scan(&ok)
+	return ok, err
 }
 
 // mergeLabels is old followed by the labels of add it lacks, trimmed, with
@@ -287,19 +369,22 @@ func (n Note) Receipt() string {
 	if len(n.BlockedBy) > 0 {
 		b.WriteString(" · blocked by " + strings.Join(n.BlockedBy, ", "))
 	}
+	if len(n.Context) > 0 {
+		b.WriteString(" · context " + strings.Join(n.Context, ", "))
+	}
 	if len(n.Labels) > 0 {
 		b.WriteString(" · " + strings.Join(n.Labels, " "))
 	}
 	return b.String()
 }
 
-const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by, images, files`
+const noteCols = `id, rev, kind, text, by, status, evidence, options, recommended, design, labels, agent, created_at, updated_at, blocking, blocked_by, context, images, files`
 
 func scanNote(sc interface{ Scan(...any) error }) (Note, error) {
 	var n Note
-	var ev, opts, labels, blockedBy, c, u string
+	var ev, opts, labels, blockedBy, contextRefs, c, u string
 	var images, files string
-	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy, &images, &files)
+	err := sc.Scan(&n.ID, &n.Rev, &n.Kind, &n.Text, &n.By, &n.Status, &ev, &opts, &n.Recommended, &n.Design, &labels, &n.Agent, &c, &u, &n.Blocking, &blockedBy, &contextRefs, &images, &files)
 	if err == nil {
 		err = json.Unmarshal([]byte(files), &n.Files)
 	}
@@ -310,7 +395,8 @@ func scanNote(sc interface{ Scan(...any) error }) (Note, error) {
 	json.Unmarshal([]byte(opts), &n.Options)
 	json.Unmarshal([]byte(labels), &n.Labels)
 	json.Unmarshal([]byte(blockedBy), &n.BlockedBy)
-	n.Evidence, n.Options, n.Labels, n.BlockedBy = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels), nonNil(n.BlockedBy)
+	json.Unmarshal([]byte(contextRefs), &n.Context)
+	n.Evidence, n.Options, n.Labels, n.BlockedBy, n.Context = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels), nonNil(n.BlockedBy), nonNil(n.Context)
 	n.CreatedAt, n.UpdatedAt = parseT(c), parseT(u)
 	return n, err
 }
@@ -441,6 +527,9 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 		if in.BlockedBy == nil && !knowledge(n.Kind) {
 			n.BlockedBy = old.BlockedBy
 		}
+		if in.Context == nil && !knowledge(n.Kind) {
+			n.Context = old.Context
+		}
 	}
 	for _, b := range n.BlockedBy {
 		var k int
@@ -449,6 +538,37 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 		}
 		if k == 0 {
 			return n, ErrInvalidNote{fmt.Sprintf("blockedBy %s: no such note", b)}
+		}
+	}
+	if !knowledge(n.Kind) {
+		if in.Context != nil {
+			if err := validateContextRefs(n.ID, n.Context, n.BlockedBy); err != nil {
+				return n, err
+			}
+		} else if in.BlockedBy != nil {
+			for _, c := range n.Context {
+				if slices.Contains(n.BlockedBy, c) {
+					return n, ErrInvalidNote{fmt.Sprintf("context %s is already in blockedBy (blockedBy already folds its decisions; don't duplicate it in context)", c)}
+				}
+			}
+		}
+		for _, c := range n.Context {
+			if in.Context == nil && slices.Contains(old.Context, c) {
+				continue
+			}
+			ok, err := contextTargetExists(ctx, tx, c)
+			if err != nil {
+				return n, err
+			}
+			if !ok && in.pendingContextConv != "" {
+				ok, err = pendingContextTargetExists(ctx, tx, in.pendingContextConv, n.ID, c)
+				if err != nil {
+					return n, err
+				}
+			}
+			if !ok {
+				return n, ErrInvalidNote{fmt.Sprintf("context %s: no such note or scope", c)}
+			}
 		}
 	}
 	switch {
@@ -562,12 +682,13 @@ func putRevision(ctx context.Context, tx *sql.Tx, n Note, feedType, askSource st
 	t := now()
 	created := t
 	n.Rev = 0
-	n.Evidence, n.Options, n.Labels, n.BlockedBy = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels), nonNil(n.BlockedBy)
+	n.Evidence, n.Options, n.Labels, n.BlockedBy, n.Context = nonNil(n.Evidence), nonNil(n.Options), nonNil(n.Labels), nonNil(n.BlockedBy), nonNil(n.Context)
 	if n.Kind != "QUESTION" {
 		n.Blocking = false
 	}
 	if knowledge(n.Kind) {
 		n.BlockedBy = []string{}
+		n.Context = []string{}
 	}
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, n.ID))
 	switch {
@@ -645,6 +766,7 @@ func putRevision(ctx context.Context, tx *sql.Tx, n Note, feedType, askSource st
 	opts, _ := json.Marshal(n.Options)
 	labels, _ := json.Marshal(n.Labels)
 	blockedBy, _ := json.Marshal(n.BlockedBy)
+	contextRefs, _ := json.Marshal(n.Context)
 	if len(n.Images) == 0 {
 		n.Images = nil
 	}
@@ -653,13 +775,13 @@ func putRevision(ctx context.Context, tx *sql.Tx, n Note, feedType, askSource st
 		n.Files = nil
 	}
 	files, _ := json.Marshal(n.Files)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notes (`+noteCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, kind = excluded.kind, text = excluded.text, by = excluded.by,
 			status = excluded.status, evidence = excluded.evidence, options = excluded.options,
 			recommended = excluded.recommended, design = excluded.design, labels = excluded.labels,
-			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by, images=excluded.images, files=excluded.files`,
+			agent = excluded.agent, updated_at = excluded.updated_at, blocking = excluded.blocking, blocked_by = excluded.blocked_by, context = excluded.context, images=excluded.images, files=excluded.files`,
 		n.ID, n.Rev, n.Kind, n.Text, n.By, n.Status, string(ev), string(opts), n.Recommended, n.Design,
-		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy), string(images), string(files)); err != nil {
+		string(labels), n.Agent, created, t, n.Blocking, string(blockedBy), string(contextRefs), string(images), string(files)); err != nil {
 		return n, err
 	}
 	// Attribution belongs to this write only, not the mutable note.
@@ -714,7 +836,7 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 		if r.Rev == n.Rev && r.CreatedAt.Equal(n.CreatedAt) {
 			n.Citation = r.Citation
 		}
-		r.Evidence, r.Options, r.Labels, r.BlockedBy = nonNil(r.Evidence), nonNil(r.Options), nonNil(r.Labels), nonNil(r.BlockedBy)
+		r.Evidence, r.Options, r.Labels, r.BlockedBy, r.Context = nonNil(r.Evidence), nonNil(r.Options), nonNil(r.Labels), nonNil(r.BlockedBy), nonNil(r.Context)
 		hist = append(hist, r)
 	}
 	return n, hist, rows.Err()
@@ -872,9 +994,11 @@ type BriefQuery struct {
 	Scope string
 	Label string
 	// Decisions folds only what is decided: the scope's DECISIONs, its
-	// ancestors' (constraints), and the answers its work waited on
-	// elsewhere (blockedBy), no questions, tasks, sessions or handles;
-	// "" if there are none. A builder's opening task carries it.
+	// ancestors' (constraints), the answers its work waited on elsewhere
+	// (blockedBy), and one-hop direct child DECISIONs of blockedBy and
+	// context targets (plus direct DECISION context targets), no questions,
+	// tasks, results, sessions or handles; "" if there are none. A builder's
+	// opening task carries it.
 	Decisions bool
 }
 
@@ -883,13 +1007,15 @@ type BriefQuery struct {
 //   - everything in S's subtree;
 //   - only DECISIONs from S's ancestors (the constraints it works under);
 //   - only questions in S, or (from elsewhere) blocking S's work;
-//   - what S's work waits on elsewhere (cross-scope blockedBy), and, once
-//     resolved, what settled it (an answer, a task done);
-//   - nothing from siblings.
+//   - what S's work waits on elsewhere (cross-scope blockedBy), once resolved
+//     what settled it, and one-hop direct child DECISIONs of blockedBy and
+//     context targets (never walking up to a target's ancestors or recursing);
+//   - non-blocking context targets (DECISIONs, RESULTs, or compact TASK refs);
+//   - nothing from unrelated siblings.
 //
 // Sections, in order: open questions (by leverage, then age) → waiting
-// on → constraints → decisions → open and completed tasks → results → agent's reading →
-// recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
+// on → context → constraints → decisions → open and completed tasks → results →
+// agent's reading → recent sessions → handles. It stays under maxBriefChars (~1.5k tokens).
 func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if ws, ok := strings.CutPrefix(q.Label, "ws:"); ok {
 		q.Scope, q.Label = ws, ""
@@ -904,7 +1030,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 		return "", err
 	}
 	scope := q.Scope
-	var mine, constraints, elsewhere []Note
+	var mine, constraints, elsewhere, contextNotes []Note
 	if q.Label != "" {
 		// A label: the notes carrying it, flat.
 		for _, n := range all {
@@ -923,14 +1049,25 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 			}
 			return false
 		}
-		// What the scope's open work named in blockedBy: once resolved
-		// (a question answered, a task done) it no longer blocks, but what
-		// it settled is what that work was waiting for, so it stays here.
+		// What the scope's open work named in blockedBy or context:
+		//   - resolved blockedBy targets stay in the brief;
+		//   - both blockedBy and context fold one-hop direct child DECISIONs
+		//     (ScopeOf(d.ID) == target), never walking up to the target's
+		//     ancestors or recursing through its own links;
+		//   - context targets themselves surface as decisions, results, or
+		//     compact task/question references (never blocking).
 		waitedOn := map[string]bool{}
+		contextTargets := map[string]bool{}
+		linked := map[string]bool{}
 		for _, n := range all {
 			if InScope(n.ID, scope) && n.open() {
 				for _, b := range n.BlockedBy {
 					waitedOn[b] = true
+					linked[b] = true
+				}
+				for _, c := range n.Context {
+					contextTargets[c] = true
+					linked[c] = true
 				}
 			}
 		}
@@ -945,6 +1082,12 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 				elsewhere = append(elsewhere, n)
 			case waitedOn[n.ID] && !n.unresolved() && n.Kind != "RESULT":
 				mine = append(mine, n)
+			case n.Kind == "DECISION" && ScopeOf(n.ID) != "" && linked[ScopeOf(n.ID)]:
+				mine = append(mine, n)
+			case contextTargets[n.ID] && (n.Kind == "DECISION" || n.Kind == "RESULT"):
+				mine = append(mine, n)
+			case contextTargets[n.ID]:
+				contextNotes = append(contextNotes, n)
 			}
 		}
 	}
@@ -984,7 +1127,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	})
 	decisionCount := len(constraints) + len(decisions) + len(reading)
 	if q.Decisions {
-		needs, waitingOn, tasks, done = nil, nil, nil, nil
+		needs, waitingOn, contextNotes, tasks, done = nil, nil, nil, nil, nil
 		if decisionCount == 0 {
 			return "", nil
 		}
@@ -1040,7 +1183,7 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	if q.Decisions {
 		fmt.Fprintf(&b, "DECISIONS · %s · %d notes\n", title, decisionCount)
 	} else {
-		fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere), len(recent))
+		fmt.Fprintf(&b, "BRIEF · %s · %d notes · %d sessions\n", title, len(mine)+len(constraints)+len(elsewhere)+len(contextNotes), len(recent))
 	}
 	if scope != "" && q.Label == "" {
 		fmt.Fprintf(&b, "(ids inside %s are relative to it; a leading / is absolute)\n", scope)
@@ -1143,6 +1286,15 @@ func (s *Store) Brief(ctx context.Context, q BriefQuery) (string, error) {
 	})
 	section("WAITING ON", waitingOn, func(n Note) string {
 		return fmt.Sprintf("⧗ %s  %s%s", rel(n.ID), n.Text, blocks(n))
+	})
+	section("CONTEXT", contextNotes, func(n Note) string {
+		ws := ""
+		if n.Kind == "TASK" {
+			if _, ok := x.WS[n.ID]; ok {
+				ws = " · workstream"
+			}
+		}
+		return fmt.Sprintf("↗ %s  %s · %s %s%s", rel(n.ID), n.Text, n.Kind, n.Status, ws)
 	})
 	byWho := func(n Note) string {
 		if n.By == "USER" {

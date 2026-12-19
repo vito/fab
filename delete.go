@@ -60,6 +60,9 @@ type DeletePreview struct {
 	// BlockedBy are notes outside the set that wait on notes in it: they
 	// lose those edges (and are BLOCKED no longer, if that was all).
 	BlockedBy []DeleteRef `json:"blockedBy"`
+	// Context are notes outside the set that reference notes or namespaces
+	// emptied by this deletion in context: they lose those edges.
+	Context []DeleteRef `json:"context"`
 	// Labelled are notes outside the set labelled ws:<a workstream in
 	// it> (from before scopes): they lose the label.
 	Labelled []DeleteRef `json:"labelled"`
@@ -372,7 +375,7 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 	p := DeletePreview{Kind: kind, Root: root,
 		HistoryNotice: "Prior messages and copies of this content can remain in surviving workstreams, conversations and reports.",
 		Notes:         []DeleteNote{}, Workstreams: []DeleteWorkstream{}, Grants: []PromptGrant{},
-		Rules: []DeleteRule{}, BlockedBy: []DeleteRef{}, Labelled: []DeleteRef{},
+		Rules: []DeleteRule{}, BlockedBy: []DeleteRef{}, Context: []DeleteRef{}, Labelled: []DeleteRef{},
 		GitHub: DeleteGitHub{Pulls: []DeletePull{}, Branches: []DeleteBranch{}}}
 	notes, wss, err := x.deleteTargets(kind, root)
 	if err != nil {
@@ -489,9 +492,12 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 	}
 
 	// What refers to the set from outside.
-	var ids []string
+	var ids, keptIDs []string
 	for id := range x.Notes {
 		ids = append(ids, id)
+		if !gone[id] {
+			keptIDs = append(keptIDs, id)
+		}
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
@@ -508,6 +514,17 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 		if len(drops) > 0 {
 			p.BlockedBy = append(p.BlockedBy, DeleteRef{ID: id, Kind: n.Kind, Drops: drops})
 		}
+		var ctxDrops []string
+		for _, c := range n.Context {
+			affected := slices.ContainsFunc(noteIDs, func(g string) bool { return InScope(g, c) })
+			remains := slices.ContainsFunc(keptIDs, func(k string) bool { return InScope(k, c) })
+			if affected && !remains {
+				ctxDrops = append(ctxDrops, c)
+			}
+		}
+		if len(ctxDrops) > 0 {
+			p.Context = append(p.Context, DeleteRef{ID: id, Kind: n.Kind, Drops: ctxDrops})
+		}
 		for _, l := range n.Labels {
 			if ws, ok := strings.CutPrefix(l, "ws:"); ok && deletedWS[ws] {
 				p.Labelled = append(p.Labelled, DeleteRef{ID: id, Kind: n.Kind, Label: l})
@@ -518,7 +535,7 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 	if err != nil {
 		return p, err
 	}
-	p.Counts.References = len(p.BlockedBy) + len(p.Labelled) + len(p.Citations)
+	p.Counts.References = len(p.BlockedBy) + len(p.Context) + len(p.Labelled) + len(p.Citations)
 
 	if len(wsIDs) > 0 {
 		// Forever grants given in these workstreams, and never asked for
@@ -589,10 +606,11 @@ func deleteToken(p DeletePreview, sessionsDir string) string {
 		Grants     []string
 		Rules      []DeleteRule
 		BlockedBy  []DeleteRef
+		Context    []DeleteRef
 		Labelled   []DeleteRef
 		Citations  []DeleteCitation
 		Revisions  int
-	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Labelled: p.Labelled,
+	}{Kind: p.Kind, Root: p.Root, BlockedBy: p.BlockedBy, Context: p.Context, Labelled: p.Labelled,
 		Citations: p.Citations, Rules: p.Rules, Revisions: p.Counts.Revisions}
 	for _, n := range p.Notes {
 		t.Notes = append(t.Notes, fmt.Sprintf("%s@%d:%d", n.ID, n.Rev, n.lastSeq))
@@ -1117,19 +1135,32 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 	}
 	// The notes outside that referred to it: one revision each, without
 	// the edges and labels.
-	refs := map[string]*DeleteRef{}
+	type refDrops struct {
+		blockedBy []string
+		context   []string
+		labels    []string
+	}
+	refs := map[string]*refDrops{}
 	var order []string
-	for _, list := range [][]DeleteRef{p.BlockedBy, p.Labelled} {
-		for _, ref := range list {
-			if refs[ref.ID] == nil {
-				refs[ref.ID] = &DeleteRef{ID: ref.ID}
-				order = append(order, ref.ID)
-			}
-			x := refs[ref.ID]
-			x.Drops = append(x.Drops, ref.Drops...)
-			if ref.Label != "" {
-				x.Label = strings.TrimSpace(x.Label + " " + ref.Label)
-			}
+	entry := func(id string) *refDrops {
+		if refs[id] == nil {
+			refs[id] = &refDrops{}
+			order = append(order, id)
+		}
+		return refs[id]
+	}
+	for _, ref := range p.BlockedBy {
+		e := entry(ref.ID)
+		e.blockedBy = append(e.blockedBy, ref.Drops...)
+	}
+	for _, ref := range p.Context {
+		e := entry(ref.ID)
+		e.context = append(e.context, ref.Drops...)
+	}
+	for _, ref := range p.Labelled {
+		e := entry(ref.ID)
+		if ref.Label != "" {
+			e.labels = append(e.labels, ref.Label)
 		}
 	}
 	for _, id := range order {
@@ -1140,9 +1171,9 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 		} else if err != nil {
 			return err
 		}
-		n.BlockedBy = slices.DeleteFunc(slices.Clone(n.BlockedBy), func(b string) bool { return slices.Contains(ref.Drops, b) })
-		labels := strings.Fields(ref.Label)
-		n.Labels = slices.DeleteFunc(slices.Clone(n.Labels), func(l string) bool { return slices.Contains(labels, l) })
+		n.BlockedBy = slices.DeleteFunc(slices.Clone(n.BlockedBy), func(b string) bool { return slices.Contains(ref.blockedBy, b) })
+		n.Context = slices.DeleteFunc(slices.Clone(n.Context), func(c string) bool { return slices.Contains(ref.context, c) })
+		n.Labels = slices.DeleteFunc(slices.Clone(n.Labels), func(l string) bool { return slices.Contains(ref.labels, l) })
 		// putNote keeps the labels a note had: drop them from it first.
 		raw, _ := json.Marshal(nonNil(n.Labels))
 		if _, err := tx.ExecContext(ctx, `UPDATE notes SET labels = ? WHERE id = ?`, string(raw), id); err != nil {

@@ -3,7 +3,6 @@ package fab
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -69,6 +68,8 @@ func (s *server) proposalReadiness(w http.ResponseWriter, r *http.Request, id st
 			reasons[p.Version] = "Workstream already exists"
 		case !dependenciesExist(x, p.Note) || x.Blocked(p.Note.ID):
 			reasons[p.Version] = "Blocked by dependencies"
+		case !contextTargetsExist(x, p.Note):
+			reasons[p.Version] = "Missing context target"
 		case !x.Ready(p.Note.ID):
 			reasons[p.Version] = "Work already underway"
 		default:
@@ -81,6 +82,22 @@ func (s *server) proposalReadiness(w http.ResponseWriter, r *http.Request, id st
 func dependenciesExist(x *NoteIndex, n Note) bool {
 	for _, b := range n.BlockedBy {
 		if _, ok := x.Notes[b]; !ok || b == n.ID {
+			return false
+		}
+	}
+	return true
+}
+
+func contextTargetsExist(x *NoteIndex, n Note) bool {
+	for _, c := range n.Context {
+		found := false
+		for id := range x.Notes {
+			if id != n.ID && InScope(id, c) {
+				found = true
+				break
+			}
+		}
+		if !found {
 			return false
 		}
 	}
@@ -103,7 +120,7 @@ func (w *Workstream) adoptAccepted(ctx context.Context, tx *sql.Tx, task Note) e
 		return err
 	}
 	var p proposal
-	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+	if err := unmarshalProposal([]byte(raw), &p); err != nil {
 		return err
 	}
 	if p.State != "accepted" || p.Operation != "" || p.Note.ID != task.ID || p.Note.Rev != task.Rev || !p.Note.UpdatedAt.Equal(task.UpdatedAt) {
@@ -119,8 +136,8 @@ func (w *Workstream) adoptAccepted(ctx context.Context, tx *sql.Tx, task Note) e
 	}
 	x := BuildNoteIndex(notes, wss, nil)
 	w.Repo = startRepo(task)
-	if w.Repo == "" || !x.Ready(task.ID) || !dependenciesExist(x, task) {
-		return ErrInvalidWorkstream{"TASK is not ready to start; check its dependencies and repository"}
+	if w.Repo == "" || !x.Ready(task.ID) || !dependenciesExist(x, task) || !contextTargetsExist(x, task) {
+		return ErrInvalidWorkstream{"TASK is not ready to start; check its dependencies, context and repository"}
 	}
 	w.Title, w.Brief = firstLine(task.Text), taskBrief(task.Text)
 	return nil

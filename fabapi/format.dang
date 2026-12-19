@@ -505,6 +505,7 @@ let noteText(body: String!): String! {
       + routed("blocks", strs(v, "blocks"))
       + routed("blocked on", strs(v, "blockedOn"))
   }) + routed(if (pinned) { "recorded prerequisites:" } else { "waits on" }, strs(v, "blockedBy"))
+    + routed("context", strs(v, "context"))
   let meta = routed("imageIds:", objs(v, "images").map { ref => str(ref, "id") })
     + routed("labels:", strs(v, "labels")) + routed("evidence:", strs(v, "evidence"))
     + (if (str(v, "agent") != "") { [`agent: ${str(v, "agent")}`] } else { [] })

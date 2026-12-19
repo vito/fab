@@ -402,9 +402,10 @@ func TestBriefScopes(t *testing.T) {
 		{ID: "fab/intake/triage-box/shape", Kind: "QUESTION", Text: "Which shape?", Options: []string{"box", "list"}, Recommended: "box", Blocking: &yes},
 		{ID: "fab/intake/triage-box/reading", Kind: "DECISION", Text: "Rows are keyed by id"},
 		{ID: "fab/intake/triage-box/sub", Kind: "TASK", Text: "Split off"},
+		{ID: "dagger/root-constraint", Kind: "DECISION", By: "USER", Text: "Not a constraint of fab"},
 		{ID: "dagger/engine", Kind: "TASK", Text: "Engine work"},
 		{ID: "dagger/engine/api", Kind: "QUESTION", Text: "Which API?", Blocking: &yes},
-		{ID: "dagger/engine/elsewhere-decision", Kind: "DECISION", By: "USER", Text: "Not a constraint of fab"},
+		{ID: "dagger/engine/contract", Kind: "DECISION", By: "USER", Text: "Engine wire contract"},
 	} {
 		if _, err := st.PutNote(ctx, in); err != nil {
 			t.Fatalf("%s: %v", in.ID, err)
@@ -420,11 +421,14 @@ func TestBriefScopes(t *testing.T) {
 	}
 	// dagger/engine/api unblocks more (the engine work, and through it
 	// sub), so it ranks first, though it lives elsewhere.
+	// Direct child decisions of blockedBy targets fold one hop without
+	// pulling in dagger's ancestor constraint.
 	// Ids read as the notes module takes them here: relative inside the
 	// scope, "/"-led outside it.
 	order := []string{"BRIEF · fab/intake/triage-box", "BLOCKED on shape",
 		"OPEN QUESTIONS", "? /dagger/engine/api  Which API?   · blocks /dagger/engine (leverage 2)",
 		"? shape  Which shape?  A box · B list · rec A · blocks /fab/intake/triage-box (leverage 1)", "WAITING ON", "⧗ /dagger/engine", "CONSTRAINTS", "! /fab/constraint", "! /fab/intake/decided",
+		"OWNER DECISIONS", "○ /dagger/engine/contract  Engine wire contract · you",
 		"OPEN TASKS", "□ sub  Split off", "blocked by /dagger/engine", "AGENT'S READING", "~ reading"}
 	at := 0
 	for _, want := range order {
@@ -439,21 +443,22 @@ func TestBriefScopes(t *testing.T) {
 			t.Errorf("brief has %q:\n%s", not, brief)
 		}
 	}
-	// The decisions fold a builder starts with: the scope's decisions and
-	// its ancestors' constraints, nothing asked, no tasks.
+	// The decisions fold a builder starts with: the scope's decisions,
+	// its ancestors' constraints, and one-hop direct child decisions of
+	// blockedBy targets, nothing asked, no tasks.
 	decisions, err := st.Brief(ctx, BriefQuery{Scope: "fab/intake/triage-box", Decisions: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	at = 0
-	for _, want := range []string{"DECISIONS · fab/intake/triage-box · 3 notes", "CONSTRAINTS", "! /fab/constraint  Engine only, no SDK · you", "! /fab/intake/decided", "AGENT'S READING", "~ reading  Rows are keyed by id"} {
+	for _, want := range []string{"DECISIONS · fab/intake/triage-box · 4 notes", "CONSTRAINTS", "! /fab/constraint  Engine only, no SDK · you", "! /fab/intake/decided", "OWNER DECISIONS", "○ /dagger/engine/contract  Engine wire contract · you", "AGENT'S READING", "~ reading  Rows are keyed by id"} {
 		i := strings.Index(decisions[at:], want)
 		if i < 0 {
 			t.Fatalf("decisions lack %q after offset %d:\n%s", want, at, decisions)
 		}
 		at += i
 	}
-	for _, not := range []string{"BLOCKED", "NEEDS", "WAITING", "Which", "Split off", "sibling", "Build it.", "SESSIONS", "HANDLES"} {
+	for _, not := range []string{"BLOCKED", "NEEDS", "WAITING", "Which", "Split off", "sibling", "Not a constraint", "Build it.", "SESSIONS", "HANDLES"} {
 		if strings.Contains(decisions, not) {
 			t.Errorf("decisions have %q:\n%s", not, decisions)
 		}
@@ -512,5 +517,39 @@ func TestBriefScopes(t *testing.T) {
 	}
 	if viaLabel != brief {
 		t.Errorf("ws: label brief differs:\n%s", viaLabel)
+	}
+}
+
+func TestContextNeverBlocksOrInflatesLeverage(t *testing.T) {
+	yes := true
+	notes := []Note{
+		{ID: "dang/rescue", Kind: "TASK", Status: "OPEN", Text: "Dang rescue", Context: []string{"dagger/engine/rescue"}},
+		{ID: "dagger/engine/rescue", Kind: "TASK", Status: "OPEN", Text: "Engine rescue", BlockedBy: []string{"dang/rescue"}},
+		{ID: "dagger/engine/rescue/q", Kind: "QUESTION", Status: "OPEN", Text: "Warning wording?", Blocking: yes, CreatedAt: at(1)},
+		{ID: "dang/typed", Kind: "TASK", Status: "OPEN", Text: "Dang typed", Context: []string{"dagger/engine/typed"}},
+		{ID: "dagger/engine/typed", Kind: "TASK", Status: "OPEN", Text: "Engine typed", Context: []string{"dang/typed"}},
+	}
+	x := BuildNoteIndex(notes, nil, nil)
+	if x.Blocked("dang/rescue") || !x.Ready("dang/rescue") {
+		t.Fatalf("upstream with context on blocked downstream should be ready, not blocked: blockers=%v", x.Blockers("dang/rescue"))
+	}
+	if !x.Blocked("dagger/engine/rescue") || x.Ready("dagger/engine/rescue") {
+		t.Fatalf("downstream blockedBy upstream should be blocked")
+	}
+	// Context must not inflate leverage of dagger/engine/rescue or its question.
+	if l := x.Leverage("dagger/engine/rescue/q"); l != WeightTask {
+		t.Errorf("leverage(dagger/engine/rescue/q) = %d, want %d (only dagger/engine/rescue)", l, WeightTask)
+	}
+	if l := x.Leverage("dagger/engine/rescue"); l != 0 {
+		t.Errorf("leverage(dagger/engine/rescue) = %d, want 0", l)
+	}
+	if l := x.Leverage("dang/rescue"); l != WeightTask {
+		t.Errorf("leverage(dang/rescue) = %d, want %d", l, WeightTask)
+	}
+	// Symmetric context cycle: both stay ready with zero leverage.
+	for _, id := range []string{"dang/typed", "dagger/engine/typed"} {
+		if x.Blocked(id) || !x.Ready(id) || x.Leverage(id) != 0 {
+			t.Errorf("%s: blocked=%v ready=%v leverage=%d", id, x.Blocked(id), x.Ready(id), x.Leverage(id))
+		}
 	}
 }
