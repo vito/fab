@@ -81,8 +81,10 @@ await page.goto(baseURL + 'usage');
 await page.locator('.usage-period a').filter({ hasText: 'Workstreams' }).click();
 await page.locator('.usage-controls h2').filter({ hasText: 'workstreams' }).waitFor();
 await page.locator('.usage-column[aria-label*="· atlas/export ·"]').click();
+await page.getByRole('link', { name: 'View agents' }).click();
 await page.locator('.usage-controls h2').filter({ hasText: / agents?$/ }).waitFor();
 await page.locator('.usage-column').last().click();
+await page.getByRole('link', { name: 'View calls' }).click();
 await page.locator('.usage-controls h2').filter({ hasText: 'API calls' }).waitFor();
 console.log(page.url(), await page.locator('.usage-metrics').innerText());
 ```
