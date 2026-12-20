@@ -7238,5 +7238,192 @@ let checkFactoryGateScopingAndReviewOnly(f: Dagger.Factory!, source: Workspace!)
       and afterRoTask.contains("#15509")
   }
 
-  "gate-scoping-and-review-only: incremental external delta (real git), partial-stack lower-layer omission + layer attribution + BLOCK guard, rebase git range-diff, metadata-only bypass to Delivery Preview / Deliver, and review-only intake -> gate -> done (PASS & BLOCK) + steer into build"
+  # 6. Gate round-1 regression checks (#1..#6):
+
+  # 6a (#1): Partial-stack review must exclude omitted lower layers' prior
+  # findings from rechecks, verification, and public footer rewrites.
+  let partialWithCoreConcern = partialStackState.replace(
+    `"lastGate":{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"}`,
+    `"lastGate":{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS","review":{"run":"r1","complete":true,"answered":2,"findings":[{"number":1,"layer":1,"section":"CONCERN","path":"core.go","line":5,"claim":"concern in core","evidence":"x","severity":"CONCERN","worth":"clarity","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]},{"number":2,"layer":2,"section":"CONCERN","path":"api.go","line":12,"claim":"concern in api","evidence":"y","severity":"CONCERN","worth":"clarity","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[2]}]}}`,
+  ).replace(
+    `"gates":[{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"}]`,
+    `"gates":[{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS","review":{"run":"r1","complete":true,"answered":2,"findings":[{"number":1,"layer":1,"section":"CONCERN","path":"core.go","line":5,"claim":"concern in core","evidence":"x","severity":"CONCERN","worth":"clarity","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]},{"number":2,"layer":2,"section":"CONCERN","path":"api.go","line":12,"claim":"concern in api","evidence":"y","severity":"CONCERN","worth":"clarity","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[2]}]}}]`,
+  )
+  let partialTaskWithCore = f.reviewTask(state: partialWithCoreConcern)
+  assert(message: partialTaskWithCore) {
+    !partialTaskWithCore.contains("concern in core")
+      and partialTaskWithCore.contains("concern in api")
+  }
+  let partialR2 = stepOf(f, partialWithCoreConcern, ev("tick"), reviewPass("h3b"))
+  let partialR2Ver: {{lastGate: {{review: {{verification: [{{round: Int!, finding: Int!, status: String!}}!]!}}!}}!}}! = JSON.decode(nextState(partialR2))
+  assert(message: nextState(partialR2)) {
+    partialR2Ver.lastGate.review.verification.length == 1
+      and partialR2Ver.lastGate.review.verification[0]!.finding == 2
+  }
+  let partialR2Plan = deliverPlanOf(f, nextState(partialR2), "")
+  let coreUntouchedAct = partialR2Plan.find { a => a.branch == "fab/s/core" }!
+  assert(message: JSON.encode(partialR2Plan)) {
+    coreUntouchedAct.action == "view"
+  }
+
+  # Also when Round 1 had ONLY a CONCERN on omitted layer 1: zero verifications,
+  # zero prior findings sent to Round 2, and untouched layer 1 stays "view".
+  let partialOnlyCoreConcern = partialStackState.replace(
+    `"lastGate":{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"}`,
+    `"lastGate":{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS","review":{"run":"r1","complete":true,"answered":2,"findings":[{"number":1,"layer":1,"section":"CONCERN","path":"core.go","line":5,"claim":"concern in core","evidence":"x","severity":"CONCERN","worth":"clarity","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]}}`,
+  ).replace(
+    `"gates":[{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"}]`,
+    `"gates":[{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS","review":{"run":"r1","complete":true,"answered":2,"findings":[{"number":1,"layer":1,"section":"CONCERN","path":"core.go","line":5,"claim":"concern in core","evidence":"x","severity":"CONCERN","worth":"clarity","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]}}]`,
+  )
+  assert(message: f.reviewTask(state: partialOnlyCoreConcern)) {
+    !f.reviewTask(state: partialOnlyCoreConcern).contains("concern in core")
+      and !f.reviewTask(state: partialOnlyCoreConcern).contains("Round 1 (PASS)")
+  }
+  let partialR2CoreOnly = stepOf(f, partialOnlyCoreConcern, ev("tick"), reviewPass("h3b"))
+  let partialR2CoreVer: {{lastGate: {{review: {{verification: [{{finding: Int!}}!]!}}!}}!}}! = JSON.decode(nextState(partialR2CoreOnly))
+  assert(message: nextState(partialR2CoreOnly)) {
+    partialR2CoreVer.lastGate.review.verification.isEmpty
+      and deliverPlanOf(f, nextState(partialR2CoreOnly), "").find { a => a.branch == "fab/s/core" }!.action == "view"
+  }
+
+  # 6b (#2): Retargeting a PR onto a different base branch changes its diff and
+  # must NOT be classified as metadata-only (or narrowed to delta).
+  let retargetOwnedState = '''
+    {"schema":1,"workstream":{"id":"gs/retarget","title":"Retarget owned PR","brief":"Target release-2.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":1,"kickbacks":0},
+     "synced":1,
+     "lastGate":{"round":1,"head":"h1","verdict":"PASS","branches":["fab/gs/draft"],"report":"PASS"},
+     "gates":[{"round":1,"head":"h1","verdict":"PASS","branches":["fab/gs/draft"],"report":"PASS"}],
+     "prs":[{"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/gs/draft","base":"main","layer":1,"title":"Draft","body":"Body.","number":11,"url":"u11","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1}],
+     "plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"fab/gs/draft","base":"release-2","title":"Draft","body":"Body.","head":"h1"}]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#11","branch":"fab/gs/draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"","fromHead":"h1","expectedHead":"h1","rebase":false,"base":"release-2","pushed":true,"cleaned":true}]}
+  '''
+  assert(message: f.gateScope(state: retargetOwnedState)) { scopeOf(retargetOwnedState).mode == "full" }
+  let retargetNoReview = parsed(stepOf(f, retargetOwnedState, ev("tick"), none))
+  assert(message: "retarget must not bypass gate finders") {
+    retargetNoReview.state.workstream.phase == "gate"
+      and retargetNoReview.questions.length == 1
+      and retargetNoReview.questions[0]!.kind == "gate-incomplete"
+  }
+  let retargetExtWithCommit = extDeltaState.replace(`"rebase":false}`, `"rebase":false,"base":"release-2"}`)
+  assert(message: f.gateScope(state: retargetExtWithCommit)) { scopeOf(retargetExtWithCommit).mode == "full" }
+
+  # 6c (#3): Review-only pass (forkSha=main, head=p1) steered into an incremental
+  # delta fix (p1 -> s2) must not recheck or auto-resolve Round 1's full-PR findings.
+  let roThenDeltaState = '''
+    {"schema":1,"workstream":{"id":"gs/ro-delta","title":"Steered incremental fix","brief":"Fix bug.","repo":"vito/fab","base":"main","phase":"gate","reviewOnly":false},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":1,"kickbacks":0},
+     "lastGate":{"round":1,"head":"p111111","verdict":"BLOCK","branches":["feat-ext"],"report":"BLOCK","review":{"run":"ro1","forkSha":"main000","complete":true,"answered":2,"findings":[{"number":1,"layer":0,"section":"IMPORTANT","path":"old.go","line":9,"claim":"full-pr finding","evidence":"x","severity":"IMPORTANT","worth":"breaks","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]}},
+     "gates":[{"round":1,"head":"p111111","verdict":"BLOCK","branches":["feat-ext"],"report":"BLOCK","review":{"run":"ro1","forkSha":"main000","complete":true,"answered":2,"findings":[{"number":1,"layer":0,"section":"IMPORTANT","path":"old.go","line":9,"claim":"full-pr finding","evidence":"x","severity":"IMPORTANT","worth":"breaks","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]}}],
+     "prs":[{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-ext","base":"main","title":"External PR","number":10,"url":"u10","state":"OPEN","draft":false,"head":"p111111","pinnedHead":"p111111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"p111111","lastSyncedHead":"p111111","lastSyncedRound":0}],
+     "plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"feat-ext","base":"main","title":"External PR","head":"s222222"}]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/gs/ro-delta/stage-1","fromHead":"s222222","expectedHead":"p111111","rebase":false}]}
+  '''
+  assert(message: f.gateScope(state: roThenDeltaState)) {
+    scopeOf(roThenDeltaState).mode == "delta" and scopeOf(roThenDeltaState).baseOverride == "p111111"
+  }
+  assert(message: f.reviewTask(state: roThenDeltaState)) {
+    !f.reviewTask(state: roThenDeltaState).contains("full-pr finding")
+  }
+  let roDeltaR2 = stepOf(f, roThenDeltaState, ev("tick"), reviewPass("s222222"))
+  let roDeltaVer: {{lastGate: {{review: {{verification: [{{finding: Int!}}!]!}}!}}!}}! = JSON.decode(nextState(roDeltaR2))
+  assert(message: nextState(roDeltaR2)) { roDeltaVer.lastGate.review.verification.isEmpty }
+  # Contrast: an actual kick-back after a Round 1 delta BLOCK (forkSha == p111111, head == s222222)
+  # STILL rechecks Round 1's delta findings.
+  let deltaKickbackState = roThenDeltaState
+    .replace(`"forkSha":"main000"`, `"forkSha":"p111111"`)
+    .replace(`"head":"p111111","verdict":"BLOCK"`, `"head":"s222222","verdict":"BLOCK"`)
+    .replace(`"head":"s222222"}`, `"head":"s333333"}`)
+    .replace(`"fromHead":"s222222"`, `"fromHead":"s333333"`)
+  assert(message: f.reviewTask(state: deltaKickbackState)) {
+    f.reviewTask(state: deltaKickbackState).contains("full-pr finding")
+  }
+
+  # 6d (#4): 2-PR external stack where layer 1 is untouched and layer 2 adds a
+  # staged fix (rebase: false) selects delta (baseOverride: p2) with layer 1 omitted.
+  let extUpperDeltaState = '''
+    {"schema":1,"workstream":{"id":"gs/ext-stack","title":"Upper external delta","brief":"Fix upper PR.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":0,"kickbacks":0},
+     "prs":[
+       {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-lower","base":"main","layer":1,"title":"Lower PR","number":10,"url":"u10","state":"OPEN","draft":false,"head":"p111111","pinnedHead":"p111111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"p111111","lastSyncedHead":"p111111","lastSyncedRound":0},
+       {"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-upper","base":"feat-lower","layer":2,"title":"Upper PR","number":11,"url":"u11","state":"OPEN","draft":false,"head":"p222222","pinnedHead":"p222222","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"p222222","lastSyncedHead":"p222222","lastSyncedRound":0}
+     ],
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"feat-lower","base":"main","title":"Lower PR","head":"p111111"},
+       {"layer":2,"branch":"feat-upper","base":"feat-lower","title":"Upper PR","head":"s333333"}
+     ]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#11","branch":"feat-upper","repo":"vito/fab","headRepo":"vito/fork-fab","number":11,"from":"fab/gs/ext-stack/stage-1","fromHead":"s333333","expectedHead":"p222222","rebase":false}]}
+  '''
+  let extUpperScope = scopeOf(extUpperDeltaState)
+  assert(message: f.gateScope(state: extUpperDeltaState)) {
+    extUpperScope.mode == "delta"
+      and extUpperScope.baseOverride == "p222222"
+      and extUpperScope.layers.map { l => l.branch } == ["feat-upper"]
+      and extUpperScope.omittedLayers.map { l => l.branch } == ["feat-lower"]
+  }
+  let extUpperBrief = f.reviewTask(state: extUpperDeltaState)
+  assert(message: extUpperBrief) {
+    extUpperBrief.contains("pinned head p222222")
+      and extUpperBrief.contains("Untouched lower layer(s) omitted from this diff and layer list: feat-lower (p111111)")
+  }
+
+  # 6e (#5): GateWork pins GateScope across checkpointed gate ticks even if a
+  # lower stack PR merges mid-review via refreshMerges.
+  let midGatePartial = '''
+    {"schema":1,"workstream":{"id":"gs/pin","title":"Pinned gate scope","brief":"Keep scope stable.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":1,"kickbacks":0},
+     "gateWork":{"run":"g2","base":"","briefing":"b","decisions":"","environments":{},"again":true,
+       "scope":{"mode":"partial","baseOverride":"h1","baseLabel":"fab/s/core (h1)","layers":[{"layer":2,"branch":"fab/s/api","base":"fab/s/core","head":"h2b"},{"layer":3,"branch":"fab/s/ui","base":"fab/s/api","head":"h3b"}],"omittedLayers":[{"layer":1,"branch":"fab/s/core","base":"main","head":"h1"}]}},
+     "prs":[
+       {"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s/core","base":"main","layer":1,"title":"core","number":11,"url":"u11","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#12","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s/api","base":"fab/s/core","layer":2,"title":"api","number":12,"url":"u12","state":"OPEN","draft":true,"head":"h2b","pinnedHead":"h2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h2","lastSyncedHead":"h2","lastSyncedRound":1},
+       {"id":"pr:vito/fab#13","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s/ui","base":"fab/s/api","layer":3,"title":"ui","number":13,"url":"u13","state":"OPEN","draft":true,"head":"h3b","pinnedHead":"h3","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h3","lastSyncedHead":"h3","lastSyncedRound":1}
+     ],
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/s/core","base":"main","title":"core","head":"h1"},
+       {"layer":2,"branch":"fab/s/api","base":"fab/s/core","title":"api","head":"h2b"},
+       {"layer":3,"branch":"fab/s/ui","base":"fab/s/api","title":"ui","head":"h3b"}
+     ]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#12","branch":"fab/s/api","repo":"vito/fab","headRepo":"vito/fab","number":12,"from":"","fromHead":"h2b","expectedHead":"h2","title":"api2","pushed":true,"cleaned":true}]}
+  '''
+  let lowerMergedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 11 '*) printf '11\tu11\tMERGED\tfalse\th1\tmain\n' ;;
+      'pr view 12 '*) printf '12\tu12\tOPEN\ttrue\th2b\tmain\n' ;;
+      'pr view 13 '*) printf '13\tu13\tOPEN\ttrue\th3b\tfab/s/api\n' ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let refreshedMidGate = f.refreshWith(state: midGatePartial, event: ev("tick"), gh: lowerMergedGh)
+  let pinnedMidScope = scopeOf(refreshedMidGate)
+  assert(message: f.gateScope(state: refreshedMidGate)) {
+    pinnedMidScope.mode == "partial"
+      and pinnedMidScope.baseOverride == "h1"
+      and pinnedMidScope.layers.map { l => l.branch } == ["fab/s/api", "fab/s/ui"]
+  }
+  let midGateDone = stepOf(f, refreshedMidGate, ev("tick"), reviewPass("h3b"))
+  let midGateCheck: {{lastGate: {{branches: [String!]!}}!}}! = JSON.decode(nextState(midGateDone))
+  assert(message: nextState(midGateDone)) { midGateCheck.lastGate.branches == ["fab/s/api", "fab/s/ui"] }
+
+  # 6f (#6): gating() computes preScope after applying o.plan so stale plan heads
+  # refreshed by observe() to lastReviewedHead still skip finders as metadata-only.
+  let staleHeadMetaState = metaExtState
+    .replace(`"head":"h1"}]}`, `"head":"h_stale"}]}`)
+    .replace(`"fromHead":"h1"`, `"fromHead":""`)
+  let refreshedMetaStep = stepOf(f, staleHeadMetaState, ev("tick"), '''
+    {"head":"h1","plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"feat-ext","base":"main","title":"New title","body":"New body","head":"h1"}]}}
+  ''')
+  let refreshedMetaParsed = parsed(refreshedMetaStep)
+  assert(message: refreshedMetaStep) {
+    refreshedMetaParsed.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]]
+      and refreshedMetaParsed.questions.length == 1
+      and refreshedMetaParsed.questions[0]!.kind == "delivery-preview"
+  }
+
+  "gate-scoping-and-review-only: incremental external delta (real git), partial-stack lower-layer omission + layer attribution + BLOCK guard, rebase git range-diff, metadata-only bypass to Delivery Preview / Deliver, review-only intake -> gate -> done (PASS & BLOCK) + steer into build, and round-1 regressions (#1..#6)"
 }
