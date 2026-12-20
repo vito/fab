@@ -1061,7 +1061,7 @@ type Factory {
     if (f != null) {
       # The workstream's path is the builder's scope: its note ids are
       # relative to it, and its brief is of it.
-      base = Dagger.notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)]).agent(base)
+      base = Dagger.notes(fab: f, scope: s.workstream.wsid, labels: ["branch:" + branchOf(s)], writer: writer).agent(base)
     }
     base = Dagger.delivery(workstream: s.workstream.wsid, base: s.workstream.base, fab: fabSvc, writer: writer).agent(base: base)
     let decided = scopeDecisions(s)

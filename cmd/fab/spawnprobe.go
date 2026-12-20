@@ -97,17 +97,19 @@ func probeSpawn(ctx context.Context) error {
 	// 2. That conversation, then writeNote, openPullRequest and a reply.
 	branch := "fab/" + spawnWS + "/spawn-probe"
 	args, _ := json.Marshal(map[string]any{"branch": branch, "base": "main", "title": "probe: nothing", "body": "Nothing changes."})
-	tail := []map[string]any{
-		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-note", "toolName": writeNote, "arguments": `{"id":"check","kind":"TASK","text":"Test the builder"}`}}},
-		{"role": "USER", "content": []map[string]any{{"kind": "TOOL_RESULT", "callId": "probe-note", "text": "(the real tool's result)"}}},
-		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TOOL_CALL", "callId": "probe-1", "toolName": tool, "arguments": string(args)}}},
-		{"role": "USER", "content": []map[string]any{{"kind": "TOOL_RESULT", "callId": "probe-1", "text": "(the real tool's result)"}}},
-		{"role": "ASSISTANT", "content": []map[string]any{{"kind": "TEXT", "text": "Planned one pull request."}}},
-	}
-	for _, m := range tail {
-		raw, _ := json.Marshal(m)
+	message := func(role string, block map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"role": role, "content": []map[string]any{block}})
 		seed = append(seed, raw)
 	}
+	call := func(id, name, args string) {
+		message("ASSISTANT", map[string]any{"kind": "TOOL_CALL", "callId": id, "toolName": name, "arguments": args})
+		message("USER", map[string]any{"kind": "TOOL_RESULT", "callId": id, "text": "(the real tool's result)"})
+	}
+	call("as-owner", writeNote, `{"id":"check","kind":"DECISION","by":"USER","text":"Not mine"}`)
+	call("outside", writeNote, `{"id":"/other/choice","kind":"DECISION","text":"Not here"}`)
+	call("probe-note", writeNote, `{"id":"check","kind":"DECISION","text":"Test the builder"}`)
+	call("probe-1", tool, string(args))
+	message("ASSISTANT", map[string]any{"kind": "TEXT", "text": "Planned one pull request."})
 	recording, _ := json.Marshal(seed)
 	// The model chosen for the workstream replays it: the session's
 	// default is still the empty recording, under which the builder would
@@ -134,18 +136,40 @@ func probeSpawn(ctx context.Context) error {
 		if st != "IDLE" {
 			return fmt.Errorf("builder %s is %s after its recorded turn (did it get the workstream's model, not the session's default?): %s", h, st, why)
 		}
-		var route struct{ Agent struct{ Seed struct{ ReasoningEffort string } } }
-		if err := c.Query(ctx, `query($h:String!){agent(handle:$h){seed{reasoningEffort}}}`, map[string]any{"h": h}, &route); err != nil {
+		var route struct {
+			Agent struct {
+				Seed     struct{ ReasoningEffort string }
+				Messages []struct {
+					Content []struct {
+						CallID, Text string
+						Errored      bool
+					}
+				}
+			}
+		}
+		if err := c.Query(ctx, `query($h:String!){agent(handle:$h){seed{reasoningEffort} messages{content{callId text errored}}}}`, map[string]any{"h": h}, &route); err != nil {
 			return err
 		}
 		if route.Agent.Seed.ReasoningEffort != "high" {
 			return fmt.Errorf("builder %s got effort %q, want high", h, route.Agent.Seed.ReasoningEffort)
 		}
 		fmt.Printf("✔ builder %s converses with the workstream's model and effort, not the session's default\n", h)
-		n, history, err := store.Note(ctx, spawnWS+"/check")
-		if err != nil || len(history) != 1 || n.By != "AGENT" || !slices.Contains(n.Labels, "branch:"+branch) {
-			return fmt.Errorf("builder %s: expected one scoped %s on %s, got %+v: %v", h, writeNote, branch, n, err)
+		refused := map[string]string{}
+		for _, msg := range route.Agent.Messages {
+			for _, block := range msg.Content {
+				if block.Errored {
+					refused[block.CallID] = block.Text
+				}
+			}
 		}
+		if !strings.Contains(refused["as-owner"], "never by: USER") || !strings.Contains(refused["outside"], "blocking QUESTION") {
+			return fmt.Errorf("builder %s: expected author and scope refusals, got %v", h, refused)
+		}
+		n, history, err := store.Note(ctx, spawnWS+"/check")
+		if err != nil || len(history) != 1 || n.Kind != "DECISION" || n.By != "AGENT" || !slices.Contains(n.Labels, "branch:"+branch) {
+			return fmt.Errorf("builder %s: expected one scoped %s on %s, got %+v: %v (%s)", h, writeNote, branch, n, err, refused["probe-note"])
+		}
+		fmt.Printf("✔ builder %s rejected owner attribution and outside decisions, recorded one local AGENT decision\n", h)
 		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/workstreams/%s", port, spawnWS))
 		if err != nil {
 			return err

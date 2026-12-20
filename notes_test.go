@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,72 @@ import (
 )
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
+
+func TestBuilderNoteWrites(t *testing.T) {
+	for _, path := range []string{"/v1/notes", "/v1/notes/", "/v1/note-uploads/"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t)
+			h := Handler(s, &Runner{Store: s})
+			const ws = "atlas/export"
+			for _, id := range []string{ws, "other/work"} {
+				if _, _, err := s.CreateWorkstream(ctx, Workstream{ID: id, Title: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.db.Exec(`INSERT INTO delivery_grants VALUES (?, 'B', 'builder', 'build'), (?, 'R', 'report', 'report')`, ws, ws); err != nil {
+				t.Fatal(err)
+			}
+			post := func(token, id, kind, by string, want int, message string) {
+				t.Helper()
+				// A supplied scope must not override the grant, even via legacy ws: routing.
+				body := fmt.Sprintf(`{"id":%q,"kind":%q,"by":%q,"text":"test","labels":["ws:other/work"]}`, id, kind, by)
+				url, content := path, "application/json"
+				if strings.HasSuffix(path, "/") {
+					url += strings.ReplaceAll(id, "/", "-")
+				}
+				if path == "/v1/note-uploads/" {
+					content = "application/octet-stream"
+					body = `{"note":` + body + `,"files":[{"name":"test","size":1}]}` + "\nx"
+				}
+				req := httptest.NewRequest("POST", url, strings.NewReader(body))
+				req.Header.Set("Content-Type", content)
+				if token != "" {
+					req.Header.Set("X-Fab-Writer", token)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if w.Code != want || !strings.Contains(w.Body.String(), message) {
+					t.Errorf("%s: %s %s by %s: want %d %q, got %d %.120s", token, id, kind, by, want, message, w.Code, w.Body)
+				}
+			}
+			for _, kind := range []string{"DECISION", "TASK", "QUESTION", "RESULT"} {
+				post("build", ws+"/user-"+strings.ToLower(kind), kind, "USER", 400, "by: AGENT")
+			}
+			post("build", ws+"/lower", "task", "user", 400, "by: AGENT")
+			for _, id := range []string{ws, "atlas", "atlas/plan", "atlas/export-v2/format", "other/work/format"} {
+				post("build", id, "decision", "AGENT", 400, ws+"/")
+			}
+			post("build", "other/work", "TASK", "AGENT", 400, "workstream's TASK")
+			post("build", ws+"/ui/format", "DECISION", "AGENT", 201, ws+"/ui/format")
+			post("build", "another/fix", "TASK", "AGENT", 201, "another/fix")
+			post("build", ws+"/ask", "QUESTION", "AGENT", 201, ws+"/ask")
+			post("build", ws+"/data", "RESULT", "AGENT", 201, ws+"/data")
+			// Even an exact retry must carry a valid builder grant if supplied.
+			for _, token := range []string{"unknown", "report"} {
+				post(token, ws+"/ask", "QUESTION", "AGENT", 400, "writer")
+			}
+			post("", "other/work/choice", "DECISION", "USER", 201, "other/work/choice")
+			post("build", "other/work/choice", "DECISION", "USER", 400, "by: AGENT")
+			for id, by := range map[string]string{ws + "/ui/format": "AGENT", "another/fix": "AGENT", "other/work/choice": "USER"} {
+				n, history, err := s.Note(ctx, id)
+				if err != nil || len(history) != 1 || n.By != by {
+					t.Errorf("%s: want one revision by %s, got %+v: %v", id, by, n, err)
+				}
+			}
+		})
+	}
+}
 
 func TestNoteRevisionLinks(t *testing.T) {
 	srv, r, sessions := apiServerWith(t)

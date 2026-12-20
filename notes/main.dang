@@ -40,6 +40,7 @@ type Notes {
   let fab: Service = null
   let defaultLabels: [String!]! = []
   let home: String! = ""
+  let writer: String! = ""
 
   new(
     """
@@ -59,8 +60,11 @@ type Notes {
     for a session fab starts.
     """
     labels: [String!] = null,
+    """The builder's delivery grant, if this is a builder session."""
+    writer: String! = "",
   ) {
     self.fab = fab
+    self.writer = writer
     let ls = labels
     if (ls != null) {
       self.defaultLabels = ls
@@ -85,12 +89,12 @@ type Notes {
   }
 
   """
-  Record a note: a QUESTION for the owner, a DECISION (the current answer, by
-  the owner or as your reading), a TASK or a RESULT. Write the decision and its
-  reason in a sentence or two, not a summary of the session. A TASK's first
-  line is its title; it may run longer. One id names a note for its whole
-  life: writing the same id again records a new revision, which keeps the
-  labels of the one before (a new branch: replaces the old one).
+  Record a QUESTION for the owner, a DECISION, a TASK or a RESULT. Builders
+  write only by: AGENT and keep DECISIONs under their own workstream (<ws>/*).
+  Write the decision and its reason in a sentence or two, not a summary of
+  the session. A TASK's first line is its title; it may run longer. One id
+  names a note for its whole life: writing it again records a new revision,
+  which keeps prior labels (a new branch: replaces the old one).
 
   Record or update intended work as a TASK first. File its QUESTION below
   it (e.g. export/format for TASK export; a relative slug for this
@@ -119,8 +123,8 @@ type Notes {
     """
     text: String!,
     """
-    USER only when the owner said it in this conversation; your own reading
-    is AGENT. An open QUESTION is closed only by the owner's answer on fab.
+    Builders always use AGENT. Only non-builders may use USER for what the
+    owner said. An open QUESTION is closed only by the owner's answer on fab.
     """
     by: Author! = Author.AGENT,
     """
@@ -185,14 +189,14 @@ type Notes {
     if (images != null or captions != null or files != null or fileCaptions != null) {
       if (f == null) { raise "Attachments need a service" }
       let payload = uploadBody(rec, files, fileCaptions, ws, images, captions)
-      let response = callback.request(fab: f, path: "/v1/note-uploads/" + Random.string, body: payload, replay: true, binary: true)
+      let response = callback.request(fab: f, path: "/v1/note-uploads/" + Random.string, body: payload, replay: true, binary: true, writer: writer)
       let saved: {{receipt: String!}}! = JSON.decode(response.contents)
       return saved.receipt
     }
     if (f == null) {
       return `noted ${rec.noteId}: ${rec.kind} ${rec.status} (no fab: the trace is the record)`
     }
-    let res = call(f, "POST", "/v1/notes", JSON.encode(rec))
+    let res = call(f, "POST", "/v1/notes", JSON.encode(rec), writer)
     let receipt: {{receipt: String!}}! = JSON.decode(res)
     receipt.receipt
   }
@@ -294,6 +298,14 @@ type Notes {
       raise "note: id must not be empty"
     }
     let nid = resolve(id, "id")
+    if (writer != "") {
+      if (by == Author.USER) {
+        raise "note: builders can only record notes by: AGENT, never by: USER"
+      }
+      if (kind == Kind.DECISION and (home == "" or !nid.hasPrefix(home + "/"))) {
+        raise "note: keep builder DECISIONs inside your workstream (<ws>/*) or ask a blocking QUESTION for an owner or broader decision"
+      }
+    }
     if (text.trimSpace == "") {
       raise "note: text must not be empty"
     }
@@ -413,6 +425,9 @@ let guide: String! = """
   For private files, noteFile returns a session File id. In DangEval use
   notes.noteFile directly, e.g. container.from("alpine:3.22").withMountedFile("/data",
   notes.noteFile(citation: "note:42@3", index: 1)).withExec(["wc", "-c", "/data"]).stdout
+  Builders write all notes by: AGENT, never by: USER. Keep builder DECISIONs
+  inside your workstream (<ws>/*). For an owner or broader decision, ask a
+  blocking QUESTION under your workstream instead.
   Record with writeNote() only what should outlive this conversation: a
   QUESTION the owner must answer (with options and your recommendation;
   blocking: true if your work waits on it), a DECISION and its reason (by
@@ -453,10 +468,10 @@ let getNote(f: Service!, nid: String!, rev: Int): String! {
 }
 
 # Each note call names one revision. Keep that key for every attempt.
-let call(fab: Service!, method: String!, path: String!, body: String!): String! {
+let call(fab: Service!, method: String!, path: String!, body: String!, writer: String! = ""): String! {
   if (method == "GET") { return callback.request(fab: fab, path: path).contents }
   let payload = directory.withNewFile("body", body).file("body")
-  callback.request(fab: fab, path: path + "/" + Random.string, body: payload, replay: true).contents
+  callback.request(fab: fab, path: path + "/" + Random.string, body: payload, replay: true, writer: writer).contents
 }
 
 let escapeQuery(s: String!): String! {

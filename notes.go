@@ -144,12 +144,14 @@ type NoteInput struct {
 	Conversation string `json:"conversation,omitempty"` // source of new image references
 	Turn         int    `json:"turn,omitempty"`
 
+	writer             string     // builder grant from the request header, never part of a revision
+	nonce              string     // keyed callback route only
+	batch              *fileBatch // only from the binary route, never client-supplied references
+	pendingContextConv string     // proposal accept only: conversation whose pending drafts may satisfy context
+
 	Images      []ImageRef    `json:"images"`
 	Uploads     []ImageUpload `json:"uploads,omitempty"`
-	nonce              string        // keyed callback route only
-	batch              *fileBatch    // only from the binary route, never client-supplied references
-	pendingContextConv string        // proposal accept only: conversation whose pending drafts may satisfy context
-	ID                 string        `json:"id"`
+	ID          string        `json:"id"`
 	Kind        string        `json:"kind"`
 	Text        string        `json:"text"`
 	By          string        `json:"by"`
@@ -423,6 +425,20 @@ func (s *Store) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 
 // recordNote also runs inside the transaction consuming a reviewed proposal.
 func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note) (Note, error) {
+	// Check the normalized request against the grant in this transaction,
+	// before returning even a cached receipt.
+	if in.writer != "" {
+		ws, err := builderNoteScope(ctx, tx, in.writer)
+		if err != nil {
+			return n, err
+		}
+		if n.By != "AGENT" {
+			return n, ErrInvalidNote{"builders can only record notes by: AGENT, never by: USER"}
+		}
+		if n.Kind == "DECISION" && !strings.HasPrefix(n.ID, ws+"/") {
+			return n, ErrInvalidNote{"keep builder decisions under " + ws + "/* or ask a blocking QUESTION for an owner or broader decision"}
+		}
+	}
 	// The immediate transaction serializes retries with the original write.
 	// Return that revision, even if someone has since edited the note.
 	var digest [sha256.Size]byte
@@ -468,7 +484,9 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 	// A notes module from before scopes (in a session held since) labels
 	// its workstream's notes ws:<id> but names them by topic: they belong
 	// in the workstream's scope, where the migration moved earlier ones.
-	if ws := n.WS(); ws != "" && !InScope(n.ID, ws) {
+	// Grant-bearing clients already resolve paths; never let a label
+	// redirect a validated builder write into another workstream.
+	if ws := n.WS(); in.writer == "" && ws != "" && !InScope(n.ID, ws) {
 		w, err := isWS(ws)
 		if err != nil {
 			return n, err
