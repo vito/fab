@@ -1645,7 +1645,8 @@ type Factory {
     let out = scriptOutput(ctr, pullScript).trimSpace
     let fields = out.split("\t")
     let n = (fields[0] ?? "").toInt rescue { err: Error! => raise `gh gave no pull request number: ${out}` }
-    if (draftOnly and fields[2] == "OPEN" and fields[3] != "true") {
+    let state = (fields[2] ?? "").toUpper
+    if (draftOnly and state == "OPEN" and fields[3] != "true") {
       raise `Gate BLOCK: convert PR #${n} to draft before retrying delivery`
     }
     Pull(
@@ -1655,15 +1656,18 @@ type Factory {
       branch: a.branch,
       base: fields[5] ?? a.base,
       layer: a.layer,
-      title: if (doTitle) { a.title } else if (existing != null) { existing.title } else { a.title },
-      body: if (writesFullBody and (policy != "preserve" or doBody)) {
+      # rewrite skips non-open PRs. Don't report the planned text as written.
+      title: if (state != "OPEN") { "" } else if (doTitle or existing == null) { a.title } else { existing.title },
+      body: if (state != "OPEN") {
+        ""
+      } else if (writesFullBody and (policy != "preserve" or doBody)) {
         descText
-      } else if ((liveDepSync or dependsOnly) and (fields[2] ?? "").toUpper == "OPEN" and existing != null and existing.body != "") {
+      } else if ((liveDepSync or dependsOnly) and existing != null and existing.body != "") {
         syncDependsPrefix(s, fields[5] ?? a.base, existing.body)
       } else { "" },
       number: n,
       url: fields[1] ?? "",
-      state: (fields[2] ?? "").toUpper,
+      state: state,
       draft: (fields[3] ?? "") == "true",
       head: fields[4] ?? "",
       pinnedHead: fields[4] ?? "",

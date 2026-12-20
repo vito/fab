@@ -731,6 +731,44 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let revisedText = nextState(stepOf(f, steered, settledEv(builderH), idle("footer", "h2").replace("Fixes README.", "Fixes README and footer.")))
   let atRevised = nextState(stepOf(f, revisedText, ev("tick"), gateSaid("h2", passReport)))
   assert { plan(f, atRevised).action == "edit" and plan(f, atRevised).number == 7 }
+
+  # The PR closed just before rewrite. Reopen doesn't write prose, so the
+  # next round repeating the same revision must still edit, not just footer.
+  let closedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*) echo h2 ;;
+      'pr view 7 '*'--json state,isDraft,baseRefName '*) echo CLOSED true main ;;
+      'pr view 7 '*'--json number,url,state,isDraft,headRefOid,baseRefName '*) printf '7\tu7\tCLOSED\ttrue\th2\tmain\n' ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let skipped = f.deliverWith(state: atRevised, gh: closedGh)
+  let receipt: {{pulls: [{{title: String!, body: String!}}!]!}}! = JSON.decode(skipped)
+  assert(message: skipped) { receipt.pulls[0]!.title == "" and receipt.pulls[0]!.body == "" }
+  let missed = stepOf(f, atRevised, ev("tick"), skipped)
+  assert(message: missed) { parsed(missed).questions[0]!.kind == "pr-closed" }
+  let reopenGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*) echo h2 ;;
+      'pr reopen 7 '*) touch /tmp/reopened ;;
+      'pr view 7 '*) test -f /tmp/reopened && printf '7\tu7\tOPEN\ttrue\th2\tmain\n' ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let back = nextState(stepOf(f, nextState(missed), answerEv(parsed(missed).questions[0]!.id, "Reopen"),
+    f.deliverWith(state: nextState(missed), gh: reopenGh, reopen: true)))
+  let again = nextState(stepOf(f, back, steerEv("Keep the revised description."), none))
+  let revisedAgain = nextState(stepOf(f, again, settledEv(builderH), idle("footer", "h3").replace("Fixes README.", "Fixes README and footer.")))
+  let afterReopen = nextState(stepOf(f, revisedAgain, ev("tick"), gateSaid("h3", passReport)))
+  let rewrite = plan(f, afterReopen)
+  assert(message: JSON.encode(rewrite)) {
+    rewrite.number == 7 and rewrite.action == "edit" and rewrite.description == "Fixes README and footer."
+  }
+  let synced: {{prs: [{{state: String!, body: String!, lastSyncedRound: Int!}}!]!}}! = JSON.decode(back)
+  assert(message: back) { synced.prs[0]!.state == "OPEN" and synced.prs[0]!.body == "Fixes README." and synced.prs[0]!.lastSyncedRound == 1 }
+
   let late = JSON.encode({{
     pulls: [
       {{
