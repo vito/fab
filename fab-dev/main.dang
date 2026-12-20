@@ -113,6 +113,20 @@ type FabDev {
   }
 
   """
+  Exercise the post-gate Delivery Preview card in Needs You and on the
+  workstream page (Deliver, Steer, stale-preview 409 conflict, Abandon modal)
+  across desktop and narrow mobile viewports.
+  """
+  deliveryPreviewWeb(source: Workspace!): Void @check {
+    print(browser
+      .withFile("delivery-preview.mjs", source.file("fab-dev/delivery-preview.mjs"))
+      .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
+      .withExec(["node", "delivery-preview.mjs"])
+      .stdout)
+    null
+  }
+
+  """
   Completed and incomplete gate histories for review and follow-up checks.
   """
   findingsDemo(source: Workspace!): Service! {
@@ -490,6 +504,16 @@ type FabDev {
   """
   factoryPatchOps(source: Workspace!): Void @check {
     print(checkFactoryPatchOps(factory(ws: source)))
+    null
+  }
+
+  """
+  Post-gate Delivery Preview policy classification (auto-deliver vs pause for
+  approval across owned/external, draft/ready, preserve, and unassigned PRs),
+  confirmation, steer back to build, and abandon.
+  """
+  factoryDeliveryPreview(source: Workspace!): Void @check {
+    print(checkFactoryDeliveryPreview(factory(ws: source)))
     null
   }
 
