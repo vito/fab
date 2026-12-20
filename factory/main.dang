@@ -477,14 +477,14 @@ type Factory {
   Preview a builder's opening message for fab-dev's checks. Set resuming
   to false for a fresh checkout. Spawned builders get this directly, not via step.sends.
   """
-  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true, ops: String! = "[]"): String! {
+  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true, ops: String! = "[]", sameRound: Boolean! = true, checkedOutStage: String = null): String! {
     let s0 = decodeState(state)
     let submittedOps: [DeliveryOp!]! = JSON.decode(ops)
-    let s = if (!submittedOps.isEmpty) { replacementState(s0, null, submittedOps) } else { s0 }
+    let s = if (sameRound and !submittedOps.isEmpty) { replacementState(s0, null, submittedOps) } else { s0 }
     if (!kickback and s.failure.phase == "build" and (s.ownerRepair != null or !(s.failure.steers ?? []).isEmpty)) {
-      return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
+      return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false, checkedOutStage)
     }
-    builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback)
+    builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback, checkedOutStage)
   }
 
   """Preview independent gate chains, active/merged layers, and per-chain briefings."""
@@ -578,7 +578,9 @@ type Factory {
     let s = decodeState(state)
     let e: Event! = JSON.decode(event)
     if (busyBuilder(s, e, builderState) != null) { return state }
-    JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, e.delivery.ops, gh))
+    let w = workFor(s, e)
+    let effWork = if (w == "deliver" and s.synced < s.round.gate) { "gate" } else { w }
+    JSON.encode(refreshMerges(s, effWork, e.delivery.plan, e.delivery.ops, gh))
   }
 
   let busyBuilder(s: State!, e: Event!, simulated: String = null): Observed {
@@ -705,6 +707,12 @@ type Factory {
     # surviving plan (including non-staged updates and direct-pushed sibling
     # PRs) before any handoff, not during a later merge poll.
     if (w == "kickback" or (w == "deliver" and s.synced < s.round.gate)) {
+      if (w == "deliver") {
+        let staleUpdate = staleUpdateOpError(s)
+        if (staleUpdate != null) {
+          return Observed(opProgress: s.pendingOps, error: staleUpdate)
+        }
+      }
       if (!s.pendingOps.isEmpty) {
         let checked: [String!]! = []
         s.pendingOps.each { op =>
@@ -803,16 +811,17 @@ type Factory {
       guidance = steerGuidance(batchText(steerBatch(s, e)))
       s = beforeBatch(s)
     }
+    let inBuild = s.workstream.phase == "build"
     s = forSteer(s)
     let st = toString(Dagger.agent(handle: h).state) rescue {
       err: Error! => return Observed(
-        spawned: spawnBuilder(s, guidance),
+        spawned: spawnBuilder(s, guidance, false, inBuild),
         notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`],
       )
     }
     if (st == "STOPPED") {
       return Observed(
-        spawned: spawnBuilder(s, guidance),
+        spawned: spawnBuilder(s, guidance, false, inBuild),
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`],
       )
     }
@@ -824,7 +833,7 @@ type Factory {
     let r = o
     let b = builderOf(s)
     if (b == null) {
-      r.spawned = spawnBuilder(s, guidance, true)
+      r.spawned = spawnBuilder(s, guidance, true, false)
       r.notes = r.notes + ["no builder to kick back to: spawned a replacement"]
       return r
     }
@@ -833,7 +842,7 @@ type Factory {
       err: Error! => "gone (" + plain(err.message) + ")"
     }
     if (st.hasPrefix("gone") or st == "STOPPED") {
-      r.spawned = spawnBuilder(s, guidance, true)
+      r.spawned = spawnBuilder(s, guidance, true, false)
       r.notes = r.notes + [`builder ${h} is ${st.toLower}: spawned a replacement for the kick-back`]
     }
     r
@@ -845,13 +854,13 @@ type Factory {
   let observeBuilder(s: State!, guidance: String!, replaceStopped: Boolean!): Observed! {
     let b = builderOf(s)
     if (b == null) {
-      return Observed(spawned: spawnBuilder(s, guidance))
+      return Observed(spawned: spawnBuilder(s, guidance, false, true))
     }
     let h = b.handle
     let a = Dagger.agent(handle: h)
     let st = toString(a.state) rescue {
       err: Error! => return Observed(
-        spawned: spawnBuilder(s, guidance),
+        spawned: spawnBuilder(s, guidance, false, true),
         notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)}`],
       )
     }
@@ -860,7 +869,7 @@ type Factory {
     }
     if (st == "STOPPED" and replaceStopped) {
       return Observed(
-        spawned: spawnBuilder(s, guidance),
+        spawned: spawnBuilder(s, guidance, false, true),
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
       )
     }
@@ -937,11 +946,12 @@ type Factory {
     plan
   }
 
-  let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false): String! {
+  let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false, sameRound: Boolean! = false): String! {
     # A builder may have submitted a new stack or patch ops before losing its
-    # session. Resume on that graph without changing the last settled heads
-    # used by the waiting-on-questions check.
-    let s = replacementState(prior, submitted.plan, submitted.ops)
+    # session. Fold submitted.ops only when replacing within the SAME build
+    # round (never after forSteer/kickBack increments round.build, where
+    # Store.delivery still holds the previous round's ops).
+    let s = replacementState(prior, submitted.plan, if (sameRound) { submitted.ops } else { [] })
     let checkoutSlug = builderHeadRepo(s)
     # Include both numbered PRs and unnumbered pending opens so respawns/kick-backs
     # start on the actual top branch of the graph (matching builderTask).
@@ -949,6 +959,7 @@ type Factory {
     let stagedFallback = s.pendingOps.filter { op => !op.applied and op.from != "" }.takeLast[0]
     let head = ""
     let resuming = false
+    let checkoutStage = ""
     if (!activeOrdered.isEmpty) {
       let tip = activeOrdered[activeOrdered.length - 1]!
       let pin = if (tip.pinnedHead != "") { tip.pinnedHead } else { tip.head }
@@ -957,10 +968,16 @@ type Factory {
         head = lsRemote(checkoutSlug, "refs/heads/" + tip.branch)
         if (head == "") { head = pin }
         resuming = head != ""
-      } else if (op != null and op.from != "") {
-        head = lsRemote(checkoutSlug, "refs/heads/" + op.from)
-        if (head == "") { head = pin }
-        resuming = true
+      } else if (op != null and !op!.applied and op!.from != "") {
+        let stageHead = lsRemote(checkoutSlug, "refs/heads/" + op!.from)
+        if (stageHead != "") {
+          head = stageHead
+          checkoutStage = op!.from
+          resuming = true
+        } else {
+          head = pin
+          resuming = false
+        }
       } else if (s.round.build == 0 and pin != "" and stagedFallback == null) {
         head = pin
       } else if (isOwnedPull(tip) and tip.draft) {
@@ -968,9 +985,15 @@ type Factory {
         if (head == "") { head = pin }
         resuming = head != ""
       } else if (stagedFallback != null) {
-        head = lsRemote(checkoutSlug, "refs/heads/" + stagedFallback!.from)
-        if (head == "") { head = pin }
-        resuming = head != ""
+        let stageHead = lsRemote(checkoutSlug, "refs/heads/" + stagedFallback!.from)
+        if (stageHead != "") {
+          head = stageHead
+          checkoutStage = stagedFallback!.from
+          resuming = true
+        } else {
+          head = pin
+          resuming = false
+        }
       } else {
         head = pin
         resuming = s.round.build > 0
@@ -1009,7 +1032,7 @@ type Factory {
     let handle = base.spawn(name: "builder-" + s.workstream.wsid, expertise: exp).handle
     # Address the instance by handle from here on: re-evaluating the spawn
     # chain would mint another agent.
-    let opened = Dagger.agent(handle: handle).send(builderTask(s, resuming, guidance, decided, kickback), content: media).ref
+    let opened = Dagger.agent(handle: handle).send(builderTask(s, resuming, guidance, decided, kickback, checkoutStage), content: media).ref
     handle
   }
 
@@ -1088,7 +1111,14 @@ type Factory {
       if (g.head != "") {
         previous = priorContext(g)
         let review = g.review
-        if (review != null) { previousFork = review.forkSha }
+        if (review != null) {
+          let cj = review.chainJournals.find { x => x.branches == chainBranches }
+          if (multi) {
+            previousFork = if (cj != null) { cj!.forkSha } else { "" }
+          } else {
+            previousFork = if (review.forkSha != "") { review.forkSha } else if (cj != null) { cj!.forkSha } else { "" }
+          }
+        }
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
@@ -1205,6 +1235,10 @@ type Factory {
     gitCredential: Secret = null,
     linkFake: Boolean! = false,
   ): Observed! {
+    let staleUpdate = staleUpdateOpError(s)
+    if (staleUpdate != null) {
+      return Observed(opProgress: s.pendingOps, error: staleUpdate)
+    }
     let acts = deliverActions(s, prov, reopen).filter { a => a.action != "merged" }
     let after = s
     let pulls: [Pull!]! = []

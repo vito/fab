@@ -234,7 +234,7 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
           carried.cleaned = op.from == "" or op.cleaned
           updates += [carried]
         }
-      } else if (op.op == "close") {
+      } else if (op.op == "close" and s.round.repairGate != null) {
         let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
         if (pr != null) {
           closes += [op]

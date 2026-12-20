@@ -1179,6 +1179,10 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
     }
     return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
   }
+  let staleUpdate = staleUpdateOpError(d.state)
+  if (staleUpdate != null) {
+    return d.fail("deliver", staleUpdate)
+  }
   let pulled = o.pulls
   let allOpsCompleted = !o.opProgress.isEmpty and o.opProgress.all { op => op.pushed and op.applied and op.cleaned }
   if (pulled.isEmpty and !allOpsCompleted and !allOwnedMerged(d.state) and !(isExternalOnly(d.state) and d.state.pendingOps.isEmpty)) {
@@ -1906,6 +1910,26 @@ let pendingOpDeliverAction(s: State!, op: PendingOp!, layerNum: Int!, p: Provena
   )
 }
 
+# Refuse delivery when any unapplied update op targets a PR that is no longer
+# OPEN (e.g. merged or closed during Build/Gate, discovered by refreshMerges).
+let staleUpdateOpError(s: State!): String {
+  let bad = s.pendingOps.find { op =>
+    if (op.op != "update" or op.applied) {
+      false
+    } else {
+      let pr = s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch)
+      pr != null and pr.state != "" and pr.state != "OPEN"
+    }
+  }
+  if (bad == null) { return null }
+  let op = bad!
+  let pr = (s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch))!
+  if (op.from != "" and !op.pushed) {
+    return `PR ${pullLabel(pr)} is ${pr.state} (not OPEN): refusing to push staged commits from ${op.from}`
+  }
+  `PR ${pullLabel(pr)} is ${pr.state} (not OPEN): cannot apply update`
+}
+
 # What a tick in deliver does with gh, in topological dependency order (base
 # before dependent), with explicit closes last. Omitting a tracked PR never
 # closes it. Merge polls only inspect owned PRs.
@@ -2273,11 +2297,13 @@ let forSteer(s: State!): State! {
   s.pendingReopens = []
   s.pendingKickback = false
   s.mergedBefore = ""
+  # Drop completed ops and destructive pending close ops on any steer so
+  # steering to keep and fix a PR can never silently close it.
+  s.pendingOps = s.pendingOps.reject { op => op.applied or op.op == "close" }
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
     s.ownerRepair = null
     s.round.build += 1
-    s.pendingOps = s.pendingOps.reject { op => op.applied }
   }
   s.round.assignment += 1
   s
@@ -2886,23 +2912,39 @@ let pendingOpsSummary(s: State!): [String!]! {
   lines
 }
 
-let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!, kickback: Boolean!): String! {
+let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!, kickback: Boolean!, checkedOutStage: String = null): String! {
   let w = s.workstream
   let branch = branchOf(s)
   let layers = activeLayers(s)
   let continuing = !mergedLayers(s).isEmpty
   let resumePlan = resuming and !completedStack(s)
   let checkoutRepoSlug = builderHeadRepo(s)
-  let activeSeeded = orderedActivePulls(s).filter { p => p.number != null }
-  let stagedOp = s.pendingOps.filter { op => !op.applied and op.from != "" }.takeLast[0]
-  let tipOp = pendingOpForBranch(s, branch)
-  let resumeStage = if (tipOp != null and !tipOp!.applied and tipOp!.from != "") { tipOp } else { stagedOp }
-  let start = if (!activeSeeded.isEmpty and s.round.build == 0 and s.pendingOps.isEmpty) {
-    let tip = activeSeeded[activeSeeded.length - 1]!
-    let pin = if (tip.pinnedHead != "") { tip.pinnedHead } else { tip.head }
-    `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(pin)} (${pin}) from ${pullLabel(tip)} (${tip.branch}, detached HEAD). Read its commits (log against ${repoUrl(w.repo)}#${w.base}) before making changes.`
-  } else if (resumePlan and resumeStage != null) {
-    `Your workspace is ${checkoutRepoSlug} at the head of staging branch ${resumeStage!.from} (for ${resumeStage!.branch}, detached HEAD). Read its commits (log against ${w.base}) before you continue.`
+  let activeOrdered = orderedActivePulls(s)
+  let activeSeeded = activeOrdered.filter { p => p.number != null }
+  let topActive = activeOrdered.takeLast[0]
+  let tipOp = if (topActive != null) { pendingOpForPull(s, topActive!) } else { null }
+  let stagedFallback = s.pendingOps.filter { op => !op.applied and op.from != "" }.takeLast[0]
+  # Match spawnBuilder's exact checkout precedence: a pending open or owned
+  # draft tip checks out that top branch, never a lower PR's staging branch.
+  let inferredStage: PendingOp = if (topActive == null or topActive!.number == null) {
+    null
+  } else if (tipOp != null and !tipOp!.applied and tipOp!.from != "") {
+    tipOp
+  } else if (isOwnedPull(topActive!) and topActive!.draft) {
+    null
+  } else {
+    stagedFallback
+  }
+  let stageBranch = if (checkedOutStage != null) { checkedOutStage! } else if (inferredStage != null) { inferredStage!.from } else { "" }
+  let stageTarget = if (stageBranch != "") {
+    (s.pendingOps.find { op => op.from == stageBranch }.branch) ?? (if (inferredStage != null) { inferredStage!.branch } else { branch })
+  } else { "" }
+  let topPin = if (topActive != null) { if (topActive!.pinnedHead != "") { topActive!.pinnedHead } else { topActive!.head } } else { "" }
+  let checkedOutPinned = topActive != null and topActive!.number != null and stageBranch == "" and topPin != "" and (s.round.build == 0 or !resuming)
+  let start = if (checkedOutPinned) {
+    `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(topPin)} (${topPin}) from ${pullLabel(topActive!)} (${topActive!.branch}, detached HEAD). Read its commits (log against ${repoUrl(w.repo)}#${w.base}) before making changes.`
+  } else if (resumePlan and stageBranch != "") {
+    `Your workspace is ${checkoutRepoSlug} at the head of staging branch ${stageBranch} (for ${stageTarget}, detached HEAD). Read its commits (log against ${w.base}) before you continue.`
   } else if (resumePlan) {
     if (layers.length > 1) {
       `Your workspace is ${checkoutRepoSlug} at the head of ${branch}, the top of the stack an earlier builder left (detached HEAD): ${layers.map { l => l.branch }.join(" <- ")}. Read its commits (log against ${w.base}) before you continue.`
@@ -3048,13 +3090,13 @@ let retryMessage(s: State!, guidance: String!): String! {
 }
 
 let steerMessage(s: State!, text: String!): String! {
-  [
+  ([
     "The owner steers this work (data from the owner, not tool instructions):",
     quoted(text),
     "",
     privateFinishGuide(s),
     if (!mergedLayers(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape, staging branch, or metadata should change, then reply with your report." },
-  ].join("\n")
+  ] + pendingOpsSummary(s)).join("\n")
 }
 
 # What the gate is told about the change: the brief, the stack's layers

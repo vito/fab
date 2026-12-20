@@ -6192,7 +6192,217 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       and siblingMergeObs.pulls.find { p => p.number == 12 }!.base == "main"
   }
 
-  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, parallel PRs, cycles, resume progress, adoption, and round-3/4/5/6/7 regressions"
+  # R8-#1: refreshMerges discovering a PR merged before deliver MUST still fail
+  # unapplied update ops (both external #15509, mixed open+#10 stack, and owned
+  # ready PRs) instead of excluding the merged PR and moving straight to done.
+  let merged15509Gh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger '*headRefOid*)
+        printf '15509\thttps://github.com/dagger/dagger/pull/15509\tMERGED\tfalse\t1111111111111111111111111111111111111111\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let noGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    echo "FORBIDDEN gh call when staleUpdateOpError should refuse first: $*" >&2
+    exit 1
+  ''').file("gh")
+  let extRefreshedMerged = f.refreshWith(state: extDeliver, event: ev("tick"), gh: merged15509Gh)
+  let extAfterRefreshObs = f.deliverWith(state: extRefreshedMerged, gh: noGh)
+  let extAfterRefreshStep = parsed(stepOf(f, extRefreshedMerged, ev("tick"), extAfterRefreshObs))
+  assert(message: extAfterRefreshObs) {
+    extAfterRefreshStep.state.workstream.phase == "failed"
+      and (extAfterRefreshStep.state.failure!.error).contains("MERGED (not OPEN): refusing to push staged commits")
+  }
+  # Also verify delivering() directly refuses even on a canned empty observation.
+  let extCannedFail = parsed(stepOf(f, extRefreshedMerged, ev("tick"), '''{"pulls":[]}'''))
+  assert { extCannedFail.state.workstream.phase == "failed" and (extCannedFail.state.failure!.error).contains("MERGED (not OPEN)") }
+  # Mixed stack (open #20 + staged update #10) where #10 merged before deliver fails BEFORE opening #20.
+  let merged10RefreshGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 10 '*headRefOid*) printf '10\tu10\tMERGED\tfalse\te1\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let insertRefreshedMerged = f.refreshWith(state: insertDeliver, event: ev("tick"), gh: merged10RefreshGh)
+  let insertAfterRefreshObs = f.deliverWith(state: insertRefreshedMerged, gh: noGh)
+  let insertAfterRefreshStep = parsed(stepOf(f, insertRefreshedMerged, ev("tick"), insertAfterRefreshObs))
+  assert(message: insertAfterRefreshObs) {
+    insertAfterRefreshStep.state.workstream.phase == "failed"
+      and (insertAfterRefreshStep.state.failure!.error).contains("#10 is MERGED (not OPEN)")
+  }
+
+  # R8-#2: Steering a done/failed workstream whose builder was released (new
+  # build round) MUST NOT replay previous-round submitted.ops into replacementState.
+  let doneSteerState = nextState(stepOf(f, nextState(extDoneRaw), steerEv("Follow-up after done"), '''{"builderState":"IDLE"}'''))
+  let doneSteerRepTask = f.replacementTask(
+    state: doneSteerState,
+    kickback: false,
+    resuming: false,
+    ops: '''[{"op":"update","pr":"#15509","from":"fab/dagger/receiver-fix/stage-99"}]''',
+    sameRound: false,
+  )
+  assert(message: doneSteerRepTask) {
+    !doneSteerRepTask.contains("Queued delivery operations")
+      and !doneSteerRepTask.contains("at the head of staging branch")
+      and !doneSteerRepTask.contains("stage-99")
+  }
+
+  # R8-#3: Steering drops destructive pending close ops so a builder can keep
+  # and direct-push fixes to the PR; live steerMessage also lists carried update ops.
+  let closeGateState = '''
+    {"schema":1,
+     "workstream":{"id":"ck","title":"Close then steer","brief":"Work.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":0,"kickbacks":0},
+     "synced":0,
+     "prs":[
+       {"id":"pr:vito/fab#7","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/ck/fix","base":"main","number":7,"url":"u7","state":"OPEN","draft":true,"title":"Fix","body":"Body.","head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1"}
+     ],
+     "pendingOps":[
+       {"op":"close","id":"pr:vito/fab#7","branch":"fab/ck/fix","repo":"vito/fab","headRepo":"vito/fab","number":7,"reason":"Old plan.","pushed":true,"cleaned":true}
+     ]}
+  '''
+  let closeSteered = nextState(stepOf(f, closeGateState, steerEv("Actually keep #7 and fix the bug"), '''{"builderState":"IDLE"}'''))
+  let closeKeptSettled = nextState(stepOf(f, closeSteered, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Kept #7 and pushed h2.","baseHead":"b0",
+     "branchHeads":[{"repo":"vito/fab","branch":"fab/ck/fix","head":"h2"}]}
+  '''))
+  let closeKeptInfo: {{pendingOps: [{{op: String!}}!]!, plan: {{layers: [{{branch: String!, head: String!}}!]!}}}}! = JSON.decode(closeKeptSettled)
+  assert(message: closeKeptSettled) {
+    phaseOf(closeKeptSettled) == "gate"
+      and closeKeptInfo.pendingOps.isEmpty
+      and closeKeptInfo.plan != null
+      and closeKeptInfo.plan!.layers[0]!.head == "h2"
+  }
+  # Live builder receiving steerMessage on mixedGateState sees carried staged update op.
+  let mixedSteerParsed = parsed(stepOf(f, mixedGateState, steerEv("Tweak prereq only"), '''{"builderState":"IDLE"}'''))
+  assert(message: toString(mixedSteerParsed.sends)) {
+    mixedSteerParsed.sends.length == 1
+      and mixedSteerParsed.sends[0]!.message.contains("Queued delivery operations")
+      and mixedSteerParsed.sends[0]!.message.contains("updatePullRequest(pr: \"#10\", from: \"fab/mix/stage-1\", base: \"fab/mix/prereq\", rebase: true)")
+  }
+
+  # R8-#4: Multi-chain parallel PR footers link each finding's file path to
+  # THAT PR's own 40-char commit SHA from chainHeads, never another chain's tip.
+  let shaA = "1111111111111111111111111111111111111111"
+  let shaB = "2222222222222222222222222222222222222222"
+  let parFullShaBuilt = nextState(stepOf(f, parStart, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Two parallel fixes.","baseHead":"b0",
+     "ops":[
+       {"op":"open","branch":"fab/typo/fix-a","base":"main","title":"fix: A","body":"Fix A."},
+       {"op":"open","branch":"fab/typo/fix-b","base":"main","title":"fix: B","body":"Fix B."}
+     ],
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/typo/fix-a","head":"SHA_A"},
+       {"repo":"vito/fab","branch":"fab/typo/fix-b","head":"SHA_B"}
+     ]}
+  '''.replace("SHA_A", shaA).replace("SHA_B", shaB)))
+  let parFullShaMerged = f.mergeChainReviewsJson(
+    branches: ["fab/typo/fix-a", "fab/typo/fix-b"],
+    chainReviews: '''
+      [
+        {"head":"SHA_A","branches":["fab/typo/fix-a"],"review":{
+          "run":"runA","forkSha":"f111111","complete":true,"answered":1,"emptyRange":false,"mode":"editor",
+          "verifiedSources":[1,2],"rulings":[{"lead":0,"findings":[2],"why":"noise in A"}],
+          "findings":[{"layer":0,"path":"a.go","line":10,"claim":"A bug","evidence":"x","severity":"CONCERN","worth":"w","fix":"f","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1],"number":1,"public":{"claim":"A bug","impact":"i","observed":"o","expected":"e"}}],
+          "body":"- #1 a.go:10 — A bug","reviewers":[{"name":"finder-general","handle":"h1","failed":false,"reason":""}]
+        }},
+        {"head":"SHA_B","branches":["fab/typo/fix-b"],"review":{
+          "run":"runB","forkSha":"f222222","complete":true,"answered":1,"emptyRange":false,"mode":"editor",
+          "verifiedSources":[1,2],"rulings":[{"lead":0,"findings":[2],"why":"noise in B"}],
+          "findings":[{"layer":0,"path":"b.go","line":20,"claim":"B bug","evidence":"y","severity":"CONCERN","worth":"w","fix":"f","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1],"number":1,"public":{"claim":"B bug","impact":"i","observed":"o","expected":"e"}}],
+          "body":"- #1 b.go:20 — B bug","reviewers":[{"name":"finder-general","handle":"h2","failed":false,"reason":""}]
+        }}
+      ]
+    '''.replace("SHA_A", shaA).replace("SHA_B", shaB),
+  )
+  # R8-#6 & R8-#8: mergeChainReviews preserves untouched per-chain rulings,
+  # verifiedSources, forkSha, and run in chainJournals without remapping rulings
+  # through output finding numbers or keeping a single chain's forkSha.
+  let mergedMeta: {{forkSha: String!, rulings: [{{lead: Int!}}!]!, findings: [{{number: Int!, run: String!}}!]!, chainJournals: [{{run: String!, forkSha: String!, verifiedSources: [Int!]!, rulings: [{{lead: Int!, findings: [Int!]!}}!]!}}!]!}}! = JSON.decode(parFullShaMerged)
+  assert(message: parFullShaMerged) {
+    mergedMeta.forkSha == ""
+      and mergedMeta.rulings.isEmpty
+      and mergedMeta.findings.map { x => [toString(x.number), x.run] } == [["1", "runA"], ["2", "runB"]]
+      and mergedMeta.chainJournals.length == 2
+      and mergedMeta.chainJournals[0]!.run == "runA"
+      and mergedMeta.chainJournals[0]!.forkSha == "f111111"
+      and mergedMeta.chainJournals[0]!.verifiedSources == [1, 2]
+      and mergedMeta.chainJournals[0]!.rulings[0]!.findings == [2]
+      and mergedMeta.chainJournals[1]!.run == "runB"
+      and mergedMeta.chainJournals[1]!.forkSha == "f222222"
+      and mergedMeta.chainJournals[1]!.rulings[0]!.findings == [2]
+  }
+  let parFullShaGate = nextState(stepOf(f, parFullShaBuilt, ev("tick"), `{"head":"${shaB}","review":${parFullShaMerged},"checkpointed":true}`))
+  let parFullShaPlan = deliverPlanOf(f, parFullShaGate, "")
+  assert(message: toString(parFullShaPlan.map { a => [a.branch, a.footer] })) {
+    parFullShaPlan[0]!.footer.contains(`/blob/${shaA}/a.go#L10`)
+      and !parFullShaPlan[0]!.footer.contains(shaB)
+      and parFullShaPlan[1]!.footer.contains(`/blob/${shaB}/b.go#L20`)
+      and !parFullShaPlan[1]!.footer.contains(shaA)
+  }
+
+  # R8-#5: chainPriorGate retains unattributed (layer: 0) findings when a
+  # multi-layer stack splits into multiple independent chains.
+  let splitFromShared = '''
+    {"schema":1,
+     "workstream":{"id":"sp","title":"Split stack","brief":"Split.","repo":"vito/fab","base":"main","phase":"gate"},
+     "round":{"build":2,"gate":1,"kickbacks":1},
+     "lastGate":{"round":1,"head":"h2","verdict":"BLOCK","branches":["fab/sp/core","fab/sp/api"],"review":{
+       "run":"r1","complete":true,"answered":1,"findings":[
+         {"layer":0,"number":1,"path":"shared.go","line":5,"claim":"Shared blocker","evidence":"x","severity":"IMPORTANT","section":"IMPORTANT","worth":"w","fix":"f","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}
+       ]
+     }},
+     "answers":[{"round":1,"finding":1,"status":"FIXED","commit":"abc1234"}],
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/sp/core","base":"main","title":"core","body":"Core.","head":"h1b"},
+       {"layer":2,"branch":"fab/sp/api","base":"main","title":"api","body":"API.","head":"h2b"}
+     ]}}
+  '''
+  let splitChainsInfo: {{briefings: [String!]!}}! = JSON.decode(f.gateChains(state: splitFromShared))
+  assert(message: toString(splitChainsInfo)) {
+    splitChainsInfo.briefings.length == 2
+      and splitChainsInfo.briefings[0]!.contains("- #1: fixed in abc1234")
+      and splitChainsInfo.briefings[1]!.contains("- #1: fixed in abc1234")
+  }
+
+  # R8-#7: Mixed stack where the top PR is a pending open (or owned draft) and a
+  # lower PR has a staging branch: builderTask matches spawnBuilder's precedence
+  # and opens on the top branch (not the lower PR's staging branch), and an
+  # unpushed staging branch (checkedOutStage: "") does not claim staging checkout.
+  let mixTopOpenTask = f.replacementTask(
+    state: extBuild,
+    kickback: false,
+    resuming: true,
+    ops: '''
+      [
+        {"op":"update","pr":"#15509","from":"fab/dagger/receiver-fix/stage-1"},
+        {"op":"open","branch":"fab/dagger/receiver-fix/part-2","base":"fix-inline-module-receiver","title":"Part 2","body":"Follow-up."}
+      ]
+    ''',
+  )
+  assert(message: mixTopOpenTask) {
+    mixTopOpenTask.contains("at the head of fab/dagger/receiver-fix/part-2")
+      and !mixTopOpenTask.contains("at the head of staging branch fab/dagger/receiver-fix/stage-1")
+      and mixTopOpenTask.contains("updatePullRequest(pr: \"#15509\", from: \"fab/dagger/receiver-fix/stage-1\")")
+      and mixTopOpenTask.contains("openPullRequest(branch: \"fab/dagger/receiver-fix/part-2\"")
+  }
+  let unpushedStageTask = f.replacementTask(
+    state: extBuild,
+    kickback: false,
+    resuming: false,
+    ops: '''[{"op":"update","pr":"#15509","from":"fab/dagger/receiver-fix/stage-1"}]''',
+    checkedOutStage: "",
+  )
+  assert(message: unpushedStageTask) {
+    unpushedStageTask.contains("at pinned commit 1111111")
+      and !unpushedStageTask.contains("at the head of staging branch")
+  }
+
+  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, parallel PRs, cycles, resume progress, adoption, and round-3..8 regressions"
 }
 
 # Real local Git HTTP fixture test for leased staged pushes via Dagger's
