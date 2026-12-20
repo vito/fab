@@ -222,13 +222,22 @@ try {
   await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
   console.log('✔ planned stack through two opened drafts');
 
-  // Replay merge using this stack's actual report publication and revision URL.
+  // Source links alone don't put any of the open drafts in Task evidence.
   const stackPath = '/v1/workstreams/atlas%2Fexport';
   const stack = await (await page.request.get(stackPath)).json();
+  const source = 'https://github.com/sample/atlas/blob/main/export.go';
+  stack.task.evidence = [source];
+  await page.route('**' + stackPath, route => route.fulfill({ json: stack }));
+  await visit('/ws/atlas/export');
+  await page.locator(`.task-evidence a[href="${source}"]`).waitFor();
+  const delivery = page.locator('.rail section:has(.list:not(.task-evidence) a.chip)');
+  assert.equal(await delivery.locator('.section-title').innerText(), 'Delivery');
+  assert.equal(await delivery.locator('a.chip-draft').count(), 2);
+
+  // Replay merge using this stack's actual report publication and revision URL.
   stack.workstream.phase = stack.state.workstream.phase = 'done';
   for (const pr of stack.state.prs) pr.state = 'MERGED';
   stack.task.evidence = stack.state.prs.map(pr => pr.url);
-  await page.route('**' + stackPath, route => route.fulfill({ json: stack }));
   await visit('/ws/atlas/export');
   await page.locator('.step-done .step-dot').nth(4).waitFor();
   assert.equal(await page.locator('.task-evidence a').count(), 2);
@@ -268,7 +277,9 @@ try {
   assert.equal(await proofs.nth(0).innerText(), 'Unit tests passed');
   assert.equal(await proofs.nth(1).locator('a.chip-merged').getAttribute('href'), replacement.url);
   assert.equal(await proofs.nth(2).innerText(), 'Smoke check passed');
-  assert.equal(await page.locator('.rail a.chip-closed').getAttribute('href'), first.url);
+  assert.equal(await delivery.locator('.section-title').innerText(), 'Other pull requests');
+  assert.equal(await delivery.locator('a.chip-closed').getAttribute('href'), first.url);
+  assert.equal(await page.locator('.rail a.chip-merged').count(), 1);
 
   // A steer can also leave two *merged* PRs on a single branch.
   first.state = 'MERGED';

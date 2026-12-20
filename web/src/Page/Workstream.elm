@@ -1971,11 +1971,11 @@ plannedPulls d st =
 delivery : WorkstreamDetail -> State -> Html Msg
 delivery d st =
     let
-        cited =
+        evidence =
             Maybe.map .evidence d.task |> Maybe.withDefault []
 
-        other =
-            List.filter (\pr -> not (List.member pr.url cited)) st.prs
+        ( cited, other ) =
+            List.partition (\pr -> List.member pr.url evidence) st.prs
 
         rows =
             List.map pullRow other ++ plannedPulls d st
