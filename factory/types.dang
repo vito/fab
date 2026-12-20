@@ -129,6 +129,11 @@ type Pull {
   """
   createdBranch: Boolean = null
   """
+  Whether this PR was part of the workstream's initial assignment
+  (passed at startWorkstream(prs:)). Null for legacy records.
+  """
+  assigned: Boolean = null
+  """
   True when explicitly retired via closePullRequest (excluded from active
   PR tracking, merge polling, and pr-closed questions).
   """
@@ -173,7 +178,7 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "dispatch-lost", "gate-cap", "gate-incomplete" or "pr-closed": what answering it
+  "failed", "dispatch-lost", "gate-cap", "gate-incomplete", "pr-closed" or "delivery-preview": what answering it
   does.
   """
   kind: String!

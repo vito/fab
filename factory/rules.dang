@@ -432,7 +432,15 @@ let created(d: Step!, o: Observed!): Step! {
   if (d.state.workstream.phase != "intake") {
     return d.note(`created again in phase ${d.state.workstream.phase}: ignored`)
   }
-  building(d, o)
+  let r = d
+  r.state.prs = r.state.prs.map { p =>
+    if (p.assigned == null) {
+      let q = p
+      q.assigned = true
+      q
+    } else { p }
+  }
+  building(r, o)
 }
 
 let settled(d: Step!, e: Event!, o: Observed!): Step! {
@@ -972,7 +980,7 @@ let gating(d: Step!, o: Observed!): Step! {
     if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
   }
   if (verdict == "PASS") {
-    return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
+    return enterDeliver(r, `gate round ${toString(n)} passed ${short(head)}`)
   }
   if (verdict == "BLOCK") {
     if (r.state.round.kickbacks < maxKickbacks) {
@@ -1001,6 +1009,18 @@ let gating(d: Step!, o: Observed!): Step! {
     "Rerun the gate",
     false,
   )
+}
+
+# Enter deliver after Gate PASS (or explicit deliver-anyway). Auto-deliver
+# immediately when all queued ops are in the auto-deliver tier; pause with a
+# "delivery-preview" question when any op requires owner approval.
+let enterDeliver(r: Step!, reason: String!): Step! {
+  let reasons = deliveryPreviewReasons(r.state)
+  let moved = r.move("deliver", reason)
+  if (reasons.isEmpty) {
+    return moved.andTick
+  }
+  moved.ask("delivery-preview", deliveryPreviewQuestionText(moved.state, reasons), ["Deliver", "Steer", "Abandon"], "", true)
 }
 
 # A numbered stack can merge during review. Persist its BLOCK before
@@ -2112,11 +2132,12 @@ let mergePull(s: State!, existing: Pull, incoming: Pull!): Pull! {
   out.draft = incoming.draft
   if (incoming.head != "") { out.head = incoming.head }
   if (incoming.pinnedHead != "") { out.pinnedHead = incoming.pinnedHead }
-  # Fab policy fields (ownership, descriptionPolicy, createdBranch) belong to
-  # state.prs, not live GitHub reads; only fill when unset on existing.
+  # Fab policy fields (ownership, descriptionPolicy, createdBranch, assigned)
+  # belong to state.prs, not live GitHub reads; only fill when unset on existing.
   if (out.ownership == "" and incoming.ownership != "") { out.ownership = incoming.ownership }
   if (out.descriptionPolicy == "" and incoming.descriptionPolicy != "") { out.descriptionPolicy = incoming.descriptionPolicy }
   if (out.createdBranch == null and incoming.createdBranch != null) { out.createdBranch = incoming.createdBranch }
+  if (out.assigned == null and incoming.assigned != null) { out.assigned = incoming.assigned }
   if (incoming.retired) { out.retired = true }
   if (incoming.lastReviewedHead != "") { out.lastReviewedHead = incoming.lastReviewedHead }
   if (incoming.lastSyncedHead != "") { out.lastSyncedHead = incoming.lastSyncedHead }
@@ -2215,7 +2236,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   }
   if (q.kind == "gate-cap") {
     if (i == 1) {
-      return r.move("deliver", "the owner chose to deliver despite the gate").andTick
+      return enterDeliver(r, "the owner chose to deliver despite the gate")
     }
     if (i == 2) {
       return abandon(r)
@@ -2223,6 +2244,19 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     r.state.ownerRepair = OwnerRepair(round: r.state.round.gate, guidance: guidanceOf(d.state, e), briefLength: r.state.workstream.brief.length)
     r.state.pendingKickback = true
     return kickBack(r, o, "the owner kicked it back once more")
+  }
+  if (q.kind == "delivery-preview") {
+    if (i == 2) {
+      return abandon(r)
+    }
+    if (i == 1) {
+      let g = guidanceOf(d.state, e)
+      if (g != "") {
+        return steered(r, Event(kind: "steer", text: g), o)
+      }
+      return d.note("steer from delivery preview requires guidance text")
+    }
+    return r.andTick
   }
   if (q.kind == "pr-closed") {
     if (i == 2) {
@@ -2241,7 +2275,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {
-      return r.move("deliver", "the owner chose to deliver without a gate verdict").andTick
+      return enterDeliver(r, "the owner chose to deliver without a gate verdict")
     }
     let rerun = if (ignored == "") { r } else { r.note(ignored) }
     return rerun.andTick
