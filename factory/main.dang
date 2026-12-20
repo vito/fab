@@ -8,11 +8,13 @@
 # (Query.agent) and reads their replies for context.
 #
 # Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
-# done, or build -> done with finishWithResults (the builder supplies
-# the private final report and evidence), with "failed" and terminal "abandoned" beside it. `machine` publishes the phases and every
-# transition a step may emit; the runner refuses a step whose transitions
-# are not all listed. The exact shapes are the types in types.dang and the
-# docs on `step`.
+# done, build -> done with finishWithResults (the builder supplies
+# the private final report and evidence), or intake -> gate -> done for
+# review-only workstreams (existing PRs reviewed with zero GitHub writes),
+# with "failed" and terminal "abandoned" beside it. `machine` publishes the
+# phases and every transition a step may emit; the runner refuses a step
+# whose transitions are not all listed. The exact shapes are the types in
+# types.dang and the docs on `step`.
 #
 # Delivery: the builder decides the shape (one pull request, or a stack of
 # them, e.g. on fab/<ws>/<slug>) and writes each pull request's title and
@@ -366,7 +368,7 @@ type Factory {
         let q = questionOf(s, e.question ?? "")
         q != null and (q.kind == "gate-cap" or q.kind == "gate-incomplete") and optionIndex(q, e.answer ?? "") == 1
       }
-      if ((w == "deliver" and s.synced < s.round.gate) or enteringDeliver) {
+      if ((w == "deliver" and (s.synced < s.round.gate or !s.pendingOps.isEmpty)) or enteringDeliver) {
         s = refreshMerges(s, "gate", null, [])
       } else if (s.gateWork == null or w == "liveness" or (w == "gate" and !s.pendingOps.isEmpty)) {
         s = refreshMerges(s, w, submitted.plan, submitted.ops)
@@ -506,6 +508,11 @@ type Factory {
     previous + "\n" + gateBriefing(s)
   }
 
+  """Preview the operation-aware gate scope for the current state as JSON."""
+  gateScope(state: String!): String! {
+    JSON.encode(gateScopeOf(decodeState(state)))
+  }
+
   """Preview the reporter's private assignment for the delivery checks."""
   reportTask(state: String!): String! {
     let s = decodeState(state)
@@ -568,7 +575,7 @@ type Factory {
       let q = questionOf(s, e.question ?? "")
       q != null and (q.kind == "gate-cap" or q.kind == "gate-incomplete") and optionIndex(q, e.answer ?? "") == 1
     }
-    let effWork = if ((w == "deliver" and s.synced < s.round.gate) or enteringDeliver) { "gate" } else { w }
+    let effWork = if ((w == "deliver" and (s.synced < s.round.gate or !s.pendingOps.isEmpty)) or enteringDeliver) { "gate" } else { w }
     if (s.gateWork != null and w != "liveness" and !(w == "gate" and !s.pendingOps.isEmpty) and !enteringDeliver) {
       return state
     }
@@ -650,9 +657,9 @@ type Factory {
     }
     if (w == "gate") {
       if (completedStack(s) and s.pendingOps.isEmpty) { return Observed() }
+      let preScope = gateScopeOf(s)
       # Close-only delivery round: no active code branches remain to diff.
-      let closeOnly = !s.pendingOps.isEmpty and s.pendingOps.all { op => op.op == "close" } and (s.plan == null or activeLayers(s).all { l => s.pendingOps.any { op => op.op == "close" and op.branch == l.branch } })
-      if (closeOnly) {
+      if (preScope.mode == "close-only") {
         let rev = Review(run: "close-only", complete: true, answered: 0, emptyRange: true, findings: [], body: "Explicit PR close only; no code changes.")
         return Observed(head: "", review: rev, checkpointed: true)
       }
@@ -666,10 +673,16 @@ type Factory {
       let missing = active.find { l => l.head == "" }
       if (missing != null) { raise missing.branch + " does not exist in " + builderHeadRepo(s) }
       let head = active.takeLast[0]!.head
+      let scope = gateScopeOf(snapshot)
+      # Metadata-only edit (no commit changes, no prior BLOCK to recheck):
+      # skip code review finders and proceed straight to Delivery Preview / Deliver.
+      if (saved == null and scope.mode == "metadata-only") {
+        return Observed(head: head, plan: plan)
+      }
       let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
       self.environments = work.environments
       # One selection, at most one launch. Never wait on a model here.
-      let run = runGate(snapshot, head, work, e.reviewGrants).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
+      let run = runGate(snapshot, head, work, scope, e.reviewGrants).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
       if (run.review == "") {
         work.run = run.run
         work.again = run.again
@@ -678,13 +691,42 @@ type Factory {
         return Observed(plan: plan, progress: work)
       }
       let review: Review! = JSON.decode(run.review)
-      return Observed(head: head, plan: plan, review: review, checkpointed: true)
+      let obs = Observed(head: head, plan: plan, review: review, checkpointed: true)
+      # Review-only workstream: spawn the private final reporter directly once
+      # the gate reaches a verdict (PASS or BLOCK), with zero GitHub writes.
+      if (snapshot.workstream.reviewOnly) {
+        let verdict = reviewVerdict(snapshot.lastGate, review)
+        if (verdict == "PASS" or verdict == "BLOCK") {
+          let n = snapshot.round.gate + 1
+          let reviewedLayers = if (scope.layers.isEmpty) { active } else { scope.layers }
+          let g = LastGate(
+            round: n,
+            head: head,
+            verdict: verdict,
+            report: verdict + " · " + review.body,
+            boundaries: scopeBoundaries(snapshot, scope),
+            branches: reviewedLayers.map { l => l.branch },
+            review: verify(snapshot, n, review),
+          )
+          let after = snapshot
+          after.round.gate = n
+          after.gates = gatesOf(snapshot).reject { x => x.round == n } + [g]
+          after.lastGate = g
+          let repH = spawnReporter(after, after.prs, head) rescue { err: Error! => "FAILED: " + plain(err.message) }
+          if (repH.hasPrefix("FAILED: ")) {
+            obs.reporterError = repH.trimPrefix("FAILED: ")
+          } else {
+            obs.reporter = repH
+          }
+        }
+      }
+      return obs
     }
     # A committed verdict is about the pinned heads, not whatever the
     # branch names point at when the server comes back. Check the whole
     # surviving plan (including non-staged updates and direct-pushed sibling
     # PRs) before any handoff, not during a later merge poll.
-    if (w == "kickback" or (w == "deliver" and s.synced < s.round.gate)) {
+    if (w == "kickback" or (w == "deliver" and (s.synced < s.round.gate or !s.pendingOps.isEmpty))) {
       if (w == "deliver") {
         let staleUpdate = staleUpdateOpError(s)
         if (staleUpdate != null) {
@@ -777,6 +819,20 @@ type Factory {
   let observeLiveness(s: State!, e: Event!): Observed! {
     let b = builderOf(s)
     if (b == null) {
+      if (s.workstream.reviewOnly and s.workstream.phase != "intake") {
+        s.workstream = withSteerImages(s.workstream, e)
+        let guidance = steerGuidance(e.text ?? "")
+        if (s.failure != null) {
+          guidance = steerGuidance(batchText(steerBatch(s, e)))
+          s = beforeBatch(s)
+        }
+        s.workstream.reviewOnly = false
+        s = forSteer(s)
+        return Observed(
+          spawned: spawnBuilder(s, guidance, false, false, true),
+          notes: [`steered review-only workstream: spawned builder on ${branchOf(s)}`],
+        )
+      }
       return Observed()
     }
     let h = b.handle
@@ -913,8 +969,8 @@ type Factory {
         let hr = if (op != null and op.headRepo != "") { op.headRepo } else { prHeadRepo(s, pr) }
         if (op != null and op.from != "") {
           l.head = lsRemote(hr, "refs/heads/" + op.from)
-        } else if (pr != null and pr.ownership == "external" and op == null) {
-          # Leave untouched external PR at its pinned head.
+        } else if (pr != null and (pr.ownership == "external" or s.workstream.reviewOnly) and op == null and l.head != "") {
+          # Leave untouched external or review-only PR at its pinned head.
         } else {
           l.head = lsRemote(hr, "refs/heads/" + l.branch)
         }
@@ -976,7 +1032,7 @@ type Factory {
         }
       } else {
         head = pin
-        resuming = s.round.build > 0
+        resuming = s.round.build > 0 and builderOf(s) != null
       }
     } else if (!completedStack(s)) {
       head = lsRemote(checkoutSlug, "refs/heads/" + branchOf(s))
@@ -1066,30 +1122,34 @@ type Factory {
     delivery
   }
 
-  let runGate(s: State!, head: String!, work: GateWork!, grants: String!): Dagger.ReviewerGateRun! {
+  let runGate(s: State!, head: String!, work: GateWork!, scope: GateScope!, grants: String!): Dagger.ReviewerGateRun! {
     let baseRepo = workstreamRepo(s)
     let headRepo = repoFor(s, builderHeadRepo(s))
     let tip = headRepo.ref(head)
     let base = work.base
-    if (base == "") {
+    if (base == "" and scope.baseOverride == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
+    let baseRef = if (scope.baseOverride != "") { headRepo.ref(scope.baseOverride) } else { baseRepo.ref(base) }
+    let rebaseFrom: GitRef = if (scope.mode == "rebase" and scope.rebaseOldHead != "") { headRepo.ref(scope.rebaseOldHead) } else { null }
+    let rebaseNew: GitRef = if (scope.mode == "rebase" and scope.rebaseNewHead != "" and scope.rebaseNewHead != head) { headRepo.ref(scope.rebaseNewHead) } else { null }
     let g = rechecks(s, s.lastGate)
     let since: GitRef = null
     let previous = ""
     let previousFork = ""
+    let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
     if (g != null) {
       if (g.head != "") {
         # Even identical top trees can redistribute changes across PRs.
-        if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = headRepo.ref(g.head) }
+        if (scope.mode != "rebase" and g.boundaries == scopeBoundaries(s, scope) and g.branches == reviewedLayers.map { l => l.branch }) { since = headRepo.ref(g.head) }
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
-    # in copies of `tip`. A linear stack is reviewed as one range, base..top;
-    # the briefing names each layer's own range. maxRounds: see gateMaxRounds.
+    # in copies of `tip`. A linear stack is reviewed over its scoped range;
+    # the briefing names each reviewed layer's own range. maxRounds: see gateMaxRounds.
     let api = fabSvc
     if (api == null) { raise "the review gate requires the runner's journal service" }
     let fixes = previousFixes(s)
@@ -1099,11 +1159,11 @@ type Factory {
       preexistingNumbers: priorExisting(g),
       previousAdvisories: priorAdvisories(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, stack: activeLayers(s).length > 1,
+      previousFork: previousFork, stack: reviewedLayers.length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
-      base: baseRepo.ref(base),
+      base: baseRef,
       checkpoint: JSON.encode(work), grants: grants,
       decisions: work.decisions,
       briefing: work.briefing,
@@ -1112,6 +1172,9 @@ type Factory {
       previous: previous,
       maxRounds: gateMaxRounds(s),
       project: project(agentLLM(s.workstream), tip.asWorkspace, "gate"),
+      scopeNote: gateScopeNote(s, scope),
+      rebaseFrom: rebaseFrom,
+      rebaseNew: rebaseNew,
     )
   }
 
@@ -1632,11 +1695,11 @@ type Factory {
 
   # The reporter: an agent with read-only tools on a copy of the top of the
   # stack, and the one tool that hands fab its report.
-  let spawnReporter(s: State!, pulls: [Pull!]!): String! {
+  let spawnReporter(s: State!, pulls: [Pull!]!, reviewedHead: String! = ""): String! {
     let checkoutSlug = builderHeadRepo(s)
     # When merger itself ended Gate, inspect the merged code, not a
     # deleted or subsequently moved PR branch.
-    let head = if (s.mergedBefore != "") { "" } else { lsRemote(checkoutSlug, "refs/heads/" + branchOf(s)) }
+    let head = if (reviewedHead != "") { reviewedHead } else if (s.mergedBefore != "") { "" } else { lsRemote(checkoutSlug, "refs/heads/" + branchOf(s)) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${checkoutSlug}`

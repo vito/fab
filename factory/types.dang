@@ -44,6 +44,12 @@ type Workstream {
   provider: String! = ""
   # Empty inherits engine effort; "none" clears it. Providers may still reason.
   effort: String! = ""
+  """
+  True when started directly at Gate for existing PRs without a builder:
+  reviews the PR/stack diff, writes the private final report, and finishes
+  in done with zero GitHub writes. Cleared when steered into build.
+  """
+  reviewOnly: Boolean! = false
 }
 
 """
@@ -857,4 +863,39 @@ type Machine {
   steerImages: Boolean! = true
   phases: [String!]!
   transitions: [Edge!]!
+}
+
+"""
+Operation-aware review gate scope derived from the current round's delivery
+operations over the single linear PR chain.
+"""
+type GateScope {
+  """
+  Scoping mode: "full", "delta", "partial", "rebase", "metadata-only", or "close-only".
+  """
+  mode: String! = "full"
+  """
+  Comparison base commit SHA overriding workstream.base when non-empty
+  (pinnedHead for incremental external PR updates, unchangedBelowHead for
+  partial stack edits). Resolved in headRepo.
+  """
+  baseOverride: String! = ""
+  baseLabel: String! = ""
+  """
+  Active layers included in this review's scope (bottom-up).
+  """
+  layers: [Layer!]! = []
+  """
+  Untouched lower layers omitted from this review (for partial stack edits).
+  """
+  omittedLayers: [Layer!]! = []
+  """
+  For rebase updates: pre-rebase and post-rebase heads used to compute
+  git range-diff.
+  """
+  rebaseOldHead: String! = ""
+  rebaseNewHead: String! = ""
+  rebaseBranch: String! = ""
+  rebaseBaseBranch: String! = ""
+  summary: String! = ""
 }
