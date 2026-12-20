@@ -219,26 +219,25 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
     )]
   }
 
-  # On a gate kick-back (repairGate != null), carry forward undelivered update
-  # and close ops from s.pendingOps so observeBuilder refreshes their staging
-  # branches and round-2 ops merge onto them rather than dropping them.
-  if (s.round.repairGate != null) {
-    s.pendingOps.each { op =>
-      if (!op.applied) {
-        if (op.op == "update") {
-          let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
-          if (pr != null) {
-            let carried = op
-            carried.pushed = op.from == ""
-            carried.applied = false
-            carried.cleaned = op.from == ""
-            updates += [carried]
-          }
-        } else if (op.op == "close") {
-          let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
-          if (pr != null) {
-            closes += [op]
-          }
+  # Carry forward any undelivered update and close ops from s.pendingOps across
+  # kick-backs, steers, and retries so observeBuilder refreshes their staging
+  # branches and new ops merge onto them rather than dropping them.
+  s.pendingOps.each { op =>
+    if (!op.applied) {
+      if (op.op == "update") {
+        let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
+        if (pr != null) {
+          let carried = op
+          carried.expectedHead = if (pr!.pinnedHead != "") { pr!.pinnedHead } else { pr!.head }
+          carried.pushed = op.from == "" or op.pushed
+          carried.applied = false
+          carried.cleaned = op.from == "" or op.cleaned
+          updates += [carried]
+        }
+      } else if (op.op == "close") {
+        let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
+        if (pr != null) {
+          closes += [op]
         }
       }
     }

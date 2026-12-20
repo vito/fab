@@ -363,9 +363,9 @@ type Factory {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
       if (w == "deliver" and s.synced < s.round.gate) {
-        s = refreshMerges(s, "gate", null)
+        s = refreshMerges(s, "gate", null, [])
       } else if (s.gateWork == null or w == "liveness") {
-        s = refreshMerges(s, w, submitted.plan)
+        s = refreshMerges(s, w, submitted.plan, submitted.ops)
       }
       observe(s, e, prov)
     } rescue {
@@ -477,12 +477,34 @@ type Factory {
   Preview a builder's opening message for fab-dev's checks. Set resuming
   to false for a fresh checkout. Spawned builders get this directly, not via step.sends.
   """
-  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true): String! {
-    let s = decodeState(state)
+  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true, ops: String! = "[]"): String! {
+    let s0 = decodeState(state)
+    let submittedOps: [DeliveryOp!]! = JSON.decode(ops)
+    let s = if (!submittedOps.isEmpty) { replacementState(s0, null, submittedOps) } else { s0 }
     if (!kickback and s.failure.phase == "build" and (s.ownerRepair != null or !(s.failure.steers ?? []).isEmpty)) {
       return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false)
     }
     builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback)
+  }
+
+  """Preview independent gate chains, active/merged layers, and per-chain briefings."""
+  gateChains(state: String!): String! {
+    let s = decodeState(state)
+    let cs = activeLayerChains(s)
+    let multi = cs.length > 1
+    JSON.encode({{
+      chains: cs.map { c => c.map { l => l.branch } },
+      active: activeLayers(s).map { l => l.branch },
+      merged: mergedLayers(s).map { l => l.branch },
+      branch: branchOf(s),
+      briefings: cs.map { c => gateBriefingFor(s, c, multi) },
+    }})
+  }
+
+  """Merge per-chain gate reviews (JSON [ChainReview]) for fab-dev checks."""
+  mergeChainReviewsJson(branches: [String!]!, chainReviews: String!): String! {
+    let crs: [ChainReview!]! = JSON.decode(chainReviews)
+    JSON.encode(mergeChainReviews(branches, crs))
   }
 
   """Exercise the failed-send path for a canned kick-back."""
@@ -556,7 +578,7 @@ type Factory {
     let s = decodeState(state)
     let e: Event! = JSON.decode(event)
     if (busyBuilder(s, e, builderState) != null) { return state }
-    JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, gh))
+    JSON.encode(refreshMerges(s, workFor(s, e), e.delivery.plan, e.delivery.ops, gh))
   }
 
   let busyBuilder(s: State!, e: Event!, simulated: String = null): Observed {
@@ -571,24 +593,28 @@ type Factory {
   }
 
   # A steer or Retry can beat the poll, including the very last merge.
-  # Check the numbered PRs of both plans before choosing a checkout or
-  # installing new layers: yesterday's single tip can be today's bottom.
-  let refreshMerges(s: State!, work: String!, proposed: Plan, gh: File = null): State! {
+  # Check the numbered PRs of both plans and any incoming patch ops before
+  # choosing a checkout or installing new layers: yesterday's single tip can
+  # be today's bottom.
+  let refreshMerges(s: State!, work: String!, proposed: Plan, ops: [DeliveryOp!]! = [], gh: File = null): State! {
     if (!["liveness", "builder", "gate", "kickback"].contains(work)) { return s }
-    withPulls(s, discoverMerges(s, proposed, gh))
+    withPulls(s, discoverMerges(s, proposed, ops, gh))
   }
 
-  let discoverMerges(s: State!, proposed: Plan, gh: File = null): [Pull!]! {
+  let discoverMerges(s: State!, proposed: Plan, ops: [DeliveryOp!]! = [], gh: File = null): [Pull!]! {
     let current = layersOf(s)
     let incoming = proposed.layers ?? []
-    if (current.length < 2 and incoming.length < 2) { return [] }
+    let opBranches = ops.map { op => op.branch.trimSpace }.filter { b => b != "" }
+    let trackedBranches = activeOpenPulls(s).filter { p => p.number != null }.map { p => p.branch }
+    let hasOps = !ops.isEmpty or !s.pendingOps.isEmpty
+    if (current.length < 2 and incoming.length < 2 and !hasOps) { return [] }
     let merged: [Pull!]! = []
-    let branches = (current + incoming).map { l => l.branch }.uniq
+    let branches = (current.map { l => l.branch } + incoming.map { l => l.branch } + opBranches + trackedBranches).uniq
     branches.each { branch =>
       let p = latestPull(s, branch)
       # A closed PR can be reopened and merged outside the workstream.
-      if (p != null and (p.state == "OPEN" or p.state == "CLOSED")) {
-        let now = pullAction(s, LayerAction(layer: p.layer, branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
+      if (p != null and p.number != null and (p.state == "OPEN" or p.state == "CLOSED")) {
+        let now = pullAction(s, LayerAction(layer: p.layer, repo: prRepo(s, p), headRepo: prHeadRepo(s, p), branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
         if (now.state == "MERGED") { merged += [now] }
       }
     }
@@ -632,13 +658,19 @@ type Factory {
       let saved = s.gateWork
       let plan = if (saved == null) { refreshHeads(s, s.plan ?? Plan(layers: layersOf(s))) } else { s.plan! }
       snapshot.plan = plan
-      let missing = activeLayers(snapshot).find { l => l.head == "" }
+      let active = activeLayers(snapshot)
+      if (active.isEmpty) { return Observed() }
+      let missing = active.find { l => l.head == "" }
       if (missing != null) { raise missing.branch + " does not exist in " + builderHeadRepo(s) }
-      let head = plan.layers.takeLast[0]!.head
-      let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
+      let chains = activeLayerChains(snapshot)
+      let multi = chains.length > 1
+      let chainIdx = if (saved != null) { saved.chainIndex } else { 0 }
+      let chain = chains[chainIdx] ?? active
+      let chainHead = chain.takeLast[0]!.head
+      let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefingFor(snapshot, chain, multi), decisions: scopeDecisions(snapshot), environments: environments, multiChain: multi, chainIndex: 0)
       self.environments = work.environments
       # One selection, at most one launch. Never wait on a model here.
-      let run = runGate(snapshot, head, work, e.reviewGrants).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
+      let run = runGateForChain(snapshot, chain, chainHead, work, e.reviewGrants, multi).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
       if (run.review == "") {
         work.run = run.run
         work.again = run.again
@@ -647,7 +679,26 @@ type Factory {
         return Observed(plan: plan, progress: work)
       }
       let review: Review! = JSON.decode(run.review)
-      return Observed(head: head, plan: plan, review: review, checkpointed: true)
+      let topHead = active.takeLast[0]!.head
+      if (multi) {
+        let doneAgents: [ReviewerSeat!]! = JSON.decode(JSON.encode(run.agents))
+        work.chainReviews += [ChainReview(head: chainHead, branches: chain.map { l => l.branch }, review: review)]
+        if (work.chainIndex + 1 < chains.length) {
+          doneAgents.filter { a => a.handle != "" }.each { a =>
+            let stopped = Dagger.agent(handle: a.handle).stop(kill: true).handle rescue { err: Error! => "" }
+          }
+          work.chainIndex += 1
+          work.run = ""
+          work.agents = []
+          work.screened = ""
+          work.again = true
+          work.briefing = gateBriefingFor(snapshot, chains[work.chainIndex]!, true)
+          return Observed(plan: plan, progress: work)
+        }
+        let merged = mergeChainReviews(active.map { l => l.branch }, work.chainReviews)
+        return Observed(head: topHead, plan: plan, review: merged, checkpointed: true)
+      }
+      return Observed(head: topHead, plan: plan, review: review, checkpointed: true)
     }
     # A committed verdict is about the pinned heads, not whatever the
     # branch names point at when the server comes back. Check the whole
@@ -815,7 +866,7 @@ type Factory {
     }
     let reply = a.snapshot.lastReply rescue { err: Error! => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
-    let useOps = !submitted.ops.isEmpty or (submitted.plan == null and (!activeOpenPulls(s).isEmpty or (s.round.repairGate != null and !s.pendingOps.isEmpty)))
+    let useOps = !submitted.ops.isEmpty or (submitted.plan == null and (!activeOpenPulls(s).isEmpty or !s.pendingOps.isEmpty))
     if (useOps) {
       let folded = foldDeliveryOps(s, submitted.ops)
       let heads: [BranchHead!]! = []
@@ -887,14 +938,15 @@ type Factory {
   }
 
   let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false): String! {
-    # A builder may have submitted a new stack before losing its session.
-    # Resume on that stack without changing the last settled heads used by
-    # the waiting-on-questions check.
-    let s = replacementState(prior, submitted.plan)
+    # A builder may have submitted a new stack or patch ops before losing its
+    # session. Resume on that graph without changing the last settled heads
+    # used by the waiting-on-questions check.
+    let s = replacementState(prior, submitted.plan, submitted.ops)
     let checkoutSlug = builderHeadRepo(s)
     # Include both numbered PRs and unnumbered pending opens so respawns/kick-backs
     # start on the actual top branch of the graph (matching builderTask).
     let activeOrdered = orderedActivePulls(s)
+    let stagedFallback = s.pendingOps.filter { op => !op.applied and op.from != "" }.takeLast[0]
     let head = ""
     let resuming = false
     if (!activeOrdered.isEmpty) {
@@ -905,14 +957,18 @@ type Factory {
         head = lsRemote(checkoutSlug, "refs/heads/" + tip.branch)
         if (head == "") { head = pin }
         resuming = head != ""
-      } else if (s.round.build == 0 and pin != "") {
-        head = pin
       } else if (op != null and op.from != "") {
         head = lsRemote(checkoutSlug, "refs/heads/" + op.from)
         if (head == "") { head = pin }
         resuming = true
+      } else if (s.round.build == 0 and pin != "" and stagedFallback == null) {
+        head = pin
       } else if (isOwnedPull(tip) and tip.draft) {
         head = lsRemote(checkoutSlug, "refs/heads/" + tip.branch)
+        if (head == "") { head = pin }
+        resuming = head != ""
+      } else if (stagedFallback != null) {
+        head = lsRemote(checkoutSlug, "refs/heads/" + stagedFallback!.from)
         if (head == "") { head = pin }
         resuming = head != ""
       } else {
@@ -1007,7 +1063,7 @@ type Factory {
     delivery
   }
 
-  let runGate(s: State!, head: String!, work: GateWork!, grants: String!): Dagger.ReviewerGateRun! {
+  let runGateForChain(s: State!, chain: [Layer!]!, head: String!, work: GateWork!, grants: String!, multi: Boolean!): Dagger.ReviewerGateRun! {
     let baseRepo = workstreamRepo(s)
     let headRepo = repoFor(s, builderHeadRepo(s))
     let tip = headRepo.ref(head)
@@ -1015,23 +1071,29 @@ type Factory {
     if (base == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
-    let g = rechecks(s, s.lastGate)
+    let chainBranches = chain.map { l => l.branch }
+    let g0 = rechecks(s, s.lastGate)
+    let g = if (multi) { chainPriorGate(g0, chainBranches) } else { g0 }
     let since: GitRef = null
     let previous = ""
     let previousFork = ""
     if (g != null) {
-      if (g.head != "") {
+      if (multi) {
+        let prevHead = if (chain.length == 1) { (g.chainHeads.find { h => h.branch == chainBranches[0]! }.head) ?? "" } else { "" }
+        if (prevHead != "") { since = headRepo.ref(prevHead) }
+      } else if (g.head != "") {
         # Even identical top trees can redistribute changes across PRs.
         if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = headRepo.ref(g.head) }
+      }
+      if (g.head != "") {
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
-    # in copies of `tip`. A stack is reviewed as one range, base..top; the
-    # briefing names each layer's own range. maxRounds: see gateMaxRounds.
-    # Its finders and editor converse with the workstream's model.
+    # in copies of `tip`. Each independent root-to-leaf chain is reviewed as
+    # one range, base..tip; the briefing names each layer's own range.
     let api = fabSvc
     if (api == null) { raise "the review gate requires the runner's journal service" }
     let fixes = previousFixes(s)
@@ -1041,7 +1103,7 @@ type Factory {
       preexistingNumbers: priorExisting(g),
       previousAdvisories: priorAdvisories(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, stack: activeLayers(s).length > 1,
+      previousFork: previousFork, stack: chain.length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
@@ -1089,10 +1151,10 @@ type Factory {
     null
   }
 
-  let checkPullIsDraft(a: LayerAction!, fakeGh: File = null): Void {
+  let checkPullBeforePush(a: LayerAction!, mustBeDraft: Boolean!, fakeGh: File = null): Void {
     let tok = if (fakeGh != null) { setSecret(name: "fab-fake-gh-token", plaintext: "fake") } else { token }
     if (tok == null) {
-      raise "fab needs a GitHub token to check pull request draft status"
+      raise "fab needs a GitHub token to check pull request state"
     }
     let slug = repoSlug(a.repo)
     let withGh = if (fakeGh != null) { ghTools.withFile("/usr/local/bin/gh", fakeGh!, permissions: 493) } else { ghTools }
@@ -1103,7 +1165,11 @@ type Factory {
       .withSecretVariable("GH_TOKEN", tok)
     let out = scriptOutput(ctr, draftCheckScript).trimSpace
     let parts = out.split("\t")
-    if ((parts[0] ?? "").toUpper == "OPEN" and (parts[1] ?? "") != "true") {
+    let st = (parts[0] ?? "").toUpper
+    if (st != "OPEN") {
+      raise `PR #${toString(a.number ?? 0)} in ${slug} is ${if (st == "") { "UNKNOWN" } else { st }} (not OPEN): refusing to push staged commits from ${a.from}`
+    }
+    if (mustBeDraft and (parts[1] ?? "") != "true") {
       raise `Gate BLOCK: convert PR #${toString(a.number ?? 0)} to draft before retrying delivery`
     }
     null
@@ -1145,6 +1211,7 @@ type Factory {
     let notes: [String!]! = []
     let progress = s.pendingOps
     let linkedTriggers: [String!]! = []
+    let depSynced: [String!]! = []
     let failure = ""
     let pollError = ""
     let opened = s.stackPending
@@ -1168,7 +1235,14 @@ type Factory {
         # an earlier iteration updates this PR's base or "Depends on #N" line.
         let a = if (!s.pendingOps.isEmpty) {
           let op = progress.find { x => (planned.pid != "" and x.pid == planned.pid) or (x.branch == planned.branch and ((x.op == "close") == (planned.action == "close"))) }
-          if (op != null and op!.op != "close") { pendingOpDeliverAction(after, op!, planned.layer, prov, reopen) } else { planned }
+          if (op != null and op!.op != "close") {
+            pendingOpDeliverAction(after, op!, planned.layer, prov, reopen)
+          } else if (op == null and planned.layer > 1) {
+            let recomputeLayer = layersOf(after).find { x => x.branch == planned.branch }
+            if (recomputeLayer != null) { layerDeliverAction(after, recomputeLayer!, prov, reopen) } else { planned }
+          } else {
+            planned
+          }
         } else {
           let recomputeLayer = if (planned.layer > 1) { layersOf(after).find { x => x.branch == planned.branch } } else { null }
           if (recomputeLayer != null) { layerDeliverAction(after, recomputeLayer!, prov, reopen) } else { planned }
@@ -1176,19 +1250,18 @@ type Factory {
         let stepPushed = a.pushed
         let stepApplied = a.applied
         let stepCleaned = a.cleaned
-        # Step 1: Leased push from staging branch to PR branch in headRepo.
-        # On Gate BLOCK for an owned PR, verify the PR is still a draft on
-        # GitHub BEFORE pushing blocked commits onto the live branch.
+        # Step 1: Verify the PR is still OPEN (and still draft on Gate BLOCK
+        # for owned PRs) BEFORE pushing staged commits onto the PR branch.
         if (a.from != "" and !stepPushed) {
           let g = s.lastGate
           let mustBeDraft = g != null and g.round == s.round.gate and g.verdict == "BLOCK" and a.ownership != "external" and a.number != null
-          if (mustBeDraft) {
-            let draftErr = {
-              checkPullIsDraft(a, fakeGh)
+          if (a.number != null) {
+            let preErr = {
+              checkPullBeforePush(a, mustBeDraft, fakeGh)
               ""
             } rescue { err: Error! => plain(err.message) }
-            if (draftErr != "") {
-              failure = draftErr
+            if (preErr != "") {
+              failure = preErr
             }
           }
           if (failure == "") {
@@ -1214,6 +1287,7 @@ type Factory {
           let pr = pullAction(after, a, fakeGh) rescue {
             err: Error! => Pull(repo: "", branch: a.branch, state: "ERROR", url: plain(err.message))
           }
+          let isExplicitUpdate = a.from != "" or s.pendingOps.any { op => op.op == "update" and ((a.pid != "" and op.pid == a.pid) or (a.number != null and op.number == a.number) or op.branch == a.branch) }
           if (pr.state == "ERROR") {
             # A failed read is not a failed delivery: noted, and retried by
             # the next tick (deliver fails after maxPollErrors in a row).
@@ -1222,6 +1296,8 @@ type Factory {
             } else {
               pollError = `gh could not read pull request #${toString(a.number ?? 0)}: ${pr.url ?? ""}`
             }
+          } else if (isExplicitUpdate and a.action != "view" and a.action != "close" and pr.state != "OPEN") {
+            failure = `PR ${pullLabel(pr)} is ${pr.state} (not OPEN): cannot apply update`
           } else if (a.from != "" and pr.state == "OPEN" and a.fromHead != "" and pr.head != "" and pr.head != a.fromHead) {
             failure = `PR ${pullLabel(pr)} head on GitHub (${short(pr.head)}) does not match pushed commit ${short(a.fromHead)}`
           } else {
@@ -1230,6 +1306,9 @@ type Factory {
             if (a.action == "open" or a.updateBase) {
               opened = true
               if (!linkedTriggers.contains(a.branch)) { linkedTriggers += [a.branch] }
+            }
+            if (s.stack == "unsupported" and pr.state == "OPEN" and a.descriptionPolicy != "preserve" and (a.action == "footer" or (a.action == "edit" and a.updateBody and a.description == ""))) {
+              if (!depSynced.contains(a.branch)) { depSynced += [a.branch] }
             }
             pulls += [pr]
             # Rewritten but left on another base: GitHub refuses to change
@@ -1282,7 +1361,7 @@ type Factory {
     }
     if (failure != "") { return Observed(pulls: pulls, opProgress: progress, error: failure) }
     if (pollError != "") { return Observed(pulls: pulls, opProgress: progress, pollError: pollError) }
-    finishDelivery(s, prov, pulls, opened, linkedTriggers, notes, progress, fakeGh, linkFake, reopen) rescue {
+    finishDelivery(s, prov, pulls, opened, linkedTriggers, notes, progress, fakeGh, linkFake, reopen, depSynced) rescue {
       err: Error! => Observed(pulls: pulls, opProgress: progress, error: plain(err.message))
     }
   }
@@ -1298,6 +1377,7 @@ type Factory {
     fakeGh: File = null,
     linkFake: Boolean! = false,
     reopen: Boolean! = false,
+    depSynced: [String!]! = [],
   ): Observed! {
     # A refused delivery cannot register a reporter's grant or wait. Check
     # before linking or spawning, retaining receipts and opProgress for Retry.
@@ -1325,16 +1405,19 @@ type Factory {
             if (said == "unsupported") {
               # "Depends on #N" atop each managed PR above the chain root.
               # Preserve/external PRs are never edited by fallback linking.
+              # Always use the dependsOnly (compose_footer + apply_depends_live)
+              # path so live GitHub edits and screenshots survive intact, and
+              # skip PRs already reconciled by liveDepSync during Step 2.
               let marked = after
               marked.stack = "unsupported"
               chain.dropFirst(1).each { p =>
-                if (p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "") {
+                if (p.state == "OPEN" and p.descriptionPolicy != "preserve" and rewriteError == "" and !(s.stack == "unsupported" and depSynced.contains(p.branch))) {
                   let l = layersOf(marked).find { x => x.branch == p.branch } ?? Layer(layer: p.layer, branch: p.branch, base: p.base, title: p.title, body: p.body, head: p.head, images: p.images)
                   let hasOwnBody = l.body.trimSpace != ""
                   let bp = latestPull(marked, p.base)
                   let depHeader = if (bp != null and bp.number != null) { dependsLine(bp.number!) } else { "" }
                   let desc = if (hasOwnBody) { layerDescriptionForBase(marked, l, p.base, l.body) } else { "" }
-                  if (s.stack != "unsupported" or (hasOwnBody and p.body != desc) or (!hasOwnBody and depHeader != "")) {
+                  if (depHeader != "" and (s.stack != "unsupported" or (hasOwnBody and p.body != desc) or !hasOwnBody)) {
                     let foot = footerFor(marked, prov, l, null)
                     let updated = pullAction(marked, LayerAction(
                       pid: p.pid,
@@ -1346,14 +1429,14 @@ type Factory {
                       action: "body",
                       number: p.number,
                       title: layerTitle(marked, l),
-                      body: if (hasOwnBody) { [desc, "", foot].join("\n") } else { depHeader },
-                      description: desc,
+                      body: depHeader,
+                      description: "",
                       footer: foot,
                       descriptionPolicy: if (p.descriptionPolicy != "") { p.descriptionPolicy } else { "managed" },
                       ownership: p.ownership,
                       fromHead: l.head,
                       updateBody: true,
-                      images: layerImages(marked, l),
+                      images: "",
                     ), fakeGh) rescue {
                       err: Error! => Pull(repo: "", branch: p.branch, state: "ERROR", url: plain(err.message))
                     }
@@ -1377,7 +1460,11 @@ type Factory {
     let o = Observed(pulls: pulls, opProgress: progress, stackLink: link, notes: notes)
     # The final report, once the pull requests are open/updated/merged, for a
     # round that has none; a failed spawn is noted, never a failed delivery.
-    let closedOwned = activeOwnedLatestPulls(after).any { p => p.state == "CLOSED" }
+    # PRs explicitly closed by closePullRequest are retiring, not unexpected closures.
+    let closedByOp = progress.filter { op => op.op == "close" }
+    let closedOwned = activeOwnedLatestPulls(after).any { p =>
+      p.state == "CLOSED" and !closedByOp.any { c => (c.number != null and p.number != null and c.number == p.number) or (c.pid != "" and c.pid == p.pid) }
+    }
     if (fakeGh == null and needsReport(s) and !closedOwned) {
       let h = spawnReporter(after, pulls) rescue { err: Error! => "FAILED: " + plain(err.message) }
       if (h.hasPrefix("FAILED: ")) {
@@ -1506,7 +1593,7 @@ type Factory {
       title: if (doTitle) { a.title } else if (existing != null) { existing.title } else { a.title },
       body: if (writesFullBody and (policy != "preserve" or doBody)) {
         descText
-      } else if (liveDepSync and (fields[2] ?? "").toUpper == "OPEN" and existing != null and existing.body != "") {
+      } else if ((liveDepSync or dependsOnly) and (fields[2] ?? "").toUpper == "OPEN" and existing != null and existing.body != "") {
         syncDependsPrefix(s, fields[5] ?? a.base, existing.body)
       } else { "" },
       number: n,
@@ -1518,6 +1605,7 @@ type Factory {
       ownership: owner,
       descriptionPolicy: policy,
       createdBranch: if (existing != null and existing.createdBranch != null) { existing.createdBranch } else { owner == "owned" },
+      retired: a.action == "close",
     )
   }
 

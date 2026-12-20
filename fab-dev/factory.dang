@@ -4701,6 +4701,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
     case "$*" in
       'pr edit '*) echo "FORBIDDEN: pr edit on preserve external PR: $*" >&2; exit 1 ;;
       'stack link '*) echo "FORBIDDEN: stack link on single PR: $*" >&2; exit 1 ;;
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
       'pr view 15509 --repo dagger/dagger '*headRefOid*)
         printf '15509\thttps://github.com/dagger/dagger/pull/15509\tOPEN\tfalse\t2222222222222222222222222222222222222222\tmain\n' ;;
       'api -X DELETE repos/vito/dagger/git/refs/heads/fab/dagger/receiver-fix/stage-1') ;;
@@ -4779,6 +4780,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
     case "$*" in
       'pr edit 11 '*) echo "FORBIDDEN: edited untouched layer 1" >&2; exit 1 ;;
       'pr view 11 '*headRefOid*) printf '11\tu11\tOPEN\ttrue\th1\tmain\n' ;;
+      'pr view 12 '*--json\ state,isDraft\ *) printf 'OPEN\ttrue\n' ;;
       'pr view 12 '*state,isDraft,baseRefName*) echo OPEN true fab/stack3/core ;;
       'pr view 12 '*--json\ body*) printf 'Owner prose on 12.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
       'pr edit 12 '*--title\ api:\ updated\ handlers*)
@@ -4786,6 +4788,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
         ;;
       'pr view 12 '*headRefOid*) printf '12\tu12\tOPEN\ttrue\th2c\tfab/stack3/core\n' ;;
       'api -X DELETE repos/vito/fab/git/refs/heads/fab/stack3/stage-2') ;;
+      'pr view 13 '*--json\ state,isDraft\ *) printf 'OPEN\ttrue\n' ;;
       'pr view 13 '*state,isDraft,baseRefName*) echo OPEN true fab/stack3/api ;;
       'pr view 13 '*--json\ body*) printf 'Owner prose on 13.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
       'pr edit 13 '*--title*) echo "FORBIDDEN: title sent on layer 3 footer edit" >&2; exit 1 ;;
@@ -4888,6 +4891,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       'pr create '*--base\ main\ --head\ fab/ins/prereq*) echo u20 ;;
       'pr view u20 '*) echo 20 ;;
       'pr view 20 '*headRefOid*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*--json\ state,isDraft\ *) printf 'OPEN\tfalse\n' ;;
       'pr view 10 '*state,isDraft,baseRefName*) echo OPEN false main ;;
       'pr edit 10 '*--title*|'pr edit 10 '*--body-file*) echo "FORBIDDEN: touched title/body on base-only external retarget: $*" >&2; exit 1 ;;
       'pr edit 10 --repo vito/fab --base fab/ins/prereq') ;;
@@ -4930,6 +4934,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       'pr create '*--base\ main\ --head\ fab/ins/prereq*) echo u20 ;;
       'pr view u20 '*) echo 20 ;;
       'pr view 20 '*headRefOid*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*--json\ state,isDraft\ *) printf 'OPEN\ttrue\n' ;;
       'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
       'pr view 10 '*--json\ body*) printf 'Existing human PR body.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
       'pr edit 10 --repo vito/fab --base fab/ins/prereq --body-file /tmp/body.md') ;;
@@ -5086,6 +5091,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   let failDeleteGh = directory.withNewFile("gh", '''
     #!/bin/sh
     case "$*" in
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
       'pr view 15509 --repo dagger/dagger '*headRefOid*)
         printf '15509\thttps://github.com/dagger/dagger/pull/15509\tOPEN\tfalse\t2222222222222222222222222222222222222222\tmain\n' ;;
       'api -X DELETE repos/vito/dagger/git/refs/heads/fab/dagger/receiver-fix/stage-1')
@@ -5121,6 +5127,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       'pr create '*--base\ main\ --head\ fab/ins/prereq*) echo u20 ;;
       'pr view u20 '*) echo 20 ;;
       'pr view 20 '*headRefOid*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*--json\ state,isDraft\ *) printf 'OPEN\ttrue\n' ;;
       'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
       'pr view 10 '*--json\ body*) printf 'Existing.\n' ;;
       'pr edit 10 --repo vito/fab --base fab/ins/prereq --body-file /tmp/body.md') ;;
@@ -5224,19 +5231,27 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   }
 
   # Reg #7: Partial delivery failure prunes stale new:<branch> placeholder once
-  # #20 opened, so steering and calling updatePullRequest(#20) emits update, not open.
+  # #20 opened, so steering and calling updatePullRequest(#20) emits update, not open,
+  # while preserving #10's unapplied staged retarget across the steer (R7-#3).
   let steeredAfterPartial = nextState(stepOf(f, interrupted, steerEv("Revise prereq title"), none))
   let steeredBuilt = nextState(stepOf(f, steeredAfterPartial, settledEv(builderH), '''
     {"builderState":"IDLE","builderReply":"Updated #20 title.","baseHead":"b0",
      "ops":[{"op":"update","pr":"#20","title":"prereq: revised"}],
-     "branchHeads":[{"repo":"vito/fab","branch":"fab/ins/prereq","head":"p1"}]}
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/ins/prereq","head":"p1"},
+       {"repo":"vito/fab","branch":"fab/ins/stage-1","head":"e2"}
+     ]}
   '''))
-  let steeredOps: {{pendingOps: [{{op: String!, branch: String!, title: String}}!]!}}! = JSON.decode(steeredBuilt)
+  let steeredOps: {{pendingOps: [{{op: String!, branch: String!, title: String, base: String, pushed: Boolean!}}!]!}}! = JSON.decode(steeredBuilt)
   assert(message: steeredBuilt) {
-    steeredOps.pendingOps.length == 1
+    steeredOps.pendingOps.length == 2
       and steeredOps.pendingOps[0]!.op == "update"
       and steeredOps.pendingOps[0]!.branch == "fab/ins/prereq"
       and steeredOps.pendingOps[0]!.title == "prereq: revised"
+      and steeredOps.pendingOps[1]!.op == "update"
+      and steeredOps.pendingOps[1]!.branch == "feat-existing"
+      and steeredOps.pendingOps[1]!.base == "fab/ins/prereq"
+      and steeredOps.pendingOps[1]!.pushed
   }
 
   # Reg #8: Gate BLOCK enforces draftOnly BEFORE pushStagedBranch on owned
@@ -5547,6 +5562,7 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   let fabStagedGh = directory.withNewFile("gh", '''
     #!/bin/sh
     case "$*" in
+      'pr view 10 '*--json\ state,isDraft\ *) printf 'OPEN\tfalse\n' ;;
       'pr view 10 '*state,isDraft,baseRefName*) echo OPEN false main ;;
       'pr view 10 '*--json\ body*) printf 'Depends on #20\n\nAPI feature.\n\nOwner note.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
       'pr edit 10 '*--title*) echo "FORBIDDEN: title sent on staged footer_edit" >&2; exit 1 ;;
@@ -5782,7 +5798,401 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       and step3MetaPRs.prs[0]!.lastSyncedFooter.contains("Review gate round 2: PASS")
   }
 
-  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, parallel PRs, cycles, resume progress, adoption, and round-3/4 regressions"
+  # R7-#1: Parallel PRs off main get independent per-chain Gate reviews with
+  # per-PR footers (no false "(whole stack)" or wrong head SHA), and merging
+  # fix-b before fix-a retires fix-b from activeLayers while keeping fix-a active.
+  let parChainsInfo: {{chains: [[String!]!]!, active: [String!]!, merged: [String!]!, branch: String!, briefings: [String!]!}}! = JSON.decode(f.gateChains(state: parBuilt))
+  assert(message: toString(parChainsInfo)) {
+    parChainsInfo.chains == [["fab/typo/fix-a"], ["fab/typo/fix-b"]]
+      and parChainsInfo.active == ["fab/typo/fix-a", "fab/typo/fix-b"]
+      and parChainsInfo.merged.isEmpty
+      and parChainsInfo.briefings.length == 2
+      and parChainsInfo.briefings[0]!.contains("fab/typo/fix-a")
+      and !parChainsInfo.briefings[0]!.contains("main..fab/typo/fix-b")
+      and parChainsInfo.briefings[1]!.contains("fab/typo/fix-b")
+  }
+  let mergedParRevJson = f.mergeChainReviewsJson(
+    branches: ["fab/typo/fix-a", "fab/typo/fix-b"],
+    chainReviews: '''
+      [
+        {"head":"ha11111","branches":["fab/typo/fix-a"],"review":{
+          "run":"r-a","forkSha":"b0","complete":true,"answered":1,"emptyRange":false,"mode":"editor",
+          "findings":[{"layer":0,"path":"a.go","line":10,"claim":"A bug","evidence":"x","severity":"CONCERN","worth":"w","fix":"f","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1],"number":1,"public":{"claim":"A bug","impact":"i","observed":"o","expected":"e"}}],
+          "body":"- #1 a.go:10 — A bug","reviewers":[{"name":"finder-general","handle":"h1","failed":false,"reason":""}]
+        }},
+        {"head":"hb22222","branches":["fab/typo/fix-b"],"review":{
+          "run":"r-b","forkSha":"b0","complete":true,"answered":1,"emptyRange":false,"mode":"editor",
+          "findings":[{"layer":0,"path":"b.go","line":20,"claim":"B bug","evidence":"y","severity":"CONCERN","worth":"w","fix":"f","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1],"number":1,"public":{"claim":"B bug","impact":"i","observed":"o","expected":"e"}}],
+          "body":"- #1 b.go:20 — B bug","reviewers":[{"name":"finder-general","handle":"h2","failed":false,"reason":""}]
+        }}
+      ]
+    ''',
+  )
+  let mergedParRev: {{complete: Boolean!, findings: [{{layer: Int!, number: Int!, path: String!}}!]!, body: String!}}! = JSON.decode(mergedParRevJson)
+  assert(message: mergedParRevJson) {
+    mergedParRev.complete
+      and mergedParRev.findings.map { x => [toString(x.number), toString(x.layer), x.path] } == [["1", "1", "a.go"], ["2", "2", "b.go"]]
+      and mergedParRev.body.contains("- #1 a.go:10")
+      and mergedParRev.body.contains("- #2 b.go:20")
+  }
+  let parMultiGate = nextState(stepOf(f, parBuilt, ev("tick"), `{"head":"hb","review":${mergedParRevJson},"checkpointed":true}`))
+  let parMultiPlan = deliverPlanOf(f, parMultiGate, "")
+  assert(message: toString(parMultiPlan.map { a => [a.branch, a.footer] })) {
+    parMultiPlan.length == 2
+      and parMultiPlan[0]!.footer.contains("at ha ")
+      and !parMultiPlan[0]!.footer.contains("(whole stack)")
+      and parMultiPlan[0]!.footer.contains("R1-F1")
+      and !parMultiPlan[0]!.footer.contains("R1-F2")
+      and parMultiPlan[1]!.footer.contains("at hb ")
+      and !parMultiPlan[1]!.footer.contains("(whole stack)")
+      and parMultiPlan[1]!.footer.contains("R1-F2")
+      and !parMultiPlan[1]!.footer.contains("R1-F1")
+  }
+  # Out-of-order merge on parallel PRs: PR #32 (fix-b, layer 2) merges while #31 (fix-a, layer 1) stays open.
+  let parDelivered = nextState(stepOf(f, parMultiGate, ev("tick"), parObsRaw))
+  let parBFirstMerged = nextState(stepOf(f, parDelivered, ev("tick"), '''
+    {"pulls":[
+      {"id":"pr:vito/fab#31","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/typo/fix-a","base":"main","layer":1,"number":31,"url":"u31","state":"OPEN","draft":true,"head":"ha"},
+      {"id":"pr:vito/fab#32","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/typo/fix-b","base":"main","layer":2,"number":32,"url":"u32","state":"MERGED","draft":false,"head":"hb"}
+    ]}
+  '''))
+  let parAfterBMerge: {{chains: [[String!]!]!, active: [String!]!, merged: [String!]!, branch: String!}}! = JSON.decode(f.gateChains(state: parBFirstMerged))
+  assert(message: toString(parAfterBMerge)) {
+    parAfterBMerge.active == ["fab/typo/fix-a"]
+      and parAfterBMerge.merged == ["fab/typo/fix-b"]
+      and parAfterBMerge.chains == [["fab/typo/fix-a"]]
+      and parAfterBMerge.branch == "fab/typo/fix-a"
+  }
+
+  # R7-#2: Updating a PR that merged or closed during Build/Gate MUST fail BEFORE
+  # pushing staged commits or deleting the staging branch, and non-staged updates
+  # on a closed external PR MUST fail rather than transitioning straight to done.
+  let extMergedBeforePushGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'MERGED\tfalse\n' ;;
+      *) echo "FORBIDDEN gh call after MERGED pre-push refusal: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let extMergedObs = f.deliverWith(state: extDeliver, gh: extMergedBeforePushGh)
+  let extMergedStep = parsed(stepOf(f, extDeliver, ev("tick"), extMergedObs))
+  assert(message: extMergedObs) {
+    extMergedStep.state.workstream.phase == "failed"
+      and (extMergedStep.state.failure!.error).contains("MERGED (not OPEN)")
+  }
+  let extMetaClosedState = '''
+    {"schema":1,
+     "workstream":{"id":"ext-closed","title":"Closed ext","brief":"Retitle.","repo":"dagger/dagger","base":"main","phase":"deliver"},
+     "round":{"build":1,"gate":1,"kickbacks":0},
+     "synced":0,
+     "prs":[{
+       "id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","base":"main",
+       "title":"Old","number":15509,"url":"u15509","state":"OPEN","draft":false,"head":"1111111","pinnedHead":"1111111",
+       "ownership":"external","descriptionPolicy":"preserve","createdBranch":false
+     }],
+     "pendingOps":[{
+       "op":"update","id":"pr:dagger/dagger#15509","branch":"fix-ext","repo":"dagger/dagger","headRepo":"vito/dagger",
+       "number":15509,"title":"New title","pushed":true,"applied":false,"cleaned":true
+     }]}
+  '''
+  let extClosedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger '*state,isDraft,baseRefName*) echo CLOSED false main ;;
+      'pr view 15509 --repo dagger/dagger '*headRefOid*) printf '15509\tu15509\tCLOSED\tfalse\t1111111\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let extClosedObs = f.deliverWith(state: extMetaClosedState, gh: extClosedGh)
+  let extClosedStep = parsed(stepOf(f, extMetaClosedState, ev("tick"), extClosedObs))
+  assert(message: extClosedObs) {
+    extClosedStep.state.workstream.phase == "failed"
+      and (extClosedStep.state.failure!.error).contains("CLOSED (not OPEN): cannot apply update")
+  }
+
+  # R7-#3: Steering a mixed stack in gate preserves unapplied pendingOps on
+  # external/staged PRs so a direct push to the owned draft sibling settles
+  # without silently dropping the staged push/retarget.
+  let mixedGateState = '''
+    {"schema":1,
+     "workstream":{"id":"mix","title":"Mixed stack","brief":"Work.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":0,"kickbacks":0},
+     "synced":0,
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/mix/prereq","base":"main","title":"Prereq","body":"Helper.","head":"p1"},
+       {"layer":2,"branch":"feat-ext","base":"fab/mix/prereq","title":"Ext","body":"","head":"e2"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#20","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/mix/prereq","base":"main","number":20,"url":"u20","state":"OPEN","draft":true,"head":"p1","pinnedHead":"p1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"p1"},
+       {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"feat-ext","base":"main","number":10,"url":"u10","state":"OPEN","draft":false,"head":"e1","pinnedHead":"e1","ownership":"external","descriptionPolicy":"preserve","createdBranch":false}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fab","number":10,"from":"fab/mix/stage-1","fromHead":"e2","expectedHead":"e1","base":"fab/mix/prereq","rebase":true}
+     ]}
+  '''
+  let mixedSteered = nextState(stepOf(f, mixedGateState, steerEv("Tweak prereq only"), '''{"builderState":"IDLE"}'''))
+  let mixedSettled = nextState(stepOf(f, mixedSteered, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Pushed p2 to prereq.","baseHead":"b0",
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/mix/prereq","head":"p2"},
+       {"repo":"vito/fab","branch":"fab/mix/stage-1","head":"e2"}
+     ]}
+  '''))
+  let mixedAfter: {{pendingOps: [{{op: String!, branch: String!, from: String!, fromHead: String!, base: String}}!]!}}! = JSON.decode(mixedSettled)
+  assert(message: mixedSettled) {
+    phaseOf(mixedSettled) == "gate"
+      and mixedAfter.pendingOps.length == 1
+      and mixedAfter.pendingOps[0]!.branch == "feat-ext"
+      and mixedAfter.pendingOps[0]!.from == "fab/mix/stage-1"
+      and mixedAfter.pendingOps[0]!.fromHead == "e2"
+      and mixedAfter.pendingOps[0]!.base == "fab/mix/prereq"
+  }
+
+  # R7-#4: Mid-build replacement folds submitted.ops so replacement builders check
+  # out the queued open branch or staging branch and see carried ops in builderTask.
+  let freshBuildState = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let repOpenTask = f.replacementTask(
+    state: freshBuildState,
+    kickback: false,
+    resuming: true,
+    ops: '''[{"op":"open","branch":"fab/typo/part-1","base":"main","title":"Part 1","body":"First part."}]''',
+  )
+  assert(message: repOpenTask) {
+    repOpenTask.contains("at the head of fab/typo/part-1")
+      and repOpenTask.contains("openPullRequest(branch: \"fab/typo/part-1\", base: \"main\", title: \"Part 1\")")
+  }
+  let repStagedTask = f.replacementTask(
+    state: extBuild,
+    kickback: false,
+    resuming: true,
+    ops: '''[{"op":"update","pr":"#15509","from":"fab/dagger/receiver-fix/stage-1","rebase":true}]''',
+  )
+  assert(message: repStagedTask) {
+    repStagedTask.contains("at the head of staging branch fab/dagger/receiver-fix/stage-1")
+      and repStagedTask.contains("updatePullRequest(pr: \"#15509\", from: \"fab/dagger/receiver-fix/stage-1\", rebase: true)")
+  }
+
+  # R7-#5: Explicit closePullRequest marks the returned Pull retired=true so
+  # finishDelivery does not misclassify the closed PR as an unexpected closure
+  # and suppress reporter spawning.
+  let splitCloseDeliver = '''
+    {"schema":1,
+     "workstream":{"id":"sc","title":"Split and close","brief":"Split #7.","repo":"vito/fab","base":"main","phase":"deliver"},
+     "round":{"build":2,"gate":2,"kickbacks":0},
+     "synced":1,
+     "lastGate":{"round":2,"head":"h2","verdict":"PASS","branches":["fab/sc/part-1","fab/sc/part-2"]},
+     "gates":[{"round":2,"head":"h2","verdict":"PASS","branches":["fab/sc/part-1","fab/sc/part-2"]}],
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/sc/part-1","base":"main","title":"Part 1","body":"P1.","head":"h1"},
+       {"layer":2,"branch":"fab/sc/part-2","base":"fab/sc/part-1","title":"Part 2","body":"P2.","head":"h2"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#7","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/sc/old","base":"main","number":7,"url":"u7","state":"OPEN","draft":true,"head":"h0","pinnedHead":"h0","ownership":"owned","descriptionPolicy":"managed","createdBranch":true}
+     ],
+     "pendingOps":[
+       {"op":"open","id":"new:fab/sc/part-1","branch":"fab/sc/part-1","repo":"vito/fab","headRepo":"vito/fab","base":"main","title":"Part 1","body":"P1.","fromHead":"h1","pushed":true,"cleaned":true},
+       {"op":"open","id":"new:fab/sc/part-2","branch":"fab/sc/part-2","repo":"vito/fab","headRepo":"vito/fab","base":"fab/sc/part-1","title":"Part 2","body":"P2.","fromHead":"h2","pushed":true,"cleaned":true},
+       {"op":"close","id":"pr:vito/fab#7","branch":"fab/sc/old","repo":"vito/fab","headRepo":"vito/fab","number":7,"reason":"Split into #11 and #12.","pushed":true,"cleaned":true}
+     ]}
+  '''
+  let splitCloseGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr list '*) ;;
+      'api '*'/heads/fab/sc/part-1 '*) echo h1 ;;
+      'api '*'/heads/fab/sc/part-2 '*) echo h2 ;;
+      'pr create '*--head\ fab/sc/part-1*) echo u11 ;;
+      'pr create '*--head\ fab/sc/part-2*) echo u12 ;;
+      'pr view u11 '*) echo 11 ;;
+      'pr view u12 '*) echo 12 ;;
+      'pr view 11 '*headRefOid*) printf '11\tu11\tOPEN\ttrue\th1\tmain\n' ;;
+      'pr view 12 '*headRefOid*) printf '12\tu12\tOPEN\ttrue\th2\tfab/sc/part-1\n' ;;
+      'pr view 7 '*--jq\ .state*) echo OPEN ;;
+      'pr close 7 '*) ;;
+      'pr view 7 '*headRefOid*) printf '7\tu7\tCLOSED\ttrue\th0\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let splitCloseObsRaw = f.deliverWith(state: splitCloseDeliver, gh: splitCloseGh)
+  let splitCloseObs: {{error: String, pulls: [{{number: Int!, state: String!, retired: Boolean!}}!]!}}! = JSON.decode(splitCloseObsRaw)
+  assert(message: splitCloseObsRaw) {
+    splitCloseObs.error == null
+      and splitCloseObs.pulls.find { p => p.number == 7 }!.state == "CLOSED"
+      and splitCloseObs.pulls.find { p => p.number == 7 }!.retired
+  }
+
+  # R7-#6: On first stack=="unsupported" transition (stack: ""), finishDelivery
+  # MUST use dependsOnly (apply_depends_live) so live GitHub edits on a Fab-authored
+  # PR survive intact; and on already-"unsupported" repos, adopted managed PRs
+  # reconciled by liveDepSync in Step 2 do NOT run a redundant second gh pr edit.
+  let firstUnsupFabState = fabRestackState.replace(`"stack":"unsupported"`, `"stack":""`)
+  let firstUnsupFabGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'extension install '*) ;;
+      'api '*'/heads/fab/u2/feat '*) echo e2 ;;
+      'pr view 20 '*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
+      'pr view 10 '*--json\ body*) printf 'API feature.\n\nOwner note.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 10 --repo vito/fab --base fab/u2/prereq --body-file /tmp/body.md')
+        grep -q 'Owner note.' /tmp/body.md || { echo "Step 2 lost Owner note." >&2; exit 1; }
+        ;;
+      'pr edit 10 --repo vito/fab --body-file /tmp/body.md')
+        grep -q '^Depends on #20$' /tmp/body.md || { echo "finishDelivery missing Depends on #20: $(cat /tmp/body.md)" >&2; exit 1; }
+        grep -q 'Owner note.' /tmp/body.md || { echo "FINISH_DELIVERY_WIPED_OWNER_NOTE: $(cat /tmp/body.md)" >&2; exit 1; }
+        ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te2\tfab/u2/prereq\n' ;;
+      'stack link --base main u20 u10') exit 9 ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let firstUnsupRaw = f.deliverWith(state: firstUnsupFabState, gh: firstUnsupFabGh, link: true)
+  let firstUnsupObs: {{error: String, stackLink: String}}! = JSON.decode(firstUnsupRaw)
+  assert(message: firstUnsupRaw) { firstUnsupObs.error == null and firstUnsupObs.stackLink == "unsupported" }
+  let firstUnsupDone = nextState(stepOf(f, firstUnsupFabState, ev("tick"), firstUnsupRaw))
+  let firstUnsupPRs: {{prs: [{{number: Int!, body: String!}}!]!}}! = JSON.decode(firstUnsupDone)
+  assert(message: firstUnsupDone) {
+    firstUnsupPRs.prs.find { p => p.number == 10 }!.body == "Depends on #20\n\nAPI feature."
+  }
+  # Already-unsupported adopted managed PR (empty body): single gh pr edit in Step 2, skipped by finishDelivery.
+  let adoptedUnsupRestack = fabRestackState.replace(`"body":"API feature."`, `"body":""`)
+  let adoptedSingleEditGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/fab/u2/feat '*) echo e2 ;;
+      'pr view 20 '*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
+      'pr view 10 '*--json\ body*) printf 'Adopted human body.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 10 --repo vito/fab --base fab/u2/prereq --body-file /tmp/body.md')
+        grep -q '^Depends on #20$' /tmp/body.md || { echo "missing Depends on #20" >&2; exit 1; }
+        grep -q 'Adopted human body.' /tmp/body.md || { echo "lost human body" >&2; exit 1; }
+        ;;
+      'pr edit 10 --repo vito/fab --body-file /tmp/body.md')
+        echo "FORBIDDEN: redundant second gh pr edit from finishDelivery" >&2; exit 1 ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te2\tfab/u2/prereq\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let adoptedSingleObs: {{error: String}}! = JSON.decode(f.deliverWith(state: adoptedUnsupRestack, gh: adoptedSingleEditGh, link: true))
+  assert(message: toString(adoptedSingleObs)) { adoptedSingleObs.error == null }
+
+  # R7-#7: refreshMerges / discoverMerges inspects submitted.ops even on a 1-PR
+  # workstream so growing/splitting a merged 1-PR workstream via openPullRequest
+  # discovers the merge before observeBuilder checks the deleted branch.
+  let singleOpenPR = '''
+    {"schema":1,
+     "workstream":{"id":"s1","title":"Single PR","brief":"Fix typo.","repo":"vito/fab","base":"main","phase":"build"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":1,"kickbacks":0},
+     "synced":1,
+     "plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"fab/s1/fix-typo","base":"main","title":"Fix typo","body":"Fix.","head":"h1"}]},
+     "prs":[
+       {"id":"pr:vito/fab#7","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s1/fix-typo","base":"main","layer":1,"number":7,"url":"u7","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1}
+     ]}
+  '''
+  let merged7Gh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 7 '*headRefOid*) printf '7\tu7\tMERGED\tfalse\th1\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let openDocsEv = JSON.encode({{
+    kind: "agent-settled",
+    handle: builderH,
+    state: "IDLE",
+    delivery: {{ops: [{{op: "open", branch: "fab/s1/2-docs", base: "fab/s1/fix-typo", title: "docs", body: "Docs."}}]}},
+  }})
+  let refreshed1 = f.refreshWith(state: singleOpenPR, event: openDocsEv, gh: merged7Gh)
+  let refreshed1PRs: {{prs: [{{number: Int!, state: String!}}!]!}}! = JSON.decode(refreshed1)
+  assert(message: refreshed1) { refreshed1PRs.prs[0]!.number == 7 and refreshed1PRs.prs[0]!.state == "MERGED" }
+  let grownFromMerged1 = nextState(stepOf(f, refreshed1, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Opened 2-docs after #7 merged.","baseHead":"b0",
+     "ops":[{"op":"open","branch":"fab/s1/2-docs","base":"fab/s1/fix-typo","title":"docs","body":"Docs."}],
+     "branchHeads":[{"repo":"vito/fab","branch":"fab/s1/2-docs","head":"h2"}]}
+  '''))
+  let grownFromMerged1Info: {{plan: {{layers: [{{branch: String!, base: String!}}!]!}}!, pendingOps: [{{op: String!, branch: String!}}!]!}}! = JSON.decode(grownFromMerged1)
+  let grownFromMerged1Deliver = nextState(stepOf(f, grownFromMerged1, ev("tick"), reviewPass("h2")))
+  let grownFromMerged1Acts: [{{branch: String!, base: String!, action: String!}}!]! = JSON.decode(f.deliverPlan(state: grownFromMerged1Deliver))
+  assert(message: grownFromMerged1) {
+    phaseOf(grownFromMerged1) == "gate"
+      and grownFromMerged1Info.pendingOps.length == 1
+      and grownFromMerged1Info.pendingOps[0]!.branch == "fab/s1/2-docs"
+      and grownFromMerged1Info.plan.layers[0]!.base == "main"
+      and grownFromMerged1Acts.map { a => [a.branch, a.base, a.action] } == [["fab/s1/2-docs", "main", "open"]]
+  }
+
+  # R7-#8a: pendingOpDeliverAction sets updateBase=true when targetBase != curBase
+  # (after a lower PR merged) even when updatePullRequest omitted base:.
+  let mergedLowerUpdateOp = '''
+    {"schema":1,
+     "workstream":{"id":"r8","title":"Retarget after merge","brief":"Fix.","repo":"vito/fab","base":"main","phase":"deliver"},
+     "round":{"build":2,"gate":2,"kickbacks":0},
+     "synced":1,
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/r8/core","base":"main","title":"core","body":"Core.","head":"h1"},
+       {"layer":2,"branch":"fab/r8/api","base":"main","title":"api: new","body":"API.","head":"h2b"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/r8/core","base":"main","layer":1,"number":11,"url":"u11","state":"MERGED","draft":false,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastSyncedHead":"h1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#12","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/r8/api","base":"fab/r8/core","layer":2,"number":12,"url":"u12","state":"OPEN","draft":false,"title":"api","body":"API.","head":"h2","pinnedHead":"h2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h2b","lastSyncedHead":"h2","lastSyncedRound":1}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#12","branch":"fab/r8/api","repo":"vito/fab","headRepo":"vito/fab","number":12,"from":"fab/r8/stage-1","fromHead":"h2b","expectedHead":"h2","title":"api: new"}
+     ]}
+  '''
+  let r8aActs: [{{branch: String!, base: String!, action: String!, updateBase: Boolean!}}!]! = JSON.decode(f.deliverPlan(state: mergedLowerUpdateOp))
+  assert(message: toString(r8aActs)) {
+    r8aActs.find { a => a.branch == "fab/r8/api" }!.base == "main"
+      and r8aActs.find { a => a.branch == "fab/r8/api" }!.updateBase
+  }
+  # R7-#8b: With pendingOps targeting #13, when iteration 1 discovers #11 merged,
+  # iteration 2 recomputes owned sibling #12 (not in pendingOps) and sends --base main.
+  let siblingMergeDeliver = '''
+    {"schema":1,
+     "workstream":{"id":"r8b","title":"Sibling retarget","brief":"Fix.","repo":"vito/fab","base":"main","phase":"deliver"},
+     "round":{"build":2,"gate":2,"kickbacks":0},
+     "synced":1,
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/r8b/core","base":"main","title":"core","body":"Core.","head":"h1"},
+       {"layer":2,"branch":"fab/r8b/api","base":"fab/r8b/core","title":"api","body":"API.","head":"h2b"},
+       {"layer":3,"branch":"fab/r8b/ui","base":"fab/r8b/api","title":"ui: new","body":"UI.","head":"h3"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/r8b/core","base":"main","layer":1,"number":11,"url":"u11","state":"OPEN","draft":true,"title":"core","body":"Core.","head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#12","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/r8b/api","base":"fab/r8b/core","layer":2,"number":12,"url":"u12","state":"OPEN","draft":true,"title":"api","body":"API.","head":"h2b","pinnedHead":"h2b","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h2b","lastSyncedHead":"h2","lastSyncedRound":1},
+       {"id":"pr:vito/fab#13","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/r8b/ui","base":"fab/r8b/api","layer":3,"number":13,"url":"u13","state":"OPEN","draft":true,"title":"ui","body":"UI.","head":"h3","pinnedHead":"h3","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h3","lastSyncedHead":"h3","lastSyncedRound":1}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#13","branch":"fab/r8b/ui","repo":"vito/fab","headRepo":"vito/fab","number":13,"title":"ui: new","pushed":true,"cleaned":true}
+     ]}
+  '''
+  let siblingMergeGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 11 '*headRefOid*) printf '11\tu11\tMERGED\tfalse\th1\tmain\n' ;;
+      'api '*'/heads/fab/r8b/api '*) echo h2b ;;
+      'api '*'/heads/fab/r8b/ui '*) echo h3 ;;
+      'pr view 12 '*state,isDraft,baseRefName*) echo OPEN true fab/r8b/core ;;
+      'pr view 12 '*--json\ body*) printf 'API.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 12 --repo vito/fab --base main --body-file /tmp/body.md') ;;
+      'pr edit 12 '*) echo "FORBIDDEN: expected --base main on sibling #12, got: $*" >&2; exit 1 ;;
+      'pr view 12 '*headRefOid*) printf '12\tu12\tOPEN\ttrue\th2b\tmain\n' ;;
+      'pr view 13 '*state,isDraft,baseRefName*) echo OPEN true fab/r8b/api ;;
+      'pr edit 13 --repo vito/fab --title ui: new') ;;
+      'pr view 13 '*headRefOid*) printf '13\tu13\tOPEN\ttrue\th3\tfab/r8b/api\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let siblingMergeRaw = f.deliverWith(state: siblingMergeDeliver, gh: siblingMergeGh)
+  let siblingMergeObs: {{error: String, pulls: [{{number: Int!, base: String!}}!]!}}! = JSON.decode(siblingMergeRaw)
+  assert(message: siblingMergeRaw) {
+    siblingMergeObs.error == null
+      and siblingMergeObs.pulls.find { p => p.number == 12 }!.base == "main"
+  }
+
+  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, parallel PRs, cycles, resume progress, adoption, and round-3/4/5/6/7 regressions"
 }
 
 # Real local Git HTTP fixture test for leased staged pushes via Dagger's
@@ -5901,6 +6311,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
     #!/bin/sh
     case "$*" in
       'pr edit '*) echo "FORBIDDEN: pr edit on preserve PR" >&2; exit 1 ;;
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
       'pr view 15509 --repo dagger/dagger '*headRefOid*) printf '15509\thttps://github.com/dagger/dagger/pull/15509\tOPEN\tfalse\tHEAD_SHA\tmain\n' ;;
       'api -X DELETE repos/vito/dagger/git/refs/heads/fab/ext-pr/stage-1') ;;
       *) echo "unexpected gh call: $*" >&2; exit 1 ;;
@@ -5924,12 +6335,14 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
     .withExec(["wget", "-qO-", "http://x-access-token:fixture@fixture:8080/cgi-bin/advance"])
     .stdout
   assert { adv.trimSpace == "advanced" and remoteRef("fix-inline-module-receiver") == external }
-  let noCallsGh = directory.withNewFile("gh", '''
+  let openCheckOnlyGh = directory.withNewFile("gh", '''
     #!/bin/sh
-    echo "FORBIDDEN: gh called after failed leased push: $*" >&2
-    exit 1
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
+      *) echo "FORBIDDEN: gh called after failed leased push: $*" >&2; exit 1 ;;
+    esac
   ''').file("gh")
-  let staleObsRaw = f.deliverWith(state: ffState, gh: noCallsGh, gitServer: server, gitCredential: cred)
+  let staleObsRaw = f.deliverWith(state: ffState, gh: openCheckOnlyGh, gitServer: server, gitCredential: cred)
   let staleObs: {{error: String}}! = JSON.decode(staleObsRaw)
   assert(message: staleObsRaw) {
     staleObs.error != null and staleObs.error!.contains("rejected") and staleObs.error!.contains("fix-inline-module-receiver")
@@ -5941,7 +6354,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   # 3. Non-FF rejection without rebase:true (refused BEFORE push), then
   #    forced leased push WITH rebase:true and matching lease (external) succeeds!
   let nonFFState = makeDeliverState("fab/ext-pr/stage-2", rebased, external, false)
-  let nonFFObsRaw = f.deliverWith(state: nonFFState, gh: noCallsGh, gitServer: server, gitCredential: cred)
+  let nonFFObsRaw = f.deliverWith(state: nonFFState, gh: openCheckOnlyGh, gitServer: server, gitCredential: cred)
   let nonFFObs: {{error: String}}! = JSON.decode(nonFFObsRaw)
   assert(message: nonFFObsRaw) { nonFFObs.error != null and nonFFObs.error!.contains("cannot fast-forward") and nonFFObs.error!.contains("rebase: true") }
   assert { remoteRef("fix-inline-module-receiver") == external }
@@ -5951,6 +6364,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
     #!/bin/sh
     case "$*" in
       'pr edit '*) echo "FORBIDDEN: pr edit on preserve PR" >&2; exit 1 ;;
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'OPEN\tfalse\n' ;;
       'pr view 15509 --repo dagger/dagger '*headRefOid*) printf '15509\thttps://github.com/dagger/dagger/pull/15509\tOPEN\tfalse\tHEAD_SHA\tmain\n' ;;
       'api -X DELETE repos/vito/dagger/git/refs/heads/fab/ext-pr/stage-2') ;;
       *) echo "unexpected gh call: $*" >&2; exit 1 ;;
@@ -5978,6 +6392,21 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert(message: blkRealRaw) { blkReal.error != null and blkReal.error!.contains("Gate BLOCK: convert PR #15509 to draft") }
   assert(message: "Gate BLOCK pushed onto ready owned PR!") { remoteRef("fix-inline-module-receiver") == rebased }
 
+  # 5. R7-#2: Staged update against a PR that merged during Build/Gate refuses
+  #    BEFORE pushing, leaving the real bare git repo and staging branch untouched!
+  let mergedRemoteState = makeDeliverState("fab/ext-pr/stage-1", staged, rebased, true)
+  let mergedRemoteGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 15509 --repo dagger/dagger --json state,isDraft '*) printf 'MERGED\tfalse\n' ;;
+      *) echo "FORBIDDEN gh call after MERGED refusal: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let mergedRealRaw = f.deliverWith(state: mergedRemoteState, gh: mergedRemoteGh, gitServer: server, gitCredential: cred)
+  let mergedReal: {{error: String}}! = JSON.decode(mergedRealRaw)
+  assert(message: mergedRealRaw) { mergedReal.error != null and mergedReal.error!.contains("MERGED (not OPEN)") }
+  assert(message: "MERGED PR guard pushed commits onto fork branch!") { remoteRef("fix-inline-module-receiver") == rebased }
+
   server.stop
-  "leased-push: real GitRef.push fast-forward, stale lease rejection, non-FF refusal, rebase force-with-lease, and BLOCK draft-only guard verified against bare Git HTTP fixture"
+  "leased-push: real GitRef.push fast-forward, stale lease rejection, non-FF refusal, rebase force-with-lease, BLOCK draft-only guard, and MERGED pre-push guard verified against bare Git HTTP fixture"
 }

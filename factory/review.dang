@@ -227,6 +227,139 @@ let gateFindings(g: LastGate!): [GateFinding!]! {
   r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim, identities: f.identities, public: f.public) }
 }
 
+type NumRemap {
+  old: Int!
+  next: Int!
+}
+
+# Scope a prior LastGate to findings belonging to a single chain's branches
+# when re-reviewing a multi-chain (parallel/branching) PR graph.
+let chainPriorGate(prior: LastGate, chainBranches: [String!]!): LastGate {
+  if (prior == null) { return null }
+  let r = prior.review
+  if (r == null) { return prior }
+  let scoped = prior
+  let rev = r
+  rev.findings = r.findings.filter { f =>
+    let br = findingBranch(prior, f.layer)
+    br != "" and chainBranches.contains(br)
+  }
+  scoped.review = rev
+  scoped
+}
+
+# Combine per-chain gate Reviews into one Review, mapping each finding's layer
+# to its 1-based position in `activeBranches` and renumbering findings
+# sequentially across chains.
+let mergeChainReviews(activeBranches: [String!]!, results: [ChainReview!]!): Review! {
+  if (results.isEmpty) {
+    return Review(run: "empty", complete: true, answered: 0, emptyRange: true, findings: [])
+  }
+  if (results.length == 1) {
+    return results[0]!.review
+  }
+  let findings: [Problem!]! = []
+  let rulings: [ReviewRuling!]! = []
+  let verification: [Verification!]! = []
+  let reviewers: [ReviewerRun!]! = []
+  let missing: [String!]! = []
+  let rejected: [Rejection!]! = []
+  let bodies: [String!]! = []
+  let notes: [String!]! = []
+  let attentions: [String!]! = []
+  let nextNum = 1
+  let anyFailed = false
+  let layerIdx(branch: String!): Int! {
+    let found = 0
+    activeBranches.each { b, i =>
+      if (found == 0 and b == branch) { found = i + 1 }
+    }
+    found
+  }
+  results.each { cr =>
+    let rev = cr.review
+    let label = cr.branches.join(" -> ")
+    let tag = cr.branches.takeLast[0] ?? label
+    if (rev.answered == 0 and !rev.emptyRange) { anyFailed = true }
+    let remaps: [NumRemap!]! = []
+    let startNum = nextNum
+    rev.findings.each { p =>
+      let f = p
+      let targetBr = if (cr.branches.length == 1) {
+        cr.branches[0]!
+      } else if (p.layer >= 1 and p.layer <= cr.branches.length) {
+        cr.branches[p.layer - 1]!
+      } else {
+        cr.branches.takeLast[0] ?? ""
+      }
+      let gLayer = layerIdx(targetBr)
+      let oldNum = if (p.number > 0) { p.number } else { remaps.length + 1 }
+      remaps += [NumRemap(old: oldNum, next: nextNum)]
+      f.layer = gLayer
+      f.number = nextNum
+      nextNum += 1
+      findings += [f]
+    }
+    let mapNum(n: Int!): Int! {
+      let m = remaps.find { x => x.old == n }
+      if (m != null) { m!.next } else { n }
+    }
+    rev.rulings.each { ru =>
+      let copy = ru
+      copy.lead = mapNum(ru.lead)
+      copy.findings = ru.findings.map { n => mapNum(n) }
+      rulings += [copy]
+    }
+    rev.verification.each { v =>
+      let copy = v
+      copy.restatedAs = v.restatedAs.map { n => mapNum(n) }
+      verification += [copy]
+    }
+    rev.reviewers.each { a =>
+      let copy = a
+      copy.name = `${tag}/${a.name}`
+      reviewers += [copy]
+    }
+    rev.missing.each { m => missing += [`${tag}: ${m}`] }
+    rejected += rev.rejected
+    if (rev.note.trimSpace != "") { notes += [`${tag}: ${rev.note.trimSpace}`] }
+    if (rev.attention.trimSpace != "") { attentions += [rev.attention.trimSpace] }
+    let bodyText = rev.body.trimSpace
+    if (bodyText != "") {
+      remaps.reverse.each { rm =>
+        if (rm.old != rm.next) {
+          bodyText = bodyText.replace(`- #${rm.old} `, `- #${rm.next} `)
+        }
+      }
+      let rangeNote = if (nextNum > startNum) {
+        if (nextNum == startNum + 1) { ` (finding #${startNum})` } else { ` (findings #${startNum}..#${nextNum - 1})` }
+      } else { "" }
+      bodies += [`### ${label}${rangeNote}\n\n${bodyText}`]
+    }
+  }
+  let totalAnswered = if (anyFailed) { 0 } else { results.map { cr => cr.review.answered }.sum }
+  let allEmpty = !anyFailed and results.all { cr => cr.review.emptyRange }
+  let allComplete = !anyFailed and results.all { cr => cr.review.complete }
+  let firstMode = results.find { cr => cr.review.mode != "" and cr.review.mode != "none" }
+  Review(
+    run: results.map { cr => cr.review.run }.filter { x => x != "" }.join("+"),
+    forkSha: results[results.length - 1]!.review.forkSha,
+    complete: allComplete,
+    answered: totalAnswered,
+    emptyRange: allEmpty,
+    mode: if (firstMode != null) { firstMode!.review.mode } else { "none" },
+    findings: findings,
+    rejected: rejected,
+    missing: missing,
+    rulings: rulings,
+    note: notes.join("; "),
+    reviewers: reviewers,
+    body: bodies.join("\n\n"),
+    verification: verification,
+    attention: attentions.join("\n\n"),
+  )
+}
+
 # ------------------------------------------------------------------ public
 
 # What a pull request shows of a finding: an identifier GitHub doesn't link

@@ -251,6 +251,9 @@ restating what still holds.
 type LastGate {
   round: Int! = 0
   head: String! = ""
+  # Per-branch reviewed heads when Gate reviewed multiple independent chains
+  # (parallel PRs or branching trees); empty for single-chain reviews.
+  chainHeads: [BranchHead!]! = []
   verdict: String! = ""
   # Ordered lower-layer heads; the aggregate head alone cannot describe a stack.
   boundaries: [String!]! = []
