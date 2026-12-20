@@ -1327,6 +1327,9 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if q.Kind == "dispatch-lost" && !retire && answer != "Retry" {
 		return q, Event{}, errDispatchChoice
 	}
+	if q.Kind == "delivery-preview" && !retire && retirement == nil {
+		return q, Event{}, errPreviewDelivery
+	}
 	if retire != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon
 	}

@@ -31,6 +31,8 @@ func abandons(q Question, answer string) bool {
 		return strings.EqualFold(a, "b") || strings.EqualFold(a, "Abandon")
 	case "pr-closed":
 		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Abandon")
+	case "delivery-preview":
+		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Abandon")
 	case "gate-cap":
 		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Stop")
 	}
