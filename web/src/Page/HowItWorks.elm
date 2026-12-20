@@ -522,6 +522,7 @@ noteSchema started n =
             , required "labels" "string[]" "" (strings n.labels)
             , optional "agent" "string" "Answer recipient" (n.agent /= "") (Encode.string n.agent)
             , required "blockedBy" "string[]" "Task or question · explicit" (strings n.blockedBy)
+            , required "context" "string[]" "Task or question · non-blocking" (strings n.context)
             , required "blocking" "boolean" "Question · holds up task" (Encode.bool n.blocking)
             , required "options" "string[]" "Question" (strings n.options)
             , optional "recommended" "string" "Question" (n.recommended /= "") (Encode.string n.recommended)
