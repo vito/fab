@@ -25,6 +25,16 @@ let githubFixture: String! = '''
       jq -n --rawfile body /body '{number:42,url:"https://github.com/vito/fab/pull/42",repo:"vito/fab",headRepo:"vito/fab",author:"owner",branch:"fab/shots/demo",base:"main",baseOid:"b0",head:"h1",draft:true,state:"OPEN",title:"Draft",ci:"pending",body:($body|sub("shot.png";"https://example.org/screenshot"))}' > pr
       echo create >> writes ;;
     'pr edit')
+      if [ -e zero-upload ]; then
+        test "$IMAGES" = shot.png && test -n "$TITLE"
+        jq '.title=env.TITLE' pr > next; mv next pr; echo title-only >> writes
+        echo 'upload failed' >&2; exit 1
+      fi
+      if [ -e clickable ]; then
+        test "$IMAGES" = shot.png && test -z "$TITLE"
+        jq --rawfile b /body '.body=($b|gsub("shot.png";"https://example.org/click"))' pr > next
+        mv next pr; echo clickable >> writes; exit 0
+      fi
       if [ -e lose-upload ]; then
         jq --rawfile b /body '.body=($b|sub("shot.png";"https://example.org/uploaded"))' pr > next
         mv next pr; echo upload >> writes; echo 'disconnected after upload' >&2; exit 1
@@ -234,6 +244,28 @@ let checkDrafts(source: Workspace!): Void {
   assert { f.recoverWith(editedBuild, title, remote).contains("Unresolved update") }
   inspect("mv saved pr")
   assert { tool.updatePullRequest(pr: "#42", title: "Confirmed", ws: source).contains("human addition") }
+  # gh can write the title and skip the body when no file uploaded.
+  let clickable = "[![After](shot.png)](shot.png) [Guide](guide.md)"
+  let shot = source.withFile("shot.png", png)
+  inspect("cp pr pre-title; touch zero-upload")
+  let failedUpload = tool.updatePullRequest(pr: "#42", title: "Kept", body: clickable, ws: shot) rescue { e: Error! => e.message }
+  assert(message: failedUpload) { failedUpload.contains("upload failed") }
+  let zero = lastJournal(srv, "shots")
+  let kept = f.recoverWith(editedBuild, zero, remote)
+  assert(message: kept) { kept.contains("Partial update") and kept.contains("correct body") and kept.contains(`"title":"Kept"`) and !kept.contains(`"receiptSeq":0`) and kept.contains(`"uncertain":""`) }
+  # A requested field already matching before the call proves nothing.
+  assert { f.recoverWith(editedBuild, zero.replace("Confirmed", "Kept"), remote).contains("Unresolved update") }
+  inspect("rm zero-upload; mv pr kept; mv pre-title pr")
+  let unknown = f.recoverWith(editedBuild, zero, remote)
+  assert { unknown.contains("Unresolved update") and unknown.contains(`"receiptSeq":0`) }
+  inspect("mv kept pr; touch clickable")
+  let fixedBody = tool.updatePullRequest(pr: "#42", body: clickable, ws: shot)
+  assert(message: fixedBody) { fixedBody.contains("[![After](https://example.org/click)](https://example.org/click)") and fixedBody.contains(`"title":"Kept"`) }
+  let recoveredClick = receiptsOf(srv, "shots").takeLast[0]!.without("observed")
+  assert { tool.recover(JSON.encode(recoveredClick)).contains(`"partial":""`) }
+  inspect(`rm clickable; cp pr ok; jq '.body |= sub("/click";"/other")' pr > next; mv next pr`)
+  assert { tool.recover(JSON.encode(recoveredClick)).contains("Partial update") }
+  assert { inspect("mv ok pr; tail -2 writes") == "title-only\nclickable" }
   let closed = tool.closePullRequest(pr: "#42", reason: "Superseded")
   assert(message: closed) { closed.contains(`"retired":true`) and inspect("jq -r .state pr") == "CLOSED" }
   # Only the upper PR blocked. Round two omits the unchanged lower PR,

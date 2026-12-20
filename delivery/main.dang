@@ -356,7 +356,7 @@ type Delivery {
           if (r.observed == null) {
             r.observed = result
             let recovered = record(inventory.attempt, r)
-            if (result.partial != "" and (kind != "update" or body == null)) { raise result.partial }
+            if (result.partial != "" and kind != "update") { raise result.partial }
           }
           prs = prs.reject { x => x.number == result.number } + [result]
         }
@@ -410,7 +410,7 @@ type Delivery {
       c = c.withNewFile("/body", expectedBody)
     }
     if (kind == "update" or !imgs.isEmpty) {
-      r.metadata = metadataDigest(r, base ?? "", title ?? "", expectedBody, sending: true)
+      r.digests = metadataDigests(r, base ?? "", title ?? "", expectedBody, sending: true)
     }
     if (p.number != null) {
       let fresh = checked(p, readPR(c, p.number!))
@@ -644,10 +644,12 @@ let openProblems(wsid: String!, branch: String!, base: String!, title: String!, 
 # The images a body references by a workspace path, as Markdown images
 # (`![alt](tmp/after.png)`), in order, each once: what fab carries and gh
 # attaches. URLs and absolute paths are left alone.
-let imageRef: Regexp! = `(!\[[^\]]*\]\(\s*<?)([^)\s>]+)(>?(?:\s+"[^"]*")?\s*\))`
+# gh rewrites inline links to an attached image as well as embeds, e.g.
+# [![After](shot.png)](shot.png). Only embeds select files to upload.
+let imageRef: Regexp! = `((?:!\[[^\]]*)?\]\(\s*<?)([^)\s>]+)(>?(?:\s+"[^"]*")?\s*\))`
 
 let imagesIn(body: String!): [String!]! {
-  body.matchAll(imageRef).map { m => m.captures[1]! }.filter { p =>
+  body.matchAll(imageRef).filter { m => m.string.hasPrefix("!") }.map { m => m.captures[1]! }.filter { p =>
     p != "" and !p.containsMatch(`^[a-zA-Z][a-zA-Z0-9+.-]*:`) and !p.hasPrefix("/") and !p.hasPrefix("#")
   }.uniq
 }

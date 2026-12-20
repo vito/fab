@@ -283,7 +283,7 @@ type WriteReceipt {
   sequence: Int! = 0
   rejected: Boolean! = false
   key: String!
-  metadata: String! = ""
+  digests: [String!]! = []
   fields: [String!]! = []
   uploads: [Int!]! = []
   actor: String!

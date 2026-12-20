@@ -58,7 +58,7 @@ type writeReceipt struct {
 	Actor    string          `json:"actor"`
 	Target   json.RawMessage `json:"target"`
 	SHA      string          `json:"sha"`
-	Metadata string          `json:"metadata,omitempty"`
+	Digests  []string        `json:"digests,omitempty"`
 	Fields   []string        `json:"fields,omitempty"`
 	Uploads  []int           `json:"uploads,omitempty"`
 	Rewrite  bool            `json:"rewrite"`

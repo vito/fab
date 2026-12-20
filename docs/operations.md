@@ -112,9 +112,10 @@ the failed-build question for that receipt. This releases only that receipt,
 without a repeat write; the builder can then correct the problem.
 If still unsure, don't confirm. Keep the workstream parked for inspection.
 
-A **partial** attachment write is different: the PR exists but the body
-may still reference local files. Retry lets the builder inspect the live
-body, keep successful uploads and fix the missing images on that same PR.
+A **partial** write is different: for example, GitHub may have changed
+the title but skipped the body after an upload failed. Retry lets the
+builder inspect the live PR, keep successful fields and hosted images,
+and correct only what is missing. No absence confirmation is needed.
 
 ### Finish a parked investigation or design
 

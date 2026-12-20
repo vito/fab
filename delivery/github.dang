@@ -7,7 +7,7 @@ type Receipt {
   actor: String!
   target: Remote!
   sha: String! = ""
-  metadata: String! = ""
+  digests: [String!]! = []
   fields: [String!]! = []
   uploads: [Int!]! = []
   rewrite: Boolean! = false
@@ -127,29 +127,45 @@ let branchHead(c: Container!, p: Remote!): String! {
   ''')
 }
 
-# Hash only the fields sent to GitHub. At each local image position,
-# accept a hosted replacement, never a remaining path. Keep other URLs,
-# captions, surrounding prose and the invocation marker in the digest.
-let metadataDigest(r: Receipt!, base: String!, title: String!, body: String!, sending: Boolean! = false): String! {
+# Hash requested fields independently: gh may write the title/base even
+# when no upload succeeds. The same image linked twice must have the same
+# hosted URL, so normalize each reference to its first occurrence.
+let metadataDigests(r: Receipt!, base: String!, title: String!, body: String!, sending: Boolean! = false): [String!]! {
   if (!r.uploads.isEmpty) {
+    let seen: [String!]! = []
     let i = -1
     body = body.rewriteMatches(imageRef) { m =>
       i += 1
-      if (r.uploads.contains(i) and (sending or m.captures[1]!.containsMatch(`^https://[^/]+/.+`))) {
-        m.captures[0]! + `upload:${i}` + m.captures[2]!
+      let dest = m.captures[1]!
+      if (r.uploads.contains(i) and (sending or dest.containsMatch(`^https://[^/]+/.+`))) {
+        seen += [dest]
+        m.captures[0]! + `upload:${seen.indexOf(dest)!}` + m.captures[2]!
       } else { m.string }
     }
   }
-  let values = r.fields.map { field => if (field == "base") { base } else if (field == "title") { title } else { body } }
-  directory.withNewFile("metadata", JSON.encode(values)).file("metadata").digest
+  r.fields.map { field =>
+    let value = if (field == "base") { base } else if (field == "title") { title } else { body }
+    directory.withNewFile(field, value).file(field).digest
+  }
 }
 
 let checkMetadata(r: Receipt!, live: Remote!): Remote! {
-  if (r.metadata == metadataDigest(r, live.base, live.title, live.body)) { return live }
-  if (r.kind == "open" or (!r.uploads.isEmpty and live.body.contains(attachmentMarker(r.key)))) {
-    # gh can persist the body with only some uploads. The write is known
-    # and must not be replayed. Keep the PR available for a targeted edit.
-    live.partial = `Partial ${r.kind} on ${live.repo}#${live.number!}: inspect the live description and requested fields. Preserve uploaded URLs and correct missing attachments with updatePullRequest.`
+  let actual = metadataDigests(r, live.base, live.title, live.body)
+  if (r.digests == actual) { return live }
+  let before = r.target
+  let missing: [String!]! = []
+  let applied = r.kind == "open" or (!r.uploads.isEmpty and live.body.contains(attachmentMarker(r.key)))
+  r.fields.each { field, i =>
+    if (r.digests[i] != actual[i]) {
+      missing += [field]
+    } else if ((field == "title" and before.title != live.title) or
+               (field == "base" and before.base != live.base) or
+               (field == "body" and before.body != live.body)) {
+      applied = true
+    }
+  }
+  if (applied) {
+    live.partial = `Partial ${r.kind} on ${live.repo}#${live.number!}: inspect GitHub and correct ${missing.join(", ")} with updatePullRequest. Preserve successful fields and uploaded URLs.`
     return live
   }
   raise `Unresolved update to ${live.repo}#${live.number!}: the requested metadata has not been confirmed.`
