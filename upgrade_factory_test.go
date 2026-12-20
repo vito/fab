@@ -123,7 +123,28 @@ func exerciseUpgrade(t *testing.T, head, lowerState, lowerHead string) {
 			}
 			pr := `{"repo":"dagger/cloud","headRepo":"dagger/cloud","branch":"` + upperBranch + `","number":12,"state":"OPEN","base":"main","baseOid":"b","head":"` + head + `"}`
 			receipt := `{"kind":"push","key":"fixture","actor":"owner","target":` + strings.Replace(pr, head, "previous", 1) + `,"observed":` + pr + `,"sha":"` + head + `"}`
-			gate := step(string(build.State), `{"kind":"agent-settled","handle":"new","delivery":{"receipts":[`+receipt+`]}}`, `{"builderState":"IDLE"}`)
+			settle := func() StepResult {
+				event, err := r.Store.deliveryEvent(ctx, &Event{WS: upgradeWS}, build.State, json.RawMessage(`{"kind":"agent-settled","handle":"new"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return step(string(build.State), string(event), `{"builderState":"IDLE"}`)
+			}
+			var cur deliveryState
+			if err := json.Unmarshal(build.State, &cur); err != nil {
+				t.Fatal(err)
+			}
+			submit := func(slot, payload string) {
+				if _, err := r.Store.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?,'new',?,?,?,?)`, upgradeWS, cur.attempt(), slot+cur.attempt(), slot, payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			submit("receipt:fixture", receipt)
+			if idle := settle(); !strings.Contains(string(idle.State), "Missing handoff") {
+				t.Fatalf("a push alone submitted the replacement's work: %s", idle.State)
+			}
+			submit("handoff", `"Verified the remaining layer"`)
+			gate := settle()
 			if !strings.Contains(string(gate.State), `"phase":"gate"`) || !strings.Contains(string(gate.State), `"number":12`) || strings.Contains(string(gate.State), `"plan":`) {
 				t.Fatalf("settled: %s", gate.State)
 			}
