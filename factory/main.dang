@@ -503,14 +503,17 @@ type Factory {
   """Preview the prior findings and author context passed to review."""
   reviewTask(state: String!): String! {
     let s = decodeState(state)
-    let g = rechecks(s, s.lastGate)
+    let scope = gateScopeOf(s)
+    let g = rechecks(s, s.lastGate, scope)
     let previous = if (g == null) { "" } else { priorContext(g) }
     previous + "\n" + gateBriefing(s)
   }
 
   """Preview the operation-aware gate scope for the current state as JSON."""
   gateScope(state: String!): String! {
-    JSON.encode(gateScopeOf(decodeState(state)))
+    let s = decodeState(state)
+    let pinned = if (s.gateWork != null) { s.gateWork!.scope } else { null }
+    JSON.encode(pinned ?? gateScopeOf(s))
   }
 
   """Preview the reporter's private assignment for the delivery checks."""
@@ -673,13 +676,17 @@ type Factory {
       let missing = active.find { l => l.head == "" }
       if (missing != null) { raise missing.branch + " does not exist in " + builderHeadRepo(s) }
       let head = active.takeLast[0]!.head
-      let scope = gateScopeOf(snapshot)
+      let scope = if (saved != null and saved!.scope != null) { saved!.scope! } else { gateScopeOf(snapshot) }
       # Metadata-only edit (no commit changes, no prior BLOCK to recheck):
       # skip code review finders and proceed straight to Delivery Preview / Deliver.
       if (saved == null and scope.mode == "metadata-only") {
         return Observed(head: head, plan: plan)
       }
-      let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
+      let work = saved ?? {
+        let baseBr = effectiveBaseBranch(snapshot, scope)
+        let baseSha = if (scope.baseOverride != "") { "" } else { baseHeadFor(snapshot, baseBr) }
+        GateWork(base: baseSha, scope: scope, briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
+      }
       self.environments = work.environments
       # One selection, at most one launch. Never wait on a model here.
       let run = runGate(snapshot, head, work, scope, e.reviewGrants).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
@@ -695,7 +702,7 @@ type Factory {
       # Review-only workstream: spawn the private final reporter directly once
       # the gate reaches a verdict (PASS or BLOCK), with zero GitHub writes.
       if (snapshot.workstream.reviewOnly) {
-        let verdict = reviewVerdict(snapshot.lastGate, review)
+        let verdict = reviewVerdict(rechecks(snapshot, snapshot.lastGate, scope), review)
         if (verdict == "PASS" or verdict == "BLOCK") {
           let n = snapshot.round.gate + 1
           let reviewedLayers = if (scope.layers.isEmpty) { active } else { scope.layers }
@@ -706,7 +713,7 @@ type Factory {
             report: verdict + " · " + review.body,
             boundaries: scopeBoundaries(snapshot, scope),
             branches: reviewedLayers.map { l => l.branch },
-            review: verify(snapshot, n, review),
+            review: verify(snapshot, n, review, scope),
           )
           let after = snapshot
           after.round.gate = n
@@ -1128,12 +1135,13 @@ type Factory {
     let tip = headRepo.ref(head)
     let base = work.base
     if (base == "" and scope.baseOverride == "") {
-      raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
+      let baseBr = effectiveBaseBranch(s, scope)
+      raise `cannot find ${baseBr} in ${repoSlug(s.workstream.repo)}`
     }
     let baseRef = if (scope.baseOverride != "") { headRepo.ref(scope.baseOverride) } else { baseRepo.ref(base) }
     let rebaseFrom: GitRef = if (scope.mode == "rebase" and scope.rebaseOldHead != "") { headRepo.ref(scope.rebaseOldHead) } else { null }
     let rebaseNew: GitRef = if (scope.mode == "rebase" and scope.rebaseNewHead != "" and scope.rebaseNewHead != head) { headRepo.ref(scope.rebaseNewHead) } else { null }
-    let g = rechecks(s, s.lastGate)
+    let g = rechecks(s, s.lastGate, scope)
     let since: GitRef = null
     let previous = ""
     let previousFork = ""
@@ -1152,7 +1160,7 @@ type Factory {
     # the briefing names each reviewed layer's own range. maxRounds: see gateMaxRounds.
     let api = fabSvc
     if (api == null) { raise "the review gate requires the runner's journal service" }
-    let fixes = previousFixes(s)
+    let fixes = previousFixes(s, scope)
     reviewer.gateRun(
       source: toolsWs, fab: api, workstream: s.workstream.wsid,
       round: s.round.gate + 1, priorRound: if (g == null) { 0 } else { g.round },
@@ -1760,7 +1768,11 @@ type Factory {
   }
 
   let baseHead(s: State!): String! {
-    lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + s.workstream.base)
+    baseHeadFor(s, s.workstream.base)
+  }
+
+  let baseHeadFor(s: State!, branch: String!): String! {
+    lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + branch)
   }
 
   # A ref's commit on GitHub, live (never the session's cached resolution);

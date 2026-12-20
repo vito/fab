@@ -35,6 +35,7 @@ let dispatchLost(s: State!, original: Event!, error: String!): Step! {
 type GateWork {
   run: String! = ""
   base: String!
+  scope: GateScope = null
   briefing: String!
   decisions: String!
   environments: Environments!

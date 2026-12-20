@@ -952,14 +952,21 @@ let gating(d: Step!, o: Observed!): Step! {
     d.state.plan = o.plan
     return checkpoint(d.state, work)
   }
+  let pinnedScope = if (d.state.gateWork != null) { d.state.gateWork!.scope } else { null }
   d.state.gateWork = null
-  let preScope = gateScopeOf(d.state)
+  # Compute preScope against the refreshed plan from observe() so observe() and
+  # gating() always agree on whether code review finders were skipped.
+  let scopeState = d.state
+  if (o.plan != null) {
+    scopeState.plan = continuedPlan(d.state, o.plan!)
+  }
+  let preScope = pinnedScope ?? gateScopeOf(scopeState)
   # Metadata-only edit (no commit changes, no prior BLOCK to recheck): skip code
   # review finders and proceed straight to Delivery Preview / Deliver.
-  if (preScope.mode == "metadata-only" and o.review == null and o.gate == null) {
+  if (pinnedScope == null and preScope.mode == "metadata-only" and o.review == null and o.gate == null) {
     let r = d
     if (o.plan != null) {
-      r.state.plan = continuedPlan(d.state, o.plan!)
+      r.state.plan = scopeState.plan
     }
     return enterDeliver(r.note("metadata-only edit: skipped code review finders"), "metadata-only edit: skipped code review finders")
   }
@@ -967,17 +974,17 @@ let gating(d: Step!, o: Observed!): Step! {
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
   # Only old canned observations have a report without records.
-  let verdict = if (review != null) { reviewVerdict(d.state.lastGate, review) } else { o.legacyVerdict ?? "INCOMPLETE" }
+  let verdict = if (review != null) { reviewVerdict(rechecks(d.state, d.state.lastGate, preScope), review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let r = d
   if (o.plan != null or r.state.pendingOps.isEmpty) {
     r.state.plan = continuedPlan(d.state, o.plan ?? planAt(d.state, head))
   }
-  let scope = gateScopeOf(r.state)
+  let scope = pinnedScope ?? gateScopeOf(r.state)
   let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(r.state) } else { scope.layers }
   let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: scopeBoundaries(r.state, scope),
     branches: reviewedLayers.map { l => l.branch },
-    review: if (review != null) { verify(d.state, n, review) } else { null })
+    review: if (review != null) { verify(d.state, n, review, scope) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
@@ -3213,7 +3220,7 @@ let gateBriefing(s: State!): String! {
       parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
     }
   }
-  let g = rechecks(s, s.lastGate)
+  let g = rechecks(s, s.lastGate, scope)
   if (g != null) {
     let numbers = gateFindings(g).map { f => f.number }
     let mine = s.answers.filter { a => a.round == g.round and numbers.contains(a.finding) }
@@ -3226,7 +3233,7 @@ let gateBriefing(s: State!): String! {
     parts += ["", `Verify the assigned repair from round ${repair.round} in this change, even if its original PR has merged.`]
     parts += ownerInstructions(repair.guidance, repair.updates)
   }
-  parts += previousFixes(s).map { a => `Fix ${reference(a.round, a.finding)} in ${a.commit}` }
+  parts += previousFixes(s, scope).map { a => `Fix ${reference(a.round, a.finding)} in ${a.commit}` }
   parts.join("\n").trimSpace
 }
 

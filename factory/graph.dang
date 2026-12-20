@@ -559,6 +559,14 @@ let layerPreRebaseHead(s: State!, l: Layer!): String! {
   if (pr != null) { pr!.head } else { "" }
 }
 
+let layerBaseChanged(s: State!, l: Layer!): Boolean! {
+  let op = pendingOpForBranch(s, l.branch)
+  if (op == null or op!.op != "update" or op!.base == null) { return false }
+  let pr = latestPull(s, l.branch)
+  let curBase = if (pr != null and pr!.base != "") { pr!.base } else { s.workstream.base }
+  resolveBaseBranch(s, op!.base!) != curBase
+}
+
 let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
   let op = pendingOpForBranch(s, l.branch)
   let pr = latestPull(s, l.branch)
@@ -572,6 +580,7 @@ let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
     }
     if (op!.op == "update") {
       if (op!.rebase) { return true }
+      if (layerBaseChanged(s, l)) { return true }
       let baseline = if (pr != null and pr!.lastReviewedHead != "") {
         pr!.lastReviewedHead
       } else if (op!.expectedHead != "") {
@@ -695,22 +704,14 @@ let gateScopeOf(s: State!): GateScope! {
     )
   }
 
-  if (!omitted.isEmpty and belowLayer != null and belowHead != "") {
-    let top = reviewed[reviewed.length - 1]!
-    return GateScope(
-      mode: "partial",
-      baseOverride: belowHead,
-      baseLabel: `${belowLayer!.branch} (${short(belowHead)})`,
-      layers: reviewed,
-      omittedLayers: omitted,
-      summary: `Partial stack edit (${short(belowHead)}..${short(layerEffectiveHead(s, top))}); omitted ${toString(omitted.length)} untouched lower layer` + (if (omitted.length == 1) { "" } else { "s" }) + ".",
-    )
-  }
-
+  # Check incremental delta on reviewed[0] BEFORE returning partial: on an upper
+  # external/seeded stack PR receiving a rebase: false commit addition (with no
+  # base retarget), narrow the diff to pinnedHead..stagedHead while preserving
+  # any omitted untouched lower layers.
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
   let bottomOp = pendingOpForBranch(s, bottom.branch)
-  if (bottomOp != null and bottomOp!.op == "update" and !bottomOp!.rebase and bottomOp!.from != "") {
+  if (bottomOp != null and bottomOp!.op == "update" and !bottomOp!.rebase and bottomOp!.from != "" and !layerBaseChanged(s, bottom)) {
     let pin = if (bottomOp!.expectedHead != "") {
       bottomOp!.expectedHead
     } else if (bottomPr != null and bottomPr!.pinnedHead != "") {
@@ -727,12 +728,35 @@ let gateScopeOf(s: State!): GateScope! {
         baseOverride: pin,
         baseLabel: `pinned head ${short(pin)} of ${label}`,
         layers: reviewed,
+        omittedLayers: omitted,
         summary: `Incremental fix on ${label} (${short(pin)}..${short(eff)}); full PR tree checked out for context.`,
       )
     }
   }
 
+  if (!omitted.isEmpty and belowLayer != null and belowHead != "") {
+    let top = reviewed[reviewed.length - 1]!
+    return GateScope(
+      mode: "partial",
+      baseOverride: belowHead,
+      baseLabel: `${belowLayer!.branch} (${short(belowHead)})`,
+      layers: reviewed,
+      omittedLayers: omitted,
+      summary: `Partial stack edit (${short(belowHead)}..${short(layerEffectiveHead(s, top))}); omitted ${toString(omitted.length)} untouched lower layer` + (if (omitted.length == 1) { "" } else { "s" }) + ".",
+    )
+  }
+
   GateScope(mode: "full", layers: reviewed)
+}
+
+# Target base branch in the base repository when baseOverride is empty
+# (honoring explicit base retargets on the root reviewed layer).
+let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
+  if (scope.baseOverride != "") { return "" }
+  let ls = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
+  if (ls.isEmpty) { return s.workstream.base }
+  let b = layerBaseFor(s, ls[0]!)
+  if (b != "") { b } else { s.workstream.base }
 }
 
 # Intermediate lower-layer heads within the reviewed scope.
@@ -744,7 +768,13 @@ let scopeBoundaries(s: State!, scope: GateScope!): [String!]! {
 # Framing note supplied to reviewer finders and editor explaining the chosen scope.
 let gateScopeNote(s: State!, scope: GateScope!): String! {
   if (scope.mode == "delta") {
-    return `Scope: incremental commit addition on an existing pull request (${scope.baseLabel}..head). Your workspace holds the full PR tree for context; gate only the new commits added since ${short(scope.baseOverride)} without re-reviewing pre-existing unchanged code.`
+    let baseNote = `Scope: incremental commit addition on an existing pull request (${scope.baseLabel}..head). Your workspace holds the full PR tree for context; gate only the new commits added since ${short(scope.baseOverride)} without re-reviewing pre-existing unchanged code.`
+    if (scope.omittedLayers.isEmpty) { return baseNote }
+    let skipped = scope.omittedLayers.map { l =>
+      let h = layerEffectiveHead(s, l)
+      if (h != "") { `${l.branch} (${short(h)})` } else { l.branch }
+    }.join(", ")
+    return baseNote + ` Untouched lower layer(s) omitted from this diff and layer list: ${skipped}.`
   }
   if (scope.mode == "partial") {
     let skipped = scope.omittedLayers.map { l =>
