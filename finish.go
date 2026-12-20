@@ -12,7 +12,7 @@ import (
 // the new blocker or terminal state. HTML never leaves the journal on a step.
 func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, f *finishSnapshot) error {
 	var planned bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND (slot='plan' OR slot LIKE 'receipt:%'))`, ws).Scan(&planned); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND (slot='plan' OR slot LIKE 'receipt:%' OR (slot='handoff' AND attempt=?)))`, ws, cur.attempt()).Scan(&planned); err != nil {
 		return err
 	}
 	for _, pr := range cur.PRs {

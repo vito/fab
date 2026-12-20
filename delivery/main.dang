@@ -1,6 +1,6 @@
 # delivery: the tools fab gives its agents to hand it their work. A builder
 # gets openPullRequest, updatePullRequest, closePullRequest,
-# answerFinding and finishWithResults; a reporter gets submitReport. Success
+# answerFinding, submitForReview and finishWithResults; a reporter gets submitReport. Success
 # means the runner committed the submission, not just that a tool ran.
 #
 # A module of its own, like notes/, and on purpose: an agent's tools are
@@ -80,6 +80,23 @@ type Delivery {
   """
   reportTools: Reporting! {
     Reporting(workstream: workstream, fabSvc: fabSvc, writer: writer)
+  }
+
+  """
+  Submit this assignment for Gate review, after all writes, checks and
+  finding answers. Only submit if the objective is met. If a required
+  write was denied or remains uncertain, stop and report the blocker
+  instead. After a successful receipt, reply briefly and end your turn.
+  """
+  submitForReview(
+    """Copy the assignment ID from the latest builder instructions."""
+    assignment: String!,
+    """What you accomplished and verified, limits, and why no edit was needed if applicable (8 KiB)."""
+    report: String!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (report.trimSpace == "") { raise "submitForReview: explain the outcome and verification" }
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: assignment, nonce: Random.string, handoff: report}}))
+    `Submitted ${workstream} for review. End your turn now.`
   }
 
   """
@@ -569,7 +586,8 @@ let deliveryGuide: String! = """
     generated footer (between fab:footer:start and fab:footer:end markers).
 
   On a kick-back, use answerFinding for each finding in the assigned round.
-  Historical reports are context, not assignments. These tools submit directly
+  Historical reports are context, not assignments. Finish PR work with
+  submitForReview, even when no edit was needed. These tools submit directly
   to fab. Wait for a successful receipt; neither a transcript nor your final
   reply is a submission.
 

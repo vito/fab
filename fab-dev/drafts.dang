@@ -75,6 +75,10 @@ let checkDrafts(source: Workspace!): Void {
   }
   let srv = deliveryFixture(source)
   let tool = Dagger.delivery(workstream: "shots", fab: srv, writer: "test-shots", repo: "vito/fab", base: "main", gh: remote, token: setSecret("fixture", "unused"))
+  let recheck = Dagger.delivery(workstream: "typo", fab: srv, writer: "test-typo")
+  let stale = recheck.submitForReview(assignment: "1:0", report: "wrong round") rescue { e: Error! => e.message }
+  assert(message: stale) { stale.contains("stale or invalid") }
+  assert { recheck.submitForReview(assignment: "2:1", report: "Rechecked the finding; no edit needed.").contains("Submitted") }
   let branch = "fab/shots/demo"
   let png = container.from("alpine:3.22").withExec(["sh", "-ec", "echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII= | base64 -d > /shot"]).file("/shot")
   let missing = tool.openPullRequest(branch: branch, base: "missing", title: "Draft", body: "test", ws: source) rescue { e: Error! => e.message }
@@ -111,11 +115,11 @@ let checkDrafts(source: Workspace!): Void {
   inspect("mv original pr")
   let resolved = f.recoverWith(nextState(ambiguous), journal, remote)
   assert(message: resolved) { resolved.contains(`"number":42`) and resolved.contains(`"receiptSeq":7`) and resolved.contains(`"unresolvedOpens":[]`) and inspect("cat writes") == "create\nedit" }
-  let first = nextState(stepOf(f, nextState(resolved), settledEv(builderH), noPlan("draft recovered", "h1")))
+  let first = nextState(stepOf(f, nextState(resolved), settledEv(builderH), submittedPR("draft recovered", "h1")))
   let repair = nextState(stepOf(f, first, ev("tick"), gateSaid("h1", blockReport)))
   assert { phaseOf(repair) == "build" and inspect("jq .draft pr") == "true" }
   let fixed = inspect(`jq '.head="h2" | .body += " human prose"' pr > next; mv next pr; cat pr`)
-  let gate = nextState(stepOf(f, repair, receiptEvent("push", edited, fixed, "h2"), noPlan("fixed", "h2")))
+  let gate = nextState(stepOf(f, repair, receiptEvent("push", edited, fixed, "h2"), submittedPR("fixed", "h2")))
   let pass = nextState(stepOf(f, gate, ev("tick"), gateSaid("h2", passReport)))
   let footer = f.deliverWith(state: pass, gh: remote)
   assert(message: footer) { parsed(footer).again and inspect("tail -1 writes") == "edit" }
@@ -183,10 +187,10 @@ let checkDrafts(source: Workspace!): Void {
   let upload = lastJournal(srv, "shots")
   let launch = stepOf(f, ws0.trimSuffix("}") + `,"round":{"build":2,"gate":1}}`, ev("created"), JSON.encode({{spawned: builderH}}))
   let editedBuild = nextState(launch)
-  let corrected = stepOf(f, editedBuild, `{"kind":"agent-settled","handle":"${builderH}","delivery":${createJournal}}`, noPlan("corrected base", "h1"))
+  let corrected = stepOf(f, editedBuild, `{"kind":"agent-settled","handle":"${builderH}","delivery":${createJournal}}`, submittedPR("corrected base", "h1"))
   let readBack = f.recoverWith(editedBuild, upload, remote)
   assert(message: readBack) { readBack.contains("https://example.org/uploaded") and readBack.contains(`"problem":""`) }
-  let handoff = stepOf(f, nextState(readBack), settledEv(builderH), noPlan("verified upload", "h1"))
+  let handoff = stepOf(f, nextState(readBack), settledEv(builderH), submittedPR("verified upload", "h1"))
   assert { parsed(handoff).state.workstream.phase == "gate" and inspect("grep -c upload writes") == "1" }
   checkLedger(source, `{"corrected":[${launch},${corrected}],"screenshot":[${launch},${handoff}]}`)
   inspect("rm lose-upload; mv pr uploaded; mv prior pr")
@@ -199,11 +203,11 @@ let checkDrafts(source: Workspace!): Void {
   # but first publication must give it a truthful footer before readiness.
   let lower = inspect(`jq '.state="OPEN" | .body="lower" | .draft=true | .createdHere=true' pr > next; mv next pr; cat pr`)
   let upper = inspect(`jq '.branch="top" | .base="fab/shots/demo" | .baseOid="h1" | .number=43 | .head="u1" | .url="https://github.com/vito/fab/pull/43"' pr > upper; cat upper`)
-  let full = nextState(stepOf(f, build, receiptEvent("open", lower, lower), `{"builderState":"IDLE","pulls":[${upper}]}`))
+  let full = nextState(stepOf(f, build, receiptEvent("open", lower, lower), `{"builderState":"IDLE","handoff":"verified both layers","pulls":[${upper}]}`))
   let blocked = nextState(stepOf(f, full, ev("tick"), `{"head":"u1","review":{"run":"both","complete":true,"answered":1,"body":"issue","findings":[{"layer":2,"path":"upper.go","line":1,"claim":"upper issue","worth":"impact","evidence":"bad","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]}]}}`))
   let back = nextState(stepOf(f, blocked, ev("tick"), none))
   let repaired = inspect(`jq '.head="u2"' upper > next; mv next upper; echo u2 > top-ref; cat upper`)
-  let second = nextState(stepOf(f, back, receiptEvent("push", upper, repaired, "u2"), noPlan("fixed", "u2")))
+  let second = nextState(stepOf(f, back, receiptEvent("push", upper, repaired, "u2"), submittedPR("fixed", "u2")))
   assert(message: f.gateScope(second)) { f.gateScope(second).contains(`"mode":"partial"`) }
   let passed = nextState(stepOf(f, second, ev("tick"), gateSaid("u2", "PASS")))
   let linked = nextState(f.deliverWith(passed, remote))
@@ -250,22 +254,22 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let seed = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"topic","base":"main","baseOid":"base","number":42,"url":"https://github.com/vito/fab/pull/42","head":"initial","state":"OPEN","assigned":true,"ownership":"external"}`
   let start = stepOf(f, ws0.trimSuffix("}") + `,"prs":[${seed}]}`, ev("created"), JSON.encode({{spawned: builderH}}))
   let build = nextState(start)
-  let denied = stepOf(f, build, settledEv(builderH), noPlan("push denied", "initial"))
-  let noop = stepOf(f, build, receiptEvent("update", seed, seed), noPlan("unchanged", "initial"))
-  assert { parsed(noop).state.workstream.phase == "failed" }
+  let refused = `{"builderState":"IDLE","builderReply":"Could not push: operation not approved"}`
+  let denied = stepOf(f, build, settledEv(builderH), refused)
+  let noop = stepOf(f, build, settledEv(builderH), submittedPR("No edit: regression test already passes", "initial"))
+  assert { f.reviewTask(nextState(noop)).contains("regression test already passes") }
   let meta = seed.trimSuffix("}") + `,"title":"changed"}`
   let edited = receiptEvent("update", seed, meta)
-  assert { parsed(stepOf(f, build, edited, noPlan("metadata", "initial"))).state.workstream.phase == "gate" }
-  let stale = edited.replace(`"key":"fixture"`, `"key":"fixture","attempt":"0:0"`)
-  assert { parsed(stepOf(f, build, stale, noPlan("denied", "initial"))).state.workstream.phase == "failed" }
+  assert { parsed(stepOf(f, build, edited, submittedPR("metadata", "initial"))).state.workstream.phase == "gate" }
+  assert { parsed(stepOf(f, build, edited, refused)).state.workstream.phase == "failed" }
   let failed = nextState(stepOf(f, build, edited, `{"builderState":"FAILED"}`))
   let retry = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), `{"spawned":"replacement"}`))
-  assert { phaseOf(nextState(stepOf(f, retry, settledEv("replacement"), noPlan("verified", "initial")))) == "gate" }
+  assert { phaseOf(nextState(stepOf(f, retry, settledEv("replacement"), submittedPR("verified", "initial")))) == "gate" }
   let fresh = nextState(stepOf(f, failed, steerEv("Another update"), `{"spawned":"replacement"}`))
-  assert { phaseOf(nextState(stepOf(f, fresh, settledEv("replacement"), noPlan("denied", "initial")))) == "failed" }
+  assert { phaseOf(nextState(stepOf(f, fresh, settledEv("replacement"), refused))) == "failed" }
   let closed = seed.replace(`"OPEN"`, `"CLOSED","retired":true`)
-  let close = stepOf(f, build, receiptEvent("close", seed, closed), noPlan("closed", "initial"))
-  let merged = stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","pulls":[${seed.replace("OPEN", "MERGED")}]}`)
+  let close = stepOf(f, build, receiptEvent("close", seed, closed), submittedPR("closed", "initial"))
+  let merged = stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","handoff":"verified merge","pulls":[${seed.replace("OPEN", "MERGED")}]}`)
   let journey(step: String!): String! {
     let done = stepOf(f, nextState(step), ev("tick"), JSON.encode({{reporter: reporterH}}))
     let reported = stepOf(f, nextState(done), settledEv(reporterH), `{"reporterState":"IDLE","reportSubmission":"reported"}`)
@@ -274,24 +278,30 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let fix = seed.replace("initial", "fix")
   let pushed = receiptEvent("push", seed, fix, "fix")
   let reverted = stepOf(f, build, pushed, `{"builderState":"IDLE","pulls":[${seed}]}`)
-  assert { parsed(reverted).state.failure!.error.contains("no longer matches") }
+  assert { parsed(reverted).state.failure!.error.contains("submitForReview") }
   let wait = pushed.trimSuffix("}") + `,"waitingOn":["typo/spelling"]}`
-  let parked = stepOf(f, build, wait, noPlan("which spelling?", "fix"))
+  let parked = stepOf(f, build, wait, `{"builderState":"IDLE"}`)
   let resume = stepOf(f, nextState(parked), steerEv("Continue"), none)
-  let continued = stepOf(f, nextState(resume), settledEv(builderH), noPlan("checked", "fix"))
-  let subsequent = stepOf(f, nextState(resume), receiptEvent("push", fix, fix.replace("fix", "final"), "final"), noPlan("updated", "final"))
+  let continued = stepOf(f, nextState(resume), settledEv(builderH), submittedPR("checked", "fix"))
+  let subsequent = stepOf(f, nextState(resume), receiptEvent("push", fix, fix.replace("fix", "final"), "final"), submittedPR("updated", "final"))
   assert { parsed(subsequent).state.workstream.phase == "gate" }
-  let reset = stepOf(f, nextState(resume), receiptEvent("push", fix, seed, "initial"), noPlan("reset", "initial"))
-  assert { parsed(reset).state.workstream.phase == "failed" }
-  let gate = stepOf(f, build, pushed, noPlan("fixed", "fix"))
+  # An answer may arrive during testing, before the builder parks.
+  let early = stepOf(f, build, steerEv("Answer: British").trimSuffix("}") + `,"delivery":` + pushed.split(`"delivery":`)[1]!, `{"builderState":"RUNNING"}`)
+  let checked = stepOf(f, nextState(early), settledEv(builderH), submittedPR("checked spelling", "fix"))
+  assert { parsed(checked).state.lastBuild.head == "fix" }
+  let gate = stepOf(f, build, pushed, submittedPR("fixed", "fix"))
   let pass = stepOf(f, nextState(gate), ev("tick"), gateSaid("fix", passReport))
   let advanced = fix.replace(`"baseOid":"base"`, `"baseOid":"advanced"`)
   let drift = stepOf(f, nextState(pass), ev("tick"), `{"pulls":[${advanced}]}`)
   assert { parsed(drift).state.workstream.phase == "failed" }
   let inspect = stepOf(f, nextState(drift), steerEv("Continue"), none)
-  let recheck = stepOf(f, nextState(inspect), settledEv(builderH), `{"builderState":"IDLE","pulls":[${advanced}]}`)
-  assert { parsed(recheck).state.workstream.phase == "gate" and recheck.contains("advanced") }
-  let cases = `{"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}],"reverted":[${start},${reverted}],"unblocked":[${start},${parked},${resume},${continued}],"drift":[${start},${gate},${pass},${drift},${inspect},${recheck}]}`
+  let recheck = stepOf(f, nextState(inspect), settledEv(builderH), `{"builderState":"IDLE","handoff":"checked against advanced base","pulls":[${advanced}]}`)
+  let scope = f.gateScope(nextState(recheck))
+  assert(message: scope) { scope.contains(`"mode":"delta"`) and scope.contains(`"baseOverride":"initial"`) and scope.contains(`"since":""`) and scope.contains(`"baseOid":"advanced"`) }
+  let rebase = stepOf(f, nextState(drift), steerEv("Rebase on main"), none)
+  let refusedRebase = stepOf(f, nextState(rebase), settledEv(builderH), refused)
+  assert { parsed(refusedRebase).state.failure!.error.contains("submitForReview") }
+  let cases = `{"noop":[${start},${noop}],"early":[${start},${early},${checked}],"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}],"reverted":[${start},${reverted}],"unblocked":[${start},${parked},${resume},${continued}],"drift":[${start},${gate},${pass},${drift},${inspect},${recheck}]}`
   checkLedger(source, cases)
 }
 
@@ -304,15 +314,15 @@ let checkLedger(source: Workspace!, cases: String!): Void {
 
 let checkHandoff(f: Dagger.Factory!): Void {
   let start = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
-  let missing = parsed(stepOf(f, start, settledEv(builderH), noPlan("no PR", "h1")))
+  let missing = parsed(stepOf(f, start, settledEv(builderH), submittedPR("no PR", "h1")))
   assert { missing.state.workstream.phase == "failed" and missing.state.prs.isEmpty and missing.sends.isEmpty }
-  let low = `{"repo":"vito/fab","branch":"low","base":"main","baseOid":"b","head":"a","number":1,"state":"OPEN","createdHere":true,"lastReviewedHead":"a"}`
+  let low = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"low","base":"main","baseOid":"b","head":"a","number":1,"state":"OPEN","createdHere":true,"lastReviewedHead":"a"}`
   let top = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"top","base":"low","baseOid":"a","head":"c","number":3,"state":"OPEN","createdHere":true}`
   let middle = `{"repo":"vito/fab","branch":"mid","base":"low","baseOid":"a","head":"b2","number":2,"state":"OPEN","createdHere":true}`
   let settle(pulls: String!): String! {
     let topPR = JSON.encode((JSON.decode(`[${pulls}]`) :: [Map[Decoded!]!]!).find { p => (p["branch"] :: String) == "top" }!)
     let inventory = start.replace(`"prs":[]`, `"prs":[${pulls}]`)
-    stepOf(f, inventory, receiptEvent("push", `{"branch":"top","repo":"vito/fab","head":"old"}`, topPR, "c"), noPlan("pushed", "c"))
+    stepOf(f, inventory, receiptEvent("push", `{"branch":"top","repo":"vito/fab","head":"old"}`, topPR, "c"), submittedPR("pushed", "c"))
   }
   assert { parsed(settle(`${low},${top},${middle}`)).state.workstream.phase == "failed" }
   let retargeted = top.replace(`"low"`, `"mid"`).replace(`"a"`, `"b2"`)
@@ -321,6 +331,15 @@ let checkHandoff(f: Dagger.Factory!): Void {
   let partial = f.gateScope(nextState(inserted))
   assert(message: partial) { partial.contains(`"mode":"partial"`) and partial.contains(`"baseOverride":"a"`) }
   let merged = low.replace("OPEN", "MERGED")
+  # Retarget during Build, then GitHub retargets again on parent merge.
+  let onMain = top.replace(`"low"`, `"main"`)
+  let pair = start.replace(`"prs":[]`, `"prs":[${low},${onMain}]`)
+  let follow = stepOf(f, pair, receiptEvent("update", onMain, top), `{"builderState":"IDLE","handoff":"verified retarget","pulls":[${merged},${onMain}]}`)
+  assert { parsed(follow).state.workstream.phase == "gate" and !f.gateScope(nextState(follow)).contains(`"branch":"low"`) }
+  let interrupted = stepOf(f, pair, receiptEvent("update", onMain, top), `{"builderState":"FAILED"}`)
+  let resumed = nextState(stepOf(f, nextState(interrupted), answerEv("Q-1", "Retry"), none))
+  let restacked = stepOf(f, resumed, receiptEvent("push", onMain, onMain.replace(`"c"`, `"next"`), "next"), `{"builderState":"IDLE","handoff":"restacked","pulls":[${merged}]}`)
+  assert { parsed(restacked).state.lastBuild.head == "next" and parsed(restacked).state.workstream.phase == "gate" }
   let rewritten = top.replace(`"low"`, `"main"`).trimSuffix("}") + `,"pinnedHead":"old","rewritten":true}`
   let rebased = nextState(settle(`${merged},${rewritten}`))
   let scope = f.gateScope(rebased)
@@ -333,15 +352,22 @@ let checkHandoff(f: Dagger.Factory!): Void {
   let first = nextState(settle(ext))
   let defect = `{"head":"c","review":{"run":"first","forkSha":"old","complete":true,"answered":1,"body":"issue","findings":[{"path":"a","line":1,"claim":"bad input","worth":"impact","evidence":"bad","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]}]}}`
   let repair = nextState(stepOf(f, first, ev("tick"), defect))
-  let answer = `{"builderState":"IDLE","answers":[{"round":1,"finding":1,"status":"FIXED","commit":"abc1234"}]}`
+  let answer = `{"builderState":"IDLE","handoff":"checked the fix","answers":[{"round":1,"finding":1,"status":"FIXED","commit":"abc1234"}]}`
   let next = nextState(stepOf(f, repair, receiptEvent("push", ext, ext.replace(`"c"`, `"fix2"`), "fix2"), answer))
   assert { f.gateScope(next).contains(`"baseOverride":"old"`) and f.reviewTask(next).contains("abc1234") }
   let restated = defect.replace(`"c"`, `"fix2"`).replace(`"anchored":true,"causedByChange":true`, `"anchored":false,"causedByChange":false,"restates":[1]`)
   let still = stepOf(f, next, ev("tick"), restated)
   assert { parsed(still).state.lastGate!.verdict == "BLOCK" and still.contains("RESTATED") }
-  assert { parsed(stepOf(f, repair, settledEv(builderH), answer)).state.workstream.phase == "failed" }
-  let decline = stepOf(f, repair, settledEv(builderH), answer.replace("FIXED", "DECLINED"))
-  assert { parsed(decline).state.workstream.phase == "gate" }
+  let explained = answer.replace("FIXED", "DECLINED")
+  assert { parsed(stepOf(f, repair, settledEv(builderH), explained.replace("handoff", "builderReply"))).state.workstream.phase == "failed" }
+  let decline = stepOf(f, repair, settledEv(builderH), explained)
+  assert { parsed(decline).state.workstream.phase == "gate" and f.gateScope(nextState(decline)).contains(`"since":"c"`) }
+  let passed = nextState(stepOf(f, nextState(decline), ev("tick"), gateSaid("c", passReport)))
+  let advanced = ext.replace(`"baseOid":"a"`, `"baseOid":"new"`)
+  let drift = nextState(stepOf(f, passed, ev("tick"), `{"pulls":[${advanced}]}`))
+  let again = nextState(stepOf(f, drift, steerEv("Recheck"), none))
+  let recheck = stepOf(f, again, settledEv(builderH), `{"builderState":"IDLE","handoff":"checked new base","pulls":[${advanced}]}`)
+  assert { parsed(recheck).state.workstream.phase == "gate" and f.gateScope(nextState(recheck)).contains(`"baseOverride":"old"`) }
   let review = `{"workstream":{"id":"review","repo":"vito/fab","reviewOnly":true},"prs":[${ext}]}`
   let reviewGate = nextState(stepOf(f, review, ev("created"), none))
   let reviewed = parsed(stepOf(f, reviewGate, ev("tick"), gateSaid("c", blockReport)))

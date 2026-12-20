@@ -68,8 +68,9 @@ How a phase reacts to an event:
   being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
-- **agent-settled** (builder, in build) normally checks the real PRs and pushed
-  branches before going to gate. For an agreed outcome without a PR, the
+- **agent-settled** (builder, in build) requires a current `submitForReview`
+  report and checks the real PR chain before going to gate. A mutation is
+  neither necessary nor sufficient. For an agreed outcome without a PR, the
   builder can instead call `finishWithResults` with the assignment ID from
   its instructions, pinned RESULT evidence and a private final report.
   On settlement an unblocked, valid finish goes directly to done. A steer
@@ -146,7 +147,7 @@ How a phase reacts to an event:
     **read-only** role, built with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
   branch) and `delivery/` (`openPullRequest`, `push`,
-  `updatePullRequest`, `closePullRequest`, `answerFinding`, `finishWithResults`).
+  `updatePullRequest`, `closePullRequest`, `answerFinding`, `submitForReview`, `finishWithResults`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.

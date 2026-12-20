@@ -171,7 +171,7 @@ type Step {
   let fail(where: String!, error: String!): Step! {
     let d = stop(where, error)
     if (where == "build" and state.uncertain != "") {
-      return d.ask("failed", `Build failed: ${error} Retry checks again without replaying the write. Only after inspecting GitHub, confirm non-application to release this receipt without credit.`,
+      return d.ask("failed", `Build failed: ${error} Retry checks again without replaying the write. Only after inspecting GitHub, confirm non-application to release this receipt without replay.`,
         ["Retry", "Abandon", absenceOption(state.uncertain)], "Retry", true)
     }
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
@@ -457,13 +457,13 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
   if (d.state.workstream.phase != "build") {
     return d.note(`the builder settled in phase ${d.state.workstream.phase}: ignored`)
   }
-  building(d, o, e.waitingOn)
+  building(d, o, e.waitingOn, e.delivery.handoff ?? "")
 }
 
 let ticked(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()): Step! {
   let w = workFor(d.state, e)
   if (w == "builder") {
-    return building(d, o, e.waitingOn)
+    return building(d, o, e.waitingOn, e.delivery.handoff ?? "")
   }
   if (w == "gate") {
     return gating(d, o)
@@ -479,7 +479,7 @@ let ticked(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()):
 }
 
 # Build phase work: a builder was spawned, or the live one was observed.
-let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
+let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String! = ""): Step! {
   let err = o.error
   if (err != null) {
     return d.fail("build", err)
@@ -529,18 +529,16 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     return d.fail("build", `the builder is in an unexpected state "${st}"`)
   }
   let n = d.state.round.build
-  let reply = o.builderReply ?? ""
+  let reply = handoff.trimSpace
   let r = d
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
+  if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submitForReview, even when no edit was needed.") }
   r.state = withPulls(r.state, o.pulls)
-  let changed = r.state.prs.any { p => p.credit != null }
-  let lost = r.state.prs.find { p => lostCredit(p) }
-  if (lost != null) { return r.fail("build", `The verified change to ${pullLabel(lost)} no longer matches GitHub. Inspect the live PR before Retry.`) }
   let open = activeOpenPulls(r.state)
   if (open.isEmpty) {
     let finished = !r.state.prs.isEmpty and r.state.prs.all { p => p.retired or p.state == "MERGED" }
-    if (finished and (changed or (r.state.lastBuild == null and !mergedPrefix(r.state).isEmpty))) {
+    if (finished) {
       # Build → Done is reserved for a validated private finish. There is
       # no code left to review; use the normal PR report checkpoint.
       r.state.lastBuild = LastBuild(round: n, reply: reply)
@@ -562,11 +560,6 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     return r.fail("build", "Expected at most eight PRs with distinct changes and observed heads and bases. It said: " + `"${excerpt(reply, 300)}"`)
   }
   let repairing = r.state.round.repairGate
-  let dispositions = r.state.answers.filter { a => a.round == repairing }
-  let answeredRepair = !dispositions.isEmpty and dispositions.all { a => a.status == "DECLINED" or a.status == "DEFERRED" }
-  if (!changed and !answeredRepair) {
-    return r.fail("build", "Missing handoff: no confirmed PR change or assigned repair answer. Check the write receipt before Retry.")
-  }
   r.state.publication = ""
   if ((r.state.lastGate.snapshot ?? []).map { l => l.number } != orderedActivePulls(r.state).map { p => p.number }) { r.state.stack = "" }
   r.state.round.repairGate = null
@@ -712,7 +705,6 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
-  r.state = clearCredit(r.state)
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
@@ -737,11 +729,7 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
   d.state.pollErrors = 0
   let problem = drift(d.state, o.pulls)
   if (problem != "") {
-    let failed = d.fail("deliver", problem)
-    if (baseAdvanced(d.state, o.pulls)) {
-      failed.state.failure = Failure(phase: "deliver", error: problem, baseMoved: true)
-    }
-    return failed
+    return d.fail("deliver", problem)
   }
   d.state = withPulls(d.state, o.pulls)
   if (o.stackLink != null) { d.state.stack = o.stackLink! }
@@ -936,11 +924,10 @@ let forRetry(s: State!): State! {
 
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
-let forSteer(s: State!, unblocking: Boolean! = false): State! {
+let forSteer(s: State!): State! {
   s.pendingKickback = false
   s.mergedBefore = ""
   s.publication = ""
-  if (!unblocking and s.failure.baseMoved != true) { s = clearCredit(s) }
   s.round.assignment += 1
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
@@ -1027,7 +1014,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     return r.note("no builder yet: the steer was added to the brief")
   }
   r.state.workstream.reviewOnly = false
-  r.state = forSteer(r.state, !d.state.waitingOn.isEmpty)
+  r.state = forSteer(r.state)
   # The last published revision stays readable, not current. Stop
   # accepting a superseded writer even before the next gate runs.
   r.state.report = null
@@ -1156,7 +1143,7 @@ let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): 
   let answers = retryCorrections(s, guidance)
   if (f.pending == "kickback" or (s.round.repairGate != null and f.pending.hasPrefix("fab's review gate blocked "))) {
     # A replacement already gets the assignment from builderTask.
-    if (!replacement) { parts += [kickBackMessage(s, s.ownerRepair.guidance ?? "", !answers.isEmpty)] }
+    if (!replacement) { parts += [kickBackMessage(forRetry(s), s.ownerRepair.guidance ?? "", !answers.isEmpty)] }
   } else if (f.pending.trimSpace != "") {
     parts += ["Messages from fab that never reached the builder; act on them too:\n\n" + f.pending]
   }
@@ -1316,7 +1303,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Gate reviews actual heads, Deliver marks eligible drafts ready; only the owner merges.",
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from gh pr view --json body when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR.",
-    "- Then reply with a short report: what changed, the commits, how you verified it (expected vs observed, any meaningful verification limits), and anything left open. That reply is what fab's gate and the owner read.",
+    reviewGuide(s),
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK in its own product/repo's home scope (not this workstream's own TASK, which fab keeps). Keep context strictly opt-in: omit by default, and use it only for non-blocking cross-scope paths whose direct decisions or results the work genuinely needs. File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Don't guess at owner decisions. If this build needs one, even during review repairs, call writeNote(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or calling delivery tools. Work resumes with the answer.",
   ]
@@ -1369,7 +1356,7 @@ let kickBackMessage(s: State!, guidance: String!, more: Boolean! = false): Strin
   if (activeLayers(s).length > 1) {
     parts += ["A fix belongs in the layer that owns the code: commit it there, rebase the layers above onto it, and push every layer you changed."]
   }
-  parts += ["Call updatePullRequest / openPullRequest / closePullRequest only if PR metadata or shape should change (for commit-only fixes to an existing owned draft, pushing directly is enough). Then reply with a short report."]
+  parts += ["Call updatePullRequest / openPullRequest / closePullRequest only if PR metadata or shape should change (for commit-only fixes to an existing owned draft, push directly).", reviewGuide(s)]
   let prior = s.answers.filter { a => a.status.toUpper == "DEFERRED" }
   if (!prior.isEmpty) {
     parts += ["", "Earlier deferrals (context only):"] + prior.map { a => quoted(`Round ${a.round} #${a.finding}: ${answerText(a)}`) }
@@ -1387,6 +1374,10 @@ let assignmentID(s: State!): String! {
   let id = `${build}:${s.round.gate}`
   if (s.round.assignment != 0) { id += `:${s.round.assignment}` }
   id
+}
+
+let reviewGuide(s: State!): String! {
+  `Once the PR assignment is complete, call submitForReview(assignment: "${assignmentID(s)}", report: ...) before replying. Explain the outcome, commits, checks (expected vs observed), verification limits and why no edit was needed if applicable. A denied required write is not completion: report the blocker instead. After a Retry or Steer, reassess and use only the latest assignment ID.`
 }
 
 let privateFinishGuide(s: State!): String! {
@@ -1411,7 +1402,8 @@ let retryMessage(s: State!, guidance: String!): String! {
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
-    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest if needed, then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest if needed." },
+    reviewGuide(s),
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -1425,7 +1417,8 @@ let steerMessage(s: State!, text: String!): String! {
     quoted(text),
     "",
     privateFinishGuide(s),
-    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape or metadata should change, then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape or metadata should change." },
+    reviewGuide(s),
   ] + trackedPRsSummary(s)).join("\n")
 }
 
@@ -1460,7 +1453,8 @@ let gateBriefing(s: State!): String! {
   let b = s.lastBuild
   if (b != null) {
     if (b.reply.trimSpace != "") {
-      parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
+      parts += ["", "Review targets: " + ls.map { l => `${l.repo}#${l.number!} (${l.branch} at ${l.head})` }.join(", ")]
+      parts += ["", "Check that the actual outcome satisfies the assignment within the review scope. The builder's report is a claim to verify, not proof of completion. Check any no-edit rationale and flag missing required changes.", "", b.reply]
     }
   }
   let g = rechecks(s, s.lastGate, scope)

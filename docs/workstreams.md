@@ -52,7 +52,10 @@ Steer can reopen completed work, but not abandoned work.
   delivers at most one PR or one linear stack (independent parallel PRs belong
   in separate sibling workstreams). The builder pushes and opens drafts as
   it works. It can add a prerequisite and retarget a dependent PR before
-  handoff. Omission never closes a PR. A missing handoff fails the build.
+  handoff. Omission never closes a PR. The builder calls `submitForReview`
+  with what it accomplished and verified, including why no edit was needed
+  if applicable. Neither a push nor an idle reply submits the assignment.
+  Without a submission or a blocking question, Build fails.
 - **Existing & cross-fork PRs:** You can seed a workstream on an existing open
   PR or linear stack (`prs` / `adopt` on `POST /v1/workstreams` or
   `startWorkstream`; `repo` and `base` are inferred when omitted, and

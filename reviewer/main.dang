@@ -606,7 +606,8 @@ type Reviewer {
     if (rebaseFrom != null) {
       s.rangeDiff = computeRangeDiff(base, rebaseFrom!, rebaseNew ?? s.tip)
     }
-    let empty = s.files.isEmpty and previousNumbers.isEmpty and (!stack or s.sinceSha != "")
+    # A submitted assignment still needs review even with no file diff.
+    let empty = briefing.trimSpace == "" and s.files.isEmpty and previousNumbers.isEmpty and (!stack or s.sinceSha != "")
     let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
     # The private fold goes to both roles, not to the triage service.
     let task = s

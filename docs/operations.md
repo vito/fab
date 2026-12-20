@@ -109,7 +109,7 @@ For any unresolved write, first allow time for GitHub to catch up. **Retry**
 reads the outcome again, including the branch ref for a push. If inspection
 establishes the change did not happen, choose **I verified no change** on
 the failed-build question for that receipt. This releases only that receipt,
-without credit or a repeat write; the builder can then correct the problem.
+without a repeat write; the builder can then correct the problem.
 If still unsure, don't confirm. Keep the workstream parked for inspection.
 
 ### Finish a parked investigation or design

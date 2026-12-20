@@ -41,10 +41,10 @@ let steerEv(text: String!): String! {
 
 let none: String! = "{}"
 
-let noPlan(reply: String!, head: String!): String! {
+let submittedPR(reply: String!, head: String!): String! {
   JSON.encode({{
     builderState: "IDLE",
-    builderReply: reply,
+    handoff: reply,
     head,
     baseHead: "b0"
   }})
@@ -53,7 +53,7 @@ let noPlan(reply: String!, head: String!): String! {
 let idle(reply: String!, head: String!, branch: String! = branch1): String! {
   JSON.encode({{
     builderState: "IDLE",
-    builderReply: reply,
+    handoff: reply,
     head,
     baseHead: "b0",
     written: {{repo: "vito/fab", headRepo: "vito/fab", number: 42, branch, base: "main", baseOid: "b0", draft: true, createdHere: true, state: "OPEN", title: "Fix the typo in README", head}}
@@ -74,6 +74,12 @@ let stepOf(f: Dagger.Factory!, state: String!, event: String!, observed: String!
   let written = (JSON.decode(observed) :: Map[Decoded!]!)["written"]
   if (written != null) {
     event = event.trimSpace.trimSuffix("}") + `,"delivery":{"receipts":[{"key":"draft","actor":"owner","kind":"open","target":${JSON.encode(written)},"observed":${JSON.encode(written)}}]}}`
+  }
+  let report = (JSON.decode(observed) :: Map[Decoded!]!)["handoff"]
+  if (report != null) {
+    let fields: Map[Decoded!]! = JSON.decode(event)
+    let snapshot: Map[Decoded!]! = JSON.decode(JSON.encode(fields["delivery"] ?? JSON.decode("{}")))
+    event = JSON.encode(fields.with("delivery", JSON.decode(JSON.encode(snapshot.with("handoff", report)))))
   }
   let out = f.step(state: state, event: event, observed: observed)
   checkAgainstMachine(f, state, out)
@@ -695,7 +701,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     pushedEvent(nextState(blocked), "h2"),
     JSON.encode({{
       builderState: "IDLE",
-      builderReply: "validated all questions",
+      handoff: "validated all questions",
       head: "h2",
       baseHead: "b0",
       answers: [
@@ -788,7 +794,10 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     }
   }
   # The replacement regenerates the missed assignment just once.
-  let replay = f.replacementTask(state: f.missedKickBack(step: again), kickback: false)
+  let missedBack = f.missedKickBack(step: again)
+  let replay = f.replacementTask(state: missedBack, kickback: false)
+  let retried = parsed(stepOf(f, missedBack, answerEv("Q-1", "Retry"), none)).sends[0]!.message
+  assert(message: retried) { retried.contains(`submitForReview(assignment: "3:2:1"`) and !retried.contains(`assignment: "3:2"`) }
   assert { replay.contains(live) and replay.split("answerFinding(round: 2,").length == 2 }
   [live, fresh, guided, resumed, replay].each { repair =>
     assert(message: repair) { repair.split("Fix the rule, not just the example").length == 2 }
@@ -827,6 +836,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
     assert { r.state.round.build == want }
     assert { r.sends.length == 1 and r.sends[0]!.agent == builderH and r.sends[0]!.resume }
     assert { r.sends[0]!.message.contains("the second fabb") and r.sends[0]!.message.contains("answerFinding") }
+    assert { r.sends[0]!.message.contains(`submitForReview(assignment: "${want}:${round}"`) }
     assert { r.waits.map { w => w.agent } == [builderH] }
     assert { r.state.lastGate!.verdict == "BLOCK" }
     round += 1
@@ -836,7 +846,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
       pushedEvent(nextState(out), "h" + toString(round)),
       JSON.encode({{
         builderState: "IDLE",
-        builderReply: "private report",
+        handoff: "private report",
         head: "h" + toString(round),
         baseHead: "b0",
         answers: [
@@ -1197,7 +1207,7 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
     handle: builderH,
     waitingOn: ids
   }})
-  let stopped = noPlan("Which spelling?", "")
+  let stopped = `{"builderState":"IDLE"}`
   ["STOPPED", "FAILED"].each { st =>
     let failed = parsed(stepOf(f, started, settle, JSON.encode({{
       builderState: st
@@ -1248,7 +1258,7 @@ let checkFactoryWaiting(f: Dagger.Factory!): String! {
   assert { r.state.waitingOn.isEmpty and r.waits.map { w => w.agent } == [builderH] }
   assert { r.sends[0]!.resume and r.sends[0]!.message.contains("British spelling") and r.sends[0]!.message.contains("README only") }
   assert { wait.sends.isEmpty and tick.sends.isEmpty }
-  let asked = stepOf(f, nextState(resumed), settledEv(builderH), noPlan(
+  let asked = stepOf(f, nextState(resumed), settledEv(builderH), submittedPR(
     "fixed",
     "h1",
   ))
@@ -1500,6 +1510,22 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert(message: denied) { denied.contains("operation not approved") and remoteRef(br) == pinned }
   let pushed = tool.push(branch: br, ws: repo.ref(forward).asWorkspace)
   assert { pushed.contains(forward) and remoteRef(br) == forward }
+  # Re-review the external delta after upstream movement. Resolve the
+  # comparison against actual history: v1 belongs to the author, v2 to us.
+  let initial = pushed.replace(forward, pinned).trimSuffix("}") + `,"ownership":"external"}`
+  let seeded = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${initial}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let first = nextState(stepOf(f, seeded, receiptEvent("push", initial, pushed, forward), submittedPR("fixed", forward)))
+  let passed = nextState(stepOf(f, first, ev("tick"), gateSaid(forward, passReport)))
+  let moved = pushed.replace(`"baseOid":"base"`, `"baseOid":"${rebased}"`)
+  let drift = nextState(stepOf(f, passed, ev("tick"), `{"pulls":[${moved}]}`))
+  let again = nextState(stepOf(f, drift, steerEv("Recheck"), none))
+  let recheck = nextState(stepOf(f, again, settledEv(builderH), `{"builderState":"IDLE","handoff":"rechecked","pulls":[${moved}]}`))
+  let scope: {{baseOverride: String!, since: String!, layers: [{{head: String!}}!]!}}! = JSON.decode(f.gateScope(recheck))
+  assert { scope.since == "" and scope.baseOverride == pinned and phaseOf(recheck) == "gate" }
+  let head = repo.ref(scope.layers[0]!.head)
+  let fork = head.commonAncestor(repo.ref(scope.baseOverride))
+  let patch = head.targetCommit.changes(against: fork.targetCommit).asPatch.contents
+  assert(message: patch) { patch.contains("-v1\n+v2") and !patch.contains("-v0") }
   let divergent = tool.push(branch: br, ws: repo.ref(rebased).asWorkspace) rescue { err: Error! => err.message }
   assert(message: divergent) { divergent.contains("non-fast-forward") and remoteRef(br) == forward }
   let stale = tool.push(branch: br, ws: repo.ref(rebased).asWorkspace, expectedRemoteSha: pinned) rescue { err: Error! => err.message }
@@ -1516,7 +1542,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert(message: delayed) { delayed.contains("Unresolved push") and delayed.contains(`"receiptSeq":0`) }
   let confirmed = f.recoverWith(nextState(delayed), journal, gh)
   assert(message: confirmed) { confirmed.contains(`"rewritten":true`) and confirmed.contains(`"problem":""`) and !confirmed.contains(`"receiptSeq":0`) }
-  let settled = stepOf(f, nextState(confirmed), settledEv(builderH), noPlan("verified", rebased))
+  let settled = stepOf(f, nextState(confirmed), settledEv(builderH), submittedPR("verified", rebased))
   assert { f.gateScope(nextState(settled)).contains(`"mode":"rebase"`) and remoteRef(br) == rebased }
   let reverted = stepOf(f, nextState(confirmed), settledEv(builderH), `{"builderState":"IDLE","pulls":[${pushed}]}`)
   checkLedger(source, `{"delayed push":[${launch},${settled}],"reverted":[${launch},${reverted}]}`)

@@ -131,6 +131,21 @@ func TestDeliveryJournal(t *testing.T) {
 	fresh := deliveryInput{Token: revision.Token, Attempt: "3:2", Nonce: rand.Text(), Answer: &disposition{Round: 2, Finding: 1, Status: "FIXED", Commit: "0012345"}}
 	post("submit", fresh, 409)
 
+	// Submission is explicit, final and scoped to this builder and assignment.
+	handoff := deliveryInput{Token: revision.Token, Attempt: "3:2", Nonce: rand.Text(), Handoff: " "}
+	post("submit", handoff, 400)
+	handoff.Handoff = "Rechecked the original range; no change needed."
+	post("submit", handoff, 200)
+	post("submit", handoff, 200)
+	input.Token, input.Attempt = revision.Token, "3:2"
+	post("submit", input, 409)
+	for _, state := range []string{steer, strings.Replace(steer, `"new"`, `"other"`, 1), strings.Replace(steer, `"build":3`, `"build":3,"assignment":1`, 1)} {
+		d, err := st.delivery(ctx, ws, State(state), true)
+		if err != nil || (d.Handoff == handoff.Handoff) != (state == steer) {
+			t.Fatalf("wrong handoff for %s: %+v %v", state, d, err)
+		}
+	}
+
 	// Exact transport replays still succeed after replacement and a new
 	// build, without promoting the superseded answer or emitting activity.
 	post("submit", answer, 200)
@@ -157,7 +172,7 @@ func TestDeliveryJournal(t *testing.T) {
 		}
 	}
 	var count int
-	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 5 {
+	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 6 {
 		t.Fatal(count, err)
 	}
 	// A pre-cutover close was queued while #7 was a draft. A later Retry

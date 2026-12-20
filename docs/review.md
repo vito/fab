@@ -30,7 +30,8 @@ Gate reviews the actual PRs as one chain, not one run per PR:
 - **Incremental fix on an external PR:** reviews
   `pinnedHead..currentHead` with the full PR tree checked out in the reviewer
   workspace for context, so Fab gates the new fix without re-reviewing
-  pre-existing lines.
+  pre-existing lines. Rechecking the same fix after the base advances
+  repeats that range, not the whole external PR.
 - **Partial stack edit (e.g., layers 2–3 of 3):** reviews
   `unchangedBelowHead..top`, omitting untouched lower layers from the diff
   range and layer list (unless an untouched lower layer still holds an open

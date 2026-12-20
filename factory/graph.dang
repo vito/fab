@@ -5,41 +5,6 @@ type PRRef {
   number: Int! = 0
 }
 
-let clearCredit(s: State!): State! {
-  s.prs = s.prs.map { p => p.credit = null; p }
-  s
-}
-
-let creditWrite(p: Pull!, r: WriteReceipt!, old: Pull): Pull! {
-  let before = r.target
-  let proof = old.credit ?? WriteProof(head: p.head)
-  if (r.kind == "push" and p.head == r.sha and p.head != before.head) {
-    proof.initialHead = proof.initialHead ?? before.head
-    proof.head = p.head
-  } else if (r.kind == "update" and p.head == before.head) {
-    if (p.title == before.title and p.base == before.base and p.body == before.body) { return p }
-    if (p.title != before.title) { proof.title = p.title }
-    if (p.base != before.base) { proof.base = p.base }
-    if (p.body != before.body) { proof.body = humanBody(p) }
-  } else if ((r.kind == "open" and p.createdHere) or (r.kind == "close" and p.retired and p.state == "CLOSED")) {
-    proof = WriteProof(head: p.head)
-  } else { return p }
-  p.credit = proof
-  p
-}
-
-let humanBody(p: Pull!): String! {
-  p.body.split("<!-- fab:footer:start -->")[0]!.trimSpace
-}
-
-let lostCredit(p: Pull!): Boolean! {
-  let proof = p.credit
-  if (proof == null or p.retired) { return false }
-  p.head != proof.head or p.head == proof.initialHead or
-    (proof.base != null and p.base != proof.base) or (proof.title != null and p.title != proof.title) or
-    (proof.body != null and humanBody(p) != proof.body)
-}
-
 let sameIdentity(p: Pull!, live: Pull!): Boolean! {
   p.number != null and p.number == live.number and p.repo.toLower == live.repo.toLower and
     p.headRepo.toLower == live.headRepo.toLower and p.branch == live.branch
@@ -52,7 +17,6 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
     let old = s.prs.find { x => x.number == p.number }
     if (old != null) {
       if (!sameIdentity(old, p)) { raise "PR identity changed" }
-      p.credit = p.credit ?? old.credit
       p.ownership = old.ownership
       p.descriptionPolicy = old.descriptionPolicy
       p.assigned = old.assigned
@@ -73,15 +37,6 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
   let history = s.prs.reject { x => ordered.any { p => p.number == x.number } }
   s.prs = history + ordered.map { p, i => p.layer = i + 1; p }
   s
-}
-
-# Only the comparison moved, not the identity or verified work. This
-# may surface before review, at publication, or at the next refresh.
-let baseAdvanced(s: State!, live: [Pull!]!): Boolean! {
-  let root = orderedActivePulls(s)[0]
-  root != null and live.any { p =>
-    sameIdentity(root!, p) and p.state == "OPEN" and p.head == root.head and p.base == root.base and p.baseOid != root.baseOid
-  }
 }
 
 # Once published, ordinary merge polls must tolerate owner changes. Until
@@ -307,20 +262,25 @@ let gateScopeOf(s: State!): GateScope! {
     gateFindings(g).map { f => findingBranch(g, f.layer) }.filter { b => b != "" }.uniq
   } else { [] }
 
+  # A repeat review of the same external fix still starts at its pin,
+  # even if main advanced and there is no new commit since the verdict.
+  let delta = if (g != null and g.deltaBase != "") { g.snapshot.find { l => l.branch == g.branches[0] } } else { null }
   let firstChanged: Int = null
   ls.each { l, i =>
     if (firstChanged == null) {
       let changed = layerCommitsChanged(s, l)
-      let needsRecheck = priorUnattributed or priorFindingBranches.contains(l.branch)
+      let needsRecheck = priorUnattributed or priorFindingBranches.contains(l.branch) or
+        (delta != null and delta.number == l.number and delta.head == l.head and delta.baseOid != l.baseOid)
       if (changed or needsRecheck) {
         firstChanged = i
       }
     }
   }
 
-  if (firstChanged == null) {
-    return GateScope(mode: "full", layers: ls)
+  if (firstChanged == null and delta != null) {
+    ls.each { l, i => if (l.number == delta.number) { firstChanged = i } }
   }
+  if (firstChanged == null) { return GateScope(mode: "full", layers: ls) }
 
   let omitted = if (firstChanged! > 0) { ls.takeFirst(firstChanged!) } else { [] }
   let reviewed = if (firstChanged! > 0) { ls.dropFirst(firstChanged!) } else { ls }
@@ -360,7 +320,7 @@ let gateScopeOf(s: State!): GateScope! {
     # The last attempt's head is the incremental comparison, not the
     # assignment baseline. Keep the delta range stable through repairs.
     let pin = layerPreRebaseHead(s, bottom)
-    if (g != null and s.lastBuild.repairing == g.round and g.branches[0] == bottom.branch and g.deltaBase != "") {
+    if (g != null and delta != null and delta.number == bottom.number and (delta.head == bottom.head or g.verdict == "BLOCK")) {
       pin = g.deltaBase
     }
     let eff = bottom.head
@@ -400,6 +360,17 @@ let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
   if (ls.isEmpty) { return s.workstream.base }
   let b = ls[0]!.base
   if (b != "") { b } else { s.workstream.base }
+}
+
+# The incremental comparison is distinct from the scope's base. Re-run
+# the scoped review after drift or a fresh no-edit submission; only a
+# blocker recheck should compare an unchanged tip against itself.
+let comparisonHead(s: State!, scope: GateScope!, g: LastGate): String! {
+  if (g == null or scope.mode == "rebase" or (g.head == tipPull(s).head and g.verdict != "BLOCK")) { return "" }
+  let root = activeLayers(s)[0]
+  if (g.snapshot[0].base != root.base or g.snapshot[0].baseOid != root.baseOid) { return "" }
+  if (g.boundaries != scopeBoundaries(s, scope) or g.branches != scope.layers.map { l => l.branch }) { return "" }
+  g.head
 }
 
 # Intermediate lower-layer heads within the reviewed scope.

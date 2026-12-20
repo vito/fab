@@ -119,7 +119,6 @@ type Pull {
   rewritten: Boolean! = false
   priorBase: String! = ""
   pinnedHead: String! = ""
-  credit: WriteProof = null
   """
   Who owns this PR: "owned" (created/managed by fab) or "external".
   """
@@ -280,21 +279,10 @@ type Layer {
   title: String! = ""
 }
 
-# Observed result, not an instruction. Only explicit edits bind metadata;
-# a push never takes ownership of prose or screenshots.
-type WriteProof {
-  head: String!
-  initialHead: String = null
-  base: String = null
-  title: String = null
-  body: String = null
-}
-
 type WriteReceipt {
   sequence: Int! = 0
   rejected: Boolean! = false
   key: String!
-  attempt: String! = ""
   metadata: String! = ""
   actor: String!
   kind: String!
@@ -357,7 +345,6 @@ type PendingSteer {
 Why the workstream is in phase "failed", and the phase a retry returns to.
 """
 type Failure {
-  baseMoved: Boolean! = false
   phase: String! = ""
   error: String! = ""
   """
@@ -497,6 +484,7 @@ type Finish {
 }
 
 type Submissions {
+  handoff: String! = ""
   finish: Finish = null
   receipts: [WriteReceipt!]! = []
   receiptSeq: Int! = 0
@@ -625,10 +613,6 @@ type Observed {
   """
   builderState: String = null
   """
-  The builder's last reply (its report), once settled.
-  """
-  builderReply: String = null
-  """
   Agent.error of a FAILED builder.
   """
   builderError: String = null
@@ -712,8 +696,7 @@ type Machine {
 }
 
 """
-Operation-aware review gate scope derived from the current round's delivery
-operations over the single linear PR chain.
+Review scope derived from the observed PR chain and review history.
 """
 type GateScope {
   """

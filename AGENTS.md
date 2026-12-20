@@ -32,7 +32,9 @@ machine or tailnet, unauthenticated.
     Their tools: editor, committer, read-only GitHub (the factory's token),
     notes, and the immediate delivery tools `openPullRequest`,
     `updatePullRequest`, `closePullRequest`, and
-    `answerFinding`.
+    `answerFinding`. Submit completed PR work with `submitForReview`,
+    explaining the outcome, verification and any no-edit rationale. Don't
+    submit if a required write was denied. An idle reply is not a handoff.
     For agreed outcomes without a PR, builders use `finishWithResults`
     with pinned RESULT citations and the private final report (Build → Done).
     Ask before changing the deliverable. Recording a RESULT alone never finishes work.

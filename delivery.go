@@ -89,6 +89,7 @@ func readReceipts(ctx context.Context, db interface {
 type deliverySnapshot struct {
 	PRs        []json.RawMessage `json:"prs,omitempty"`
 	Finish     *finishSnapshot   `json:"finish,omitempty"`
+	Handoff    string            `json:"handoff,omitempty"`
 	Receipts   []json.RawMessage `json:"receipts,omitempty"`
 	ReceiptSeq int64             `json:"receiptSeq,omitempty"`
 	Answers    []json.RawMessage `json:"answers"`
@@ -122,6 +123,12 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 		case slot == "plan" || strings.HasPrefix(slot, "op:") || strings.HasPrefix(slot, "receipt:"):
 			// Historical plans and operations are inert. Only observations cross the step boundary.
 			continue
+		case slot == "handoff":
+			if private && cur.allows(h, "builder", nil) && attempt == cur.attempt() {
+				if err := json.Unmarshal(payload, &out.Handoff); err != nil {
+					return out, err
+				}
+			}
 		case slot == "finish":
 			if private && cur.allows(h, "builder", nil) && attempt == cur.attempt() {
 				var doc reportSubmission
@@ -232,6 +239,7 @@ type deliveryInput struct {
 	Receipt     *writeReceipt `json:"receipt,omitempty"`
 	Answer      *disposition  `json:"answer"`
 	Finish      bool          `json:"finish,omitempty"`
+	Handoff     string        `json:"handoff,omitempty"`
 	HTML        string        `json:"html"`
 	Description string        `json:"description,omitempty"`
 	Evidence    []string      `json:"evidence,omitempty"`
@@ -276,6 +284,12 @@ func parsePRSelectorNumber(sel string) (repo string, num int, ok bool) {
 
 func (in deliveryInput) value() (string, any, error) {
 	bad := errors.New("invalid delivery submission")
+	if in.Handoff != "" {
+		if strings.TrimSpace(in.Handoff) == "" || len(in.Handoff) > 8192 || in.Finish || in.HTML != "" || in.Description != "" || in.Evidence != nil || in.Receipt != nil || in.Answer != nil {
+			return "", nil, bad
+		}
+		return "handoff", in.Handoff, nil
+	}
 	if (in.Finish || in.Description != "" || in.Evidence != nil) && (in.Receipt != nil || in.Answer != nil) {
 		return "", nil, bad
 	}
@@ -486,15 +500,15 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 			httpError(w, 409, conflict)
 			return
 		}
-	} else if in.Receipt != nil {
+	} else if role == "builder" {
 		var finishing bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND slot='finish' AND handle=? AND attempt=?)`, ws, h, attempt).Scan(&finishing)
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND slot IN ('finish','handoff') AND handle=? AND attempt=?)`, ws, h, attempt).Scan(&finishing)
 		if err != nil {
 			storeError(w, err)
 			return
 		}
 		if finishing {
-			httpError(w, 409, errors.New("already finishing with results"))
+			httpError(w, 409, errors.New("already submitted for review or finishing with results"))
 			return
 		}
 	}

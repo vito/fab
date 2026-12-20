@@ -234,8 +234,9 @@ type Factory {
   - agent-settled or tick in build with an accepted finishWithResults:
     wait for the builder; idle or lost with no blockers -> done, publishing
     its final report. No branch lookup, gate, reporter or PR.
-  - settled Build: park on blockers, otherwise require real PRs forming a
-    linear chain and snapshot the observed heads and bases. Missing PRs fail.
+  - settled Build: park on blockers, otherwise require submitForReview
+    for this assignment and real PRs. Check the linear chain and snapshot
+    the observed heads and bases. Missing handoffs fail.
   - tick in gate: if the entire stack has merged, skip review and go
     to deliver for completion. Otherwise run the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
@@ -343,11 +344,6 @@ type Factory {
             p.state != "MERGED" and (p.head != old.head or changedBase or p.state != "OPEN")
           }
           if (moved != null) { raise `${moved.branch} moved since Gate handoff. Steer to inspect the new head.` }
-        }
-        let failure = s.failure
-        if (w == "liveness" and failure != null and (failure.phase == "gate" or (failure.phase == "deliver" and s.synced < s.round.gate)) and baseAdvanced(s, latest)) {
-          failure.baseMoved = true
-          s.failure = failure
         }
         s = withPulls(s, latest)
       }
@@ -488,7 +484,9 @@ type Factory {
   gateScope(state: String!): String! {
     let s = decodeState(state)
     let pinned = if (s.gateWork != null) { s.gateWork!.scope } else { null }
-    JSON.encode(pinned ?? gateScopeOf(s))
+    let scope = pinned ?? gateScopeOf(s)
+    let view: Map[Decoded!]! = JSON.decode(JSON.encode(scope))
+    JSON.encode(view.with("since", JSON.decode(JSON.encode(comparisonHead(s, scope, rechecks(s, s.lastGate, scope))))))
   }
 
   reviewFooter(state: String!): String! {
@@ -614,6 +612,8 @@ type Factory {
     }
     if (w == "kickback") {
       if (repairPreempted(s)) { return Observed() }
+      # Match kickBack's next assignment in a replacement's opening task.
+      s.round.build += 1
       return liveBuilderFor(s, Observed(), s.ownerRepair.guidance ?? guidanceOf(s, e))
     }
     if (w == "deliver") {
@@ -698,8 +698,7 @@ type Factory {
   }
 
   # The builder: spawn one when there is none or its session is gone (or
-  # it was stopped, when `replaceStopped`), else read its state, and once it
-  # has settled, its reply, its plan and answers, and the branches.
+  # it was stopped, when `replaceStopped`), else read its state and answers.
   let observeBuilder(s: State!, guidance: String!, replaceStopped: Boolean!): Observed! {
     let b = builderOf(s)
     if (b == null) {
@@ -722,9 +721,8 @@ type Factory {
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)}`],
       )
     }
-    let reply = a.snapshot.lastReply rescue { err: Error! => "" }
     let why = if (st == "FAILED") { a.error rescue { err: Error! => "" } } else { "" }
-    Observed(builderState: st, builderReply: reply, builderError: why, answers: submitted.answers)
+    Observed(builderState: st, builderError: why, answers: submitted.answers)
   }
 
   let spawnBuilder(s: State!, guidance: String!, kickback: Boolean! = false): String! {
@@ -835,9 +833,8 @@ type Factory {
     let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
     if (g != null) {
       if (g.head != "") {
-        # Even identical top trees can redistribute changes across PRs.
-        let sameBase = g.snapshot[0].base == activeLayers(s)[0].base and g.snapshot[0].baseOid == activeLayers(s)[0].baseOid
-        if (sameBase and scope.mode != "rebase" and g.boundaries == scopeBoundaries(s, scope) and g.branches == reviewedLayers.map { l => l.branch }) { since = headRepo.ref(g.head) }
+        let comparison = comparisonHead(s, scope, g)
+        if (comparison != "") { since = headRepo.ref(comparison) }
         previous = priorContext(g)
         let review = g.review
         if (review != null) { previousFork = review.forkSha }
@@ -916,9 +913,6 @@ type Factory {
         let p: Pull! = JSON.decode(raw)
         if (p.number != null) {
           p.rewritten = r.rewrite and p.head == r.sha
-          if (r.attempt == "" or r.attempt == assignmentID(s)) {
-            p = creditWrite(p, r, s.prs.find { old => old.number == p.number })
-          }
           s = withPulls(s, [p])
         }
       }

@@ -62,7 +62,7 @@ func probeSpawn(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, want := range []string{"openPullRequest", "push", "updatePullRequest", "closePullRequest", "answerFinding", "finishWithResults", "writeNote", "brief", "readNote", "noteFile"} {
+		for _, want := range []string{"openPullRequest", "push", "updatePullRequest", "closePullRequest", "answerFinding", "submitForReview", "finishWithResults", "writeNote", "brief", "readNote", "noteFile"} {
 			if toolNamed(tools, want) == "" {
 				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
 			}
@@ -88,6 +88,9 @@ func probeSpawn(ctx context.Context) error {
 		task := firstUserText(seed)
 		if !strings.Contains(task, "Already decided") || !strings.Contains(task, probeDecision) {
 			return fmt.Errorf("builder %s's task lacks its scope's decisions (%q from fab's decisions fold): %s", h, probeDecision, truncate(task, 2000))
+		}
+		if !strings.Contains(task, `submitForReview(assignment: "1:0"`) {
+			return fmt.Errorf("builder %s lacks its review assignment", h)
 		}
 		if !strings.Contains(task, "File each QUESTION under the TASK") || !strings.Contains(task, "call writeNote(id:") {
 			return fmt.Errorf("builder %s lacks task-first note guidance", h)
