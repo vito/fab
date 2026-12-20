@@ -1416,7 +1416,9 @@ type Factory {
     # PR's scoped nonce (falling back to Plan.images for historical plans).
     let p = s.plan ?? Plan()
     let mine = layersOf(s).find { l => l.branch == a.branch }
-    let writesFullBody = (a.action == "open" or (a.action == "body" and (a.description != "" or !a.body.hasPrefix("Depends on #"))) or (a.action == "edit" and doBody and (a.description != "" or a.body != "")))
+    let dependsOnly = a.action == "body" and a.description == "" and a.body.hasPrefix("Depends on #")
+    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push" or dependsOnly) { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
+    let writesFullBody = a.action == "open" or (a.action == "body" and !dependsOnly and descText != "") or (a.action == "edit" and doBody and descText != "")
     let writes = writesFullBody or a.action == "footer" or a.action == "push" or a.action == "body" or (a.action == "edit" and (doTitle or doBody or doBase))
     let imgSource = if (a.description != "") { a.description } else if (a.body != "" and a.action != "footer" and a.action != "close") { a.body } else if (mine != null) { mine.body } else { "" }
     let imgVersion = if (a.images != "") { a.images } else if (mine != null and mine.images != "") { mine.images } else { p.images }
@@ -1450,14 +1452,12 @@ type Factory {
         [headSlug + " " + a.branch + " " + expectedRef]
       } else { [] }
     } else { [] }
-    let dependsOnly = a.action == "body" and a.description == "" and a.body.hasPrefix("Depends on #")
-    let descText = if (a.action == "footer" or a.action == "close" or a.action == "push" or dependsOnly) { "" } else if (a.description != "" or a.footer != "") { a.description } else { a.body }
-    # On stack=="unsupported", whenever a managed PR without a Fab-authored body
-    # runs compose_footer (footer_edit or metadata/base-only rewrite), reconcile
-    # its leading Depends on #N atop live human prose — covering both explicit
-    # updatePullRequest(base:) retargets and PRs GitHub auto-retargeted when a
-    # prerequisite merged (even when existing.base already equals a.base).
-    let liveDepSync = s.stack == "unsupported" and policy != "preserve" and existing != null and existing.number != null and (mine == null or mine.body.trimSpace == "") and (a.action == "footer" or (a.action == "edit" and doBody and descText == ""))
+    # On stack=="unsupported", whenever a managed PR runs compose_footer
+    # (footer_edit or metadata/base-only rewrite with empty descText), reconcile
+    # its leading Depends on #N atop live GitHub prose — covering both adopted
+    # PRs and Fab-authored PRs on explicit updatePullRequest(base:) retargets or
+    # post-merge updates (even when existing.base already equals a.base).
+    let liveDepSync = s.stack == "unsupported" and policy != "preserve" and existing != null and existing.number != null and (a.action == "footer" or (a.action == "edit" and doBody and descText == ""))
     let liveDepParent = if (liveDepSync and a.base != "") { latestPull(s, a.base) } else { null }
     let dependsHeader = if (dependsOnly) {
       a.body
@@ -1504,7 +1504,11 @@ type Factory {
       base: fields[5] ?? a.base,
       layer: a.layer,
       title: if (doTitle) { a.title } else if (existing != null) { existing.title } else { a.title },
-      body: if (writesFullBody and (policy != "preserve" or doBody)) { descText } else { "" },
+      body: if (writesFullBody and (policy != "preserve" or doBody)) {
+        descText
+      } else if (liveDepSync and (fields[2] ?? "").toUpper == "OPEN" and existing != null and existing.body != "") {
+        syncDependsPrefix(s, fields[5] ?? a.base, existing.body)
+      } else { "" },
       number: n,
       url: fields[1] ?? "",
       state: (fields[2] ?? "").toUpper,

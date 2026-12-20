@@ -5446,6 +5446,193 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
   let unstackObs: {{error: String}}! = JSON.decode(f.deliverWith(state: explicitUnstackDeliver, gh: stripDepGh))
   assert(message: toString(unstackObs)) { unstackObs.error == null }
 
+  # R6-#1a: Fab-authored PR (mine.body != "") on stack=="unsupported" unstacked
+  # via updatePullRequest(pr: "#10", base: "main") without body: MUST strip
+  # stale Depends on #20 atop live prose (preserving owner edits), sync
+  # synced.body to "API feature." (including on canned observations), and avoid
+  # a spurious body rewrite on a subsequent direct-push round.
+  let fabUnstackState = '''
+    {"schema":1,
+     "workstream":{"id":"u2","title":"Fab PR unstack","brief":"Unstack #10.","repo":"vito/fab","base":"main","phase":"deliver"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":2,"kickbacks":0},
+     "synced":1,
+     "stack":"unsupported",
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/u2/prereq","base":"main","title":"Prereq","body":"Helper.","head":"p1"},
+       {"layer":2,"branch":"fab/u2/feat","base":"main","title":"API feature","body":"API feature.","head":"e2"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#20","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/prereq","base":"main","layer":1,"title":"Prereq","body":"Helper.","number":20,"url":"u20","state":"OPEN","draft":true,"head":"p1","pinnedHead":"p1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"p1","lastSyncedHead":"p1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"fab/u2/prereq","layer":2,"title":"API feature","body":"Depends on #20\n\nAPI feature.","number":10,"url":"u10","state":"OPEN","draft":true,"head":"e2","pinnedHead":"e2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"e2","lastSyncedHead":"e2","lastSyncedRound":1}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#10","number":10,"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"main"}
+     ]}
+  '''
+  let fabUnstackGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/fab/u2/feat '*) echo e2 ;;
+      'pr view 20 '*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true fab/u2/prereq ;;
+      'pr view 10 '*--json\ body*) printf 'Depends on #20\n\nAPI feature.\n\nOwner note.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 10 '*--title*) echo "FORBIDDEN: title sent on unstack" >&2; exit 1 ;;
+      'pr edit 10 --repo vito/fab --base main --body-file /tmp/body.md')
+        grep -q 'API feature.' /tmp/body.md || { echo "lost Fab body: $(cat /tmp/body.md)" >&2; exit 1; }
+        grep -q 'Owner note.' /tmp/body.md || { echo "lost live owner edit: $(cat /tmp/body.md)" >&2; exit 1; }
+        if grep -q 'Depends on #20' /tmp/body.md; then echo "failed to strip stale Depends on #20 on Fab PR unstack" >&2; exit 1; fi
+        ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te2\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let fabUnstackRaw = f.deliverWith(state: fabUnstackState, gh: fabUnstackGh)
+  let fabUnstackObs: {{error: String}}! = JSON.decode(fabUnstackRaw)
+  assert(message: fabUnstackRaw) { fabUnstackObs.error == null }
+  let fabUnstacked = nextState(stepOf(f, fabUnstackState, ev("tick"), fabUnstackRaw))
+  let fabUnstackedPRs: {{prs: [{{number: Int!, base: String!, body: String!}}!]!}}! = JSON.decode(fabUnstacked)
+  assert(message: fabUnstacked) {
+    let p10 = fabUnstackedPRs.prs.find { p => p.number == 10 }!
+    p10.base == "main" and p10.body == "API feature."
+  }
+  # Also verify delivering() reconciles synced.body when observed pulls carry empty body.
+  let fabUnstackedCanned = nextState(stepOf(f, fabUnstackState, ev("tick"), '''
+    {"pulls":[
+      {"id":"pr:vito/fab#20","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/prereq","base":"main","layer":1,"number":20,"url":"u20","state":"OPEN","draft":true,"head":"p1"},
+      {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"main","layer":2,"number":10,"url":"u10","state":"OPEN","draft":true,"head":"e2"}
+    ]}
+  '''))
+  let fabUnstackedCannedPRs: {{prs: [{{number: Int!, body: String!}}!]!}}! = JSON.decode(fabUnstackedCanned)
+  assert(message: fabUnstackedCanned) {
+    fabUnstackedCannedPRs.prs.find { p => p.number == 10 }!.body == "API feature."
+  }
+  # Next round direct push on #10 must be footer-only (no spurious body rewrite).
+  let fabNextSteered = nextState(stepOf(f, fabUnstacked, steerEv("Small fix on #10"), none))
+  let fabNextBuilt = nextState(stepOf(f, fabNextSteered, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Pushed e3.","baseHead":"b0",
+     "branchHeads":[
+       {"repo":"vito/fab","branch":"fab/u2/prereq","head":"p1"},
+       {"repo":"vito/fab","branch":"fab/u2/feat","head":"e3"}
+     ]}
+  '''))
+  let fabNextDeliver = nextState(stepOf(f, fabNextBuilt, ev("tick"), reviewPass("e3")))
+  let fabNextActs = deliverPlanOf(f, fabNextDeliver, "")
+  assert(message: toString(fabNextActs.map { a => [a.branch, a.base, a.action] })) {
+    fabNextActs.find { a => a.branch == "fab/u2/feat" }!.action == "footer"
+  }
+
+  # R6-#1b: Fab-authored PR on stack=="unsupported" whose prereq #20 merged and
+  # GitHub auto-retargeted #10 to main, updated via staged updatePullRequest(from:)
+  # without body:/base:, MUST strip stale Depends on #20 in footer_edit and keep
+  # synced.body in sync across deliverWith, canned observations, and opProgress retry.
+  let fabStagedPostMerge = '''
+    {"schema":1,
+     "workstream":{"id":"u2","title":"Fab PR post-merge stage","brief":"Stage #10.","repo":"vito/fab","base":"main","phase":"deliver"},
+     "round":{"build":2,"gate":2,"kickbacks":0},
+     "synced":1,
+     "stack":"unsupported",
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/u2/prereq","base":"main","title":"Prereq","body":"Helper.","head":"p1"},
+       {"layer":2,"branch":"fab/u2/feat","base":"main","title":"API feature","body":"API feature.","head":"e3"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#20","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/prereq","base":"main","layer":1,"title":"Prereq","body":"Helper.","number":20,"url":"u20","state":"MERGED","draft":false,"head":"p1","pinnedHead":"p1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"p1","lastSyncedHead":"p1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"main","layer":2,"title":"API feature","body":"Depends on #20\n\nAPI feature.","number":10,"url":"u10","state":"OPEN","draft":false,"head":"e2","pinnedHead":"e2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"e3","lastSyncedHead":"e2","lastSyncedRound":1}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#10","number":10,"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","from":"fab/u2/stage-1","fromHead":"e3","expectedHead":"e2"}
+     ]}
+  '''
+  let fabStagedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN false main ;;
+      'pr view 10 '*--json\ body*) printf 'Depends on #20\n\nAPI feature.\n\nOwner note.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 10 '*--title*) echo "FORBIDDEN: title sent on staged footer_edit" >&2; exit 1 ;;
+      'pr edit 10 --repo vito/fab --body-file /tmp/body.md')
+        grep -q 'API feature.' /tmp/body.md || { echo "lost Fab body: $(cat /tmp/body.md)" >&2; exit 1; }
+        grep -q 'Owner note.' /tmp/body.md || { echo "lost live owner edit: $(cat /tmp/body.md)" >&2; exit 1; }
+        if grep -q 'Depends on #20' /tmp/body.md; then echo "failed to strip stale Depends on #20 on post-merge staged update" >&2; exit 1; fi
+        ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\tfalse\te3\tmain\n' ;;
+      'api -X DELETE repos/vito/fab/git/refs/heads/fab/u2/stage-1') ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let fabStagedRaw = f.deliverWith(state: fabStagedPostMerge, gh: fabStagedGh)
+  let fabStagedObs: {{error: String}}! = JSON.decode(fabStagedRaw)
+  assert(message: fabStagedRaw) { fabStagedObs.error == null }
+  let fabStagedDone = nextState(stepOf(f, fabStagedPostMerge, ev("tick"), fabStagedRaw))
+  let fabStagedPRs: {{prs: [{{number: Int!, body: String!}}!]!}}! = JSON.decode(fabStagedDone)
+  assert(message: fabStagedDone) {
+    fabStagedPRs.prs.find { p => p.number == 10 }!.body == "API feature."
+  }
+  let fabStagedCanned = nextState(stepOf(f, fabStagedPostMerge, ev("tick"), '''
+    {"pulls":[{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"main","layer":2,"number":10,"url":"u10","state":"OPEN","draft":false,"head":"e3"}],
+     "opProgress":[{"op":"update","id":"pr:vito/fab#10","number":10,"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","from":"fab/u2/stage-1","fromHead":"e3","expectedHead":"e2","pushed":true,"applied":true,"cleaned":true}]}
+  '''))
+  let fabStagedCannedPRs: {{prs: [{{number: Int!, body: String!}}!]!}}! = JSON.decode(fabStagedCanned)
+  assert(message: fabStagedCanned) {
+    fabStagedCannedPRs.prs.find { p => p.number == 10 }!.body == "API feature."
+  }
+  let fabStagedRetry = nextState(stepOf(f, fabStagedPostMerge, ev("tick"), '''
+    {"pulls":[],
+     "opProgress":[{"op":"update","id":"pr:vito/fab#10","number":10,"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","from":"fab/u2/stage-1","fromHead":"e3","expectedHead":"e2","pushed":true,"applied":true,"cleaned":true}]}
+  '''))
+  let fabStagedRetryPRs: {{prs: [{{number: Int!, body: String!}}!]!}}! = JSON.decode(fabStagedRetry)
+  assert(message: fabStagedRetry) {
+    fabStagedRetryPRs.prs.find { p => p.number == 10 }!.body == "API feature."
+  }
+
+  # R6-#1c: Restacking a Fab-authored PR onto an open PR via updatePullRequest(base:)
+  # without body: on stack=="unsupported" prepends Depends on #20 atop live prose
+  # in a single gh pr edit (no second compose_full edit from finishDelivery) and
+  # keeps synced.body updated.
+  let fabRestackState = '''
+    {"schema":1,
+     "workstream":{"id":"u2","title":"Fab PR restack","brief":"Restack #10.","repo":"vito/fab","base":"main","phase":"deliver"},
+     "round":{"build":2,"gate":2,"kickbacks":0},
+     "synced":1,
+     "stack":"unsupported",
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/u2/prereq","base":"main","title":"Prereq","body":"Helper.","head":"p1"},
+       {"layer":2,"branch":"fab/u2/feat","base":"fab/u2/prereq","title":"API feature","body":"API feature.","head":"e2"}
+     ]},
+     "prs":[
+       {"id":"pr:vito/fab#20","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/prereq","base":"main","layer":1,"title":"Prereq","body":"Helper.","number":20,"url":"u20","state":"OPEN","draft":true,"head":"p1","pinnedHead":"p1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"p1","lastSyncedHead":"p1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"main","layer":2,"title":"API feature","body":"API feature.","number":10,"url":"u10","state":"OPEN","draft":true,"head":"e2","pinnedHead":"e2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"e2","lastSyncedHead":"e2","lastSyncedRound":1}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#10","number":10,"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/u2/feat","base":"fab/u2/prereq"}
+     ]}
+  '''
+  let fabRestackGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*'/heads/fab/u2/feat '*) echo e2 ;;
+      'pr view 20 '*) printf '20\tu20\tOPEN\ttrue\tp1\tmain\n' ;;
+      'pr view 10 '*state,isDraft,baseRefName*) echo OPEN true main ;;
+      'pr view 10 '*--json\ body*) printf 'API feature.\n\nOwner note.\n\n<!-- fab:footer:start -->\nold\n<!-- fab:footer:end -->\n' ;;
+      'pr edit 10 --repo vito/fab --base fab/u2/prereq --body-file /tmp/body.md')
+        grep -q '^Depends on #20$' /tmp/body.md || { echo "missing Depends on #20: $(cat /tmp/body.md)" >&2; exit 1; }
+        grep -q 'API feature.' /tmp/body.md || { echo "lost Fab body: $(cat /tmp/body.md)" >&2; exit 1; }
+        grep -q 'Owner note.' /tmp/body.md || { echo "lost live owner edit: $(cat /tmp/body.md)" >&2; exit 1; }
+        ;;
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\ttrue\te2\tfab/u2/prereq\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let fabRestackRaw = f.deliverWith(state: fabRestackState, gh: fabRestackGh, link: true)
+  let fabRestackObs: {{error: String}}! = JSON.decode(fabRestackRaw)
+  assert(message: fabRestackRaw) { fabRestackObs.error == null }
+  let fabRestacked = nextState(stepOf(f, fabRestackState, ev("tick"), fabRestackRaw))
+  let fabRestackedPRs: {{prs: [{{number: Int!, base: String!, body: String!}}!]!}}! = JSON.decode(fabRestacked)
+  assert(message: fabRestacked) {
+    let p10 = fabRestackedPRs.prs.find { p => p.number == 10 }!
+    p10.base == "fab/u2/prereq" and p10.body == "Depends on #20\n\nAPI feature."
+  }
+
   # R4-#4: opProgress finalizer matches numbered PRs strictly by pid/number,
   # never mutating a historical MERGED PR #5 sharing the same branch as #10.
   let sameBranchHist = '''

@@ -1226,7 +1226,12 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
           synced.title = layerTitle(after, l)
         }
         if (actObj != null and actObj!.updateBody) {
-          if (actObj!.description != "") { synced.body = actObj!.description }
+          if (actObj!.description != "") {
+            synced.body = actObj!.description
+          } else if (after.stack == "unsupported" and synced.descriptionPolicy != "preserve" and synced.body != "") {
+            let depBase = if (p.base != "") { p.base } else if (actObj!.base != "") { actObj!.base } else { synced.base }
+            synced.body = syncDependsPrefix(after, depBase, synced.body)
+          }
           if (actObj!.images != "") { synced.images = actObj!.images }
         } else if (actObj == null and synced.descriptionPolicy != "preserve" and l != null) {
           synced.body = layerDescription(after, l)
@@ -1242,6 +1247,10 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
         synced.lastSyncedRound = r.state.round.gate
         synced.lastSyncedHead = effHead
         if (synced.descriptionPolicy != "preserve") {
+          if (after.stack == "unsupported" and synced.body != "") {
+            let depBase = if (p.base != "") { p.base } else if (actObj != null and actObj!.base != "") { actObj!.base } else { synced.base }
+            synced.body = syncDependsPrefix(after, depBase, synced.body)
+          }
           synced.lastSyncedFooter = if (actObj != null and actObj!.footer != "") { actObj!.footer } else if (l != null) { footerFor(after, prov, l, null) } else { synced.lastSyncedFooter }
         }
       } else if (act == "push") {
@@ -1287,9 +1296,12 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen:
             q.base = resolveBaseBranch(r.state, doneOp!.base!)
           }
           let l = layersOf(r.state).find { x => x.branch == q.branch }
+          let opAct = plannedActs.find { a => (q.number != null and a.number == q.number) or a.branch == q.branch }
           if (doneOp!.body != null) {
             q.body = if (q.descriptionPolicy == "preserve") { doneOp!.body! } else if (l != null) { layerDescriptionForBase(r.state, l!, q.base, doneOp!.body!) } else { doneOp!.body! }
             if (doneOp!.images != "") { q.images = doneOp!.images }
+          } else if (r.state.stack == "unsupported" and q.descriptionPolicy != "preserve" and q.body != "" and (doneOp!.from != "" or (doneOp!.base != null and doneOp!.base! != "") or (opAct != null and (opAct!.action == "footer" or (opAct!.action == "edit" and opAct!.updateBody))))) {
+            q.body = syncDependsPrefix(r.state, q.base, q.body)
           }
           if (q.descriptionPolicy != "preserve" and l != null) {
             q.lastSyncedFooter = footerFor(r.state, prov, l!, null)
@@ -1984,6 +1996,21 @@ let layerTitle(s: State!, l: Layer!): String! {
     return t
   }
   if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title.trimSpace }
+}
+
+# Reconcile a Fab-authored PR body's leading "Depends on #N" line on
+# stack=="unsupported" without ever synthesizing "(No description supplied.)"
+# for adopted/empty bodies.
+let syncDependsPrefix(s: State!, baseBr: String!, existingBody: String!): String! {
+  let own = stripDependsPrefix(existingBody.trimSpace).trimSpace
+  if (own == "") { return "" }
+  if (s.stack == "unsupported" and baseBr != "") {
+    let bp = latestPull(s, baseBr)
+    if (bp != null and bp.state == "OPEN" and !bp.retired and bp.number != null) {
+      return [dependsLine(bp.number!), "", own].join("\n")
+    }
+  }
+  own
 }
 
 let layerDescriptionForBase(s: State!, l: Layer!, baseBr: String!, rawBody: String!): String! {
