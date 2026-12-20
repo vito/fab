@@ -18,19 +18,59 @@ Look at the verdict for the current head, not just the number of findings.
   explicitly deliver without a verdict. If no finder finished, the step
   fails instead. Resuming a paused reviewer continues the same attempt.
 
-The first review covers the full change. Follow-ups normally recheck prior
-findings and review the delta since the last verdict. A changed merge base,
-changed intermediate stack heads or rewritten stack top triggers full review.
-On a delta review, a serious new discovery outside the delta is an owner
-advisory, not an automatic repair request. Steer for more work if needed.
+## Operation-aware gate scoping
+
+The gate scopes review automatically to what the current round's delivery
+operations actually changed over the workstream's single linear PR chain:
+
+- **New PR or full stack:** reviews `base..top` across all active layers.
+- **Incremental fix on an external PR (`rebase: false`):** reviews
+  `pinnedHead..stagedHead` with the full PR tree checked out in the reviewer
+  workspace for context, so Fab gates the new fix without re-reviewing
+  pre-existing lines.
+- **Partial stack edit (e.g., layers 2–3 of 3):** reviews
+  `unchangedBelowHead..top`, omitting untouched lower layers from the diff
+  range and layer list (unless an untouched lower layer still holds an open
+  BLOCK finding from the prior round).
+- **Rebase (`rebase: true`):** computes and supplies a `git range-diff`
+  against the pre-rebase commits so reviewers focus on conflict resolutions,
+  altered or dropped hunks, and semantic drift rather than re-reviewing
+  unchanged commits.
+- **Metadata-only edit (no commit changes):** skips code review finders and
+  proceeds straight to Delivery Preview or Deliver (when there is no prior
+  BLOCK to recheck).
+- **Review-only run (`reviewOnly: true`):** reviews the full PR or stack diff
+  (`pr.base..pr.head`) without spawning a builder, writes the private final
+  report, and transitions directly to Done with zero GitHub writes (on PASS or
+  BLOCK). Steer the workstream later to enter Build and implement fixes.
+
+On follow-up rounds after a verdict, Fab rechecks prior findings and reviews
+the delta since the last verdict when stack boundaries and branches match. A
+changed merge base, changed intermediate stack heads or rewritten stack top
+resets the delta baseline. On a delta review, a serious new discovery outside
+the delta is an owner advisory, not an automatic repair request. Steer for
+more work if needed.
 
 ## Know what gets published
 
-**After PASS, Fab publishes the draft PR without waiting for your review.**
-Treat descriptions and screenshots as public. Set any attachment restrictions
-in the brief before starting work. For branches without a PR, **Planned**
-can show proposed body text, including image paths, not the images. It
-isn't an approval step.
+**Low-risk draft and fast-forward operations auto-deliver after PASS;
+consequential operations pause in Delivery Preview.**
+
+- **Auto-deliver (no extra prompt):** opening new owned draft PRs, updating
+  owned draft PRs, fast-forwarding (`rebase: false`) an assigned external or
+  ready PR, and closing owned drafts created by this workstream.
+- **Delivery Preview (owner approval in Needs you):** force-pushing
+  (`rebase: true`) an external or ready PR, retargeting an external PR's base,
+  editing the title or body of an external or `preserve` PR, closing an
+  external or ready PR, or mutating any PR not in the workstream's initial
+  assignment. Delivery Preview verifies live GitHub state before applying and
+  offers **Deliver**, **Steer**, or **Abandon**; if the PR drifts before
+  confirmation, Fab refreshes the preview rather than writing blindly.
+
+Treat descriptions and screenshots on managed PRs as public. Set any
+attachment restrictions in the brief before starting work. For branches
+without a PR, **Planned** can show proposed body text, including image paths,
+not the images. It isn't an approval step.
 
 The footer includes trace links, then the latest verdict with every open
 finding: an identifier like `R4-F1` (round 4, finding 1), its location at

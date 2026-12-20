@@ -713,23 +713,25 @@ type alias Edge =
 
 edges : List Edge
 edges =
-    [ Edge "intake" "build" "M170 77 V115" "Launch builder"
+    [ Edge "intake" "build" "M170 77 V115" "Launch builder (new PR, linear stack, or seeded PRs)"
+    , Edge "intake" "gate" "M215 58 H256 Q273 58 273 75 V193 Q273 210 256 210 H214" "Review-only run on existing PRs (skips build)"
     , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
-    , Edge "build" "gate" "M170 153 V191" "Valid push at turn end · even if blocked"
+    , Edge "build" "gate" "M170 153 V191" "Valid push or patch op at turn end · even if blocked"
     , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Agreed answer or design · builder finishes with cited results and a private report"
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · bad plan · missing push without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Kick back once more · Steer"
-    , Edge "gate" "deliver" "M170 229 V275" "PASS · Accept risk and deliver a draft · Deliver anyway as a draft"
+    , Edge "gate" "deliver" "M170 229 V275" "PASS · Metadata-only edit · Accept risk and deliver a draft · Deliver anyway as a draft"
+    , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Review-only run finishes with private report · zero GitHub writes"
     , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails"
     , Edge "deliver" "failed" "M119 294 H93" "Delivery fails"
-    , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
-    , Edge "deliver" "done" "M170 313 V367" "Fab sees every PR merged"
-    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task · even an answer routed here"
+    , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer (including from Delivery Preview)"
+    , Edge "deliver" "done" "M170 313 V367" "Every owned PR merged · or external-only updates verified"
+    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task or implements fixes after a review-only run · even an answer routed here"
     , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
     , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair"
     , Edge "build" "abandoned" "M126 134 H18 Q4 134 4 150 V340 Q4 353 20 353 H55 V365" "Abandon while waiting on a blocking question"
     , Edge "gate" "abandoned" "M126 210 H20 Q4 210 4 226 V340 Q4 353 20 353 H55 V365" "Stop after third BLOCK"
-    , Edge "deliver" "abandoned" "M148 313 Q148 350 90 350 V365" "Abandon · optionally close owned drafts"
+    , Edge "deliver" "abandoned" "M148 313 Q148 350 90 350 V365" "Abandon · optionally close owned drafts (external PRs untouched)"
     , Edge "failed" "abandoned" "M46 313 V365" "Abandon instead of Retry"
     , Edge "failed" "deliver" "M93 294 H119" "Retry delivery"
     ]
@@ -739,10 +741,10 @@ stay : String -> String
 stay here =
     case here of
         "intake" -> "Steer adds to the brief"
-        "build" -> "Saving a result alone doesn’t finish the task. No push + own blocking question: wait. Steers queue until last answer."
-        "gate" -> "Third BLOCK: owner decides. No verdict: Rerun the gate."
-        "deliver" -> "Owner merges · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
-        "done" -> "After a merge the reporter may still be writing"
+        "build" -> "One PR or one linear stack per workstream. Saving a result alone doesn’t finish the task. No push + own blocking question: wait. Steers queue until last answer."
+        "gate" -> "Scoped to what changed (delta, partial stack, or range-diff on rebase); metadata-only skips finders. Third BLOCK: owner decides. No verdict: Rerun the gate."
+        "deliver" -> "Consequential edits pause for Delivery Preview (Deliver, Steer, or Abandon). Owner merges owned PRs · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
+        "done" -> "After a merge or review-only pass the reporter may still be writing"
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
         _ -> "Awaiting Retry or Abandon · TASK still open"
 
