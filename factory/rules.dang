@@ -1095,6 +1095,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
+  r.state.round.closeFloor = 0
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
@@ -1603,6 +1604,9 @@ let pullId(p: Pull!, fallbackRepo: String!): String! {
 # get explicit identity, ownership, descriptionPolicy, createdBranch and
 # per-PR sync metadata without losing data.
 let migrateState(s: State!): State! {
+  # Older assignments didn't distinguish Retry from Steer. Don't revive
+  # destructive ops already discarded under the previous rules.
+  if (s.round.closeFloor == null) { s.round.closeFloor = s.round.assignment }
   if (s.prs.isEmpty) { return s }
   let wsRepo = repoSlug(s.workstream.repo)
   let next = s
@@ -2420,12 +2424,15 @@ let forSteer(s: State!): State! {
     }
     s.plan = p0
   }
+  s.round.assignment += 1
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
     s.ownerRepair = null
     s.round.build += 1
+    s.round.closeFloor = 0
+  } else {
+    s.round.closeFloor = s.round.assignment
   }
-  s.round.assignment += 1
   s
 }
 
@@ -2986,7 +2993,11 @@ let trackedPRsSummary(s: State!): [String!]! {
 
 let pendingOpsSummary(s: State!): [String!]! {
   let pending = s.pendingOps.filter { op =>
-    !op.applied and ((op.op != "update" and op.op != "close") or resolveTrackedPull(s.prs, pendingOpSelector(op)) != null)
+    # replacementState retires closing PRs from the checkout graph before
+    # the close has actually been applied. Still show those operations.
+    !op.applied and (if (op.op == "close") {
+      s.prs.any { p => p.number != null and (p.state == "" or p.state == "OPEN") and opTargetsPull(repoSlug(s.workstream.repo), op, p) }
+    } else { op.op != "update" or resolveTrackedPull(s.prs, pendingOpSelector(op)) != null })
   }
   if (pending.isEmpty) { return [] }
   let lines = ["", "Queued delivery operations already recorded for this round (kept unless you update or withdraw them):"]

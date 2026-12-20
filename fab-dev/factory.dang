@@ -6352,13 +6352,36 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
     '''"pendingOps":[\n       {"op":"close","id":"pr:vito/fab#7","branch":"fab/ck/fix","repo":"vito/fab","headRepo":"vito/fab","number":7,"reason":"Old plan.","pushed":true,"cleaned":true}\n     ]''',
     '''"pendingOps":[]''',
   )
+  # Session loss, unlike a steer, must show the close in the replacement
+  # task even though the closing PR is excluded from the checkout graph.
+  let replaceOps = `[{"op":"open","branch":"fab/ck/v2","base":"main","title":"V2","body":"New."},{"op":"close","pr":"#7","reason":"Old plan."}]`
+  let replacement = f.replacementTask(state: r9CloseBuildState, kickback: false, ops: replaceOps, sameRound: true, dropCloses: false)
+  assert(message: "missing queued operations in replacement task") {
+    replacement.contains(`openPullRequest(branch: "fab/ck/v2"`)
+      and replacement.contains(`closePullRequest(pr: "#7", reason: "Old plan.")`)
+  }
+
+  # After a missing push, Retry changes assignment but not the assignment
+  # floor used by Store.delivery. Replaying both ops leaves just one root.
+  let settleV2 = `{"builderState":"IDLE","baseHead":"b0","ops":${replaceOps},"branchHeads":[{"repo":"vito/fab","branch":"fab/ck/v2","head":""}]}`
+  let missedPush = stepOf(f, r9CloseBuildState, settledEv(builderH), settleV2)
+  assert(message: missedPush) { parsed(missedPush).state.failure.error!.contains("without pushing to fab/ck/v2") }
+  let retried = nextState(stepOf(f, nextState(missedPush), answerEv(parsed(missedPush).questions[0]!.id, "Retry"), none))
+  let retryInfo: {{round: {{assignment: Int!, closeFloor: Int!}}!}}! = JSON.decode(retried)
+  assert(message: retried) { retryInfo.round.assignment == 1 and retryInfo.round.closeFloor == 0 }
+  let pushedV2 = nextState(stepOf(f, retried, settledEv(builderH), settleV2.replace(`"head":""`, `"head":"h2"`)))
+  let v2: {{pendingOps: [{{op: String!, number: Int}}!]!}}! = JSON.decode(pushedV2)
+  assert(message: pushedV2) {
+    phaseOf(pushedV2) == "gate" and v2.pendingOps.any { op => op.op == "close" and op.number == 7 }
+  }
+
   let r9MidSteerRaw = stepOf(f, r9CloseBuildState, steerEv("Actually keep #7 and fix the bug"), '''{"builderState":"IDLE"}''')
   let r9MidSteerState = nextState(r9MidSteerRaw)
-  let r9MidRound: {{round: {{build: Int!, assignment: Int!}}!}}! = JSON.decode(r9MidSteerState)
+  let r9MidRound: {{round: {{build: Int!, assignment: Int!, closeFloor: Int!}}!}}! = JSON.decode(r9MidSteerState)
   assert(message: r9MidSteerRaw) {
     phaseOf(r9MidSteerState) == "build"
       and r9MidRound.round.build == 1
-      and r9MidRound.round.assignment == 1
+      and r9MidRound.round.assignment == 1 and r9MidRound.round.closeFloor == 1
   }
   let r9MidRepCloseOnly = f.replacementTask(
     state: r9MidSteerState,
