@@ -362,9 +362,13 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
-      if (w == "deliver" and s.synced < s.round.gate) {
+      let enteringDeliver = e.kind == "answered" and {
+        let q = questionOf(s, e.question ?? "")
+        q != null and (q.kind == "gate-cap" or q.kind == "gate-incomplete") and optionIndex(q, e.answer ?? "") == 1
+      }
+      if ((w == "deliver" and s.synced < s.round.gate) or enteringDeliver) {
         s = refreshMerges(s, "gate", null, [])
-      } else if (s.gateWork == null or w == "liveness") {
+      } else if (s.gateWork == null or w == "liveness" or (w == "gate" and !s.pendingOps.isEmpty)) {
         s = refreshMerges(s, w, submitted.plan, submitted.ops)
       }
       observe(s, e, prov)
@@ -560,7 +564,14 @@ type Factory {
     let e: Event! = JSON.decode(event)
     if (busyBuilder(s, e, builderState) != null) { return state }
     let w = workFor(s, e)
-    let effWork = if (w == "deliver" and s.synced < s.round.gate) { "gate" } else { w }
+    let enteringDeliver = e.kind == "answered" and {
+      let q = questionOf(s, e.question ?? "")
+      q != null and (q.kind == "gate-cap" or q.kind == "gate-incomplete") and optionIndex(q, e.answer ?? "") == 1
+    }
+    let effWork = if ((w == "deliver" and s.synced < s.round.gate) or enteringDeliver) { "gate" } else { w }
+    if (s.gateWork != null and w != "liveness" and !(w == "gate" and !s.pendingOps.isEmpty) and !enteringDeliver) {
+      return state
+    }
     JSON.encode(refreshMerges(s, effWork, e.delivery.plan, e.delivery.ops, gh))
   }
 
@@ -585,23 +596,32 @@ type Factory {
   }
 
   let discoverMerges(s: State!, proposed: Plan, ops: [DeliveryOp!]! = [], gh: File = null): [Pull!]! {
+    let numbered = s.prs.filter { p => p.number != null and !p.retired and (p.state == "OPEN" or p.state == "CLOSED") }
+    if (numbered.isEmpty) { return [] }
     let current = layersOf(s)
     let incoming = proposed.layers ?? []
     let opBranches = ops.map { op => op.branch.trimSpace }.filter { b => b != "" }
-    let trackedBranches = activeOpenPulls(s).filter { p => p.number != null }.map { p => p.branch }
-    let hasOps = !ops.isEmpty or !s.pendingOps.isEmpty
-    if (current.length < 2 and incoming.length < 2 and !hasOps) { return [] }
-    let merged: [Pull!]! = []
-    let branches = (current.map { l => l.branch } + incoming.map { l => l.branch } + opBranches + trackedBranches).uniq
+    let pendingBranches = s.pendingOps.map { op => op.branch.trimSpace }.filter { b => b != "" }
+    let trackedBranches = numbered.map { p => p.branch }
+    let updated: [Pull!]! = []
+    let branches = (current.map { l => l.branch } + incoming.map { l => l.branch } + opBranches + pendingBranches + trackedBranches).uniq
     branches.each { branch =>
       let p = latestPull(s, branch)
       # A closed PR can be reopened and merged outside the workstream.
       if (p != null and p.number != null and (p.state == "OPEN" or p.state == "CLOSED")) {
         let now = pullAction(s, LayerAction(layer: p.layer, repo: prRepo(s, p), headRepo: prHeadRepo(s, p), branch: branch, base: p.base, title: p.title, number: p.number, action: "view"), gh)
-        if (now.state == "MERGED") { merged += [now] }
+        if (now.state == "MERGED") {
+          updated += [now]
+        } else if (now.state == "OPEN" and p.state == "OPEN" and (now.draft != p.draft or (now.base != "" and now.base != p.base))) {
+          # Keep live draft and base fresh without clobbering pinned heads or sync metadata.
+          let refreshed = p
+          refreshed.draft = now.draft
+          if (now.base != "") { refreshed.base = now.base }
+          updated += [refreshed]
+        }
       }
     }
-    merged
+    updated
   }
 
   # ---------------------------------------------------------------- observe

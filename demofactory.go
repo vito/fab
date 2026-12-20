@@ -527,11 +527,19 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			s.Report = nil
 		}
 		if len(s.PendingOps) > 0 {
+			fromPreview := false
+			for _, q := range s.Questions {
+				if q.Kind == "delivery-preview" {
+					fromPreview = true
+					break
+				}
+			}
 			kept := make([]pendingOpRecord, 0, len(s.PendingOps))
 			for _, op := range s.PendingOps {
-				if op.Op != "close" && !op.Applied {
-					kept = append(kept, op)
+				if op.Applied || op.Op == "close" || (fromPreview && op.Op == "update") {
+					continue
 				}
+				kept = append(kept, op)
 			}
 			s.PendingOps = kept
 		}
