@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -677,6 +678,136 @@ func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 	call(t, srv, "POST", wsURL("dagger/receiver-fix")+"/adopt", map[string]any{"pr": "#15509"}, 202, &adoptedEv)
 	if adoptedEv.Event.Kind != "adopt" {
 		t.Fatalf("expected adopt event, got %+v", adoptedEv.Event)
+	}
+}
+
+func TestCreateWorkstreamReviewOnly(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{Reporter: true})
+	r, ctx := newTestRunner(t, e)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	gh := &fakeResolverGitHub{
+		details: map[string]PullDetails{
+			"dagger/dagger#15509": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15509,
+				URL: "https://github.com/dagger/dagger/pull/15509", Branch: "fix-inline-module-receiver",
+				Base: "main", Head: "1111111111111111111111111111111111111111", State: "OPEN", Draft: false, Title: "Fix inline module receiver",
+			},
+			"dagger/dagger#15510": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15510,
+				URL: "https://github.com/dagger/dagger/pull/15510", Branch: "fix-inline-module-tests",
+				Base: "fix-inline-module-receiver", Head: "2222222222222222222222222222222222222222", State: "OPEN", Draft: true, Title: "Add receiver tests",
+			},
+		},
+	}
+	r.GitHub = gh
+
+	// 1. reviewOnly without prs is refused with 400.
+	var missingErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path":       "dagger/no-prs",
+		"title":      "Review without PRs",
+		"repo":       "dagger/dagger",
+		"reviewOnly": true,
+	}, 400, &missingErr)
+	if !strings.Contains(missingErr.Error, "reviewOnly requires") {
+		t.Fatalf("expected reviewOnly requires error, got %q", missingErr.Error)
+	}
+
+	// 2. reviewOnly with a 2-PR stack enters gate directly without spawning a
+	// builder, produces report.html, and finishes in done with zero GitHub writes.
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path":       "dagger/review-stack",
+		"title":      "Review receiver PR stack",
+		"brief":      "Check correctness and edge cases.",
+		"prs":        []string{"dagger/dagger#15510", "https://github.com/dagger/dagger/pull/15509"},
+		"reviewOnly": true,
+	}, 201, &created)
+	if created.Workstream.Repo != "dagger/dagger" || created.Workstream.Base != "main" {
+		t.Fatalf("inferred repo/base = %q/%q, want dagger/dagger/main", created.Workstream.Repo, created.Workstream.Base)
+	}
+
+	eventually(t, "review-only finishes in done with report", func() bool {
+		w, _, err := r.Store.Workstream(t.Context(), "dagger/review-stack")
+		if err != nil || w.Phase != "done" {
+			return false
+		}
+		reps, err := r.Store.Reports(t.Context(), "dagger/review-stack")
+		return err == nil && len(reps) == 1 && reps[0].Name == "report.html"
+	})
+
+	// Verify no builder was spawned and the TASK is DONE with both PR URLs.
+	agents, err := r.Store.Agents(t.Context(), "dagger/review-stack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range agents {
+		if a.Role == "builder" {
+			t.Fatalf("review-only workstream unexpectedly spawned builder: %+v", a)
+		}
+	}
+	_, rawState, err := r.Store.Workstream(t.Context(), "dagger/review-stack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Workstream struct {
+			ReviewOnly bool `json:"reviewOnly"`
+		} `json:"workstream"`
+		PRs []trackedPull `json:"prs"`
+	}
+	if err := json.Unmarshal(rawState, &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Workstream.ReviewOnly {
+		t.Fatalf("expected reviewOnly=true in state before steer")
+	}
+	if len(st.PRs) != 2 || st.PRs[0].LastReviewedHead != "" {
+		t.Fatalf("unexpected seeded review-only PRs: %+v", st.PRs)
+	}
+	task, _, err := r.Store.Note(t.Context(), "dagger/review-stack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != "DONE" || len(task.Evidence) != 2 {
+		t.Fatalf("expected DONE task with 2 PR URLs, got status=%s evidence=%v", task.Status, task.Evidence)
+	}
+
+	// 3. Steering the review-only workstream later transitions it into build
+	// normally, clears reviewOnly, spawns a builder, and reopens the TASK.
+	call(t, srv, "POST", wsURL("dagger/review-stack")+"/steer", map[string]any{
+		"text": "Implement fixes for the review findings.",
+	}, 202, nil)
+	eventually(t, "steered review-only enters build with builder", func() bool {
+		as, err := r.Store.Agents(t.Context(), "dagger/review-stack")
+		if err != nil {
+			return false
+		}
+		for _, a := range as {
+			if a.Role == "builder" {
+				return true
+			}
+		}
+		return false
+	})
+	_, afterRaw, err := r.Store.Workstream(t.Context(), "dagger/review-stack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterSt struct {
+		Workstream struct {
+			ReviewOnly bool `json:"reviewOnly"`
+		} `json:"workstream"`
+	}
+	if err := json.Unmarshal(afterRaw, &afterSt); err != nil {
+		t.Fatal(err)
+	}
+	if afterSt.Workstream.ReviewOnly {
+		t.Fatalf("expected reviewOnly=false after steering into build")
 	}
 }
 

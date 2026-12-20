@@ -1086,6 +1086,10 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 	w.seedPulls = make([]trackedPull, 0, len(ordered))
 	for _, d := range ordered {
 		num := d.Number
+		lastReviewed := d.Head
+		if w.ReviewOnly {
+			lastReviewed = ""
+		}
 		w.seedPulls = append(w.seedPulls, trackedPull{
 			ID:                fmt.Sprintf("pr:%s#%d", d.Repo, num),
 			Repo:              d.Repo,
@@ -1104,7 +1108,7 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 			DescriptionPolicy: "preserve",
 			CreatedBranch:     &created,
 			Assigned:          &assigned,
-			LastReviewedHead:  d.Head,
+			LastReviewedHead:  lastReviewed,
 			LastSyncedHead:    d.Head,
 			LastSyncedRound:   &zero,
 		})
@@ -1114,6 +1118,9 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 
 // Create records a new workstream and runs its first step.
 func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
+	if w.ReviewOnly && len(w.PRs) == 0 {
+		return w, ErrInvalidWorkstream{"reviewOnly requires at least one pull request in prs"}
+	}
 	if len(w.PRs) > 0 {
 		if err := r.resolveSeedPRs(ctx, &w); err != nil {
 			return w, err

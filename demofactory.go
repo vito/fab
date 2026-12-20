@@ -46,13 +46,13 @@ func (NoSessions) Session(context.Context, string) (*Client, error) {
 
 func (NoSessions) Release(string) {}
 
-// demoMachine is factory.machine's table (contract v0's 14 transitions).
+// demoMachine is factory.machine's table.
 var demoMachine = Machine{
 	Phases: Phases,
 	Next: map[string][]string{
-		"intake":  {"build", "failed"},
+		"intake":  {"build", "gate", "failed"},
 		"build":   {"gate", "done", "failed", "abandoned"},
-		"gate":    {"build", "deliver", "failed", "abandoned"},
+		"gate":    {"build", "deliver", "done", "failed", "abandoned"},
 		"deliver": {"done", "build", "failed", "abandoned"},
 		"done":    {"build"},
 		"failed":  {"build", "gate", "deliver", "abandoned"},
@@ -88,9 +88,10 @@ type demoState struct {
 		Phase  string     `json:"phase"`
 		Images []ImageRef `json:"images,omitempty"`
 		// The model its agents get, kept as the factory keeps it.
-		Model    string `json:"model"`
-		Provider string `json:"provider"`
-		Effort   string `json:"effort"`
+		Model      string `json:"model"`
+		Provider   string `json:"provider"`
+		Effort     string `json:"effort"`
+		ReviewOnly bool   `json:"reviewOnly,omitempty"`
 	} `json:"workstream"`
 	Agents    []StateAgent     `json:"agents"`
 	PRs       []map[string]any `json:"prs"`
@@ -277,6 +278,11 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		}
 		move("abandoned", "abandoned by the owner")
 	case "created":
+		if s.Workstream.ReviewOnly {
+			move("gate", "review-only workstream: entering gate without a builder")
+			res.Again = true
+			break
+		}
 		move("build", "trivial lane: the brief names one unit")
 		s.Round.Build = 1
 		// Simulate a plan while the builder is still running.
@@ -331,7 +337,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			move("gate", fmt.Sprintf("build round %d pushed %s", s.Round.Build, what))
 			res.Again = true // the gate runs in its own tick
 		case "gate":
-			incomplete := !f.NoToken && !isDemoPreviewBrief(s.Workstream.Brief) && s.Round.Gate == 1 && len(s.Gates) == 0
+			incomplete := !f.NoToken && !s.Workstream.ReviewOnly && !isDemoPreviewBrief(s.Workstream.Brief) && s.Round.Gate == 1 && len(s.Gates) == 0
 			if incomplete {
 				ask("gate-incomplete", "The gate reached no verdict. Rerun it, or deliver anyway?", gateOpts...)
 				break
@@ -339,6 +345,21 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			stack := len(layers()) > 1
 			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0, stack)
 			s.Gates = append(s.Gates, demoGate{Stack: stack, Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
+			if s.Workstream.ReviewOnly {
+				move("done", fmt.Sprintf("review-only gate round %d: PASS (no GitHub changes)", s.Round.Gate))
+				if f.Reporter {
+					spawn("report", "")
+					s.Report = &struct {
+						Handle string `json:"handle"`
+						Round  int    `json:"round"`
+						Status string `json:"status"`
+					}{s.Waiting, s.Round.Gate, "writing"}
+					note(fmt.Sprintf("reporter %s is writing the final report for gate round %d", s.Waiting, s.Round.Gate))
+				} else {
+					keepReport()
+				}
+				break
+			}
 			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
 			if len(s.PendingOps) > 0 && isDemoPreviewBrief(s.Workstream.Brief) {
 				ask("delivery-preview", demoPreviewQuestionText(s.PendingOps), "Deliver", "Steer", "Abandon")
@@ -522,6 +543,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		}
 		// Anywhere else, the steer reopens build with a fresh builder on the
 		// branch head (the last one may be gone with its session).
+		s.Workstream.ReviewOnly = false
 		if p := s.Workstream.Phase; p == "deliver" || p == "done" {
 			s.Round.Kickbacks = 0
 			s.Report = nil

@@ -176,11 +176,12 @@ type Workstream struct {
 	// WaitingOn projects state.waitingOn: the builder has stopped for
 	// these notes, distinct from a TASK being blocked while work runs.
 	WaitingOn []string `json:"waitingOn,omitempty"`
-	// PRs and Adopt are creation-only inputs for seeding a workstream from
-	// existing GitHub pull requests (PR URLs or owner/repo#N).
-	PRs       []string      `json:"-"`
-	Adopt     bool          `json:"-"`
-	seedPulls []trackedPull // resolved at creation
+	// PRs, Adopt and ReviewOnly are creation-only inputs for seeding a workstream
+	// from existing GitHub pull requests (PR URLs or owner/repo#N).
+	PRs        []string      `json:"-"`
+	Adopt      bool          `json:"-"`
+	ReviewOnly bool          `json:"-"`
+	seedPulls  []trackedPull // resolved at creation
 	original  string        // before a move; files stay there
 
 	acceptedVersion string // creation only: adopt this exact accepted proposal
