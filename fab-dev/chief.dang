@@ -574,6 +574,10 @@ let checkChief(fabSvc: Service!): String! {
   let prRef = "vito/fab#" + (prNumMatch!.captures[0] ?? "")
   let fromPr = f.startWorkstream(path: "fab/chief/from-pr", title: "Update existing PR", brief: "Follow up on PR.", prs: [prRef], adopt: false)
   assert(message: fromPr) { fromPr.contains("started fab/chief/from-pr: Update existing PR · vito/fab@main") }
+  let roNoPr = f.startWorkstream(path: "fab/chief/ro-no-pr", title: "Review only", brief: "No PRs.", repo: "vito/fab", reviewOnly: true) rescue { err: Error! => err.message }
+  assert(message: roNoPr) { roNoPr.contains("reviewOnly requires prs") }
+  let roPr = f.startWorkstream(path: "fab/chief/ro-pr", title: "Review PR only", brief: "Audit PR.", prs: [prRef], reviewOnly: true)
+  assert(message: roPr) { roPr.contains("started fab/chief/ro-pr: Review PR only · vito/fab@main") }
 
   # Delivery Preview questions advertise UI-only Deliver/Abandon + steer(), and
   # answerQuestion refuses them before posting.

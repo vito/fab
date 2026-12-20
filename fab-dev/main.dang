@@ -518,6 +518,17 @@ type FabDev {
   }
 
   """
+  Operation-aware Gate scoping (incremental external delta, partial-stack lower
+  layer omission, rebase git range-diff, metadata-only finder bypass) and
+  review-only workstream entry (intake -> gate -> done with zero GitHub writes,
+  plus steering afterward into build).
+  """
+  factoryGateScopingAndReviewOnly(source: Workspace!): Void @check {
+    print(checkFactoryGateScopingAndReviewOnly(factory(ws: source), source))
+    null
+  }
+
+  """
   Internal helper invoked inside an isolated prompt-queued engine session by
   `fab probe --leased-push` (see factoryLeasedPush).
   """

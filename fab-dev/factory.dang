@@ -1155,14 +1155,18 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
     "s1",
     "s3",
   )))
-  # A BLOCK covered both branches but the repair must not recreate #11.
+  # A BLOCK covered both branches (both layers changed) but the repair must not recreate #11.
+  let buildingBoth = nextState(stepOf(f, live, settledEv(builderH), stackPlan(
+    "s1b",
+    "s3",
+  )))
   let lateBlock = JSON.encode({{
     head: "s3",
     gate: blockReport,
     legacyVerdict: "BLOCK",
     gateAgents: [{{handle: "finder", name: "general", role: "gate"}}]
   }})
-  let recorded = stepOf(f, building, ev("tick"), lateBlock)
+  let recorded = stepOf(f, buildingBoth, ev("tick"), lateBlock)
   assert { parsed(recorded).again and parsed(recorded).agents[0]!.name == "r2/general" and parsed(recorded).sends.isEmpty }
   let pending = nextState(recorded)
   let down = directory.withNewFile("gh", "#!/bin/sh\necho offline >&2; exit 1").file("gh")
@@ -1214,7 +1218,7 @@ let checkFactoryStack(f: Dagger.Factory!): String! {
     assert { task.contains("Continue only on fab/typo/2-docs") and !task.contains("1-core") and !task.contains("Push every layer") }
   }
   let original: {{lastGate: {{branches: [String!]!, boundaries: [String!]!}}!}}! = JSON.decode(nextState(repair))
-  assert { original.lastGate.branches == ["fab/typo/1-core", "fab/typo/2-docs"] and original.lastGate.boundaries == ["s1"] }
+  assert { original.lastGate.branches == ["fab/typo/1-core", "fab/typo/2-docs"] and original.lastGate.boundaries == ["s1b"] }
   let repaired = parsed(stepOf(f, nextState(repair), settledEv(builderH), stackPlan(
     "",
     "s4",
@@ -6888,4 +6892,351 @@ let checkFactoryDeliveryPreview(f: Dagger.Factory!): String! {
   }
 
   "delivery-preview: auto-deliver vs approval-required classification (all op types, owned/external, draft/ready, preserve, unassigned), live draft/base refresh, steer clearing rejected updates, tick pause, confirm Deliver -> done, and Abandon"
+}
+
+# Slice 3b verification suite: operation-aware Gate scoping (incremental delta,
+# partial stack edit, rebase range-diff, metadata-only skip) and review-only
+# workstream entry (intake -> gate -> done with zero GitHub writes, plus steer
+# afterward into build).
+let checkFactoryGateScopingAndReviewOnly(f: Dagger.Factory!, source: Workspace!): String! {
+  let scopeOf(st: String!): {{mode: String!, baseOverride: String!, baseLabel: String!, layers: [{{layer: Int!, branch: String!, head: String!}}!]!, omittedLayers: [{{layer: Int!, branch: String!, head: String!}}!]!, rebaseOldHead: String!, rebaseNewHead: String!, rebaseBranch: String!, summary: String!}}! {
+    JSON.decode(f.gateScope(state: st))
+  }
+
+  let reviewPass(head: String!, findingsJson: String! = "[]"): String! {
+    `{"head":"${head}","review":{"run":"${head}","answered":2,"complete":true,"body":"ok","findings":${findingsJson}}}`
+  }
+
+  # 1. Incremental delta gate range (pinnedHead..stagedHead) on an external PR update.
+  let extDeltaState = '''
+    {"schema":1,"workstream":{"id":"gs/ext","title":"Incremental external fix","brief":"Add nil guard.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":0,"kickbacks":0},
+     "prs":[{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-ext","base":"main","title":"Big external PR","number":10,"url":"u10","state":"OPEN","draft":false,"head":"p111111","pinnedHead":"p111111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"p111111","lastSyncedHead":"p111111","lastSyncedRound":0}],
+     "plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"feat-ext","base":"main","title":"Big external PR","head":"s222222"}]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/gs/ext/stage-1","fromHead":"s222222","expectedHead":"p111111","rebase":false}]}
+  '''
+  let extDeltaScope = scopeOf(extDeltaState)
+  assert(message: f.gateScope(state: extDeltaState)) {
+    extDeltaScope.mode == "delta"
+      and extDeltaScope.baseOverride == "p111111"
+      and extDeltaScope.layers.length == 1
+      and extDeltaScope.layers[0]!.branch == "feat-ext"
+      and extDeltaScope.omittedLayers.isEmpty
+  }
+  let extDeltaBrief = f.reviewTask(state: extDeltaState)
+  assert(message: extDeltaBrief) {
+    extDeltaBrief.contains("incremental commit addition")
+      and extDeltaBrief.contains("p111111")
+      and extDeltaBrief.contains("full PR tree for context")
+  }
+
+  # Verify real Git diff scoping with reviewer.previewTask: pinnedHead..stagedHead
+  # shows ONLY the new fix file while full PR tree stays in the workspace.
+  let gitFixture = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git"])
+    .withExec(["sh", "-ec", '''
+      git init -qb main /repo
+      cd /repo
+      git config user.name fixture
+      git config user.email fixture@example.org
+      printf 'line1\nline2\nline3\nline4\nline5\n' > app.txt
+      git add app.txt && git commit -qm 'base: initial'
+      git rev-parse HEAD > /base
+
+      git switch -qc feat-ext
+      echo 'thousands of pre-existing lines' > preexisting.txt
+      printf 'line1\nline2\nline3\nline4-pr\nline5\n' > app.txt
+      git add preexisting.txt app.txt && git commit -qm 'feat: original PR commit'
+      echo 'extra helper' > extra.txt
+      git add extra.txt && git commit -qm 'feat: add extra helper'
+      git rev-parse HEAD > /pinned
+
+      git switch -qc stage-delta
+      echo 'nil guard fix' > fix.txt
+      git add fix.txt && git commit -qm 'fix: add nil guard'
+      git rev-parse HEAD > /staged
+
+      git switch -q main
+      printf 'line1-main\nline2\nline3\nline4\nline5\n' > app.txt
+      git add app.txt && git commit -qm 'main: update line1'
+      git rev-parse HEAD > /main2
+
+      git switch -qc stage-rebase
+      echo 'thousands of pre-existing lines' > preexisting.txt
+      printf 'line1-main\nline2\nline3\nline4-pr-resolved\nline5\n' > app.txt
+      git add preexisting.txt app.txt && git commit -qm 'feat: original PR commit'
+      echo 'extra helper' > extra.txt
+      git add extra.txt && git commit -qm 'feat: add extra helper'
+      git rev-parse HEAD > /rebased
+    '''])
+  let pinnedSha = gitFixture.file("/pinned").contents.trimSpace
+  let stagedSha = gitFixture.file("/staged").contents.trimSpace
+  let main2Sha = gitFixture.file("/main2").contents.trimSpace
+  let rebasedSha = gitFixture.file("/rebased").contents.trimSpace
+  let gitRepo = gitFixture.directory("/repo").asGit
+  let deltaPrompt = reviewer.previewTask(
+    source: source,
+    head: gitRepo.ref(stagedSha),
+    base: gitRepo.ref(pinnedSha),
+    briefing: extDeltaBrief,
+    scopeNote: "Scope: incremental commit addition on #10.",
+  )
+  assert(message: deltaPrompt) {
+    deltaPrompt.contains("Files changed (1): fix.txt")
+      and !deltaPrompt.contains("preexisting.txt")
+      and deltaPrompt.contains("incremental commit addition")
+  }
+  # Full PR tree at stagedSha still contains preexisting.txt for reviewer context.
+  assert { gitRepo.ref(stagedSha).tree(discardGitDir: true).file("preexisting.txt").contents.contains("pre-existing") }
+
+  # 2. Partial-stack gate range (unchangedBelowHead..top) skipping untouched lower layers.
+  let partialStackState = '''
+    {"schema":1,"workstream":{"id":"gs/stack","title":"Three-layer stack","brief":"Edit upper layers.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":1,"kickbacks":0},
+     "lastGate":{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"},
+     "gates":[{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"}],
+     "prs":[
+       {"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s/core","base":"main","layer":1,"title":"core","body":"Core.","number":11,"url":"u11","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1},
+       {"id":"pr:vito/fab#12","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s/api","base":"fab/s/core","layer":2,"title":"api","body":"API.","number":12,"url":"u12","state":"OPEN","draft":true,"head":"h2b","pinnedHead":"h2","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h2","lastSyncedHead":"h2","lastSyncedRound":1},
+       {"id":"pr:vito/fab#13","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/s/ui","base":"fab/s/api","layer":3,"title":"ui","body":"UI.","number":13,"url":"u13","state":"OPEN","draft":true,"head":"h3b","pinnedHead":"h3","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h3","lastSyncedHead":"h3","lastSyncedRound":1}
+     ],
+     "plan":{"byBuilder":true,"layers":[
+       {"layer":1,"branch":"fab/s/core","base":"main","title":"core","body":"Core.","head":"h1"},
+       {"layer":2,"branch":"fab/s/api","base":"fab/s/core","title":"api","body":"API.","head":"h2b"},
+       {"layer":3,"branch":"fab/s/ui","base":"fab/s/api","title":"ui","body":"UI.","head":"h3b"}
+     ]}}
+  '''
+  let partialScope = scopeOf(partialStackState)
+  assert(message: f.gateScope(state: partialStackState)) {
+    partialScope.mode == "partial"
+      and partialScope.baseOverride == "h1"
+      and partialScope.layers.map { l => l.branch } == ["fab/s/api", "fab/s/ui"]
+      and partialScope.omittedLayers.map { l => l.branch } == ["fab/s/core"]
+  }
+  let partialBrief = f.reviewTask(state: partialStackState)
+  assert(message: partialBrief) {
+    partialBrief.contains("partial stack edit")
+      and partialBrief.contains("Untouched lower layer(s) omitted from this diff and layer list: fab/s/core (h1)")
+      and partialBrief.contains("- layer 1: fab/s/api")
+      and partialBrief.contains("- layer 2: fab/s/ui")
+      and !partialBrief.contains("- layer 1: fab/s/core")
+  }
+  # Finding with layer=1 in this partial round attributes to fab/s/api (#12), NOT fab/s/core (#11).
+  let partialGateStep = stepOf(f, partialStackState, ev("tick"), reviewPass("h3b", '''
+    [{"layer":1,"path":"api.go","line":10,"claim":"nit in api","evidence":"x","severity":"NIT","worth":"clarity","fix":"rename","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]
+  '''))
+  let partialGateCheck: {{lastGate: {{branches: [String!]!, boundaries: [String!]!}}!}}! = JSON.decode(nextState(partialGateStep))
+  assert(message: nextState(partialGateStep)) {
+    partialGateCheck.lastGate.branches == ["fab/s/api", "fab/s/ui"]
+      and partialGateCheck.lastGate.boundaries == ["h2b"]
+  }
+  let partialPlan = deliverPlanOf(f, nextState(partialGateStep), "")
+  let coreAct = partialPlan.find { a => a.branch == "fab/s/core" }!
+  let apiAct = partialPlan.find { a => a.branch == "fab/s/api" }!
+  assert(message: JSON.encode(partialPlan)) {
+    coreAct.action == "view"
+      and apiAct.action == "footer"
+      and apiAct.footer.contains("R2-F1")
+  }
+  # Safety check: if Round 1 BLOCKed with an open finding on layer 1 (fab/s/core),
+  # layer 1 must NOT be omitted even if its head did not move.
+  let blockLayer1State = partialStackState.replace(
+    `"lastGate":{"round":1,"head":"h3","verdict":"PASS","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"PASS"}`,
+    `"lastGate":{"round":1,"head":"h3","verdict":"BLOCK","boundaries":["h1","h2"],"branches":["fab/s/core","fab/s/api","fab/s/ui"],"report":"BLOCK","review":{"run":"r1","complete":true,"answered":2,"findings":[{"number":1,"layer":1,"section":"IMPORTANT","path":"core.go","line":5,"claim":"bug in core","evidence":"x","severity":"IMPORTANT","worth":"breaks","fix":"fix","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]}}`,
+  )
+  let blockLayer1Scope = scopeOf(blockLayer1State)
+  assert(message: f.gateScope(state: blockLayer1State)) {
+    blockLayer1Scope.mode == "full"
+      and blockLayer1Scope.layers.map { l => l.branch } == ["fab/s/core", "fab/s/api", "fab/s/ui"]
+      and blockLayer1Scope.omittedLayers.isEmpty
+  }
+
+  # 3. Rebase (rebase: true) range-diff briefing/input generation.
+  let rebaseState = `{"schema":1,"workstream":{"id":"gs/rebase","title":"Rebase external PR","brief":"Rebase onto latest main.","repo":"vito/fab","base":"main","phase":"gate"},"agents":[{"handle":"b1","role":"builder","unit":"U1"}],"round":{"build":1,"gate":0,"kickbacks":0},"prs":[{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-ext","base":"main","title":"External PR","number":10,"url":"u10","state":"OPEN","draft":false,"head":"${pinnedSha}","pinnedHead":"${pinnedSha}","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"${pinnedSha}","lastSyncedHead":"${pinnedSha}","lastSyncedRound":0}],"plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"feat-ext","base":"main","title":"External PR","head":"${rebasedSha}"}]},"pendingOps":[{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/gs/rebase/stage-1","fromHead":"${rebasedSha}","expectedHead":"${pinnedSha}","rebase":true}]}`
+  let rebaseScope = scopeOf(rebaseState)
+  assert(message: f.gateScope(state: rebaseState)) {
+    rebaseScope.mode == "rebase"
+      and rebaseScope.baseOverride == ""
+      and rebaseScope.rebaseOldHead == pinnedSha
+      and rebaseScope.rebaseNewHead == rebasedSha
+      and rebaseScope.rebaseBranch == "feat-ext"
+  }
+  let rebaseBrief = f.reviewTask(state: rebaseState)
+  assert(message: rebaseBrief) {
+    rebaseBrief.contains("rebase update")
+      and rebaseBrief.contains("git range-diff")
+  }
+  let rdOut = reviewer.rangeDiff(base: gitRepo.ref(main2Sha), oldHead: gitRepo.ref(pinnedSha), newHead: gitRepo.ref(rebasedSha))
+  assert(message: rdOut) {
+    rdOut.contains("feat: original PR commit")
+      and rdOut.contains("= 2:")
+      and rdOut.contains("feat: add extra helper")
+  }
+  let rebasePrompt = reviewer.previewTask(
+    source: source,
+    head: gitRepo.ref(rebasedSha),
+    base: gitRepo.ref(main2Sha),
+    briefing: rebaseBrief,
+    scopeNote: "Scope: rebase update on feat-ext.",
+    rebaseFrom: gitRepo.ref(pinnedSha),
+  )
+  assert(message: rebasePrompt) {
+    rebasePrompt.contains("Rebase range-diff against pre-rebase commits")
+      and rebasePrompt.contains("feat: original PR commit")
+      and rebasePrompt.contains("= 2:")
+      and rebasePrompt.contains("feat: add extra helper")
+  }
+
+  # 4. Metadata-only edit bypassing finders straight to Delivery Preview / Deliver.
+  # 4a. External PR title/body edit -> skips finders, pauses at Delivery Preview.
+  let metaExtState = '''
+    {"schema":1,"workstream":{"id":"gs/meta-ext","title":"Retitle external PR","brief":"Clarify title.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":0,"kickbacks":0},
+     "prs":[{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-ext","base":"main","title":"Old title","number":10,"url":"u10","state":"OPEN","draft":false,"head":"h1","pinnedHead":"h1","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":0}],
+     "plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"feat-ext","base":"main","title":"New title","body":"New body","head":"h1"}]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"","fromHead":"h1","expectedHead":"h1","rebase":false,"title":"New title","body":"New body","pushed":true,"cleaned":true}]}
+  '''
+  assert(message: f.gateScope(state: metaExtState)) { scopeOf(metaExtState).mode == "metadata-only" }
+  let metaExtStep = stepOf(f, metaExtState, ev("tick"), none)
+  let metaExtParsed = parsed(metaExtStep)
+  assert(message: metaExtStep) {
+    metaExtParsed.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]]
+      and !metaExtParsed.again
+      and metaExtParsed.state.round.gate == 0
+      and metaExtParsed.state.gates.isEmpty
+      and metaExtParsed.questions.length == 1
+      and metaExtParsed.questions[0]!.kind == "delivery-preview"
+      and metaExtParsed.questions[0]!.text.contains("edit title and body on external PR #10")
+  }
+  let metaRepTask = f.reportTask(state: nextState(metaExtStep))
+  assert(message: metaRepTask) {
+    metaRepTask.contains("Metadata-only pull request update")
+      and !metaRepTask.contains("Review incomplete")
+  }
+
+  # 4b. Owned draft PR title edit after Round 1 PASS -> skips finders, auto-delivers immediately.
+  let metaOwnedState = '''
+    {"schema":1,"workstream":{"id":"gs/meta-own","title":"Retitle draft","brief":"Update title.","repo":"vito/fab","base":"main","phase":"gate"},
+     "agents":[{"handle":"b1","role":"builder","unit":"U1"}],
+     "round":{"build":2,"gate":1,"kickbacks":0},
+     "synced":1,
+     "lastGate":{"round":1,"head":"h1","verdict":"PASS","branches":["fab/gs/draft"],"report":"PASS"},
+     "gates":[{"round":1,"head":"h1","verdict":"PASS","branches":["fab/gs/draft"],"report":"PASS"}],
+     "prs":[{"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/gs/draft","base":"main","layer":1,"title":"Old title","body":"Body.","number":11,"url":"u11","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true,"lastReviewedHead":"h1","lastSyncedHead":"h1","lastSyncedRound":1}],
+     "plan":{"byBuilder":true,"layers":[{"layer":1,"branch":"fab/gs/draft","base":"main","title":"New title","body":"Body.","head":"h1"}]},
+     "pendingOps":[{"op":"update","id":"pr:vito/fab#11","branch":"fab/gs/draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"","fromHead":"h1","expectedHead":"h1","rebase":false,"title":"New title","pushed":true,"cleaned":true}]}
+  '''
+  assert(message: f.gateScope(state: metaOwnedState)) { scopeOf(metaOwnedState).mode == "metadata-only" }
+  let metaOwnedStep = stepOf(f, metaOwnedState, ev("tick"), none)
+  let metaOwnedParsed = parsed(metaOwnedStep)
+  assert(message: metaOwnedStep) {
+    metaOwnedParsed.transitions.map { t => [t.from, t.to] } == [["gate", "deliver"]]
+      and metaOwnedParsed.again
+      and metaOwnedParsed.questions.isEmpty
+      and metaOwnedParsed.state.round.gate == 1
+  }
+
+  # 4c. BLOCK repair with no code changes must NOT skip finders.
+  let blockNoCodeState = metaOwnedState.replace(`"verdict":"PASS"`, `"verdict":"BLOCK"`)
+  assert(message: f.gateScope(state: blockNoCodeState)) { scopeOf(blockNoCodeState).mode == "full" }
+
+  # 5. Review-only workstream: intake -> gate -> done with private report and zero
+  #    GitHub writes, on both PASS and BLOCK, plus steering afterward into build.
+  let roInit = '''
+    {"schema":1,"workstream":{"id":"gs/review-only","title":"Review PR stack","brief":"Audit security and invariants.","repo":"dagger/dagger","base":"main","phase":"intake","reviewOnly":true},
+     "agents":[],
+     "round":{"build":0,"gate":0,"kickbacks":0},
+     "prs":[
+       {"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-recv","base":"main","title":"Fix receiver","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"head":"1111111","pinnedHead":"1111111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"","lastSyncedHead":"1111111","lastSyncedRound":0},
+       {"id":"pr:dagger/dagger#15510","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-tests","base":"fix-recv","title":"Add tests","number":15510,"url":"https://github.com/dagger/dagger/pull/15510","state":"OPEN","draft":true,"head":"2222222","pinnedHead":"2222222","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true,"lastReviewedHead":"","lastSyncedHead":"2222222","lastSyncedRound":0}
+     ]}
+  '''
+  # intake -> gate with zero builder spawned
+  let roGate = stepOf(f, roInit, ev("created"), none)
+  let roGateParsed = parsed(roGate)
+  assert(message: roGate) {
+    roGateParsed.transitions.map { t => [t.from, t.to] } == [["intake", "gate"]]
+      and roGateParsed.again
+      and roGateParsed.state.agents.isEmpty
+  }
+  let roScope = scopeOf(nextState(roGate))
+  assert(message: f.gateScope(state: nextState(roGate))) {
+    roScope.mode == "full"
+      and roScope.baseOverride == ""
+      and roScope.layers.map { l => l.branch } == ["fix-recv", "fix-tests"]
+  }
+  # gate -> done on PASS with reporter spawned and zero GitHub writes (never enters deliver)
+  let roDone = stepOf(f, nextState(roGate), ev("tick"), '''
+    {"head":"2222222","reporter":"reporter-ro-1","checkpointed":true,
+     "review":{"run":"ro1","answered":2,"complete":true,"body":"Clean stack.","findings":[]}}
+  ''')
+  let roDoneParsed = parsed(roDone)
+  assert(message: roDone) {
+    roDoneParsed.transitions.map { t => [t.from, t.to] } == [["gate", "done"]]
+      and !roDoneParsed.again
+      and roDoneParsed.questions.isEmpty
+      and roDoneParsed.state.report.handle == "reporter-ro-1"
+      and roDoneParsed.state.report.status == "writing"
+      and roDoneParsed.waits.map { w => w.agent } == ["reporter-ro-1"]
+  }
+  let roPassReportTask = f.reportTask(state: nextState(roDone))
+  assert(message: roPassReportTask) {
+    roPassReportTask.contains("Review-only gate round 1: PASS")
+      and roPassReportTask.contains("zero GitHub changes")
+  }
+  # Reporter settles in done -> publishes report.html
+  let roReported = stepOf(f, nextState(roDone), settledEv("reporter-ro-1"), '''
+    {"reporterState":"IDLE","reportSubmission":"sub-ro-1"}
+  ''')
+  let roReportedParsed = parsed(roReported)
+  assert(message: roReported) {
+    roReportedParsed.reports.length == 1
+      and roReportedParsed.reports[0]!.name == "report.html"
+      and roReportedParsed.reports[0]!.submission == "sub-ro-1"
+      and roReportedParsed.state.report.status == "done"
+      and roReportedParsed.waits.isEmpty
+  }
+  # Review-only BLOCK also transitions gate -> done directly (no kick-back, zero GitHub writes)
+  let roBlockDone = stepOf(f, nextState(roGate), ev("tick"), '''
+    {"head":"2222222","reporter":"reporter-ro-blk","checkpointed":true,
+     "review":{"run":"ro-blk","answered":2,"complete":true,"body":"Found bug.","findings":[{"layer":1,"path":"recv.go","line":42,"claim":"nil deref","evidence":"x.Y","severity":"IMPORTANT","worth":"panics","fix":"check nil","fixKind":"change","reproduction":"","causedByChange":true,"anchored":true,"finders":["general"],"sources":[1]}]}}
+  ''')
+  let roBlockParsed = parsed(roBlockDone)
+  assert(message: roBlockDone) {
+    roBlockParsed.transitions.map { t => [t.from, t.to] } == [["gate", "done"]]
+      and roBlockParsed.state.lastGate.verdict == "BLOCK"
+      and roBlockParsed.state.report.handle == "reporter-ro-blk"
+      and roBlockParsed.sends.isEmpty
+  }
+  let roBlockReportTask = f.reportTask(state: nextState(roBlockDone))
+  assert(message: roBlockReportTask) {
+    roBlockReportTask.contains("Review-only gate round 1: BLOCK")
+      and roBlockReportTask.contains("steer this workstream")
+      and !roBlockReportTask.contains("owner accepted the risk")
+  }
+
+  # Steering the completed review-only workstream transitions done -> build normally,
+  # clears reviewOnly, spawns a builder, and shows the prior review as context.
+  let roSteered = stepOf(f, nextState(roBlockDone), steerEv("Fix the nil dereference on #15509."), '''{"spawned":"builder-after-ro"}''')
+  let roSteeredParsed = parsed(roSteered)
+  let roSteeredFlags: {{workstream: {{reviewOnly: Boolean!}}!}}! = JSON.decode(nextState(roSteered))
+  assert(message: roSteered) {
+    roSteeredParsed.transitions.map { t => [t.from, t.to] } == [["done", "build"]]
+      and !roSteeredFlags.workstream.reviewOnly
+      and roSteeredParsed.state.round.build == 1
+      and roSteeredParsed.state.agents.any { a => a.role == "builder" and a.handle == "builder-after-ro" }
+      and roSteeredParsed.waits.map { w => w.agent } == ["builder-after-ro"]
+  }
+  let afterRoTask = f.replacementTask(state: nextState(roSteered), kickback: false, guidance: "Fix the nil dereference on #15509.", resuming: false)
+  assert(message: afterRoTask) {
+    afterRoTask.contains("at pinned commit 2222222")
+      and afterRoTask.contains("Historical review at 2222222 (round 1: BLOCK)")
+      and afterRoTask.contains("#15509")
+  }
+
+  "gate-scoping-and-review-only: incremental external delta (real git), partial-stack lower-layer omission + layer attribution + BLOCK guard, rebase git range-diff, metadata-only bypass to Delivery Preview / Deliver, and review-only intake -> gate -> done (PASS & BLOCK) + steer into build"
 }
