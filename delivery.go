@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);`
 
+// Note writes share the builder's grant, not a particular delivery attempt.
+func builderNoteScope(ctx context.Context, tx *sql.Tx, token string) (string, error) {
+	var ws string
+	err := tx.QueryRowContext(ctx, `SELECT ws FROM delivery_grants WHERE token=? AND role='builder'`, token).Scan(&ws)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && ws == "") {
+		return "", ErrInvalidNote{"invalid builder writer grant"}
+	}
+	return ws, err
+}
+
 type finishSnapshot struct {
 	Submission string   `json:"submission"`
 	Evidence   []string `json:"evidence"`

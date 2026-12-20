@@ -933,6 +933,13 @@ func (s *server) putNote(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) saveNote(w http.ResponseWriter, r *http.Request, in NoteInput) {
 	in.nonce = r.PathValue("nonce")
+	if writers := r.Header.Values("X-Fab-Writer"); len(writers) != 0 {
+		if len(writers) != 1 || writers[0] == "" {
+			httpError(w, http.StatusBadRequest, ErrInvalidNote{"invalid builder writer grant"})
+			return
+		}
+		in.writer = writers[0]
+	}
 	n, err := s.r.PutNote(r.Context(), in)
 	var bad ErrInvalidNote
 	if errors.As(err, &bad) {
