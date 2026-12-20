@@ -6263,7 +6263,121 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
       and !unpushedStageTask.contains("at the head of staging branch")
   }
 
-  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, linear-chain invariant, cycles, resume progress, adoption, and round-3..8 regressions"
+  # R9-#1: After staleUpdateOpError fails deliver because a lower PR (#10)
+  # merged on a 2-PR external/ready stack, steering drops #10's dead update op
+  # (keeping live updates for surviving #20), steerMessage/builderTask omit
+  # #10 from queued ops, and stagedFallback never checks out #10's staging
+  # branch (even before forSteer runs).
+  let r9MergedFailed = '''
+    {"schema":1,
+     "workstream":{"id":"s2","title":"Two-PR external stack","brief":"Update stack.","repo":"vito/fab","base":"main","phase":"failed"},
+     "agents":[{"handle":"builder-handle-1","role":"builder","unit":"U1"}],
+     "round":{"build":1,"gate":1,"kickbacks":0},
+     "synced":0,
+     "failure":{"phase":"deliver","error":"PR #10 is MERGED (not OPEN): refusing to push staged commits from fab/s2/stage-lower"},
+     "prs":[
+       {"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fab","branch":"lower","base":"main","number":10,"url":"u10","state":"MERGED","draft":false,"title":"Lower","head":"e1","pinnedHead":"e1","ownership":"external","descriptionPolicy":"preserve","createdBranch":false},
+       {"id":"pr:vito/fab#20","repo":"vito/fab","headRepo":"vito/fab","branch":"upper","base":"lower","number":20,"url":"u20","state":"OPEN","draft":false,"title":"Upper","head":"e2","pinnedHead":"e2","ownership":"external","descriptionPolicy":"preserve","createdBranch":false}
+     ],
+     "pendingOps":[
+       {"op":"update","id":"pr:vito/fab#10","branch":"lower","repo":"vito/fab","headRepo":"vito/fab","number":10,"from":"fab/s2/stage-lower","fromHead":"s1","expectedHead":"e1"}
+     ]}
+  '''
+  let r9PreSteerTask = f.replacementTask(state: r9MergedFailed, kickback: false, resuming: true)
+  assert(message: r9PreSteerTask) {
+    !r9PreSteerTask.contains("at the head of staging branch")
+      and !r9PreSteerTask.contains("fab/s2/stage-lower")
+      and r9PreSteerTask.contains("at the head of upper")
+  }
+  let r9SteerRaw = stepOf(f, r9MergedFailed, steerEv("Rebase #20 onto main"), '''{"builderState":"IDLE"}''')
+  let r9SteerParsed = parsed(r9SteerRaw)
+  let r9SteerState = nextState(r9SteerRaw)
+  let r9SteerInfo: {{pendingOps: [{{op: String!, branch: String!}}!]!}}! = JSON.decode(r9SteerState)
+  assert(message: r9SteerRaw) {
+    r9SteerInfo.pendingOps.isEmpty
+      and r9SteerParsed.sends.length == 1
+      and !r9SteerParsed.sends[0]!.message.contains("Queued delivery operations")
+      and !r9SteerParsed.sends[0]!.message.contains("fab/s2/stage-lower")
+  }
+  let r9SteeredRepTask = f.replacementTask(state: r9SteerState, kickback: false, resuming: true)
+  assert(message: r9SteeredRepTask) {
+    !r9SteeredRepTask.contains("Queued delivery operations")
+      and !r9SteeredRepTask.contains("at the head of staging branch")
+      and !r9SteeredRepTask.contains("fab/s2/stage-lower")
+      and r9SteeredRepTask.contains("at the head of upper")
+  }
+  # When a surviving PR (#20) ALSO has a pending update, forSteer drops only #10
+  # and retains #20's live update op.
+  let r9MergedWithLive = r9MergedFailed.replace(
+    '''{"op":"update","id":"pr:vito/fab#10","branch":"lower","repo":"vito/fab","headRepo":"vito/fab","number":10,"from":"fab/s2/stage-lower","fromHead":"s1","expectedHead":"e1"}''',
+    '''{"op":"update","id":"pr:vito/fab#10","branch":"lower","repo":"vito/fab","headRepo":"vito/fab","number":10,"from":"fab/s2/stage-lower","fromHead":"s1","expectedHead":"e1"},{"op":"update","id":"pr:vito/fab#20","branch":"upper","repo":"vito/fab","headRepo":"vito/fab","number":20,"title":"Upper v2","pushed":true,"cleaned":true}''',
+  )
+  let r9MixedSteerRaw = stepOf(f, r9MergedWithLive, steerEv("Keep #20 title tweak"), '''{"builderState":"IDLE"}''')
+  let r9MixedSteerParsed = parsed(r9MixedSteerRaw)
+  let r9MixedSteerInfo: {{pendingOps: [{{op: String!, branch: String!}}!]!}}! = JSON.decode(nextState(r9MixedSteerRaw))
+  assert(message: r9MixedSteerRaw) {
+    r9MixedSteerInfo.pendingOps.length == 1
+      and r9MixedSteerInfo.pendingOps[0]!.branch == "upper"
+      and r9MixedSteerParsed.sends[0]!.message.contains("updatePullRequest(pr: \"#20\"")
+      and !r9MixedSteerParsed.sends[0]!.message.contains("#10")
+  }
+
+  # R9-#2: Steering during phase=="build" after closePullRequest was called in
+  # that turn keeps round.build==1 and increments round.assignment; a replacement
+  # builder spawned by observeLiveness (dropCloses: true) drops the pre-steer
+  # close op while keeping non-close ops, and a live builder that direct-pushes
+  # commits settles without closing #7.
+  let r9CloseBuildState = closeGateState.replace(`"phase":"gate"`, `"phase":"build"`).replace(
+    '''"pendingOps":[\n       {"op":"close","id":"pr:vito/fab#7","branch":"fab/ck/fix","repo":"vito/fab","headRepo":"vito/fab","number":7,"reason":"Old plan.","pushed":true,"cleaned":true}\n     ]''',
+    '''"pendingOps":[]''',
+  )
+  let r9MidSteerRaw = stepOf(f, r9CloseBuildState, steerEv("Actually keep #7 and fix the bug"), '''{"builderState":"IDLE"}''')
+  let r9MidSteerState = nextState(r9MidSteerRaw)
+  let r9MidRound: {{round: {{build: Int!, assignment: Int!}}!}}! = JSON.decode(r9MidSteerState)
+  assert(message: r9MidSteerRaw) {
+    phaseOf(r9MidSteerState) == "build"
+      and r9MidRound.round.build == 1
+      and r9MidRound.round.assignment == 1
+  }
+  let r9MidRepCloseOnly = f.replacementTask(
+    state: r9MidSteerState,
+    kickback: false,
+    resuming: true,
+    ops: '''[{"op":"close","pr":"#7","reason":"Old plan."}]''',
+    sameRound: true,
+    dropCloses: true,
+  )
+  assert(message: r9MidRepCloseOnly) {
+    !r9MidRepCloseOnly.contains("closePullRequest(pr: \"#7\"")
+      and !r9MidRepCloseOnly.contains("Queued delivery operations")
+      and r9MidRepCloseOnly.contains("- #7")
+  }
+  let r9MidRepMixed = f.replacementTask(
+    state: r9MidSteerState,
+    kickback: false,
+    resuming: true,
+    ops: '''[{"op":"open","branch":"fab/ck/extra","base":"fab/ck/fix","title":"Extra","body":"More."},{"op":"close","pr":"#7","reason":"Old plan."}]''',
+    sameRound: true,
+    dropCloses: true,
+  )
+  assert(message: r9MidRepMixed) {
+    !r9MidRepMixed.contains("closePullRequest(pr: \"#7\"")
+      and r9MidRepMixed.contains("openPullRequest(branch: \"fab/ck/extra\"")
+      and r9MidRepMixed.contains("- #7")
+  }
+  let r9MidSettled = nextState(stepOf(f, r9MidSteerState, settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Kept #7 and pushed h2.","baseHead":"b0",
+     "branchHeads":[{"repo":"vito/fab","branch":"fab/ck/fix","head":"h2"}]}
+  '''))
+  let r9MidSettledInfo: {{pendingOps: [{{op: String!}}!]!, plan: {{layers: [{{branch: String!, head: String!}}!]!}}}}! = JSON.decode(r9MidSettled)
+  assert(message: r9MidSettled) {
+    phaseOf(r9MidSettled) == "gate"
+      and r9MidSettledInfo.pendingOps.isEmpty
+      and r9MidSettledInfo.plan != null
+      and r9MidSettledInfo.plan!.layers[0]!.head == "h2"
+  }
+
+  "patch-ops: cross-fork external staging, direct push, 3-PR partial update, stack growth, prerequisite insert+retarget+link, linear-chain invariant, cycles, resume progress, adoption, and round-3..9 regressions"
 }
 
 # Real local Git HTTP fixture test for leased staged pushes via Dagger's

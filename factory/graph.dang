@@ -269,7 +269,7 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
   s.pendingOps.each { op =>
     if (!op.applied) {
       if (op.op == "update") {
-        let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
+        let pr = resolveTrackedPull(s.prs, pendingOpSelector(op))
         if (pr != null) {
           let carried = op
           carried.expectedHead = if (pr!.pinnedHead != "") { pr!.pinnedHead } else { pr!.head }
@@ -279,7 +279,7 @@ let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
           updates += [carried]
         }
       } else if (op.op == "close" and s.round.repairGate != null) {
-        let pr = resolveTrackedPull(s.prs, if (op.pid != "") { op.pid } else { op.branch })
+        let pr = resolveTrackedPull(s.prs, pendingOpSelector(op))
         if (pr != null) {
           closes += [op]
         }
@@ -443,6 +443,24 @@ let requiresStaging(p: Pull!): Boolean! {
 # topological order (base before dependent, closes last).
 let pendingOpForBranch(s: State!, branch: String!): PendingOp {
   s.pendingOps.find { op => op.branch == branch and op.op != "close" }
+}
+
+let pendingOpSelector(op: PendingOp!): String! {
+  if (op.pid != "") { op.pid } else if (op.number != null) { `#${toString(op.number!)}` } else { op.branch }
+}
+
+let opTargetsPull(wsRepo: String!, op: PendingOp!, p: Pull!): Boolean! {
+  let pid = pullId(p, wsRepo)
+  if (op.pid != "") { return op.pid == pid }
+  if (op.number != null and p.number != null) { return op.number == p.number }
+  op.branch != "" and op.branch == p.branch
+}
+
+let stagedFallbackOp(s: State!, activeOrdered: [Pull!]!): PendingOp {
+  let wsRepo = repoSlug(s.workstream.repo)
+  s.pendingOps.filter { op =>
+    !op.applied and op.from != "" and activeOrdered.any { p => opTargetsPull(wsRepo, op, p) }
+  }.takeLast[0]
 }
 
 let pendingOpForPull(s: State!, p: Pull!): PendingOp {

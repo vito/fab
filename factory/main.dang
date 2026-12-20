@@ -477,10 +477,11 @@ type Factory {
   Preview a builder's opening message for fab-dev's checks. Set resuming
   to false for a fresh checkout. Spawned builders get this directly, not via step.sends.
   """
-  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true, ops: String! = "[]", sameRound: Boolean! = true, checkedOutStage: String = null): String! {
+  replacementTask(state: String!, kickback: Boolean!, guidance: String! = "", resuming: Boolean! = true, ops: String! = "[]", sameRound: Boolean! = true, checkedOutStage: String = null, dropCloses: Boolean! = false): String! {
     let s0 = decodeState(state)
     let submittedOps: [DeliveryOp!]! = JSON.decode(ops)
-    let s = if (sameRound and !submittedOps.isEmpty) { replacementState(s0, null, submittedOps) } else { s0 }
+    let carriedOps = if (!sameRound) { [] } else if (dropCloses) { submittedOps.filter { op => op.op != "close" } } else { submittedOps }
+    let s = if (!carriedOps.isEmpty) { replacementState(s0, null, carriedOps) } else { s0 }
     if (!kickback and s.failure.phase == "build" and (s.ownerRepair != null or !(s.failure.steers ?? []).isEmpty)) {
       return builderTask(forRetry(beforeBatch(s)), resuming, retryGuidance(s, guidance, true), "", false, checkedOutStage)
     }
@@ -772,13 +773,13 @@ type Factory {
     s = forSteer(s)
     let st = toString(Dagger.agent(handle: h).state) rescue {
       err: Error! => return Observed(
-        spawned: spawnBuilder(s, guidance, false, inBuild),
+        spawned: spawnBuilder(s, guidance, false, inBuild, true),
         notes: [`builder ${h} is gone (${plain(err.message)}): spawned a new one on ${branchOf(s)} for the steer`],
       )
     }
     if (st == "STOPPED") {
       return Observed(
-        spawned: spawnBuilder(s, guidance, false, inBuild),
+        spawned: spawnBuilder(s, guidance, false, inBuild, true),
         notes: [`builder ${h} was stopped: spawned a new one on ${branchOf(s)} for the steer`],
       )
     }
@@ -903,17 +904,19 @@ type Factory {
     plan
   }
 
-  let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false, sameRound: Boolean! = false): String! {
+  let spawnBuilder(prior: State!, guidance: String!, kickback: Boolean! = false, sameRound: Boolean! = false, dropCloses: Boolean! = false): String! {
     # A builder may have submitted a new stack or patch ops before losing its
     # session. Fold submitted.ops only when replacing within the SAME build
     # round (never after forSteer/kickBack increments round.build, where
-    # Store.delivery still holds the previous round's ops).
-    let s = replacementState(prior, submitted.plan, if (sameRound) { submitted.ops } else { [] })
+    # Store.delivery still holds the previous round's ops). On a mid-build
+    # steer, also drop destructive close ops from the pre-steer attempt.
+    let carriedOps = if (!sameRound) { [] } else if (dropCloses) { submitted.ops.filter { op => op.op != "close" } } else { submitted.ops }
+    let s = replacementState(prior, submitted.plan, carriedOps)
     let checkoutSlug = builderHeadRepo(s)
     # Include both numbered PRs and unnumbered pending opens so respawns/kick-backs
     # start on the actual top branch of the graph (matching builderTask).
     let activeOrdered = orderedActivePulls(s)
-    let stagedFallback = s.pendingOps.filter { op => !op.applied and op.from != "" }.takeLast[0]
+    let stagedFallback = stagedFallbackOp(s, activeOrdered)
     let head = ""
     let resuming = false
     let checkoutStage = ""
