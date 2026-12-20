@@ -477,7 +477,7 @@ type Factory {
     let scope = gateScopeOf(s)
     let g = rechecks(s, s.lastGate, scope)
     let previous = if (g == null) { "" } else { priorContext(g) }
-    previous + "\n" + gateBriefing(s)
+    previous + "\n" + gateBriefing(s) + "\n" + reviewAssignment(s, scope)
   }
 
   """Preview the operation-aware gate scope for the current state as JSON."""
@@ -859,7 +859,7 @@ type Factory {
       base: baseRef,
       checkpoint: JSON.encode(work), grants: grants,
       decisions: work.decisions,
-      briefing: work.briefing,
+      briefing: work.briefing, assignment: reviewAssignment(s, scope),
       finders: gateFinders,
       since: since,
       previous: previous,

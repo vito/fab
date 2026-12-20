@@ -2,7 +2,11 @@
 
 ## Decide on delivery
 
-The gate reviews the pushed change against the brief and scoped decisions.
+Gate checks the submitted outcome against the brief and scoped decisions,
+separately from reviewing the code diff. A material missing deliverable can
+block even without changed lines. Reviewers cite the requirement and an
+observed PR field, such as the title or description. The private review
+keeps that evidence; the footer never quotes the requirement.
 Look at the verdict for the current head, not just the number of findings.
 
 - **PASS** means no in-scope merge blocker was found. Deliver checks the
@@ -31,7 +35,8 @@ Gate reviews the actual PRs as one chain, not one run per PR:
   `pinnedHead..currentHead` with the full PR tree checked out in the reviewer
   workspace for context, so Fab gates the new fix without re-reviewing
   pre-existing lines. Rechecking the same fix after the base advances
-  repeats that range, not the whole external PR.
+  repeats that range, not the whole external PR. With no added commits,
+  Gate still checks the assignment, not unrelated code in the author's PR.
 - **Partial stack edit (e.g., layers 2–3 of 3):** reviews
   `unchangedBelowHead..top`, omitting untouched lower layers from the diff
   range and layer list (unless an untouched lower layer still holds an open

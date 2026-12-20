@@ -1422,6 +1422,20 @@ let steerMessage(s: State!, text: String!): String! {
   ] + trackedPRsSummary(s)).join("\n")
 }
 
+# Pin the same PR facts for reviewers and for citation replay. Omitted
+# layers are context, not additional commits in the review range.
+let reviewAssignment(s: State!, scope: GateScope!): String! {
+  if (s.workstream.reviewOnly or s.lastBuild == null) { return "" }
+  let objective = ([s.workstream.title, s.workstream.brief, s.ownerRepair.guidance ?? ""] + (s.ownerRepair.updates ?? [])).join("\n")
+  let targets = orderedActivePulls(s).map { p =>
+    let layer = 0
+    scope.layers.each { l, i => if (l.number == p.number) { layer = i + 1 } }
+    {{repo: p.repo, number: p.number!, layer, headRepo: p.headRepo, branch: p.branch,
+      fields: {{title: p.title, body: p.body, base: p.base, head: p.head, draft: toString(p.draft)}}}}
+  }
+  JSON.encode({{objective, targets}})
+}
+
 # What the gate is told about the change: the brief, the operation-aware scope,
 # the stack's reviewed layers (each layer's own range, so findings can say which
 # layer they belong to), and the builder's report and answers to earlier findings.
@@ -1453,8 +1467,7 @@ let gateBriefing(s: State!): String! {
   let b = s.lastBuild
   if (b != null) {
     if (b.reply.trimSpace != "") {
-      parts += ["", "Review targets: " + ls.map { l => `${l.repo}#${l.number!} (${l.branch} at ${l.head})` }.join(", ")]
-      parts += ["", "Check that the actual outcome satisfies the assignment within the review scope. The builder's report is a claim to verify, not proof of completion. Check any no-edit rationale and flag missing required changes.", "", b.reply]
+      parts += ["", "Builder's submitted report:", "", b.reply]
     }
   }
   let g = rechecks(s, s.lastGate, scope)

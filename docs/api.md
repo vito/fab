@@ -109,7 +109,10 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
    for current waits, state and controls. `sources` and `rejected[].source`
    index journal entries from 1. `verifiedSources` maps one-based ruling
    inputs to those positions. `rulings` includes grouping, lead (zero for
-   dismissal), classification and reasons.
+   dismissal), classification and reasons. For a missing deliverable,
+   `requirement` quotes the assignment, `path` names the observed PR field
+   and `line` is zero. `assignment` in the private journal is the JSON
+   snapshot used to verify the quotation and PR evidence during replay.
 
 ## Continue a conversation
 

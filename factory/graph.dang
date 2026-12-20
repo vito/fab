@@ -280,7 +280,13 @@ let gateScopeOf(s: State!): GateScope! {
   if (firstChanged == null and delta != null) {
     ls.each { l, i => if (l.number == delta.number) { firstChanged = i } }
   }
-  if (firstChanged == null) { return GateScope(mode: "full", layers: ls) }
+  if (firstChanged == null) {
+    # No external commits to review. Compare the tip to itself rather
+    # than importing the author's entire PR (or stack) into the fix.
+    if (activeOpenPulls(s).all { p => p.assigned == true and !isOwnedPull(p) }) {
+      firstChanged = ls.length - 1
+    } else { return GateScope(mode: "full", layers: ls) }
+  }
 
   let omitted = if (firstChanged! > 0) { ls.takeFirst(firstChanged!) } else { [] }
   let reviewed = if (firstChanged! > 0) { ls.dropFirst(firstChanged!) } else { ls }
@@ -316,7 +322,7 @@ let gateScopeOf(s: State!): GateScope! {
   }
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
-  if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external" and !layerBaseChanged(s, bottom)) {
+  if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external") {
     # The last attempt's head is the incremental comparison, not the
     # assignment baseline. Keep the delta range stable through repairs.
     let pin = layerPreRebaseHead(s, bottom)
@@ -324,7 +330,9 @@ let gateScopeOf(s: State!): GateScope! {
       pin = g.deltaBase
     }
     let eff = bottom.head
-    if (pin != "" and pin != eff) {
+    let fullRepair = g != null and s.lastBuild.repairing == g.round and g.deltaBase == ""
+    let noEdit = reviewed.length == 1 and pin == eff and !fullRepair
+    if (pin != "" and (noEdit or (pin != eff and !layerBaseChanged(s, bottom)))) {
       let label = if (bottomPr != null) { pullLabel(bottomPr!) } else { bottom.branch }
       return GateScope(
         mode: "delta",
@@ -366,7 +374,8 @@ let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
 # the scoped review after drift or a fresh no-edit submission; only a
 # blocker recheck should compare an unchanged tip against itself.
 let comparisonHead(s: State!, scope: GateScope!, g: LastGate): String! {
-  if (g == null or scope.mode == "rebase" or (g.head == tipPull(s).head and g.verdict != "BLOCK")) { return "" }
+  if (g == null or scope.mode == "rebase") { return "" }
+  if (g.head == tipPull(s).head and (g.verdict != "BLOCK" or s.lastBuild.repairing != g.round)) { return "" }
   let root = activeLayers(s)[0]
   if (g.snapshot[0].base != root.base or g.snapshot[0].baseOid != root.baseOid) { return "" }
   if (g.boundaries != scopeBoundaries(s, scope) or g.branches != scope.layers.map { l => l.branch }) { return "" }
@@ -382,6 +391,9 @@ let scopeBoundaries(s: State!, scope: GateScope!): [String!]! {
 # Framing note supplied to reviewer finders and editor explaining the chosen scope.
 let gateScopeNote(s: State!, scope: GateScope!): String! {
   if (scope.mode == "delta") {
+    if (scope.baseOverride == scope.layers.takeLast[0].head) {
+      return "Scope: no incremental commits. Verify the assignment and any outstanding findings, not the pre-existing PR code."
+    }
     let baseNote = `Scope: incremental commit addition on an existing pull request (${scope.baseLabel}..head). Your workspace holds the full PR tree for context; gate only the new commits added since ${short(scope.baseOverride)} without re-reviewing pre-existing unchanged code.`
     if (scope.omittedLayers.isEmpty) { return baseNote }
     let skipped = scope.omittedLayers.map { l =>

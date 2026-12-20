@@ -83,18 +83,25 @@ type findingPage struct {
 
 func occurrence(round, number int) string { return fmt.Sprintf("%d:%d", round, number) }
 
+func evidenceLocation(path string, line int) string {
+	if line == 0 { // PR field, not a source file
+		return path
+	}
+	return fmt.Sprintf("%s:%d", path, line)
+}
+
 func (p reviewedProblem) describe() string {
 	var b strings.Builder
 	if p.Section != "" && p.Section != p.Severity {
 		fmt.Fprintf(&b, "%s · ", p.Section)
 	}
-	fmt.Fprintf(&b, "%s · %s:%d", p.Severity, p.Path, p.Line)
+	fmt.Fprintf(&b, "%s · %s", p.Severity, evidenceLocation(p.Path, p.Line))
 	if p.Layer > 0 {
 		fmt.Fprintf(&b, " · layer %d", p.Layer)
 	}
 	fmt.Fprintf(&b, "\n%s\n%s\n", p.Claim, p.Evidence)
 	for _, l := range p.Also {
-		fmt.Fprintf(&b, "%s:%d — %s\n", l.Path, l.Line, l.Evidence)
+		fmt.Fprintf(&b, "%s — %s\n", evidenceLocation(l.Path, l.Line), l.Evidence)
 	}
 	for _, u := range p.Unverified {
 		fmt.Fprintf(&b, "Unverified: %s\n", u)
@@ -365,7 +372,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			}
 			row.Detail += fmt.Sprintf("\n%s · dismissed input %d (%s): %s\n%s\n%s\n", heading, n, e.Actor, d.Why, f.Claim, f.Reproduction)
 			for _, l := range f.Locations {
-				row.Detail += fmt.Sprintf("%s:%d — %s\n", l.Path, l.Line, l.Evidence)
+				row.Detail += fmt.Sprintf("%s — %s\n", evidenceLocation(l.Path, l.Line), l.Evidence)
 			}
 		}
 		for _, p := range rev.Findings {

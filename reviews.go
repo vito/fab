@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 );`
 
 type reviewSubject struct {
+	Assignment         string   `json:"assignment,omitempty"`
 	Policy             int      `json:"policy,omitempty"`
 	Round              int      `json:"round"`
 	Head               string   `json:"head"`
@@ -75,6 +76,7 @@ type ReviewCall struct {
 }
 
 type discovery struct {
+	Requirement    string `json:"requirement,omitempty"`
 	Layer          int    `json:"layer,omitempty"`
 	Claim          string `json:"claim"`
 	Worth          string `json:"worth"`
