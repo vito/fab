@@ -112,6 +112,10 @@ the failed-build question for that receipt. This releases only that receipt,
 without a repeat write; the builder can then correct the problem.
 If still unsure, don't confirm. Keep the workstream parked for inspection.
 
+A **partial** attachment write is different: the PR exists but the body
+may still reference local files. Retry lets the builder inspect the live
+body, keep successful uploads and fix the missing images on that same PR.
+
 ### Finish a parked investigation or design
 
 A held builder won’t gain `finishWithResults` on a server restart. **Upgrade

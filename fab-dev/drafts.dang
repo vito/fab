@@ -34,8 +34,14 @@ let githubFixture: String! = '''
       fi
       case "$*" in
         *--base*) exit 2 ;;
-        *--body-file*) jq --rawfile b /body '.body=$b' pr > next ;;
-        *--title*) jq '.title="Edited"' pr > next ;;
+        *--body-file*)
+          if [ -e repair ]; then
+            test "$IMAGES" = other.png
+            jq --rawfile b /body '.body=($b|sub("other.png";"https://example.org/other")) | .title="Human title"' pr > next
+          else jq --rawfile b /body '.body=$b' pr > next; fi ;;
+        *--title*)
+          jq '.title=env.TITLE | .body+=" human addition"' pr > next
+          if [ -e lose-title ]; then mv next pr; echo title >> writes; echo disconnected >&2; exit 1; fi ;;
         *) exit 3 ;;
       esac
       mv next pr; echo edit >> writes ;;
@@ -90,8 +96,14 @@ let checkDrafts(source: Workspace!): Void {
   let opened = tool.openPullRequest(branch: branch, base: "main", title: "Draft", body: "![screen](shot.png)", ws: source.withFile("shot.png", png))
   assert(message: opened) { opened.contains(`"number":42`) and opened.contains(`"draft":true`) }
   let createJournal = lastJournal(srv, "shots")
+  let receipt = receiptsOf(srv, "shots").takeLast[0]!.without("observed")
+  inspect(`cp pr created; jq '.body |= sub("https://example.org/screenshot";"shot.png")' pr > next; mv next pr`)
+  let partialCreate = tool.recover(JSON.encode(receipt))
+  assert(message: partialCreate) { partialCreate.contains("Partial open") and partialCreate.contains(`"number":42`) }
+  inspect("mv created pr")
+  assert { tool.recover(JSON.encode(receipt)).contains(`"partial":""`) }
   let edited = tool.updatePullRequest(ws: source, pr: "#42", base: "main", title: "Edited")
-  assert(message: edited) { edited.contains("Edited") and edited.contains("https://example.org/screenshot") }
+  assert(message: edited) { edited.contains("Edited") and edited.contains("https://example.org/screenshot") and edited.contains("human addition") }
   let marker = inspect(`jq -r '.body | capture("draft:(?<k>[^ ]+)").k' pr`)
   let start = JSON.encode({{key: marker, kind: "open", actor: "owner", target: {{repo: "vito/fab", headRepo: "vito/fab", branch}}}})
   assert { tool.recover(start).contains(`"number":42`) and inspect("cat writes") == "create\nedit" }
@@ -196,7 +208,32 @@ let checkDrafts(source: Workspace!): Void {
   inspect("rm lose-upload; mv pr uploaded; mv prior pr")
   let unrelated = f.recoverWith(editedBuild, upload, remote)
   assert { unrelated.contains("Unresolved update") and unrelated.contains(`"receiptSeq":0`) }
-  inspect("mv uploaded pr")
+  inspect("mv uploaded pr; touch lose-upload")
+  let bothImages = "![one](shot.png) ![existing](https://example.org/keep) ![two](other.png)"
+  let lostPair = tool.updatePullRequest(pr: "#42", body: bothImages, ws: source.withFile("shot.png", png).withFile("other.png", png)) rescue { e: Error! => e.message }
+  assert(message: lostPair) { lostPair.contains("disconnected after upload") }
+  let pair = lastJournal(srv, "shots")
+  let partial = f.recoverWith(editedBuild, pair, remote)
+  assert(message: partial) { partial.contains("Partial update") and partial.contains("other.png") and partial.contains(`"uncertain":""`) and !partial.contains(`"receiptSeq":0`) }
+  # A surviving marker and two hosted images still don't confirm an
+  # unrelated body. Simulate a delayed complete projection, then repair.
+  inspect(`cp pr partial; jq '.body |= sub("other.png";"https://example.org/other")' pr > next; mv next pr`)
+  assert { f.recoverWith(editedBuild, pair, remote).contains(`"problem":""`) }
+  inspect(`jq '.body |= sub("keep";"changed")' pr > next; mv next pr`)
+  assert { f.recoverWith(editedBuild, pair, remote).contains("Partial update") }
+  inspect("mv partial pr; rm lose-upload; touch repair")
+  let repairedImages = tool.updatePullRequest(pr: "#42", body: bothImages.replace("shot.png", "https://example.org/uploaded"), ws: source.withFile("other.png", png))
+  assert(message: repairedImages) { repairedImages.contains("Human title") and repairedImages.contains("https://example.org/other") and repairedImages.contains("https://example.org/uploaded") }
+  inspect("rm repair; touch lose-title")
+  let lostTitle = tool.updatePullRequest(pr: "#42", title: "New title", ws: source) rescue { e: Error! => e.message }
+  assert { lostTitle.contains("disconnected") }
+  let title = lastJournal(srv, "shots")
+  let concurrent = f.recoverWith(editedBuild, title, remote)
+  assert(message: concurrent) { concurrent.contains(`"problem":""`) and concurrent.contains("human addition") and concurrent.contains("New title") }
+  inspect(`rm lose-title; cp pr saved; jq '.title="Wrong"' pr > next; mv next pr`)
+  assert { f.recoverWith(editedBuild, title, remote).contains("Unresolved update") }
+  inspect("mv saved pr")
+  assert { tool.updatePullRequest(pr: "#42", title: "Confirmed", ws: source).contains("human addition") }
   let closed = tool.closePullRequest(pr: "#42", reason: "Superseded")
   assert(message: closed) { closed.contains(`"retired":true`) and inspect("jq -r .state pr") == "CLOSED" }
   # Only the upper PR blocked. Round two omits the unchanged lower PR,

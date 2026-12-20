@@ -59,6 +59,8 @@ type writeReceipt struct {
 	Target   json.RawMessage `json:"target"`
 	SHA      string          `json:"sha"`
 	Metadata string          `json:"metadata,omitempty"`
+	Fields   []string        `json:"fields,omitempty"`
+	Uploads  []int           `json:"uploads,omitempty"`
 	Rewrite  bool            `json:"rewrite"`
 	Observed json.RawMessage `json:"observed"`
 	Rejected bool            `json:"rejected,omitempty"`

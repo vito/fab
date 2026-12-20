@@ -284,6 +284,8 @@ type WriteReceipt {
   rejected: Boolean! = false
   key: String!
   metadata: String! = ""
+  fields: [String!]! = []
+  uploads: [Int!]! = []
   actor: String!
   kind: String!
   target: Pull!

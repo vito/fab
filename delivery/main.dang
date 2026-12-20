@@ -356,6 +356,7 @@ type Delivery {
           if (r.observed == null) {
             r.observed = result
             let recovered = record(inventory.attempt, r)
+            if (result.partial != "" and (kind != "update" or body == null)) { raise result.partial }
           }
           prs = prs.reject { x => x.number == result.number } + [result]
         }
@@ -397,9 +398,19 @@ type Delivery {
     c = c.withEnvVariable("IMAGES", imgs.join(" "))
     if (!imgs.isEmpty) { run(c, validateImages) }
     let r = Receipt(kind: kind, key: key, actor: actor, target: p, sha: sha, rewrite: lease != null)
-    if (kind == "update") {
-      let expectedBody = if (body == null) { p.body } else { body! + existingFooter(p.body) }
-      r.metadata = metadataDigest(base ?? p.base, title ?? p.title, if (imgs.isEmpty) { expectedBody } else { attachmentMarker(key) })
+    let expectedBody = ""
+    if (base != null and (opening or base != p.base)) { r.fields += ["base"] }
+    if (title != null) { r.fields += ["title"] }
+    if (body != null) {
+      r.fields += ["body"]
+      let suffix = if (opening) { "\n\n<!-- draft:" + key + " -->" } else { existingFooter(p.body) }
+      let marker = if (!opening and !imgs.isEmpty) { "\n\n" + attachmentMarker(key) } else { "" }
+      expectedBody = body! + marker + suffix
+      body!.matchAll(imageRef).each { m, i => if (imgs.contains(m.captures[1]!)) { r.uploads += [i] } }
+      c = c.withNewFile("/body", expectedBody)
+    }
+    if (kind == "update" or !imgs.isEmpty) {
+      r.metadata = metadataDigest(r, base ?? "", title ?? "", expectedBody, sending: true)
     }
     if (p.number != null) {
       let fresh = checked(p, readPR(c, p.number!))
@@ -427,11 +438,6 @@ type Delivery {
       if (pushed.sha != sha or (p.number == null and pushed.previousSha != "")) { raise "unexpected push receipt" }
     } else {
       let spec = if (p.headRepo.toLower == repository.toLower) { p.branch } else { p.headRepo.split("/")[0]! + ":" + p.branch }
-      if (body != null) {
-        let suffix = if (opening) { "\n\n<!-- draft:" + key + " -->" } else { existingFooter(p.body) }
-        let marker = if (!opening and !imgs.isEmpty) { "\n\n" + attachmentMarker(key) } else { "" }
-        c = c.withNewFile("/body", body! + marker + suffix)
-      }
       let started = record(inventory.attempt, r)
       let output = run(c.withEnvVariable("SPEC", spec).withEnvVariable("KIND", kind)
         .withEnvVariable("TITLE", title ?? "").withEnvVariable("BASE", if (!opening and base == p.base) { "" } else { base ?? "" })
@@ -447,7 +453,8 @@ type Delivery {
     }
     let after = observeReceipt(c, r)
     if (after == null or (pushing and after.head != sha) or (opening and (after.head != p.head or after.base != base)) or (kind == "close" and !after.retired)) { raise "write not confirmed; inspect GitHub before continuing" }
-    if (kind == "update" and (after.state != "OPEN" or after.head != p.head or after.base != (base ?? p.base) or after.title != (title ?? p.title))) {
+    if (after.partial != "") { raise after.partial }
+    if (kind == "update" and (after.state != "OPEN" or after.head != p.head)) {
       raise "GitHub did not confirm the requested update"
     }
     r.observed = after
@@ -580,6 +587,8 @@ let deliveryGuide: String! = """
   Push directly to assigned branches (including ready PRs). For a rebase
   use expectedRemoteSha. Only change requested metadata with updatePullRequest.
   Only close intentionally with closePullRequest. Omission leaves PRs alone.
+  If an upload fails, inspect the actual PR before continuing. Keep hosted
+  URLs and correct only missing images with updatePullRequest.
   Finish with one linear chain. Never quote the brief or private notes.
   - If revising a managed PR's body, preserve published screenshot URLs from
     gh pr view --json body when temporary files are absent; omit fab's
@@ -635,8 +644,10 @@ let openProblems(wsid: String!, branch: String!, base: String!, title: String!, 
 # The images a body references by a workspace path, as Markdown images
 # (`![alt](tmp/after.png)`), in order, each once: what fab carries and gh
 # attaches. URLs and absolute paths are left alone.
+let imageRef: Regexp! = `(!\[[^\]]*\]\(\s*<?)([^)\s>]+)(>?(?:\s+"[^"]*")?\s*\))`
+
 let imagesIn(body: String!): [String!]! {
-  body.matchAll(`!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`).map { m => m.captures[0] ?? "" }.filter { p =>
+  body.matchAll(imageRef).map { m => m.captures[1]! }.filter { p =>
     p != "" and !p.containsMatch(`^[a-zA-Z][a-zA-Z0-9+.-]*:`) and !p.hasPrefix("/") and !p.hasPrefix("#")
   }.uniq
 }

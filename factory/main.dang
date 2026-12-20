@@ -911,6 +911,12 @@ type Factory {
       if (problem == "" and r.sequence > s.receiptSeq) { s.receiptSeq = r.sequence }
       if (raw != "") {
         let p: Pull! = JSON.decode(raw)
+        # Unlike an unknown outcome, a confirmed partial write advances
+        # the cursor. Retry can repair it without an absence attestation.
+        if (r.observed == null and problem == "") {
+          let result: {{partial: String}}! = JSON.decode(raw)
+          problem = result.partial ?? ""
+        }
         if (p.number != null) {
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])

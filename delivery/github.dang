@@ -8,6 +8,8 @@ type Receipt {
   target: Remote!
   sha: String! = ""
   metadata: String! = ""
+  fields: [String!]! = []
+  uploads: [Int!]! = []
   rewrite: Boolean! = false
   observed: Remote = null
   rejected: Boolean! = false
@@ -20,6 +22,7 @@ type Inventory {
 }
 
 type Remote {
+  partial: String! = ""
   repo: String!
   headRepo: String! = ""
   branch: String!
@@ -124,10 +127,32 @@ let branchHead(c: Container!, p: Remote!): String! {
   ''')
 }
 
-# Only credit a lost metadata edit if the intended result can be verified.
-# A concurrent human edit isn't evidence that the tool succeeded.
-let metadataDigest(base: String!, title: String!, body: String!): String! {
-  directory.withNewFile("metadata", JSON.encode([base, title, body])).file("metadata").digest
+# Hash only the fields sent to GitHub. At each local image position,
+# accept a hosted replacement, never a remaining path. Keep other URLs,
+# captions, surrounding prose and the invocation marker in the digest.
+let metadataDigest(r: Receipt!, base: String!, title: String!, body: String!, sending: Boolean! = false): String! {
+  if (!r.uploads.isEmpty) {
+    let i = -1
+    body = body.rewriteMatches(imageRef) { m =>
+      i += 1
+      if (r.uploads.contains(i) and (sending or m.captures[1]!.containsMatch(`^https://[^/]+/.+`))) {
+        m.captures[0]! + `upload:${i}` + m.captures[2]!
+      } else { m.string }
+    }
+  }
+  let values = r.fields.map { field => if (field == "base") { base } else if (field == "title") { title } else { body } }
+  directory.withNewFile("metadata", JSON.encode(values)).file("metadata").digest
+}
+
+let checkMetadata(r: Receipt!, live: Remote!): Remote! {
+  if (r.metadata == metadataDigest(r, live.base, live.title, live.body)) { return live }
+  if (r.kind == "open" or (!r.uploads.isEmpty and live.body.contains(attachmentMarker(r.key)))) {
+    # gh can persist the body with only some uploads. The write is known
+    # and must not be replayed. Keep the PR available for a targeted edit.
+    live.partial = `Partial ${r.kind} on ${live.repo}#${live.number!}: inspect the live description and requested fields. Preserve uploaded URLs and correct missing attachments with updatePullRequest.`
+    return live
+  }
+  raise `Unresolved update to ${live.repo}#${live.number!}: the requested metadata has not been confirmed.`
 }
 
 let attachmentMarker(key: String!): String! { `<!-- attachment-edit:${key} -->` }
@@ -149,6 +174,7 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
     let found = checked(p, readPR(c, p.number!), false)
     if (found.author.toLower != receipt.actor.toLower or !found.body.contains("<!-- draft:" + receipt.key + " -->")) { raise "cannot identify created draft" }
     found.createdHere = true
+    if (!receipt.uploads.isEmpty) { return checkMetadata(receipt, found) }
     return found
   }
   if (p.number == null) {
@@ -163,15 +189,7 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
       raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}, PR ${live.head}. Retry to refresh both.`
     }
   }
-  if (receipt.kind == "update") {
-    # gh --attach replaces local paths with opaque URLs. Only a body sent
-    # by this invocation carries its marker; never accept a URL alone.
-    let marker = attachmentMarker(receipt.key)
-    let body = if (live.body.contains(marker)) { marker } else { live.body }
-    if (receipt.metadata != metadataDigest(live.base, live.title, body)) {
-      raise `Unresolved update to ${p.repo}#${p.number!}: the requested metadata has not been confirmed.`
-    }
-  }
+  if (receipt.kind == "update") { return checkMetadata(receipt, live) }
   if (receipt.kind == "close") {
     if (live.state != "CLOSED") { raise `Unresolved close on ${p.repo}#${p.number!}: ${live.state}. Check GitHub before deciding whether to close.` }
     live.retired = true
