@@ -374,6 +374,10 @@ func (r *Runner) planDeliveryPreview(ctx context.Context, w Workstream, state St
 			}
 
 			expectedSHA := op.ExpectedHead
+			if op.From == "" && op.FromHead != "" {
+				// Direct pushes have already advanced the target past its original pin.
+				expectedSHA = op.FromHead
+			}
 			if expectedSHA == "" && pr != nil {
 				if pr.PinnedHead != "" {
 					expectedSHA = pr.PinnedHead

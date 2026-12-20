@@ -315,10 +315,26 @@ func TestDeliveryPatchOps(t *testing.T) {
 		t.Fatalf("per-PR image scoping broken: open1=%q update=%q", snap.Ops[0].Images, snap.Ops[3].Images)
 	}
 
-	// Mid-build steer increments assignment (attempt "1:0" -> "1:0:1") within
-	// the same build round: Store.delivery keeps non-close ops and drops
-	// destructive close ops from earlier attempts.
-	build1Steered := strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1`, 1)
+	// A retry advances assignment without invalidating accepted closes. A
+	// steer at the same assignment fences them out, even on later retries.
+	checkRetry := func(state string, wantClose string) {
+		t.Helper()
+		snap, err := st.delivery(ctx, ws, State(state), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantClose == "" && len(snap.Ops) == 4 {
+			return
+		}
+		if len(snap.Ops) != 5 || snap.Ops[4].Op != "close" || snap.Ops[4].Reason != wantClose {
+			t.Fatalf("retry: want close %q, got %+v", wantClose, snap.Ops)
+		}
+	}
+	checkRetry(strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1,"closeFloor":0`, 1), "Superseded.")
+	build1Steered := strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1,"closeFloor":1`, 1)
+	retryAfterSteer := strings.Replace(build1Steered, `"assignment":1`, `"assignment":2`, 1)
+	checkRetry(retryAfterSteer, "")
+	checkRetry(strings.Replace(build1Steered, `,"closeFloor":1`, "", 1), "") // older factory
 	if _, err := st.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, build1Steered, ws); err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +371,9 @@ func TestDeliveryPatchOps(t *testing.T) {
 	if len(snapNewClose.Ops) != 5 || snapNewClose.Ops[4].Op != "close" || snapNewClose.Ops[4].Reason != "Confirmed close." {
 		t.Fatalf("current-attempt close op missing after steer: %+v", snapNewClose.Ops)
 	}
+
+	checkRetry(retryAfterSteer, "Confirmed close.")
+	checkRetry(strings.Replace(retryAfterSteer, `"closeFloor":1`, `"closeFloor":2`, 1), "")
 
 	// Build round 2 sees zero stale ops from round 1, while round 1 transport
 	// replays still succeed idempotently!

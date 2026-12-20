@@ -79,7 +79,6 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 	}
 	defer rows.Close()
 	buildPrefix := fmt.Sprintf("op:%d:", cur.Round.Build)
-	curAttempt := cur.attempt()
 	for rows.Next() {
 		var slot, h, attempt, nonce string
 		var payload []byte
@@ -102,9 +101,7 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 				if err := json.Unmarshal(payload, &op); err != nil {
 					return out, err
 				}
-				// Drop destructive close ops from earlier attempts in the same
-				// build round (e.g. after a mid-build steer increments assignment).
-				if op.Op == "close" && attempt != curAttempt {
+				if op.Op == "close" && !cur.keepsClose(attempt) {
 					continue
 				}
 				out.Ops = append(out.Ops, op)
@@ -253,8 +250,11 @@ func (cur deliveryState) acceptsPlan(layers []proposedLayer) bool {
 }
 
 type deliveryState struct {
-	Agents         []StateAgent
-	Round          struct{ Build, Gate, RepairGate, Assignment int }
+	Agents []StateAgent
+	Round  struct {
+		Build, Gate, RepairGate, Assignment int
+		CloseFloor                          *int
+	}
 	Plan           planHeads
 	RejectedPlan   string
 	PRs            []trackedPull
@@ -647,6 +647,24 @@ func (in deliveryInput) value(ws, base string) (string, any, error) {
 		return slot, reportSubmission{in.HTML, in.Description, in.Evidence}, nil
 	}
 	return "", nil, bad
+}
+
+// Within the current build, a steer invalidates earlier closes; Retry
+// advances the assignment without moving that floor.
+func (cur deliveryState) keepsClose(attempt string) bool {
+	if cur.Round.CloseFloor == nil {
+		// Already-held factories don't distinguish steers from retries.
+		return attempt == cur.attempt()
+	}
+	parts := strings.Split(attempt, ":")
+	if len(parts) == 2 { // assignment zero has no suffix
+		return *cur.Round.CloseFloor == 0
+	}
+	if len(parts) != 3 {
+		return false
+	}
+	assignment, err := strconv.Atoi(parts[2])
+	return err == nil && assignment >= *cur.Round.CloseFloor
 }
 
 func (cur deliveryState) attempt() string {

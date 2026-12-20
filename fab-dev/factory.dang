@@ -731,6 +731,44 @@ let checkFactoryDelivery(f: Dagger.Factory!): String! {
   let revisedText = nextState(stepOf(f, steered, settledEv(builderH), idle("footer", "h2").replace("Fixes README.", "Fixes README and footer.")))
   let atRevised = nextState(stepOf(f, revisedText, ev("tick"), gateSaid("h2", passReport)))
   assert { plan(f, atRevised).action == "edit" and plan(f, atRevised).number == 7 }
+
+  # The PR closed just before rewrite. Reopen doesn't write prose, so the
+  # next round repeating the same revision must still edit, not just footer.
+  let closedGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*) echo h2 ;;
+      'pr view 7 '*'--json state,isDraft,baseRefName '*) echo CLOSED true main ;;
+      'pr view 7 '*'--json number,url,state,isDraft,headRefOid,baseRefName '*) printf '7\tu7\tCLOSED\ttrue\th2\tmain\n' ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let skipped = f.deliverWith(state: atRevised, gh: closedGh)
+  let receipt: {{pulls: [{{title: String!, body: String!}}!]!}}! = JSON.decode(skipped)
+  assert(message: skipped) { receipt.pulls[0]!.title == "" and receipt.pulls[0]!.body == "" }
+  let missed = stepOf(f, atRevised, ev("tick"), skipped)
+  assert(message: missed) { parsed(missed).questions[0]!.kind == "pr-closed" }
+  let reopenGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'api '*) echo h2 ;;
+      'pr reopen 7 '*) touch /tmp/reopened ;;
+      'pr view 7 '*) test -f /tmp/reopened && printf '7\tu7\tOPEN\ttrue\th2\tmain\n' ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let back = nextState(stepOf(f, nextState(missed), answerEv(parsed(missed).questions[0]!.id, "Reopen"),
+    f.deliverWith(state: nextState(missed), gh: reopenGh, reopen: true)))
+  let again = nextState(stepOf(f, back, steerEv("Keep the revised description."), none))
+  let revisedAgain = nextState(stepOf(f, again, settledEv(builderH), idle("footer", "h3").replace("Fixes README.", "Fixes README and footer.")))
+  let afterReopen = nextState(stepOf(f, revisedAgain, ev("tick"), gateSaid("h3", passReport)))
+  let rewrite = plan(f, afterReopen)
+  assert(message: JSON.encode(rewrite)) {
+    rewrite.number == 7 and rewrite.action == "edit" and rewrite.description == "Fixes README and footer."
+  }
+  let synced: {{prs: [{{state: String!, body: String!, lastSyncedRound: Int!}}!]!}}! = JSON.decode(back)
+  assert(message: back) { synced.prs[0]!.state == "OPEN" and synced.prs[0]!.body == "Fixes README." and synced.prs[0]!.lastSyncedRound == 1 }
+
   let late = JSON.encode({{
     pulls: [
       {{
@@ -6352,13 +6390,36 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
     '''"pendingOps":[\n       {"op":"close","id":"pr:vito/fab#7","branch":"fab/ck/fix","repo":"vito/fab","headRepo":"vito/fab","number":7,"reason":"Old plan.","pushed":true,"cleaned":true}\n     ]''',
     '''"pendingOps":[]''',
   )
+  # Session loss, unlike a steer, must show the close in the replacement
+  # task even though the closing PR is excluded from the checkout graph.
+  let replaceOps = `[{"op":"open","branch":"fab/ck/v2","base":"main","title":"V2","body":"New."},{"op":"close","pr":"#7","reason":"Old plan."}]`
+  let replacement = f.replacementTask(state: r9CloseBuildState, kickback: false, ops: replaceOps, sameRound: true, dropCloses: false)
+  assert(message: "missing queued operations in replacement task") {
+    replacement.contains(`openPullRequest(branch: "fab/ck/v2"`)
+      and replacement.contains(`closePullRequest(pr: "#7", reason: "Old plan.")`)
+  }
+
+  # After a missing push, Retry changes assignment but not the assignment
+  # floor used by Store.delivery. Replaying both ops leaves just one root.
+  let settleV2 = `{"builderState":"IDLE","baseHead":"b0","ops":${replaceOps},"branchHeads":[{"repo":"vito/fab","branch":"fab/ck/v2","head":""}]}`
+  let missedPush = stepOf(f, r9CloseBuildState, settledEv(builderH), settleV2)
+  assert(message: missedPush) { parsed(missedPush).state.failure.error!.contains("without pushing to fab/ck/v2") }
+  let retried = nextState(stepOf(f, nextState(missedPush), answerEv(parsed(missedPush).questions[0]!.id, "Retry"), none))
+  let retryInfo: {{round: {{assignment: Int!, closeFloor: Int!}}!}}! = JSON.decode(retried)
+  assert(message: retried) { retryInfo.round.assignment == 1 and retryInfo.round.closeFloor == 0 }
+  let pushedV2 = nextState(stepOf(f, retried, settledEv(builderH), settleV2.replace(`"head":""`, `"head":"h2"`)))
+  let v2: {{pendingOps: [{{op: String!, number: Int}}!]!}}! = JSON.decode(pushedV2)
+  assert(message: pushedV2) {
+    phaseOf(pushedV2) == "gate" and v2.pendingOps.any { op => op.op == "close" and op.number == 7 }
+  }
+
   let r9MidSteerRaw = stepOf(f, r9CloseBuildState, steerEv("Actually keep #7 and fix the bug"), '''{"builderState":"IDLE"}''')
   let r9MidSteerState = nextState(r9MidSteerRaw)
-  let r9MidRound: {{round: {{build: Int!, assignment: Int!}}!}}! = JSON.decode(r9MidSteerState)
+  let r9MidRound: {{round: {{build: Int!, assignment: Int!, closeFloor: Int!}}!}}! = JSON.decode(r9MidSteerState)
   assert(message: r9MidSteerRaw) {
     phaseOf(r9MidSteerState) == "build"
       and r9MidRound.round.build == 1
-      and r9MidRound.round.assignment == 1
+      and r9MidRound.round.assignment == 1 and r9MidRound.round.closeFloor == 1
   }
   let r9MidRepCloseOnly = f.replacementTask(
     state: r9MidSteerState,
@@ -6856,6 +6917,23 @@ let checkFactoryDeliveryPreview(f: Dagger.Factory!): String! {
   let capRefreshed = f.refreshWith(state: capOwnedRebase, event: capEv, gh: readyOnGh)
   expectPreview("gate-cap deliver refreshes live ready state", stepOf(f, capRefreshed, capEv, none), "force-push (rebase) on ready (non-draft) PR #11")
 
+  # A failed refresh must not authorize delivery on stale draft state. Retry
+  # must repeat the refresh and pause for approval if the PR is now ready.
+  ["gate-cap", "gate-incomplete"].each { kind =>
+    let before = capOwnedRebase.replace("gate-cap", kind)
+    let outage = `{"error":"gh pr view failed"}`
+    let failed = stepOf(f, before, answerEv("Q-1", "B"), outage)
+    let failure = parsed(failed)
+    assert(message: kind) {
+      failure.state.workstream.phase == "failed" and failure.state.failure.phase == "deliver"
+        and failure.state.failure.error == "gh pr view failed" and !failure.again
+        and failure.questions[0]!.kind == "failed"
+    }
+    let retry = answerEv(failure.questions[0]!.id, "Retry")
+    let refreshed = f.refreshWith(state: nextState(failed), event: retry, gh: readyOnGh)
+    expectPreview(kind + " retry", stepOf(f, refreshed, retry, none), "force-push (rebase) on ready (non-draft) PR #11")
+  }
+
   # 19. R1-#2: Steering from a Delivery Preview pause clears rejected update ops
   #     (and resets numbered PR plan metadata) so the builder can drop rejected
   #     title/body/base/rebase edits and auto-deliver a clean fast-forward.
@@ -6864,7 +6942,13 @@ let checkFactoryDeliveryPreview(f: Dagger.Factory!): String! {
     `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true,"title":"Unwanted title","body":"Unwanted body"}`,
   ))
   expectPreview("unwanted metadata edit", unwantedMeta, "edit title and body on external PR #10")
-  let steeredMeta = stepOf(f, nextState(unwantedMeta), steerEv("Keep #10 original description and just fast-forward."), none)
+  let guidance = "Keep #10 original description and just fast-forward."
+  let previewAnswer = answerEv(parsed(unwantedMeta).questions[0]!.id, "Steer\n" + guidance)
+  let viaAnswer = stepOf(f, nextState(unwantedMeta), previewAnswer, none)
+  let steeredMeta = stepOf(f, nextState(unwantedMeta), steerEv(guidance), none)
+  assert(message: viaAnswer) {
+    nextState(viaAnswer) == nextState(steeredMeta) and parsed(viaAnswer).sends == parsed(steeredMeta).sends
+  }
   let steeredMetaParsed = parsed(steeredMeta)
   assert(message: steeredMeta) {
     steeredMetaParsed.transitions.map { t => [t.from, t.to] } == [["deliver", "build"]]
@@ -7254,7 +7338,12 @@ let checkFactoryGateScopingAndReviewOnly(f: Dagger.Factory!, source: Workspace!)
     !partialTaskWithCore.contains("concern in core")
       and partialTaskWithCore.contains("concern in api")
   }
-  let partialR2 = stepOf(f, partialWithCoreConcern, ev("tick"), reviewPass("h3b"))
+  let coreFooter = deliverPlanOf(f, partialWithCoreConcern, "").find { a => a.branch == "fab/s/core" }!.footer
+  assert(message: coreFooter) { coreFooter.contains("open, no answer recorded") }
+  let syncedCore = partialWithCoreConcern.replace(
+    `"lastSyncedHead":"h1"`, `"lastSyncedHead":"h1","lastSyncedFooter":${JSON.encode(coreFooter)}`,
+  )
+  let partialR2 = stepOf(f, syncedCore, ev("tick"), reviewPass("h3b"))
   let partialR2Ver: {{lastGate: {{review: {{verification: [{{round: Int!, finding: Int!, status: String!}}!]!}}!}}!}}! = JSON.decode(nextState(partialR2))
   assert(message: nextState(partialR2)) {
     partialR2Ver.lastGate.review.verification.length == 1
@@ -7263,7 +7352,8 @@ let checkFactoryGateScopingAndReviewOnly(f: Dagger.Factory!, source: Workspace!)
   let partialR2Plan = deliverPlanOf(f, nextState(partialR2), "")
   let coreUntouchedAct = partialR2Plan.find { a => a.branch == "fab/s/core" }!
   assert(message: JSON.encode(partialR2Plan)) {
-    coreUntouchedAct.action == "view"
+    coreUntouchedAct.action == "view" and coreUntouchedAct.footer == coreFooter
+      and partialR2Plan.find { a => a.branch == "fab/s/api" }!.footer.contains("not restated in round 2")
   }
 
   # Also when Round 1 had ONLY a CONCERN on omitted layer 1: zero verifications,

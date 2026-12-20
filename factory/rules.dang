@@ -1095,6 +1095,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
+  r.state.round.closeFloor = 0
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
@@ -1603,6 +1604,9 @@ let pullId(p: Pull!, fallbackRepo: String!): String! {
 # get explicit identity, ownership, descriptionPolicy, createdBranch and
 # per-PR sync metadata without losing data.
 let migrateState(s: State!): State! {
+  # Older assignments didn't distinguish Retry from Steer. Don't revive
+  # destructive ops already discarded under the previous rules.
+  if (s.round.closeFloor == null) { s.round.closeFloor = s.round.assignment }
   if (s.prs.isEmpty) { return s }
   let wsRepo = repoSlug(s.workstream.repo)
   let next = s
@@ -2263,6 +2267,22 @@ let abandon(d: Step!): Step! {
   r
 }
 
+# These answers need fresh draft/base information before deciding whether
+# to ask for approval. A failed refresh must retry here, not at the write.
+let deliveryEntryReason(s: State!, e: Event!): String {
+  if (e.kind != "answered") { return null }
+  let q = questionOf(s, e.question ?? "")
+  if (q == null) { return null }
+  let i = optionIndex(q, e.answer ?? "")
+  if (q.kind == "failed" and i != 1 and s.failure.beforePreview == true) {
+    return "the owner asked to retry delivery"
+  }
+  if (i != 1) { return null }
+  if (q.kind == "gate-cap") { return "the owner chose to deliver despite the gate" }
+  if (q.kind == "gate-incomplete" and !s.workstream.reviewOnly) { return "the owner chose to deliver without a gate verdict" }
+  null
+}
+
 let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()): Step! {
   let id = e.question ?? ""
   let q = questionOf(d.state, id)
@@ -2272,15 +2292,28 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   if (q.kind == "dispatch-lost" and e.answer != "Retry") { return d }
   let answer = (e.answer ?? "").trimSpace
   let i = optionIndex(q, answer)
-  let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
+  let receipt = `${id} answered: ${answer}`
+  if (q.kind == "delivery-preview" and i == 1) {
+    let g = guidanceOf(d.state, e)
+    if (g == "") { return d.note("steer from delivery preview requires guidance text") }
+    # steered needs the open preview to discard rejected operations.
+    return steered(d.note(receipt), Event(kind: "steer", text: g), o)
+  }
+  let r = d.closeQuestion(id).note(receipt)
+  let entry = deliveryEntryReason(d.state, e)
+  if (entry != null) {
+    if (o.error != null) {
+      let failed = r.fail("deliver", o.error!)
+      failed.state.failure = Failure(phase: "deliver", error: o.error!, beforePreview: true)
+      return failed
+    }
+    return enterDeliver(r, entry)
+  }
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed" or q.kind == "dispatch-lost") {
     return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
-    if (i == 1) {
-      return enterDeliver(r, "the owner chose to deliver despite the gate")
-    }
     if (i == 2) {
       return abandon(r)
     }
@@ -2291,13 +2324,6 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   if (q.kind == "delivery-preview") {
     if (i == 2) {
       return abandon(r)
-    }
-    if (i == 1) {
-      let g = guidanceOf(d.state, e)
-      if (g != "") {
-        return steered(r, Event(kind: "steer", text: g), o)
-      }
-      return d.note("steer from delivery preview requires guidance text")
     }
     return r.andTick
   }
@@ -2317,11 +2343,8 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     return delivering(r, o, prov, i != 1)
   }
   if (q.kind == "gate-incomplete") {
-    if (i == 1) {
-      if (r.state.workstream.reviewOnly) {
-        return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
-      }
-      return enterDeliver(r, "the owner chose to deliver without a gate verdict")
+    if (i == 1 and r.state.workstream.reviewOnly) {
+      return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
     }
     let rerun = if (ignored == "") { r } else { r.note(ignored) }
     return rerun.andTick
@@ -2401,12 +2424,15 @@ let forSteer(s: State!): State! {
     }
     s.plan = p0
   }
+  s.round.assignment += 1
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
     s.ownerRepair = null
     s.round.build += 1
+    s.round.closeFloor = 0
+  } else {
+    s.round.closeFloor = s.round.assignment
   }
-  s.round.assignment += 1
   s
 }
 
@@ -2967,7 +2993,11 @@ let trackedPRsSummary(s: State!): [String!]! {
 
 let pendingOpsSummary(s: State!): [String!]! {
   let pending = s.pendingOps.filter { op =>
-    !op.applied and ((op.op != "update" and op.op != "close") or resolveTrackedPull(s.prs, pendingOpSelector(op)) != null)
+    # replacementState retires closing PRs from the checkout graph before
+    # the close has actually been applied. Still show those operations.
+    !op.applied and (if (op.op == "close") {
+      s.prs.any { p => p.number != null and (p.state == "" or p.state == "OPEN") and opTargetsPull(repoSlug(s.workstream.repo), op, p) }
+    } else { op.op != "update" or resolveTrackedPull(s.prs, pendingOpSelector(op)) != null })
   }
   if (pending.isEmpty) { return [] }
   let lines = ["", "Queued delivery operations already recorded for this round (kept unless you update or withdraw them):"]
@@ -3432,13 +3462,15 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
 # When `pr` is provided for an untouched PR, only gate rounds up to its
 # lastSyncedRound are included.
 let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
-  let allGates = gatesOf(s)
-  let gs = if (pr != null and (pr.lastSyncedRound ?? 0) > 0 and (pr.lastSyncedRound ?? 0) < s.round.gate) {
-    let sr = pr.lastSyncedRound!
-    allGates.filter { g => g.round <= sr }
-  } else {
-    allGates
+  # Cap the local state, not just the headings: finding statuses look up
+  # the next gate via gatesOf (including its lastGate fallback).
+  let synced = pr.lastSyncedRound ?? 0
+  if (synced > 0 and synced < s.round.gate) {
+    s.round.gate = synced
+    s.gates = gatesOf(s).filter { g => g.round <= synced }
+    s.lastGate = s.gates.takeLast[0]
   }
+  let gs = gatesOf(s)
   let branches = layersOf(s).map { l => l.branch }
   let stack = branches.length > 1
   let lines: [String!]! = ["---", ""]
@@ -3474,7 +3506,7 @@ let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
   if (!unsettled.isEmpty) {
     lines += ["#### Earlier findings still open or unconfirmed", "", unsettled.join("\n"), ""]
   }
-  let maxRound = if (pr != null and (pr.lastSyncedRound ?? 0) > 0 and (pr.lastSyncedRound ?? 0) < s.round.gate) { pr.lastSyncedRound! } else { s.round.gate }
+  let maxRound = s.round.gate
   if (lg.round != maxRound) {
     lines += [`Gate round ${toString(maxRound)} reached no verdict; the owner chose to deliver anyway.`, ""]
   }

@@ -358,7 +358,7 @@ func TestDeliveryPreviewNonStagedUpdateDriftAndDisplay(t *testing.T) {
 		Number:       &num,
 		From:         "",
 		FromHead:     reviewed,
-		ExpectedHead: reviewed,
+		ExpectedHead: "bbbbbbbbbbbb0000000000000000000000000000", // pin before the direct push
 		Title:        &newTitle,
 		Pushed:       true,
 		Cleaned:      true,
@@ -429,6 +429,10 @@ func TestDeliveryPreviewNonStagedUpdateDriftAndDisplay(t *testing.T) {
 	call(t, srv, "GET", wsURL(ws)+"/delivery-preview", nil, 200, &drifted)
 	if !drifted.Blocked || !drifted.Ops[0].HeadDrifted || !drifted.Ops[0].Stale || !slices.Equal(drifted.Ops[0].Actions, []string{"edit metadata"}) {
 		t.Fatalf("expected blocked drifted edit-metadata op without bogus fast-forward, got %+v", drifted.Ops[0])
+	}
+	op = drifted.Ops[0]
+	if op.ExpectedSHA != reviewed || op.OldSHA != moved || !strings.Contains(strings.Join(op.Warnings, "\n"), shortSHA(reviewed)+" to "+shortSHA(moved)) {
+		t.Fatalf("drift pill and warning should compare reviewed head with live head: %+v", op)
 	}
 	call(t, srv, "POST", wsURL(ws)+"/delivery-preview", map[string]any{"token": drifted.Token}, http.StatusConflict, nil)
 }
