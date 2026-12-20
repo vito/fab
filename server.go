@@ -71,6 +71,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// send just the text (the original endpoint ignores extra JSON fields).
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer/images", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/adopt", s.needRunner(s.adopt))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
@@ -455,6 +456,8 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		Unique                         bool
 		BlockedBy                      []string
 		Context                        []string
+		PRs                            []string
+		Adopt                          bool
 		modelChoice
 	}
 	if !readBody(w, r, &in) {
@@ -462,7 +465,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.AcceptedVersion != "" {
-		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" {
+		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" || len(in.PRs) > 0 || in.Adopt {
 			httpError(w, http.StatusBadRequest, errors.New("acceptedVersion requires an exact path and no TASK overrides"))
 			return
 		}
@@ -470,7 +473,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("title is required"))
 		return
 	}
-	if in.Base == "" {
+	if in.Base == "" && len(in.PRs) == 0 {
 		in.Base = "main"
 	}
 	if err := in.modelChoice.validate(); err != nil {
@@ -478,7 +481,18 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy, Context: in.Context,
-		Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
+		PRs: in.PRs, Adopt: in.Adopt, Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
+	if len(w0.PRs) > 0 {
+		if err := s.r.resolveSeedPRs(r.Context(), &w0); err != nil {
+			var bad ErrInvalidWorkstream
+			if errors.As(err, &bad) {
+				httpError(w, http.StatusBadRequest, err)
+			} else {
+				storeError(w, err)
+			}
+			return
+		}
+	}
 	ws, err := s.r.Create(r.Context(), w0)
 	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
 		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)
@@ -654,6 +668,22 @@ func (s *server) steer(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) tick(w http.ResponseWriter, r *http.Request) {
 	ev, err := s.r.Tick(r.Context(), r.PathValue("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"event": ev})
+}
+
+func (s *server) adopt(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		PR                string `json:"pr"`
+		ManageDescription bool   `json:"manageDescription"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	ev, err := s.r.Adopt(r.Context(), r.PathValue("ws"), in.PR, in.ManageDescription)
 	if err != nil {
 		storeError(w, err)
 		return

@@ -64,12 +64,14 @@ func blockingIndex(ctx context.Context, tx *sql.Tx, wss []Workstream) (*NoteInde
 }
 
 type abandonPreview struct {
-	Shared     []string     `json:"shared"`
-	Token      string       `json:"token"`
-	Pulls      []DeletePull `json:"pulls"`
-	Questions  []string     `json:"questions"`
-	unresolved []string
-	allowed    map[string]bool
+	Shared        []string     `json:"shared"`
+	Token         string       `json:"token"`
+	Pulls         []DeletePull `json:"pulls"`
+	Questions     []string     `json:"questions"`
+	unresolved    []string
+	allowed       map[string]bool
+	headRepos     map[string]string
+	forkHeadRepos []string
 }
 
 // Limit retirement to questions belonging directly to this TASK. In
@@ -131,20 +133,21 @@ func abandonQuestions(ctx context.Context, tx *sql.Tx, ws string, shared *[]stri
 
 // Share one branch listing between numbered receipts, placeholders and
 // unresolved creates in a single check. Never reuse it across a close.
-type deliveryLookup func(branch string) ([]DeletePull, error)
+type deliveryLookup func(headRepo, branch string) ([]DeletePull, error)
 
 func (r *Runner) deliveryLookup(ctx context.Context, w Workstream) deliveryLookup {
 	seen := make(map[string][]DeletePull)
-	return func(branch string) ([]DeletePull, error) {
+	return func(headRepo, branch string) ([]DeletePull, error) {
 		if r.GitHub == nil {
 			return nil, errors.New("cannot verify delivery PRs without GitHub")
 		}
-		if prs, ok := seen[branch]; ok {
+		key := repoName(headRepo) + ":" + branch
+		if prs, ok := seen[key]; ok {
 			return prs, nil
 		}
-		prs, err := r.previewPulls(ctx, w.ID, deliveryRepo(w.Repo), branch)
+		prs, err := r.previewPulls(ctx, w.ID, deliveryRepo(w.Repo), headRepo, branch)
 		if err == nil {
-			seen[branch] = prs
+			seen[key] = prs
 		}
 		return prs, err
 	}
@@ -154,7 +157,7 @@ func (r *Runner) deliveryLookup(ctx context.Context, w Workstream) deliveryLooku
 // numbered delivery record and our own layer in the target repository;
 // then match that exact PR, not another PR with the same head name.
 func (lookup deliveryLookup) numbered(pr DeletePull) (DeletePull, error) {
-	prs, err := lookup(pr.Branch)
+	prs, err := lookup(pr.HeadRepo, pr.Branch)
 	if err != nil {
 		return pr, err
 	}
@@ -247,13 +250,20 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 		legacy = append(legacy, st.PRs...)
 	}
 	inScope := func(t trackedPull) bool {
-		return t.isOwned(w.ID) && t.isCreatedBranch(w.ID) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
+		return !t.Retired && t.isOwned(w.ID) && t.isCreatedBranch(w.ID) && (t.Repo == "" || strings.EqualFold(deliveryRepo(t.Repo), repo))
 	}
 	p.allowed = map[string]bool{}
+	p.headRepos = map[string]string{}
 	excluded := map[string]bool{}
 	for _, t := range st.PRs {
+		if hr := deliveryRepo(t.HeadRepo); hr != "" && !strings.EqualFold(hr, repo) && !slices.Contains(p.forkHeadRepos, hr) {
+			p.forkHeadRepos = append(p.forkHeadRepos, hr)
+		}
 		if inScope(t) {
 			p.allowed[t.Branch] = true
+			if hr := deliveryRepo(t.HeadRepo); hr != "" && !strings.EqualFold(hr, repo) {
+				p.headRepos[t.Branch] = hr
+			}
 		} else if t.Ownership != "" || t.CreatedBranch != nil {
 			excluded[t.Branch] = true
 		}
@@ -274,7 +284,11 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 			p.unresolved = append(p.unresolved, t.Branch)
 			continue
 		}
-		pr, err := lookup.numbered(DeletePull{WS: w.ID, Repo: repo, Number: *t.Number, Branch: t.Branch})
+		dp := DeletePull{WS: w.ID, Repo: repo, Number: *t.Number, Branch: t.Branch}
+		if hr := deliveryRepo(t.HeadRepo); hr != "" && !strings.EqualFold(hr, repo) {
+			dp.HeadRepo = hr
+		}
+		pr, err := lookup.numbered(dp)
 		if err != nil {
 			return p, err
 		}
@@ -290,6 +304,9 @@ func (r *Runner) planAbandon(ctx context.Context, w Workstream, state State) (ab
 			return pr.Branch == t.Branch && pr.Number == *t.Number && pr.State == "OPEN"
 		}) {
 			p.allowed[t.Branch] = true
+			if hr := deliveryRepo(t.HeadRepo); hr != "" && !strings.EqualFold(hr, repo) {
+				p.headRepos[t.Branch] = hr
+			}
 			p.unresolved = append(p.unresolved, t.Branch)
 		}
 	}
@@ -310,15 +327,21 @@ func (lookup deliveryLookup) checkUnresolved(w Workstream, p abandonPreview) err
 		if !p.allowed[branch] && !deliveryLayer(w.ID, branch) && !ownBranch(w.ID, branch) {
 			return fmt.Errorf("cannot verify unresolved delivery branch %s", branch)
 		}
-		matches, err := lookup(branch)
-		if err != nil {
-			return err
+		checkHeadRepos := []string{p.headRepos[branch]}
+		if p.headRepos[branch] == "" && len(p.forkHeadRepos) > 0 {
+			checkHeadRepos = append(checkHeadRepos, p.forkHeadRepos...)
 		}
-		for _, match := range matches {
-			if match.State == "CLOSED" || match.State == "MERGED" || slices.Contains(p.Pulls, match) {
-				continue
+		for _, hr := range checkHeadRepos {
+			matches, err := lookup(hr, branch)
+			if err != nil {
+				return err
 			}
-			return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, branch)
+			for _, match := range matches {
+				if match.State == "CLOSED" || match.State == "MERGED" || slices.Contains(p.Pulls, match) {
+					continue
+				}
+				return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, branch)
+			}
 		}
 	}
 	return nil

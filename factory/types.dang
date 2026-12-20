@@ -109,6 +109,11 @@ type Pull {
   """
   head: String! = ""
   """
+  Pinned remote head SHA used as the push lease (expectedRemoteSHA) for
+  staged updates; advances after verified delivery.
+  """
+  pinnedHead: String! = ""
+  """
   Who owns this PR: "owned" (created/managed by fab) or "external".
   """
   ownership: String! = ""
@@ -123,6 +128,11 @@ type Pull {
   decode means a legacy schema-1 record (migrated to true for owned PRs).
   """
   createdBranch: Boolean = null
+  """
+  True when explicitly retired via closePullRequest (excluded from active
+  PR tracking, merge polling, and pr-closed questions).
+  """
+  retired: Boolean! = false
   """
   The commit SHA of this PR's branch as of the last gate verdict that
   reviewed it.
@@ -268,6 +278,11 @@ type Layer {
   """
   branch: String!
   """
+  Explicit target base branch in the PR graph ("" for legacy positional
+  stacks where layer N targets layer N-1).
+  """
+  base: String! = ""
+  """
   The pull request's title and body, as the builder wrote them. fab appends
   its footer to the body.
   """
@@ -277,12 +292,69 @@ type Layer {
   The branch's head when the builder last settled.
   """
   head: String! = ""
+  """
+  Per-PR attachment revision/nonce (overrides Plan.images when non-empty).
+  """
+  images: String! = ""
 }
 
 """
-How the work is delivered: the pull requests to open, bottom-up. The builder
-hands it to fab with its planPullRequests tool; without one, fab delivers a
-single pull request on the default branch (`byBuilder` false).
+A single patch-style delivery operation submitted by a builder during Build.
+"""
+type DeliveryOp {
+  op: String!
+  pr: String! = ""
+  branch: String! = ""
+  base: String = null
+  from: String = null
+  title: String = null
+  body: String = null
+  rebase: Boolean = null
+  reason: String! = ""
+  images: String! = ""
+}
+
+"""
+A resolved patch delivery operation materialized at build settlement and
+executed in topological order during Deliver. Per-PR progress persists
+across interrupted deliveries so Retry resumes safely without repeating
+completed pushes or losing leases.
+"""
+type PendingOp {
+  op: String!
+  pid: String! @JSON.field(name: "id") = ""
+  branch: String!
+  repo: String! = ""
+  headRepo: String! = ""
+  number: Int = null
+  from: String! = ""
+  fromHead: String! = ""
+  expectedHead: String! = ""
+  rebase: Boolean! = false
+  base: String = null
+  title: String = null
+  body: String = null
+  images: String! = ""
+  reason: String! = ""
+  pushed: Boolean! = false
+  applied: Boolean! = false
+  cleaned: Boolean! = false
+}
+
+"""
+Observed head commit SHA for a branch in a repository (`headRepo`).
+"""
+type BranchHead {
+  repo: String! = ""
+  branch: String!
+  head: String! = ""
+}
+
+"""
+How the work is delivered: the pull requests to open, bottom-up. Materialized
+from the builder's patch-style delivery ops (openPullRequest, updatePullRequest,
+closePullRequest) or decoded from historical plan journal entries; without any,
+fab delivers a single pull request on the default branch (`byBuilder` false).
 """
 type Plan {
   images: String! = "" # attachment revision; empty for legacy uploads
@@ -415,6 +487,12 @@ type State {
   The builder's delivery plan, as of its last settle.
   """
   plan: Plan = null
+  """
+  Materialized patch delivery operations for the current delivery round,
+  in topological execution order, with per-PR progress preserved across
+  interrupted deliveries.
+  """
+  pendingOps: [PendingOp!]! = []
   # A merge discovered at settlement can invalidate a journal submission.
   # Keep the last settled plan instead until the builder submits a new one.
   rejectedPlan: String! = ""
@@ -476,6 +554,9 @@ type Event {
   answer: String = null
   text: String = null
   images: [PrivateImage!]! = []
+  # For "adopt" event: PR selector ("" adopts all open external PRs).
+  pr: String = null
+  manageDescription: Boolean! = false
 }
 
 type Finish {
@@ -489,6 +570,7 @@ type Finish {
 type Submissions {
   finish: Finish = null
   plan: Plan = null
+  ops: [DeliveryOp!]! = []
   answers: [Answer!]! = []
   submission: String! = ""
 }
@@ -636,6 +718,20 @@ type Observed {
   """
   plan: Plan = null
   """
+  The builder's patch delivery operations submitted in this build round,
+  in submission order.
+  """
+  ops: [DeliveryOp!]! = []
+  """
+  Live branch heads observed across PR headRepos and staging branches.
+  """
+  branchHeads: [BranchHead!]! = []
+  """
+  Per-PR execution progress for pendingOps during Deliver (preserved on
+  partial failure so Retry resumes without repeating completed pushes).
+  """
+  opProgress: [PendingOp!]! = []
+  """
   The builder's answers to gate findings from the runner's snapshot.
   """
   answers: [Answer!]! = []
@@ -702,6 +798,8 @@ request merged at its head).
 type LayerAction {
   pid: String! @JSON.field(name: "id") = ""
   layer: Int!
+  repo: String! = ""
+  headRepo: String! = ""
   branch: String!
   base: String!
   action: String!
@@ -725,6 +823,18 @@ type LayerAction {
   The PR's description policy: "managed" or "preserve".
   """
   descriptionPolicy: String! = "managed"
+  ownership: String! = "owned"
+  from: String! = ""
+  fromHead: String! = ""
+  expectedHead: String! = ""
+  rebase: Boolean! = false
+  updateBase: Boolean! = false
+  updateTitle: Boolean! = false
+  updateBody: Boolean! = false
+  images: String! = ""
+  pushed: Boolean! = false
+  applied: Boolean! = false
+  cleaned: Boolean! = false
 }
 
 """

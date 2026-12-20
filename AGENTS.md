@@ -27,9 +27,12 @@ machine or tailnet, unauthenticated.
   Dagger Cloud trace. Holders outlive `fab serve`, so a restart is a
   non-event. Housekeeping stays in fab serve's own trace.
 - **Agents:**
-  - **Builders** are bound to an engine-side checkout of the target repo.
+  - **Builders** are bound to an engine-side checkout of the target repo
+    (or fork `headRepo` when working on cross-fork PRs).
     Their tools: editor, committer, read-only GitHub (the factory's token),
-    notes, and the delivery tools `planPullRequests` / `answerFinding`.
+    notes, and the patch-style delivery tools `openPullRequest`,
+    `withdrawPlannedPr`, `updatePullRequest`, `closePullRequest`, and
+    `answerFinding`.
     For agreed outcomes without a PR, builders use `finishWithResults`
     with pinned RESULT citations and the private final report (Build → Done).
     Ask before changing the deliverable. Recording a RESULT alone never finishes work.
@@ -169,8 +172,11 @@ severity. See [gate outcomes](docs/review.md) and the
 - Commits: `scope: summary`, at most 50 characters (scopes like `runner:`,
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
-- For PR delivery, push when you're done, not after every commit. Hand fab the
-  PR plan with `planPullRequests`. On a kick-back, use `answerFinding` for
+- For PR delivery, push when you're done, not after every commit. Declare
+  new drafts with `openPullRequest` (cancel with `withdrawPlannedPr`), patch
+  existing PRs with `updatePullRequest`, and retire PRs explicitly with
+  `closePullRequest` (omission leaves PRs untouched). On a kick-back, use
+  `answerFinding` for
   that round, not historical reports. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer
   independent issues unless essential or explicitly requested: cite the

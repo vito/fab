@@ -1,6 +1,6 @@
 # delivery: the tools fab gives its agents to hand it their work. A builder
-# gets planPullRequests, answerFinding and finishWithResults; a reporter
-# gets submitReport. Success
+# gets openPullRequest, withdrawPlannedPr, updatePullRequest, closePullRequest,
+# answerFinding and finishWithResults; a reporter gets submitReport. Success
 # means the runner committed the submission, not just that a tool ran.
 #
 # A module of its own, like notes/, and on purpose: an agent's tools are
@@ -13,7 +13,7 @@
 # inherited by module runtime calls".
 #
 # The plan rules live here too (planProblems, attachable), so the tool and
-# the factory's rules refuse the same plans.
+# the factory's rules refuse the same plans and image paths.
 
 """
 What became of a gate finding: FIXED (in a commit you name), DECLINED (not
@@ -23,8 +23,9 @@ for later; say where).
 enum FindingStatus { FIXED DECLINED DEFERRED }
 
 """
-fab's delivery tools for a builder: hand fab the pull requests to open, and
-answer the review gate's findings. Both submit directly to fab.
+fab's delivery tools for a builder: declare, patch, or close pull requests,
+answer the review gate's findings, or finish without a pull request. All
+submit directly to fab.
 """
 type Delivery {
   """
@@ -41,7 +42,7 @@ type Delivery {
   new(
     workstream: String!,
     """
-    fab's API, where the images a plan references are carried.
+    fab's API, where submissions and PR images are carried.
     """
     fab: Service = null,
     writer: String! = "",
@@ -72,11 +73,11 @@ type Delivery {
   }
 
   """
-  What is wrong with a plan for this workstream, if anything: valid git
+  What is wrong with a legacy plan for this workstream, if anything: valid git
   branch names (never `base`), at most 8 layers, distinct branches, and
   (byBuilder) a title for each pull request; at most 20 images a body, each
-  a plain relative path to an image. Plumbing: the factory's rules check a
-  plan with it too.
+  a plain relative path to an image. Plumbing: the factory's rules check
+  historical plans with it too.
   """
   planProblems(branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!, base: String! = ""): [String!]! {
     let b = if (base != "") { base } else { baseBranch }
@@ -116,66 +117,230 @@ type Delivery {
   }
 
   """
-  Plan draft pull requests for delivery after PASS or explicit owner
-  approval. A final BLOCK waits for the owner. List branches bottom first:
-  one (a single pull request) or several (a stack, each based on the
-  branch below it). Call it again to change the plan: the latest call wins.
+  Declare a new owned draft pull request on `branch` targeting `base`
+  (either the repository's base branch or another PR's branch). A workstream
+  delivers one PR or one linear stack (no parallel PRs or branching trees —
+  put independent PRs in separate workstreams; inserting a prerequisite below
+  an existing PR is valid when paired with `updatePullRequest(pr, base:)` in
+  the same turn). Calling again for the same `branch` updates that pending
+  draft. Pair with `withdrawPlannedPr(branch)` to cancel an unsubmitted draft
+  before settling.
 
-  Write each title and body as a good engineer would for the pull request's
+  Write the title and body as a good engineer would for the pull request's
   reviewers: what changes and why, how it was verified, what to look at.
   Describe the work itself: never quote the owner's brief or instructions,
-  and do not mention fab (fab appends a footer with traces and the review
-  findings).
+  and do not mention fab (fab manages a separate footer).
 
   A body may show images from your workspace (screenshots from your dev or
   QA loop): reference each as a Markdown image by its relative path, e.g.
   ![after](tmp/after.png). fab carries each file (.png, .jpg, .gif or
-  .webp, at most 5 MiB) and attaches it to the pull request in its place.
+  .webp, at most 5 MiB) scoped to this PR only and attaches it in its place.
   """
-  planPullRequests(
-    ws: Workspace!,
+  openPullRequest(
     """
-    List branches bottom first (e.g. fab/<workstream>/<slug> for new branches),
-    pushed. After lower PRs merge, retain the surviving branches in order (and
-    append any new layers on top).
+    Valid git branch name pushed to the push repository (never the repo base
+    branch), e.g. fab/<workstream>/<slug>.
     """
-    branches: [String!]!,
+    branch: String!,
     """
-    One title per branch, in order.
+    Target branch this pull request merges into: the repository's base branch
+    or another PR's branch.
     """
-    titles: [String!]!,
+    base: String!,
     """
-    One Markdown body per branch, in order.
+    Pull request title.
     """
-    bodies: [String!]!,
+    title: String!,
+    """
+    Pull request Markdown body.
+    """
+    body: String!,
+    ws: Workspace = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let problems = problemsOf(workstream, branches, titles, bodies, true, baseBranch)
+    let br = branch.trimSpace
+    let bs = base.trimSpace
+    let ti = title.trimSpace
+    let problems = openProblems(workstream, br, bs, ti, body, baseBranch)
     if (!problems.isEmpty) {
-      raise "planPullRequests: " + problems.join("; ")
+      raise "openPullRequest: " + problems.join("; ")
     }
-    let images = bodies.flatMap { b => imagesIn(b) }.uniq
+    let imgs = imagesIn(body)
     let attempt = pin(fabSvc, workstream, writer)
     let nonce = Random.string
-    let carried = carryImages(ws, images, nonce)
-    let layers = branches.map { b, i => {{layer: i + 1, branch: b, title: titles[i]!.trimSpace, body: bodies[i]!}} }
-    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, layers: layers}}))
-    let shape = if (branches.length == 1) { "one pull request" } else { `a stack of ${toString(branches.length)} pull requests` }
-    `fab will deliver ${shape}: ` + branches.map { b, i => `${b} "${titles[i] ?? ""}"` }.join(", ") + carried + ". fab opens drafts after PASS or explicit owner approval; verify all listed branches are pushed; push only changes."
+    let carried = carryImages("openPullRequest", ws, imgs, nonce)
+    let imgNonce = if (imgs.isEmpty) { "" } else { nonce }
+    let op = {{op: "open", branch: br, base: bs, title: ti, body: body, images: imgNonce}}
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, op: op}}))
+    `planned draft pull request on ${br} -> ${bs}: "${ti}"${carried}. fab opens drafts after PASS or explicit owner approval; verify ${br} is pushed.`
   }
 
-  # Upload each image the bodies reference to fab, so delivery can attach
-  # it; what to add to the receipt.
-  let carryImages(ws: Workspace!, images: [String!]!, nonce: String!): String! {
+  """
+  Cancel an unsubmitted new draft pull request declared with
+  `openPullRequest` before settling. Does not close already-open pull
+  requests on GitHub (use `closePullRequest` for those).
+  """
+  withdrawPlannedPr(
+    """
+    The branch of the pending planned draft pull request to withdraw.
+    """
+    branch: String!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let br = branch.trimSpace
+    if (!validBranch(br)) {
+      raise `withdrawPlannedPr: "${branch}" is not a valid git branch name`
+    }
+    let attempt = pin(fabSvc, workstream, writer)
+    let op = {{op: "withdraw", branch: br}}
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, op: op}}))
+    `withdrew planned pull request on ${br}.`
+  }
+
+  """
+  Patch an existing tracked pull request (identified by PR URL, #N, or
+  branch). Every field besides `pr` is optional; omitted fields are left
+  untouched.
+
+  For external or ready-for-review (non-draft) PRs, push new commits to a
+  staging branch (`fab/<workstream>/stage-<n>`) in the push repository and
+  pass `from: "fab/<workstream>/stage-<n>"` so the live PR stays untouched
+  through Build and Gate. Set `rebase: true` when rewriting history (fab
+  enforces a leased push against the pinned head). Pass `base` to retarget
+  onto another branch (including a new branch declared with
+  `openPullRequest` in the same round). Pass `title` or `body` only when PR
+  metadata should change; workspace images in `body` are uploaded scoped to
+  this PR only.
+  """
+  updatePullRequest(
+    """
+    Tracked PR to update: PR URL, #N (or owner/repo#N), or branch name.
+    """
+    pr: String!,
+    """
+    Staging branch containing the new commits (when staging instead of
+    pushing directly to the PR branch).
+    """
+    from: String = null,
+    """
+    New target base branch (omit to leave untouched).
+    """
+    base: String = null,
+    """
+    New pull request title (omit to leave untouched).
+    """
+    title: String = null,
+    """
+    New pull request Markdown body (omit to leave untouched).
+    """
+    body: String = null,
+    """
+    Set true to signal an explicit history rewrite (fab enforces
+    --force-with-lease against the pinned head).
+    """
+    rebase: Boolean = null,
+    ws: Workspace = null,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let target = pr.trimSpace
+    if (target == "") {
+      raise "updatePullRequest: pr is required (PR URL, #N, or branch)"
+    }
+    if (from == null and base == null and title == null and body == null and rebase == null) {
+      raise "updatePullRequest: specify at least one field to update (from, base, title, body, or rebase)"
+    }
+    let problems: [String!]! = []
+    let fromVal: String = if (from != null) { from!.trimSpace } else { null }
+    if (fromVal != null) {
+      if (!validBranch(fromVal!)) {
+        problems += [`from branch "${fromVal!}" is not a valid git branch name`]
+      } else if (baseBranch != "" and fromVal! == baseBranch) {
+        problems += [`from branch cannot be base branch ${baseBranch}`]
+      }
+    }
+    let baseVal: String = if (base != null) { base!.trimSpace } else { null }
+    if (baseVal != null and !validBranch(baseVal!)) {
+      problems += [`base branch "${baseVal!}" is not a valid git branch name`]
+    }
+    let titleVal: String = if (title != null) { title!.trimSpace } else { null }
+    if (titleVal != null and titleVal! == "") {
+      problems += ["title cannot be blank"]
+    }
+    let imgs: [String!]! = if (body != null) { imagesIn(body!) } else { [] }
+    if (imgs.length > maxImages) {
+      problems += [`body references ${toString(imgs.length)} images: at most ${toString(maxImages)}`]
+    }
+    problems += imgs.map { p => imageProblem(p) }.filter { x => x != "" }
+    if (!problems.isEmpty) {
+      raise "updatePullRequest: " + problems.join("; ")
+    }
+    let attempt = pin(fabSvc, workstream, writer)
+    let nonce = Random.string
+    let carried = carryImages("updatePullRequest", ws, imgs, nonce)
+    let imgNonce = if (imgs.isEmpty) { "" } else { nonce }
+    let op = {{
+      op: "update",
+      pr: target,
+      from: fromVal,
+      base: baseVal,
+      title: titleVal,
+      body: body,
+      rebase: rebase,
+      images: imgNonce,
+    }}
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, op: op}}))
+    let fields: [String!]! = []
+    if (fromVal != null) { fields += ["from " + fromVal!] }
+    if (rebase == true) { fields += ["rebase"] }
+    if (baseVal != null) { fields += ["base -> " + baseVal!] }
+    if (titleVal != null) { fields += [`title "${titleVal!}"`] }
+    if (body != null) { fields += ["body"] }
+    `planned update to ${target} (${fields.join(", ")})${carried}.`
+  }
+
+  """
+  Explicitly retire an open tracked pull request on GitHub with a closing
+  comment. Omitting a tracked PR from your delivery calls never closes it;
+  call this only when the PR should actually be closed.
+  """
+  closePullRequest(
+    """
+    Tracked open PR to close: PR URL, #N (or owner/repo#N), or branch name.
+    """
+    pr: String!,
+    """
+    Short public reason posted as the closing comment (never quote the
+    owner's brief or mention fab).
+    """
+    reason: String!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let target = pr.trimSpace
+    let why = reason.trimSpace
+    if (target == "") {
+      raise "closePullRequest: pr is required (PR URL, #N, or branch)"
+    }
+    if (why == "") {
+      raise "closePullRequest: reason is required"
+    }
+    let attempt = pin(fabSvc, workstream, writer)
+    let op = {{op: "close", pr: target, reason: why}}
+    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, op: op}}))
+    `planned closing pull request ${target}: ${why}.`
+  }
+
+  # Upload each image a body references to fab scoped to this PR's nonce,
+  # so delivery can attach it; what to add to the receipt.
+  let carryImages(op: String!, ws: Workspace, images: [String!]!, nonce: String!): String! {
     if (images.isEmpty) {
       return ""
     }
+    if (ws == null) {
+      raise `${op}: workspace is required to attach images (${images.join(", ")})`
+    }
     let f = fabSvc
     if (f == null) {
-      raise "planPullRequests: this session has no fab to carry images through; describe the change without them (" + images.join(", ") + ")"
+      raise `${op}: this session has no fab to carry images through; describe the change without them (${images.join(", ")})`
     }
     let problems: [String!]! = []
     let files = images.map { p =>
-      let file = ws.file(p)
+      let file = ws!.file(p)
       let size = file.size rescue { err: Error! => -1 }
       if (size < 0) {
         problems += [`image ${p}: no such file in your workspace`]
@@ -185,7 +350,7 @@ type Delivery {
       {{path: p, file: file}}
     }
     if (!problems.isEmpty) {
-      raise "planPullRequests: " + problems.join("; ")
+      raise op + ": " + problems.join("; ")
     }
     files.each { x =>
       let said = uploadImage(f, workstream, x.path, x.file, nonce)
@@ -310,19 +475,35 @@ let deliveryGuide: String! = """
   Finish the agreed objective. Ask the owner with a blocking QUESTION before
   changing the deliverable. For an agreed result without a PR, save RESULT
   notes then call finishWithResults with citations and your private report.
-  Do not push or plan a PR for that outcome.
-  For a new or revised plan, call planPullRequests before your final reply
-  with the pushed branches (bottom first) and a title and body for each PR.
-  Reuse an existing plan and screenshots without resubmitting if unchanged.
-  After lower PRs merge, push only changes to surviving branches (or append
-  new layers on top). If revising PR text, preserve published screenshot URLs
-  from gh pr view --json body when temporary files are absent; don't copy the
-  generated footer (between fab:footer:start and fab:footer:end markers). If the
-  images aren't available, keep the existing plan and report the limitation.
-  On a kick-back, use answerFinding for
-  each finding in the assigned round. Historical reports are context, not
-  assignments. These tools submit directly to fab. Wait for a successful
-  receipt; neither a transcript nor your final reply is a submission.
+  Do not push or declare PRs for that outcome.
+
+  Pull request delivery uses patch-style operations where omission means
+  "leave untouched". A workstream delivers one PR or one linear stack
+  (no parallel PRs off the same base or branching trees — independent PRs
+  belong in separate workstreams; inserting a prerequisite PR below an
+  existing PR is valid when paired with `updatePullRequest(pr, base:)` in
+  the same turn):
+  - Call openPullRequest(branch, base, title, body) for each NEW owned draft
+    PR (call again for the same branch to revise, or withdrawPlannedPr(branch)
+    to cancel before settling).
+  - Call updatePullRequest(pr, from?, base?, title?, body?, rebase?) to patch
+    an existing tracked PR (by URL, #N, or branch). Omit fields you do not
+    want changed. For external or ready-for-review PRs, push to a throwaway
+    staging branch (fab/<ws>/stage-<n>) in the push repo and pass `from:`.
+    Set `rebase: true` when rewriting history (enforces a leased push).
+  - Call closePullRequest(pr, reason) only to explicitly retire an open PR.
+    Omitting a tracked PR leaves it untouched and never closes it.
+  - For commit-only updates to an existing owned draft PR, pushing directly
+    to its branch is sufficient without calling any delivery tool; fab detects
+    moved heads per PR and leaves untouched sibling PRs alone.
+  - If revising a managed PR's body, preserve published screenshot URLs from
+    gh pr view --json body when temporary files are absent; omit fab's
+    generated footer (between fab:footer:start and fab:footer:end markers).
+
+  On a kick-back, use answerFinding for each finding in the assigned round.
+  Historical reports are context, not assignments. These tools submit directly
+  to fab. Wait for a successful receipt; neither a transcript nor your final
+  reply is a submission.
 
   Review does not expand the brief. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer
@@ -330,7 +511,7 @@ let deliveryGuide: String! = """
   by the owner. Reuse or record a follow-up TASK if possible; never start it.
 """
 
-# Pull requests a plan may have.
+# Pull requests a workstream may keep active at once.
 let maxLayers: Int! = 8
 
 # Images a pull request may carry, and one may weigh (fab's runner caps
@@ -346,9 +527,32 @@ let validBranch(b: String!): Boolean! {
     !b.contains("..") and !b.contains("//") and !b.contains("/.") and !b.contains(".lock/")
 }
 
-# What is wrong with a plan, if anything: valid git branch names (never base),
-# at most maxLayers, distinct branches, and (from the builder) a title for
-# each pull request.
+let openProblems(wsid: String!, branch: String!, base: String!, title: String!, body: String!, repoBase: String!): [String!]! {
+  let out: [String!]! = []
+  if (!validBranch(branch)) {
+    out += [`branch "${branch}" is not a valid git branch name (e.g. fab/${wsid}/<slug>)`]
+  } else if (repoBase != "" and branch == repoBase) {
+    out += [`branch "${branch}" cannot deliver on base branch ${repoBase}`]
+  }
+  if (!validBranch(base)) {
+    out += [`base "${base}" is not a valid git branch name`]
+  } else if (branch != "" and base == branch) {
+    out += [`branch "${branch}" cannot target itself as base`]
+  }
+  if (title.trimSpace == "") {
+    out += ["title is required"]
+  }
+  let imgs = imagesIn(body)
+  if (imgs.length > maxImages) {
+    out += [`body references ${toString(imgs.length)} images: at most ${toString(maxImages)}`]
+  }
+  out += imgs.map { p => imageProblem(p) }.filter { x => x != "" }
+  out
+}
+
+# What is wrong with a legacy plan, if anything: valid git branch names
+# (never base), at most maxLayers, distinct branches, and (from the builder)
+# a title for each pull request.
 let problemsOf(wsid: String!, branches: [String!]!, titles: [String!]!, bodies: [String!]!, byBuilder: Boolean!, base: String! = ""): [String!]! {
   let out: [String!]! = []
   if (branches.isEmpty) {
@@ -427,7 +631,7 @@ let submit(fab: Service, ws: String!, body: String!): String! {
   result
 }
 
-# A failed revision cannot overwrite an earlier plan's files.
+# A failed revision cannot overwrite an earlier PR's files.
 let uploadImage(fab: Service!, ws: String!, path: String!, file: File!, nonce: String!): String! {
   let payload = container.from("alpine:3.22")
     .withFile("/image", file)

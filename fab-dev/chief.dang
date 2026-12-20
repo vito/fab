@@ -566,6 +566,15 @@ let checkChief(fabSvc: Service!): String! {
   let detail = f.workstream(id: "fab/chief/clear")
   assert(message: detail) { detail.contains("vito/fab@main · effort none · ") }
 
+  # startWorkstream without repo or prs is refused; with prs, repo and base are inferred.
+  let noRepo = f.startWorkstream(path: "fab/chief/no-repo", title: "No repo", brief: "Missing repo.") rescue { err: Error! => err.message }
+  assert(message: noRepo) { noRepo.contains("repo is required unless prs are given") }
+  let prNumMatch = after.match(`#(\d+)`)
+  assert(message: after) { prNumMatch != null }
+  let prRef = "vito/fab#" + (prNumMatch!.captures[0] ?? "")
+  let fromPr = f.startWorkstream(path: "fab/chief/from-pr", title: "Update existing PR", brief: "Follow up on PR.", prs: [prRef], adopt: false)
+  assert(message: fromPr) { fromPr.contains("started fab/chief/from-pr: Update existing PR · vito/fab@main") }
+
   checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")
 }

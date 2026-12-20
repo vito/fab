@@ -199,6 +199,7 @@ type DeleteGitHub struct {
 type DeletePull struct {
 	WS       string `json:"ws"`
 	Repo     string `json:"repo"`
+	HeadRepo string `json:"headRepo,omitempty"`
 	Number   int    `json:"number"`
 	URL      string `json:"url,omitempty"`
 	Branch   string `json:"branch"`
@@ -668,17 +669,32 @@ func (r *Runner) workstreamFiles(ws string) []string {
 
 // Both previews inspect the actual head, never another repository's
 // same-named branch. Abandon also requires an exact delivery record.
-func (r *Runner) previewPulls(ctx context.Context, ws, repo, branch string) ([]DeletePull, error) {
+// `gh pr list --head` does not accept "<owner>:<branch>", so query by plain
+// branch name and filter returned PRs by Fork + HeadRepo.
+func (r *Runner) previewPulls(ctx context.Context, ws, repo, headRepo, branch string) ([]DeletePull, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	hr := repoName(headRepo)
+	crossFork := hr != "" && !strings.EqualFold(hr, repoName(repo))
 	prs, err := r.GitHub.Pulls(ctx, repo, branch)
 	var pulls []DeletePull
 	for _, pr := range prs {
-		if pr.Fork || pr.Branch != branch {
+		if pr.Branch != branch {
 			continue
 		}
-		pulls = append(pulls, DeletePull{WS: ws, Repo: repo, Number: pr.Number, URL: pr.URL, Branch: branch,
-			State: strings.ToUpper(pr.State), Draft: pr.Draft, Closable: strings.EqualFold(pr.State, "OPEN") && pr.Draft})
+		if crossFork {
+			if !pr.Fork || !strings.EqualFold(repoName(pr.HeadRepo), hr) {
+				continue
+			}
+		} else if pr.Fork {
+			continue
+		}
+		dp := DeletePull{WS: ws, Repo: repo, Number: pr.Number, URL: pr.URL, Branch: branch,
+			State: strings.ToUpper(pr.State), Draft: pr.Draft, Closable: strings.EqualFold(pr.State, "OPEN") && pr.Draft}
+		if crossFork {
+			dp.HeadRepo = hr
+		}
+		pulls = append(pulls, dp)
 	}
 	return pulls, err
 }
@@ -704,59 +720,78 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 			PRs []trackedPull `json:"prs"`
 		}
 		json.Unmarshal(raw, &st)
-		type key struct{ repo, branch string }
+		type key struct{ repo, headRepo, branch string }
+		type bkey struct{ repo, branch string }
 		var branches []key
 		add := func(k key) {
-			if k.repo != "" && k.branch != "" && !slices.Contains(branches, k) {
-				branches = append(branches, k)
+			if k.repo != "" && k.branch != "" {
+				if k.headRepo == "" {
+					k.headRepo = k.repo
+				}
+				if !slices.Contains(branches, k) {
+					branches = append(branches, k)
+				}
 			}
 		}
-		existing := map[key]bool{}
-		excluded := map[key]bool{}
+		existing := map[bkey]bool{}
+		excluded := map[bkey]bool{}
 		var ownedTracked []key
+		var forkHeadRepos []string
 		repo := repoName(w.Repo)
 		for _, pr := range st.PRs {
 			rp := repoName(pr.Repo)
 			if rp == "" {
 				rp = repo
 			}
-			k := key{rp, pr.Branch}
+			hr := repoName(pr.HeadRepo)
+			if hr == "" {
+				hr = rp
+			}
+			if hr != "" && !strings.EqualFold(hr, repo) && !slices.Contains(forkHeadRepos, hr) {
+				forkHeadRepos = append(forkHeadRepos, hr)
+			}
 			if !pr.isOwned(w.ID) || !pr.isCreatedBranch(w.ID) {
-				excluded[k] = true
-				if hr := repoName(pr.HeadRepo); hr != "" && hr != rp {
-					excluded[key{hr, pr.Branch}] = true
-				}
+				excluded[bkey{rp, pr.Branch}] = true
+				excluded[bkey{hr, pr.Branch}] = true
 				continue
 			}
-			ownedTracked = append(ownedTracked, k)
+			ownedTracked = append(ownedTracked, key{rp, hr, pr.Branch})
 		}
-		if r.GitHub != nil && repo != "" {
-			gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			names, err := r.GitHub.Branches(gctx, repo, "fab/"+w.ID+"/")
-			cancel()
-			if err != nil {
-				errs = append(errs, err.Error())
-			}
-			for _, b := range names {
-				k := key{repo, b}
-				if ownBranch(w.ID, b) && !excluded[k] {
-					existing[k] = true
-					add(k)
+		scanRepos := []string{}
+		if repo != "" {
+			scanRepos = append(scanRepos, repo)
+		}
+		scanRepos = append(scanRepos, forkHeadRepos...)
+		if r.GitHub != nil {
+			for _, scanRepo := range scanRepos {
+				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				names, err := r.GitHub.Branches(gctx, scanRepo, "fab/"+w.ID+"/")
+				cancel()
+				if err != nil {
+					errs = append(errs, err.Error())
+				}
+				for _, b := range names {
+					bk := bkey{scanRepo, b}
+					if ownBranch(w.ID, b) && !excluded[bk] {
+						existing[bk] = true
+						add(key{repo, scanRepo, b})
+					}
 				}
 			}
 		}
 		for _, k := range ownedTracked {
 			add(k)
-			if r.GitHub != nil && !existing[k] && k.repo != "" && k.branch != "" {
+			bk := bkey{k.headRepo, k.branch}
+			if r.GitHub != nil && !existing[bk] && k.headRepo != "" && k.branch != "" {
 				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				names, err := r.GitHub.Branches(gctx, k.repo, k.branch)
+				names, err := r.GitHub.Branches(gctx, k.headRepo, k.branch)
 				cancel()
 				if err != nil {
 					errs = append(errs, err.Error())
 				}
 				for _, b := range names {
 					if b == k.branch {
-						existing[k] = true
+						existing[bk] = true
 						break
 					}
 				}
@@ -766,7 +801,7 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 			var pulls []DeletePull
 			unread := false // its pull requests couldn't be read
 			if r.GitHub != nil {
-				pulls, err = r.previewPulls(ctx, w.ID, k.repo, k.branch)
+				pulls, err = r.previewPulls(ctx, w.ID, k.repo, k.headRepo, k.branch)
 				if err != nil {
 					errs = append(errs, err.Error())
 					unread = true
@@ -780,21 +815,29 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 					if rp == "" {
 						rp = repo
 					}
-					if rp == k.repo && pr.Branch == k.branch && pr.Number != nil {
-						pulls = append(pulls, DeletePull{WS: w.ID, Repo: rp, Number: *pr.Number, URL: pr.URL, Branch: pr.Branch,
-							State: strings.ToUpper(pr.State), Draft: pr.Draft})
+					hr := repoName(pr.HeadRepo)
+					if hr == "" {
+						hr = rp
+					}
+					if rp == k.repo && hr == k.headRepo && pr.Branch == k.branch && pr.Number != nil {
+						dp := DeletePull{WS: w.ID, Repo: rp, Number: *pr.Number, URL: pr.URL, Branch: pr.Branch,
+							State: strings.ToUpper(pr.State), Draft: pr.Draft}
+						if !strings.EqualFold(hr, rp) {
+							dp.HeadRepo = hr
+						}
+						pulls = append(pulls, dp)
 					}
 				}
 			}
 			out.Pulls = append(out.Pulls, pulls...)
 			if r.GitHub == nil {
-				out.Branches = append(out.Branches, DeleteBranch{WS: w.ID, Repo: k.repo, Name: k.branch, Why: "fab can't read GitHub (no gh): nothing is done there"})
+				out.Branches = append(out.Branches, DeleteBranch{WS: w.ID, Repo: k.headRepo, Name: k.branch, Why: "fab can't read GitHub (no gh): nothing is done there"})
 				continue
 			}
-			if !existing[k] {
+			if !existing[bkey{k.headRepo, k.branch}] {
 				continue // never pushed, or deleted already
 			}
-			b := DeleteBranch{WS: w.ID, Repo: k.repo, Name: k.branch, Deletable: true}
+			b := DeleteBranch{WS: w.ID, Repo: k.headRepo, Name: k.branch, Deletable: true}
 			if unread {
 				// It may have an open or merged pull request: never delete
 				// what can't be checked.
@@ -1025,7 +1068,11 @@ func (r *Runner) deleteOnGitHub(ctx context.Context, g DeleteGitHub, o DeleteOpt
 				res.Errors = append(res.Errors, err.Error())
 				continue
 			}
-			closed[fmt.Sprintf("%s#%d", pr.Repo, pr.Number)] = true
+			headRepo := pr.HeadRepo
+			if headRepo == "" {
+				headRepo = pr.Repo
+			}
+			closed[fmt.Sprintf("%s:%s#%d", headRepo, pr.Branch, pr.Number)] = true
 			res.Closed = append(res.Closed, pr)
 		}
 	}
@@ -1038,7 +1085,7 @@ func (r *Runner) deleteOnGitHub(ctx context.Context, g DeleteGitHub, o DeleteOpt
 		}
 		open := false
 		for _, n := range b.Drafts {
-			if !closed[fmt.Sprintf("%s#%d", b.Repo, n)] {
+			if !closed[fmt.Sprintf("%s:%s#%d", b.Repo, b.Name, n)] {
 				open = true
 			}
 		}

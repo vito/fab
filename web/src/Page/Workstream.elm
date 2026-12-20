@@ -1513,7 +1513,7 @@ entryLink d e =
 isToolEntry : String -> Bool
 isToolEntry kind =
     String.startsWith "tool." kind
-        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.answer", "delivery.report", "delivery.finish" ]
+        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.open", "delivery.withdraw", "delivery.update", "delivery.close", "delivery.answer", "delivery.report", "delivery.finish" ]
 
 
 fieldStr : String -> D.Value -> String
@@ -1672,6 +1672,18 @@ story roles questions e =
 
         "delivery.plan" ->
             Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned " ++ Ui.plural (fieldInt "count" d) "pull request") ] )
+
+        "delivery.open" ->
+            Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned pull request on " ++ fieldStr "branch" d) ] )
+
+        "delivery.withdraw" ->
+            Just ( Icon.packageCheck, "tone-muted", [ text ("Builder withdrew planned pull request on " ++ fieldStr "branch" d) ] )
+
+        "delivery.update" ->
+            Just ( Icon.packageCheck, "tone-blue", [ text ("Builder queued update to " ++ fieldStr "pr" d) ] )
+
+        "delivery.close" ->
+            Just ( Icon.packageCheck, "tone-orange", [ text ("Builder queued close of " ++ fieldStr "pr" d) ] )
 
         "delivery.answer" ->
             Just ( Icon.shieldCheck, "tone-cyan", [ text ("Round " ++ String.fromInt (fieldInt "round" d) ++ " · #" ++ String.fromInt (fieldInt "finding" d) ++ " · " ++ fieldStr "status" d) ] )
@@ -1860,26 +1872,77 @@ withSubmissions value_ st =
 
 
 type alias Layer =
-    { branch : String, title : String, body : String }
+    { branch : String, base : String, title : String, body : String }
+
+
+type alias RawOp =
+    { op : String, branch : String, base : String, title : String, body : String }
+
+
+plannedFromOps : List RawOp -> List Layer
+plannedFromOps ops =
+    let
+        step op acc =
+            case op.op of
+                "open" ->
+                    let
+                        item =
+                            { branch = op.branch, base = op.base, title = op.title, body = op.body }
+                    in
+                    if List.any (\l -> l.branch == op.branch) acc then
+                        List.map (\l -> if l.branch == op.branch then item else l) acc
+
+                    else
+                        acc ++ [ item ]
+
+                "withdraw" ->
+                    List.filter (\l -> l.branch /= op.branch) acc
+
+                _ ->
+                    acc
+    in
+    List.foldl step [] ops
 
 
 plannedPulls : WorkstreamDetail -> State -> List (Html Msg)
 plannedPulls d st =
     let
+        optStr k =
+            D.oneOf [ D.field k D.string, D.succeed "" ]
+
         layer =
-            D.map3 Layer (D.field "branch" D.string) (D.field "title" D.string) (D.field "body" D.string)
+            D.map4 Layer (D.field "branch" D.string) (optStr "base") (D.field "title" D.string) (D.field "body" D.string)
+
+        rawOp =
+            D.map5 RawOp (D.field "op" D.string) (optStr "branch") (optStr "base") (optStr "title") (optStr "body")
 
         plan =
             D.at [ "plan", "layers" ] (D.list layer)
 
-        layers =
+        opsLayers =
+            D.decodeValue (D.field "ops" (D.list rawOp)) d.delivery
+                |> Result.map plannedFromOps
+                |> Result.withDefault []
+
+        planLayers =
             D.decodeValue plan d.delivery
                 |> Result.withDefault (D.decodeValue plan d.state |> Result.withDefault [])
+
+        layers =
+            if List.isEmpty opsLayers then
+                planLayers
+
+            else
+                opsLayers
 
         preview i l =
             let
                 base =
-                    List.take i layers |> List.reverse |> List.head |> Maybe.map .branch |> Maybe.withDefault d.ws.base
+                    if l.base /= "" then
+                        l.base
+
+                    else
+                        List.take i layers |> List.reverse |> List.head |> Maybe.map .branch |> Maybe.withDefault d.ws.base
             in
             if List.any (\pr -> pr.branch == l.branch) st.prs then
                 Nothing

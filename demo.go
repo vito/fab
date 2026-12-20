@@ -413,7 +413,7 @@ func (d *DemoAgents) Stop(_ context.Context, h string) error {
 
 // Conversation makes up a plausible one: the task, a tool call and a reply
 // once the agent has settled, and whatever you sent it. A builder's hands
-// fab its plan (planPullRequests); a reporter's submits the report.
+// fab its delivery op (openPullRequest); a reporter's submits the report.
 func (d *DemoAgents) Conversation(ctx context.Context, h string) (Conversation, error) {
 	state, _ := d.State(ctx, h)
 	d.mu.Lock()
@@ -432,8 +432,8 @@ func (d *DemoAgents) Conversation(ctx context.Context, h string) (Conversation, 
 			"Pushed refs/heads/fab/demo/1-change.", "Done: one commit pushed to fab/demo/1-change; checks pass."
 		switch {
 		case strings.Contains(h, "-builder-"):
-			call = MessageBlock{Kind: "TOOL_CALL", ToolName: "planPullRequests", Arguments: json.RawMessage(`{"branches":["fab/demo/1-change"],"titles":["demo: the change"],"bodies":["What changed, and how it was verified."]}`)}
-			result = "fab will deliver one pull request: fab/demo/1-change \"demo: the change\"."
+			call = MessageBlock{Kind: "TOOL_CALL", ToolName: "openPullRequest", Arguments: json.RawMessage(`{"branch":"fab/demo/1-change","base":"main","title":"demo: the change","body":"What changed, and how it was verified."}`)}
+			result = `planned draft pull request on fab/demo/1-change -> main: "demo: the change".`
 		case strings.Contains(h, "-report-"):
 			call = MessageBlock{Kind: "TOOL_CALL", ToolName: "submitReport", Arguments: json.RawMessage(`{"html":"<!doctype html>…"}`)}
 			result, reply = "fab keeps this report.", "Submitted the final report."

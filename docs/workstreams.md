@@ -48,9 +48,17 @@ adopt it at the same path. Check the repo and model before starting. The
 workstream owns that TASK until completion. Abandoning marks it DROPPED.
 Steer can reopen completed work, but not abandoned work.
 
-- For a repository change, all PR layers must merge before the TASK is DONE.
-  If the builder forgets the plan, Fab asks once, then checks the default
-  work branch for a single PR. A missing push isn’t a successful outcome.
+- For a repository change, all owned PRs must merge before the TASK is DONE
+  (workstreams that only update external PRs finish once updates are pushed
+  and verified). If the builder submits no delivery action on a fresh build,
+  Fab asks once, then checks the default work branch for a single PR. A
+  missing push isn’t a successful outcome.
+- You can also seed a workstream on existing open PRs (`prs` / `adopt` on
+  `POST /v1/workstreams` or `startWorkstream`; `repo` and `base` are inferred
+  when omitted, and cross-fork PRs are supported). External PRs stay untouched
+  through Build and Gate via staging branches (`fab/<ws>/stage-*`) and
+  leased pushes; Abandon and Delete never close external PRs or delete
+  branches Fab did not create.
 - If the agreed deliverable is an investigation, design or supported no-change
   conclusion, the builder can explicitly finish with a private report and
   pinned RESULT revisions as evidence. An unblocked build then goes straight

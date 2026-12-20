@@ -152,7 +152,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			if err := held.Client.Query(ctx, `query($h:String!){agent(handle:$h){seed{tools model provider reasoningEffort} messages{role content{kind callId text toolName arguments errored signature mimeType data}}}}`, map[string]any{"h": h}, &d); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") {
+			if !strings.Contains(d.Agent.Seed.Tools, "startWorkstream") || strings.Contains(d.Agent.Seed.Tools, "openPullRequest") || strings.Contains(d.Agent.Seed.Tools, "planPullRequests") {
 				t.Fatal("wrong chief tools")
 			}
 			if seed := d.Agent.Seed; seed.Model != "gpt-5" || seed.Provider != "openrouter" || seed.ReasoningEffort != "low" {

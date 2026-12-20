@@ -559,14 +559,18 @@ func idlePhase(phase string, s State) bool {
 		return true
 	case "deliver":
 		var f struct {
-			PRs []struct {
-				Number *int   `json:"number"`
-				State  string `json:"state"`
-			} `json:"prs"`
+			PRs        []trackedPull     `json:"prs"`
+			PendingOps []json.RawMessage `json:"pendingOps"`
 		}
 		json.Unmarshal(s, &f)
+		if len(f.PendingOps) > 0 {
+			return false
+		}
 		open := 0
 		for _, p := range f.PRs {
+			if p.Retired || p.Ownership == "external" {
+				continue
+			}
 			switch {
 			case p.Number != nil && strings.EqualFold(p.State, "OPEN"):
 				open++
@@ -917,14 +921,228 @@ func (r *Runner) poll() {
 	}
 }
 
+// parseSeedPullRef parses a GitHub PR URL ("https://github.com/owner/repo/pull/N")
+// or "owner/repo#N" (or "#N" when defaultRepo is given).
+func parseSeedPullRef(raw, defaultRepo string) (string, int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0, ErrInvalidWorkstream{"empty pull request reference"}
+	}
+	repo, num, ok := parsePRSelectorNumber(s)
+	if !ok {
+		return "", 0, ErrInvalidWorkstream{fmt.Sprintf("invalid pull request reference %q (expected PR URL or owner/repo#N)", raw)}
+	}
+	if repo == "" {
+		repo = repoName(defaultRepo)
+		if repo == "" {
+			return "", 0, ErrInvalidWorkstream{fmt.Sprintf("pull request reference %q needs a repository (use owner/repo#N or full PR URL)", raw)}
+		}
+	}
+	return repoName(repo), num, nil
+}
+
+// topoOrderPullDetails validates that resolved PRs form a single linear chain
+// (distinct branches, acyclic, exactly 1 root, and no branching fan-out) and
+// orders them bottom-up (base before dependent).
+func topoOrderPullDetails(prs []PullDetails) ([]PullDetails, []string, error) {
+	branches := map[string]bool{}
+	for _, p := range prs {
+		if branches[p.Branch] {
+			return nil, nil, ErrInvalidWorkstream{fmt.Sprintf("multiple pull requests share branch %q: a workstream delivers one PR or one linear stack", p.Branch)}
+		}
+		branches[p.Branch] = true
+	}
+	remaining := slices.Clone(prs)
+	var ordered []PullDetails
+	for len(remaining) > 0 {
+		remBranches := map[string]bool{}
+		for _, p := range remaining {
+			remBranches[p.Branch] = true
+		}
+		idx := -1
+		for i, p := range remaining {
+			if !remBranches[p.Base] {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil, nil, ErrInvalidWorkstream{"pull requests form a base branch cycle"}
+		}
+		ordered = append(ordered, remaining[idx])
+		remaining = append(remaining[:idx], remaining[idx+1:]...)
+	}
+	var roots []PullDetails
+	var rootBases []string
+	childrenOf := map[string][]string{}
+	for _, p := range ordered {
+		if !branches[p.Base] {
+			roots = append(roots, p)
+			if !slices.Contains(rootBases, p.Base) {
+				rootBases = append(rootBases, p.Base)
+			}
+		} else {
+			childrenOf[p.Base] = append(childrenOf[p.Base], p.Branch)
+		}
+	}
+	if len(roots) > 1 {
+		var names []string
+		for _, p := range roots {
+			names = append(names, fmt.Sprintf("#%d (%s -> %s)", p.Number, p.Branch, p.Base))
+		}
+		return nil, nil, ErrInvalidWorkstream{fmt.Sprintf("pull requests have %d independent roots (%s): a workstream delivers one PR or one linear stack; stack them or use separate workstreams", len(roots), strings.Join(names, ", "))}
+	}
+	for _, p := range ordered {
+		if kids := childrenOf[p.Branch]; len(kids) > 1 {
+			return nil, nil, ErrInvalidWorkstream{fmt.Sprintf("pull requests branch off %s (%s): a workstream delivers one PR or one linear stack; stack them linearly or use separate workstreams", p.Branch, strings.Join(kids, ", "))}
+		}
+	}
+	return ordered, rootBases, nil
+}
+
+// resolveSeedPRs resolves w.PRs via GitHub, verifies all PRs are open and
+// belong to one base repository (forks allowed), infers w.Repo / w.Base when
+// omitted, and seeds w.seedPulls in topological order.
+func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
+	if len(w.PRs) == 0 || len(w.seedPulls) > 0 {
+		return nil
+	}
+	resolver, ok := r.GitHub.(PullResolver)
+	if !ok {
+		return ErrInvalidWorkstream{"cannot resolve pull requests without GitHub"}
+	}
+	baseRepo := repoName(w.Repo)
+	type ref struct {
+		repo string
+		num  int
+	}
+	var refs []ref
+	seen := map[string]bool{}
+	for _, raw := range w.PRs {
+		rp, num, err := parseSeedPullRef(raw, baseRepo)
+		if err != nil {
+			return err
+		}
+		if baseRepo == "" {
+			baseRepo = rp
+		} else if !strings.EqualFold(rp, baseRepo) {
+			return ErrInvalidWorkstream{fmt.Sprintf("pull request %s#%d targets %s, not %s: one workstream targets one base repository", rp, num, rp, baseRepo)}
+		}
+		key := fmt.Sprintf("%s#%d", strings.ToLower(rp), num)
+		if seen[key] {
+			return ErrInvalidWorkstream{fmt.Sprintf("duplicate pull request %s#%d", rp, num)}
+		}
+		seen[key] = true
+		refs = append(refs, ref{repo: rp, num: num})
+	}
+	resolved := make([]PullDetails, 0, len(refs))
+	for _, rf := range refs {
+		gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		d, err := resolver.PullDetails(gctx, rf.repo, rf.num)
+		cancel()
+		if err != nil {
+			return ErrInvalidWorkstream{fmt.Sprintf("could not resolve %s#%d: %v", rf.repo, rf.num, err)}
+		}
+		if !strings.EqualFold(d.State, "OPEN") {
+			return ErrInvalidWorkstream{fmt.Sprintf("pull request %s#%d is %s; only open pull requests can seed a workstream", rf.repo, rf.num, strings.ToUpper(d.State))}
+		}
+		if d.Branch == "" || d.Base == "" || d.Head == "" {
+			return ErrInvalidWorkstream{fmt.Sprintf("pull request %s#%d is missing branch, base, or head commit metadata", rf.repo, rf.num)}
+		}
+		if d.Repo == "" {
+			d.Repo = rf.repo
+		}
+		if !strings.EqualFold(repoName(d.Repo), baseRepo) {
+			return ErrInvalidWorkstream{fmt.Sprintf("pull request %s#%d targets %s, not %s", rf.repo, rf.num, d.Repo, baseRepo)}
+		}
+		d.Repo = repoName(d.Repo)
+		if d.HeadRepo == "" {
+			d.HeadRepo = d.Repo
+		} else {
+			d.HeadRepo = repoName(d.HeadRepo)
+		}
+		if d.URL == "" {
+			d.URL = fmt.Sprintf("https://github.com/%s/pull/%d", d.Repo, d.Number)
+		}
+		resolved = append(resolved, d)
+	}
+	ordered, rootBases, err := topoOrderPullDetails(resolved)
+	if err != nil {
+		return err
+	}
+	if w.Repo == "" {
+		w.Repo = baseRepo
+	}
+	if strings.TrimSpace(w.Base) == "" && len(rootBases) > 0 {
+		w.Base = rootBases[0]
+	}
+	ownership := "external"
+	if w.Adopt {
+		ownership = "owned"
+	}
+	created := false
+	zero := 0
+	w.seedPulls = make([]trackedPull, 0, len(ordered))
+	for _, d := range ordered {
+		num := d.Number
+		w.seedPulls = append(w.seedPulls, trackedPull{
+			ID:                fmt.Sprintf("pr:%s#%d", d.Repo, num),
+			Repo:              d.Repo,
+			HeadRepo:          d.HeadRepo,
+			Branch:            d.Branch,
+			Base:              d.Base,
+			Title:             d.Title,
+			Number:            &num,
+			URL:               d.URL,
+			State:             "OPEN",
+			Draft:             d.Draft,
+			Head:              d.Head,
+			PinnedHead:        d.Head,
+			Ownership:         ownership,
+			DescriptionPolicy: "preserve",
+			CreatedBranch:     &created,
+			LastReviewedHead:  d.Head,
+			LastSyncedHead:    d.Head,
+			LastSyncedRound:   &zero,
+		})
+	}
+	return nil
+}
+
 // Create records a new workstream and runs its first step.
 func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
+	if len(w.PRs) > 0 {
+		if err := r.resolveSeedPRs(ctx, &w); err != nil {
+			return w, err
+		}
+	}
+	if w.Base == "" {
+		w.Base = "main"
+	}
 	w, _, err := r.Store.CreateWorkstream(ctx, w)
 	if err != nil {
 		return w, err
 	}
 	r.Kick(w.ID)
 	return w, nil
+}
+
+// Adopt flips tracked external PR(s) on ws to owned without losing history.
+// When pr is empty, every open external PR on ws is adopted.
+func (r *Runner) Adopt(ctx context.Context, ws, pr string, manageDescription bool) (Event, error) {
+	body := map[string]any{"kind": "adopt"}
+	if strings.TrimSpace(pr) != "" {
+		body["pr"] = strings.TrimSpace(pr)
+	}
+	if manageDescription {
+		body["manageDescription"] = true
+	}
+	ev, err := r.Store.AppendEvent(ctx, ws, body)
+	if err != nil {
+		return ev, err
+	}
+	r.Kick(ws)
+	return ev, nil
 }
 
 // Steer appends a steer event.

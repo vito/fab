@@ -212,3 +212,162 @@ func TestDeliveryJournal(t *testing.T) {
 		t.Fatal("failed read became missing plan")
 	}
 }
+
+func strPtr(s string) *string { return &s }
+func boolPtr(b bool) *bool    { return &b }
+
+func TestDeliveryPatchOps(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const ws = "dagger/fix"
+	_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Fix receiver", Repo: "dagger/dagger", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const build1 = `{"workstream":{"id":"dagger/fix","phase":"build","repo":"dagger/dagger","base":"main"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":1,"gate":0},"prs":[{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","base":"main","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"head":"aaa1111","pinnedHead":"aaa1111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false}]}`
+	ev.writer = rand.Text()
+	if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: State(build1)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	post := func(op string, in deliveryInput, status int) string {
+		t.Helper()
+		body, _ := json.Marshal(in)
+		req := httptest.NewRequest("POST", "/v1/workstreams/dagger%2Ffix/delivery/"+op, strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Host = "localhost"
+		w := httptest.NewRecorder()
+		Handler(st, &Runner{Store: st}).ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("op=%s want %d got %d: %s", op, status, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+
+	// Open a prerequisite PR, revise it, withdraw another, update external PR
+	// by URL / #N / branch, and verify replay + validation rules.
+	open1 := deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "open", Branch: "fab/dagger/fix/prereq", Base: strPtr("main"), Title: strPtr("prereq: helper"), Body: strPtr("Helper.\n![shot](tmp/a.png)"),
+	}}
+	post("submit", open1, 200)
+	// Exact transport replay succeeds without duplicating.
+	post("submit", open1, 200)
+	// Different payload with same nonce is rejected (409).
+	badReplay := open1
+	badReplay.Op = &deliveryOp{Op: "open", Branch: "fab/dagger/fix/prereq", Base: strPtr("main"), Title: strPtr("different"), Body: strPtr("x")}
+	post("submit", badReplay, 409)
+
+	// Open then withdraw a second draft.
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "open", Branch: "fab/dagger/fix/temp", Base: strPtr("main"), Title: strPtr("temp"), Body: strPtr("tmp"),
+	}}, 200)
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "withdraw", Branch: "fab/dagger/fix/temp",
+	}}, 200)
+	// Withdrawing again or withdrawing an already-open PR fails (400).
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "withdraw", Branch: "fab/dagger/fix/temp",
+	}}, 400)
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "withdraw", Branch: "fix-inline-module-receiver",
+	}}, 400)
+
+	// Update external PR with staging branch + base retarget + rebase.
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "update", PR: "https://github.com/dagger/dagger/pull/15509", From: strPtr("fab/dagger/fix/stage-1"), Base: strPtr("fab/dagger/fix/prereq"), Rebase: boolPtr(true),
+	}}, 200)
+	// Empty update (no patch fields) is refused (400); self-retarget refused; unknown PR refused.
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "update", PR: "#15509",
+	}}, 400)
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "update", PR: "#15509", Base: strPtr("fix-inline-module-receiver"),
+	}}, 400)
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "update", PR: "#99999", Title: strPtr("nope"),
+	}}, 400)
+	// Closing an unsubmitted draft is refused (points to withdrawPlannedPr); closing #15509 without reason is refused.
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "close", PR: "fab/dagger/fix/prereq", Reason: "changed mind",
+	}}, 400)
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "close", PR: "#15509", Reason: "   ",
+	}}, 400)
+	// Explicit close on #15509 succeeds.
+	close1 := deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "close", PR: "#15509", Reason: "Superseded.",
+	}}
+	post("submit", close1, 200)
+
+	// Delivery snapshot for build round 1 returns all 5 ops in order, with
+	// per-PR image nonce set only on open1.
+	snap, err := st.delivery(ctx, ws, State(build1), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Ops) != 5 {
+		t.Fatalf("got %d ops: %+v", len(snap.Ops), snap.Ops)
+	}
+	if snap.Ops[0].Images != open1.Nonce || snap.Ops[3].Images != "" {
+		t.Fatalf("per-PR image scoping broken: open1=%q update=%q", snap.Ops[0].Images, snap.Ops[3].Images)
+	}
+
+	// Mid-build steer increments assignment (attempt "1:0" -> "1:0:1") within
+	// the same build round: Store.delivery keeps non-close ops and drops
+	// destructive close ops from earlier attempts.
+	build1Steered := strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1`, 1)
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, build1Steered, ws); err != nil {
+		t.Fatal(err)
+	}
+	snapSteered, err := st.delivery(ctx, ws, State(build1Steered), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapSteered.Ops) != 4 {
+		t.Fatalf("mid-build steer should drop prior-attempt close op, got %d ops: %+v", len(snapSteered.Ops), snapSteered.Ops)
+	}
+	for _, op := range snapSteered.Ops {
+		if op.Op == "close" {
+			t.Fatalf("mid-build steer leaked prior-attempt close op: %+v", op)
+		}
+	}
+	// Exact transport replay of the pre-steer close stays idempotent without
+	// reviving it in the new assignment.
+	post("submit", close1, 200)
+	snapSteeredReplay, err := st.delivery(ctx, ws, State(build1Steered), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapSteeredReplay.Ops) != 4 {
+		t.Fatalf("replayed prior close leaked into steered assignment: %+v", snapSteeredReplay.Ops)
+	}
+	// A fresh close submitted under the new attempt ("1:0:1") IS included.
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0:1", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "close", PR: "#15509", Reason: "Confirmed close.",
+	}}, 200)
+	snapNewClose, err := st.delivery(ctx, ws, State(build1Steered), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapNewClose.Ops) != 5 || snapNewClose.Ops[4].Op != "close" || snapNewClose.Ops[4].Reason != "Confirmed close." {
+		t.Fatalf("current-attempt close op missing after steer: %+v", snapNewClose.Ops)
+	}
+
+	// Build round 2 sees zero stale ops from round 1, while round 1 transport
+	// replays still succeed idempotently!
+	build2 := strings.Replace(build1, `"build":1`, `"build":2`, 1)
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, build2, ws); err != nil {
+		t.Fatal(err)
+	}
+	snap2, err := st.delivery(ctx, ws, State(build2), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap2.Ops) != 0 {
+		t.Fatalf("round 2 leaked round 1 ops: %+v", snap2.Ops)
+	}
+	post("submit", open1, 200) // transport replay from round 1 still accepted without duplicating
+}

@@ -3,6 +3,7 @@ package fab
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -86,6 +87,50 @@ func TestMergePollsOpenNoSession(t *testing.T) {
 	ticks = e.stepsIn(w.ID, "tick")
 	pulls.set("MERGED", nil)
 	eventually(t, "a tick for the merge", func() bool { return e.stepsIn(w.ID, "tick") > ticks })
+}
+
+func TestMergePollOwnedOnlyAndPendingOps(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
+	r, ctx := newTestRunner(t, e)
+	pulls := &fakePulls{state: "OPEN"}
+	r.Pulls = pulls
+	w, err := r.Create(ctx, Workstream{Title: "mix", Repo: "dagger/dagger"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed deliver state with 1 external PR (#15509) and 1 owned PR (#20).
+	const mixed = `{"schema":1,"workstream":{"id":"mix","phase":"deliver","repo":"dagger/dagger","base":"main"},"prs":[
+		{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","base":"main","number":15509,"state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false},
+		{"id":"pr:dagger/dagger#20","repo":"dagger/dagger","headRepo":"dagger/dagger","branch":"fab/mix/prereq","base":"main","number":20,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true}
+	],"pendingOps":[]}`
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET phase='deliver', state=? WHERE id=?`, mixed, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	cur, _, _ := r.Store.Workstream(ctx, w.ID)
+	if !r.mergePollUnchanged(ctx, cur) {
+		t.Fatal("expected unchanged poll with open owned PR")
+	}
+	if got := pulls.count(); got != 1 {
+		t.Fatalf("expected exactly 1 poll (owned #20 only, skipping external #15509), got %d", got)
+	}
+	// With pendingOps non-empty, mergePollUnchanged must return false so the factory runs.
+	withPending := strings.Replace(mixed, `"pendingOps":[]`, `"pendingOps":[{"op":"update","branch":"fix-ext"}]`, 1)
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, withPending, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r.mergePollUnchanged(ctx, cur) {
+		t.Fatal("pendingOps must force factory tick instead of skipping poll")
+	}
+	// With ONLY external PRs (no owned PRs), mergePollUnchanged returns false.
+	extOnly := `{"schema":1,"workstream":{"id":"mix","phase":"deliver","repo":"dagger/dagger","base":"main"},"prs":[
+		{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-ext","base":"main","number":15509,"state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false}
+	]}`
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, extOnly, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r.mergePollUnchanged(ctx, cur) {
+		t.Fatal("external-only deliver must not be treated as idle owned-PR merge poll")
+	}
 }
 
 // A tick of a workstream that needs no session (a merge poll, without gh)

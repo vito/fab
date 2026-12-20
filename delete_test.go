@@ -861,6 +861,10 @@ func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]GitHubPull
 	if g.failPulls {
 		return nil, fmt.Errorf("gh pr list --head %s: HTTP 502", branch)
 	}
+	// Match real `gh pr list --head`: "<owner>:<branch>" syntax is not supported.
+	if strings.Contains(branch, ":") {
+		return []GitHubPull{}, nil
+	}
 	out := []GitHubPull{}
 	for k, p := range g.pulls {
 		if strings.HasPrefix(k, repo+"#") && p.Branch == branch {
@@ -1081,6 +1085,69 @@ func TestDeleteGitHubOwnership(t *testing.T) {
 	}
 }
 
+func TestDeleteCrossForkOwnedPR(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	w, err := r.Create(ctx, Workstream{ID: "xfork", Title: "Cross-fork prereq", Repo: "dagger/dagger"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &fakeGitHub{
+		branches: map[string]bool{
+			"vito/dagger:fab/xfork/prereq":              true,
+			"vito/dagger:fab/xfork/stage-1":             true,
+			"vito/dagger:fix-inline-module-receiver":    true,
+			"other/dagger:fab/xfork/prereq":             true,
+		},
+		pulls: map[string]GitHubPull{
+			"dagger/dagger#15600": {Number: 15600, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"},
+			"dagger/dagger#15601": {Number: 15601, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "other/dagger"},
+			"dagger/dagger#15602": {Number: 15602, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: false, HeadRepo: "dagger/dagger"},
+			"dagger/dagger#15509": {Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true, HeadRepo: "vito/dagger"},
+		},
+	}
+	prsJSON := `[
+		{"id":"pr:dagger/dagger#15600","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fab/xfork/prereq","number":15600,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true},
+		{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","number":15509,"state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false}
+	]`
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs',json(?)) WHERE id=?`, prsJSON, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.GitHub = g
+	p, err := r.PreviewDelete(ctx, "workstream", w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.GitHub.Pulls) != 1 || p.GitHub.Pulls[0].Number != 15600 || p.GitHub.Pulls[0].HeadRepo != "vito/dagger" {
+		t.Fatalf("delete preview pulls = %+v, want only #15600 from vito/dagger", p.GitHub.Pulls)
+	}
+	var bNames []string
+	for _, b := range p.GitHub.Branches {
+		if b.Repo != "vito/dagger" || !b.Deletable {
+			t.Fatalf("unexpected branch entry: %+v", b)
+		}
+		bNames = append(bNames, b.Name)
+	}
+	slices.Sort(bNames)
+	if !slices.Equal(bNames, []string{"fab/xfork/prereq", "fab/xfork/stage-1"}) {
+		t.Fatalf("delete preview branches = %v, want owned prereq and orphaned fork staging branch", bNames)
+	}
+	res, err := r.Delete(ctx, "workstream", w.ID, DeleteOptions{Token: p.Token, CloseDraftPRs: true, DeleteBranches: true})
+	if err != nil || len(res.Errors) != 0 {
+		t.Fatalf("delete failed: %v %+v", err, res.Errors)
+	}
+	if g.branches["vito/dagger:fab/xfork/prereq"] || g.branches["vito/dagger:fab/xfork/stage-1"] {
+		t.Fatalf("owned/staging fork branches were not deleted from vito/dagger: %+v", g.branches)
+	}
+	if !g.branches["vito/dagger:fix-inline-module-receiver"] || !g.branches["other/dagger:fab/xfork/prereq"] {
+		t.Fatalf("unrelated or external fork branch was deleted: %+v", g.branches)
+	}
+	slices.Sort(g.calls)
+	if !slices.Equal(g.calls, []string{"close dagger/dagger#15600", "delete fab/xfork/prereq", "delete fab/xfork/stage-1"}) {
+		t.Fatalf("unexpected github calls: %v", g.calls)
+	}
+}
+
 // Rules only a deleted workstream's branches match; {ws} rules never.
 func TestRuleOnlyFor(t *testing.T) {
 	gone := map[string]bool{"fab/junk": true}
@@ -1129,10 +1196,25 @@ func TestAgentsCannotDelete(t *testing.T) {
 		t.Fatalf("no notes module to read (%v)", files)
 	}
 	method := regexp.MustCompile(`(?i)\bdelete\b|-X\s*"?DELETE|/v1/scopes/`)
+	// factory/main.dang may clean up throwaway GitHub staging refs
+	// (repos/$HEAD_REPO/git/refs/heads/$FROM_BRANCH), never fab's own /v1 API.
+	ghStagingDelete := regexp.MustCompile(`gh api -X DELETE "repos/\$HEAD_REPO/git/refs/heads/\$FROM_BRANCH"`)
+	fabDelete := regexp.MustCompile(`(?i)(DELETE\s+/v1/|/v1/scopes/|callback\.request[^\n]*DELETE)`)
 	for _, f := range files {
 		src, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if f == filepath.Join("factory", "main.dang") {
+			if m := fabDelete.Find(src); m != nil {
+				t.Errorf("%s says %q: factory must not delete fab resources", f, m)
+			}
+			// Any -X DELETE in factory/main.dang must only be the staging ref cleanup.
+			scrubbed := ghStagingDelete.ReplaceAll(src, nil)
+			if m := regexp.MustCompile(`(?i)-X\s*"?DELETE`).Find(scrubbed); m != nil {
+				t.Errorf("%s has unexpected %q outside staging branch cleanup", f, m)
+			}
+			continue
 		}
 		if m := method.Find(src); m != nil {
 			t.Errorf("%s says %q: agents must not delete", f, m)

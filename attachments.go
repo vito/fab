@@ -21,7 +21,7 @@ import (
 // Attachments are the images a builder's pull request plan references
 // (`![after](tmp/after.png)` in a body): screenshots from its dev or QA
 // loop, in its workspace. Builders' GitHub tools are read-only, so fab
-// carries the bytes: the factory's planPullRequests tool uploads each one
+// carries the bytes: the delivery tools upload each one per PR nonce
 // here, by workstream and the path the body names, and delivery fetches
 // them into the container where gh attaches them (`gh pr create/edit
 // --attach`, which uploads them and rewrites the references). Each new

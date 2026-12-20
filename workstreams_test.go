@@ -2,6 +2,8 @@ package fab
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -518,6 +520,163 @@ func TestListWorkstreamsCrossScope(t *testing.T) {
 	}
 	if len(isolated["fab/isolated"].ScopeLinks) != 0 {
 		t.Errorf("fab/isolated scopeLinks = %+v", isolated["fab/isolated"].ScopeLinks)
+	}
+}
+
+type fakeResolverGitHub struct {
+	fakeGitHub
+	details map[string]PullDetails
+}
+
+func (f *fakeResolverGitHub) PullDetails(_ context.Context, repo string, number int) (PullDetails, error) {
+	key := fmt.Sprintf("%s#%d", repoName(repo), number)
+	d, ok := f.details[key]
+	if !ok {
+		return PullDetails{}, fmt.Errorf("not found: %s", key)
+	}
+	return d, nil
+}
+
+func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
+	srv, r := apiServer(t)
+	gh := &fakeResolverGitHub{
+		details: map[string]PullDetails{
+			"dagger/dagger#15509": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15509,
+				URL: "https://github.com/dagger/dagger/pull/15509", Branch: "fix-inline-module-receiver",
+				Base: "main", Head: "1111111111111111111111111111111111111111", State: "OPEN", Draft: false, Title: "Fix inline module receiver",
+			},
+			"dagger/dagger#15510": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15510,
+				URL: "https://github.com/dagger/dagger/pull/15510", Branch: "fix-inline-module-tests",
+				Base: "fix-inline-module-receiver", Head: "2222222222222222222222222222222222222222", State: "OPEN", Draft: true, Title: "Add receiver tests",
+			},
+			"dagger/dagger#15511": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15511,
+				URL: "https://github.com/dagger/dagger/pull/15511", Branch: "independent-fix",
+				Base: "main", Head: "7777777777777777777777777777777777777777", State: "OPEN", Draft: true, Title: "Independent fix off main",
+			},
+			"dagger/dagger#15512": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15512,
+				URL: "https://github.com/dagger/dagger/pull/15512", Branch: "fix-inline-module-docs",
+				Base: "fix-inline-module-receiver", Head: "8888888888888888888888888888888888888888", State: "OPEN", Draft: true, Title: "Branching docs PR",
+			},
+			"dagger/dagger#15513": {
+				Repo: "dagger/dagger", HeadRepo: "other/dagger", Number: 15513,
+				URL: "https://github.com/dagger/dagger/pull/15513", Branch: "fix-inline-module-receiver",
+				Base: "main", Head: "9999999999999999999999999999999999999999", State: "OPEN", Draft: true, Title: "Same branch name from another fork",
+			},
+			"dagger/dagger#99": {
+				Repo: "dagger/dagger", HeadRepo: "dagger/dagger", Number: 99,
+				Branch: "closed-branch", Base: "main", Head: "3333333333333333333333333333333333333333", State: "MERGED",
+			},
+			"vito/fab#42": {
+				Repo: "vito/fab", HeadRepo: "vito/fab", Number: 42,
+				Branch: "other-repo", Base: "main", Head: "4444444444444444444444444444444444444444", State: "OPEN",
+			},
+			"dagger/dagger#201": {
+				Repo: "dagger/dagger", HeadRepo: "dagger/dagger", Number: 201,
+				Branch: "cyc-a", Base: "cyc-b", Head: "5555555555555555555555555555555555555555", State: "OPEN",
+			},
+			"dagger/dagger#202": {
+				Repo: "dagger/dagger", HeadRepo: "dagger/dagger", Number: 202,
+				Branch: "cyc-b", Base: "cyc-a", Head: "6666666666666666666666666666666666666666", State: "OPEN",
+			},
+		},
+	}
+	r.GitHub = gh
+
+	// 1. Cross-fork PR stack passed in reverse order with repo & base omitted:
+	// infers repo="dagger/dagger", base="main", orders bottom-up, external+preserve by default.
+	var created struct{ Workstream Workstream }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path":  "dagger/receiver-fix",
+		"title": "Fix receiver tests",
+		"brief": "Add missing test coverage.",
+		"prs":   []string{"dagger/dagger#15510", "https://github.com/dagger/dagger/pull/15509"},
+	}, 201, &created)
+	if created.Workstream.Repo != "dagger/dagger" || created.Workstream.Base != "main" {
+		t.Fatalf("inferred repo/base = %q/%q, want dagger/dagger/main", created.Workstream.Repo, created.Workstream.Base)
+	}
+	_, rawState, err := r.Store.Workstream(t.Context(), "dagger/receiver-fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		PRs []trackedPull `json:"prs"`
+	}
+	if err := json.Unmarshal(rawState, &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.PRs) != 2 || *st.PRs[0].Number != 15509 || *st.PRs[1].Number != 15510 {
+		t.Fatalf("expected topological order [#15509, #15510], got %+v", st.PRs)
+	}
+	p0 := st.PRs[0]
+	if p0.HeadRepo != "vito/dagger" || p0.Ownership != "external" || p0.DescriptionPolicy != "preserve" ||
+		p0.CreatedBranch == nil || *p0.CreatedBranch || p0.PinnedHead != "1111111111111111111111111111111111111111" {
+		t.Fatalf("unexpected seeded PR #15509: %+v", p0)
+	}
+
+	// 2. adopt=true seeds ownership="owned" while keeping descriptionPolicy="preserve" and createdBranch=false.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path":  "dagger/receiver-adopt",
+		"title": "Adopt receiver PR",
+		"prs":   []string{"https://github.com/dagger/dagger/pull/15509"},
+		"adopt": true,
+	}, 201, &created)
+	_, rawAdopted, _ := r.Store.Workstream(t.Context(), "dagger/receiver-adopt")
+	var stAdopted struct {
+		PRs []trackedPull `json:"prs"`
+	}
+	json.Unmarshal(rawAdopted, &stAdopted)
+	if len(stAdopted.PRs) != 1 || stAdopted.PRs[0].Ownership != "owned" || stAdopted.PRs[0].DescriptionPolicy != "preserve" || *stAdopted.PRs[0].CreatedBranch {
+		t.Fatalf("unexpected adopted PR: %+v", stAdopted.PRs)
+	}
+
+	// 3. Rejections: closed/merged PR, cross-base-repo PRs, mismatched repo, cycle, duplicate,
+	// parallel multi-root PRs, branching fan-out, and duplicate branch names across forks.
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/closed", "title": "Merged", "prs": []string{"dagger/dagger#99"},
+	}, 400, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/multi", "title": "Multi-repo", "prs": []string{"dagger/dagger#15509", "vito/fab#42"},
+	}, 400, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/mismatch", "title": "Mismatch", "repo": "vito/fab", "prs": []string{"dagger/dagger#15509"},
+	}, 400, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/cycle", "title": "Cycle", "prs": []string{"dagger/dagger#201", "dagger/dagger#202"},
+	}, 400, nil)
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/dup", "title": "Dup", "prs": []string{"dagger/dagger#15509", "https://github.com/dagger/dagger/pull/15509"},
+	}, 400, nil)
+	var parallelErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/parallel", "title": "Parallel", "prs": []string{"dagger/dagger#15509", "dagger/dagger#15511"},
+	}, 400, &parallelErr)
+	if !strings.Contains(parallelErr.Error, "independent roots") || !strings.Contains(parallelErr.Error, "one PR or one linear stack") {
+		t.Fatalf("expected parallel multi-root error, got %q", parallelErr.Error)
+	}
+	var branchErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/branching", "title": "Branching", "prs": []string{"dagger/dagger#15509", "dagger/dagger#15510", "dagger/dagger#15512"},
+	}, 400, &branchErr)
+	if !strings.Contains(branchErr.Error, "branch off") || !strings.Contains(branchErr.Error, "one PR or one linear stack") {
+		t.Fatalf("expected branching fan-out error, got %q", branchErr.Error)
+	}
+	var sameBranchErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/same-branch", "title": "Same branch", "prs": []string{"dagger/dagger#15509", "dagger/dagger#15513"},
+	}, 400, &sameBranchErr)
+	if !strings.Contains(sameBranchErr.Error, "share branch") {
+		t.Fatalf("expected shared branch error, got %q", sameBranchErr.Error)
+	}
+
+	// 4. POST /v1/workstreams/{ws}/adopt queues an adopt event cleanly.
+	var adoptedEv struct{ Event Event }
+	call(t, srv, "POST", wsURL("dagger/receiver-fix")+"/adopt", map[string]any{"pr": "#15509"}, 202, &adoptedEv)
+	if adoptedEv.Event.Kind != "adopt" {
+		t.Fatalf("expected adopt event, got %+v", adoptedEv.Event)
 	}
 }
 

@@ -97,11 +97,15 @@ func InitialState(w Workstream) map[string]any {
 	if w.Effort != "" {
 		ws["effort"] = w.Effort
 	}
+	prs := any([]any{})
+	if len(w.seedPulls) > 0 {
+		prs = w.seedPulls
+	}
 	return map[string]any{
 		"schema":     1,
 		"workstream": ws,
 		"agents":     []any{},
-		"prs":        []any{},
+		"prs":        prs,
 		"questions":  []any{},
 		"round":      map[string]int{"build": 0, "gate": 0},
 	}
