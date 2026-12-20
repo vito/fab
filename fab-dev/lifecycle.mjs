@@ -178,6 +178,7 @@ try {
     }));
     assert.equal(paths.length, await guide.locator('.cause:visible').count());
     assert(await guide.locator('.hold').innerText());
+    if (from === 'gate') assert.match(await guide.locator('.hold').innerText(), /skip review without marking drafts ready/);
     if (from === 'deliver') assert.match(await guide.locator('.hold').innerText(), /Already-ready PRs stay ready/);
     for (const p of paths) {
       assert.equal(p.from, from);

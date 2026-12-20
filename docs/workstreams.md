@@ -65,8 +65,9 @@ Steer can reopen completed work, but not abandoned work.
   authors, approve the individual change in Needs you. Closing anything but
   this workstream's own draft also needs confirmation.
   External-only assignments finish after verification without promoting
-  drafts. Adopt to mark a draft ready after review and wait for your merge;
-  adoption alone doesn't opt into description management or branch cleanup.
+  drafts. Adopt to wait for your merge. A draft can become ready after
+  code review, but not from a metadata-only handoff. Adoption alone doesn't
+  opt into description management or branch cleanup.
 - **Review-only runs:** Pass `reviewOnly: true` alongside `prs` on
   `startWorkstream` or `POST /v1/workstreams` to start directly at Gate
   without spawning a builder. Fab runs the gate over the PR or stack diff

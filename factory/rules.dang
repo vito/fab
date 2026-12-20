@@ -559,13 +559,21 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   if (open.length > 8 or open.any { p => p.head == "" or p.base == "" or p.baseOid == "" }) {
     return r.fail("build", "Expected at most eight PRs with distinct changes and observed heads and bases. It said: " + `"${excerpt(reply, 300)}"`)
   }
-  let repairing = r.state.round.repairGate
   r.state.publication = ""
   if ((r.state.lastGate.snapshot ?? []).map { l => l.number } != orderedActivePulls(r.state).map { p => p.number }) { r.state.stack = "" }
   r.state.round.repairGate = null
   let top = tipPull(r.state)!
-  r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head, repairing: repairing)
+  r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
+  if (gateScopeOf(r.state).mode == "skip") { return skipReview(r.move("gate", "PR handoff")) }
   return r.move("gate", `review ${pullLabel(top)} at ${short(top.head)}`).andTick
+}
+
+# Verify the live PRs in Deliver, without consuming a review round or
+# letting a historical verdict authorize publication for this handoff.
+let skipReview(d: Step!): Step! {
+  d.state.publication = "No code changes"
+  d.state.synced = -1
+  enterDeliver(d, "No new code or outstanding Build blockers; skipped code review")
 }
 
 let gating(d: Step!, o: Observed!): Step! {
@@ -585,17 +593,17 @@ let gating(d: Step!, o: Observed!): Step! {
   }
   let pinnedScope = if (d.state.gateWork != null) { d.state.gateWork!.scope } else { null }
   d.state.gateWork = null
-  let preScope = pinnedScope ?? gateScopeOf(d.state)
+  let scope = pinnedScope ?? gateScopeOf(d.state)
+  if (scope.mode == "skip") { return skipReview(d) }
   let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
   # Only old canned observations have a report without records.
-  let verdict = if (review != null) { reviewVerdict(rechecks(d.state, d.state.lastGate, preScope), review) } else { o.legacyVerdict ?? "INCOMPLETE" }
+  let verdict = if (review != null) { reviewVerdict(rechecks(d.state, d.state.lastGate, scope), review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let r = d
-  let scope = pinnedScope ?? gateScopeOf(r.state)
   let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(r.state) } else { scope.layers }
-  let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: scopeBoundaries(r.state, scope),
+  let g = LastGate(round: n, head: head, verdict: verdict, report: report, reviewOnly: r.state.workstream.reviewOnly, boundaries: scopeBoundaries(r.state, scope),
     snapshot: activeLayers(r.state),
     deltaBase: if (scope.mode == "delta") { scope.baseOverride } else { "" },
     branches: reviewedLayers.map { l => l.branch },
@@ -822,6 +830,14 @@ let isOwnedPull(p: Pull!): Boolean! {
 }
 
 let migrateState(s: State!): State! {
+  # Before Steer clears reviewOnly, preserve the origin of older private
+  # verdicts that predate the per-round field.
+  let prior = s.lastGate
+  if (s.workstream.reviewOnly and prior != null and !prior.reviewOnly) {
+    prior.reviewOnly = true
+    s.lastGate = prior
+    s.gates = s.gates.map { g => g.reviewOnly = true; g }
+  }
   s.prs = s.prs.filter { p => p.number != null }.map { p =>
     if (p.repo == "") { p.repo = repoSlug(s.workstream.repo) }
     if (p.headRepo == "") { p.headRepo = p.repo }
@@ -1422,20 +1438,6 @@ let steerMessage(s: State!, text: String!): String! {
   ] + trackedPRsSummary(s)).join("\n")
 }
 
-# Pin the same PR facts for reviewers and for citation replay. Omitted
-# layers are context, not additional commits in the review range.
-let reviewAssignment(s: State!, scope: GateScope!): String! {
-  if (s.workstream.reviewOnly or s.lastBuild == null) { return "" }
-  let objective = ([s.workstream.title, s.workstream.brief, s.ownerRepair.guidance ?? ""] + (s.ownerRepair.updates ?? [])).join("\n")
-  let targets = orderedActivePulls(s).map { p =>
-    let layer = 0
-    scope.layers.each { l, i => if (l.number == p.number) { layer = i + 1 } }
-    {{repo: p.repo, number: p.number!, layer, headRepo: p.headRepo, branch: p.branch,
-      fields: {{title: p.title, body: p.body, base: p.base, head: p.head, draft: toString(p.draft)}}}}
-  }
-  JSON.encode({{objective, targets}})
-}
-
 # What the gate is told about the change: the brief, the operation-aware scope,
 # the stack's reviewed layers (each layer's own range, so findings can say which
 # layer they belong to), and the builder's report and answers to earlier findings.
@@ -1467,6 +1469,7 @@ let gateBriefing(s: State!): String! {
   let b = s.lastBuild
   if (b != null) {
     if (b.reply.trimSpace != "") {
+      parts += ["", "Review targets: " + ls.map { l => `${l.repo}#${l.number!} (${l.branch} at ${l.head})` }.join(", ")]
       parts += ["", "Builder's submitted report:", "", b.reply]
     }
   }
@@ -1810,8 +1813,8 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     parts += ["", `The stack merged before repair. Gate round ${s.round.gate} recorded BLOCK at ${short(s.lastGate!.head)}. The BLOCK stands; no draft delivery decision was made.`]
     let attention = current.review.attention ?? ""
     if (attention != "") { parts += ["", attention] }
-  } else if (s.round.gate == 0) {
-    parts += ["", "Metadata-only pull request update (no commit changes; code review finders skipped)."]
+  } else if (s.publication == "No code changes" or s.round.gate == 0) {
+    parts += ["", "No code changes. Code review was skipped; no new verdict or automatic promotion. Earlier verdicts are historical."]
   } else if (current == null) {
     parts += ["", outcome + "Review incomplete."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }

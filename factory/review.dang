@@ -32,17 +32,13 @@ type ReviewerRun {
   reason: String! = ""
 }
 
-let problemPlace(f: Problem!): String! {
-  if (f.requirement != "") { f.path } else { `${f.path}:${f.line}` }
-}
-
 # Private owner-facing diagnostics only. Never sent to publicFinding.
 let incompleteDetails(g: LastGate!): String! {
   let r = g.review
   if (r == null) { return "" }
   let blockers = r.findings.filter { f => f.section == "IMPORTANT" }
   let lines = [`Known IMPORTANT findings: ${blockers.length}.`]
-  lines += blockers.takeFirst(5).map { f => `- #${f.number} ${problemPlace(f)} — ${excerpt(f.claim, 200)}` }
+  lines += blockers.takeFirst(5).map { f => `- #${f.number} ${f.path}:${f.line} — ${excerpt(f.claim, 200)}` }
   if (!r.missing.isEmpty) { lines += ["Unfinished finders: " + r.missing.join(", ")] }
   lines += r.reviewers.filter { a => a.failed }.map { a => a.name + ": " + a.reason }
   if (r.note != "") { lines += [r.note] }
@@ -66,7 +62,6 @@ type Location {
 }
 
 type Problem {
-  requirement: String! = ""
   layer: Int! = 0
   path: String!
   line: Int!
@@ -121,18 +116,16 @@ let findingBranch(g: LastGate!, layer: Int!): String! {
 # Layer numbers belong to the reviewed round, not today's suffix. Keep
 # shared and unknown findings; omit branches known to have merged outside this
 # review and untouched lower layers omitted by operation-aware gate scoping.
-# When scoping narrows to an incremental delta on top of a prior full-PR review
-# (e.g. review-only -> steered fix without an active repair assignment), do not
-# recheck or auto-resolve the historical full-PR findings. Never renumber
-# findings or modify the stored gate.
+# Private reviews remain history. Build blockers stay in scope even if
+# Steer ended the repair grant, or the next review is a narrower delta.
 let rechecks(s: State!, gate: LastGate, scope: GateScope = null): LastGate {
-  if (gate == null) { return null }
+  if (gate == null or gate.reviewOnly) { return null }
   # A merge retires a destination, not the findings explicitly assigned
   # for repair. Only that round can cross onto the fresh branches.
   if (s.ownerRepair.round == gate.round) { return gate }
-  if (scope != null and scope!.mode == "delta" and scope!.baseOverride != "" and s.round.repairGate == null and s.lastBuild.repairing != gate.round and s.ownerRepair == null) {
+  if (gate.verdict != "BLOCK" and scope != null and scope!.mode == "delta" and scope!.baseOverride != "") {
     let priorFork = if (gate.review != null) { gate.review!.forkSha } else { "" }
-    if (gate.deltaBase != scope!.baseOverride and (gate.head == scope!.baseOverride or (priorFork != "" and priorFork != scope!.baseOverride))) {
+    if (gate.head == scope!.baseOverride or (priorFork != "" and priorFork != scope!.baseOverride)) {
       return null
     }
   }
@@ -169,7 +162,7 @@ let priorAdvisories(prior: LastGate): [Int!]! {
 let unrelated(prior: LastGate, f: Problem!): Boolean! {
   # A full review reassesses advisories against the whole change.
   let known = priorAdvisories(prior)
-  f.requirement == "" and !f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) and !known.contains(n) }
+  !f.anchored and !f.causedByChange and !f.restates.any { n => !priorExisting(prior).contains(n) and !known.contains(n) }
 }
 
 let category(prior: LastGate, f: Problem!): String! {
@@ -238,14 +231,14 @@ let reviewAttention(s: State!, r: Review!, includeAdvisories: Boolean!): String!
       let a = s.answers.find { x => reference(x.round, x.finding) == ref }
       `Regression from ${ref}` + (if (a == null) { "" } else { ": " + answerText(a) })
     }
-    ([`${f.section} #${f.number} · ${problemPlace(f)} — ${f.claim}`, "Impact: " + f.worth, status] + fixes).join("\n")
+    ([`${f.section} #${f.number} · ${f.path}:${f.line} — ${f.claim}`, "Impact: " + f.worth, status] + fixes).join("\n")
   }.join("\n\n")
 }
 
 let gateFindings(g: LastGate!): [GateFinding!]! {
   let r = g.review
   if (r == null) { return findingsOf(g.report) }
-  r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: problemPlace(f), claim: f.claim, identities: f.identities, public: f.public) }
+  r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim, identities: f.identities, public: f.public) }
 }
 
 # ------------------------------------------------------------------ public
@@ -330,7 +323,6 @@ let statusOf(s: State!, g: LastGate!, f: GateFinding!): String! {
 
 # The location, linked to the file at the reviewed commit when there is one.
 let publicPlace(s: State!, g: LastGate!, place: String!): String! {
-  if (place.containsMatch(`^PR #[1-9][0-9]* (title|body|base|head|draft)$`)) { return "`" + place + "`" }
   if (!place.containsMatch(`^[a-zA-Z0-9_./ -]+:[0-9]+$`)) { return "location not recorded" }
   let code = "`" + place + "`"
   let m = place.match(`^(.+):([0-9]+)$`)
@@ -426,7 +418,7 @@ let priorContext(g: LastGate!): String! {
   let review = g.review
   if (review == null) { return g.report }
   ([`Round ${g.round} (${g.verdict})`] + review.findings.map { f =>
-    `#${f.number} ${f.section} ${problemPlace(f)} — ${f.claim}\nImpact: ${f.worth}\nReproduction: ${f.reproduction}\nSuggested ${f.fixKind}: ${f.fix}`
+    `#${f.number} ${f.section} ${f.path}:${f.line} — ${f.claim}\nImpact: ${f.worth}\nReproduction: ${f.reproduction}\nSuggested ${f.fixKind}: ${f.fix}`
   }).join("\n")
 }
 

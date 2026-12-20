@@ -231,8 +231,6 @@ The builder's latest settled turn.
 """
 type LastBuild {
   round: Int! = 0
-  # The review being repaired, independent of the expired answer grant.
-  repairing: Int = null
   """
   The builder's final reply: its report.
   """
@@ -249,6 +247,8 @@ the next round reviews only what changed since `head`,
 restating what still holds.
 """
 type LastGate {
+  # A private review is history, not a Build repair or publication grant.
+  reviewOnly: Boolean! = false
   round: Int! = 0
   head: String! = ""
   verdict: String! = ""
@@ -424,8 +424,8 @@ type State {
   """
   answers: [Answer!]! = []
   """
-  The gate round whose delivery the open pull requests' titles and bodies
-  show: a later round rewrites them.
+  Last synchronized round. -1 while verifying a handoff without a new
+  review (including before the first verdict, when round.gate is zero).
   """
   synced: Int! = 0
   """
@@ -702,7 +702,7 @@ Review scope derived from the observed PR chain and review history.
 """
 type GateScope {
   """
-  Scoping mode: "full", "delta", "partial", or "rebase".
+  Scoping mode: "full", "delta", "partial", "rebase", or "skip".
   """
   mode: String! = "full"
   """

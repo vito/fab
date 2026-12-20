@@ -70,7 +70,9 @@ How a phase reacts to an event:
   `<n>-<slug>`: a child's branches then never clash with a parent's.
 - **agent-settled** (builder, in build) requires a current `submitForReview`
   report and checks the real PR chain before going to gate. A mutation is
-  neither necessary nor sufficient. For an agreed outcome without a PR, the
+  neither necessary nor sufficient. Without new code or unresolved Build
+  blockers, verify the PRs in Deliver without launching reviewers, recording
+  a verdict or promoting a draft. For an agreed outcome without a PR, the
   builder can instead call `finishWithResults` with the assignment ID from
   its instructions, pinned RESULT evidence and a private final report.
   On settlement an unblocked, valid finish goes directly to done. A steer

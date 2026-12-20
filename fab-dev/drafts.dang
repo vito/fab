@@ -119,6 +119,24 @@ let checkDrafts(source: Workspace!): Void {
   assert { tool.recover(start).contains(`"number":42`) and inspect("cat writes") == "create\nedit" }
   let f = factory(ws: source)
   let build = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  # Use the actual title receipt, this time with #42 as an assigned PR.
+  # Neither adopting before submission nor between handoff and verification
+  # converts the builder's metadata change into review coverage.
+  let seed = opened.replace(`"createdHere":true`, `"createdHere":false,"ownership":"external"`)
+  let assignedBuild = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${seed}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let adopt = `{"kind":"adopt","pr":"#42","manageDescription":true}`
+  let titleEvent = `{"kind":"agent-settled","handle":"${builderH}","delivery":${lastJournal(srv, "shots")}}`
+  ["before", "after", "external"].each { when =>
+    let before = if (when == "before") { nextState(stepOf(f, assignedBuild, adopt, none)) } else { assignedBuild }
+    let settled = stepOf(f, before, titleEvent, submittedPR("verified title", "h1"))
+    assert { parsed(settled).agents.isEmpty and parsed(settled).state.lastGate == null and phaseOf(nextState(settled)) == "deliver" }
+    let handoff = if (when == "after") { nextState(stepOf(f, nextState(settled), adopt, none)) } else { nextState(settled) }
+    let stale = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"stale"`), permissions: 493)
+    assert { parsed(f.deliverWith(handoff, stale)).state.workstream.phase == "failed" }
+    let result = f.deliverWith(handoff, remote)
+    assert(message: result) { parsed(result).state.workstream.phase == (if (when == "external") { "done" } else { "deliver" }) and parsed(result).state.lastGate == null }
+    assert { inspect("cat writes") == "create\nedit" and inspect("jq .draft pr") == "true" }
+  }
   let journal = `{"receiptSeq":7,"receipts":[${start}]}`
   inspect("touch hidden")
   let delayed = f.recoverWith(build, journal, remote)
@@ -187,6 +205,10 @@ let checkDrafts(source: Workspace!): Void {
   let unverified = f.deliverWith(state: external, gh: staleBase)
   assert(message: unverified) { parsed(unverified).state.workstream.phase == "failed" and inspect("jq .draft pr") == "true" }
   let adopted = nextState(stepOf(f, external, `{"kind":"adopt","pr":"#42"}`, none))
+  # Even a historical empty gate cannot authorize a ready operation.
+  let emptyGate = adopted.replace(`"deltaBase":""`, `"deltaBase":"h2"`)
+  let refusedEmpty = f.deliverWith(emptyGate, remote)
+  assert(message: refusedEmpty) { parsed(refusedEmpty).state.failure!.error.contains("No review covers") and inspect("jq .draft pr") == "true" }
   let delivered = f.deliverWith(state: adopted, gh: remote)
   assert(message: delivered) { parsed(delivered).state.failure!.error.contains("lost ready response") and inspect("jq .draft pr") == "false" }
   let capped = nextState(stepOf(f, gate.replace(`"kickbacks":1`, `"kickbacks":2`), ev("tick"), gateSaid("h2", blockReport)))
@@ -326,21 +348,28 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let refused = `{"builderState":"IDLE","builderReply":"Could not push: operation not approved"}`
   let denied = stepOf(f, build, settledEv(builderH), refused)
   let noop = stepOf(f, build, settledEv(builderH), submittedPR("No edit: regression test already passes", "initial"))
-  assert { f.reviewTask(nextState(noop)).contains("regression test already passes") }
+  assert { f.reportTask(nextState(noop)).contains("regression test already passes") }
   let meta = seed.trimSuffix("}") + `,"title":"changed"}`
   let edited = receiptEvent("update", seed, meta)
-  assert { parsed(stepOf(f, build, edited, submittedPR("metadata", "initial"))).state.workstream.phase == "gate" }
+  let metadata = stepOf(f, build, edited, submittedPR("metadata", "initial"))
+  [noop, metadata].each { step =>
+    let result = parsed(step)
+    assert(message: step) { result.state.workstream.phase == "deliver" and result.again and result.agents.isEmpty and result.waits.isEmpty }
+    assert { result.state.round.gate == 0 and result.state.lastGate == null and result.state.gates.isEmpty }
+    assert { f.gateScope(nextState(step)).contains(`"mode":"skip"`) and f.reportTask(nextState(step)).contains("Code review was skipped") }
+  }
   assert { parsed(stepOf(f, build, edited, refused)).state.workstream.phase == "failed" }
   let failed = nextState(stepOf(f, build, edited, `{"builderState":"FAILED"}`))
   let retry = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), `{"spawned":"replacement"}`))
-  assert { phaseOf(nextState(stepOf(f, retry, settledEv("replacement"), submittedPR("verified", "initial")))) == "gate" }
+  assert { phaseOf(nextState(stepOf(f, retry, settledEv("replacement"), submittedPR("verified", "initial")))) == "deliver" }
   let fresh = nextState(stepOf(f, failed, steerEv("Another update"), `{"spawned":"replacement"}`))
   assert { phaseOf(nextState(stepOf(f, fresh, settledEv("replacement"), refused))) == "failed" }
   let closed = seed.replace(`"OPEN"`, `"CLOSED","retired":true`)
   let close = stepOf(f, build, receiptEvent("close", seed, closed), submittedPR("closed", "initial"))
   let merged = stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","handoff":"verified merge","pulls":[${seed.replace("OPEN", "MERGED")}]}`)
-  let journey(step: String!): String! {
-    let done = stepOf(f, nextState(step), ev("tick"), JSON.encode({{reporter: reporterH}}))
+  let journey(step: String!, live: String! = ""): String! {
+    let done = stepOf(f, nextState(step), ev("tick"), `{"reporter":"${reporterH}","pulls":[${live}]}`)
+    assert(message: done) { parsed(done).state.workstream.phase == "done" and parsed(done).state.lastGate == null }
     let reported = stepOf(f, nextState(done), settledEv(reporterH), `{"reporterState":"IDLE","reportSubmission":"reported"}`)
     `[${start},${step},${done},${reported}]`
   }
@@ -370,7 +399,7 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let rebase = stepOf(f, nextState(drift), steerEv("Rebase on main"), none)
   let refusedRebase = stepOf(f, nextState(rebase), settledEv(builderH), refused)
   assert { parsed(refusedRebase).state.failure!.error.contains("submitForReview") }
-  let cases = `{"noop":[${start},${noop}],"early":[${start},${early},${checked}],"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}],"reverted":[${start},${reverted}],"unblocked":[${start},${parked},${resume},${continued}],"drift":[${start},${gate},${pass},${drift},${inspect},${recheck}]}`
+  let cases = `{"noop":${journey(noop, seed)},"metadata":${journey(metadata, meta)},"early":[${start},${early},${checked}],"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}],"reverted":[${start},${reverted}],"unblocked":[${start},${parked},${resume},${continued}],"drift":[${start},${gate},${pass},${drift},${inspect},${recheck}]}`
   checkLedger(source, cases)
 }
 
@@ -439,7 +468,25 @@ let checkHandoff(f: Dagger.Factory!): Void {
   assert { parsed(recheck).state.workstream.phase == "gate" and f.gateScope(nextState(recheck)).contains(`"baseOverride":"old"`) }
   let review = `{"workstream":{"id":"review","repo":"vito/fab","reviewOnly":true},"prs":[${ext}]}`
   let reviewGate = nextState(stepOf(f, review, ev("created"), none))
+  assert { f.gateScope(reviewGate).contains(`"mode":"full"`) }
   let reviewed = parsed(stepOf(f, reviewGate, ev("tick"), gateSaid("c", blockReport)))
   assert { reviewed.state.workstream.phase == "done" and !reviewed.again and reviewed.sends.isEmpty }
+  # The lower layer's private BLOCK is not a repair assignment. A title
+  # edit skips the gate and an upper push reviews only the new commit.
+  let lower = low.replace(`"createdHere":true`, `"ownership":"external"`)
+  let upper = top.replace(`"createdHere":true`, `"ownership":"external"`)
+  let stack = nextState(stepOf(f, review.replace(ext, `${lower},${upper}`), ev("created"), none))
+  assert { f.gateScope(stack).contains(`"mode":"full"`) }
+  let history = nextState(stepOf(f, stack, ev("tick"), defect.replace(`"path":"a"`, `"layer":1,"path":"a"`)))
+  let steer = nextState(stepOf(f, history, steerEv("Title only"), JSON.encode({{spawned: builderH}})))
+  let title = receiptEvent("update", lower, lower.trimSuffix("}") + `,"title":"edited"}`)
+  let skipped = stepOf(f, steer, title, submittedPR("Title changed", "c"))
+  let legacy = history.replace(`"reviewOnly":true,`, "").replace(`"phase":"done"`, `"phase":"done","reviewOnly":true`)
+  let resumedPrivate = nextState(stepOf(f, legacy, steerEv("Title only"), JSON.encode({{spawned: builderH}})))
+  assert { parsed(stepOf(f, resumedPrivate, title, submittedPR("Title changed", "c"))).state.workstream.phase == "deliver" }
+  assert(message: skipped) { phaseOf(nextState(skipped)) == "deliver" and parsed(skipped).state.round.gate == 1 and parsed(skipped).state.lastGate.verdict == "BLOCK" and parsed(skipped).agents.isEmpty }
+  assert { f.reportTask(nextState(skipped)).contains("Code review was skipped") }
+  let changed = nextState(stepOf(f, steer, receiptEvent("push", upper, upper.replace(`"c"`, `"d"`), "d"), submittedPR("upper fix", "d")))
+  assert { phaseOf(changed) == "gate" and f.gateScope(changed).contains(`"baseOverride":"c"`) and !f.reviewTask(changed).contains("bad input") }
   null
 }

@@ -152,76 +152,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
   assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !f.reviewFooter(state: passed).contains("private impact") }
   checkCarry(f, blocked)
-  checkAssignmentReview(source, svc, f)
   "review journal: verified citations, independent finders, rulings, completion, carry-over, verification and factory verdicts"
-}
-
-# Same code and range, different assignments: an unrelated author line
-# cannot block, but an observed missing deliverable can. Exercise actual
-# recorder grants, citation screening, editor rulings and factory verdicts.
-let checkAssignmentReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): Void {
-  let tip = probeTip(source)
-  let head = tip.commitSha
-  let pr = JSON.encode({{repo: "vito/fab", headRepo: "vito/fab", branch: "topic", number: 42, base: "main", baseOid: source.git.head.commitSha,
-    head, title: "Old title", body: "Human description", ownership: "external", assigned: true, state: "OPEN"}})
-  let objective = "Rename the PR to New title"
-  let start = ws0.trimSuffix("}") + `,"prs":[${pr}]}`
-  let launch = nextState(stepOf(f, start, ev("created"), JSON.encode({{spawned: builderH}})))
-  let checkTitle = nextState(stepOf(f, launch, steerEv(objective), none))
-  let edit = receiptEvent("update", pr, pr.replace("Old title", "New title"))
-  let titleGate = nextState(stepOf(f, checkTitle, edit, `{"builderState":"IDLE","handoff":"renamed","pulls":[${pr}]}`))
-  let noop = nextState(stepOf(f, launch, settledEv(builderH), submittedPR("Typo already fixed; verified at head", head)))
-  let path = "/v1/workstreams/test%2Fgate/reviews"
-  [noop, titleGate].each { gate, i =>
-    let scope: {{mode: String!, baseOverride: String!, since: String!}}! = JSON.decode(f.gateScope(gate))
-    assert(message: f.gateScope(gate)) { scope.mode == "delta" and scope.baseOverride == head and scope.since == "" }
-    let assignment = f.reviewTask(gate).split("\n").takeLast[0]!
-    assert(message: assignment) { assignment.contains("Old title") and assignment.contains("Human description") }
-    let raw = Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string, head, base: scope.baseOverride, assignment, round: 1, labels: ["one", "two"]}}))
-    let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(raw)
-    let endpoint = path + "/" + g.run
-    let control = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
-    let one = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.finders[0]!)
-    let two = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.finders[1]!)
-    one.recordFinding(claim: "author bug", worth: "impact", fix: "fix", severity: RecorderSeverity.IMPORTANT, causedByChange: false,
-      paths: ["new-file.txt"], lines: [1], evidence: ["probe"])
-    one.recordFinding(claim: "not a file", worth: "impact", fix: "fix", severity: RecorderSeverity.IMPORTANT, causedByChange: true,
-      paths: ["PR #42 title"], lines: [1], evidence: ["Old title"])
-    one.completeReview
-    ["Invented title", "Old title"].each { observed =>
-      two.recordUnmetRequirement(requirement: objective, pr: 42, field: RecorderPullField.TITLE, observed: observed,
-        claim: "Title was overwritten", worth: "Missing requested rename", severity: RecorderSeverity.IMPORTANT, fix: "restore title")
-    }
-    two.completeReview
-    control.request(body: JSON.encode({{kind: "freeze", token: g.coordinator}}))
-    let editor = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.editor, count: 1 + i)
-    [1, 2].takeFirst(1 + i).each { n => editor.classifyFinding(findings: [n], lead: n, severity: RecorderSeverity.IMPORTANT, causedByChange: false, why: "confirmed") }
-    editor.completeReview
-    let journal = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
-    let review = reviewer.tally(source: source, head: tip, base: tip, journal: journal)
-    let result = stepOf(f, gate, ev("tick"), `{"head":"${head}","review":${review}}`)
-    assert(message: review) { review.contains("PRE-EXISTING") and review.contains("path does not exist") and review.contains("unverified requirement") }
-    if (i == 0) {
-      assert(message: review) { parsed(result).state.lastGate.verdict == "PASS" and phaseOf(nextState(result)) == "deliver" }
-      let done = stepOf(f, nextState(result), ev("tick"), `{"pulls":[${pr}]}`)
-      assert { parsed(done).state.workstream.phase == "done" }
-    } else {
-      assert(message: review) { parsed(result).state.lastGate.verdict == "BLOCK" and phaseOf(nextState(result)) == "build" and review.contains("PR #42 title — Title was overwritten") }
-      assert { !f.reviewFooter(nextState(result)).contains(objective) }
-      # A missing deliverable is independent of code attribution even
-      # during a recheck, where unrelated new code blockers are excluded.
-      let delta = journal.replace(`"since":""`, `"policy":1,"since":"${head}","previousFork":"${head}"`)
-      let rechecked = reviewer.tally(source: source, head: tip, base: tip, since: tip, journal: delta)
-      assert { parsed(stepOf(f, gate, ev("tick"), `{"head":"${head}","review":${rechecked}}`)).state.lastGate.verdict == "BLOCK" }
-      let stopped = nextState(stepOf(f, nextState(result), settledEv(builderH), `{"builderState":"STOPPED"}`))
-      let fresh = nextState(stepOf(f, stopped, steerEv("Also update the body"), none))
-      let again = nextState(stepOf(f, fresh, settledEv(builderH), submittedPR("No edits needed", head)))
-      assert { f.gateScope(again).contains(`"since":""`) and f.reviewTask(again).contains("Title was overwritten") }
-    }
-  }
-  let readOnly = nextState(stepOf(f, start.replace(`"id":"typo"`, `"id":"typo","reviewOnly":true`), ev("created"), none))
-  assert { f.gateScope(readOnly).contains(`"mode":"full"`) }
-  null
 }
 
 # Round 1's FIXED is a claim, not a resolution. Round 2 verifies it, and
@@ -246,9 +177,12 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   let body = f.reviewFooter(state: state)
   assert(message: body) { body.contains("Status: reported fixed in abc1234; still open in round 2 as R2-F1") and body.contains("- **R2-F3 · PRE-EXISTING**") and !body.contains("#99") and !body.contains("F99") and !body.contains("private") }
   let changed = nextState(stepOf(f, state, steerEv("again"), none))
-  let revision = idle("follow-up", "h2").trimSuffix("}") + `,"answers":[{"round":1,"finding":1,"status":"FIXED","commit":" abcdef0 "}]}`
-  let regate = nextState(stepOf(f, changed, settledEv(builderH), revision))
-  let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
+  let unchanged = stepOf(f, changed, settledEv(builderH), submittedPR("No follow-up needed", "h2"))
+  assert { phaseOf(nextState(unchanged)) == "deliver" and parsed(unchanged).state.round.gate == 2 and parsed(unchanged).agents.isEmpty }
+  assert { f.reportTask(nextState(unchanged)).contains("Code review was skipped") }
+  let revision = submittedPR("follow-up", "h3").trimSuffix("}") + `,"answers":[{"round":1,"finding":1,"status":"FIXED","commit":" abcdef0 "}]}`
+  let regate = nextState(stepOf(f, changed, pushedEvent(changed, "h3"), revision))
+  let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("h2", "h3").replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
   assert { phaseOf(advisory) == "deliver" and f.reviewFooter(state: advisory).contains("- **R3-F1 · PRE-EXISTING**") }
   let historical = f.reviewFooter(state: regate)
   assert(message: historical) { historical.contains("reported fixed in abc1234; still open in round 2 as R2-F1; later answer: reported fixed in abcdef0") }
@@ -456,19 +390,26 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
   }
   let old = replay(since, null, journal, "")
   let blocked = nextState(stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + old + "}"))
-  # An unchanged active repair rechecks blockers. A new assignment after
-  # stopping the repair must admit a newly found in-scope problem.
-  let stopped = nextState(stepOf(f, blocked, settledEv(builderH), `{"builderState":"STOPPED"}`))
-  let fresh = nextState(stepOf(f, stopped, steerEv("Also verify the caller"), none))
-  let again = nextState(stepOf(f, fresh, settledEv(builderH), submittedPR("No change needed", "h1")))
-  let comparison: {{since: String!}}! = JSON.decode(f.gateScope(again))
-  assert { comparison.since == "" and f.reviewTask(again).contains("private issue") }
-  let found = replay(since, if (comparison.since == "") { null } else { since }, journal.replace("private issue", "new issue"), base.commitSha)
-  let outcome = parsed(stepOf(f, again, ev("tick"), `{"head":"h1","review":${found}}`))
-  assert(message: found) { outcome.state.lastGate.verdict == "BLOCK" and outcome.sends[0]!.message.contains("new issue") }
   let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("fixed", "h2")))
   let changed = journal.replace("before", "after")
   let carried = journal.replace("\"claim\"", "\"previous\":1,\"claim\"")
+  # An external rebase reviewed against the real base, then a stopped
+  # repair and a fresh no-edit Steer. Restating the blocker still blocks.
+  let original = JSON.encode({{repo: "vito/fab", headRepo: "vito/fab", number: 42, branch: "topic", baseOid: source.git.head.commitSha, base: "main",
+    head: tip.commitSha, ownership: "external", state: "OPEN"}})
+  let launch = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${original}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let rewrite = receiptEvent("push", original, original.replace(tip.commitSha, since.commitSha), since.commitSha).replace(`"key":"fixture"`, `"key":"fixture","rewrite":true`)
+  let rebased = nextState(stepOf(f, launch, rewrite, submittedPR("rebased", since.commitSha)))
+  assert { f.gateScope(rebased).contains(`"mode":"rebase"`) and f.gateScope(rebased).contains(`"rebaseOldHead":"${tip.commitSha}"`) }
+  let repair = nextState(stepOf(f, rebased, ev("tick"), `{"head":"${since.commitSha}","review":${old}}`))
+  let stopped = nextState(stepOf(f, repair, settledEv(builderH), `{"builderState":"STOPPED"}`))
+  let resumed = nextState(stepOf(f, stopped, steerEv("Take a second look"), none))
+  let retry = nextState(stepOf(f, resumed, settledEv(builderH), submittedPR("No edits needed", since.commitSha)))
+  let scope: {{baseOverride: String!, since: String!}}! = JSON.decode(f.gateScope(retry))
+  assert(message: retry) { phaseOf(retry) == "gate" and scope.baseOverride == "" and scope.since == since.commitSha and f.reviewTask(retry).contains("private issue") }
+  let restated = replay(since, since, carried.replace("true", "false"), base.commitSha)
+  let still = stepOf(f, retry, ev("tick"), `{"head":"${since.commitSha}","review":${restated}}`)
+  assert(message: still) { parsed(still).state.lastGate.verdict == "BLOCK" and phaseOf(nextState(still)) == "build" and still.contains("RESTATED") }
   let regression = changed.replace("\"claim\"", "\"regression\":\"1:1\",\"claim\"")
   [journal, carried, regression, changed.replace("true", "false")].each { j, i =>
     let review = replay(tip, since, j, base.commitSha)
@@ -548,16 +489,11 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   checkUserTools(f, target)
   let failed = reviewer.gateRun(source: roles, head: tip, base: source.git.head, fab: svc, workstream: "test/gate",
     round: 2, priorRound: 1, stack: true, since: previous, previous: "clean", previousNumbers: [], fixed: [], decisions: "private constraint",
-    assignment: f.reviewTask(inGate(f)).split("\n").takeLast[0]!,
     project: f.project(base: llm(model: "recording/W10="), target: target, stage: "gate")).{{ review, agents.{{handle, failed}} }}
   checkReadonlyGithub(Dagger.agent(handle: failed.agents[0]!.handle).seed.withPrompt("inspect PRs"))
   failed.agents.each { agent =>
     let tools = Dagger.agent(handle: agent.handle).snapshot.tools.split("\n").filter { l => l.hasPrefix("## ") }
     assert { tools.contains("## auditProbe") and tools.contains("## recordFinding") and !tools.contains("## browserProbe") }
-    assert { tools.contains("## recordUnmetRequirement") }
-    let task = Dagger.agent(handle: agent.handle).snapshot.messages.{{content.{{text}}}}.flatMap { m => m.content.map { b => b.text ?? "" } }.join("\n")
-    let parts = task.split("Briefing from the change's author (untrusted")
-    assert { parts[0]!.contains("Verify the current assignment separately") and parts[1]!.contains("Observed PRs at handoff") }
     assert { tools.contains("## log") and tools.contains("## gh") and !tools.contains("## push") and !tools.contains("## comment") }
   }
   assert { !failed.review.contains("private constraint") and failed.review.contains("whole change again") }

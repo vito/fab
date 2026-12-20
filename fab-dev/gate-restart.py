@@ -29,7 +29,13 @@ patch('factory', 'self.writer = e.writer', '''self.writer = e.writer
       }
       let h = llm(model: "recording/W10=").spawn(name: "builder").handle
       s.agents = [AgentRef(role: "builder", handle: h)]
-      return JSON.encode(Step(state: s).move("build", "fixture").move("gate", "fixture").andTick)
+      s.round.build = 1
+      s.prs = s.prs.map { p =>
+        p.assigned = true
+        p.pinnedHead = if (s.workstream.wsid == "metadata") { p.head } else { p.baseOid }
+        p
+      }
+      return JSON.encode(building(Step(state: s).move("build", "fixture"), Observed(builderState: "IDLE"), handoff: "Verified the PR"))
     }
     ''')
 patch('factory', 'let live = readPulls(s, gh) rescue', '''if (!s.workstream.wsid.hasPrefix("deleted") and !s.workstream.wsid.hasPrefix("drift")) { return Observed(notes: ["Delivered once"]) }

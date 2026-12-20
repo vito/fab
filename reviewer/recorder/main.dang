@@ -1,6 +1,5 @@
 enum Severity { IMPORTANT CONCERN NIT }
 enum FixKind { CHANGE FOUNDATIONAL DECISION }
-enum PullField { TITLE BODY BASE HEAD DRAFT }
 
 # A write-only seat. Neither a run selector nor attribution is a tool arg.
 type Recorder {
@@ -23,9 +22,8 @@ type Recorder {
     self
   }
 
-  bind(base: LLM!, assignment: Boolean! = false): LLM! {
+  bind(base: LLM!): LLM! {
     let hide = if (size > 0) { ["recordFinding"] } else { ["classifyFinding", "dismissFinding"] }
-    if (size > 0 or !assignment) { hide += ["recordUnmetRequirement"] }
     base.withTools(currentNode, except: hide + ["bind", "request"])
   }
 
@@ -77,32 +75,10 @@ type Recorder {
   }
 
   """
-  Report a concrete missing deliverable, not a code defect or preference.
-  Quote the specific requirement verbatim from the assignment and cite
-  the PR number, field and observed value (for BODY a verbatim excerpt
-  suffices; use an empty string only for an empty field). For absent
-  work cite HEAD and reproduce the unmet behavior at that commit.
-  This is private. Use recordFinding for code defects with file evidence.
-  """
-  recordUnmetRequirement(
-    requirement: String!, pr: Int!, field: PullField!, observed: String!,
-    claim: String!, worth: String!, severity: Severity!, fix: String!,
-    reproduction: String! = "", previous: Int! = 0,
-  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    if (pr < 1 or [requirement, claim, worth, fix].any { t => t.trimSpace == "" }) { raise "give the requirement, PR, claim, impact and fix" }
-    if (field == PullField.HEAD and reproduction.trimSpace == "") { raise "reproduce the unmet requirement at head" }
-    if (previous != 0 and !prior.contains(previous)) { raise "unknown previous finding" }
-    let location = {{path: `PR #${pr} ${toString(field).toLower}`, line: 0, evidence: observed}}
-    let finding = {{requirement, claim, worth, severity: toString(severity), fix, fixKind: "change",
-      reproduction, previous, causedByChange: false, locations: [location]}}
-    post(api, path, JSON.encode({{token: grant, kind: "finding", finding}}))
-  }
-
-  """
   Keep one finding or merge several describing a single problem. Choose
   a lead whose claim and worth justify your severity. Challenge severity in
   both directions. IMPORTANT requires reproduction or near-certainty from
-  code or observed PR facts AND material impact in realistic use. Promote an understated CONCERN
+  code AND material impact in realistic use. Promote an understated CONCERN
   when both warrant repair, even if all finders agree on CONCERN. Downgrade
   immaterial findings to CONCERN or NIT. Explain the ruling in "why". On
   borderline calls, weigh the full sequence and its impact: why block

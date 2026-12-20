@@ -720,7 +720,7 @@ edges =
     , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Agreed answer or design · builder finishes with cited results and a private report"
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · missing handoff without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Keep fixing · Steer"
-    , Edge "gate" "deliver" "M170 229 V275" "PASS · Mark ready anyway · Leave as draft"
+    , Edge "gate" "deliver" "M170 229 V275" "PASS · No code to review · Mark ready anyway · Leave as draft"
     , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Review-only run finishes with private report · zero GitHub writes"
     , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails"
     , Edge "deliver" "failed" "M119 294 H93" "Delivery fails"
@@ -742,7 +742,7 @@ stay here =
     case here of
         "intake" -> "Steer adds to the brief"
         "build" -> "Publish a real draft early and repair it in place. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
-        "gate" -> "Scoped to what changed (delta, partial stack, or range-diff on rebase). Third BLOCK: owner decides. No verdict: Rerun the gate."
+        "gate" -> "Review changed code and recheck open Build blockers. With neither, skip review without marking drafts ready. Third BLOCK: you decide. INCOMPLETE: rerun the gate."
         "deliver" -> "Verify the reviewed heads and bases. Mark eligible drafts ready without waiting for CI. Already-ready PRs stay ready. Only you merge."
         "done" -> "After a merge or review-only pass the reporter may still be writing"
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"

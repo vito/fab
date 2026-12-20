@@ -109,9 +109,8 @@ boundary: the runner journals and seals; the reviewer screens and tallies;
 the factory decides what happens next.
 
 - `reviewer.gateRun` binds a run to the exact head and attempt. Finders
-  use `recordFinding` for code and `recordUnmetRequirement` for missing
-  deliverables, then `completeReview`. A clean reply alone isn't completion.
-  Empty ranges can skip agents only without a submitted assignment or
+  use `recordFinding` and `completeReview` from their own seats. A clean
+  reply alone isn't completion. Empty ranges can skip agents only without
   prior findings to recheck and outside full stack reviews: layers can
   cancel out. The quick `review` tool isn't a gate.
 - Freeze writes and verify quotations at head. Require a verified citation.
@@ -120,8 +119,7 @@ the factory decides what happens next.
   merge or dismiss with reasons. An incomplete editor can't discard claims.
 - Refresh scoped decisions each attempt. Incomplete attempts don't advance
   the baseline. On incremental review recheck previous findings by number;
-  judge missing deliverables against the requirement and PR fields pinned
-  in the journal. After triage a new code blocker requires `causedByChange` **by the delta**
+  after triage a new blocker requires `causedByChange` **by the delta**
   and a verified citation in a changed file. A link to a fix isn't enough.
   Report serious out-of-scope discoveries as IMPORTANT for owner advisory.
 - Replay sealed journals with `reviewer.tally(source:, journal:, head:,

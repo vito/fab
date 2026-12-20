@@ -236,7 +236,8 @@ type Factory {
     its final report. No branch lookup, gate, reporter or PR.
   - settled Build: park on blockers, otherwise require submitForReview
     for this assignment and real PRs. Check the linear chain and snapshot
-    the observed heads and bases. Missing handoffs fail.
+    the observed heads and bases. Missing handoffs fail. Without new code
+    or Build blockers, verify the PRs in Deliver without a review or promotion.
   - tick in gate: if the entire stack has merged, skip review and go
     to deliver for completion. Otherwise run the reviewer gate (2 finders) on the top of the
     stack against base, its briefing naming each layer's own range; a later
@@ -477,7 +478,7 @@ type Factory {
     let scope = gateScopeOf(s)
     let g = rechecks(s, s.lastGate, scope)
     let previous = if (g == null) { "" } else { priorContext(g) }
-    previous + "\n" + gateBriefing(s) + "\n" + reviewAssignment(s, scope)
+    previous + "\n" + gateBriefing(s)
   }
 
   """Preview the operation-aware gate scope for the current state as JSON."""
@@ -564,6 +565,8 @@ type Factory {
       }
       let head = active.takeLast[0]!.head
       let scope = if (saved != null and saved!.scope != null) { saved!.scope! } else { gateScopeOf(snapshot) }
+      # A parent may have merged between handoff and this first tick.
+      if (scope.mode == "skip") { return Observed() }
       let work = saved ?? {
         let baseSha = if (scope.baseOverride != "") { "" } else { active[0]!.baseOid }
         GateWork(base: baseSha, scope: scope, briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
@@ -588,7 +591,7 @@ type Factory {
           let n = snapshot.round.gate + 1
           let reviewedLayers = if (scope.layers.isEmpty) { active } else { scope.layers }
           let g = LastGate(
-            round: n,
+            reviewOnly: true, round: n,
             head: head,
             verdict: verdict,
             report: verdict + " · " + review.body,
@@ -859,7 +862,7 @@ type Factory {
       base: baseRef,
       checkpoint: JSON.encode(work), grants: grants,
       decisions: work.decisions,
-      briefing: work.briefing, assignment: reviewAssignment(s, scope),
+      briefing: work.briefing,
       finders: gateFinders,
       since: since,
       previous: previous,
@@ -943,7 +946,12 @@ type Factory {
     let view = withPulls(s, live)
     let open = orderedActivePulls(view)
     let gate = s.lastGate
-    if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty and !live.any { p => p.state == "CLOSED" }) {
+    if (s.publication == "No code changes") {
+      if (s.synced < s.round.gate and !open.isEmpty) {
+        if (open.length > 1) { verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) }) }
+        let verified = github(s, gh).verifySnapshot(JSON.encode(open))
+      }
+    } else if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty and !live.any { p => p.state == "CLOSED" }) {
       let eligible = open.filter { p => isOwnedPull(p) and (p.createdHere or p.assigned == true) }
       let uncovered = gate.snapshot.find { l =>
         eligible.any { p => p.number == l.number } and !gatesOf(s).any { g => coveredBy(g, l) }
@@ -978,7 +986,8 @@ type Factory {
     }
     let o = Observed(pulls: live)
     if (gh == null and needsReport(view) and !live.any { p => p.state == "CLOSED" }) {
-      let h = spawnReporter(view, view.prs, if (s.mergedBefore == "") { gate.head ?? "" } else { "" }) rescue { err: Error! => return Observed(pulls: live, reporterError: plain(err.message)) }
+      let reportHead = if (s.publication == "No code changes") { tipPull(view).head ?? "" } else if (s.mergedBefore == "") { gate.head ?? "" } else { "" }
+      let h = spawnReporter(view, view.prs, reportHead) rescue { err: Error! => return Observed(pulls: live, reporterError: plain(err.message)) }
       o.reporter = h
     }
     o

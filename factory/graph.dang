@@ -44,15 +44,19 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
 let drift(s: State!, live: [Pull!]!): String! {
   if (s.synced >= s.round.gate or s.mergedBefore != "") { return "" }
   let g = s.lastGate
-  if (g == null or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication)))) {
-    return "No current review snapshot. Steer to review the live PRs."
+  let snapshot = activeLayers(s)
+  if (s.publication != "No code changes") {
+    if (g == null or g.reviewOnly or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication)))) {
+      return "No current review snapshot. Steer to review the live PRs."
+    }
+    snapshot = g.snapshot
   }
-  let mismatch = g.snapshot.find { layer =>
+  let mismatch = snapshot.find { layer =>
     let p = live.find { x => x.number == layer.number } ?? s.prs.find { x => x.number == layer.number and x.state == "MERGED" }
     p == null or p.repo.toLower != layer.repo.toLower or p.headRepo.toLower != layer.headRepo.toLower or p.branch != layer.branch or p.head != layer.head or p.base != layer.base or (p.state == "OPEN" and (layer.baseOid == "" or p.baseOid != layer.baseOid))
   }
-  if (mismatch != null or live.any { p => !g.snapshot.any { l => l.number == p.number } }) {
-    return "PR identity, head or base moved since Gate. Steer for a new review."
+  if (mismatch != null or live.any { p => !snapshot.any { l => l.number == p.number } }) {
+    return "PR identity, head or base moved since Gate handoff. Steer to inspect the live PRs."
   }
   ""
 }
@@ -229,6 +233,7 @@ let layerBaseChanged(s: State!, l: Layer!): Boolean! {
 
 # A snapshot includes omitted PRs too; only a scoped layer was reviewed.
 let coveredBy(g: LastGate!, l: Layer!): Boolean! {
+  if (g.reviewOnly or g.review.emptyRange == true or g.deltaBase == g.head) { return false }
   g.branches.contains(l.branch) and g.snapshot.any { old =>
     old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
       old.base == l.base and old.baseOid == l.baseOid and old.head == l.head
@@ -237,7 +242,8 @@ let coveredBy(g: LastGate!, l: Layer!): Boolean! {
 
 let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
   let p = latestPull(s, l.branch)!
-  let uncovered = isOwnedPull(p) and (p.lastReviewedHead == "" or (s.lastGate != null and !gatesOf(s).any { g => coveredBy(g, l) }))
+  # Adoption changes merge policy, not whether this is a new code change.
+  let uncovered = p.createdHere and (p.lastReviewedHead == "" or (s.lastGate != null and !gatesOf(s).any { g => coveredBy(g, l) }))
   p.rewritten or layerBaseChanged(s, l) or uncovered or layerPreRebaseHead(s, l) != l.head
 }
 
@@ -257,10 +263,11 @@ let gateScopeOf(s: State!): GateScope! {
   }
 
   let g = rechecks(s, s.lastGate)
-  let priorUnattributed = g != null and g.verdict == "BLOCK" and gateFindings(g).any { f => findingBranch(g, f.layer) == "" }
   let priorFindingBranches = if (g != null and g.verdict == "BLOCK") {
-    gateFindings(g).map { f => findingBranch(g, f.layer) }.filter { b => b != "" }.uniq
+    gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => findingBranch(g, f.layer) }
   } else { [] }
+  let priorUnattributed = priorFindingBranches.contains("") or
+    (g != null and g.verdict == "BLOCK" and g.review == null and priorFindingBranches.isEmpty)
 
   # A repeat review of the same external fix still starts at its pin,
   # even if main advanced and there is no new commit since the verdict.
@@ -277,16 +284,7 @@ let gateScopeOf(s: State!): GateScope! {
     }
   }
 
-  if (firstChanged == null and delta != null) {
-    ls.each { l, i => if (l.number == delta.number) { firstChanged = i } }
-  }
-  if (firstChanged == null) {
-    # No external commits to review. Compare the tip to itself rather
-    # than importing the author's entire PR (or stack) into the fix.
-    if (activeOpenPulls(s).all { p => p.assigned == true and !isOwnedPull(p) }) {
-      firstChanged = ls.length - 1
-    } else { return GateScope(mode: "full", layers: ls) }
-  }
+  if (firstChanged == null) { return GateScope(mode: "skip") }
 
   let omitted = if (firstChanged! > 0) { ls.takeFirst(firstChanged!) } else { [] }
   let reviewed = if (firstChanged! > 0) { ls.dropFirst(firstChanged!) } else { ls }
@@ -322,7 +320,7 @@ let gateScopeOf(s: State!): GateScope! {
   }
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
-  if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external") {
+  if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external" and !layerBaseChanged(s, bottom)) {
     # The last attempt's head is the incremental comparison, not the
     # assignment baseline. Keep the delta range stable through repairs.
     let pin = layerPreRebaseHead(s, bottom)
@@ -330,9 +328,7 @@ let gateScopeOf(s: State!): GateScope! {
       pin = g.deltaBase
     }
     let eff = bottom.head
-    let fullRepair = g != null and s.lastBuild.repairing == g.round and g.deltaBase == ""
-    let noEdit = reviewed.length == 1 and pin == eff and !fullRepair
-    if (pin != "" and (noEdit or (pin != eff and !layerBaseChanged(s, bottom)))) {
+    if (pin != "" and pin != eff) {
       let label = if (bottomPr != null) { pullLabel(bottomPr!) } else { bottom.branch }
       return GateScope(
         mode: "delta",
@@ -370,12 +366,10 @@ let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
   if (b != "") { b } else { s.workstream.base }
 }
 
-# The incremental comparison is distinct from the scope's base. Re-run
-# the scoped review after drift or a fresh no-edit submission; only a
-# blocker recheck should compare an unchanged tip against itself.
+# Only a blocker recheck compares an unchanged tip against itself.
+# Changed stack boundaries or bases require the scoped review again.
 let comparisonHead(s: State!, scope: GateScope!, g: LastGate): String! {
-  if (g == null or scope.mode == "rebase") { return "" }
-  if (g.head == tipPull(s).head and (g.verdict != "BLOCK" or s.lastBuild.repairing != g.round)) { return "" }
+  if (g == null or scope.mode == "skip" or scope.mode == "rebase" or (g.head == tipPull(s).head and g.verdict != "BLOCK")) { return "" }
   let root = activeLayers(s)[0]
   if (g.snapshot[0].base != root.base or g.snapshot[0].baseOid != root.baseOid) { return "" }
   if (g.boundaries != scopeBoundaries(s, scope) or g.branches != scope.layers.map { l => l.branch }) { return "" }
@@ -391,9 +385,6 @@ let scopeBoundaries(s: State!, scope: GateScope!): [String!]! {
 # Framing note supplied to reviewer finders and editor explaining the chosen scope.
 let gateScopeNote(s: State!, scope: GateScope!): String! {
   if (scope.mode == "delta") {
-    if (scope.baseOverride == scope.layers.takeLast[0].head) {
-      return "Scope: no incremental commits. Verify the assignment and any outstanding findings, not the pre-existing PR code."
-    }
     let baseNote = `Scope: incremental commit addition on an existing pull request (${scope.baseLabel}..head). Your workspace holds the full PR tree for context; gate only the new commits added since ${short(scope.baseOverride)} without re-reviewing pre-existing unchanged code.`
     if (scope.omittedLayers.isEmpty) { return baseNote }
     let skipped = scope.omittedLayers.map { l =>

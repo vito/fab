@@ -82,7 +82,7 @@ func TestPRSettlement(t *testing.T) {
 				}
 			}
 			pending, err := st.PendingEvents(ctx, ws)
-			if name != "closed" && name != "merged" && name != "denied" && name != "reverted" {
+			if !slices.Contains([]string{"closed", "merged", "noop", "metadata", "denied", "reverted"}, name) {
 				w, _, _ := st.Workstream(ctx, ws)
 				if err != nil || w.Phase != "gate" || len(pending) != 1 || pending[0].Kind != "tick" {
 					t.Fatalf("expected review after %s, got %s %v %v", name, w.Phase, pending, err)
